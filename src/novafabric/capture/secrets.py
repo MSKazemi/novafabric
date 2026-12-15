@@ -519,7 +519,8 @@ def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int]]:
     for m in _joined_matches(rule["pattern"], view):
         yield _after_escape(text, m.start(group)), m.end(group)
     if "token" in rule:
-        yield from _run_spans(view, *rule["token"], rule["body"])
+        token_class, length = rule["token"]
+        yield from _run_spans(view, token_class, length, rule["body"])
     elif "after" in rule:  # anchored by its context; the end is the boundary
         for m in rule["body"].finditer(text):
             end = m.end(group)
@@ -792,10 +793,14 @@ def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
                     break
                 if m.end() > cut:
                     cut = m.end()
-        near = text[lookback : safe + _STREAM_OVERLAP_BYTES]
-        for start, end, _rule, _secret in _sequence_matches(near, _RULES):
-            if lookback + start < safe:
-                cut = max(cut, lookback + end)
+        # The same without control sequences. The whole match counts, not just
+        # the secret: an anchoring key name must stay with its value.
+        view = View(text[lookback : safe + _STREAM_OVERLAP_BYTES])
+        for rule in _RULES if view.seams else []:
+            for m in rule["pattern"].finditer(view.text):
+                start, end = view.span(*m.span())
+                if lookback + start < safe:
+                    cut = max(cut, lookback + end)
         # Cut just after whitespace: rules anchor on word boundaries and
         # look-behinds, so a cut inside a run of word characters would give the
         # next segment a different context than the whole file has.

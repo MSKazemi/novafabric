@@ -28,7 +28,8 @@ _ESC = rf"(?:(?:\x1b|{_B}(?:u001[bB]|x1[bB]|033|e(?=[\[\]()\\PX^_78=>cM])))(?:{_
 _CSI = rf"(?:{_ESC}\[|\x9b|{_B}(?:u009[bB]|x9[bB]))"
 _STRING_START = rf"(?:{_ESC}[\]PX^_]|\x9d)"
 _BEL = rf"(?:\x07|{_B}(?:u0007|x07|007|a))"
-_ST = rf"(?:\x1b\\|\x9c|{_B}(?:u001[bB]|x1[bB]|033|e)(?:{_CONT})?(?:\\\\){{1,4}}|{_B}(?:u009[cC]|x9[cC]))"
+_ST_WRITTEN = rf"{_B}(?:u001[bB]|x1[bB]|033|e)(?:{_CONT})?(?:\\\\){{1,4}}"
+_ST = rf"(?:\x1b\\|\x9c|{_ST_WRITTEN}|{_B}(?:u009[cC]|x9[cC]))"
 # The body of a string sequence: no control byte, and no backslash except an
 # escaped quote or slash, so an unterminated one cannot run on.
 _BODY = rf"(?:[^\x00-\x1f\x9c\\]|\\[\"/]|{_CONT}){{0,4096}}"
@@ -41,7 +42,10 @@ _SEQUENCE_RE = re.compile(
     # A backslash is never a final byte: in written-out text it starts the next escape.
     rf"|(?P<short>{_CSI}(?:[0-?]|{_CONT}){{0,64}}[ -/]{{0,8}}[@-\[\]-~]"
     rf"|{_ST}"
-    rf"|{_ESC}[ -/]{{0,4}}[0-\[\]-~]"
+    # Of the lower-case finals only those terminals use (c, n, o): a stray ESC
+    # must not take the first letter of ``sk-`` or ``hf_`` with it.
+    rf"|{_ESC}[0-Z^_`cno|}}~]"
+    rf"|{_ESC}[ -/]{{1,4}}[0-\[\]-~]"
     rf"|{_ESC}"
     rf"|{_LONE}))"
 )

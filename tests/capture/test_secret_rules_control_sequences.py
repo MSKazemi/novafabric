@@ -321,6 +321,7 @@ def test_scan_is_linear_on_a_large_escape_heavy_text() -> None:
     # Rule prefixes joined by removals: every one is a place a match may start.
     for prefix in ("github_pat_", "sk-ant-", "nvfk_abcd1234_", "hf_", "://a:"):
         texts.append((prefix + "\x1b[K") * (200_000 // (len(prefix) + 3)))
+    texts.append("github_pat_\x1b[K" * 50_000)  # one class: every start runs to the end
     for text in texts:
         start = time.perf_counter()
         redact_secrets_in_text(text)
@@ -424,3 +425,37 @@ def test_secret_in_a_hyperlink_target_beside_a_split_token() -> None:
     redacted = redact_secrets_in_text(link + GH[:9] + "\x1b[1m" + GH[9:] + "\x1b]8;;\x07")
     assert PASSWORD not in redacted
     _assert_gone(GH, redacted)
+
+
+def test_github_pat_behind_one_glued_to_a_word() -> None:
+    pat = "github_pat_" + ALNUM40
+    redacted = redact_secrets_in_text("x" + pat + "\\x1b[K" + pat[::1] + " z")
+    assert redacted.endswith("[REDACTED:github-fine-grained-pat] z")
+
+
+@pytest.mark.parametrize("escape", ["\\x1b", "\\x1b["], ids=["lone-escape", "cut-off-csi"])
+def test_a_stray_escape_before_a_split_key(escape: str) -> None:
+    # A stray ESC can read as taking the key's first letter. What the key still
+    # matches as written must go with the part only the view can see.
+    head, body = "sk-ant-api03-Zz9yXx8wV", ALNUM40  # too short to match alone
+    text = "a " + escape + head + "-" + body[:20] + "\\x1b[1m" + body[20:] + " z"
+    redacted = redact_secrets_in_text(text)
+    assert "Zz9yXx8wV" not in redacted and body[20:] not in redacted and body[:20] not in redacted
+
+
+def test_large_artifact_with_a_split_value_behind_its_key_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capture import secrets as secrets_mod
+
+    monkeypatch.setattr(secrets_mod, "MAX_ARTIFACT_SCAN_BYTES", 1024)
+    monkeypatch.setattr(secrets_mod, "_STREAM_WINDOW_BYTES", 4096)
+    monkeypatch.setattr(secrets_mod, "_STREAM_OVERLAP_BYTES", 512)
+    split = AWS_SECRET[:10] + "\\x1b[1m" + AWS_SECRET[10:]
+    # The first window's cut point falls between the key name and the value.
+    for pad in range(3540, 3600, 3):
+        text = "." * pad + " aws_secret_access_key = " + split + " " + "ok " * 3000
+        root = tmp_path / str(pad)
+        _capsule(root, {"outputs/stdout.log": text.encode()})
+        out = (root / "outputs/stdout.log").read_text()
+        assert out == text.replace(split, "[REDACTED:aws-secret-access-key]"), pad
