@@ -1,4 +1,4 @@
-"""Terminal control sequences in scanned text, raw or written out as escapes.
+r"""Terminal control sequences in scanned text, raw or written out as escapes.
 
 Coloured and cursor-driven output puts sequences around and inside words. The
 secret rules also match against a view of the text without them; :class:`View`
