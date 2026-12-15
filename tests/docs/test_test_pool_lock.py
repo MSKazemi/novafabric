@@ -729,3 +729,32 @@ def test_a_signal_before_the_command_has_its_own_group_still_stops_it(
         wrapper.kill()
         wrapper.wait()
         _reap(*(int(x) for x in [started.read_text()] if x.strip()))
+
+
+def test_a_signal_during_the_sweep_after_a_normal_exit_means_stop_now(
+    tmp_path: pathlib.Path,
+) -> None:
+    """The command has exited 4; its stubborn leftover would get a 60 s grace period."""
+    lock, pidfile = tmp_path / "lock", tmp_path / "gc.pid"
+    wrapper = _start(
+        lock,
+        "bash",
+        "-c",
+        f'{_STUBBORN} & echo $! > "{pidfile}"; exit 4',
+        NOVA_TEST_POOL_GRACE="60",
+    )
+    gc = 0
+    try:
+        gc = _read_pid(pidfile)
+        time.sleep(1)  # the command is gone; the wrapper is waiting out the grace period
+        assert wrapper.poll() is None and _alive(gc), "the sweep did not wait for the leftover"
+        started = time.monotonic()
+        wrapper.send_signal(signal.SIGTERM)
+        assert wrapper.wait(timeout=15) == 4, wrapper.returncode
+        assert time.monotonic() - started < 10
+        assert not _alive(gc)
+        assert _lock_free(lock)
+    finally:
+        _reap(gc)
+        wrapper.kill()
+        wrapper.wait()

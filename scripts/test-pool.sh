@@ -20,7 +20,9 @@
 #                                  queueing saw the memory the previous pool was using.
 #   NOVA_TEST_POOL_TIMEOUT=<seconds>
 #                                  wall-clock limit for the command, counted from its start
-#                                  (not from the wait for the lock). On expiry the whole
+#                                  (not from the wait for the lock) and checked once a second,
+#                                  so it fires about that long after, sometimes a few seconds
+#                                  late. On expiry the whole
 #                                  process group is stopped (see below) and the wrapper
 #                                  exits 124, as timeout(1) does. Empty: no limit.
 #   NOVA_TEST_POOL_GRACE=<seconds> how long a stopped group gets to exit on SIGTERM
@@ -32,11 +34,13 @@
 # to the whole group, waits up to NOVA_TEST_POOL_GRACE seconds, then sends SIGKILL, and
 # only then exits, which releases the lock: a second pool can no longer start while the
 # first one's workers are still running. A second TERM, INT, QUIT or HUP while it waits
-# skips the rest of the grace period and sends SIGKILL at once. When the command exits on its own, anything
-# still alive in its group is named on stderr (a count) and killed. The exit status is
-# the command's own: 128+N when a signal killed it, as bash reports. Exceptions: 124
-# when NOVA_TEST_POOL_TIMEOUT fired, and 128+N when the wrapper stopped a command that
-# then exited 0 (an interrupted run is not a success).
+# skips the rest of the grace period and sends SIGKILL at once: a caller that signals
+# both the wrapper and its group loses the grace period (signals sent back to back
+# coalesce into one; signals even a millisecond apart count as two). When the command
+# exits on its own, anything still alive in its group is named on stderr (a count) and
+# killed. The exit status is the command's own: 128+N when a signal killed it, as bash
+# reports. Exceptions: 124 when NOVA_TEST_POOL_TIMEOUT fired, and 128+N when the wrapper
+# stopped a command that then exited 0 (an interrupted run is not a success).
 #
 # A caller that wants a time limit should pass NOVA_TEST_POOL_TIMEOUT. `timeout`
 # without --foreground also works, but `timeout -k N` sends SIGKILL to the wrapper N
@@ -177,9 +181,10 @@ _on_signal() {
     return 0
   fi
   if [ -n "$STOPPING" ]; then
-    # A second signal while the group is being stopped means "now".
+    # A second signal while the group is being stopped means "now" (the sweep after a
+    # normal exit included); only the timeout watcher's own tick does not count.
     case "$STOPPING:$1" in
-      leftover:* | *:TIMEOUT) ;;
+      *:TIMEOUT) ;;
       *) ESCALATE=1 ;;
     esac
     return 0

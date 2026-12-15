@@ -262,9 +262,13 @@ The wrapper also owns the command's lifecycle. The command runs in its own sessi
 group; on TERM, INT, QUIT or HUP the wrapper sends that signal to the whole group, waits
 `NOVA_TEST_POOL_GRACE` seconds (default 30), then sends SIGKILL, and releases the lock only
 once the group is gone. A second such signal while it waits skips the rest of the grace period
-and sends SIGKILL at once. `NOVA_TEST_POOL_TIMEOUT=<seconds>` limits the command the same way
-and exits 124. When the command exits on its own, any process still alive in its group is named
-on stderr and killed. The exit status is the command's own (128+N for a signal death); 124
+and sends SIGKILL at once; a signal during the sweep after a normal exit does the same. A second
+signal always means "stop now": a caller that signals both the wrapper and its group loses the
+grace period (signals sent back to back coalesce into one; signals even a millisecond apart
+count as two). `NOVA_TEST_POOL_TIMEOUT=<seconds>` limits the command the same way and exits 124;
+it fires about that many seconds after the command starts (it is checked once a second, so it can
+be a few seconds late). When the command exits on its own, any process still alive in its group
+is named on stderr and killed. The exit status is the command's own (128+N for a signal death); 124
 means the timeout fired.
 
 Put a time limit around the wrapper with `NOVA_TEST_POOL_TIMEOUT`. Plain `timeout N` also
