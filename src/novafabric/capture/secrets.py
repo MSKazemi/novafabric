@@ -727,16 +727,31 @@ def _redact(
     text: str, rules: list[dict[str, Any]], strategy_for: Callable[[str], str]
 ) -> str:
     """Replace every match of *rules* in *text*."""
-    out: list[str] = []
+    # Only what changed is kept, as its new text; the rest is cut from *text* again at
+    # the end, one piece at a time: a text of N characters costs N more, not 2N.
+    changed: list[tuple[int, int, str]] = []
     for start, end, over in _pieces(text):
         if over:
             marker = _replacement(_SCAN_LIMIT_ID, strategy_for(_SCAN_LIMIT_ID), text[start:end])
-            out.append(marker)
+            changed.append((start, end, marker))
         elif (start, end) == (0, len(text)):
             return _redact_piece(text, rules, strategy_for)
         else:
-            out.append(_redact_piece(text[start:end], rules, strategy_for))
-    return "".join(out)
+            piece = text[start:end]
+            new = _redact_piece(piece, rules, strategy_for)
+            if new != piece:
+                changed.append((start, end, new))
+    if not changed:
+        return text
+    out = ""
+    done = 0
+    step = max(1, _SCAN_PIECE_CHARS)
+    for start, end, new in [*changed, (len(text), len(text), "")]:
+        for at in range(done, start, step):
+            out += text[at : min(start, at + step)]
+        out += new
+        done = end
+    return out
 
 
 def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:

@@ -462,6 +462,9 @@ listed under "Not detected".
   characters, colour added as markup, and backspace overstrike; for the Cohere, Together
   and Mistral shape rules also a cursor movement inside the token. A stray `ESC` directly
   before a key can take the key's first letter;
+- an AWS secret access key more than 16 KiB of whitespace after its key name, in a text
+  over 128 000 characters (see "Size limits" below: such a text is scanned in pieces cut
+  after whitespace, and the two can land in different pieces);
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
