@@ -484,22 +484,61 @@ def _run_spans(view: View, token_class: str, length: int, body: re.Pattern[str])
                 yield at, at + length
 
 
+#: How far back from a match's end a swallowed token can start.
+_SWALLOW_WINDOW = 64
+
+
+def _joined_matches(pattern: re.Pattern[str], view: View) -> Iterator[re.Match[str]]:
+    """Matches in the view, and those at a removal that an earlier one ran into.
+
+    Two tokens joined by a removal read as one word: a match on the first can
+    take the head of the second (``...ghp`` of ``ghp_``) and hide it.
+    """
+    visited: set[int] = set()  # each start is tried once, or chains repeat
+    for first in pattern.finditer(view.text):
+        visited.add(first.start())
+        pending = [first]
+        while pending:
+            m = pending.pop()
+            yield m
+            low = max(m.start(), m.end() - _SWALLOW_WINDOW)
+            for at in view.seams_between(low, m.end() + 1):
+                if at in visited:
+                    continue
+                visited.add(at)
+                inner = pattern.match(view.text, at)
+                if inner is not None and inner.end() > m.end():
+                    pending.append(inner)
+                    break
+
+
 def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int]]:
     """Secret spans of one rule in the view, in view offsets."""
     text = view.text
     group = int(rule.get("secret_group", 0))
-    for m in rule["pattern"].finditer(text):
+    for m in _joined_matches(rule["pattern"], view):
         yield _after_escape(text, m.start(group)), m.end(group)
     if "token" in rule:
         yield from _run_spans(view, *rule["token"], rule["body"])
-    elif "body" in rule:
+    elif "after" in rule:  # anchored by its context; the end is the boundary
         for m in rule["body"].finditer(text):
-            if "after" in rule:  # anchored by its context; the end is the boundary
-                end = m.end(group)
-                if view.is_seam(end) or rule["after"].match(text, end):
-                    yield m.start(group), end
-            elif view.is_seam(m.start()):
+            end = m.end(group)
+            if view.is_seam(end) or rule["after"].match(text, end):
+                yield m.start(group), end
+    elif "body" in rule:  # no boundary at the end, and at the start only a removal
+        for m in _joined_matches(rule["body"], view):
+            if view.is_seam(m.start()):
                 yield m.start(group), m.end(group)
+        reached = 0
+        for at in view.seams:
+            # Only github_pat_ runs on across a later prefix; a start whose
+            # prefix an earlier match holds would only repeat its tail.
+            if at + len("github_pat_") <= reached:
+                continue
+            found = rule["body"].match(text, at)
+            if found is not None:
+                reached = found.end()
+                yield found.start(group), found.end(group)
 
 
 def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
@@ -507,7 +546,8 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
 
     Every rule is matched on the original text before anything is replaced: a
     generic rule that matched one fragment of a split token first would leave the
-    rest of it in clear. A merged match carries the rule of its longest part.
+    rest of it in clear. A merged match carries the rule of its longest match in
+    the view.
     """
     view = View(text)
     if not view.seams:
@@ -521,7 +561,8 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     for index, rule in enumerate(rules):
         for m in rule["pattern"].finditer(text):
             start, secret = _secret_span(rule, m)
-            spans.append((start, start + len(secret), index, False))
+            end = start + len(secret)
+            spans.append((view.past_sequence(start, end), end, len(rules), False))
     spans.sort()
     clusters: list[list[tuple[int, int, int, bool]]] = []
     reach = 0
@@ -536,7 +577,8 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
             continue
         start = cluster[0][0]
         end = max(span[1] for span in cluster)
-        label = min(cluster, key=lambda s: (s[0] - s[1], s[2]))[2]
+        # Raw matches carry len(rules): they widen a match but never name it.
+        label = min((s for s in cluster if s[2] < len(rules)), key=lambda s: (s[0] - s[1], s[2]))[2]
         out.append((start, end, rules[label], strip_sequences(text[start:end])))
     return out
 

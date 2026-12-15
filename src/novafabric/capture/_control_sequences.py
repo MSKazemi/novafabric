@@ -8,8 +8,9 @@ Forms covered: the ECMA-48 sequences (CSI, the string sequences OSC/DCS/SOS/PM/A
 with their BEL or ST terminator, ``ESC``-prefixed short sequences, 8-bit CSI), a
 lone control byte, and each of them written as text -- ``\\u001b`` in a JSON string
 (also encoded again), ``\\x1b``, ``\\033`` or ``\\e`` in a ``repr``, a YAML scalar
-or a shell source line. Tab, newline, carriage return, form feed and NUL are not
-removed. Backspace overstrike is not rendered.
+or a shell source line. A backslash line continuation is removed too. Otherwise
+tab, newline, carriage return, form feed and NUL stay. Backspace overstrike is
+not rendered.
 """
 
 from __future__ import annotations
@@ -20,25 +21,29 @@ from bisect import bisect_left, bisect_right
 # A run of backslashes is bounded, not `\\+`: an unbounded one is quadratic on a
 # long run. Eight is three rounds of JSON encoding.
 _B = r"\\{1,8}"
-_ESC = rf"(?:\x1b|{_B}(?:u001[bB]|x1[bB]|033|e(?=[\[\]()])))"
+# A backslash at the end of a line continues it (YAML, shell). Long YAML scalars
+# are folded this way, inside a word or inside a written-out sequence.
+_CONT = r"\\\r?\n[ \t]*"
+_ESC = rf"(?:(?:\x1b|{_B}(?:u001[bB]|x1[bB]|033|e(?=[\[\]()\\PX^_78=>cM])))(?:{_CONT})?)"
 _CSI = rf"(?:{_ESC}\[|\x9b|{_B}(?:u009[bB]|x9[bB]))"
 _STRING_START = rf"(?:{_ESC}[\]PX^_]|\x9d)"
 _BEL = rf"(?:\x07|{_B}(?:u0007|x07|007|a))"
-_ST = rf"(?:\x1b\\|\x9c|{_B}(?:u001[bB]|x1[bB]|033|e)(?:\\\\){{1,4}}|{_B}(?:u009[cC]|x9[cC]))"
+_ST = rf"(?:\x1b\\|\x9c|{_B}(?:u001[bB]|x1[bB]|033|e)(?:{_CONT})?(?:\\\\){{1,4}}|{_B}(?:u009[cC]|x9[cC]))"
 # The body of a string sequence: no control byte, and no backslash except an
 # escaped quote or slash, so an unterminated one cannot run on.
-_BODY = r"(?:[^\x00-\x1f\x9c\\]|\\[\"/]){0,4096}"
+_BODY = rf"(?:[^\x00-\x1f\x9c\\]|\\[\"/]|{_CONT}){{0,4096}}"
 _LONE = rf"[\x01-\x08\x0e-\x1f\x7f]|{_BEL}|{_B}(?:u000[eEfF]|x0[eEfF])"
 
 _SEQUENCE_RE = re.compile(
     r"(?=[\x01-\x08\x0e-\x1f\x7f\x9b\x9d\\])"  # cheap first-character filter
     rf"(?:{_STRING_START}{_BODY}(?:{_BEL}|{_ST})"
+    rf"|{_CONT}"
     # A backslash is never a final byte: in written-out text it starts the next escape.
-    rf"|{_CSI}[0-?]{{0,64}}[ -/]{{0,8}}[@-\[\]-~]"
+    rf"|(?P<short>{_CSI}(?:[0-?]|{_CONT}){{0,64}}[ -/]{{0,8}}[@-\[\]-~]"
     rf"|{_ST}"
     rf"|{_ESC}[ -/]{{0,4}}[0-\[\]-~]"
     rf"|{_ESC}"
-    rf"|{_LONE})"
+    rf"|{_LONE}))"
 )
 
 
@@ -51,6 +56,8 @@ class View:
         self.seams: list[int] = []
         self._view_starts: list[int] = []
         self._text_starts: list[int] = []
+        self._short_starts: list[int] = []
+        self._short_ends: list[int] = []
         position = length = 0
         for match in _SEQUENCE_RE.finditer(text):
             start = match.start()
@@ -62,6 +69,9 @@ class View:
             if not self.seams or self.seams[-1] != length:
                 self.seams.append(length)
             position = match.end()
+            if match.lastgroup == "short":
+                self._short_starts.append(start)
+                self._short_ends.append(position)
         if position < len(text):
             pieces.append(text[position:])
             self._view_starts.append(length)
@@ -80,6 +90,18 @@ class View:
         """Whether something was removed inside the span or right at either edge."""
         index = bisect_left(self.seams, start)
         return index < len(self.seams) and self.seams[index] <= end
+
+    def past_sequence(self, start: int, end: int) -> int:
+        """*start*, or the end of the short sequence it falls in, if the span goes on.
+
+        Written out, a sequence (``[5C``, ``e7``, ``u009b31m``) is letters and
+        digits a rule can take for the head of a key. A string sequence is not
+        skipped this way: its body can carry a secret.
+        """
+        index = bisect_right(self._short_starts, start) - 1
+        if index >= 0 and start < self._short_ends[index] < end:
+            return self._short_ends[index]
+        return start
 
     def _source(self, offset: int) -> int:
         index = bisect_right(self._view_starts, offset) - 1

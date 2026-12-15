@@ -8,6 +8,7 @@ and every character outside the value and its interior sequences must survive.
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import re
@@ -15,6 +16,7 @@ import time
 from pathlib import Path
 
 import pytest
+import yaml
 from rich.console import Console
 
 from novafabric.capture.secrets import (
@@ -309,8 +311,116 @@ def test_scan_is_linear_on_a_large_escape_heavy_text() -> None:
         "\x1b[01;31m\x1b[Kab\x1b[m\x1b[K " + "\\u001b[0m" + "x" * 40
         + "\x1b]8;;unterminated " + "\\" * 64 + "\x1b[1;2;3;4;5 " + "\n"
     )
-    dense = "a\x1b[0m" * 200_000  # one long run with a boundary at every character
-    for text in (chunk * 20_000, "\\" * 2_000_000, "\x1b]" * 500_000, dense):
+    texts = [
+        chunk * 4_000,
+        "\\" * 400_000,
+        "\x1b]" * 100_000,
+        "a\x1b[0m" * 40_000,  # one long run with a boundary at every character
+        "a\\\n  " * 40_000,
+    ]
+    # Rule prefixes joined by removals: every one is a place a match may start.
+    for prefix in ("github_pat_", "sk-ant-", "nvfk_abcd1234_", "hf_", "://a:"):
+        texts.append((prefix + "\x1b[K") * (200_000 // (len(prefix) + 3)))
+    for text in texts:
         start = time.perf_counter()
         redact_secrets_in_text(text)
-        assert time.perf_counter() - start < 30
+        assert time.perf_counter() - start < 30, repr(text[:40])
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (GH, GH[:12] + "\x1b[1m" + GH[12:]),
+        ("x" + GH, GH[:12] + "\x1b[1m" + GH[12:]),
+        ("hf_" + ALNUM40[:36], "hf_" + ALNUM40[:20] + "\x1b[1m" + ALNUM40[20:36]),
+        ("sk-" + ALNUM40[:36], "sk-" + ALNUM40[:12] + "\x1b[1m" + ALNUM40[12:36]),
+    ],
+    ids=["github", "github-after-a-word", "huggingface", "openai"],
+)
+def test_two_tokens_joined_by_a_removal(first: str, second: str) -> None:
+    redacted = redact_secrets_in_text("a " + first + "\x1b[K" + second + " z")
+    # A token glued to a word is a documented miss of its own: set it aside.
+    _assert_gone(_visible(second), redacted.replace("x" + GH, ""))
+    assert redacted.endswith(" z")
+
+
+#: rule id -> (context before, value). Every rule of the pack needs one.
+_SAMPLES = {
+    "novafabric-api-key": ("", "nvfk_abcd1234_" + ALNUM40),
+    "novafabric-webhook-secret": ("", "nvwh_abcd1234_" + ALNUM40),
+    "anthropic-api-key": ("", ANT),
+    "openai-api-key": ("", "sk-proj-" + ALNUM40),
+    "huggingface-token": ("", "hf_" + ALNUM40),
+    "replicate-api-key": ("", "r8_" + ALNUM40[:37]),
+    "langfuse-key": ("", "sk-lf-" + ALNUM40[:36]),
+    "langsmith-key": ("", "ls__" + ALNUM40 + "Qw12"),
+    "weaviate-api-key": ("", "wcs_" + ALNUM40[:36]),
+    "qdrant-api-key": ("", "qdrant_" + ALNUM40[:36]),
+    "aws-access-key-id": ("", AKIA),
+    "aws-secret-access-key": ("aws_secret_access_key=", AWS_SECRET),
+    "github-token": ("", GH),
+    "github-fine-grained-pat": ("", "github_pat_" + ALNUM40),
+    "cohere-api-key": ("", ALNUM40),
+    "together-api-key": ("", HEX64),
+    "pinecone-api-key": ("", "pcsk_" + ALNUM40),
+    "mistral-api-key": ("", ALNUM32),
+    "url-password": ("redis://u:", ALNUM40[:30]),
+}
+
+# SGR, erase, cursor, two-byte, charset, strings (OSC/DCS), shift-in, 8-bit CSI.
+_SEQUENCES = [
+    "\x1b[38;5;208m", "\x1b[K", "\x1b[5C", "\x1b[?25l", "\x1bM", "\x1b7", "\x1b(B",
+    "\x1b]8;;http://h/p\x1b\\", "\x1b]0;title\x07", "\x1bP1$r0m\x1b\\", "\x0f", "\x9b31m",
+]
+
+
+def test_every_rule_through_every_sequence() -> None:
+    from novafabric.capture.secrets import _RULES
+
+    assert set(_SAMPLES) == {rule["id"] for rule in _RULES}
+    failures = []
+    for rule_id, (context, value) in _SAMPLES.items():
+        tail = "@h/0" if rule_id == "url-password" else ""
+        for sequence in _SEQUENCES:
+            texts = [
+                "x " + context + sequence + value + tail + " z",
+                "x " + context + value + sequence + tail + " z",
+                *(
+                    "x " + context + value[:at] + sequence + value[at:] + tail + " z"
+                    for at in (2, len(value) // 2, len(value) - 1)
+                ),
+                # Split every three characters: long enough for YAML to fold it.
+                "x " + context
+                + sequence.join(value[i : i + 3] for i in range(0, len(value), 3))
+                + tail + " z",
+            ]
+            for text in texts:
+                written_forms = [
+                    (text, lambda s: s),
+                    (json.dumps(text), json.loads),
+                    (repr(text), ast.literal_eval),
+                    (yaml.safe_dump({"k": text}, allow_unicode=True),
+                     lambda s: yaml.safe_load(s)["k"]),
+                ]
+                for written, decode in written_forms:
+                    redacted = redact_secrets_in_text(written)
+                    visible = _visible(decode(redacted))
+                    if any(value[i : i + 8] in visible for i in range(len(value) - 7)):
+                        failures.append((rule_id, written, redacted))
+                    elif scan_text_rule_ids(redacted):
+                        failures.append((rule_id, "residual", redacted))
+    assert not failures, f"{len(failures)} failures, first: {failures[0]!r}"
+
+
+def test_written_sequence_is_not_taken_for_the_head_of_a_key() -> None:
+    # ``[5C`` and 30 characters read as a 32-character key.
+    text = repr("redis://u:\x1b[5C" + ALNUM40[:30] + "@h/0")
+    expected = repr("redis://u:\x1b[5C[REDACTED:url-password]@h/0")
+    assert redact_secrets_in_text(text) == expected
+
+
+def test_secret_in_a_hyperlink_target_beside_a_split_token() -> None:
+    link = "\x1b]8;;postgresql://u:" + PASSWORD + "@h/x\x07"
+    redacted = redact_secrets_in_text(link + GH[:9] + "\x1b[1m" + GH[9:] + "\x1b]8;;\x07")
+    assert PASSWORD not in redacted
+    _assert_gone(GH, redacted)

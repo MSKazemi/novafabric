@@ -424,7 +424,7 @@ The proof records what was scanned and what was redacted. It is **not** proof th
 a capsule contains no secret: detection is by pattern, so a secret in a format no
 rule knows passes through unchanged and the proof shows zero findings for it.
 
-**Detected** by `gitleaks-core-v0` 0.8.0 (19 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.8.1 (19 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
@@ -436,7 +436,7 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
 `match_hash` for it is keyed, so it is not a plain SHA-256 of the password).
 
-**Not detected** by the default pack (checked against pack 0.8.0):
+**Not detected** by the default pack (checked against pack 0.8.1):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
