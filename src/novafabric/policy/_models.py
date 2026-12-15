@@ -43,6 +43,13 @@ class PolicyResource(BaseModel):
     # Target lifecycle stage of a promotion (ADR-0312), e.g. "production". Set by the
     # `promote_direct` gate; None (Rego ``null``) for every other action.
     to_status: str | None = None
+    # ``replay_attestation`` action (ADR-0094 B amendment): set only by
+    # ``evidence/replay_gate.py``, which verifies the certificate signature, re-derives
+    # the comparison from the capsules and verifies any approval exception. Additive and
+    # optional; None (Rego ``null``) for every other action. Never fill these by hand.
+    replay_attestation: dict[str, Any] | None = None
+    replay_evidence: dict[str, Any] | None = None
+    replay_exception: dict[str, Any] | None = None
 
 
 class PolicyInput(BaseModel):
