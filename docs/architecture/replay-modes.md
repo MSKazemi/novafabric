@@ -703,7 +703,7 @@ used to permit anything.
 | `replay_contract.network_connect_outcomes` | per destination (first 20, first-seen order) `{destination, attempts, outcomes}`: the attempts counted above and how each ended (works today, new in v0.109.0): `ok` (`connect` returned, `connect_ex` returned 0), `in_progress` (a non-blocking connect was started, as `asyncio` and `anyio` do; whether it completed is not observed), `timeout`, `error` (any other exception), `unknown` (the process ended inside the call), or the errno name (`ENETUNREACH`, `ECONNREFUSED`, …). The outcomes sum to `attempts`. Absent when no attempt was observed. Only Python socket calls are seen. A syscall tracer (`strace -f -e connect`) counts more, for example the datagram `connect()` calls glibc's `getaddrinfo` makes to order a host's addresses (RFC 6724; no packet is sent, each is followed by an `AF_UNSPEC` disconnect): a host with four IPv4 and four IPv6 addresses adds eight. Report-only, like the count |
 | `replay_contract.network_connections_unserved` / `network_destinations_unserved` / `unserved_network_policy` | the attempts above to a destination other than loopback (127.0.0.0/8, `::1`, `::ffff:127.x`, `0.0.0.0`/`::`, `localhost` and `*.localhost`; any other name counts, whatever it resolves to), with their distinct `host:port` (first 20). Past the 10,000-event cap the first such attempt of each process is still logged, so the cap never hides one. `unserved_network_policy` is `divergence` in a strict replay — any such attempt is the divergence `unserved_network` and the replay fails — and `reported` under `--permissive`, which only counts them. Loopback connections are never unserved (they stay in `network_connections_live`, and the fidelity verdict's `live_calls` check still reports them). Unix sockets (AF_UNIX) are not counted at all, so they appear in neither. Works today, new in v0.109.0 (behaviour change: before, a strict replay only counted these) |
 | `replay_contract.network_observation_coverage` / `child_processes_network_observed` / `child_processes_unobserved` | whether the processes of the tree reported in (ADR-0319, #52 part 2, works today, new in v0.109.0). This is process coverage, not connection coverage: it never says that every connection was seen. `child_processes_network_observed` children reported their own connections; `child_processes_unobserved` (= spawned − observed) did not -- non-Python programs (`bash`, `curl`, `ssh`, `git`), Python started with `-I`/`-E`, or a child started through `os.posix_spawn`/`os.execve` with an explicit environment. `network_observation_coverage` is `complete` when no started child is unobserved (the capsule's own command, when it is not Python, is not counted among them), `partial` when one is (then `network_connections_live` is a **lower bound** and `nova replay` says so), `none` when no observer was installed. An unobserved child makes the fidelity verdict `diverged` (`live_calls`); an observed one does not by itself |
-| `replay_contract.child_processes_spawned` / `child_processes_argv0` | processes the replayed Python process started (ADR-0319, `replay/_process_observer.py:ProcessObserver`, a CPython audit hook on `subprocess.Popen`, `os.system`, `os.posix_spawn`, `os.fork`/`os.forkpty` and `os.exec`), with the distinct program basenames (first 10; never arguments or environment). Their file activity is **not observed**; their network activity is observed when they report in (row below), and `nova replay` warns about those that did not. Report-only: never a divergence. `child_processes_observed: false` means the hook was not installed (e.g. a non-Python command); `child_processes_capped: true` marks a lower bound after 10,000. A process started from C code that bypasses these calls is not seen |
+| `replay_contract.child_processes_spawned` / `child_processes_argv0` | processes the replayed Python process started (ADR-0319, `replay/_process_observer.py:ProcessObserver`, a CPython audit hook on `subprocess.Popen`, `os.system`, `os.posix_spawn`, `os.fork`/`os.forkpty` and `os.exec`), with the distinct program basenames (first 10; never arguments or environment). Their file activity is **not observed**; their network activity is observed when they report in (row below), and `nova replay` warns about those that did not. Report-only: never a divergence. `child_processes_observed: false` means the hook was not installed (e.g. a non-Python command); `child_processes_capped: true` marks a lower bound after 10,000. A process started from C code that bypasses these calls is not seen. A started system `uname` that meets the probe rule (below, under what `faithful` covers) is counted in the optional `child_processes_read_only_probes` instead of here |
 | `intervention` | for `--mode intervention`: the spec, `matched_event_index`, the check outcomes, `downstream_reexecuted` (and `downstream_not_reexecuted_reason`), and `substitution_delivered_to_workload` with a `substitution_note` when it is `false` |
 | `fidelity` | `mocked` only, **experimental** (ADR-0321): outcome equivalence with the recorded run — `verdict` (`faithful`, `diverged`, `failed`, `not_compared`), `normalization` (the volatile-token rule set the normalised checks used: `volatile-ids/1`; `none` when nothing was compared), and one `{name, equal, recorded, replayed, note?, normalizer?, differences?, advisory?}` per check; see [Fidelity verdict](#fidelity-verdict-adr-0321-experimental) |
 | `replay_capsule_ref` | `mocked` only (ADR-0321): `capsule.yaml`, the replay capsule beside the result, for `nova diff` |
@@ -902,12 +902,24 @@ replay itself runs as before:
   (as the replayed command, or started from a replayed Python process) reads
   `not_compared`, and so does one run through any other launcher the replay
   cannot show to be observed. This is a **current limitation**; what a rank or
-  task writes is not compared. Two programs that only print are not counted as
-  such: the system's own `uname`, with only the flags `-a -m -n -o -p -r -s -v -i` and
-  no operand, and `ldconfig -p` (the one found in `/usr/bin`, `/bin`, `/usr/sbin`
-  or `/sbin`, not a program of the same name earlier on `PATH`, and never through a
-  shell). Python's `platform.platform()` runs the first, and the `openai` client
-  calls it for each request. Any other program, or another flag, still counts;
+  task writes is not compared. One started program is not counted as such, the
+  **system `uname`** that Python's `platform.platform()` runs (`uname -p`; the `openai`
+  client runs it once per process, when it builds request headers). It qualifies
+  only when all of this holds: it is started with `subprocess.Popen`, never
+  `os.posix_spawn` or a shell; the file `exec` would run is a native executable in
+  `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin` (a program of the same name earlier on
+  `PATH`, a relative `PATH` entry or a name with a directory does not qualify); it is
+  called `uname`, with only the flags `-a -m -n -o -p -r -s -v -i` and no operand;
+  and the child's environment has no `LD_*`, `DYLD_*`, `MALLOC*`, `Malloc*`,
+  `GLIBC_*` or `GCONV_*` variable (so on a system that sets `LD_LIBRARY_PATH`, as
+  many module environments do, it does not qualify). Any other program, flag or
+  environment still counts. A probe is not recorded in the capsule's file-effects
+  record. During a replay, the same probe is counted in
+  `replay_contract.child_processes_read_only_probes` and listed in
+  `child_processes_argv0`, not in `child_processes_spawned` or
+  `child_processes_unobserved`. A call of `subprocess` with an absolute program path
+  and `close_fds=False` starts the program through `os.posix_spawn`, so it does not
+  qualify either (a bare name `uname` does);
 - a capsule recorded by an earlier release, which observed opens only;
 - a recorded file that is absent with neither a removal nor a rename observed.
 

@@ -13,6 +13,7 @@ can tell "the workload ran and the verdict is not faithful" from "nothing ran".
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import socket
 import sys
@@ -644,56 +645,137 @@ _SYSTEM_PROBES = pytest.mark.skipif(
     not (Path("/usr/bin/uname").is_file() or Path("/bin/uname").is_file()),
     reason="needs the system uname",
 )
+_LOADER_VARS = ("LD_", "DYLD_", "MALLOC", "Malloc", "GLIBC_", "GCONV_")
+
+
+@pytest.fixture
+def probe_box(box: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    """The workload runs in an environment the probe rule can accept, and imports the
+    code under test (not whatever copy is installed)."""
+    for name in [k for k in os.environ if k.startswith(_LOADER_VARS)]:
+        monkeypatch.delenv(name)
+    src = str(Path(__file__).resolve().parents[2] / "src")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [src, os.environ.get("PYTHONPATH")])))
+    return box
+
+
+def _workload(
+    box: dict[str, Path], when: str, spawn: str, *, spoof: bool = False
+) -> tuple[Any, dict[str, Any]]:
+    """Capture, then replay, a workload that runs *spawn* in the phase(s) *when*
+    (``capture``, ``replay`` or ``both``) and writes ``report.csv`` in both."""
+    prepare = (
+        "open('uname', 'w').write('#!/bin/sh\\necho 100 > hidden.txt\\n')\n"
+        "os.chmod('uname', 0o755)\n"
+    ) if spoof else ""
+    guard = {"capture": "not REPLAY", "replay": "REPLAY", "both": "True"}[when]
+    body = (
+        PHASE + prepare + f"if {guard}:\n"
+        + "".join(f"    {line}\n" for line in spawn.strip().split("\n"))
+        + "open('report.csv', 'w').write('100')\nprint('done')\n"
+    )
+    capsule = _capture(box, sys.executable, _script(box, body))
+    return _replay(box, capsule)
 
 
 @_SYSTEM_PROBES
-@pytest.mark.parametrize("probe", [
-    "['uname', '-p']",  # what platform.platform() runs for every request of the openai SDK
-    "['uname', '-a']",
-    "['ldconfig', '-p'] if os.path.exists('/sbin/ldconfig') else ['uname', '-m']",
+@pytest.mark.parametrize("spawn", [
+    # what platform.platform() runs, once per process, while building request headers
+    "import platform\nplatform.platform()",
+    "subprocess.run(['uname', '-a'], check=False, capture_output=True)",
+    "subprocess.run(['/usr/bin/uname', '-m'], check=False, capture_output=True)",
 ])
+@pytest.mark.parametrize("when", ["capture", "both"])
 def test_a_read_only_system_probe_does_not_hide_the_comparison(
-    box: dict[str, Path], probe: str
+    probe_box: dict[str, Path], spawn: str, when: str
 ) -> None:
-    """The SDKs' ``platform.platform()`` asks ``uname -p`` while building a request, and a
-    replay builds none: the probe runs in the capture only, so the verdict is the file
-    comparison's (a replay that started the probe too is counted by the network check)."""
-    body = (
-        PHASE + "if not REPLAY:\n"
-        f"    subprocess.run({probe}, check=False, capture_output=True)\n"
-        "    import platform\n    platform.platform()\n"
-        "open('report.csv', 'w').write('100')\nprint('done')\n"
-    )
-    capsule = _capture(box, sys.executable, _script(box, body))
-    result, replay = _replay(box, capsule)
+    """In the capture only (the replay serves the SDK's responses and builds no request),
+    or in both phases: the replay observer exempts the same probe."""
+    result, replay = _workload(probe_box, when, spawn)
     assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
     assert _check(replay, "file_effects")["equal"] is True
     assert result.exit_code == 0, result.output
+    if when == "both":
+        contract = replay["replay_contract"]
+        assert contract["child_processes_read_only_probes"] >= 1
+        assert contract["child_processes_unobserved"] == 0
+        assert "uname" in contract["child_processes_argv0"]
+
+
+@_SYSTEM_PROBES
+def test_a_probe_in_both_phases_is_not_called_faithful_when_the_replay_runs_another_program(
+    probe_box: dict[str, Path],
+) -> None:
+    spawn = "subprocess.run(['uname', '-p'], check=False, capture_output=True)\n" + (
+        "if REPLAY:\n    subprocess.run(['sh', '-c', 'true'], check=False)"
+    )
+    result, replay = _workload(probe_box, "both", spawn)
+    assert replay["fidelity"]["verdict"] != "faithful", replay["fidelity"]
+    assert result.exit_code == 4, result.output
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs sh")
-@pytest.mark.parametrize("probe", [
+@pytest.mark.parametrize("spawn,spoof", [
     # a program of the same name earlier on PATH is not the system's
-    "['uname', '-p'], env={**os.environ, 'PATH': os.getcwd() + os.pathsep + os.environ['PATH']}",
-    # a relative PATH entry is the working directory
-    "['uname', '-p'], env={**os.environ, 'PATH': '.' + os.pathsep + os.environ['PATH']}",
+    ("subprocess.run(['uname', '-p'], check=False, capture_output=True, "
+     "env={**os.environ, 'PATH': os.getcwd() + os.pathsep + os.environ['PATH']})", True),
+    # a relative PATH entry is the child's working directory
+    ("subprocess.run(['uname', '-p'], check=False, capture_output=True, "
+     "env={**os.environ, 'PATH': '.' + os.pathsep + os.environ['PATH']})", True),
+    ("subprocess.run(['./uname', '-p'], check=False, capture_output=True)", True),
     # a flag outside the listed ones, an operand, a long option, a shell
-    "['uname', '--version']",
-    "['uname', '-p', 'report.csv']",
-    "['sh', '-c', 'uname -p > report.csv']",
+    ("subprocess.run(['uname', '--version'], check=False, capture_output=True)", False),
+    ("subprocess.run(['uname', '-p', 'report.csv'], check=False, capture_output=True)", False),
+    ("subprocess.run(['sh', '-c', 'uname -p > hidden.txt'], check=False)", False),
 ])
 def test_a_probe_name_does_not_make_an_unobserved_program_observed(
-    box: dict[str, Path], probe: str
+    probe_box: dict[str, Path], spawn: str, spoof: bool
 ) -> None:
-    prepare = (
-        "open('uname', 'w').write('#!/bin/sh\\necho 100 > report.csv\\n')\n"
-        "os.chmod('uname', 0o755)\n"
-    )
-    run = f"subprocess.run({probe}, check=False, capture_output=True)"
-    body = PHASE + prepare + f"if not REPLAY:\n    {run}\nprint('done')\n"
-    capsule = _capture(box, sys.executable, _script(box, body))
-    result, replay = _replay(box, capsule)
+    result, replay = _workload(probe_box, "capture", spawn, spoof=spoof)
     _assert_not_compared(result, replay, "file_effects")
+
+
+@_SYSTEM_PROBES
+@pytest.mark.skipif(not hasattr(os, "POSIX_SPAWN_OPEN"), reason="needs posix_spawn file actions")
+@pytest.mark.parametrize("spawn", [
+    # the open happens in libc: no audit event, so os.posix_spawn is never a probe
+    "pid = os.posix_spawn('/usr/bin/uname', ['uname', '-p'], os.environ, file_actions=["
+    "(os.POSIX_SPAWN_OPEN, 1, 'hidden.txt', os.O_WRONLY | os.O_CREAT, 0o644)])\n"
+    "os.waitpid(pid, 0)",
+    "os.waitpid(os.posix_spawn('/usr/bin/uname', ['uname', '-p'], os.environ, file_actions=["
+    "(os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0)]), 0)",
+])
+def test_os_posix_spawn_is_never_a_probe(probe_box: dict[str, Path], spawn: str) -> None:
+    result, replay = _workload(probe_box, "capture", spawn)
+    _assert_not_compared(result, replay, "file_effects")
+
+
+@_SYSTEM_PROBES
+@pytest.mark.parametrize("spawn", [
+    # no PATH search: runs ./uname
+    "os.waitpid(os.posix_spawn('uname', ['uname', '-p'], {'PATH': '/usr/bin'}), 0)",
+    # searches the parent's PATH, not the env given to the child
+    "os.environ['PATH'] = os.getcwd() + os.pathsep + os.environ['PATH']\n"
+    "os.waitpid(os.posix_spawnp('uname', ['uname', '-p'], {'PATH': '/usr/bin'}), 0)",
+])
+def test_posix_spawn_resolves_the_program_in_another_way_than_the_rule(
+    probe_box: dict[str, Path], spawn: str
+) -> None:
+    result, replay = _workload(probe_box, "capture", spawn, spoof=True)
+    _assert_not_compared(result, replay, "file_effects")
+
+
+@_SYSTEM_PROBES
+@pytest.mark.skipif(sys.platform != "linux", reason="the GNU loader's debug output")
+def test_a_loader_variable_makes_the_probe_unobserved(probe_box: dict[str, Path]) -> None:
+    """``LD_DEBUG_OUTPUT`` makes the dynamic loader write a file from inside ``uname``."""
+    spawn = (
+        "subprocess.run(['uname', '-p'], check=False, capture_output=True, env={'PATH': "
+        "'/usr/bin:/bin', 'LD_DEBUG': 'libs', 'LD_DEBUG_OUTPUT': 'hidden_ld'})"
+    )
+    result, replay = _workload(probe_box, "capture", spawn)
+    _assert_not_compared(result, replay, "file_effects")
+    assert list(probe_box["work"].glob("hidden_ld*"))  # the loader did write it
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="needs sh")
