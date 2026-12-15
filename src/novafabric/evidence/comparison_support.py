@@ -12,7 +12,10 @@ deciding the verdict (``ADVISORY_CHECKS``) may differ, and a check that could no
 (``equal`` is ``None``, such as an unrecorded file-effects record) does not count against
 the verdict. ``exact`` never qualifies: exact mode re-executes nothing.
 
-The check list is read as recorded and the signer vouches for it; nothing here re-derives it.
+The check list is an assertion by the signing process, read as recorded: nothing here
+re-derives it from the capsules, so a caller that signs a hand-written block is vouching for
+it with its own key. It is evidence of what the signer says its replay compared, not a
+measurement a verifier can repeat.
 Both shapes a check can have are read: the row ``[name, equal, recorded, replayed]`` the
 signed record stores and the mapping a replay result carries.
 """
