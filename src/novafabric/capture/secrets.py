@@ -4,6 +4,7 @@ import bisect
 import codecs
 import functools
 import hashlib
+import heapq
 import hmac
 import itertools
 import json
@@ -482,14 +483,24 @@ def _run_spans(
     tell a key from words that the movement set apart.
     """
     for run in re.finditer(f"{token_class}{{{length},}}", view.text):
-        moves = view.moves_between(*run.span()) if shape_only else []
+        moves = list(view.moves_between(*run.span())) if shape_only else []
         for start, end in itertools.pairwise([run.start(), *moves, run.end()]):
             if end - start < length:
                 continue
-            points = {start, end, _after_escape(view.text, start), *view.seams_between(start, end)}
-            for at in sorted(points):
-                if at + length in points and body.fullmatch(view.text, at, at + length):
-                    yield at, at + length
+            edges = {start, end, _after_escape(view.text, start)}
+            # Not a set of every seam: a text of back-to-back sequences has one per few bytes.
+            candidates = heapq.merge(sorted(edges), view.seams_between(start, end))
+            last = -1
+            for at in candidates:
+                if at + length > end:
+                    break
+                if at == last:
+                    continue
+                last = at
+                far = at + length
+                is_end = far in edges or (start < far < end and view.is_seam(far))
+                if is_end and body.fullmatch(view.text, at, far):
+                    yield at, far
 
 
 #: How far back from a match's end a swallowed token can start.

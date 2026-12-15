@@ -27,7 +27,9 @@ letter.
 
 from __future__ import annotations
 
+import io
 import re
+from array import array
 from bisect import bisect_left, bisect_right
 
 # A run of backslashes is bounded, not `\\+`: an unbounded one is quadratic on a
@@ -70,49 +72,54 @@ _SEQUENCE_RE = re.compile(
 
 
 class View:
-    """*text* without its control sequences."""
+    """*text* without its control sequences.
+
+    The bookkeeping is kept in packed arrays: a text of control sequences back to
+    back has one seam per few bytes, and a Python int and a list slot each cost
+    more than the bytes they stand for.
+    """
 
     def __init__(self, text: str) -> None:
-        pieces: list[str] = []
+        out = io.StringIO()
         #: View offsets at which something was removed, ascending.
-        self.seams: list[int] = []
+        self.seams = array("q")
         #: The seams where a cursor movement was removed, ascending.
-        self._moves: list[int] = []
-        self._view_starts: list[int] = []
-        self._text_starts: list[int] = []
-        self._short_starts: list[int] = []
-        self._short_ends: list[int] = []
+        self._moves = array("q")
+        self._view_starts = array("q")
+        self._text_starts = array("q")
+        self._short_starts = array("q")
+        self._short_ends = array("q")
         position = length = 0
         for match in _SEQUENCE_RE.finditer(text):
             start = match.start()
             if start > position:
-                pieces.append(text[position:start])
+                out.write(text[position:start])
                 self._view_starts.append(length)
                 self._text_starts.append(position)
                 length += start - position
             if not self.seams or self.seams[-1] != length:
                 self.seams.append(length)
             position = match.end()
-            if match.group("move") is not None and self._moves[-1:] != [length]:
+            if match.group("move") is not None and (not self._moves or self._moves[-1] != length):
                 self._moves.append(length)
             if match.lastgroup == "short":
                 self._short_starts.append(start)
                 self._short_ends.append(position)
         if position < len(text):
-            pieces.append(text[position:])
+            out.write(text[position:])
             self._view_starts.append(length)
             self._text_starts.append(position)
-        self.text = "".join(pieces) if self.seams else text
-        self._seam_set = frozenset(self.seams)
+        self.text = out.getvalue() if self.seams else text
 
     def is_seam(self, offset: int) -> bool:
-        return offset in self._seam_set
+        index = bisect_left(self.seams, offset)
+        return index < len(self.seams) and self.seams[index] == offset
 
-    def seams_between(self, start: int, end: int) -> list[int]:
+    def seams_between(self, start: int, end: int) -> array[int]:
         """The seams strictly inside ``(start, end)``."""
         return self.seams[bisect_right(self.seams, start) : bisect_left(self.seams, end)]
 
-    def moves_between(self, start: int, end: int) -> list[int]:
+    def moves_between(self, start: int, end: int) -> array[int]:
         """The cursor movements strictly inside ``(start, end)``."""
         return self._moves[bisect_right(self._moves, start) : bisect_left(self._moves, end)]
 
