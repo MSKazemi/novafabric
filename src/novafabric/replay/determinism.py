@@ -33,11 +33,11 @@ narrower, earlier question *"was the original run's **sampling** regime one wher
 a replay could be expected to match?"*, from the capsule alone, with **no replay
 required**. The classifier only asks that a temperature be recorded and shared;
 this module also judges its *value* (a pinned ``temperature=1.2`` is
-``not-eligible`` here, while the classifier still lets it reach ``BIT_EXACT`` on
-an exact match, as the schema's "non-zero, unpinned" wording allows).
+``not-eligible`` here, while the classifier gives ``BIT_EXACT`` to a measured equal
+pair under such a pin, as the schema's "non-zero, unpinned" wording allows).
 
-The two are complementary, not rivals, and they are deliberately kept apart.
-``verdict_for()`` is untouched.
+The two are complementary, not rivals, and they are deliberately kept apart. This
+module does not change ``verdict_for()``.
 
 Three properties shape the design:
 

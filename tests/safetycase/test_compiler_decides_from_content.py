@@ -202,7 +202,7 @@ def test_a_replay_signed_by_the_trusted_key_is_supported(tmp_path: Path) -> None
 
 
 def test_a_legacy_exact_replay_signed_by_the_trusted_key_is_not_support(tmp_path: Path) -> None:
-    """The signature verifies and the record is read, but an eligibility-only ``exact`` is no
+    """The signature verifies and the record is read, but an ``exact`` with no comparison is no
     equivalence evidence: the gate is the resolver, not signature verification."""
     cap = _capsule(tmp_path)
     pub = _signed_replay(cap, tmp_path / "k", legacy_exact=True)

@@ -260,11 +260,12 @@ def evidence_attest_replay_cmd(
 ) -> None:
     """Replay the run and emit a signed re-performance attestation.
 
-    Signs the replay mode, verdict and a digest of the replay result (status, exit code
-    and mocked-call count fields). It does not compare outputs with the original run, and
-    the forensic, exact and semantic checks execute nothing. ``--certify`` and
-    ``--anchor`` (ADR-0094, experimental) are additive: without them the
-    behavior is unchanged, including exit 2 on mismatch.
+    Signs the replay mode, a verdict and a digest of the replay result (status, exit code,
+    mocked-call counts and, for a ``mocked`` replay, its fidelity comparison). The verdict is
+    ``semantic-match`` or ``mismatch`` only when a ``mocked`` replay compared the replay with
+    the recording, and ``not-compared`` otherwise (the forensic, exact and semantic checks
+    execute nothing). Exit 2 on ``mismatch``. ``--certify`` and ``--anchor`` (ADR-0094,
+    experimental) add output; they do not change the verdict or the exit code.
 
     ``--mode exact`` re-executes nothing: it attests whether the recorded run
     meets the exact-replay preconditions, and refuses (exit 1, nothing signed)

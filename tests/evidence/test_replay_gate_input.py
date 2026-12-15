@@ -135,7 +135,7 @@ def test_a_genuine_measured_certificate_is_verified_on_both_counts(
 
 
 def test_a_legacy_certificate_still_verifies_but_has_no_comparison_evidence() -> None:
-    envelope = json.loads((_LEGACY / "legacy-bit-exact-eligibility-only.intoto.json").read_text())
+    envelope = json.loads((_LEGACY / "certificate-bit-exact-no-comparison.intoto.json").read_text())
     pem = (_LEGACY / "legacy-signer-public.pem").read_bytes()
     policy_input = build_replay_gate_input(envelope, certificate_public_keys=[pem], user="ci")
     evidence = _evidence(policy_input)
@@ -183,10 +183,10 @@ def test_a_fabricated_comparison_signed_by_a_cooperating_signer_is_not_verified(
     # every field filled in, signed with a valid key, but the digests are invented
     original, replay = capsule_pair(tmp_path, replay_stdout=b"answer: 41\n")
     real = measure_comparison(original, replay)
-    forged = real.model_copy(
+    altered = real.model_copy(
         update={"original_outcome_digest": "ab" * 32, "replay_outcome_digest": "ab" * 32}
     )
-    certificate = _certificate("BIT_EXACT", original=original, comparison=forged)
+    certificate = _certificate("BIT_EXACT", original=original, comparison=altered)
     envelope = _signed_directly(certificate, maker.signer)
     evidence = _evidence(_build(envelope, maker, original_capsule=original, replay_capsule=replay))
     assert evidence["signature_verified"] is True
@@ -312,7 +312,7 @@ def test_the_gate_allows_a_genuine_measured_certificate(tmp_path: Path, maker: _
 @needs_opa
 @real_opa
 def test_the_gate_refuses_a_legacy_bit_exact_certificate() -> None:
-    envelope = json.loads((_LEGACY / "legacy-bit-exact-eligibility-only.intoto.json").read_text())
+    envelope = json.loads((_LEGACY / "certificate-bit-exact-no-comparison.intoto.json").read_text())
     pem = (_LEGACY / "legacy-signer-public.pem").read_bytes()
     decision = OpaEngine().evaluate(
         build_replay_gate_input(envelope, certificate_public_keys=[pem], user="ci")
@@ -323,15 +323,15 @@ def test_the_gate_refuses_a_legacy_bit_exact_certificate() -> None:
 
 @needs_opa
 @real_opa
-def test_the_gate_refuses_a_forged_comparison_and_a_bad_signature(
+def test_the_gate_refuses_an_altered_comparison_and_a_bad_signature(
     tmp_path: Path, maker: _Keys, checker: _Keys
 ) -> None:
     original, replay = capsule_pair(tmp_path, replay_stdout=b"answer: 41\n")
-    forged = measure_comparison(original, replay).model_copy(
+    altered = measure_comparison(original, replay).model_copy(
         update={"original_outcome_digest": "ab" * 32, "replay_outcome_digest": "ab" * 32}
     )
     envelope = _signed_directly(
-        _certificate("BIT_EXACT", original=original, comparison=forged), maker.signer
+        _certificate("BIT_EXACT", original=original, comparison=altered), maker.signer
     )
     engine = OpaEngine()
     assert not engine.evaluate(

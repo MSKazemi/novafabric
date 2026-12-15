@@ -73,6 +73,7 @@ class _FakeEngine:
     """Replay-engine stand-in — returns a canned :class:`ReplayResult`."""
 
     status = "success"
+    fidelity: dict | None = None
 
     def __init__(self, *, capsule_dir: Path, flags: object, base_dir: Path) -> None:
         self._capsule_dir = capsule_dir
@@ -92,6 +93,7 @@ class _FakeEngine:
             # The real engine always reports eligibility in exact mode; the
             # attestation refuses an exact verdict without it.
             exact_eligible=True if self._mode == "exact" else None,
+            fidelity=self.fidelity,
         )
 
 
@@ -210,6 +212,47 @@ def test_certify_on_mismatch_still_exits_2_with_certificate(
     cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
     assert cert["match"] == "mismatch"
     assert cert["determinism_class"] == "NON_DETERMINISTIC"
+
+
+def test_a_diverged_mocked_replay_signs_mismatch_and_exits_2(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    fake_engine.fidelity = {
+        "verdict": "diverged",
+        "checks": [{"name": "exit_code", "equal": False, "recorded": 0, "replayed": 1}],
+    }
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out)
+    assert res.exit_code == 2, res.output
+    assert _predicate_of(out)["match"] == "mismatch"
+
+
+def test_a_faithful_mocked_replay_signs_its_comparison_and_certifies(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    from _fidelity_blocks import real_faithful_block
+
+    fake_engine.fidelity = real_faithful_block()
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path, pinned=True), keys[0], out, "--certify")
+    assert res.exit_code == 0, res.output
+    base = _predicate_of(out)
+    assert base["match"] == "semantic-match"
+    assert base["fidelity"]["verdict"] == "faithful"
+    cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
+    assert cert["match"] == "semantic-match"
+    assert cert["fidelity"] == base["fidelity"]
+    assert cert["determinism_class"] == "NON_DETERMINISTIC"
+
+
+def test_a_faithful_mocked_replay_with_no_agreeing_checks_signs_not_compared(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    fake_engine.fidelity = {"verdict": "faithful", "checks": []}
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out)
+    assert res.exit_code == 0, res.output
+    assert _predicate_of(out)["match"] == "not-compared"
 
 
 # --- --anchor --------------------------------------------------------------

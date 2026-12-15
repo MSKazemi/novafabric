@@ -20,7 +20,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   `NON_DETERMINISTIC` (no determinism guarantee established) with the reasons. A replay's `match`
   is `semantic-match` or `mismatch` only when a comparison ran (a `mocked` replay's fidelity
   check); otherwise it is the new value `not-compared`, added to `schemas/replay-attestation.schema.json`
-  with an optional `comparison` block. The re-performance attestation records the fidelity checks a `semantic-match` rests on in an optional `fidelity` field. The safety-case compiler counts a `match` of `exact` or `semantic-match` as support only when the record carries that comparison, and counts `not-compared` or a match without one as unknown. The
+  with an optional `comparison` block. The re-performance attestation records the fidelity checks a `semantic-match` rests on in an optional `fidelity` field. `sign_reperformance` and `attest_replay` sign a `match` of `exact` or `semantic-match` only with that comparison, and the safety-case compiler counts one as support only under the same rule (a match without it, and `not-compared`, count as unknown). A measured `BIT_EXACT` comparison also needs recorded output, verifying capsule seals and bounded reads. The `replay_attestation` policy action is not allowed by the engine used when no `opa` is installed, and `/api/policy/check` refuses verification facts typed into the request for that action. The
   `replay_attestation` policy gate allows measured equivalence only with verified comparison
   evidence, and a verified approval exception from a different key is reported as an exception.
   Records signed earlier parse, validate and verify as before.

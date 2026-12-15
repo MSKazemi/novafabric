@@ -4,7 +4,6 @@ import uuid
 
 from ._models import PolicyDecision, PolicyInput
 
-
 #: Actions that are never allowed without a policy engine: the gate is what makes them
 #: evidence-backed, so an engine that checks nothing cannot stand in for it.
 FAIL_CLOSED_ACTIONS: frozenset[str] = frozenset({"replay_attestation"})

@@ -1,16 +1,14 @@
 """A determinism certificate claims what was *measured*, never what was merely eligible.
 
-``nova evidence attest-replay --mode exact`` re-executes nothing: it checks the
-recorded run's preconditions. The ADR-0094 B certificate used to turn that
-eligibility verdict into ``BIT_EXACT`` by feeding two invented sentinel digests
-into the classifier, and the CLI signed it. These tests pin the corrected rule:
+``nova evidence attest-replay --mode exact`` re-executes nothing: it checks the recorded
+run's preconditions. The required behaviour:
 
-- ``BIT_EXACT`` needs a **measured digest pair** (the original run's outcome digest
-  and the replay's, from an execution that actually ran), equal, with every
-  required pin concrete;
+- ``BIT_EXACT`` needs a **measured digest pair** (the original run's outcome digest and
+  the replay's, from an execution that actually ran), equal, with every required pin
+  concrete;
 - ``BOUNDED_EQUIVALENT`` needs a **measured metric** within its threshold;
-- anything else is ``NON_DETERMINISTIC`` -- the downgrade the ADR already defines --
-  and the signer refuses to sign a stronger claim than the evidence backs;
+- anything else is ``NON_DETERMINISTIC`` -- the downgrade the ADR defines -- and the
+  signer refuses to sign a stronger claim than the evidence backs;
 - certificates signed before this rule still parse, validate and verify.
 """
 
@@ -313,9 +311,9 @@ def test_a_fabricated_comparison_with_every_field_filled_in_is_refused(
     # identities, capsule digests, scope and method are all copied from the real pair, but
     # the digests are invented: still not what the capsules measure
     cert, original, replay = _derived_cert(tmp_path)
-    forged = _tamper(cert, original_outcome_digest="ab" * 32, replay_outcome_digest="ab" * 32)
+    altered = _tamper(cert, original_outcome_digest="ab" * 32, replay_outcome_digest="ab" * 32)
     with pytest.raises(UnsupportedEquivalenceError, match="not what the capsules measure"):
-        attest_replay(forged, signer, original_capsule=original, replay_capsule=replay)
+        attest_replay(altered, signer, original_capsule=original, replay_capsule=replay)
 
 
 def test_a_comparison_without_identities_is_refused(tmp_path: Path, signer: LocalSigner) -> None:
@@ -540,7 +538,7 @@ def test_certify_on_an_eligible_exact_run_signs_no_equivalence_class(
 
 
 def test_a_certificate_signed_before_the_rule_still_verifies_and_parses() -> None:
-    envelope = json.loads((_LEGACY / "legacy-bit-exact-eligibility-only.intoto.json").read_text())
+    envelope = json.loads((_LEGACY / "certificate-bit-exact-no-comparison.intoto.json").read_text())
     public_pem = (_LEGACY / "legacy-signer-public.pem").read_bytes()
     statement = dsse_verify(envelope, lambda pae, sig: verify_with_pem(public_pem, pae, sig))
     predicate = statement["predicate"]
