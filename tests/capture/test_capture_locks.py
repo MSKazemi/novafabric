@@ -201,6 +201,12 @@ def _abandon(box: list[Any]) -> None:
     cycle.append(cycle)
 
 
+#: A collection that hangs is told from a slow one by this, not by how long it took: it is
+#: far above what a collection takes on a loaded machine (about 8 s with 10 million live objects
+#: and 3 busy processes per core) and far below the test timeout.
+_COLLECTION_BACKSTOP = 30.0
+
+
 @pytest.mark.parametrize("kind", list(_KINDS))
 @pytest.mark.parametrize("region", list(_REGIONS))
 def test_a_collection_inside_a_capture_lock_waits_for_nothing(
@@ -211,6 +217,22 @@ def test_a_collection_inside_a_capture_lock_waits_for_nothing(
     rest = [lock for name, get in _REGIONS.items()
             if (lock := get(mine, theirs)) is not target]
     inside, others_taken, done = threading.Event(), threading.Event(), threading.Event()
+    # What the collecting thread's own acquisitions of a capture lock came to. Time does not
+    # tell a finaliser that waited from a collection that was slow (a collection walks every
+    # live object, and a loaded machine stretches it), so the locks keep count: every other
+    # lock is held until this thread lets go, so a finaliser that waits can only give up.
+    collecting: set[int] = set()
+    gave_up: list[str] = []
+    real_acquire = _locks.CaptureLock.acquire
+
+    def counting_acquire(self: Any, blocking: bool = True, timeout: float = -1) -> bool:
+        held = real_acquire(self, blocking, timeout)
+        if blocking and not held and threading.get_ident() in collecting:
+            gave_up.append(f"{timeout:g}")
+        return held
+
+    monkeypatch.setattr(_locks.CaptureLock, "acquire", counting_acquire)
+    monkeypatch.setattr(_locks, "WAIT_S", 0.5)  # a finaliser that does wait fails fast
 
     def everyone_else() -> None:
         """Holds every other capture lock and waits for this one: the full cycle."""
@@ -223,6 +245,7 @@ def test_a_collection_inside_a_capture_lock_waits_for_nothing(
             lock.release()
 
     def collect_while_holding() -> None:
+        collecting.add(threading.get_ident())
         with target:
             inside.set()
             others_taken.wait(_TIMEOUT)
@@ -234,10 +257,11 @@ def test_a_collection_inside_a_capture_lock_waits_for_nothing(
                for f in (everyone_else, collect_while_holding)]
     for thread in threads:
         thread.start()
-    returned = done.wait(3.0)
+    returned = done.wait(_COLLECTION_BACKSTOP)  # only to fail a hang, never to judge speed
     for thread in threads:
         thread.join(_TIMEOUT)
-    assert returned, "a finaliser waited for a capture lock"
+    assert returned, "a collection inside a capture lock did not come back"
+    assert gave_up == [], "a finaliser waited for a capture lock until it gave up"
     assert not any(t.is_alive() for t in threads)
     assert _locks.drain_deferred(_TIMEOUT)
 
