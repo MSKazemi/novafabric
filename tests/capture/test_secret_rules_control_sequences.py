@@ -1,5 +1,7 @@
 """The secret rules see through terminal control sequences.
 
+``capture/_control_sequences.py`` lists the forms that are and are not covered.
+
 Coloured and cursor-driven output puts escape sequences before, after and inside
 a token. Each sample below marked with a tool name is output of that tool, with a
 synthetic credential. A redacted text must no longer show any part of the value,
@@ -375,6 +377,9 @@ _SEQUENCES = [
 ]
 
 
+_SHAPE_ONLY = {"cohere-api-key", "together-api-key", "mistral-api-key"}
+
+
 def test_every_rule_through_every_sequence() -> None:
     from novafabric.capture.secrets import _RULES
 
@@ -383,6 +388,8 @@ def test_every_rule_through_every_sequence() -> None:
     for rule_id, (context, value) in _SAMPLES.items():
         tail = "@h/0" if rule_id == "url-password" else ""
         for sequence in _SEQUENCES:
+            # A shape-only key is not joined across a cursor movement.
+            parted = rule_id in _SHAPE_ONLY and sequence == "\x1b[5C"
             texts = [
                 "x " + context + sequence + value + tail + " z",
                 "x " + context + value + sequence + tail + " z",
@@ -395,7 +402,7 @@ def test_every_rule_through_every_sequence() -> None:
                 + sequence.join(value[i : i + 3] for i in range(0, len(value), 3))
                 + tail + " z",
             ]
-            for text in texts:
+            for text in texts[:2] if parted else texts:
                 written_forms = [
                     (text, lambda s: s),
                     (json.dumps(text), json.loads),
@@ -473,3 +480,23 @@ def test_unterminated_title_over_continued_lines_is_quick(text: str) -> None:
     start = time.perf_counter()
     redact_secrets_in_text(text)
     assert time.perf_counter() - start < 5
+
+
+@pytest.mark.parametrize("move", ["\x1b[1C", "\x1b[2D", "\x1b[21G", "\x1b[7;1H", "\x1b[3;9f"])
+def test_words_placed_by_cursor_movement_are_not_one_token(move: str) -> None:
+    text = move.join(["capture", "writes", "the", "output", "of", "each", "tool"] * 30)
+    for written in (text, json.dumps(text)):
+        assert redact_secrets_in_text(written) == written
+        assert scan_text_rule_ids(written) == []
+    # Two words that together have exactly the length of a shape-only key.
+    for length in (32, 40):
+        pair = ALNUM40[: length // 2] + move + ALNUM40[: length // 2]
+        assert redact_secrets_in_text(pair) == pair
+
+
+@pytest.mark.parametrize("value", [ALNUM40, ALNUM32, HEX64], ids=["cohere", "mistral", "together"])
+def test_cursor_movement_ends_a_shape_only_token(value: str) -> None:
+    split = value[:9] + "\x1b[1m" + value[9:]
+    out = redact_secrets_in_text("key\x1b[1C" + split + "\x1b[20Gnext")
+    _assert_gone(value, out)
+    assert out.startswith("key\x1b[1C[REDACTED:") and out.endswith("\x1b[20Gnext")

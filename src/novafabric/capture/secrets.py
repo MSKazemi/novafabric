@@ -5,6 +5,7 @@ import codecs
 import functools
 import hashlib
 import hmac
+import itertools
 import json
 import logging
 import os
@@ -144,20 +145,20 @@ _RULES: list[dict[str, Any]] = [
     # probability that one is all lowercase hex is (16/62)^40 ~ 1e-24, so the
     # recall cost is not measurable. Same reasoning as ADR-0125 below.
     {"id": "cohere-api-key", "severity": "high",
-     "token": ("[A-Za-z0-9]", 40), "body": re.compile(_COHERE),
+     "token": ("[A-Za-z0-9]", 40), "body": re.compile(_COHERE), "shape_only": True,
      "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _COHERE + r"(?![A-Za-z0-9])")},
     # False-positive guard (pack 0.2.1, ADR-0125): a bare 64-hex string that is
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
     {"id": "together-api-key", "severity": "high",
-     "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER),
+     "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER), "shape_only": True,
      "pattern": re.compile(_not_inside("[0-9a-f]") + _TOGETHER + r"(?![0-9a-f])")},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
     {"id": "mistral-api-key", "severity": "high",
-     "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL),
+     "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL), "shape_only": True,
      "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _MISTRAL + r"(?![A-Za-z0-9])")},
     # ADR-0261. This rule previously matched a bare UUID. A Pinecone legacy key
     # IS a UUID and a NovaFabric run id IS a UUID: they are structurally
@@ -242,7 +243,7 @@ ARTIFACT_SCAN_DIRS: list[tuple[str, str]] = [
 MAX_ARTIFACT_SCAN_BYTES = 64 * 1024 * 1024
 
 # ADR-0009: binaries are scanned via string extraction (ASCII runs >= 8 chars).
-# The control bytes of terminal sequences do not end a run.
+# ESC, BEL and the two shift bytes do not end a run, so a sequence stays in it.
 _BINARY_STRING_RE = re.compile(rb"[\x07\x0e\x0f\x1b\x20-\x7e]{8,}")
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
@@ -472,16 +473,23 @@ def _secret_span(rule: dict[str, Any], m: re.Match[str]) -> tuple[int, str]:
 _Match = tuple[int, int, dict[str, Any], str]
 
 
-def _run_spans(view: View, token_class: str, length: int, body: re.Pattern[str]) -> Iterator[
-    tuple[int, int]
-]:
-    """Tokens of *length* whose two ends are each a run edge or a removal."""
+def _run_spans(
+    view: View, token_class: str, length: int, body: re.Pattern[str], *, shape_only: bool
+) -> Iterator[tuple[int, int]]:
+    """Tokens of *length* whose two ends are each a run edge or a removal.
+
+    For a *shape_only* rule a cursor movement ends the run: it has no prefix to
+    tell a key from words that the movement set apart.
+    """
     for run in re.finditer(f"{token_class}{{{length},}}", view.text):
-        start, end = run.span()
-        points = {start, end, _after_escape(view.text, start), *view.seams_between(start, end)}
-        for at in sorted(points):
-            if at + length in points and body.fullmatch(view.text, at, at + length):
-                yield at, at + length
+        moves = view.moves_between(*run.span()) if shape_only else []
+        for start, end in itertools.pairwise([run.start(), *moves, run.end()]):
+            if end - start < length:
+                continue
+            points = {start, end, _after_escape(view.text, start), *view.seams_between(start, end)}
+            for at in sorted(points):
+                if at + length in points and body.fullmatch(view.text, at, at + length):
+                    yield at, at + length
 
 
 #: How far back from a match's end a swallowed token can start.
@@ -516,11 +524,13 @@ def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int]]:
     """Secret spans of one rule in the view, in view offsets."""
     text = view.text
     group = int(rule.get("secret_group", 0))
+    shape_only = bool(rule.get("shape_only"))
     for m in _joined_matches(rule["pattern"], view):
-        yield _after_escape(text, m.start(group)), m.end(group)
+        if not (shape_only and view.moves_between(*m.span())):
+            yield _after_escape(text, m.start(group)), m.end(group)
     if "token" in rule:
         token_class, length = rule["token"]
-        yield from _run_spans(view, token_class, length, rule["body"])
+        yield from _run_spans(view, token_class, length, rule["body"], shape_only=shape_only)
     elif "after" in rule:  # anchored by its context; the end is the boundary
         for m in rule["body"].finditer(text):
             end = m.end(group)
