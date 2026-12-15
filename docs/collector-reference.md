@@ -109,11 +109,14 @@ the spool forwarder or `libnovaspool`. The `collector-ci` workflow builds the sa
 record to a NATS JetStream stream. Source: `collector/cmd/novafabric-spool-forwarder`.
 
 ```bash
-# On an HPC compute node: 127.0.0.1:4222 is the leaf node, the stream is the hub's
-novafabric-spool-forwarder --spool /var/spool/novafabric
+# On an HPC compute node: 127.0.0.1:4222 is the leaf node, the stream is the hub's.
+# The password is in the URL, so it goes in the environment (deploy/hpc/README.md §2d).
+export NOVA_NATS_URL="tls://nova-forwarder:$NOVA_LEAF_PASSWORD@127.0.0.1:4222"
+novafabric-spool-forwarder --spool /var/spool/novafabric --nats-ca /etc/nats/tls/local.crt
 
-# A single NATS server that is itself the destination
-novafabric-spool-forwarder --spool /var/spool/novafabric --create-stream
+# A single NATS server with TLS that is itself the destination
+novafabric-spool-forwarder --spool /var/spool/novafabric --create-stream \
+  --nats tls://nats.example:4222 --nats-ca ca.crt
 ```
 
 Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
@@ -121,7 +124,8 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | Flag | Default | Env var | Description |
 |---|---|---|---|
 | `--spool DIR` | — (required) | `NOVAFABRIC_SPOOL_DIR` | Spool directory to drain. Created (mode 0750) if missing |
-| `--nats URL` | `nats://127.0.0.1:4222` | `NOVA_NATS_URL` | NATS server URL |
+| `--nats URL` | `tls://127.0.0.1:4222` | `NOVA_NATS_URL` | NATS server URL; `tls://` only. A URL with a user, password or token is accepted from the variable and refused on the command line |
+| `--nats-ca FILE` | the system's CA certificates | `NOVAFABRIC_SPOOL_NATS_CA` | PEM file the server's certificate is verified against |
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream that must acknowledge each event |
 | `--hub-domain D` | `nova-hub` (empty with `--create-stream`) | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | JetStream domain the acknowledgement must name; `nova-hub` is what the HPC hub reference config declares. `--hub-domain=` turns the check off, which is safe only when `--nats` is the server that holds the stream |
 | `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create or update `--stream` at start to cover `<subject-prefix>.>`. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received |
@@ -135,9 +139,11 @@ the flags are parsed, before the spool is opened or NATS is contacted, with exit
 
 A flag given on the command line overrides its environment variable.
 
-The forwarder connects with the URL only: it has no option for an NKey or a client certificate
-(a private CA can be trusted through `SSL_CERT_FILE`, and a user and password can be given in
-the URL; the forwarder does not log them). It cannot use the client port of the HPC hub
+The server URL must start with `tls://` (each one, in a comma-separated list), and the server's
+certificate must verify, before the forwarder sends it a password or an event. This matters on a
+compute node, where any user can listen on the leaf node's port while the leaf is down. The
+forwarder has no option for an NKey or a client certificate; a user and password go in
+`NOVA_NATS_URL`, and it does not log them. It cannot use the client port of the HPC hub
 reference config ([`deploy/hpc`](../deploy/hpc/README.md)); on a compute node it publishes to
 the local leaf node, which relays to the hub.
 
@@ -150,7 +156,9 @@ error (exit `2`).
 directory there (created at start). The forwarder never writes to it, because only a
 spool *write* routes an event to the dead-letter queue. `NOVAFABRIC_HPC_STORAGE` is read by
 the NATS leaf-node code in the same Go package (`collector/internal/hpc`); the forwarder
-never calls that code, so the variable has no effect on it.
+never calls that code, so the variable has no effect on it. The same is true of
+`NOVA_LEAF_PASSWORD`, the leaf node's own setting: the forwarder gets the password in
+`NOVA_NATS_URL`.
 
 **Behaviour.**
 
@@ -181,7 +189,7 @@ never calls that code, so the variable has no effect on it.
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
 | `1` | The spool could not be opened, NATS was unreachable, the stream could not be created (`--create-stream`), a spool read failed, or an event was not acknowledged |
-| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, or an unknown flag |
+| `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
 
 **Files** (in the spool directory):
 

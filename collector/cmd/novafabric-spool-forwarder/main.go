@@ -5,6 +5,10 @@
 // hub that would sign them (novafabric-hpc-hub) is not implemented yet.
 // Maturity: experimental.
 //
+// The server must be a tls:// URL: any user of a compute node can listen on the
+// leaf node's port while the leaf is down, so the leaf proves who it is before it
+// is sent the password or an event.
+//
 // The checkpoint advances only after the destination stream has acknowledged the
 // event. By default that stream is the HPC hub's, reached through the node's leaf
 // node, and the forwarder creates nothing; --create-stream is for a single NATS
@@ -16,7 +20,7 @@
 //
 // Usage:
 //
-//	novafabric-spool-forwarder --spool /var/spool/novafabric --nats nats://127.0.0.1:4222
+//	novafabric-spool-forwarder --spool /var/spool/novafabric --nats-ca /etc/nats/tls/local.crt
 //
 // Run with -h for every flag, environment variable and exit code, or see
 // docs/collector-reference.md.
@@ -32,6 +36,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -54,12 +59,17 @@ signing key; signing at the hub is not implemented yet (novafabric-hpc-hub is a 
 
 Usage:
   novafabric-spool-forwarder --spool DIR [--nats URL] [--stream NAME] [--subject-prefix P]
-                             [--hub-domain D] [--create-stream] [--interval D] [--max-events N]
+                             [--nats-ca FILE] [--hub-domain D] [--create-stream]
+                             [--interval D] [--max-events N]
 
 Each pass reads up to --max-events committed events, publishes each one to
 <subject-prefix>.<run_id> and waits for --stream to acknowledge it, then advances the
 spool checkpoint (DIR/checkpoint.json) and deletes the segment files it has fully
 forwarded. It runs until SIGINT or SIGTERM. Delivery is at least once.
+
+The server must be a tls:// URL, verified against --nats-ca or else the system's CA
+certificates. Put a password in NOVA_NATS_URL: every user of the node can read a
+command line, so --nats refuses one.
 
 By default the stream is the hub's: the forwarder creates nothing, and accepts an
 acknowledgement only from --stream in the JetStream domain --hub-domain. For a single
@@ -73,6 +83,7 @@ const usageFooter = `
 Environment (a flag given on the command line wins):
   NOVAFABRIC_SPOOL_DIR      default for --spool
   NOVA_NATS_URL             default for --nats
+  NOVAFABRIC_SPOOL_NATS_CA  default for --nats-ca
   NOVAFABRIC_SPOOL_STREAM   default for --stream
   NOVAFABRIC_SPOOL_SUBJECT  default for --subject-prefix
   NOVAFABRIC_SPOOL_HUB_DOMAIN     default for --hub-domain
@@ -87,7 +98,7 @@ Exit codes:
      by the stream. The in-flight batch stays in the spool; a restart re-reads it, so
      run this under a supervisor that restarts it
   2  usage error: no spool directory, a zero or negative --interval or --max-events,
-     or an unknown flag
+     a server URL that is not tls://, a password in --nats, or an unknown flag
 
 See docs/collector-reference.md.
 `
@@ -119,6 +130,7 @@ type options struct {
 
 	createStream bool
 	hubDomain    string
+	natsCA       string
 }
 
 // defineFlags registers every flag on fs and returns where their values land
@@ -127,8 +139,8 @@ func defineFlags(fs *flag.FlagSet) *options {
 	o := &options{}
 	fs.StringVar(&o.spoolDir, "spool", os.Getenv("NOVAFABRIC_SPOOL_DIR"),
 		"Spool directory to drain (required; env NOVAFABRIC_SPOOL_DIR). Created if missing")
-	fs.StringVar(&o.natsURL, "nats", envOr("NOVA_NATS_URL", "nats://127.0.0.1:4222"),
-		"NATS server URL (env NOVA_NATS_URL)")
+	fs.StringVar(&o.natsURL, "nats", envOr("NOVA_NATS_URL", "tls://127.0.0.1:4222"),
+		"NATS server URL, tls:// only; no password here (env NOVA_NATS_URL)")
 	// The help, which a usage error prints too, shows defaults: not a password.
 	fs.Lookup("nats").DefValue = forwarder.RedactURL(o.natsURL)
 	fs.StringVar(&o.stream, "stream", envOr("NOVAFABRIC_SPOOL_STREAM", defaultEvidenceStream),
@@ -148,7 +160,29 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.StringVar(&o.hubDomain, "hub-domain", hubDomain,
 		"JetStream domain an acknowledgement must name; empty skips the check. Without this flag or its "+
 			"variable, --create-stream skips it (env NOVAFABRIC_SPOOL_HUB_DOMAIN)")
+	fs.StringVar(&o.natsCA, "nats-ca", os.Getenv("NOVAFABRIC_SPOOL_NATS_CA"),
+		"PEM file the server's certificate is verified against, instead of the system's CA "+
+			"certificates (env NOVAFABRIC_SPOOL_NATS_CA)")
 	return o
+}
+
+// checkServer refuses a server the forwarder cannot authenticate, and a
+// password given where every user of the node can read it. Its errors do not
+// repeat the URL.
+func checkServer(o *options, fs *flag.FlagSet) error {
+	for _, server := range strings.Split(o.natsURL, ",") {
+		if !strings.HasPrefix(strings.TrimSpace(server), "tls://") {
+			return errors.New("the NATS server URL (--nats, NOVA_NATS_URL) must start with tls://: " +
+				"without TLS the server cannot be told from another user's on the same port")
+		}
+	}
+	onCommandLine := false
+	fs.Visit(func(f *flag.Flag) { onCommandLine = onCommandLine || f.Name == "nats" })
+	if onCommandLine && strings.Contains(o.natsURL, "@") {
+		return errors.New("--nats holds a credential, which every user of this node can read; " +
+			"set NOVA_NATS_URL instead")
+	}
+	return nil
 }
 
 // ackDomain is the domain the publisher requires. With --create-stream the
@@ -202,6 +236,10 @@ func run(args []string, stderr io.Writer) int {
 	if err := checkOptions(opts, fs); err != nil {
 		return exitUsage
 	}
+	if err := checkServer(opts, fs); err != nil {
+		slog.Error("invalid options", "error", err)
+		return exitUsage
+	}
 
 	store, err := hpc.NewSpoolStore(opts.spoolDir, spoolSizeBound, nil)
 	if err != nil {
@@ -217,6 +255,7 @@ func run(args []string, stderr io.Writer) int {
 		SubjectPrefix: opts.prefix,
 		Domain:        domain,
 		CreateStream:  opts.createStream,
+		CAFile:        opts.natsCA,
 	})
 	if err != nil {
 		slog.Error("connect NATS JetStream", "error", err)

@@ -41,7 +41,7 @@ func TestDefineFlagsParsesEveryFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	want := options{"/tmp/s", "nats://h:4222", "S", "p", 2 * time.Second, 10, true, "d"}
+	want := options{"/tmp/s", "nats://h:4222", "S", "p", 2 * time.Second, 10, true, "d", ""}
 	if *o != want {
 		t.Fatalf("options = %+v, want %+v", *o, want)
 	}

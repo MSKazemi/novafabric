@@ -183,19 +183,50 @@ keeps no JetStream store.
   node's open connection, and it keeps publishing.
 - With one shared leaf certificate, whoever holds its key can publish events under the
   cluster's subject, for any job or node.
-- A leaf node's local listener is loopback without credentials. Any local user can publish
-  into it, or answer the forwarder with a forged acknowledgement; on shared nodes add an
-  `authorization` block (see the header of `leaf-node.conf.tmpl`).
+- A leaf node's local password and key (§2d). Whoever reads them can read the node's events
+  and answer the forwarder with a forged acknowledgement, which deletes events the hub never
+  got; so can root.
 - One hub with one replica. The stream is as safe as that host's disk; back it up.
 - Firewall rules, encryption of the JetStream store at rest, and rotating the operator key.
 
-### 2d. Run the spool forwarder on compute nodes (experimental)
+### 2d. Run the leaf node and spool forwarder on compute nodes (experimental)
+
+Every user of a compute node can reach `127.0.0.1`, and can listen on it while the leaf node is
+down. So the leaf's local listener requires TLS and a password, and the forwarder dials only
+`tls://`: without the certificate, another user's server on port 4222 receives neither events
+nor the password, and without the password another user cannot read events or answer for the
+hub.
+
+Besides the files in `leaf-node.conf.tmpl`, each node needs its own certificate and password.
+As root, on each node:
+
+```bash
+umask 077
+cd /etc/nats/tls
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 365 -subj "/CN=nova-leaf-local" -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" -addext "keyUsage=critical,keyCertSign,cRLSign,digitalSignature" -keyout local.key -out local.crt
+chmod 644 local.crt
+# Letters, digits, `-` and `_` only, and a letter first: nats-server reads the value as config.
+pw=nf$(openssl rand -hex 32) && {
+  printf 'NOVA_LEAF_PASSWORD=%s\n' "$pw" > /etc/nats/leaf.env
+  printf 'NOVA_NATS_URL=tls://nova-forwarder:%s@127.0.0.1:4222\nNOVAFABRIC_SPOOL_NATS_CA=/etc/nats/tls/local.crt\n' "$pw" > /etc/nats/forwarder.env
+}
+```
+
+Start the leaf node with `NOVA_LEAF_PASSWORD` in its environment (`leaf.env`). nats-server
+refuses to start when the variable is unset, but **an empty value starts a listener that
+accepts an empty password**, so check it before starting, for example with
+`ExecStartPre=/bin/sh -c 'test -n "$NOVA_LEAF_PASSWORD"'` in its systemd unit.
+
+Give `forwarder.env` to the user the forwarder runs as, and to nobody else (`chown`, mode
+`0600`). Keep the URL in the environment: a password on the command line is readable by every
+user of the node, so the forwarder refuses one in `--nats`.
 
 Build `novafabric-spool-forwarder` from `collector/` (see the
 [collector reference](../../docs/collector-reference.md#novafabric-spool-forwarder)) and run it
 on each node that has a spool, beside the leaf node:
 
 ```bash
+set -a; . /etc/nats/forwarder.env; set +a
 novafabric-spool-forwarder --spool /var/spool/novafabric   # leaf on 127.0.0.1:4222
 ```
 
@@ -209,6 +240,7 @@ Description=NovaFabric spool forwarder
 StartLimitIntervalSec=0
 
 [Service]
+EnvironmentFile=/etc/nats/forwarder.env
 ExecStart=/opt/novafabric/bin/novafabric-spool-forwarder --spool /var/spool/novafabric
 Restart=always
 RestartSec=10
@@ -235,8 +267,8 @@ reboot); it is drained when no `*.jsonl` file is left.
   outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
 - An event near 1 MiB exceeds the NATS payload limit once headers are added. It is never
   acknowledged, so the forwarder stops at it and keeps the spool.
-- Not covered: loss of the node's or the hub's disk, and a local user forging acknowledgements
-  on a node without leaf `authorization`.
+- Not covered: loss of the node's or the hub's disk, and a forged acknowledgement from root on
+  the node or from whoever holds its leaf password or key.
 
 ### 2f. Upgrading from the earlier open config
 
@@ -254,8 +286,10 @@ each other. Stop the publishers first; events sent after the backup stay only on
    `--nkey` as in §2c.
 6. A restored stream keeps its old limits. Apply the new ones:
    `nats stream edit <stream> --max-bytes 10GB --discard new --max-age 0 -f`.
-7. Replace the leaf configs (remove any `jetstream` block) and the forwarders together. A new
-   forwarder on an old leaf keeps its spool; an old forwarder on an old leaf still loses events.
+7. On each node, make the local certificate and password (§2d), then replace the leaf config
+   (remove any `jetstream` block) and the forwarder together. A new forwarder on an old leaf keeps
+   its spool, because the old leaf offers no TLS; an old forwarder on an old leaf still loses
+   events.
 
 A stream that is not called `NOVA_EVIDENCE`, such as `nova-mycluster-aggregate` from the earlier
 guide, can keep its name and subject: set `NOVA_HUB_EVIDENCE_SUBJECT` to it and run forwarders

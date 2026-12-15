@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"text/template"
@@ -45,9 +46,23 @@ type LeafConfig struct {
 	HubAddress string
 
 	// TLSDir holds leaf.crt, leaf.key and ca.crt, which authenticate this leaf
-	// to the hub. Defaults to /etc/nats/tls.
+	// to the hub, and local.crt and local.key, with which its local listener
+	// proves itself to this node's forwarder. Defaults to /etc/nats/tls.
 	TLSDir string
 }
+
+// LeafPasswordEnv names the variable that holds the password local clients give
+// the leaf node. It stays out of the config file, which may be on a shared file
+// system; nats-server reads it from the environment it inherits.
+const LeafPasswordEnv = "NOVA_LEAF_PASSWORD"
+
+// leafPassword is what LeafPasswordEnv may hold: long, and read by nats-server's
+// config parser as a string whatever it is (a leading digit can make a number).
+var leafPassword = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]{31,}$`)
+
+// ErrLeafPassword reports a missing or weak leaf node password.
+var ErrLeafPassword = errors.New("hpc leaf: " + LeafPasswordEnv +
+	" must be set to at least 32 letters, digits, '-' or '_', starting with a letter")
 
 // defaultTLSDir is where deploy/hpc puts a node's certificates.
 const defaultTLSDir = "/etc/nats/tls"
@@ -56,7 +71,8 @@ const defaultTLSDir = "/etc/nats/tls"
 // leaf node.  Fields are populated from LeafConfig.
 //
 // Local clients are served on loopback only (nats-server's default is every
-// interface). The connection to the hub is TLS with a client certificate, which
+// interface), over TLS and with a password: every user of the node can reach
+// loopback, and listen on it while the leaf is down. The connection to the hub is TLS with a client certificate, which
 // is how the hub identifies a leaf node; nats-server refuses to start when one of
 // the files is missing.
 const natsConfigTemplate = `# NovaFabric collector — NATS leaf node config
@@ -65,6 +81,15 @@ const natsConfigTemplate = `# NovaFabric collector — NATS leaf node config
 server_name: "nova-leaf-{{.NodeID}}"
 
 listen: "127.0.0.1:4222"
+
+tls {
+  cert_file: "{{.TLSDir}}/local.crt"
+  key_file: "{{.TLSDir}}/local.key"
+}
+
+authorization {
+  users: [ { user: "nova-forwarder", password: $NOVA_LEAF_PASSWORD } ]
+}
 
 leafnodes {
   remotes = [
@@ -213,6 +238,9 @@ func (l *Leaf) writeNATSConfig(cfgPath string) error {
 	hub, err := hubURL(l.cfg.HubAddress)
 	if err != nil {
 		return err
+	}
+	if !leafPassword.MatchString(os.Getenv(LeafPasswordEnv)) {
+		return ErrLeafPassword
 	}
 	f, err := os.OpenFile(cfgPath+".tmp", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {

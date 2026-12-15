@@ -29,6 +29,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   - The hub config declares that domain, keeps its store in `/var/lib/nova-hub` and flushes it
     before acknowledging (`sync_interval: always`, slower than the server default).
   - The leaf node configs have no JetStream. Replace leaf configs and forwarders together.
+  - The leaf node's local listener requires TLS and a password. Each compute node needs its own
+    `local.crt`, `local.key` and `NOVA_LEAF_PASSWORD` (`deploy/hpc/README.md` §2d).
+  - The forwarder dials only `tls://` URLs (default `tls://127.0.0.1:4222`), verifies the server
+    (`--nats-ca`), and refuses a password or token in `--nats`; use `NOVA_NATS_URL`.
   - The guide's evidence subject and stream are now `nova.evidence.>` and `NOVA_EVIDENCE`, the
     forwarder's defaults, and the stream has no age limit.
 
@@ -372,7 +376,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   Anyone who could reach such a hub could read, write to and delete the evidence stream. The config
   now listens on loopback, requires TLS with an NKey for the operator and a client certificate for
   leaf nodes, keeps leaf nodes out of the operator's account, and does not start when a credential
-  is missing. The leaf node configs now listen on loopback too. The wheel, container image, Helm
+  is missing. The leaf node configs now listen on loopback too, and require TLS and a password
+  from local clients, since any user of a compute node can reach loopback or listen on it. The wheel, container image, Helm
   chart and Compose bundle of 0.112.0 do not contain the hub config.
 
   **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2c):

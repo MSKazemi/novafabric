@@ -17,22 +17,39 @@
 #                         how the hub identifies a leaf node. Keep the key readable
 #                         by root only.
 #   /etc/nats/tls/ca.crt  the CA that issued the hub and leaf certificates
+#   /etc/nats/tls/local.crt, /etc/nats/tls/local.key
+#                         this node's own certificate for 127.0.0.1, which the
+#                         forwarder trusts (README section 2d). Keep the key readable
+#                         by the user nats-server runs as, only.
+#   NOVA_LEAF_PASSWORD    in nats-server's environment: a random value of letters,
+#                         digits, - and _, starting with a letter. An EMPTY value
+#                         starts a listener that accepts an empty password: check it
+#                         before starting.
 #
 # A relay with NO JetStream, on purpose. A stream here would acknowledge events
 # the hub has never received, and the node's store ends with the job. Events wait
 # in the forwarder's spool until the hub acknowledges them. Do not add a
 # `jetstream` block.
 #
-# Local clients connect on loopback without credentials: any user on the node can
-# publish into this leaf, and can subscribe and answer a publish with a forged
-# acknowledgement, which makes the forwarder delete events the hub never got. On
-# nodes shared between users, add an `authorization` block here and put the
-# credentials in the forwarder's NOVA_NATS_URL.
+# Every user of the node can reach loopback, and listen on it while the leaf is
+# down. So local clients need a password, or they could read events and answer the
+# forwarder with a forged acknowledgement; and the listener serves TLS, so that the
+# forwarder knows it is the leaf before it sends the password or an event. Do not
+# remove either block.
 
 server_name: "nova-leaf-{{.ClusterID}}-{{.NodeID}}-{{.JobID}}"
 
 # Local clients only. Without this line nats-server listens on every interface.
 listen: "127.0.0.1:4222"
+
+tls {
+  cert_file: "/etc/nats/tls/local.crt"
+  key_file: "/etc/nats/tls/local.key"
+}
+
+authorization {
+  users: [ { user: "nova-forwarder", password: $NOVA_LEAF_PASSWORD } ]
+}
 
 # Leaf node connection to the cluster hub
 leafnodes {

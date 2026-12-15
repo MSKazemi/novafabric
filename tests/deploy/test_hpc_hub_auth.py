@@ -24,6 +24,7 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import shutil
 import socket
 import ssl
@@ -70,7 +71,9 @@ LEAF_USER = "CN=nova-leaf"
 
 def _code(text: str) -> str:
     """The config without comment lines."""
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
+    return "\n".join(
+        line for line in text.splitlines() if not line.lstrip().startswith(("#", "//"))
+    )
 
 
 def _listen_addresses(text: str) -> list[str]:
@@ -96,7 +99,14 @@ def test_the_hub_template_holds_no_shared_secret_and_no_anonymous_user() -> None
     code = _code(HUB_TEMPLATE.read_text())
     assert re.findall(r"nkey\s*:\s*([^\s,}]+)", code) == ["$NOVA_HUB_ADMIN_NKEY"]
     assert re.findall(r'user\s*:\s*"([^"]+)"', code) == [LEAF_USER]
-    for forbidden in ("password", "token", "no_auth_user", "allow_non_tls", "http_port", "monitor_port"):
+    for forbidden in (
+        "password",
+        "token",
+        "no_auth_user",
+        "allow_non_tls",
+        "http_port",
+        "monitor_port",
+    ):
         assert forbidden not in code, forbidden
     assert code.count('cert_file: "/') == 2, "clients and leaf nodes both need TLS"
     assert code.count('key_file: "/') == 2
@@ -104,14 +114,39 @@ def test_the_hub_template_holds_no_shared_secret_and_no_anonymous_user() -> None
 
 def test_the_hub_template_takes_leaf_node_identity_from_a_client_certificate() -> None:
     # without it nats-server accepts a leaf node that presents no credential at all
-    leafnodes = _code(HUB_TEMPLATE.read_text()).split("leafnodes {", 1)[1].split("authorization {")[0]
+    leafnodes = (
+        _code(HUB_TEMPLATE.read_text()).split("leafnodes {", 1)[1].split("authorization {")[0]
+    )
     assert "verify_and_map: true" in leafnodes
     assert 'ca_file: "/' in leafnodes
 
 
 @pytest.mark.parametrize(
     "text",
-    [pytest.param(LEAF_TEMPLATE.read_text(), id="template"), pytest.param(_go_leaf_template(), id="go")],
+    [
+        pytest.param(LEAF_TEMPLATE.read_text(), id="template"),
+        pytest.param(_go_leaf_template(), id="go"),
+    ],
+)
+def test_the_leaf_configs_require_a_password_and_tls_from_local_clients(text: str) -> None:
+    code = _code(text)
+    local = code.split("leafnodes {", 1)[0]
+    certificate = r'^tls \{\s*cert_file: "[^"]*/local\.crt"\s*key_file: "[^"]*/local\.key"'
+    assert re.search(certificate, local, re.M)
+    assert "allow_non_tls" not in code and "no_auth_user" not in code
+    assert re.search(
+        r'^authorization \{.*user: "nova-forwarder", password: \$NOVA_LEAF_PASSWORD',
+        local,
+        re.M | re.S,
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(LEAF_TEMPLATE.read_text(), id="template"),
+        pytest.param(_go_leaf_template(), id="go"),
+    ],
 )
 def test_the_leaf_configs_listen_on_loopback_and_authenticate_to_the_hub(text: str) -> None:
     assert _listen_addresses(text) == ["127.0.0.1:4222"]
@@ -130,7 +165,9 @@ def test_the_documented_setup_names_every_variable_and_renders_nothing(path: Pat
 
 def test_the_readme_stream_add_authenticates_and_runs_without_a_terminal() -> None:
     joined = re.sub(r"\\\n\s*", " ", README.read_text())
-    adds = [line.strip() for line in joined.splitlines() if line.strip().startswith("nats stream add")]
+    adds = [
+        line.strip() for line in joined.splitlines() if line.strip().startswith("nats stream add")
+    ]
     assert adds
     for add in adds:
         for flag in ("--defaults", "--nkey", "--tlsca", "--max-bytes", "--discard new"):
@@ -147,13 +184,15 @@ def test_the_hub_exports_nothing_outside_nova() -> None:
 def test_private_key_files_are_written_under_a_closed_umask() -> None:
     blocks = re.findall(r"```bash\n(.*?)```", README.read_text(), flags=re.S)
     writing = [b for b in blocks if "admin.keys" in b and "nsc generate" in b or "-keyout" in b]
-    assert len(writing) == 2
+    assert len(writing) == 3
     for block in writing:
         assert block.splitlines()[0] == "umask 077", block
 
 
 def test_the_default_hub_address_is_the_leaf_node_listener() -> None:
-    assert 'NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"' in PROLOG.read_text()
+    assert (
+        'NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"' in PROLOG.read_text()
+    )
     assert "default('localhost:7422')" in PLAYBOOK.read_text()
     for path in (PROLOG, PLAYBOOK, README):
         assert "localhost:4222" not in path.read_text(), path.name
@@ -181,7 +220,9 @@ def test_the_hub_domain_is_the_one_the_forwarder_expects() -> None:
     publisher = (REPO / "collector" / "internal" / "forwarder" / "nats_publisher.go").read_text()
     expected = re.search(r'DefaultHubDomain = "([^"]+)"', publisher)
     assert expected
-    assert re.search(rf"^\s*domain: {expected.group(1)}$", _code(HUB_TEMPLATE.read_text()), flags=re.M)
+    assert re.search(
+        rf"^\s*domain: {expected.group(1)}$", _code(HUB_TEMPLATE.read_text()), flags=re.M
+    )
 
 
 def test_the_ca_command_gives_the_certificate_a_key_usage() -> None:
@@ -315,6 +356,14 @@ class Authority:
             x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
         ]
         self.issue(directory, "hub", "nova-hub", ExtendedKeyUsageOID.SERVER_AUTH, names)
+
+    def issue_local(self, directory: Path) -> None:
+        """The certificate of a leaf node's local listener, for this node only."""
+        names: list[x509.GeneralName] = [
+            x509.DNSName("localhost"),
+            x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
+        ]
+        self.issue(directory, "local", "nova-leaf-local", ExtendedKeyUsageOID.SERVER_AUTH, names)
 
     def issue_leaf(self, directory: Path, subject: str = "nova-leaf", name: str = "leaf") -> None:
         self.issue(directory, name, subject, ExtendedKeyUsageOID.CLIENT_AUTH, [])
@@ -460,9 +509,7 @@ class RawLeaf(Conn):
 
     def __init__(self, port: int, *, ca: Path, cert: Path, is_hub: bool = False) -> None:
         self.received: list[tuple[str, bytes]] = []
-        super().__init__(
-            port, ca=ca, cert=cert, credentials={"is_hub": True} if is_hub else None
-        )
+        super().__init__(port, ca=ca, cert=cert, credentials={"is_hub": True} if is_hub else None)
 
     def _line(self) -> str:
         """The next protocol line; delivered messages are collected on the way."""
@@ -647,6 +694,11 @@ class Hub:
     def ca(self) -> Path:
         return self.certs / "ca.crt"
 
+    def leaf_conn(self) -> Conn:
+        """A local client of the leaf node, as the forwarder is one."""
+        login = {"user": LEAF_LOCAL_USER, "pass": LEAF_LOCAL_PASSWORD}
+        return Conn(self.leaf_client_port, ca=self.ca, credentials=login)
+
     def admin(self) -> Conn:
         return Conn(self.client_port, ca=self.ca, nkey=self.admin_key)
 
@@ -681,11 +733,17 @@ def _publish_until_acked(leaf: Conn, subject: str, payload: bytes) -> dict[str, 
     raise AssertionError("the hub never acknowledged the publish from the leaf node")
 
 
+LEAF_LOCAL_USER = "nova-forwarder"
+# A test value, made the way the guide says: a letter first, then 64 hex digits.
+LEAF_LOCAL_PASSWORD = "nf" + secrets.token_hex(32)
+
+
 def _start_leaf(docker: Docker, root: Path, authority: Authority, node: str) -> int:
     """A leaf node from the shipped template; returns its local client port."""
     directory = root / node
     authority.write_ca(directory / "tls")
     authority.issue_leaf(directory / "tls")
+    authority.issue_local(directory / "tls")
     text = LEAF_TEMPLATE.read_text()
     for name, value in {
         "ClusterID": "c1",
@@ -697,7 +755,9 @@ def _start_leaf(docker: Docker, root: Path, authority: Authority, node: str) -> 
         text = text.replace("{{." + name + "}}", value)
     text = text.replace('"127.0.0.1:4222"', '"0.0.0.0:4222"')
     (directory / "leaf.conf").write_text(text)
-    leaf = docker.start(directory, "leaf.conf", {}, ports=(4222,))
+    leaf = docker.start(
+        directory, "leaf.conf", {"NOVA_LEAF_PASSWORD": LEAF_LOCAL_PASSWORD}, ports=(4222,)
+    )
     docker.wait_for(leaf, "Server is ready")
     return docker.port(leaf, 4222)
 
@@ -795,9 +855,7 @@ def test_an_unknown_key_is_refused(exposed_hub: Hub, tmp_path: Path, listener: s
         )
 
 
-def test_the_operator_key_does_not_open_the_leaf_listener(
-    exposed_hub: Hub, tmp_path: Path
-) -> None:
+def test_the_operator_key_does_not_open_the_leaf_listener(exposed_hub: Hub, tmp_path: Path) -> None:
     exposed_hub.authority.issue_leaf(tmp_path)
     with pytest.raises(Refused, match="Authorization Violation"):
         Conn(
@@ -816,7 +874,7 @@ def test_a_plaintext_connection_is_refused(exposed_hub: Hub, listener: str) -> N
 
 def test_an_event_published_on_a_leaf_node_is_stored_on_the_hub(exposed_hub: Hub) -> None:
     before = exposed_hub.stored()
-    leaf = Conn(exposed_hub.leaf_client_port)
+    leaf = exposed_hub.leaf_conn()
     try:
         ack = _publish_until_acked(leaf, "nova.c1.42.events", uuid.uuid4().bytes)
     finally:
@@ -917,7 +975,7 @@ def test_a_hostile_leaf_node_is_delivered_nothing_but_acknowledgements(
     acknowledgements (``_INBOX.>``: a stream name, a sequence number and the hub's
     constant domain) do not."""
     snoop = RawLeaf(exposed_hub.leafnode_port, ca=exposed_hub.ca, cert=stolen_cert, is_hub=is_hub)
-    node = Conn(exposed_hub.leaf_client_port)
+    node = exposed_hub.leaf_conn()
     try:
         for subject in ("nova.>", "nova.c1.>", "$JS.>", "_INBOX.>", ">"):
             snoop.subscribe(subject)
@@ -980,7 +1038,7 @@ def test_whether_a_node_can_publish_into_another_nodes_reply_inbox(
 
 def test_a_redelivered_event_is_still_stored_once(exposed_hub: Hub) -> None:
     """The spool forwarder relies on JetStream's Nats-Msg-Id deduplication."""
-    leaf = Conn(exposed_hub.leaf_client_port)
+    leaf = exposed_hub.leaf_conn()
     try:
         _publish_until_acked(leaf, "nova.c1.42.events", b"warm-up")
         before = exposed_hub.stored()

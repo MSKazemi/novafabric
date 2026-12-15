@@ -18,8 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// writeLeafCerts writes leaf.crt, leaf.key and ca.crt (one self-signed pair is
-// enough for the config loader) to dir.
+// writeLeafCerts writes leaf.crt, leaf.key, ca.crt, local.crt and local.key (one
+// self-signed pair is enough for the config loader) to dir.
 func writeLeafCerts(t *testing.T, dir string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -36,7 +36,8 @@ func writeLeafCerts(t *testing.T, dir string) {
 	require.NoError(t, err)
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER})
-	for name, data := range map[string][]byte{"leaf.crt": certPEM, "ca.crt": certPEM, "leaf.key": keyPEM} {
+	for name, data := range map[string][]byte{"leaf.crt": certPEM, "ca.crt": certPEM, "leaf.key": keyPEM,
+		"local.crt": certPEM, "local.key": keyPEM} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), data, 0o600))
 	}
 }

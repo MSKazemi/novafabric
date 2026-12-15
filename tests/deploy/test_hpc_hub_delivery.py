@@ -18,6 +18,7 @@ import base64
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import time
@@ -34,6 +35,8 @@ from novafabric.collector_cffi.spool import NovaPySpool, build_minimal_envelope
 
 from .test_hpc_hub_auth import (
     HUB_MINIMUM_IMAGE,
+    LEAF_LOCAL_PASSWORD,
+    LEAF_LOCAL_USER,
     LEAF_TEMPLATE,
     PREFIX,
     README,
@@ -57,6 +60,20 @@ def _documented() -> tuple[str, str, str]:
     add = re.search(r"^nats stream add (\S+) .*?--subjects \"([^\"]+)\"", text, flags=re.M)
     assert subject and add
     return subject.group(1), add.group(1), add.group(2)
+
+
+def _documented_local_cert(directory: Path) -> None:
+    """Run the deploy guide's command for the local listener's certificate."""
+    if shutil.which("openssl") is None:
+        pytest.skip("no openssl")
+    text = re.sub(r"\\\n\s*", " ", README.read_text())
+    command = re.search(r"^openssl req -x509 [^\n]*-out local\.crt[^\n#]*", text, flags=re.M)
+    assert command, "the guide gives no command for local.crt"
+    subprocess.run(
+        shlex.split(command.group(0)), cwd=directory, check=True, capture_output=True, timeout=60
+    )
+    for name in ("local.crt", "local.key"):
+        (directory / name).chmod(0o644)  # the container's user is not the test's
 
 
 @pytest.fixture(scope="module")
@@ -90,6 +107,7 @@ class Node:
     admin_key: NKey
     ca: Path
     stream: str
+    leaf_ca: Path
     written: list[str] = field(default_factory=list)
 
     # --- the spool -------------------------------------------------------------
@@ -110,13 +128,20 @@ class Node:
 
     # --- the forwarder ---------------------------------------------------------
 
-    def start_forwarder(self, *args: str) -> str:
-        """The forwarder in the leaf's network namespace: 127.0.0.1 is the leaf."""
+    def start_forwarder(self, *args: str, netns: str = "", url: str = "") -> str:
+        """The forwarder in the leaf's network namespace: 127.0.0.1 is the leaf.
+
+        Configured as the guide says: the URL, password included, in the
+        environment, and the leaf's local certificate as the CA to trust.
+        """
         name = f"{PREFIX}-fwd-{uuid.uuid4().hex[:10]}"
         self.docker.containers.append(name)
         _docker(
-            "run", "-d", "--name", name, "--network", f"container:{self.leaf}",
+            "run", "-d", "--name", name, "--network", f"container:{netns or self.leaf}",
             "--user", f"{os.getuid()}:{os.getgid()}",
+            "-e", f"NOVA_NATS_URL={url or f'tls://{LEAF_LOCAL_USER}:{LEAF_LOCAL_PASSWORD}@127.0.0.1:4222'}",
+            "-e", "NOVAFABRIC_SPOOL_NATS_CA=/leafca/local.crt",
+            "-v", f"{self.leaf_ca}:/leafca/local.crt:ro",
             "-v", f"{self.forwarder.parent}:/fwd:ro", "-v", f"{self.spool}:/spool",
             "--entrypoint", f"/fwd/{self.forwarder.name}", HUB_MINIMUM_IMAGE,
             "--spool", "/spool", *args,
@@ -127,12 +152,14 @@ class Node:
         _docker("stop", "-t", "15", name)
         return int(_docker("wait", name, timeout=30).stdout.strip())
 
-    def forward(self, *args: str, timeout: float = 40.0) -> tuple[int, str]:
+    def forward(
+        self, *args: str, timeout: float = 40.0, netns: str = "", url: str = ""
+    ) -> tuple[int, str]:
         """Run until the forwarder exits by itself or the spool is empty.
 
         Returns (exit code, logs). An empty spool stops it with SIGTERM.
         """
-        name = self.start_forwarder(*args)
+        name = self.start_forwarder(*args, netns=netns, url=url)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             if not self.docker.running(name):
@@ -236,14 +263,21 @@ class Cluster:
         }.items():
             text = text.replace("{{." + name + "}}", value)
         (leaf_dir / "leaf.conf").write_text(text + leaf_extra)
-        leaf = self.docker.start(leaf_dir, "leaf.conf", {}, image=HUB_MINIMUM_IMAGE)
+        _documented_local_cert(leaf_dir / "tls")
+        leaf = self.docker.start(
+            leaf_dir,
+            "leaf.conf",
+            {"NOVA_LEAF_PASSWORD": LEAF_LOCAL_PASSWORD},
+            image=HUB_MINIMUM_IMAGE,
+        )
         self.docker.wait_for(leaf, "Leafnode connection created")
 
         spool = self.root / "spool"
         spool.mkdir()
         node = Node(
-            self.docker, self.forwarder, spool, hub, leaf, admin_key, hub_dir / "tls" / "ca.crt", stream
-        )
+            self.docker, self.forwarder, spool, hub, leaf, admin_key, hub_dir / "tls" / "ca.crt",
+            stream, leaf_dir / "tls" / "local.crt",
+        )  # fmt: skip
         if create_stream:
             config = {
                 "name": stream,
@@ -338,8 +372,10 @@ def test_a_stream_on_the_leaf_node_is_not_taken_for_the_hub(cluster: Cluster) ->
 def _leaf_stream(node: Node, name: str, subjects: str) -> None:
     """Create a stream in the leaf node's own JetStream, from inside its namespace."""
     _docker(
-        "run", "--rm", "--network", f"container:{node.leaf}", "natsio/nats-box:0.14.5",
-        "nats", "--server", "nats://127.0.0.1:4222", "stream", "add", name,
+        "run", "--rm", "--network", f"container:{node.leaf}",
+        "-v", f"{node.leaf_ca}:/leafca/local.crt:ro", "natsio/nats-box:0.14.5",
+        "nats", "--server", "tls://127.0.0.1:4222", "--tlsca", "/leafca/local.crt",
+        "--user", LEAF_LOCAL_USER, "--password", LEAF_LOCAL_PASSWORD, "stream", "add", name,
         "--subjects", subjects, "--storage", "file", "--defaults",
     )  # fmt: skip
 
@@ -381,3 +417,131 @@ def test_a_full_hub_stream_keeps_the_spool_until_there_is_room(cluster: Cluster)
 
     assert code == 0, logs
     assert node.stored_ids() == node.written
+
+
+# --- another user on the compute node ---------------------------------------
+
+# A server on the leaf node's port that is not the leaf node. It records what it
+# is sent and answers every publish with the acknowledgement the forwarder wants.
+ROGUE = r"""
+import json, socket, ssl, sys
+tls = sys.argv[1] == "tls"
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("127.0.0.1", 4222))
+server.listen()
+print("listening", flush=True)
+while True:
+    conn, _ = server.accept()
+    print("ACCEPT", flush=True)
+    info = {"server_id": "x", "version": "2.14.10", "proto": 1, "headers": True,
+            "jetstream": True, "max_payload": 1048576, "tls_required": tls}
+    try:
+        conn.sendall(b"INFO " + json.dumps(info).encode() + b"\r\n")
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.load_cert_chain("/rogue/local.crt", "/rogue/local.key")
+            conn = context.wrap_socket(conn, server_side=True)
+        reader, sids = conn.makefile("rb"), {}
+        while line := reader.readline():
+            print("RECV", line.decode(errors="replace").strip(), flush=True)
+            parts = line.split()
+            op = parts[0].upper() if parts else b""
+            if op == b"PING":
+                conn.sendall(b"PONG\r\n")
+            elif op == b"SUB":
+                sids[parts[1].rstrip(b"*")] = parts[-1]
+            elif op in (b"PUB", b"HPUB"):
+                print("DATA", reader.read(int(parts[-1]) + 2).decode(errors="replace"), flush=True)
+                reply, ack = parts[2], b'{"stream":"NOVA_EVIDENCE","seq":1,"domain":"nova-hub"}'
+                for prefix, sid in sids.items():
+                    if reply.startswith(prefix):
+                        frame = b"MSG %s %s %d\r\n%s\r\n" % (reply, sid, len(ack), ack)
+                        conn.sendall(frame)
+    except (OSError, ssl.SSLError) as error:
+        print("ERR", type(error).__name__, flush=True)
+"""
+
+
+def _bystander(node: Node, netns: str, *args: str) -> str:
+    """A container of another local user, on the compute node's loopback."""
+    name = f"{PREFIX}-other-{uuid.uuid4().hex[:10]}"
+    node.docker.containers.append(name)
+    _docker(
+        "run", "-d", "--name", name, "--network", f"container:{netns}",
+        "-v", f"{node.leaf_ca}:/leafca/local.crt:ro", "natsio/nats-box:0.14.5", "nats", *args,
+    )  # fmt: skip
+    return name
+
+
+@pytest.mark.parametrize(
+    "server",
+    [
+        pytest.param(("--server", "nats://127.0.0.1:4222"), id="plaintext"),
+        pytest.param(
+            ("--server", "tls://127.0.0.1:4222", "--tlsca", "/leafca/local.crt"),
+            id="with-the-certificate",
+        ),
+    ],
+)
+def test_another_local_user_cannot_answer_the_forwarder_through_the_leaf(
+    cluster: Cluster, server: tuple[str, ...]
+) -> None:
+    node = cluster.node()
+    node.kill_hub()
+    node.write(10)
+    ack = '{"stream":"NOVA_EVIDENCE","seq":1,"domain":"nova-hub"}'
+    forger = _bystander(node, node.leaf, *server, "reply", "nova.evidence.>", ack)
+    time.sleep(3)
+    assert not node.docker.running(forger), (
+        f"a client with no password is connected:\n{node.docker.logs(forger)}"
+    )
+
+    code, logs = node.forward()
+
+    assert code == 1, logs
+    assert node.segments() == 10, logs
+    assert LEAF_LOCAL_PASSWORD not in logs
+
+
+@pytest.mark.parametrize(
+    "mode,url",
+    [
+        pytest.param("plaintext", "tls", id="plaintext"),
+        pytest.param("tls", "tls", id="own-certificate"),
+        pytest.param("plaintext", "nats", id="plaintext-url"),
+    ],
+)
+def test_a_server_that_takes_the_leaf_port_gets_neither_events_nor_password(
+    cluster: Cluster, tmp_path: Path, mode: str, url: str
+) -> None:
+    """With the leaf node down, any user can listen on its port."""
+    skip_if_image_rate_limited("python:3.14-alpine")
+    node = cluster.node()
+    node.write(10)
+    rogue_dir = tmp_path / "rogue"
+    rogue_dir.mkdir()
+    (rogue_dir / "rogue.py").write_text(ROGUE)
+    _documented_local_cert(rogue_dir)  # same subject and names, another key
+    rogue = f"{PREFIX}-rogue-{uuid.uuid4().hex[:10]}"
+    node.docker.containers.append(rogue)
+    _docker(
+        "run", "-d", "--name", rogue, "--network", "none", "-v", f"{rogue_dir}:/rogue:ro",
+        "python:3.14-alpine", "python", "/rogue/rogue.py", mode,
+    )  # fmt: skip
+    node.docker.wait_for(rogue, "listening")
+
+    # With a CA file nats.go requires TLS whatever the URL says. A plaintext URL
+    # without one is the case only the forwarder's own check stops.
+    args = ("--nats-ca=",) if url == "nats" else ()
+    code, logs = node.forward(
+        *args, netns=rogue, url=f"{url}://{LEAF_LOCAL_USER}:{LEAF_LOCAL_PASSWORD}@127.0.0.1:4222"
+    )
+
+    received = node.docker.logs(rogue)
+    assert LEAF_LOCAL_PASSWORD not in received
+    assert not any(event in received for event in node.written)
+    assert "RECV CONNECT" not in received
+    assert code != 0, logs
+    assert node.segments() == 10, logs
+    assert LEAF_LOCAL_PASSWORD not in logs

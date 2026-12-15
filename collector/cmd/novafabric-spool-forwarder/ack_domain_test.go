@@ -58,7 +58,7 @@ func unsetenv(t *testing.T, key string) {
 // error also prints, nor the log may repeat it.
 func TestNoOutputRepeatsTheURLPassword(t *testing.T) {
 	const secret = "s3cr3t-pa55"
-	t.Setenv("NOVA_NATS_URL", "nats://nova:"+secret+"@127.0.0.1:1")
+	t.Setenv("NOVA_NATS_URL", "tls://nova:"+secret+"@127.0.0.1:1")
 
 	fs, _ := newFlagSet()
 	var help bytes.Buffer

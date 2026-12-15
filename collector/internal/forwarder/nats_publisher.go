@@ -37,6 +37,9 @@ type NATSConfig struct {
 	// single NATS server that is itself the destination. On a leaf node it would
 	// make the node acknowledge events the hub never received.
 	CreateStream bool
+	// CAFile is a PEM file the server's certificate is verified against instead
+	// of the system's CA certificates. It applies to a tls:// URL.
+	CAFile string
 }
 
 // NATSPublisher publishes events and waits for the destination stream to
@@ -55,7 +58,11 @@ type NATSPublisher struct {
 // NewNATSPublisher connects to cfg.URL and, only when cfg.CreateStream is set,
 // ensures a JetStream stream named cfg.Stream covering "<SubjectPrefix>.>".
 func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
-	nc, err := nats.Connect(cfg.URL, nats.Name("novafabric-spool-forwarder"))
+	opts := []nats.Option{nats.Name("novafabric-spool-forwarder")}
+	if cfg.CAFile != "" {
+		opts = append(opts, nats.RootCAs(cfg.CAFile))
+	}
+	nc, err := nats.Connect(cfg.URL, opts...)
 	if err != nil {
 		// Not %w: nats.go quotes the URL in some errors, credentials included.
 		return nil, fmt.Errorf("forwarder: nats connect %q: %s", RedactURL(cfg.URL), scrubURL(err.Error(), cfg.URL))
