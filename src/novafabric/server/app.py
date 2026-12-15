@@ -18,6 +18,7 @@ from typing import Any, AsyncGenerator
 
 from fastapi import FastAPI
 
+from novafabric.serve.validation_errors import install_bounded_validation_errors
 from novafabric.server.admission import install_server_admission
 from novafabric.server.auth import _Unauthenticated, unauthenticated_handler
 from novafabric.server.config import ServerConfig
@@ -311,6 +312,7 @@ def create_app(config: ServerConfig) -> FastAPI:
 
     # Register custom exception handlers (error envelope)
     register_handlers(app)
+    install_bounded_validation_errors(app)
 
     # Auth exception handlers
     app.add_exception_handler(_Unauthenticated, unauthenticated_handler)  # type: ignore[arg-type]

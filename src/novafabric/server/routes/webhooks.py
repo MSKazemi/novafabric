@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 
 from novafabric.server import webhooks as store
 from novafabric.server.auth import AuthContext
@@ -50,7 +50,7 @@ _SECRET_NOTE = (
 class CreateWebhookRequest(BaseModel):
     url: str = Field(..., min_length=1, max_length=2048)
     description: str = Field(default="", max_length=1024)
-    event_types: list[str] | None = None
+    event_types: Annotated[list[str], FailFast()] | None = None
     workspace: str | None = Field(default=None, max_length=256)
     disabled: bool = False
 
@@ -58,7 +58,7 @@ class CreateWebhookRequest(BaseModel):
 class UpdateWebhookRequest(BaseModel):
     url: str | None = Field(default=None, min_length=1, max_length=2048)
     description: str | None = Field(default=None, max_length=1024)
-    event_types: list[str] | None = None
+    event_types: Annotated[list[str], FailFast()] | None = None
     workspace: str | None = Field(default=None, max_length=256)
     disabled: bool | None = None
     # Deliberately accepted so the attempt gets the spec's 400 (not a 422):

@@ -20,7 +20,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
 
 from fastapi import (
@@ -39,7 +39,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, FailFast
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import (
@@ -113,6 +113,7 @@ from novafabric.serve.routers.saved_views import build_saved_views_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
+from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -564,7 +565,7 @@ class ErasureRequestBody(BaseModel):
     """ADR-0210: GDPR Art.17 erasure request (safe-mutations gated, extra=forbid)."""
 
     subject_id: str
-    capsule_ids: list[str] | None = None
+    capsule_ids: Annotated[list[str], FailFast()] | None = None
     reason: str = "gdpr_art_17"
     confirmed: bool = False
 
@@ -1037,6 +1038,7 @@ def create_app(
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
+    install_bounded_validation_errors(app)
 
     # CORS: only same-origin and localhost dev servers (Astro at :4321 by default)
     app.add_middleware(
