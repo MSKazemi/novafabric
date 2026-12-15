@@ -147,6 +147,13 @@ def _require_verified_seal(capsule_dir: Path, role: str) -> None:
             f"the {role} capsule's seal does not verify (reason: {seal.reason}); "
             "a capsule that changed after sealing is not a measurement"
         )
+    if seal.reason is not None:
+        # A verifying seal that leaves files out (no evidence digests, or a file the seal
+        # does not name): the streams compared here could have been edited after sealing.
+        raise UnsupportedEquivalenceError(
+            f"the {role} capsule's seal does not bind its evidence files (reason: "
+            f"{seal.reason}), so the compared outputs could have changed after sealing"
+        )
     if seal.state != "verified":
         raise UnsupportedEquivalenceError(
             f"the {role} capsule is not sealed, so nothing shows it was not edited after "

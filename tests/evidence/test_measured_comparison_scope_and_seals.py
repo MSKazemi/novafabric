@@ -95,3 +95,76 @@ def test_a_verified_pair_is_measured(tmp_path: Path) -> None:
     seal_in_place(replay, tmp_path / "w2")
     pair = measure_comparison(original, replay)
     assert pair.original_outcome_digest == pair.replay_outcome_digest
+
+
+@pytest.mark.real_seal
+def test_a_manifest_only_seal_does_not_vouch_for_the_streams(tmp_path: Path) -> None:
+    # the seal verifies, but it names no evidence file: the streams could be edited after it
+    original, replay = capsule_pair(tmp_path)
+    seal_in_place(original, tmp_path / "w1", bind_evidence=False)
+    seal_in_place(replay, tmp_path / "w2", bind_evidence=False)
+    (replay / "outputs" / "stdout.txt").write_bytes(b"answer: 43\n")
+    with pytest.raises(UnsupportedEquivalenceError, match="does not bind"):
+        measure_comparison(original, replay)
+
+
+@pytest.mark.real_seal
+def test_a_stream_added_after_sealing_is_not_covered(tmp_path: Path) -> None:
+    original, replay = capsule_pair(tmp_path)
+    seal_in_place(original, tmp_path / "w1")
+    seal_in_place(replay, tmp_path / "w2")
+    (replay / "tool-calls.jsonl").write_text('{"tool":"added"}\n')
+    with pytest.raises(UnsupportedEquivalenceError, match="does not bind"):
+        measure_comparison(original, replay)
+
+
+@pytest.mark.real_seal
+def test_bit_exact_is_signed_only_for_a_pair_whose_seals_bind_the_evidence(
+    tmp_path: Path,
+) -> None:
+    """End to end through the signer with real seals, so the stub in conftest cannot mask it."""
+    from _measured_pair import capsule_hash
+
+    from novafabric.evidence.replay_attestation import (
+        PinnedBlock,
+        PinnedEnv,
+        PinnedModel,
+        ReplayAttestation,
+        attest_replay,
+    )
+    from novafabric.evidence.signing import LocalSigner, generate_keypair
+
+    def certificate(original: Path, replay: Path) -> ReplayAttestation:
+        return ReplayAttestation(
+            run_id="01HXMEASUREDORIGINAL000000",
+            capsule_hash=capsule_hash(original),
+            replayed_at="2026-12-15T00:00:00Z",
+            replay_mode="exact",
+            outcome_digest="ab" * 32,
+            match="exact",
+            determinism_class="BIT_EXACT",
+            pinned=PinnedBlock(
+                model=PinnedModel(
+                    request_model="m", response_model="m",
+                    model_digest="sha256:" + "2c" * 32, seed=1, temperature=0.0, top_p=1.0,
+                ),
+                env=PinnedEnv(lock_mode="deterministic"),
+            ),
+            comparison=measure_comparison(original, replay),
+        )
+
+    priv, _ = generate_keypair(tmp_path / "keys")
+    signer = LocalSigner(priv)
+    original, replay = capsule_pair(tmp_path / "bound")
+    seal_in_place(original, tmp_path / "w1")
+    seal_in_place(replay, tmp_path / "w2")
+    cert = certificate(original, replay)
+    assert attest_replay(
+        cert, signer, original_capsule=original, replay_capsule=replay
+    )["signatures"]
+
+    original2, replay2 = capsule_pair(tmp_path / "manifest-only")
+    seal_in_place(original2, tmp_path / "w3", bind_evidence=False)
+    seal_in_place(replay2, tmp_path / "w4", bind_evidence=False)
+    with pytest.raises(UnsupportedEquivalenceError):
+        certificate(original2, replay2)

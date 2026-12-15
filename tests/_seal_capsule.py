@@ -16,11 +16,13 @@ from novafabric.capture.finalize import evidence_digests
 from novafabric.trust.novaseal import KeyConfig, NovaSeal
 
 
-def seal_in_place(cap: Path, work: Path) -> None:
-    """Bind the capsule's evidence digests into its manifest and seal it. *work* holds the key."""
+def seal_in_place(cap: Path, work: Path, *, bind_evidence: bool = True) -> None:
+    """Seal the capsule (*work* holds the key); with ``bind_evidence`` its manifest names the
+    digests of its evidence files, otherwise the seal covers the manifest only."""
     work.mkdir(parents=True, exist_ok=True)
     manifest = yaml.safe_load((cap / "capsule.yaml").read_text())
-    manifest["evidence_digests"] = evidence_digests(cap)
+    if bind_evidence:
+        manifest["evidence_digests"] = evidence_digests(cap)
     (cap / "capsule.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "measured-comparison-test")])
