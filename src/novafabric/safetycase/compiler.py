@@ -390,7 +390,11 @@ class SafetyCaseCompiler:
             resolver = self._RESOLVERS.get(kind)
             if resolver is None:
                 continue
-            resolved = resolver(self, capsule_dir)
+            if kind == "replay_attestation":
+                scope = spec.binding_spec.replay_scope if spec.binding_spec else "equivalence"
+                resolved = self._resolve_replay(capsule_dir, scope)
+            else:
+                resolved = resolver(self, capsule_dir)
             if resolved is not None:
                 return resolved
         # honest hole: no resolvable artifact
@@ -398,8 +402,15 @@ class SafetyCaseCompiler:
 
     # each resolver returns a _Resolved or None (artifact absent)
 
-    def _resolve_replay(self, capsule_dir: Path) -> _Resolved | None:
+    def _resolve_replay(
+        self, capsule_dir: Path, scope: str = "equivalence"
+    ) -> _Resolved | None:
         """A re-performance attestation, counted only when signed by a trusted key.
+
+        What it counts for depends on what the claim asks (*scope*): ``equivalence`` needs
+        a measured comparison (a complete, bound fidelity block) and ``eligibility`` needs
+        only that the attestation records exact-mode eligibility. A record that does not
+        back the claim is UNKNOWN; one whose own evidence contradicts it is CONTESTED.
 
         Review misc-1-02: the DSSE envelope was decoded and never verified, so a
         hand-written ``{"match": "exact"}`` made the record-integrity claim
@@ -445,26 +456,53 @@ class SafetyCaseCompiler:
                 ),
             )
         predicate = statement.get("predicate")
+        if not isinstance(predicate, dict):
+            predicate = {}
         from novafabric.evidence.comparison_support import (  # noqa: PLC0415
             comparison_backs_match,
+            fidelity_contradicts,
         )
 
-        match = str(predicate.get("match", "")) if isinstance(predicate, dict) else ""
-        if match in ("exact", "semantic-match"):
-            # A verdict that says outputs matched needs the comparison it rests on. Records
-            # that carry none (every ``exact``, and ``semantic-match`` signed before the
-            # comparison was recorded) stay readable but neither support nor contest the
-            # claim: their signature is fine, they are just not equivalence evidence.
-            if isinstance(predicate, dict) and comparison_backs_match(predicate):
-                return _Resolved(
-                    ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE
-                )
+        match = str(predicate.get("match", ""))
+        recorded = predicate.get("capsule_hash")
+        if isinstance(recorded, str) and recorded.removeprefix("sha256:") != current:
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason=(
+                    "The replay attestation records a capsule digest that is not this "
+                    "capsule's capsule.yaml."
+                ),
+            )
+        contradiction = fidelity_contradicts(
+            predicate.get("fidelity"), predicate.get("run_id"), current
+        )
+        if contradiction and match in ("exact", "semantic-match", "not-compared"):
+            return _Resolved(
+                ev,
+                BackingState.CONTESTED,
+                contest_reason=f"The replay attestation contradicts itself: {contradiction}.",
+            )
+        if comparison_backs_match(predicate):
+            # A measured comparison, bound to this run and capsule, backs either kind of claim.
+            return _Resolved(
+                ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE
+            )
+        if scope == "eligibility" and (
+            match == "exact"
+            or (match == "not-compared" and predicate.get("replay_mode") == "exact")
+        ):
+            # Exact mode checks the run's preconditions and executes nothing; a signed record
+            # of it shows eligibility, which is all this claim asks for. Records are signed
+            # only for an eligible run.
+            return _Resolved(
+                ev, BackingState.SUPPORTED, inference_override=InferenceType.DEDUCTIVE
+            )
+        if match in ("exact", "semantic-match", "not-compared"):
+            # Readable and correctly signed, but not equivalence evidence: no comparison, an
+            # incomplete one, or one that is not bound to this run.
             return _Resolved(ev, BackingState.UNKNOWN)
-        if match == "not-compared":
-            # The replay completed but compared no output with the recording: it neither
-            # supports nor contests the claim.
-            return _Resolved(ev, BackingState.UNKNOWN)
-        # mismatch (or unknown) -> CONTESTED
+        # mismatch (or an unknown value) -> CONTESTED
         return _Resolved(
             ev,
             BackingState.CONTESTED,

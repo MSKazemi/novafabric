@@ -28,6 +28,7 @@ def write_replay(
     match: str = "semantic-match",
     mode: str = "mocked",
     bind: bool = True,
+    binding: dict[str, Any] | None = None,
     **predicate: Any,
 ) -> bytes:
     """Sign a replay attestation of *cap*'s current ``capsule.yaml``; return the public PEM.
@@ -40,7 +41,9 @@ def write_replay(
         predicate.setdefault("fidelity", FAITHFUL_FIDELITY)
     fidelity = predicate.get("fidelity")
     if bind and isinstance(fidelity, dict) and "binding" not in fidelity:
-        predicate["fidelity"] = bound(fidelity, run_id=cap.name, capsule_hash=capsule_sha)
+        predicate["fidelity"] = bound(
+            fidelity, run_id=cap.name, capsule_hash=capsule_sha, **(binding or {})
+        )
     priv, pub = generate_keypair(key_dir)
     statement = make_intoto_statement(
         predicate_type=REPERFORMANCE_PREDICATE_TYPE,

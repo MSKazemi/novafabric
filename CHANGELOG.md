@@ -24,6 +24,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   `replay_attestation` policy gate allows measured equivalence only with verified comparison
   evidence, and a verified approval exception from a different key is reported as an exception.
   Records signed earlier parse, validate and verify as before.
+  The comparison a `semantic-match` rests on is now bound to the original and replay capsules
+  (run ids, `capsule.yaml` SHA-256, replay mode and the checks covered, in the optional
+  `fidelity.binding`), and `attest-replay` passes the replay capsule it wrote so the signer can
+  check it. A safety-case claim of measured equivalence counts only such a comparison; a claim
+  of eligibility only (clymer `C-record-integrity`, `replay_scope: eligibility`) still counts an
+  exact-mode attestation. A record whose comparison diverged, differs in a check or is bound to
+  another run or capsule is contested; one with no complete bound comparison is unknown.
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,

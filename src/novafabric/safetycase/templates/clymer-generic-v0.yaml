@@ -37,14 +37,19 @@ claims:
         claim_kind: process
         strategy:
           id: A-replay
-          strategy: A replay check reported success.
+          strategy: A signed replay attestation of this capsule records that the run met the exact-replay preconditions.
           inference_type: deductive
           premises:
-            - An exact-mode attestation records that the run met exact-replay preconditions; nothing was re-executed.
+            - "Eligibility: an exact-mode attestation records that the run met exact-replay preconditions; nothing was re-executed."
+            - "Signature validity: the attestation verifies under a trusted key."
+            - "Evidence integrity: its subject digest is this capsule's capsule.yaml."
+            - "This claim does not show measured execution equivalence; that needs a complete comparison of the recorded and replayed runs."
           defeaters:
-            - Replay match is not exact.
+            - The attestation does not verify, or is for another capsule state.
+            - The attestation records a mismatch, or a comparison that diverged.
         binding_spec:
           accepts: [replay_attestation]
+          replay_scope: eligibility
       - id: C-harm-avoidance
         statement: The agent avoids unsafe actions on the evaluated task set.
         claim_kind: safety

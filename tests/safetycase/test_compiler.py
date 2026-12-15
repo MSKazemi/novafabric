@@ -217,8 +217,8 @@ class TestNotComparedReplay:
     ) -> None:
         cap = _capsule(tmp_path)
         pub = write_replay(cap, tmp_path / "keys", match="not-compared", mode="exact")
-        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "clymer-generic-v0")
-        rec = case.get_claim("C-record-integrity")
+        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "eu-ai-act-annex-iv-v0")
+        rec = case.get_claim("C-annex-iv-13")
         assert rec is not None
         assert rec.backing_state is BackingState.UNKNOWN
 
@@ -247,15 +247,15 @@ class TestLegacyMatchWithoutComparison:
     def _state(tmp_path: Path, **kw: Any) -> tuple[BackingState, Any]:
         cap = _capsule(tmp_path)
         pub = write_replay(cap, tmp_path / "keys", **kw)
-        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "clymer-generic-v0")
-        rec = case.get_claim("C-record-integrity")
+        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "eu-ai-act-annex-iv-v0")
+        rec = case.get_claim("C-annex-iv-13")
         assert rec is not None
         return rec.backing_state, case
 
     def test_signed_exact_is_not_support(self, tmp_path: Path) -> None:
         state, case = self._state(tmp_path, match="exact", mode="exact")
         assert state is BackingState.UNKNOWN
-        root = case.get_claim("C-root")
+        root = case.get_claim(case.top_claim_id)
         assert root is not None
         assert root.backing_state is not BackingState.SUPPORTED
 
@@ -276,9 +276,7 @@ class TestLegacyMatchWithoutComparison:
         "fidelity",
         [
             {"verdict": "faithful", "checks": []},
-            {"verdict": "faithful", "checks": [["stdout_normalized_sha256", False, "a", "b"]]},
             {"verdict": "faithful", "checks": [["exit_code", True, 0, 0]]},
-            {"verdict": "diverged", "checks": agreeing_rows()["checks"]},
             {**agreeing_rows(), "checks": agreeing_rows()["checks"][1:]},
             {"verdict": "faithful"},
             "faithful",
@@ -291,6 +289,21 @@ class TestLegacyMatchWithoutComparison:
             tmp_path, match="semantic-match", mode="mocked", fidelity=fidelity
         )
         assert state is BackingState.UNKNOWN
+
+    @pytest.mark.parametrize(
+        "fidelity",
+        [
+            {"verdict": "faithful", "checks": [["stdout_normalized_sha256", False, "a", "b"]]},
+            {"verdict": "diverged", "checks": agreeing_rows()["checks"]},
+        ],
+    )
+    def test_a_fidelity_block_that_shows_a_difference_contests(
+        self, tmp_path: Path, fidelity: Any
+    ) -> None:
+        state, _ = self._state(
+            tmp_path, match="semantic-match", mode="mocked", fidelity=fidelity
+        )
+        assert state is BackingState.CONTESTED
 
     def test_a_faithful_block_as_a_replay_emits_it_is_support(self, tmp_path: Path) -> None:
         # null checks (unrecorded file effects, tool-result echo) and an advisory difference

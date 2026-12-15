@@ -13,6 +13,7 @@ compile to a minimal honest tree (noted in their headers and in the ADR).
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -44,6 +45,11 @@ class BindingSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     accepts: list[str] = Field(min_length=1)
+    #: What a ``replay_attestation`` has to show for this claim. ``equivalence`` (the default)
+    #: needs a measured comparison of the recorded and replayed runs; ``eligibility`` needs
+    #: only a verified attestation of this capsule that records the run met the exact-replay
+    #: preconditions. An attestation never counts as more than the claim asks for.
+    replay_scope: Literal["equivalence", "eligibility"] = "equivalence"
 
 
 class StrategySpec(BaseModel):

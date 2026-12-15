@@ -102,6 +102,32 @@ def _checks_agree(fidelity: Any) -> bool:
     return all(seen[name][1] is not None and seen[name][2] is not None for name in MUST_AGREE)
 
 
+def fidelity_contradicts(fidelity: Any, run_id: Any = None, capsule_hash: Any = None) -> str | None:
+    """Why a recorded comparison contradicts a claim of equivalence, or ``None``.
+
+    A ``diverged`` verdict, a non-advisory check that found a difference, or a binding that
+    names another run or another capsule state is evidence against the claim, not merely
+    too little evidence for it. A block that is only incomplete (no checks, an unfinished
+    comparison, no binding) is not a contradiction.
+    """
+    if not isinstance(fidelity, dict):
+        return None
+    if fidelity.get("verdict") == "diverged":
+        return "the recorded comparison diverged"
+    for name, equal, _, _ in _rows(fidelity) or []:
+        if name not in ADVISORY_CHECKS and equal is False:
+            return f"the recorded comparison found a difference in {name}"
+    binding = fidelity.get("binding")
+    if isinstance(binding, dict):
+        if run_id is not None and binding.get("original_run_id") not in (None, run_id):
+            return "the recorded comparison is bound to another run"
+        sha = binding.get("original_capsule_sha256")
+        if isinstance(capsule_hash, str) and isinstance(sha, str) and sha:
+            if sha != capsule_hash.removeprefix("sha256:"):
+                return "the recorded comparison is bound to another capsule state"
+    return None
+
+
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
