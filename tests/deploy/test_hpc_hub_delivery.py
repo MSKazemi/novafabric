@@ -65,7 +65,7 @@ def _documented() -> tuple[str, str, str]:
 def _documented_local_cert(directory: Path) -> None:
     """Run the deploy guide's command for the local listener's certificate."""
     if shutil.which("openssl") is None:
-        pytest.skip("no openssl")
+        pytest.skip("openssl is not installed")
     text = re.sub(r"\\\n\s*", " ", README.read_text())
     command = re.search(r"^openssl req -x509 [^\n]*-out local\.crt[^\n#]*", text, flags=re.M)
     assert command, "the guide gives no command for local.crt"
@@ -83,7 +83,7 @@ def forwarder_bin(tmp_path_factory: pytest.TempPathFactory) -> Path:
         return Path(prebuilt)
     go = shutil.which("go")
     if go is None:
-        pytest.skip("no go toolchain to build the spool forwarder")
+        pytest.skip("go toolchain not on PATH to build the spool forwarder")
     out = tmp_path_factory.mktemp("bin") / "novafabric-spool-forwarder"
     subprocess.run(
         [go, "build", "-o", str(out), "./cmd/novafabric-spool-forwarder"],
