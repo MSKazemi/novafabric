@@ -392,13 +392,16 @@ def _note_ambiguous(owner: LiveCapture | None, stream: str) -> bool:
     Every live run is marked incomplete: the record may be any of theirs, and nothing says
     which. Counts only; nothing of the record is kept. A capture that covers the whole process
     (``nova capture``) is not another run: it takes the records no run's scope reaches, so a
-    thread of a run, with that capture the only other, has nobody to be mistaken for.
+    thread of a run, with that capture the only other, has nobody to be mistaken for. When a
+    discard does happen it is marked incomplete and counts the record as well, because the
+    record may have been the process's own.
     """
     with LOCK:
-        runs = [c for c in _captures.values() if c.live and not c.process_wide]
+        live = [c for c in _captures.values() if c.live]
+    runs = [c for c in live if not c.process_wide]
     if owner is None or owner.process_wide or not any(c is not owner for c in runs):
         return False
-    for capture in runs:
+    for capture in live:  # a whole-process capture too: the record may have been its own
         capture.gap = True
         if capture.recorder is not None:
             capture.recorder.note_discarded_ambiguous(stream)

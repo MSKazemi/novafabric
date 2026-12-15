@@ -1867,6 +1867,8 @@ class TestAnAmbiguousThreadRecordIsDiscarded:
         worker = run.context.run(_Worker)
         run.context.run(worker.run, lambda: _llm("B-worker"))
         run.finish()
+        # Nothing was lost, so it is not marked incomplete (overlap alone is "contended").
+        assert hooks.wire_capture_state(token) in {"installed", "installed-contended"}
         hooks.uninstall_all(token)
         assert _tags(run.dir) == ["B-worker"]
         assert _tags(whole.capsule_dir) == []
@@ -1880,11 +1882,61 @@ class TestAnAmbiguousThreadRecordIsDiscarded:
         a.finish()
         b.finish()
         worker.stop()
+        # The record may have been the process's own: its capture says it is incomplete.
+        process_wire = hooks.wire_capture_state(token)
+        process_drops = dict(_lifecycle.get(token).recorder.drop_counts)
         hooks.uninstall_all(token)
         assert _tags(a.dir) == [] and _tags(b.dir) == [] and _tags(whole.capsule_dir) == []
         for run in (a, b):
             self._counted(run, _ONE_CALL)
-        assert _DISC not in _health(whole.capsule_dir)
+        assert process_wire == "scoped-truncated"
+        assert process_drops == _ONE_CALL
+
+    def test_a_discard_marks_the_whole_process_capture_too_for_a_workload_record(
+        self, tmp_path: Path
+    ) -> None:
+        """A worker started in run A serves a job of the workload itself while B is live: the
+        record is written nowhere, so the whole-process capsule must not read complete."""
+        whole, token = _whole_process(tmp_path)
+        a, b = _Running(tmp_path, "A"), _Running(tmp_path, "B")
+        worker = a.context.run(_Worker)
+        assert hooks.wire_capture_state(token) != "scoped-truncated"
+        worker.run(lambda: _llm(_SECRET))
+        a.finish()
+        b.finish()
+        worker.stop()
+        process = _lifecycle.get(token)
+        assert process is not None and process.gap
+        assert hooks.wire_capture_state(token) == "scoped-truncated"
+        assert hooks.wire_capture_state(token, final=True) == "scoped-truncated"
+        counts = dict(process.recorder.drop_counts)
+        hooks.uninstall_all(token)
+        assert counts == _ONE_CALL
+        assert _tags(a.dir) == [] and _tags(b.dir) == [] and _tags(whole.capsule_dir) == []
+        assert not _tree_holds(tmp_path, _SECRET)
+
+    def test_a_discarded_recorder_event_marks_the_whole_process_capture_too(
+        self, tmp_path: Path
+    ) -> None:
+        whole, token = _whole_process(tmp_path)
+        a, b = _Running(tmp_path, "A"), _Running(tmp_path, "B")
+        worker = a.context.run(_Worker)
+
+        def job() -> None:
+            recorder = er.get_current_recorder()
+            assert recorder is not None
+            recorder.record_file_event("write", "/tmp/x.txt", size_bytes=1)
+
+        worker.run(job)
+        a.finish()
+        b.finish()
+        worker.stop()
+        process = _lifecycle.get(token)
+        assert process is not None and process.gap
+        assert hooks.wire_capture_state(token, final=True) == "scoped-truncated"
+        assert process.recorder.drop_counts == {"file_events.jsonl": 1}
+        hooks.uninstall_all(token)
+        assert _records(whole.capsule_dir, "file_events.jsonl") == []
 
 
 class TestWhatADiscardMarks:
@@ -1906,6 +1958,17 @@ class TestWhatADiscardMarks:
         finally:
             _lifecycle.remove(owner.token)
             _lifecycle.remove(other.token)
+
+    def test_a_whole_process_capture_is_marked_when_a_run_record_is_discarded(self) -> None:
+        run, other, whole = self._registered(), self._registered(), self._registered(
+            process_wide=True
+        )
+        try:
+            assert _lifecycle._note_ambiguous(run, "model-calls.jsonl") is True
+            assert run.gap and other.gap and whole.gap
+        finally:
+            for capture in (run, other, whole):
+                _lifecycle.remove(capture.token)
 
     def test_a_whole_process_capture_as_owner_is_never_refused(self) -> None:
         whole, run = self._registered(process_wide=True), self._registered()
