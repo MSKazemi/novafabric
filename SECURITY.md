@@ -100,8 +100,10 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
   were published on every interface, so anything that could reach the host could use it. In 0.64.0 to
   0.112.0 they are published on `127.0.0.1` only: local users and processes, and anything that can
   reach the host's loopback, could use it, but the network could not. Whoever reached it could have
-  read, written to or deleted its streams. It now runs nats-server 2.14.10 and asks for the password
-  `NOVA_NATS_PASSWORD`. If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
+  read, written to or deleted its streams. It now runs nats-server 2.14.10 and asks clients on port
+  4222 for the password `NOVA_NATS_PASSWORD`. Both ports are still published on `127.0.0.1` only,
+  over plain TCP, and the monitoring port 8222 still answers `/healthz`, `/varz`, `/jsz` and
+  `/connz` without a password (the password is not in the answers). If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
   8222 to trusted hosts now, then follow the upgrade note in the CHANGELOG. An existing `.env` needs
   `python3 scripts/compose_bootstrap.py` before `docker compose` will start any profile.
 

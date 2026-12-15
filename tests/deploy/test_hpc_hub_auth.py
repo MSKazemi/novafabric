@@ -56,7 +56,7 @@ PLAYBOOK = HPC / "ansible" / "install.yml"
 
 # Most tests run on 2.10, which checks less than later servers: the account
 # boundary has to hold there on its own. Every image is pinned to a patch
-# release: a floating tag hid that 2.11.0 does not do what 2.11 was said to.
+# release: a floating tag hid that 2.11 releases differ in what they enforce.
 NATS_IMAGE = "nats:2.10.29-alpine"
 UNPATCHED_IMAGE = "nats:2.11.15-alpine"  # last 2.11 without the publish permission
 PATCHED_IMAGE = "nats:2.11.16-alpine"
@@ -203,8 +203,8 @@ def test_no_document_tells_a_node_to_dial_the_client_port() -> None:
 
 
 def test_the_guide_requires_a_release_without_the_known_faults() -> None:
-    """2.11.0-2.11.15 and 2.12.0-2.12.6 do not apply a leaf node's publish
-    permission, and later releases below this one have published advisories."""
+    """2.10.29 and 2.11.15 delivered a leaf node's publish outside its permission
+    (README section 1), and later releases below this one have published advisories."""
     assert re.search(r"^\| NATS Server \| 2\.14\.10 \|", README.read_text(), flags=re.M)
     assert "2.11 or later" not in README.read_text()
 

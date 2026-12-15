@@ -63,7 +63,9 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **Secure defaults for the bundled NATS services.** The `nats` service of the Compose `prod`
   profile (`deploy/docker/docker-compose.yml`) now runs `nats:2.14.10-alpine` with
   `deploy/docker/nats.conf`: one user, `nova`, and no anonymous client. It is still published on
-  `127.0.0.1` only, over plain TCP. The HPC test rig (`deploy/hpc/test-cluster`, test only) runs the
+  `127.0.0.1` only, over plain TCP. Its HTTP monitoring port 8222, also on `127.0.0.1` only,
+  needs no password: it answers `/healthz`, `/varz`, `/jsz` and `/connz` to anyone who can reach
+  it (the password is not in the answers). The HPC test rig (`deploy/hpc/test-cluster`, test only) runs the
   same server release from `nats-hub.conf` and `nats-leaf.conf` (its `--leafnodes_listen` and
   `--leafnode_remotes` flags do not exist in nats-server, so the hub never started), no longer
   publishes the leaf node port, and says it is for tests only. An evidence subject outside `nova.`
@@ -606,12 +608,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
   **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2c):
 
-  1. Use nats-server 2.14.10 or later (2.15.3 or later on the 2.15 line). 2.10, 2.11.0 to
-     2.11.15 and 2.12.0 to 2.12.6 do not apply a leaf node's publish permission, so one node can
-     publish into another node's reply inbox, and the NATS project has published advisories
-     about leaf node listeners fixed in 2.14.10 and 2.15.3. No version stops a leaf node from
-     having the hub send its genuine acknowledgement to another node's reply subject; see
-     `deploy/hpc/README.md` §1.
+  1. Use nats-server 2.14.10 or later (2.15.3 or later on the 2.15 line). In our tests 2.10.29
+     and 2.11.15 delivered a leaf node's publish into another node's reply inbox although its
+     publish permission did not allow it; 2.11.17, 2.12.15, 2.14.10 and 2.15.3 did not (2.11.0 to
+     2.11.14 and 2.12.0 to 2.12.14 were not tested). The NATS project has also published
+     advisories about leaf node listeners, fixed in 2.14.10 and 2.15.3. No version stops a leaf
+     node from having the hub send its genuine acknowledgement to another node's reply subject;
+     see `deploy/hpc/README.md` §1.
   2. Back up the stream while the old hub still runs (`nats stream backup <stream> <dir>`). The new
      config puts it in another NATS account: the old data stays on disk, but the hub no longer
      loads it. After the new hub starts, restore it with `nats stream restore <dir>` and the
@@ -633,8 +636,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   0.112.0 they are published on `127.0.0.1` only: local users and processes, and anything that can
   reach the host's loopback, could use it, but the network could not. Whoever reached it could read,
   write to and delete its streams. It now runs nats-server 2.14.10, above the floor named in the
-  previous entry, and asks for the password `NOVA_NATS_PASSWORD` (see "Secure defaults for the bundled
-  NATS services" above). If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
+  previous entry, and asks clients on port 4222 for the password `NOVA_NATS_PASSWORD` (see "Secure
+  defaults for the bundled NATS services" above). Both ports are still published on `127.0.0.1`
+  only, over plain TCP, and the monitoring port 8222 still answers `/healthz`, `/varz`, `/jsz` and
+  `/connz` without a password (the password is not in the answers). If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
   8222 to trusted hosts now. An existing `.env` needs `python3 scripts/compose_bootstrap.py` before
   `docker compose` will start any profile.
 

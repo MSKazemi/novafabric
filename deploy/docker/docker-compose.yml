@@ -234,8 +234,9 @@ services:
     restart: unless-stopped
 
   # ── NATS JetStream — collector hub / evidence fabric transport (prod profile) ─
-  # Clients authenticate as `nova` with NOVA_NATS_PASSWORD (nats.conf: no anonymous
-  # user). Nothing else in this stack talks to it; the port is for the host only.
+  # Clients on 4222 authenticate as `nova` with NOVA_NATS_PASSWORD (nats.conf: no anonymous
+  # user); the monitoring port 8222 needs no password. Both are plain TCP, published on
+  # 127.0.0.1 only. Nothing else in this stack talks to it; the ports are for the host only.
 
   nats:
     profiles: [prod]
