@@ -68,6 +68,11 @@
       "$ref": "#/$defs/MeasuredComparison",
       "description": "The measured digest pair that backs BIT_EXACT. Optional so certificates signed before this field existed stay valid; a certificate issued now carries it for BIT_EXACT, and a BIT_EXACT without it has no recorded basis."
     },
+    "fidelity": {
+      "type": "object",
+      "description": "The fidelity comparison of a mocked replay that a match of semantic-match rests on: its verdict and one row [name, equal, recorded, replayed] per check. Optional so records signed before this field existed stay valid; a match of exact or semantic-match without the comparison it rests on is not signed, and a consumer reads one that lacks it as carrying no comparison.",
+      "additionalProperties": true
+    },
     "input_authorization": {
       "$ref": "#/$defs/InputAuthorization",
       "description": "Records who/what authorized the replay inputs, so a certificate cannot be silently produced over substituted inputs."

@@ -2,10 +2,10 @@
 
 ``exact``, ``forensic`` and ``semantic`` replays check the recording and execute nothing;
 ``intervention`` changes the inputs; a ``mocked`` replay compares the replayed process with
-the recording in its ``fidelity`` block (ADR-0321). ``verdict_for`` used to sign
-``semantic-match`` / ``exact`` for all of them. The signed ``match`` now follows the
-evidence: ``semantic-match`` only from a faithful mocked comparison, ``mismatch`` from a
-diverged one or a failed replay, and ``not-compared`` (an additive value) otherwise.
+the recording in its ``fidelity`` block (ADR-0321). The signed ``match`` follows the
+evidence: ``semantic-match`` only from a faithful mocked comparison whose required checks
+compared and agreed, ``mismatch`` from a diverged one or a failed replay, and
+``not-compared`` (an additive value) otherwise.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from _fidelity_blocks import real_faithful_block
 
 from novafabric.evidence.reperformance import outcome_digest_of, verdict_for
 from novafabric.replay._result import ReplayResult
@@ -46,8 +47,15 @@ def _fidelity(verdict: str, **checks: Any) -> dict[str, Any]:
     }
 
 
+_AGREEING = _fidelity(
+    "faithful",
+    exit_code=(True, 0, 0),
+    stdout_normalized_sha256=(True, "sha256:aa", "sha256:aa"),
+)
+
+
 @pytest.mark.parametrize("mode", ["exact", "forensic", "semantic", "intervention"])
-@pytest.mark.parametrize("fidelity", [None, _fidelity("faithful")])
+@pytest.mark.parametrize("fidelity", [None, _AGREEING])
 def test_a_mode_that_compares_nothing_never_signs_a_match(
     mode: str, fidelity: dict[str, Any] | None
 ) -> None:
@@ -58,7 +66,33 @@ def test_a_mode_that_compares_nothing_never_signs_a_match(
 @pytest.mark.parametrize(
     ("fidelity", "expected"),
     [
-        pytest.param(_fidelity("faithful"), "semantic-match", id="faithful"),
+        pytest.param(_AGREEING, "semantic-match", id="faithful"),
+        pytest.param(real_faithful_block(), "semantic-match", id="faithful-as-a-replay-emits-it"),
+        pytest.param(_fidelity("faithful"), "not-compared", id="faithful-with-no-checks"),
+        pytest.param(
+            _fidelity("faithful", exit_code=(True, 0, 0)),
+            "not-compared",
+            id="faithful-without-the-output-check",
+        ),
+        pytest.param(
+            _fidelity(
+                "faithful",
+                exit_code=(True, None, None),
+                stdout_normalized_sha256=(True, "sha256:aa", "sha256:aa"),
+            ),
+            "not-compared",
+            id="faithful-with-nothing-recorded-on-either-side",
+        ),
+        pytest.param(
+            _fidelity(
+                "faithful",
+                exit_code=(True, 0, 0),
+                stdout_normalized_sha256=(True, "sha256:aa", "sha256:aa"),
+                file_effects=(False, 1, 2),
+            ),
+            "not-compared",
+            id="faithful-verdict-with-an-unequal-required-check",
+        ),
         pytest.param(_fidelity("diverged"), "mismatch", id="diverged"),
         pytest.param(_fidelity("failed"), "not-compared", id="comparison-failed"),
         pytest.param(_fidelity("not_compared"), "not-compared", id="not-compared"),
@@ -72,7 +106,7 @@ def test_a_mocked_replay_is_judged_by_its_fidelity_comparison(
 
 
 def test_a_replay_that_did_not_succeed_is_still_a_mismatch() -> None:
-    assert verdict_for(_result(status="failure", fidelity=_fidelity("faithful"))) == "mismatch"
+    assert verdict_for(_result(status="failure", fidelity=_AGREEING)) == "mismatch"
 
 
 def test_the_outcome_digest_binds_the_comparison() -> None:
@@ -81,6 +115,21 @@ def test_the_outcome_digest_binds_the_comparison() -> None:
     assert outcome_digest_of(_result(fidelity=same)) != outcome_digest_of(_result(fidelity=other))
 
 
-def test_a_result_with_no_comparison_digests_as_it_always_did() -> None:
-    # additive: the facet is added only when a fidelity block exists
-    assert outcome_digest_of(_result(fidelity=None)) == outcome_digest_of(_result())
+def test_a_result_with_no_comparison_digests_over_its_status_facets_only() -> None:
+    # additive: the digest of a result with no fidelity block is the digest over these facets
+    import hashlib
+    import json
+
+    facets = {
+        "replay_of_run_id": "run",
+        "mode": "mocked",
+        "status": "success",
+        "exit_code": None,
+        "model_calls_mocked": 0,
+        "tool_calls_mocked": 0,
+    }
+    expected = hashlib.sha256(
+        json.dumps(facets, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    assert outcome_digest_of(_result(fidelity=None)) == expected
+    assert outcome_digest_of(_result(fidelity=_AGREEING)) != expected

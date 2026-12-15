@@ -21,10 +21,8 @@ from typing import Any
 
 import pytest
 
-from novafabric.evidence.reperformance import (
-    ReperformanceAttestation,
-    sign_reperformance,
-)
+from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.evidence.reperformance import REPERFORMANCE_PREDICATE_TYPE
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.safetycase.compiler import DEFAULT_PASS_THRESHOLD, SafetyCaseCompiler
 from novafabric.safetycase.models import BackingState, Evidence
@@ -150,25 +148,37 @@ def _signed_replay(
     *,
     legacy_exact: bool = False,
 ) -> Path:
-    """A signed record: a faithful mocked comparison, or (``legacy_exact``) the old eligibility one."""
+    """A signed record: a faithful mocked comparison, or (``legacy_exact``) a record signed by
+    an earlier version that claims ``exact`` with no comparison (the library no longer signs one,
+    so the envelope is built directly)."""
     priv, pub = generate_keypair(key_dir)
-    fidelity = None if legacy_exact else {
-        "verdict": "faithful",
-        "checks": [["exit_code", True, 0, 0]],
-    }
-    attestation = ReperformanceAttestation(
-        run_id=RUN,
-        capsule_hash=capsule_hash
+    predicate = {
+        "schema_version": "0.1.0",
+        "run_id": RUN,
+        "capsule_hash": capsule_hash
         or hashlib.sha256((cap / "capsule.yaml").read_bytes()).hexdigest(),
-        replayed_at="2026-10-24T00:00:00Z",
-        replay_mode="exact" if legacy_exact else "mocked",
-        outcome_digest="d" * 64,
-        match="exact" if legacy_exact else "semantic-match",
-        replayer={"name": "novafabric", "version": "test"},
-        fidelity=fidelity,
+        "replayed_at": "2026-10-24T00:00:00Z",
+        "replay_mode": "exact" if legacy_exact else "mocked",
+        "outcome_digest": "d" * 64,
+        "match": "exact" if legacy_exact else "semantic-match",
+        "replayer": {"name": "novafabric", "version": "test"},
+    }
+    if not legacy_exact:
+        predicate["fidelity"] = {
+            "verdict": "faithful",
+            "checks": [
+                ["exit_code", True, 0, 0],
+                ["stdout_normalized_sha256", True, "sha256:aa", "sha256:aa"],
+            ],
+        }
+    statement = make_intoto_statement(
+        predicate_type=REPERFORMANCE_PREDICATE_TYPE,
+        subject_name=f"run-capsule/{RUN}",
+        subject_sha256=predicate["capsule_hash"],
+        predicate=predicate,
     )
     _write(cap / "attestations" / "reperformance.json",
-           sign_reperformance(attestation, LocalSigner(priv)))
+           dsse_sign(statement, LocalSigner(priv)))
     return pub
 
 

@@ -18,7 +18,10 @@ from novafabric.evidence.signing import LocalSigner, generate_keypair
 #: What a ``mocked`` replay records when its fidelity comparison agreed.
 FAITHFUL_FIDELITY: dict[str, Any] = {
     "verdict": "faithful",
-    "checks": [["exit_code", True, 0, 0], ["stdout", True, "a", "a"]],
+    "checks": [
+        ["exit_code", True, 0, 0],
+        ["stdout_normalized_sha256", True, "sha256:aa", "sha256:aa"],
+    ],
 }
 
 

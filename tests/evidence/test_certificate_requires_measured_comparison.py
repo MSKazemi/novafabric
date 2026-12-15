@@ -101,7 +101,7 @@ def _cert(
         "replayed_at": "2026-12-15T08:00:00Z",
         "replay_mode": "exact",
         "outcome_digest": _A,
-        "match": "exact",
+        "match": "exact" if determinism_class == "BIT_EXACT" else "not-compared",
         "determinism_class": determinism_class,
         "pinned": pinned or _pinned(),
         "comparison": comparison,

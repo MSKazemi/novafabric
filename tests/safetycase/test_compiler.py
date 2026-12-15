@@ -222,6 +222,22 @@ class TestNotComparedReplay:
         assert rec.backing_state is BackingState.UNKNOWN
 
 
+def _real_faithful_block_rows() -> dict[str, Any]:
+    from _fidelity_blocks import real_faithful_block
+
+    from novafabric.evidence.reperformance import _fidelity_facet
+    from novafabric.replay._result import ReplayResult
+
+    result = ReplayResult(
+        replay_id="r", replay_of_run_id="x", mode="mocked", status="success",
+        start_time="t", end_time="t", duration_ms=1, policy_flags_used=[], env_warnings=[],
+        fidelity=real_faithful_block(),
+    )
+    facet = _fidelity_facet(result)
+    assert facet is not None
+    return facet
+
+
 class TestLegacyMatchWithoutComparison:
     """A signed ``exact`` / ``semantic-match`` with no comparison behind it is readable but
     is not equivalence support: the gate is here, not at signature verification."""
@@ -259,8 +275,9 @@ class TestLegacyMatchWithoutComparison:
         "fidelity",
         [
             {"verdict": "faithful", "checks": []},
-            {"verdict": "faithful", "checks": [["stdout", False, "a", "b"]]},
-            {"verdict": "diverged", "checks": [["stdout", True, "a", "a"]]},
+            {"verdict": "faithful", "checks": [["stdout_normalized_sha256", False, "a", "b"]]},
+            {"verdict": "faithful", "checks": [["exit_code", True, 0, 0]]},
+            {"verdict": "diverged", "checks": [["exit_code", True, 0, 0]]},
             {"verdict": "faithful"},
             "faithful",
         ],
@@ -272,6 +289,17 @@ class TestLegacyMatchWithoutComparison:
             tmp_path, match="semantic-match", mode="mocked", fidelity=fidelity
         )
         assert state is BackingState.UNKNOWN
+
+    def test_a_faithful_block_as_a_replay_emits_it_is_support(self, tmp_path: Path) -> None:
+        # null checks (unrecorded file effects, tool-result echo) and an advisory difference
+        # do not stop a faithful verdict, so they do not stop the record counting
+        state, _ = self._state(
+            tmp_path,
+            match="semantic-match",
+            mode="mocked",
+            fidelity=_real_faithful_block_rows(),
+        )
+        assert state is BackingState.SUPPORTED
 
     def test_bit_exact_class_string_in_the_predicate_is_not_support(self, tmp_path: Path) -> None:
         state, _ = self._state(

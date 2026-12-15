@@ -49,6 +49,7 @@ from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.record_roles import read_logical_model_calls
+from novafabric.evidence.comparison_support import comparison_backs_match
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 from novafabric.evidence.measured_outcome import (
     MeasuredComparison,
@@ -134,6 +135,8 @@ class ReplayAttestation(BaseModel):
     pinned: PinnedBlock
     bounded_equivalence: BoundedEquivalence | None = None
     comparison: MeasuredComparison | None = None
+    #: The fidelity comparison a ``semantic-match`` rests on, carried from the base record.
+    fidelity: dict[str, Any] | None = None
     input_authorization: InputAuthorization | None = None
     ledger_ref: LedgerRef | None = None
     reasons: list[str] | None = None
@@ -430,6 +433,7 @@ def from_reperformance(
         replay_mode=base.replay_mode,  # type: ignore[arg-type]
         outcome_digest=base.outcome_digest,
         match=base.match,
+        fidelity=base.fidelity,
         determinism_class=determinism_class,
         pinned=pinned,
         bounded_equivalence=bounded_equivalence,
@@ -546,8 +550,20 @@ def check_claim_is_backed(
         UnsupportedEquivalenceError: the class is stronger than the evidence.
     """
     problems: list[str] = []
+    if attestation.match == "semantic-match" and not comparison_backs_match(
+        attestation.model_dump()
+    ):
+        problems.append(
+            "match 'semantic-match' needs the fidelity comparison it rests on, and this "
+            "record carries none that shows the outputs agreed"
+        )
+    if attestation.match == "exact" and attestation.determinism_class != "BIT_EXACT":
+        problems.append(
+            "match 'exact' needs a measured, backed BIT_EXACT comparison; this record's "
+            f"class is {attestation.determinism_class}"
+        )
     if attestation.determinism_class == "BIT_EXACT":
-        problems = _bit_exact_problems(attestation, original_capsule, replay_capsule)
+        problems += _bit_exact_problems(attestation, original_capsule, replay_capsule)
     elif attestation.determinism_class == "BOUNDED_EQUIVALENT":
         problems = _bounded_problems(attestation)
     if problems:

@@ -7,8 +7,10 @@ replay, the fidelity comparison it made; no other mode compares outputs) — the
 
 The mode and verdict are recorded separately so verifiers can weight them
 differently. A verdict says outputs matched only when a comparison was made: a replay
-that compared nothing is ``not-compared`` (``exact``, the verdict this module once gave
-an eligibility check, is no longer produced; records that carry it stay readable).
+that compared nothing is ``not-compared``. ``exact`` is not produced here; records that
+carry it stay readable and verifiable, and ``sign_reperformance`` signs a ``match`` of
+``exact`` or ``semantic-match`` only for a record that carries its comparison
+(:func:`novafabric.evidence.comparison_support.comparison_backs_match`).
 """
 
 from __future__ import annotations
@@ -22,6 +24,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_capsule_file
+from novafabric.evidence.comparison_support import (
+    MAX_CHECKS,
+    MAX_VALUE_CHARS,
+    comparison_backs_match,
+)
 from novafabric.evidence.intoto import (
     CapsuleManifestMissingError,
     dsse_sign,
@@ -90,23 +97,36 @@ def outcome_digest_of(result: ReplayResult) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
+def _bounded(value: Any) -> Any:
+    """*value*, or its digest and size when its JSON text is longer than the record keeps."""
+    text = json.dumps(value, sort_keys=True, default=str)
+    if len(text) <= MAX_VALUE_CHARS:
+        return value
+    return {"sha256": hashlib.sha256(text.encode()).hexdigest(), "chars": len(text)}
+
+
 def _fidelity_facet(result: ReplayResult) -> dict[str, Any] | None:
     """The comparison a verdict rests on, so the digest binds it (``None`` when none ran).
 
     Only a result that carries a ``fidelity`` block adds this facet, so the digest of every
-    other result is what it always was.
+    other result is what it always was. The facet is bounded: a value longer than
+    ``MAX_VALUE_CHARS`` is kept as its digest, and a block with more than ``MAX_CHECKS``
+    checks is not recorded (the verdict is then ``not-compared``).
     """
     fidelity = result.fidelity
     if not isinstance(fidelity, dict):
         return None
     checks = fidelity.get("checks")
+    rows = [c for c in (checks if isinstance(checks, list) else []) if isinstance(c, dict)]
+    if len(rows) > MAX_CHECKS:
+        return None
     return {
         "verdict": fidelity.get("verdict"),
         "checks": sorted(
             (
-                [c.get("name"), c.get("equal"), c.get("recorded"), c.get("replayed")]
-                for c in (checks if isinstance(checks, list) else [])
-                if isinstance(c, dict)
+                [c.get("name"), c.get("equal"), _bounded(c.get("recorded")),
+                 _bounded(c.get("replayed"))]
+                for c in rows
             ),
             key=lambda row: str(row[0]),
         ),
@@ -121,8 +141,8 @@ def verdict_for(result: ReplayResult) -> MatchVerdict:
     replayed process with the recorded run), so:
 
     - a replay that did not succeed is ``mismatch`` (unchanged);
-    - ``mocked`` with a ``faithful`` fidelity verdict is ``semantic-match``, and with a
-      ``diverged`` one ``mismatch``;
+    - ``mocked`` with a ``faithful`` fidelity verdict whose required checks compared and
+      agreed is ``semantic-match``, and with a ``diverged`` one ``mismatch``;
     - every other success (``exact`` and ``forensic`` and ``semantic`` check the recording
       and execute nothing; ``intervention`` changes the inputs; ``mocked`` with no
       completed comparison) is ``not-compared``.
@@ -130,11 +150,12 @@ def verdict_for(result: ReplayResult) -> MatchVerdict:
     if result.status != "success":
         return "mismatch"
     if result.mode == "mocked":
-        fidelity = result.fidelity if isinstance(result.fidelity, dict) else {}
-        verdict = fidelity.get("verdict")
-        if verdict == "faithful":
+        facet = _fidelity_facet(result)
+        if comparison_backs_match(
+            {"match": "semantic-match", "replay_mode": "mocked", "fidelity": facet}
+        ):
             return "semantic-match"
-        if verdict == "diverged":
+        if facet is not None and facet.get("verdict") == "diverged":
             return "mismatch"
     return "not-compared"
 
@@ -193,7 +214,19 @@ def build_reperformance_attestation(
 def sign_reperformance(
     attestation: ReperformanceAttestation, signer: Any
 ) -> dict[str, Any]:
-    """Wrap the attestation in an in-toto statement and DSSE-sign it."""
+    """Wrap the attestation in an in-toto statement and DSSE-sign it.
+
+    Raises:
+        NotAttestableError: the ``match`` is ``exact`` or ``semantic-match`` and the record
+            does not carry the comparison it rests on; nothing is signed.
+    """
+    if attestation.match in ("exact", "semantic-match") and not comparison_backs_match(
+        attestation.model_dump()
+    ):
+        raise NotAttestableError(
+            f"match {attestation.match!r} needs the comparison it rests on, and this record "
+            f"(mode {attestation.replay_mode!r}) carries none that shows the outputs agreed"
+        )
     statement = make_intoto_statement(
         predicate_type=REPERFORMANCE_PREDICATE_TYPE,
         subject_name=f"run-capsule/{attestation.run_id}",
