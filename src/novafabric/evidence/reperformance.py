@@ -105,6 +105,12 @@ def _bounded(value: Any) -> Any:
     return {"sha256": hashlib.sha256(text.encode()).hexdigest(), "chars": len(text)}
 
 
+def _fidelity_too_large(result: ReplayResult) -> bool:
+    fidelity = result.fidelity
+    checks = fidelity.get("checks") if isinstance(fidelity, dict) else None
+    return isinstance(checks, list) and len(checks) > MAX_CHECKS
+
+
 def _fidelity_facet(result: ReplayResult) -> dict[str, Any] | None:
     """The comparison a verdict rests on, so the digest binds it (``None`` when none ran).
 
@@ -198,6 +204,11 @@ def build_reperformance_attestation(
     match = verdict_for(result)
     if notes is None and match == "not-compared":
         notes = _NOT_COMPARED_NOTE.format(mode=result.mode)
+        if _fidelity_too_large(result):
+            notes += (
+                f"; the fidelity comparison was dropped because it lists more than "
+                f"{MAX_CHECKS} checks"
+            )
     return ReperformanceAttestation(
         run_id=result.replay_of_run_id,
         capsule_hash=capsule_hash,

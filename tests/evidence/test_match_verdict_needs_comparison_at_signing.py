@@ -191,3 +191,24 @@ def test_attest_replay_signs_exact_only_for_a_measured_bit_exact(
     ).model_copy(update={"match": "exact"})
     envelope = attest_replay(cert, signer, original_capsule=original, replay_capsule=replay)
     assert envelope["signatures"]
+
+
+def test_a_signed_comparison_block_validates_against_the_schema_and_its_limits(
+    signer: LocalSigner,
+) -> None:
+    import json as _json
+
+    from jsonschema import Draft202012Validator
+
+    schema = _json.loads(
+        (Path(__file__).resolve().parents[2] / "schemas" / "replay-attestation.schema.json")
+        .read_text()
+    )
+    validator = Draft202012Validator(schema)
+    record = _cert("semantic-match", "mocked", _agreeing()).to_record()
+    assert not list(validator.iter_errors(record))
+    too_many = {"verdict": "faithful", "checks": [["c", True, 1, 1]] * 65}
+    over = {**record, "fidelity": too_many}
+    assert list(validator.iter_errors(over))
+    long_value = {"verdict": "faithful", "checks": [["c", True, "x" * 513, "x"]]}
+    assert list(validator.iter_errors({**record, "fidelity": long_value}))

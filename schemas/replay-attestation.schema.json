@@ -70,7 +70,25 @@
     },
     "fidelity": {
       "type": "object",
-      "description": "The fidelity comparison of a mocked replay that a match of semantic-match rests on: its verdict and one row [name, equal, recorded, replayed] per check. Optional so records signed before this field existed stay valid; a match of exact or semantic-match without the comparison it rests on is not signed, and a consumer reads one that lacks it as carrying no comparison.",
+      "properties": {
+        "verdict": {"type": "string", "maxLength": 32},
+        "checks": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "array",
+            "minItems": 4,
+            "maxItems": 4,
+            "prefixItems": [
+              {"type": "string", "maxLength": 128},
+              {"type": ["boolean", "null"]},
+              {"anyOf": [{"type": "string", "maxLength": 512}, {"not": {"type": "string"}}]},
+              {"anyOf": [{"type": "string", "maxLength": 512}, {"not": {"type": "string"}}]}
+            ]
+          }
+        }
+      },
+      "description": "The fidelity comparison of a mocked replay that a match of semantic-match rests on: its verdict and one row [name, equal, recorded, replayed] per check. Optional so records signed before this field existed stay valid; a match of exact or semantic-match without the comparison it rests on is not signed, and a consumer reads one that lacks it as carrying no comparison. At most 64 checks are recorded; a longer block is not recorded and the verdict is not-compared.",
       "additionalProperties": true
     },
     "input_authorization": {

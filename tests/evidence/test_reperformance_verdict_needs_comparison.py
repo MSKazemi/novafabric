@@ -133,3 +133,39 @@ def test_a_result_with_no_comparison_digests_over_its_status_facets_only() -> No
     ).hexdigest()
     assert outcome_digest_of(_result(fidelity=None)) == expected
     assert outcome_digest_of(_result(fidelity=_AGREEING)) != expected
+
+
+def test_a_comparison_dropped_for_size_says_so() -> None:
+    from novafabric.evidence.comparison_support import MAX_CHECKS
+    from novafabric.evidence.reperformance import build_reperformance_attestation
+
+    checks = {f"check_{i}": (True, i, i) for i in range(MAX_CHECKS + 1)}
+    checks["exit_code"] = (True, 0, 0)
+    checks["stdout_normalized_sha256"] = (True, "sha256:aa", "sha256:aa")
+    result = _result(fidelity=_fidelity("faithful", **checks))
+    assert verdict_for(result) == "not-compared"
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "capsule.yaml").write_text("run_id: run\n")
+        attestation = build_reperformance_attestation(Path(tmp), result)
+    assert attestation.match == "not-compared"
+    assert attestation.notes is not None and "dropped" in attestation.notes
+    assert str(MAX_CHECKS) in attestation.notes
+
+
+def test_a_long_recorded_value_is_kept_as_its_digest() -> None:
+    long_value = "x" * 5000
+    fidelity = _fidelity(
+        "faithful",
+        exit_code=(True, 0, 0),
+        stdout_normalized_sha256=(True, long_value, long_value),
+    )
+    from novafabric.evidence.reperformance import _fidelity_facet
+
+    facet = _fidelity_facet(_result(fidelity=fidelity))
+    assert facet is not None
+    row = next(r for r in facet["checks"] if r[0] == "stdout_normalized_sha256")
+    assert isinstance(row[2], dict) and set(row[2]) == {"sha256", "chars"}
+    assert verdict_for(_result(fidelity=fidelity)) == "semantic-match"
