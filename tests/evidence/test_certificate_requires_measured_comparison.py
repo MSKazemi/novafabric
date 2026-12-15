@@ -539,7 +539,7 @@ def test_certify_on_an_eligible_exact_run_signs_no_equivalence_class(
 
 def test_a_certificate_signed_before_the_rule_still_verifies_and_parses() -> None:
     envelope = json.loads((_LEGACY / "certificate-bit-exact-no-comparison.intoto.json").read_text())
-    public_pem = (_LEGACY / "legacy-signer-public.pem").read_bytes()
+    public_pem = (_LEGACY / "certificate-signer-public-key.txt").read_bytes()
     statement = dsse_verify(envelope, lambda pae, sig: verify_with_pem(public_pem, pae, sig))
     predicate = statement["predicate"]
     assert predicate["determinism_class"] == "BIT_EXACT"

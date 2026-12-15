@@ -136,7 +136,7 @@ def test_a_genuine_measured_certificate_is_verified_on_both_counts(
 
 def test_a_legacy_certificate_still_verifies_but_has_no_comparison_evidence() -> None:
     envelope = json.loads((_LEGACY / "certificate-bit-exact-no-comparison.intoto.json").read_text())
-    pem = (_LEGACY / "legacy-signer-public.pem").read_bytes()
+    pem = (_LEGACY / "certificate-signer-public-key.txt").read_bytes()
     policy_input = build_replay_gate_input(envelope, certificate_public_keys=[pem], user="ci")
     evidence = _evidence(policy_input)
     assert evidence["signature_verified"] is True  # verification and reading are unchanged
@@ -313,7 +313,7 @@ def test_the_gate_allows_a_genuine_measured_certificate(tmp_path: Path, maker: _
 @real_opa
 def test_the_gate_refuses_a_legacy_bit_exact_certificate() -> None:
     envelope = json.loads((_LEGACY / "certificate-bit-exact-no-comparison.intoto.json").read_text())
-    pem = (_LEGACY / "legacy-signer-public.pem").read_bytes()
+    pem = (_LEGACY / "certificate-signer-public-key.txt").read_bytes()
     decision = OpaEngine().evaluate(
         build_replay_gate_input(envelope, certificate_public_keys=[pem], user="ci")
     )
