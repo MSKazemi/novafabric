@@ -181,21 +181,65 @@ its task, so events raised there are filed in its own capsule. The first capture
 `installed-contended` and the others say `scoped-concurrent`. Treat any marker other than
 `installed` as a reason to check the capsule.
 
-A call made where no capture's scope is bound is recorded only when there is no choice to make.
-Under `nova capture` it goes to the run capsule. Otherwise it is recorded when exactly one
-capture is live, that capture holds its scope for its whole run (a stream or generator run holds
-it only while it is being read), and it was already the only one when the call began. Any other
-such call is written to no capsule, and each live capture counts it in `capture-health.json`
-(`unattributed_events`, also included in `dropped_events`). Nothing is added to a capsule after
-its capture has ended.
+A call made where no capture's scope is bound is recorded only by a capture that covers the
+whole process: under `nova capture` it goes to the run capsule. Any other such call, whether or
+not exactly one capture is live, is written to no capsule, and each live capture counts it in
+`capture-health.json` (`unattributed_events`, also included in `dropped_events`) and reads
+`scoped-truncated`. A stream or generator run holds its capture's scope only while it is being
+read. Nothing is added to a capsule after its capture has ended.
 
 - **Threads follow their capture.** While the hooks are installed, `Thread.start`
   (including `Timer` and `Thread` subclasses) and `ThreadPoolExecutor.submit` (so `map` and
-  `run_in_executor` too) carry the scope of the capture that handed the work off. A pool item
-  runs under its submitter's scope, not the scope of whichever capture created the worker.
-  A thread that outlives its capture records nothing. Not covered: threads started before the
-  capture bound its scope, threads started by native code, and pools other than
-  `ThreadPoolExecutor`; their calls follow the rule above.
+  `run_in_executor` too) carry the scope of the capture that handed the work off. A thread
+  started inside a capture is that capture's for as long as the capture is live **and no other
+  capture is live**. A pool item runs under its submitter's scope, not the scope of whichever
+  capture created the worker; an item whose submitter was itself such a thread follows that
+  thread. A thread that outlives its capture records nothing for it. Not covered: threads
+  started before the capture bound its scope, threads started by native code, and pools other
+  than `ThreadPoolExecutor`; their calls follow the rule above.
+- **While captures overlap, a plain thread is nobody's.** A thread started inside run A that
+  later serves run B's job cannot be told from A's own thread, so while another capture is live
+  what such a thread records is **discarded**: it is written to neither capsule. Every live
+  capture counts it under `discarded_ambiguous_events` in `capture-health.json` (per stream,
+  counts only; also included in `unattributed_events` and `dropped_events`) and reads
+  `scoped-truncated`. This applies to a plain thread a run starts for its own work too, and to
+  an executor item submitted from such a thread. It does not apply to work that holds its
+  capture's scope explicitly: a copied context, an executor item submitted from the capture's
+  own code, `asyncio.to_thread`, a task. To keep a thread's records, hand it the context, taken
+  where the work is handed over:
+
+  ```python
+  import contextvars
+
+  jobs.put((contextvars.copy_context(), job))   # the sender
+  context, job = jobs.get()                     # the worker
+  context.run(job)
+  ```
+
+  Take a fresh copy for every job. A context copied once and reused files every job into the run
+  it was copied in. A worker task that an `asyncio` run creates, or a worker that runs every
+  job in one context copied inside a run, and that takes other runs' jobs from a queue, holds its
+  creator's scope explicitly. It is **not** detected and files every job into its creator's run
+  with nothing to mark it: do not share such a worker between runs.
+
+  This is a change from earlier releases for plain threads: a thread that a run starts for its
+  own work used to be recorded into that run also while another run overlapped, and is now
+  discarded then. To keep its records, give the thread the run's context
+  (`threading.Thread(target=contextvars.copy_context().run, args=(work,))`), run the work in an
+  executor, use `asyncio.to_thread`, or do not run a second capture at the same time.
+- **Where this is tested, and what the check costs.** The shared hooks are tested and supported
+  on CPython 3.12 on Linux. Other Python versions, free-threaded builds, incremental or
+  non-default garbage-collector settings and other Python implementations are **experimental**:
+  they are not part of the test matrix, and nothing here is promised for them. The check that
+  decides whether a record came through an inherited thread scope costs, measured on a loaded
+  machine (read the numbers as relative): about 2 microseconds per write on a thread that holds
+  its scope explicitly, about 10 microseconds on an inherited scope while no other capture is
+  live, and 20 to 30 microseconds per discarded write, a fifth of a capsule write. Threads that
+  all write through inherited scopes share one lock: with eight of them while two or three
+  captures are live, the work took 35 to 60 microseconds per write across all threads, and the
+  median single write took anywhere from 25 microseconds to 0.4 milliseconds depending on how the
+  threads were scheduled. No wait reached the 5 second lock bound; the longest single call seen
+  was under 0.1 seconds, on a loaded machine.
 - **Strict mode refuses overlap instead of degrading.** If a contended capsule is worse for
   you than no capsule, set `NOVAFABRIC_CAPTURE_STRICT=1` (or pass `strict=True` to
   `novafabric.capture.hooks.install_all`). An overlapping capture then raises
