@@ -82,6 +82,8 @@ def test_a_real_faithful_replay_is_attested_with_a_comparison_that_backs_it(
     assert comparison_backs_match(attestation.model_dump())
     priv, _ = generate_keypair(tmp_path / "keys")
     assert attestation.notes is None or "not bound" not in attestation.notes
-    assert sign_reperformance(attestation, LocalSigner(priv), replay_capsule=replay_dir)[
+    assert sign_reperformance(
+        attestation, LocalSigner(priv), replay_capsule=replay_dir, original_capsule=capsule
+    )[
         "signatures"
     ]

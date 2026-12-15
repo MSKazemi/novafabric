@@ -29,7 +29,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   `fidelity.binding`), and `attest-replay` passes the replay capsule it wrote so the signer can
   check it. A safety-case claim of measured equivalence counts only such a comparison; a claim
   of eligibility only (clymer `C-record-integrity`, `replay_scope: eligibility`) still counts an
-  exact-mode attestation. A record whose comparison diverged, differs in a check or is bound to
+  attestation made in `exact` mode (an `exact` verdict from another mode, or from a record naming no mode, is unknown). The signer also checks the binding against the original capsule when given it (`nova evidence attest-replay` passes it) and refuses a replay capsule whose seal does not verify. A record whose comparison diverged, differs in a check or is bound to
   another run or capsule is contested; one with no complete bound comparison is unknown.
 - **A reproducibility receipt's determinism class is labelled as declared.** `nova science receipt
   build` and `verify`, the RO-Crate export and the help say the class is the operator's own

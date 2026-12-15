@@ -298,7 +298,9 @@ def evidence_attest_replay_cmd(
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
     try:
-        envelope = sign_reperformance(attestation, signer, replay_capsule=replay_capsule)
+        envelope = sign_reperformance(
+            attestation, signer, replay_capsule=replay_capsule, original_capsule=capsule_dir
+        )
     except NotAttestableError as exc:
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
@@ -411,7 +413,9 @@ def _certify_attestation(
         ledger_ref=ledger_ref,
         reasons=reasons or None,
     )
-    cert_envelope = attest_replay(certificate, signer, replay_capsule=replay_capsule)
+    cert_envelope = attest_replay(
+        certificate, signer, replay_capsule=replay_capsule, original_capsule=capsule_dir
+    )
     cert_path = (
         attestation_path.parent
         / f"replay-attestation-{capsule_dir.name}.intoto.json"

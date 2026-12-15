@@ -558,7 +558,7 @@ def check_claim_is_backed(
                 "record carries none that shows the outputs agreed for this run"
             )
         else:
-            problems += binding_problems(record, replay_capsule)
+            problems += binding_problems(record, replay_capsule, original_capsule)
     if attestation.match == "exact" and attestation.determinism_class != "BIT_EXACT":
         problems.append(
             "match 'exact' needs a measured, backed BIT_EXACT comparison; this record's "

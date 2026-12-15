@@ -37,6 +37,7 @@ from novafabric.evidence.measured_outcome import (
     _read,
 )
 from novafabric.replay import _fidelity
+from novafabric.replay._capsule_seal import read_capsule_seal
 from novafabric.replay._fidelity import ADVISORY_CHECKS, REQUIRED_CHECKS, VERDICT_FAITHFUL
 
 #: Checks that must have compared a value on both sides and found them equal.
@@ -240,8 +241,20 @@ def derive_binding(
     }, None
 
 
-def binding_problems(predicate: dict[str, Any], replay_capsule: Path | None) -> list[str]:
-    """Why the record's binding does not match *replay_capsule* (empty when it matches)."""
+def binding_problems(
+    predicate: dict[str, Any],
+    replay_capsule: Path | None,
+    original_capsule: Path | None = None,
+) -> list[str]:
+    """Why the record's binding does not match the capsules (empty when it matches).
+
+    The replay capsule is required: its run id, ``capsule.yaml`` digest, mode, ``replay_of_run_id``
+    and evidence digests are re-derived, and a seal that does not verify is refused. Mocked replay
+    capsules are sealed only on request, so an unsealed one is allowed; its evidence digests
+    already bind the files this comparison read. When *original_capsule* is given, the binding's
+    original run id and ``capsule.yaml`` digest must be that capsule's; when it is not, they are
+    checked only against the record's own ``run_id`` and ``capsule_hash``.
+    """
     if replay_capsule is None:
         return ["the signer needs the replay capsule to check the comparison's binding against"]
     fidelity = predicate.get("fidelity")
@@ -253,6 +266,9 @@ def binding_problems(predicate: dict[str, Any], replay_capsule: Path | None) -> 
     except UnsupportedEquivalenceError as exc:
         return [str(exc)]
     problems = _evidence_problems(replay_capsule, replay)
+    seal = read_capsule_seal(replay_capsule)
+    if seal.state == "invalid":
+        problems.append(f"the replay capsule's seal does not verify (reason: {seal.reason})")
     expected = {
         "replay_run_id": replay.get("run_id"),
         "replay_capsule_sha256": replay_sha,
@@ -262,4 +278,17 @@ def binding_problems(predicate: dict[str, Any], replay_capsule: Path | None) -> 
         problems.append("the replay capsule does not name the run this record attests")
     if any(binding.get(k) != v for k, v in expected.items()):
         problems.append("the recorded binding does not match the replay capsule")
+    if original_capsule is not None:
+        try:
+            original, original_sha = _capsule_identity(original_capsule, "original")
+        except UnsupportedEquivalenceError as exc:
+            return [*problems, str(exc)]
+        if (
+            binding.get("original_run_id") != original.get("run_id")
+            or binding.get("original_capsule_sha256") != original_sha
+        ):
+            problems.append(
+                "the recorded binding does not match the original capsule "
+                "(its run id or capsule.yaml changed since the comparison)"
+            )
     return problems

@@ -263,7 +263,11 @@ def build_reperformance_attestation(
 
 
 def sign_reperformance(
-    attestation: ReperformanceAttestation, signer: Any, *, replay_capsule: Path | None = None
+    attestation: ReperformanceAttestation,
+    signer: Any,
+    *,
+    replay_capsule: Path | None = None,
+    original_capsule: Path | None = None,
 ) -> dict[str, Any]:
     """Wrap the attestation in an in-toto statement and DSSE-sign it.
 
@@ -280,7 +284,7 @@ def sign_reperformance(
                 f"record (mode {attestation.replay_mode!r}) carries none that shows the "
                 "outputs agreed for this run"
             )
-        problems = binding_problems(record, replay_capsule)
+        problems = binding_problems(record, replay_capsule, original_capsule)
         if problems:
             raise NotAttestableError(
                 f"the comparison is not bound to the replay capsule: {'; '.join(problems)}"

@@ -206,3 +206,89 @@ def test_attest_replay_needs_the_replay_capsule_for_a_semantic_match(
     with pytest.raises(UnsupportedEquivalenceError, match="replay capsule"):
         attest_replay(certificate, signer)
     assert attest_replay(certificate, signer, replay_capsule=replay)["signatures"]
+
+
+# --- the original capsule and the replay capsule's seal ------------------------------------
+
+
+def test_the_signer_checks_the_binding_against_the_original_capsule(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    original, replay, attestation = _built(tmp_path)
+    assert sign_reperformance(
+        attestation, signer, original_capsule=original, replay_capsule=replay
+    )["signatures"]
+
+
+def test_the_signer_refuses_an_original_capsule_that_changed_since_the_comparison(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    original, replay, attestation = _built(tmp_path)
+    with (original / "capsule.yaml").open("a") as fh:
+        fh.write("edited_after_the_comparison: true\n")
+    with pytest.raises(NotAttestableError, match="original capsule"):
+        sign_reperformance(attestation, signer, original_capsule=original, replay_capsule=replay)
+
+
+def test_the_signer_refuses_another_original_capsule(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    _, replay, attestation = _built(tmp_path)
+    other = tmp_path / "other-original"
+    other.mkdir()
+    (other / "capsule.yaml").write_text(yaml.safe_dump({"run_id": "01HXOTHER00000000000000", "exit_code": 0}))
+    with pytest.raises(NotAttestableError, match="original capsule"):
+        sign_reperformance(attestation, signer, original_capsule=other, replay_capsule=replay)
+
+
+def test_attest_replay_checks_the_original_capsule_too(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    original, replay, attestation = _built(tmp_path)
+    pinned = PinnedBlock(
+        model=PinnedModel(request_model="m", response_model="m"),
+        env=PinnedEnv(lock_mode="deterministic"),
+    )
+    certificate = from_reperformance(
+        attestation, determinism_class="NON_DETERMINISTIC", pinned=pinned
+    )
+    assert attest_replay(
+        certificate, signer, original_capsule=original, replay_capsule=replay
+    )["signatures"]
+    with (original / "capsule.yaml").open("a") as fh:
+        fh.write("edited: true\n")
+    with pytest.raises(UnsupportedEquivalenceError, match="original capsule"):
+        attest_replay(certificate, signer, original_capsule=original, replay_capsule=replay)
+
+
+def test_the_signer_refuses_a_replay_capsule_whose_seal_does_not_verify(
+    tmp_path: Path, signer: LocalSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.replay._capsule_seal import CapsuleSeal
+
+    _, replay, attestation = _built(tmp_path)
+    monkeypatch.setattr(
+        "novafabric.evidence.comparison_support.read_capsule_seal",
+        lambda _dir: CapsuleSeal("invalid", reason="signature_mismatch"),
+    )
+    with pytest.raises(NotAttestableError, match="seal does not verify"):
+        sign_reperformance(attestation, signer, replay_capsule=replay)
+
+
+@pytest.mark.real_seal
+def test_a_sealed_replay_capsule_is_accepted_and_one_edited_after_sealing_is_not(
+    tmp_path: Path, signer: LocalSigner
+) -> None:
+    from _seal_capsule import seal_in_place
+
+    original, replay = bound_pair(tmp_path)
+    seal_in_place(replay, tmp_path / "work")
+    attestation = build_reperformance_attestation(
+        original, faithful_result(), replay_capsule=replay
+    )
+    assert attestation.match == "semantic-match"
+    assert sign_reperformance(attestation, signer, replay_capsule=replay)["signatures"]
+    with (replay / "capsule.yaml").open("a") as fh:
+        fh.write("edited_after_sealing: true\n")
+    with pytest.raises(NotAttestableError):
+        sign_reperformance(attestation, signer, replay_capsule=replay)
