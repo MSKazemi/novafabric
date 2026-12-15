@@ -61,6 +61,7 @@ __all__ = [
     "RECEIPT_KEY",
     "RECEIPT_SCHEMA_VERSION",
     "REQUIRED_COMPONENTS",
+    "DETERMINISM_DECLARED_NOTE",
     "DeterminismClass",
     "InvalidSeedError",
     "ReceiptVerification",
@@ -92,6 +93,11 @@ IN_MISSION_BOUNDARY = (
 )
 
 DeterminismClass = Literal["bitwise", "statistical", "nondeterministic", "undeclared"]
+
+#: Where a receipt's ``determinism_class`` comes from. It is always the operator's own
+#: declaration: nothing here re-runs the computation or compares outputs, so a class is
+#: never measured, and a verified receipt is not evidence that the run reproduces.
+DETERMINISM_DECLARED_NOTE = "declared by the operator, not measured"
 
 #: Components whose absence makes a receipt incomplete, in reporting order.
 #: ``workflow_digest`` is deliberately not here: the spec marks it optional, and a
@@ -236,6 +242,11 @@ class ReproducibilityReceipt(BaseModel):
     code_digest: str | None = None
     workflow_digest: str | None = None
     determinism_class: DeterminismClass = "undeclared"
+    #: How ``determinism_class`` was established. The only value is ``declared``: the operator
+    #: said so (``--determinism``); it was not measured. Optional and outside ``bound_root``,
+    #: so a receipt stored before this field reads and verifies unchanged; verification derives
+    #: the basis from the class, never from this label.
+    determinism_basis: Literal["declared"] | None = None
     #: The sealed capsule root this receipt is bound to, when known at build
     #: time (the science facet's ``bound_root``). Hashed into ``bound_root``.
     capsule_root: str | None = None
@@ -327,6 +338,10 @@ class ReceiptVerification(BaseModel):
     incomplete_declared_correctly: bool
     complete: bool
     determinism_class: DeterminismClass
+    #: ``declared`` when the receipt carries a class the operator declared, else ``undeclared``.
+    determinism_basis: Literal["declared", "undeclared"] = "undeclared"
+    #: Always false: no class is measured here, and a verified receipt is record integrity only.
+    determinism_measured: Literal[False] = False
     re_executed: Literal[False] = False
     reproducible_in_fact: None = None
     #: Whether the ``capsule_root`` the receipt names is the science root the
@@ -386,6 +401,7 @@ def build_receipt(
         code_digest=code,
         workflow_digest=workflow,
         determinism_class=determinism_class,
+        determinism_basis=None if determinism_class == "undeclared" else "declared",
         capsule_root=root,
         bound_root=compute_bound_root(
             environment_digest=env,
@@ -430,6 +446,7 @@ def verify_receipt(
         incomplete_declared_correctly=sorted(incomplete) == sorted(receipt.receipt_incomplete),
         complete=not incomplete,
         determinism_class=receipt.determinism_class,
+        determinism_basis="undeclared" if receipt.determinism_class == "undeclared" else "declared",
         capsule_root_matches=root_matches,
     )
 

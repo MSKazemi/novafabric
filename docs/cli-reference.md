@@ -6233,7 +6233,10 @@ one, the sealed capsule root — under one `bound_root`. Components not supplied
 declared incompleteness. When the receipt and the science facet both record a capsule root, the
 two must be equal (`capsule_root_matches`); when either records none, it is not compared.
 Record-only: nothing is re-executed and `reproducible_in_fact` is
-always `null`.
+always `null`. The `determinism_class` is **declared by the operator, not measured**: a receipt
+stores it as `determinism_basis: declared` (optional; receipts stored before the field read and
+verify unchanged), `verify` reports `determinism_basis` and `determinism_measured: false`, and a
+verified receipt shows the recorded digests are intact, not that the run reproduces.
 
 ```bash
 nova science receipt build --capsule 01HX... --env sha256:<hex> --data sha256:<hex> \
@@ -6242,7 +6245,7 @@ nova science receipt verify --capsule 01HX... [--strict] [--json]
 ```
 
 `build` options: `--env`, `--data`, `--code`, `--workflow` (each `sha256:<64 hex>`), `--seed INT`
-(repeatable, ordered), `--determinism bitwise|statistical|nondeterministic|undeclared`,
+(repeatable, ordered), `--determinism bitwise|statistical|nondeterministic|undeclared` (your own declaration; never checked),
 `--write` (persist into `capsule.yaml` under `facets.science_provenance.reproducibility_receipt`;
 atomic replace, symlinked `capsule.yaml` refused), `--force-unseal` (with `--write`: rewrite a
 NovaSeal-sealed capsule — refused with exit `2` otherwise — and warn that its seal no longer

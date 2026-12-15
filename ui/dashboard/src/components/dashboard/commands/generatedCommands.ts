@@ -12718,7 +12718,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "determinism",
         "label": "--determinism",
         "type": "text",
-        "hint": "Declared determinism class: bitwise|statistical|nondeterministic|undeclared.",
+        "hint": "Determinism class, declared by the operator and not measured: bitwise|statistical|nondeterministic|undeclared.",
         "flag": "--determinism",
         "defaultValue": "undeclared"
       },

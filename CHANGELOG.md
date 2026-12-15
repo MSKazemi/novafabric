@@ -31,6 +31,12 @@ longer forwards the submitting shell's environment (ADR-0270).
   of eligibility only (clymer `C-record-integrity`, `replay_scope: eligibility`) still counts an
   exact-mode attestation. A record whose comparison diverged, differs in a check or is bound to
   another run or capsule is contested; one with no complete bound comparison is unknown.
+- **A reproducibility receipt's determinism class is labelled as declared.** `nova science receipt
+  build` and `verify`, the RO-Crate export and the help say the class is the operator's own
+  declaration and was not measured. A new optional `determinism_basis: declared` field records
+  that (outside `bound_root`), and `verify` reports `determinism_basis` and
+  `determinism_measured: false`. Receipts stored earlier read and verify unchanged, and the
+  options are unchanged.
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
