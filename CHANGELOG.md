@@ -92,11 +92,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   guide lists both settings and their `server.yaml` keys. On a route that takes a body, `nova server`
   and `nova serve` run the route's authentication first, so a missing or invalid credential is
   answered `401` when the declared length is within the limit. A request that declares a length
-  over the limit is answered `413` before its path or role is judged; on a route that takes a body,
-  `nova server` still answers a missing or invalid credential `401` first, and `nova serve`
-  answers `413` before it looks at the credential. Upgrade note: a client that sends `nova server`
-  a body over 16 MiB, for example a large SCIM group payload, now gets `413`; raise
-  `max_body_bytes` in `server.yaml` or set `NOVAFABRIC_SERVER_MAX_BODY_BYTES`. Works today.
+  over the limit is answered `413` before its role is judged. On `nova server`, a route that takes a
+  body answers a missing or invalid credential `401` first, and a SCIM route that takes a body
+  answers `404` while SCIM is disabled. On `nova serve`, a declared length over the general limit
+  is answered `413` before the credential is looked at, except on the OTLP routes and the dashboard
+  `validate` and `apply` routes, which keep their own limits and answer a missing or invalid
+  credential `401` first (the dashboard routes answer `413` above 16 MiB regardless). Upgrade note:
+  a client that sends `nova server` a body over 16 MiB, for example a large SCIM group payload, now
+  gets `413`; raise `max_body_bytes` in `server.yaml` or set
+  `NOVAFABRIC_SERVER_MAX_BODY_BYTES`. Works today.
 
 - **Dashboard `validate` and `apply` accept a stored form of at most 2 MiB.** A widget or
   dashboard whose indented form is larger is refused (`ok: false` on validate, `422` on apply). A

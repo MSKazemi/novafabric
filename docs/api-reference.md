@@ -176,11 +176,14 @@ the setting.
 `0` disables it). Neither setting changes the other. In `server.yaml` the keys are `max_body_bytes` and
 `ingest.max_upload_bytes`; see the [operator guide](operator-guide.md#request-body-limits-nova-server).
 
-A declared length over the limit is answered **413** before the path or role is judged, a `GET` with
-such a body included. On a route that takes a body, `nova server` still answers a missing or invalid
-credential **401** first, while `nova serve` answers **413** before it looks at the credential. From
-`nova server`, a `GET` or an unknown path with such a declared length gets **413** whether or not a
-credential is sent.
+A declared length over the limit is answered **413** before the role is judged. On `nova server`,
+a `GET` or an unknown path gets **413** whether or not a credential is sent, but a route that takes a
+body answers a missing or invalid credential **401** first, and a SCIM route that takes a body
+answers **404** while SCIM is disabled. On `nova serve`, a declared length over the general limit
+is answered **413** before the credential is looked at. The OTLP routes, which keep their own 16 MiB
+limit, and `/api/dashboards/validate` and `/api/dashboards/apply`, which keep their 256 KiB limit,
+answer a missing or invalid credential **401** first; the two dashboard routes answer **413** to a
+declared length over 16 MiB whatever the credential.
 
 A request-validation **422** lists at most 100 errors (`errors_omitted` counts the rest), replaces a
 repeated `input` or `ctx` over 2,000 characters of JSON with a placeholder, and cuts a location key at
