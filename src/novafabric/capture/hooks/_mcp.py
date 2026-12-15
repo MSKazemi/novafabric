@@ -28,6 +28,7 @@ from typing import TYPE_CHECKING, Any
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
+from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -128,6 +129,7 @@ class MCPHook:
                 target.initialize = patched_initialize
 
             @functools.wraps(original_call_tool)
+            @tracked(TOOL_CALLS)
             async def patched_call_tool(
                 inner_self: Any,
                 name: str,

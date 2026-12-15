@@ -24,12 +24,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 from pathlib import Path
 from typing import Any, Union
 
 from novafabric._capsule_fs import read_capsule_text_or_none
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -199,7 +199,7 @@ class SpoolSink:
         #: Eviction frees acknowledged segments down to this mark, not just one
         #: event's worth, so a spool at the bound is not rescanned on every write.
         self._low_water_bytes = self._max_bytes - self._max_bytes // 10
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
         #: Running estimate of the committed segments' bytes, from one scan now.
         #: Writes add to it; a rescan (only when a write would cross the bound)
         #: corrects it for segments the forwarder or another writer changed.

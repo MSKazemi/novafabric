@@ -6,7 +6,11 @@ import logging
 import os
 import threading
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
+
+from novafabric.capture import _locks
+from novafabric.capture._locks import CaptureLock
+from novafabric.capture.hooks import _lifecycle
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -23,27 +27,37 @@ _installed: list[object] = []
 #: only records that *we* set one, not that ours is still the one installed.
 _recorder_set_by_install: object | None = None
 
-# ── Single-owner guard for the process-global hooks (ADR-0224) ─────────────
+# ── One patch layer, shared by every live capture (ADR-0224) ───────────────
 #
-# `_installed` and the EventRecorder singleton are process-global with no
-# per-task scoping, so two concurrent in-process captures collided three ways
-# (all three reproduced, see ADR-0224 §Evidence):
-#
-#   1. the second install_all() left the FIRST capture's recorder in place, so
-#      capture B's network/file events were filed into capture A's capsule —
-#      an evidence-integrity fault, not merely lost data;
-#   2. the second install_all() stacked a second patch layer (6 hooks -> 12),
-#      so an event could be recorded twice while both were live;
-#   3. whichever capture finished first ran uninstall_all() and tore down
-#      *both*, leaving the still-running capture with no hooks and no recorder.
-#
-# Exactly one capture owns the patch layer at a time. A concurrent capture
-# installs no second, conflicting layer; since ADR-0224 phase 2 it binds its own
-# task-scoped recorder and writer instead, so its events reach its own capsule
-# through the owner's layer — and every outcome is stamped into the capsule
-# (wire_capture_state) rather than left to be inferred from a short stream.
-_HOOK_OWNER_LOCK = threading.Lock()
+# `_installed` is process-global. The first capture installs the layer; a
+# capture that starts while it is up installs nothing and binds its own
+# task-scoped recorder and writer; the layer is removed when the last live
+# capture is released (Amendment 6, draft). Which capture a record belongs to is
+# decided when it is written (`_lifecycle`), never by which capture happened to
+# install the hooks. The first capture's token is still the "owner" token: it
+# says who the wire_capture marker treats as contended.
+_HOOK_OWNER_LOCK = CaptureLock()
 _hook_owner: str | None = None
+
+#: Held while the layer is installed or removed, so that a capture never claims a
+#: layer that another thread is taking down. Reentrant: the garbage collector can
+#: release an abandoned stream's capture on a thread that already holds it.
+_LAYER_LOCK = CaptureLock()
+#: How long a new capture waits for it: installing imports SDKs, which can be slow.
+_INSTALL_WAIT_S = 60.0
+# Read at each use: a forked child replaces both.
+#: True while the import-deferred layer is registered (it installs hooks lazily).
+_deferred_layer = False
+#: The span id the installed hooks were built with.
+_layer_span_id = ""
+#: Installed plugins with the writer each was built with.
+_plugin_writers: list[tuple[object, _lifecycle.LayerWriter]] = []
+#: True once the layer records less than it did: a plugin had to be removed from it.
+_layer_incomplete = False
+#: True in a child forked while another thread was installing or removing the layer.
+_fork_interrupted = False
+#: The thread installing or removing the layer right now, if any.
+_layer_changer: int | None = None
 
 # ── Token contract (ADR-0224 D3, phase 2 — 2026-08-29) ─────────────────────
 #
@@ -69,10 +83,9 @@ _PARTICIPANT_PREFIX = "par:"
 _scope_bindings: dict[str, str] = {}
 _MAX_LIVE_SCOPES = 256
 
-#: Participant tokens whose owner tore its patch layer down while they were
-#: still running. Their binding is kept — revoking it would send the rest of
-#: their events to whichever capture installs hooks next — but their wire stream
-#: has a gap, and ``wire_capture_state`` must say so. Bounded like the above.
+#: Tokens of the captures that the legacy unconditional ``uninstall_all()`` cut off
+#: while they were still running: their wire stream has a gap, and
+#: ``wire_capture_state`` must say so. Replaced on each such call, so bounded.
 _truncated_participants: set[str] = set()
 
 #: Owner tokens that were live while another capture tried to claim the hooks.
@@ -113,22 +126,24 @@ def strict_capture_enabled(strict: bool | None = None) -> bool:
 
 
 def _claim_hook_ownership(strict: bool = False) -> str:
-    """Become owner of the process-global hooks.
+    """Take a token for a new capture.
 
-    With *strict*, raises :class:`ConcurrentCaptureRefused` instead of returning
-    a participant token (or an owner token while a participant is still live).
+    With *strict*, raises :class:`ConcurrentCaptureRefused` when any capture is
+    live, leaving no state.
 
-    Returns an **owner** token (``own:``-prefixed) when this call took
-    ownership, or a **participant** token (``par:``-prefixed) when another
-    capture already owns them. Both are non-empty and both must be handed back
-    to :func:`uninstall_all`; only the owner tears anything down.
+    Returns an **owner** token (``own:``-prefixed) when no owner is live, or a
+    **participant** token (``par:``-prefixed) otherwise. Both are non-empty and
+    both must be handed back to :func:`uninstall_all`; the layer is removed when
+    the last capture hands its token back.
     """
     global _hook_owner
     with _HOOK_OWNER_LOCK:
-        if strict and (
+        busy = (
             _hook_owner is not None
+            or bool(_lifecycle.live_captures())
             or any(t.startswith(_PARTICIPANT_PREFIX) for t in _scope_bindings)
-        ):
+        )
+        if strict and busy:
             raise ConcurrentCaptureRefused(
                 "another capture is live in this process and strict capture "
                 f"({STRICT_ENV_VAR}) refuses to produce a concurrent, "
@@ -137,20 +152,15 @@ def _claim_hook_ownership(strict: bool = False) -> str:
             )
         if _hook_owner is None:
             _hook_owner = _OWNER_PREFIX + uuid.uuid4().hex
-            # A participant that outlived the previous owner is still running
-            # and still bound. Its bare-thread events will fall back to *this*
-            # owner's writer, so this owner is contended from the start.
-            if any(t.startswith(_PARTICIPANT_PREFIX) for t in _scope_bindings):
+            if busy:
                 _contended_owners.add(_hook_owner)
             return _hook_owner
-        # Someone already owns them: record that the owner's capsule may now
-        # contain this capture's wire events (see wire_capture_state).
         _contended_owners.add(_hook_owner)
         return _PARTICIPANT_PREFIX + uuid.uuid4().hex
 
 
 def _release_hook_ownership(token: str) -> bool:
-    """Give up ownership if *token* holds it. True if the caller should tear down.
+    """Give up ownership if *token* holds it. True if it did.
 
     Only an ``own:`` token that is still the live owner matches; an empty token,
     a participant token, or an owner token already released is a no-op here.
@@ -179,63 +189,63 @@ def current_hook_owner() -> str | None:
         return _hook_owner
 
 
-def wire_capture_state(token: str) -> str:
+def wire_capture_state(token: str, *, final: bool = False) -> str:
     """The honest ``metadata.wire_capture`` value for a capture holding *token*.
 
-    Five states, because "the stream is short" has five different causes and a
-    reader must not have to guess which:
+    - ``"installed"`` — every record counted for this capture is in its capsule and
+      was raised in its scope, and nothing overlapped it.
+    - ``"installed-contended"`` — another capture overlapped; nothing is missing.
+    - ``"scoped-concurrent"`` — another capture was live when this one started;
+      its events were filed into its own capsule through the shared patch layer.
+    - ``"scoped-truncated"`` — the stream may have a gap, whether or not this
+      capture overlapped another: a record was dropped, raised with no scope or
+      after its capture ended, written through a thread scope that was only inherited
+      while another run was live (discarded), or still on its way at release; a plugin was removed
+      from the shared layer; or the legacy unconditional :func:`uninstall_all` cut
+      it off.
+    - ``"skipped-concurrent"`` — no wire-level hooks and no binding: the wire
+      stream is absent, not empty (an empty token, or past the live-capture cap).
 
-    - ``"installed"`` — this capture owned the hooks for its whole life and
-      nothing else overlapped. The wire stream is this run's, and complete.
-    - ``"installed-contended"`` — this capture owned the hooks, but another
-      capture overlapped it. The patches are process-global, so events raised in
-      a context that bound nothing — most importantly a **bare thread**, which
-      inherits no context — still fall back to this capture's writer. The stream
-      may therefore contain the other run's events. Complete, not exclusive.
-    - ``"scoped-concurrent"`` — another capture owned the hooks, so this one
-      installed none; but it bound its own recorder and writer, so events raised
-      **in its own task** were filed into its own capsule through the owner's
-      single patch layer. This is what ADR-0224 phase 2 added: the stream is this
-      run's, and complete for everything the run did in its own context.
-    - ``"scoped-truncated"`` — as ``scoped-concurrent``, but the owner finished
-      first and removed the patch layer while this capture was still running.
-      Everything up to that moment is this run's and complete; events after it
-      were not captured unless another capture installed hooks again. The stream
-      is this run's but **has a gap** (ADR-0224 D3 ▸ Amendment 3).
-    - ``"skipped-concurrent"`` — no wire-level hooks and no binding. The
-      adapter-level record is still complete; the wire stream is absent, not
-      empty. Phase 1's outcome for the race loser, kept for callers that pass an
-      empty token, and for a participant that could not bind.
-
-    ``"installed-contended"`` deliberately still warns after phase 2. The
-    narrowing is real but partial: a task-bound concurrent capture no longer
-    cross-files, yet a thread it spawns inherits no binding and still resolves to
-    the owner. An evidence system reports the residual rather than rounding it to
-    zero.
+    A record raised where no capture's scope is (a thread no scope reached, or one
+    whose capture has ended) is written nowhere and counted in
+    ``capture-health.json`` of every capture that was live, under
+    ``unattributed_events``. The ``nova capture`` child's capture covers its whole
+    process and takes the records of threads that have no scope at all.
 
     Read this **before** :func:`uninstall_all`, which forgets the contention
-    record so it cannot accumulate across a long-lived process.
+    record so it cannot accumulate across a long-lived process. Pass ``final=True``
+    when the answer goes into a capsule: nothing more is then written to it, so the
+    marker cannot be overtaken by a later record.
     """
     if not token:
         return "skipped-concurrent"
+    capture = _lifecycle.get(token)
+    if capture is not None and final:
+        capture.close()
+        # The recorder writes to the capsule too: stop it with the writer.
+        if capture.recorder and capture.owns_recorder and not capture.process_wide:
+            capture.recorder.close()
+    gap = capture is not None and (capture.has_gap or _fork_interrupted)
+    with _HOOK_OWNER_LOCK:
+        bound = token in _scope_bindings
+        truncated = token in _truncated_participants
     if token.startswith(_PARTICIPANT_PREFIX):
-        with _HOOK_OWNER_LOCK:
-            bound = token in _scope_bindings
-            truncated = token in _truncated_participants
-        if not bound:
-            # Installed nothing and bound nothing: say absent, not scoped.
-            return "skipped-concurrent"
-        return "scoped-truncated" if truncated else "scoped-concurrent"
-    return "installed-contended" if owner_was_contended(token) else "installed"
+        if truncated or (bound and gap):
+            return "scoped-truncated"
+        # Installed nothing and bound nothing: say absent, not scoped.
+        return "scoped-concurrent" if bound else "skipped-concurrent"
+    if gap or truncated:
+        return "scoped-truncated"
+    if owner_was_contended(token):
+        return "installed-contended"
+    return "installed"
 
 
 def owner_was_contended(token: str) -> bool:
     """True if another capture overlapped *token*'s ownership.
 
-    When true, the owner's wire-event stream may contain events produced by
-    the concurrent capture, because the hooks patch process-global call sites.
-    Callers should record this in their capsule rather than let a reader
-    assume every event in the stream belongs to that run.
+    Callers should record this in their capsule: events raised where no single
+    capture owned the context were recorded in neither.
     """
     with _HOOK_OWNER_LOCK:
         return bool(token) and token in _contended_owners
@@ -345,18 +355,13 @@ def _ensure_recorder(writer: "CapsuleWriter") -> None:
         _log.debug("capture: could not set the recorder singleton", exc_info=True)
 
 
-def _bind_scope(token: str, writer: "CapsuleWriter", *, own_recorder: bool) -> bool:
-    """Bind *token*'s capture scope — recorder and writer — to the calling task.
+def _bind_scope(capture: _lifecycle.LiveCapture, *, own_recorder: bool) -> bool:
+    """Bind *capture*'s scope — recorder and writer — to the calling task.
 
     Both kinds of capture bind (ADR-0224 D3 ▸ Amendment 3). A **participant**
-    must, or its events would reach the owner's capsule. The **owner** must too:
-    a capture that wins the race inside a task where another capture is still
-    bound — one nested in a participant that outlived the previous owner — would
-    otherwise resolve that outer capture and file its events there.
-
-    A participant gets a fresh recorder on its own capsule; the owner binds the
-    process recorder ``_ensure_recorder`` just settled, so that the owner's own
-    task and a bare thread resolve the same object.
+    gets a fresh recorder on its own capsule; the owner binds the process
+    recorder ``_ensure_recorder`` just settled, which may be one an outer owner
+    of the process set.
 
     Returns True if a binding was made. Fail-open, like every other installation
     path: a capture that cannot bind degrades rather than failing the run it is
@@ -369,24 +374,20 @@ def _bind_scope(token: str, writer: "CapsuleWriter", *, own_recorder: bool) -> b
             get_process_recorder,
         )
 
-        with _HOOK_OWNER_LOCK:
-            if len(_scope_bindings) >= _MAX_LIVE_SCOPES:
-                _log.warning(
-                    "capture: %d capture scopes are live; not binding another — "
-                    "a caller is not handing its install_all() token back",
-                    len(_scope_bindings),
-                )
-                return False
         if own_recorder:
-            cap_dir = writer.capsule_dir
-            recorder: EventRecorder | None = EventRecorder(
+            cap_dir = capture.writer.capsule_dir
+            capture.recorder = EventRecorder(
                 capsule_dir=cap_dir, run_id=cap_dir.name, capsule_id=cap_dir.name
             )
+            capture.owns_recorder = True
         else:
-            recorder = get_process_recorder()
-        handle = bind_capture(recorder=recorder, writer=writer)
+            capture.recorder = get_process_recorder()
+            capture.owns_recorder = capture.recorder is _recorder_set_by_install
+        if capture.recorder is not None:
+            capture.drops_before = sum(capture.recorder.drop_counts.values())
+        handle = bind_capture(recorder=capture.recorder, writer=capture.sink)
         with _HOOK_OWNER_LOCK:
-            _scope_bindings[token] = handle
+            _scope_bindings[capture.token] = handle
         return True
     except Exception:
         _log.debug("capture: could not bind a capture scope", exc_info=True)
@@ -397,7 +398,6 @@ def _release_scope(token: str) -> bool:
     """Release *token*'s capture scope from any context. True if one was live."""
     with _HOOK_OWNER_LOCK:
         handle = _scope_bindings.pop(token, None)
-        _truncated_participants.discard(token)
     if handle is None:
         return False
     try:
@@ -409,26 +409,45 @@ def _release_scope(token: str) -> bool:
     return True
 
 
-def _mark_live_participants_truncated() -> int:
-    """The patch layer is going while participants still run. Returns how many.
+def detach_capture_scope(token: str) -> object | None:
+    """Unbind *token*'s scope from the calling context, keeping the capture live.
 
-    Their bindings are deliberately **kept**. Revoking them — what phase 2 first
-    did — would not stop their events, only redirect them: the next capture to
-    install hooks would receive them through its own writer. Kept, a participant
-    keeps filing into its own capsule whenever a patch layer exists, and its
-    marker records the gap (``scoped-truncated``).
+    From then on only what runs inside its scope is its own. Returns the
+    scope for :func:`novafabric.capture.event_recorder.entered_scope`, or None
+    when *token* binds nothing. Fail-open: a stream that cannot be detached
+    keeps the previous behaviour.
     """
     with _HOOK_OWNER_LOCK:
-        live = [t for t in _scope_bindings if t.startswith(_PARTICIPANT_PREFIX)]
-        _truncated_participants.update(live)
-    return len(live)
+        handle = _scope_bindings.get(token)
+    if handle is None:
+        return None
+    try:
+        from novafabric.capture.event_recorder import detach_capture
+
+        return detach_capture(handle)
+    except Exception:
+        _log.debug("capture: could not detach a capture scope", exc_info=True)
+        return None
+
+
+def enter_capture_scope(token: str) -> None:
+    """Make *token*'s scope the calling context's, before a call known to be its own."""
+    with _HOOK_OWNER_LOCK:
+        handle = _scope_bindings.get(token)
+    if handle is None:
+        return
+    try:
+        from novafabric.capture.event_recorder import enter_capture
+
+        enter_capture(handle)
+    except Exception:
+        _log.debug("capture: could not enter a capture scope", exc_info=True)
 
 
 def _release_every_scope() -> int:
     """Process reset: revoke every capture binding, in every context."""
     with _HOOK_OWNER_LOCK:
         _scope_bindings.clear()
-        _truncated_participants.clear()
     try:
         from novafabric.capture.event_recorder import unbind_all_captures
 
@@ -438,39 +457,103 @@ def _release_every_scope() -> int:
         return 0
 
 
-def _install_plugins(writer: "CapsuleWriter", parent_span_id: str) -> None:
+def _install_plugins(parent_span_id: str) -> None:
     """Discover and install third-party hook plugins (entry-point group).
 
     Plugins discovered via the 'novafabric.hooks' entry-point group (RFC-0001
     §Detailed design — Option C, sub-track C-2). Each plugin is isolated: a
     buggy plugin must not break built-in capture. Plugin discovery is NOT
     skipped based on SDK availability — plugin authors opt in via the entry
-    point and may have their own dependency-presence checks.
+    point and may have their own dependency-presence checks. Each gets its own
+    writer, so that one holding a capsule's path can be told apart.
     """
-    from novafabric.capture.hooks._plugin import install_discovered_plugins
-    _installed.extend(
-        install_discovered_plugins(writer=writer, parent_span_id=parent_span_id)
+    from novafabric.capture.hooks._plugin import (
+        discover_plugin_hooks,
+        install_discovered_plugins,
     )
+
+    for found in discover_plugin_hooks():
+        writer = _lifecycle.LayerWriter()
+        for hook in install_discovered_plugins(
+            writer=writer,  # type: ignore[arg-type]
+            parent_span_id=parent_span_id,
+            discovered=[found],
+        ):
+            _installed.append(hook)
+            _plugin_writers.append((hook, writer))
+
+
+def _remove_plugins_holding_a_path() -> None:
+    """Called as the layer starts to serve a further capture.
+
+    A plugin that asked for a capsule's path may write there for any later call, from
+    any capture and after that capsule is sealed, so it is taken off the layer.
+    """
+    global _layer_incomplete
+    for entry in [e for e in _plugin_writers if e[1].holds_a_path]:
+        hook = entry[0]
+        try:
+            hook.uninstall()  # type: ignore[attr-defined]
+        except Exception as exc:
+            _log.warning("capture: a plugin did not uninstall (%s)", type(exc).__name__)
+        _plugin_writers.remove(entry)
+        if hook in _installed:
+            _installed.remove(hook)
+        _layer_incomplete = True
+        _log.warning(
+            "capture: removed a plugin that holds one capsule's path, because a second "
+            "capture started; both capsules are marked scoped-truncated"
+        )
+    if _layer_incomplete:
+        for capture in _lifecycle.live_captures():
+            capture.gap = True
+
+
+def _after_fork_in_child() -> None:
+    """Only the forking thread exists in the child: replace the locks others may hold.
+
+    If another thread was half way through installing or removing the layer, take what
+    there is of it down; the child's next capture installs it whole, and every capture
+    in this process says its stream may have a gap.
+    """
+    global _LAYER_LOCK, _HOOK_OWNER_LOCK, _fork_interrupted, _layer_changer
+    _HOOK_OWNER_LOCK = CaptureLock()
+    _LAYER_LOCK = CaptureLock()
+    try:
+        from novafabric.capture import event_recorder
+        from novafabric.capture.hooks import _threads
+
+        event_recorder.reinit_locks_after_fork()
+        _lifecycle.reinit_locks_after_fork()
+        _threads.reinit_lock_after_fork()
+        _locks.reset_after_fork()
+        if _layer_changer is not None and _layer_changer != threading.get_ident():
+            _fork_interrupted = True
+            _layer_changer = None
+            _remove_layer()
+    except Exception:
+        _log.warning("capture: could not reset capture state after fork", exc_info=True)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_in_child)
 
 
 def install_all(
-    writer: "CapsuleWriter", parent_span_id: str, *, strict: bool | None = None
+    writer: "CapsuleWriter",
+    parent_span_id: str,
+    *,
+    strict: bool | None = None,
+    process_wide: bool = False,
 ) -> str:
-    """Install every built-in hook whose target SDK is importable.
+    """Start a capture: install the hooks if no capture has, and bind this one.
 
-    Returns an opaque, always non-empty **token**: an owner token when this call
-    installed the hooks, or a participant token when another capture already
-    owns them (nothing is installed, but this capture's own recorder and writer
-    are bound to the calling task — ADR-0224 D3). Pass it to
+    Returns an opaque **token**: an owner token when no other capture is live, or
+    a participant token otherwise (nothing is installed, but this capture's own
+    recorder and writer are bound to the calling task — ADR-0224 D3). Pass it to
     :func:`wire_capture_state` for the honest ``wire_capture`` marker, then
-    straight back to :func:`uninstall_all`.
-
-    That hand-back is safe in every case *by construction*: only the live owner
-    token can tear the hooks down, so a capture that lost the race cannot tear
-    down the one that won. Returning ``None`` for the loser would have been the
-    obvious API and is a trap — ``uninstall_all(None)`` is the legacy
-    unconditional teardown, so handing back the return value would have caused
-    exactly the bug this guard exists to prevent.
+    straight back to :func:`uninstall_all`. Past the live-capture cap the capture is not registered:
+    its token reads ``skipped-concurrent`` and it records nothing through the hooks.
 
     Hooks for absent SDKs are skipped entirely — the hook module is
     not even imported. The performance impact is small (see
@@ -481,6 +564,9 @@ def install_all(
     makes an overlapping capture raise :class:`ConcurrentCaptureRefused` before
     anything is installed. Off, behaviour is unchanged.
 
+    ``process_wide`` declares that this capture covers the whole process (the
+    ``nova capture`` child), so it takes the records no narrower scope claims.
+
     Sets the EventRecorder singleton (see :func:`_ensure_recorder`) so the
     wire-level hooks can write their event streams.
 
@@ -488,23 +574,66 @@ def install_all(
     patched. For the import-deferred path that avoids importing unused SDKs at
     startup, see :func:`install_all_deferred` (``--fast-emit``).
     """
-    # Strict mode (opt-in, default off — ADR-0224 OQ-2): refuse a capture that
-    # would overlap another, instead of degrading to a scoped/contended capsule.
-    token = _claim_hook_ownership(strict_capture_enabled(strict))
-    if token.startswith(_PARTICIPANT_PREFIX):
-        # Another capture owns the hooks. Installing anyway would stack a second
-        # patch layer and file this capture's events into the owner's capsule
-        # (ADR-0224 failure modes 1 and 2), so we install nothing.
-        #
-        # Phase 2: instead of recording nothing, bind this capture's own
-        # recorder and writer to the calling task. The owner's single patch
-        # layer resolves both when an event *fires*, so events raised in this
-        # capture's context are filed into this capture's capsule.
-        _bind_scope(token, writer, own_recorder=True)
-        return token
-    _ensure_recorder(writer)
-    _bind_scope(token, writer, own_recorder=False)
+    global _layer_span_id
+    with _LAYER_LOCK.within(_INSTALL_WAIT_S) as held:
+        if not held:
+            # Fail open: the framework call goes on uncaptured, unless that was refused.
+            if strict_capture_enabled(strict):
+                raise ConcurrentCaptureRefused(
+                    "the capture layer was busy and strict capture mode is set, so this "
+                    "run is refused rather than left uncaptured"
+                )
+            _log.warning("capture: the capture layer was busy; this run is not captured")
+            return ""
+        # Strict mode (opt-in, default off — ADR-0224 OQ-2): refuse a capture
+        # that would overlap another, instead of degrading to a scoped capsule.
+        strict = strict_capture_enabled(strict)
+        token = _claim_hook_ownership(strict)
+        capture = _lifecycle.LiveCapture(
+            token, writer, parent_span_id, layer_span_id="", process_wide=process_wide,
+        )
+        if not _lifecycle.register(capture, limit=_MAX_LIVE_SCOPES):
+            _release_hook_ownership(token)
+            _forget_contention(token)
+            _log.warning(
+                "capture: %d captures are live; not adding another — "
+                "a caller is not handing its install_all() token back",
+                _MAX_LIVE_SCOPES,
+            )
+            return _PARTICIPANT_PREFIX + uuid.uuid4().hex
+        # Decided only now: a registered capture keeps the layer up, whereas before
+        # this a release run by the collector could still have removed it.
+        first_layer = not (_installed or _deferred_layer)
+        if first_layer:
+            _layer_span_id = parent_span_id
+        capture.layer_span_id = _layer_span_id
+        try:
+            owner = token.startswith(_OWNER_PREFIX)
+            if owner:
+                _ensure_recorder(writer)
+            _bind_scope(capture, own_recorder=not owner)
+            if first_layer:
+                _install_layer(parent_span_id)
+            else:
+                _install_thread_propagation()
+                _remove_plugins_holding_a_path()
+        except BaseException:
+            uninstall_all(token)
+            raise
+    return token
 
+
+def _install_layer(parent_span_id: str) -> None:
+    global _layer_changer
+    _layer_changer = threading.get_ident()
+    try:
+        _install_hooks(parent_span_id)
+    finally:
+        _layer_changer = None
+
+
+def _install_hooks(parent_span_id: str) -> None:
+    writer: "CapsuleWriter" = _lifecycle.LayerWriter()  # type: ignore[assignment]
     for sdk_module, hook_module_path, hook_class_name in _BUILT_IN_HOOKS:
         if not _is_sdk_available(sdk_module):
             continue
@@ -517,26 +646,34 @@ def install_all(
             # rather than poison the rest of capture.
             continue
         hook = hook_cls(writer=writer, parent_span_id=parent_span_id)
-        hook.install()
-        _installed.append(hook)
+        _install_listed(hook)
 
     _install_thread_propagation()
-    _install_plugins(writer, parent_span_id)
-    return token
+    _install_plugins(parent_span_id)
+
+
+def _install_listed(hook: Any) -> None:
+    """Install *hook*, listed first: a child forked half way can then take it off."""
+    _installed.append(hook)
+    try:
+        hook.install()
+    except BaseException:
+        _installed.remove(hook)
+        raise
 
 
 def _install_thread_propagation() -> None:
     """Carry capture scopes into threads and pool items (ADR-0224 D3 ▸ Am. 4).
 
-    Part of the owner's patch layer, so it lives and dies with it. Fail-open: a
-    failure here leaves threads resolving the fallback, as before.
+    Part of the patch layer, so it lives and dies with it. Fail-open: a failure
+    here leaves threads unbound.
     """
     try:
         from novafabric.capture.hooks._threads import ThreadContextHook
 
-        hook = ThreadContextHook()
-        hook.install()
-        _installed.append(hook)
+        if any(isinstance(h, ThreadContextHook) for h in _installed):
+            return
+        _install_listed(ThreadContextHook())
     except Exception:
         _log.debug("capture: thread scope propagation not installed", exc_info=True)
 
@@ -591,7 +728,9 @@ def install_all_or_discard(
         raise
 
 
-def install_all_deferred(writer: "CapsuleWriter", parent_span_id: str) -> None:
+def install_all_deferred(
+    writer: "CapsuleWriter", parent_span_id: str, *, process_wide: bool = True
+) -> None:
     """Install built-in hooks *lazily*, triggered by the workload's own imports.
 
     Unlike :func:`install_all`, this does **not** import any target SDK at
@@ -612,19 +751,50 @@ def install_all_deferred(writer: "CapsuleWriter", parent_span_id: str) -> None:
     :func:`~novafabric.capture.hooks._deferred.register_post_import_hook`).
     Plugin discovery still runs eagerly (small, opt-in, no uniform target SDK
     to gate on).
+
+    It registers as a live capture and holds the layer like :func:`install_all`,
+    so a capture started later in the process shares it instead of stacking a
+    second one. It returns no token: it lasts as long as the process.
     """
+    global _deferred_layer, _layer_span_id
     from novafabric.capture.hooks._deferred import register_post_import_hook
+
+    with _LAYER_LOCK.within(_INSTALL_WAIT_S) as held:
+        if not held:
+            _log.warning("capture: the capture layer was busy; this run is not captured")
+            return
+        token = _claim_hook_ownership()
+        capture = _lifecycle.LiveCapture(
+            token, writer, parent_span_id, layer_span_id="", process_wide=process_wide,
+        )
+        if not _lifecycle.register(capture, limit=_MAX_LIVE_SCOPES):
+            _release_hook_ownership(token)
+            return
+        first_layer = not (_installed or _deferred_layer)
+        if first_layer:
+            _layer_span_id = parent_span_id
+        capture.layer_span_id = _layer_span_id
+        if not first_layer:
+            _ensure_recorder(writer)
+            _bind_scope(capture, own_recorder=not token.startswith(_OWNER_PREFIX))
+            _remove_plugins_holding_a_path()
+            return
+        _deferred_layer = True
+    layer_writer: "CapsuleWriter" = _lifecycle.LayerWriter()  # type: ignore[assignment]
 
     def _make_callback(hook_module_path: str, hook_class_name: str) -> object:
         def _on_import(_module: object) -> None:
+            if not _deferred_layer:
+                return  # the layer was taken down before the SDK was imported
             # Recorder must exist before the patched method can fire an event.
             _ensure_recorder(writer)
+            _adopt_recorder(capture)
             try:
                 hook_module = importlib.import_module(hook_module_path)
                 hook_cls = getattr(hook_module, hook_class_name)
             except (ImportError, AttributeError):
                 return
-            hook = hook_cls(writer=writer, parent_span_id=parent_span_id)
+            hook = hook_cls(writer=layer_writer, parent_span_id=parent_span_id)
             hook.install()
             _installed.append(hook)
         return _on_import
@@ -635,55 +805,135 @@ def install_all_deferred(writer: "CapsuleWriter", parent_span_id: str) -> None:
             _make_callback(hook_module_path, hook_class_name),  # type: ignore[arg-type]
         )
 
-    _install_plugins(writer, parent_span_id)
+    _install_plugins(parent_span_id)
+
+
+def _adopt_recorder(capture: _lifecycle.LiveCapture) -> None:
+    """Give a capture that bound nothing the process recorder, once there is one."""
+    from novafabric.capture.event_recorder import get_process_recorder
+
+    if capture.recorder is None:
+        capture.recorder = get_process_recorder()
+        capture.owns_recorder = capture.recorder is _recorder_set_by_install
 
 
 def uninstall_all(token: str | None = None) -> bool:
-    """Tear down the hooks. Returns True if a teardown actually happened.
+    """End a capture. Returns True if the patch layer was removed by this call.
 
-    ``token`` is what :func:`install_all` returned. When given, the teardown
-    only happens if that token still owns the hooks — so a capture that lost
-    the race, or one that already released, cannot tear down a capture still
-    in flight.
+    ``token`` is what :func:`install_all` returned. That capture's scope,
+    writer and recorder are released — from whatever context this runs in — and
+    the layer is removed only when no capture is left. A token already handed
+    back, or unknown, does nothing.
 
-    ``token=None`` keeps the historical unconditional behaviour, which is
-    correct **only** where exactly one capture exists per process: the
-    subprocess sitecustomize loader and the orchestrator. Every in-process
-    caller (SDK wrapper, framework adapters) must pass its token.
+    ``token=None`` keeps the historical unconditional behaviour, which releases
+    every capture and removes the layer. It is correct **only** where exactly
+    one capture exists per process. Every in-process caller (SDK wrapper,
+    framework adapters) must pass its token.
 
-    Every token's capture scope is released here, from whatever context this
-    runs in — the release is visible in the binding context too
-    (ADR-0224 D3 ▸ Amendment 3). The legacy ``token=None`` path releases every
-    scope in the process.
+    It never waits for ever (capture/_locks.py). Called by a thread that already
+    holds a capture lock -- a finaliser, whoever wrote it -- or unable to get the
+    layer lock in time, it hands the release on and returns False.
     """
-    global _recorder_set_by_install
-    if token:
-        # A participant installed nothing, so it tears nothing down — but both
-        # kinds bound a capture scope, and it must be released or a finished
-        # capture's writer stays bound for the rest of its task.
-        _release_scope(token)
-    if token is not None and token.startswith(_PARTICIPANT_PREFIX):
+    if _locks.holding():
+        _locks.defer(uninstall_all, token)
         return False
-    if token is not None and not _release_hook_ownership(token):
-        return False
-    if token:
-        # Bounded: the contention record exists so the owner can mark its own
-        # capsule, and that read has happened by now (see wire_capture_state).
-        _forget_contention(token)
-        # The patch layer is going while participants may still run: record
-        # their gap, keep their bindings (see the function for why).
-        _mark_live_participants_truncated()
+    # Close the capsules first, outside the layer lock: closing waits for a record being
+    # written, and the collector can run another release on the writing thread, which
+    # then needs the layer lock.
     if token is None:
-        # Legacy unconditional path: drop any live ownership so the next
-        # capture in this process can claim the hooks, and every binding with it.
-        _release_hook_ownership(current_hook_owner() or "")
-        _release_every_scope()
+        closing = _lifecycle.live_captures()
+    else:
+        capture = _lifecycle.get(token)
+        closing = [] if capture is None else [capture]
+    for capture in closing:
+        _close_capture(capture)
+    with _LAYER_LOCK as held:
+        if not held:
+            # The capsules above are closed; only taking the patches off is left. The
+            # scopes go now: the caller's own calls belong to the capture around this one.
+            for capture in closing:
+                _release_scope(capture.token)
+            for later in [token] if token is not None else [c.token for c in closing]:
+                _locks.defer(uninstall_all, later)
+            return False
+        if token is None:
+            captures = _lifecycle.live_captures()
+            cut_off = {c.token for c in captures}
+            for capture in captures:
+                _retire(capture.token)
+            _release_hook_ownership(current_hook_owner() or "")
+            _release_every_scope()
+            _lifecycle.reset()
+            with _HOOK_OWNER_LOCK:
+                _truncated_participants.clear()
+                _truncated_participants.update(cut_off)
+            _remove_layer()
+            return True
+        if not token:
+            return False
+        was_owner = _release_hook_ownership(token)
+        if was_owner:
+            # Bounded: the contention record exists so the owner can mark its own
+            # capsule, and that read has happened by now (see wire_capture_state).
+            _forget_contention(token)
+        if not (_retire(token) or was_owner):
+            return False
+        if _lifecycle.live_captures():
+            return False
+        _remove_layer()
+        return True
+
+
+def _close_capture(capture: _lifecycle.LiveCapture) -> None:
+    """Stop writing one capture's capsule and write its capture-health report."""
+    capture.close()
+    recorder = capture.recorder
+    if recorder is None or not capture.owns_recorder:
+        return
+    try:
+        # A whole-process capture's losses are merged by the orchestrator.
+        if not capture.process_wide:
+            recorder.finalize_health()
+    except Exception:
+        _log.warning("capture: could not write capture-health.json", exc_info=True)
+    recorder.close()
+
+
+def _retire(token: str) -> bool:
+    """Forget one capture: after this returns, nothing more is written to its capsule."""
+    global _recorder_set_by_install
+    capture = _lifecycle.remove(token)
+    if capture is None:
+        _release_scope(token)
+        return False
+    if capture.live:  # registered after uninstall_all() closed the ones it knew of
+        _close_capture(capture)
+    _release_scope(token)
+    recorder = capture.recorder
+    if recorder is not None and capture.owns_recorder and recorder is _recorder_set_by_install:
+        try:
+            from novafabric.capture.event_recorder import clear_current_recorder
+
+            clear_current_recorder(recorder)
+        finally:
+            _recorder_set_by_install = None
+    return True
+
+
+def _remove_layer() -> None:
+    global _recorder_set_by_install, _deferred_layer, _layer_changer, _layer_incomplete
+    _layer_changer = threading.get_ident()
+    _deferred_layer = False
+    _layer_incomplete = False
+    _plugin_writers.clear()
     for hook in _installed:
         try:
             hook.uninstall()  # type: ignore[attr-defined]
         except Exception:
             pass
     _installed.clear()
+    _lifecycle.discard_private_directory()  # no plugin holds it any more
+    _layer_changer = None
     # Clear the recorder only if install_all() set it (in-process SDK / adapter
     # paths). When an orchestrator owns the recorder it clears its own.
     if _recorder_set_by_install is not None:
@@ -694,4 +944,3 @@ def uninstall_all(token: str | None = None) -> bool:
             pass
         finally:
             _recorder_set_by_install = None
-    return True

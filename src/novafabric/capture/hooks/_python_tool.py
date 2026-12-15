@@ -32,6 +32,7 @@ from novafabric.capture.hooks._fail_open import (
     fail_open,
     note_capture_failure,
 )
+from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -94,6 +95,7 @@ class PythonToolHook:
 
     # ── handler protocol ────────────────────────────────────────────────────
 
+    @tracked(TOOL_CALLS)
     def call(
         self, spec: ToolSpec, fn: Callable[..., Any],
         args: tuple[Any, ...], kwargs: dict[str, Any],
@@ -112,6 +114,7 @@ class PythonToolHook:
         self._finish(pending, pending.close(), value=value)
         return value
 
+    @tracked(TOOL_CALLS)
     async def call_async(
         self, spec: ToolSpec, fn: Callable[..., Any],
         args: tuple[Any, ...], kwargs: dict[str, Any],

@@ -29,6 +29,7 @@ from novafabric.capture.hooks._fail_open import (
     note_capture_failure,
 )
 from novafabric.capture.hooks._layering import claim_higher_layer
+from novafabric.capture.hooks._lifecycle import MODEL_CALLS, begin_call
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
@@ -129,6 +130,7 @@ class RequestsHook:
                     return original(prepared_request, **kwargs)
             raise RuntimeError("original send function required")
 
+        call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
@@ -147,6 +149,7 @@ class RequestsHook:
         finally:
             self._record(prepared_request, response, url, started,
                          int((time.monotonic() - t0) * 1000), error_status, t0)
+            call_done()
         return response
 
     def _record(

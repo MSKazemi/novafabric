@@ -56,6 +56,7 @@ from novafabric.capture.hooks._fail_open import (
     note_capture_failure,
 )
 from novafabric.capture.hooks._layering import is_inside_higher_layer
+from novafabric.capture.hooks._lifecycle import MODEL_CALLS, begin_call
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
@@ -223,6 +224,7 @@ class Urllib3Hook:
                 return original(method, url_path, *args, **kwargs)
             raise RuntimeError("original urlopen function required")
 
+        call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
@@ -240,6 +242,7 @@ class Urllib3Hook:
         finally:
             self._record(method, full_url, _named_arguments(args, kwargs), response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            call_done()
         return response
 
     def _record(

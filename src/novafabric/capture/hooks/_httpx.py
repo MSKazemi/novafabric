@@ -60,6 +60,7 @@ from novafabric.capture.hooks._fail_open import (
     note_capture_failure,
 )
 from novafabric.capture.hooks._layering import claim_request
+from novafabric.capture.hooks._lifecycle import MODEL_CALLS, abandonment_safe, begin_call
 from novafabric.capture.hooks._ollama import (
     NdjsonSplitter,
     OllamaAccumulator,
@@ -548,6 +549,7 @@ class HttpxHook:
         if not self._should_record(request):
             return original(request, **kwargs)
 
+        call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
@@ -565,8 +567,10 @@ class HttpxHook:
         finally:
             self._record(request, response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            call_done()
         return response
 
+    @abandonment_safe
     async def _wrapped_send_async(
         self, request: Any, original: Any = None, **kwargs: Any
     ) -> Any:
@@ -575,6 +579,7 @@ class HttpxHook:
         if not self._should_record(request):
             return await original(request, **kwargs)
 
+        call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
@@ -592,6 +597,7 @@ class HttpxHook:
         finally:
             self._record(request, response, started,
                          int((time.monotonic() - t0) * 1000), error_status, raised, t0)
+            call_done()
         return response
 
 

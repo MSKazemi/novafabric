@@ -47,7 +47,7 @@ HOOK_LOADER: str = textwrap.dedent("""\
                 from novafabric.capture.hooks import install_all_deferred as _ia
             else:
                 from novafabric.capture.hooks import install_all as _ia
-            _ia(writer=_w, parent_span_id=_span_id)
+            _ia(writer=_w, parent_span_id=_span_id, process_wide=True)
             # M14: this process's recorder is never finalized here; at exit,
             # hand its drop counts to the orchestrator via a capsule file,
             # which merges them into capture-health.json. Fail-open.

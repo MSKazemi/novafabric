@@ -37,6 +37,7 @@ from novafabric.capture.hooks._fail_open import (
     note_capture_failure,
 )
 from novafabric.capture.hooks._layering import take_claimed_request
+from novafabric.capture.hooks._lifecycle import MODEL_CALLS, abandonment_safe, begin_call
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
@@ -135,6 +136,7 @@ class AiohttpHook:
             note_capture_failure(_LIBRARY, MODEL_CALLS_STREAM, exc)
             return None
 
+    @abandonment_safe
     async def _wrapped_request(
         self,
         method: str,
@@ -148,6 +150,7 @@ class AiohttpHook:
                 return await original(method, str_or_url, **kwargs)
             raise RuntimeError("original _request function required")
 
+        call_done = begin_call(MODEL_CALLS)
         started = _now()
         t0 = time.monotonic()
         response: Any = None
@@ -164,6 +167,7 @@ class AiohttpHook:
         finally:
             self._record(method, url, kwargs, response, started,
                          int((time.monotonic() - t0) * 1000), error_status)
+            call_done()
         return response
 
     def _record(

@@ -13,6 +13,7 @@ from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
 )
+from novafabric.capture.hooks._lifecycle import MODEL_CALLS, tracked
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
@@ -222,6 +223,7 @@ class OpenAIHook:
     def _intercept(self, original_bound: Any, endpoint: str = "", **kwargs: Any) -> Any:
         return self._intercept_surface("chat", original_bound, endpoint, kwargs)
 
+    @tracked(MODEL_CALLS)
     def _intercept_surface(
         self, surface: str, original_bound: Any, endpoint: str, kwargs: dict[str, Any]
     ) -> Any:
@@ -254,6 +256,7 @@ class OpenAIHook:
                              kwargs, response, endpoint, call_id=call_id)
         return response
 
+    @tracked(MODEL_CALLS)
     async def _intercept_async(
         self, surface: str, original_bound: Any, endpoint: str, kwargs: dict[str, Any]
     ) -> Any:
