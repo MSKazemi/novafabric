@@ -149,3 +149,19 @@ def _quote(value: str) -> str:
     if value and not any(c.isspace() or c in "'\\" for c in value):
         return value
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def redact_url_credentials(url: str | None) -> str:
+    """A broker URL (or comma-separated list) without its credentials, for a log.
+
+    Everything between the scheme and the last ``@`` is replaced, so a password
+    holding ``@`` or ``,`` cannot leak its tail; of a list with credentials only
+    the part after the last ``@`` survives. A URL without ``@`` is unchanged.
+    """
+    if url is None:
+        return "None"
+    head, at, tail = url.rpartition("@")
+    if not at:
+        return url
+    scheme, sep, _ = head.partition("://")
+    return f"{scheme + sep if sep else ''}***@{tail}"

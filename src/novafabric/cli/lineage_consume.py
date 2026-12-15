@@ -15,6 +15,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric._dsn import redact_url_credentials
 from novafabric.cli._markup import safe
 
 console = Console()
@@ -92,7 +93,7 @@ def consume_cmd(
 
     consumer = LineageConsumer(nats_url=nats_url, kuzu_path=kuzu_path)
     console.print(
-        f"[dim]nova lineage consume: nats={safe(consumer.nats_url)} "
+        f"[dim]nova lineage consume: nats={safe(redact_url_credentials(consumer.nats_url))} "
         f"kuzu={safe(consumer.kuzu_path)} subject={safe(repr(subject))}[/dim]"
     )
     try:

@@ -239,7 +239,9 @@ This is **slice A** of the resident-emitter work. Status:
   [collector reference](collector-reference.md#novafabric-spool-forwarder)). Signing is
   designed to happen at the **hub**, not the edge — compute nodes hold no NovaSeal keystore
   (hub-sign default; preserves the HPC air-gap) — so the published envelopes are unsigned
-  until the hub exists. Exactly-once in steady state; restart-based no-loss on publish failure.
+  until the hub exists. Delivery is at least once: an event leaves the spool only when the
+  destination stream has acknowledged it. A segment whose content the forwarder cannot take
+  is renamed to `*.unreadable` and **not** sent; it is kept for an operator.
   Remaining: hub-sign + offline verify (C1), the OTel-Arrow gateway hop (C2,
   `deploy/collector-arrow/`), and Slurm/K8s rollout (C3).
 - **Deployment artifacts** — a Kubernetes DaemonSet manifest and a Slurm

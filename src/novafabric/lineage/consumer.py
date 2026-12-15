@@ -43,6 +43,8 @@ from collections import OrderedDict
 from datetime import timedelta
 from typing import Any, Callable
 
+from novafabric._dsn import redact_url_credentials
+
 logger = logging.getLogger(__name__)
 
 # SCALE-ADR-001: consumer-side ULID dedup compensates for NATS JetStream's
@@ -106,7 +108,7 @@ class LineageConsumer:
         logger.info(
             "LineageConsumer configured: nats=%s kuzu=%s dedup_cache_size=%d "
             "duplicate_window_s=%.0f",
-            self.nats_url,
+            redact_url_credentials(self.nats_url),
             self.kuzu_path,
             self._dedup_cache_size,
             self.duplicate_window_s,
@@ -269,7 +271,7 @@ class LineageConsumer:
                 "kuzu not installed; install with: pip install novafabric[scale-kg]"
             ) from exc
 
-        logger.info("Connecting to NATS at %s", nats_url)
+        logger.info("Connecting to NATS at %s", redact_url_credentials(nats_url))
         nc = await nats.connect(nats_url)
         js = nc.jetstream()
 

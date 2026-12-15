@@ -36,11 +36,12 @@ func TestDefineFlagsParsesEveryFlag(t *testing.T) {
 	err := fs.Parse([]string{
 		"--spool", "/tmp/s", "--nats", "nats://h:4222", "--stream", "S",
 		"--subject-prefix", "p", "--interval", "2s", "--max-events", "10",
+		"--create-stream", "--hub-domain", "d",
 	})
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	want := options{"/tmp/s", "nats://h:4222", "S", "p", 2 * time.Second, 10}
+	want := options{"/tmp/s", "nats://h:4222", "S", "p", 2 * time.Second, 10, true, "d", ""}
 	if *o != want {
 		t.Fatalf("options = %+v, want %+v", *o, want)
 	}

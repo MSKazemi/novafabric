@@ -33,6 +33,7 @@ import logging
 import os
 from typing import Any
 
+from novafabric._dsn import redact_url_credentials
 from novafabric.evidence_fabric._event_fields import (
     invalid_fields,
     missing_required_fields,
@@ -321,7 +322,7 @@ class NATSJetStreamConsumer:
         )
         logger.debug(
             "NATSJetStreamConsumer: started (url=%s, stream=%s)",
-            self._nats_url,
+            redact_url_credentials(self._nats_url),
             self._stream_name,
         )
 

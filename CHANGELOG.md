@@ -60,6 +60,64 @@ longer forwards the submitting shell's environment (ADR-0270).
   recompile and re-sign). `verify` re-checks the claim from the attestation file's content; it
   does not check the attestation's signature (that is checked when the case is compiled, with
   `--replay-pubkey`), and an export does not check `case_hash` (`verify` does).
+- **Secure defaults for the bundled NATS services.** The `nats` service of the Compose `prod`
+  profile (`deploy/docker/docker-compose.yml`) now runs `nats:2.14.10-alpine` with
+  `deploy/docker/nats.conf`: one user, `nova`, and no anonymous client. It is still published on
+  `127.0.0.1` only, over plain TCP. The HPC test rig (`deploy/hpc/test-cluster`, test only) runs the
+  same server release from `nats-hub.conf` and `nats-leaf.conf` (its `--leafnodes_listen` and
+  `--leafnode_remotes` flags do not exist in nats-server, so the hub never started), no longer
+  publishes the leaf node port, and says it is for tests only. An evidence subject outside `nova.`
+  now has an explanation in the hub template and the deploy guide (§2c).
+
+  **Breaking (Compose users):** `docker compose` stops with `NOVA_NATS_PASSWORD is not set - run
+  python3 scripts/compose_bootstrap.py first` until the new variable is set, for every profile.
+  An existing `.env` needs `python3 scripts/compose_bootstrap.py` (adds only the missing secret,
+  keeps the rest, mode 0600) before `docker compose` will start any profile. Do not give the
+  variable a `:-` default: an empty value starts the server without a password.
+  Clients connect with `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. An existing `nats-data`
+  volume was read by 2.14.10 in place; back it up first, because a server cannot go back
+  (`docs/installation.md`).
+
+- **The spool forwarder could delete events that never reached the NATS hub**
+  (`novafabric-spool-forwarder`, experimental). On a compute node it created a JetStream stream on
+  the node's leaf server and treated that acknowledgement as delivery. With the default subject,
+  which the documented hub did not accept, or during a hub outage, events left the spool and were
+  lost when the job ended, and the forwarder reported no error. Now an event leaves the spool only
+  when the destination stream has acknowledged it.
+
+  **Breaking:**
+
+  - The forwarder no longer creates a stream. For a single NATS server that is itself the
+    destination, add `--create-stream`.
+  - It accepts an acknowledgement only from `--stream` in the JetStream domain `--hub-domain`
+    (default `nova-hub`; `--hub-domain=` turns that check off).
+  - The hub config declares that domain, keeps its store in `/var/lib/nova-hub` and flushes it
+    before acknowledging (`sync_interval: always`, slower than the server default).
+  - The leaf node configs have no JetStream. Replace leaf configs and forwarders together.
+  - The leaf node's local listener requires TLS and a password. Each compute node needs its own
+    `local.crt`, `local.key` and `NOVA_LEAF_PASSWORD` (`deploy/hpc/README.md` §2d).
+  - The forwarder dials only `tls://` URLs (default `tls://127.0.0.1:4222`), verifies the server
+    (`--nats-ca`), and refuses a password or token in `--nats`; use `NOVA_NATS_URL`.
+  - The guide's evidence subject and stream are now `nova.evidence.>` and `NOVA_EVIDENCE`, the
+    forwarder's defaults, and the stream has no age limit.
+
+  Delivery is at least once, not exactly once. Events an earlier forwarder left in a node's own
+  stream are not sent again: back up that stream before replacing a leaf config. See `deploy/hpc/README.md` §2e and §2f.
+
+- The spool forwarder no longer deletes a segment it could not read. It kept 16 set-aside
+  `*.unreadable` files and deleted older ones, although their events were never sent; now it keeps
+  them all, and they count toward the spool's size bound (for `nova capture --emit-spool` too).
+  A segment it cannot open or read (permissions, a disk error) is no longer set aside: the
+  forwarder exits `1` and reads it again when restarted. A segment it cannot rename aside also
+  stops it, where the next checkpoint would have deleted that segment.
+- A Go spool writer reopened after the forwarder had removed every segment numbered its next
+  events below the checkpoint, so they were never forwarded and could be evicted.
+- A hub address written `host:port`, as the Slurm prolog and Ansible inventory hold it, made the
+  collector's leaf node config dial no host at all. It is now read as `tls://host:port`, and an
+  address the leaf cannot dial is refused.
+- A user and password in a NATS URL are no longer written to the spool forwarder's log or its
+  help text, the lineage consumer's log or the `nova lineage consume` banner.
+
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
@@ -434,6 +492,44 @@ longer forwards the submitting shell's environment (ADR-0270).
   emitter carried no status, so a failed, timed-out or denied call, or a failed run, read as
   successful downstream. They now carry `STATUS_CODE_ERROR` with the outcome word (not the
   recorded error text). Successful spans are unchanged.
+
+### Security
+
+- **The HPC hub reference config accepted anonymous clients and leaf nodes.**
+  `deploy/hpc/cluster-hub.conf.tmpl`, present in the repository and the sdist since 0.57.0, set up
+  a hub that listened on every interface on ports 4222 and 7422 with no authentication and no TLS.
+  Anyone who could reach such a hub could read, write to and delete the evidence stream. The config
+  now listens on loopback, requires TLS with an NKey for the operator and a client certificate for
+  leaf nodes, keeps leaf nodes out of the operator's account, and does not start when a credential
+  is missing. The leaf node configs now listen on loopback too, and require TLS and a password
+  from local clients, since any user of a compute node can reach loopback or listen on it. The wheel, container image, Helm
+  chart and Compose bundle of 0.112.0 do not contain the hub config.
+
+  **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2c):
+
+  1. Use nats-server 2.14.10 or later (2.15.3 or later on the 2.15 line). 2.10, 2.11.0 to
+     2.11.15 and 2.12.0 to 2.12.6 do not apply a leaf node's publish permission, so one node can
+     publish into another node's reply inbox, and the NATS project has published advisories
+     about leaf node listeners fixed in 2.14.10 and 2.15.3. No version stops a leaf node from
+     having the hub send its genuine acknowledgement to another node's reply subject; see
+     `deploy/hpc/README.md` §1.
+  2. Back up the stream while the old hub still runs (`nats stream backup <stream> <dir>`). The new
+     config puts it in another NATS account: the old data stays on disk, but the hub no longer
+     loads it. After the new hub starts, restore it with `nats stream restore <dir>` and the
+     operator's key.
+  3. Issue a CA, a hub certificate and a leaf node certificate, and set
+     `NOVA_HUB_SERVER_NAME`, `NOVA_HUB_EVIDENCE_SUBJECT` (under `nova.`) and
+     `NOVA_HUB_ADMIN_NKEY`. Install the file as it is; there is no placeholder to render.
+  4. To serve compute nodes, change the leaf node `listen` address. Leaf nodes dial port 7422
+     over TLS with their certificate. Port 4222 is for the operator on the hub host.
+
+  Rollback steps are in `deploy/hpc/README.md` §2f. A backup taken on nats-server 2.15.3 does not
+  restore on 2.14 or older.
+
+  NovaFabric's own NATS clients (the collector forwarder and the Python consumers) have no option
+  for an NKey or a client certificate, so they cannot use the hub's client port.
+  `NOVAFABRIC_HUB_ADDRESS` in the Slurm prolog and the Ansible playbook now defaults to
+  `localhost:7422`.
 
 ## [0.112.0] - 2026-12-11
 

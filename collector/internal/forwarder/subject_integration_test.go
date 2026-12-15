@@ -1,5 +1,3 @@
-//go:build integration
-
 package forwarder
 
 import (
@@ -12,7 +10,7 @@ import (
 
 // Each run_id is drained against a real JetStream server.
 func TestNATSPublisher_AnOddRunIDDoesNotStopTheDrain(t *testing.T) {
-	pub, err := NewNATSPublisher(startJetStream(t), "C0SUBJ", "c0subj.evidence")
+	pub, err := NewNATSPublisher(NATSConfig{URL: startJetStream(t), Stream: "C0SUBJ", SubjectPrefix: "c0subj.evidence", CreateStream: true})
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = pub.Close() })
 

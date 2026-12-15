@@ -360,7 +360,11 @@ export NOVAFABRIC_CLUSTER_ID="my-cluster-01"
 # Run the live lineage consumer (works today, given a reachable NATS server —
 # this part is not itself hardware-gated, only the HPC-specific deployment
 # wrapper around it is):
-export NOVA_NATS_URL="nats://nats-hub:4222"
+# The consumer connects with a URL only: it has no option for an NKey or a client
+# certificate, so it cannot use the client port of the hub config in
+# deploy/hpc. Point it at a broker you secure another way, such as one on this
+# host that listens on loopback only.
+export NOVA_NATS_URL="nats://127.0.0.1:4222"
 export NOVA_KUZU_PATH="/lustre/scratch/myproject/lineage.kuzu"
 nova lineage consume --subject "novafabric.lineage.>" \
   --flush-batch-size 2000 --flush-interval-s 15
