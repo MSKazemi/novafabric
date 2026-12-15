@@ -13,6 +13,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Replay attestations claim a match or an equivalence only from a recorded comparison.** A
+  determinism certificate is `BIT_EXACT` only for a digest pair the signer re-derives from the
+  original and replay capsules, and `BOUNDED_EQUIVALENT` is not issued without a metric it can
+  re-derive. `nova evidence attest-replay --certify` measures neither, so it now records
+  `NON_DETERMINISTIC` (no determinism guarantee established) with the reasons. A replay's `match`
+  is `semantic-match` or `mismatch` only when a comparison ran (a `mocked` replay's fidelity
+  check); otherwise it is the new value `not-compared`, added to `schemas/replay-attestation.schema.json`
+  with an optional `comparison` block. The safety-case compiler counts `not-compared` as unknown. The
+  `replay_attestation` policy gate allows measured equivalence only with verified comparison
+  evidence, and a verified approval exception from a different key is reported as an exception.
+  Records signed earlier parse, validate and verify as before.
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
