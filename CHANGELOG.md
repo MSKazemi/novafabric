@@ -16,9 +16,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **The secret scanner reads through terminal control sequences.** Colour, cursor and title
   sequences (CSI, OSC and short `ESC` sequences, raw or written as `\u001b`, `\x1b`, `\033` or
   `\e`, also inside JSON, YAML and `repr` text) beside or inside a credential no longer keep the
-  rules from matching it. Rule pack 0.8.1; no rule is added, and text without a control byte is
-  scanned as before. A redaction replaces the credential and any sequence inside it. The forms the
-  scanner still does not read are listed under "Not detected" in
+  rules from matching it. Rule pack 0.8.1; no rule is added. A backslash at the end of a line
+  (a line continuation) is read through too; text with neither a control byte nor a line
+  continuation is scanned as before. A redaction replaces the credential and any sequence inside
+  it. The forms the scanner still does not read are listed under "Not detected" in
   [`docs/architecture/run-capsule.md`](docs/architecture/run-capsule.md).
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is

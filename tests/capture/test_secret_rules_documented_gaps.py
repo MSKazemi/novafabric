@@ -68,7 +68,7 @@ UNDETECTED: dict[str, tuple[str, str]] = {
             ("zero-width-space", "\u200b", "zero-width"),
             ("8-bit-nel", "\x85", "8-bit control byte"),
             ("osc-with-tab", "\x1b]0;a\tb\x07", "OSC or DCS string whose body holds a tab"),
-            ("osc-with-backslash", "\x1b]0;C:\\x\x07", "OSC or DCS string whose body holds a tab"),
+            ("osc-with-backslash", "\x1b]0;C:\\x\x07", "a backslash or more than 4096 characters"),
             ("csi-over-64", "\x1b[" + "0;" * 33 + "m", "more than 64 parameter"),
         ]
     },
