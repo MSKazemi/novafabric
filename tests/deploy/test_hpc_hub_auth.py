@@ -242,7 +242,20 @@ def test_the_upgrade_saves_a_leaf_nodes_stream_before_its_store_goes() -> None:
     assert "only copy" in upgrade and "-sd <store_dir>" in upgrade
 
 
-@pytest.mark.parametrize("path", [README, REPO / "THREAT_MODEL.md"], ids=["README", "threats"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param(README, id="README"),
+        pytest.param(
+            REPO / "THREAT_MODEL.md",
+            id="threats",
+            marks=pytest.mark.skipif(
+                not (REPO / "THREAT_MODEL.md").exists(),
+                reason="THREAT_MODEL.md is not part of the public tree",
+            ),
+        ),
+    ],
+)
 def test_the_documents_do_not_say_the_required_release_stops_a_misdirected_ack(path: Path) -> None:
     text = " ".join(path.read_text().split())
     assert "genuine acknowledgement" in text and "on every version" in text
