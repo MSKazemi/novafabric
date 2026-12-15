@@ -85,6 +85,30 @@ longer forwards the submitting shell's environment (ADR-0270).
   with the same id over it. The apply route refuses such a document while reading the request, so
   the audit record of that refusal carries no document id or kind.
 
+- **`nova server` limits a request body to 16 MiB by default, and both servers check the
+  credential first.** A body over `server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`,
+  default 16 MiB, at least 1) is answered `413 payload_too_large`, and the message names the setting.
+  `POST /v0/capsules` keeps `server.ingest.max_upload_bytes` and its 256 MiB default; the operator
+  guide lists both settings and their `server.yaml` keys. On a route that takes a body, `nova server`
+  and `nova serve` run the route's authentication first, so a missing or invalid credential is
+  answered `401` with a body within the limit. A request that declares a length over the limit is
+  answered `413` whatever its path or role. Upgrade note: a client that sends `nova server` a body
+  over 16 MiB, for example a large SCIM group payload, now gets `413`; raise `max_body_bytes` in
+  `server.yaml` or set `NOVAFABRIC_SERVER_MAX_BODY_BYTES`. Works today.
+
+- **Dashboard `validate` and `apply` accept a stored form of at most 2 MiB.** A widget or
+  dashboard whose indented form is larger is refused (`ok: false` on validate, `422` on apply). A
+  stored file larger than 2 MiB is reported by size and digest and not returned in `existing`, and a
+  refusal reason over 2,000 characters keeps its head and tail. The dashboard editor shows the new
+  bytes with no comparison when the stored file is not sent. `nova dashboard apply` is unchanged.
+  Works today.
+
+- **Request-validation `422` answers list at most 100 errors.** `nova serve`, `nova server` and the
+  collector list at most 100 errors (`errors_omitted` counts the rest), leave out a repeated value over 2,000
+  characters of JSON, cut a location key at 200 characters, and report only the first invalid item of
+  a list field, including the collector's `events`. An answer that none of these touches is
+  unchanged, as are the OpenAPI documents. Works today.
+
 - **`novafabric-spool-forwarder` reports a zero or negative `--interval` or `--max-events` as a
   usage error.** It is now refused right after the flags are parsed, before the spool or NATS is
   touched, with an `error:` line, the usage text and exit `2`. Before, the spool was opened and
