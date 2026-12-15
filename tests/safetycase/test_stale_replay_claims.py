@@ -181,16 +181,133 @@ def test_a_case_without_replay_claims_exports_unchanged(tmp_path: Path) -> None:
     assert "stale" not in render_safety_case(case, "markdown").lower()
 
 
-def test_the_json_export_is_the_stored_record_and_the_cli_says_it_is_stale(
-    tmp_path: Path,
-) -> None:
+def _export_json(path: Path, *flags: str, out: Path | None = None) -> dict[str, Any]:
+    args = ["safety-case", "export", str(path), "--format", "json", *flags]
+    if out is not None:
+        args += ["-o", str(out)]
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    if out is not None:
+        return json.loads(out.read_text())
+    return json.loads(result.stdout)
+
+
+def _state_in(record: dict[str, Any], claim_id: str) -> str:
+    return next(n["backing_state"] for n in record["nodes"] if n.get("id") == claim_id)
+
+
+def test_the_json_export_of_a_stale_case_withdraws_the_claim_and_says_so(tmp_path: Path) -> None:
+    # Changed from "the JSON export is the stored record": a file that reads as SUPPORTED with
+    # the notice only on stderr is what a downstream reader would take as support.
+    _, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
+    path = _write(tmp_path, _as_compiled_before(case, ANNEX[1]))
+    out = tmp_path / "exported.json"
+    record = _export_json(path, out=out)
+    assert _state_in(record, ANNEX[1]) == "UNKNOWN"
+    assert record["stale_replay_claims"] == [ANNEX[1]]
+    assert record["presentation"] == "stale-replay-claims-withdrawn"
+
+
+def test_the_exported_json_of_a_stale_case_is_a_valid_case_that_verifies(tmp_path: Path) -> None:
+    cap, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
+    path = _write(tmp_path, _as_compiled_before(case, ANNEX[1]))
+    out = tmp_path / "exported.json"
+    _export_json(path, out=out)
+    reread = SafetyCase.model_validate(json.loads(out.read_text()))
+    verdict = verify_safety_case(reread, cap)
+    assert verdict.case_hash_ok and verdict.ok, verdict.summary()
+    assert reread.get_claim(ANNEX[1]).backing_state is BackingState.UNKNOWN  # type: ignore[union-attr]
+
+
+def test_the_stored_flag_gives_the_record_as_compiled_with_a_marker(tmp_path: Path) -> None:
     _, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
     old = _as_compiled_before(case, ANNEX[1])
-    path = _write(tmp_path, old)
-    result = runner.invoke(app, ["safety-case", "export", str(path), "--format", "json"])
-    assert result.exit_code == 0, result.output
-    assert "stale" in result.output.lower()
-    assert "case_hash" in result.output
+    record = _export_json(_write(tmp_path, old), "--stored")
+    assert record["presentation"] == "stored"
+    assert record["stale_replay_claims"] == [ANNEX[1]]
+    assert _state_in(record, ANNEX[1]) == "SUPPORTED"
+    assert record["case_hash"] == old.case_hash
+
+
+def test_the_stored_flag_is_for_json_only(tmp_path: Path) -> None:
+    _, case = _compile(tmp_path, ANNEX)
+    path = _write(tmp_path, case)
+    result = runner.invoke(app, ["safety-case", "export", str(path), "--stored"])
+    assert result.exit_code == 2, result.output
+
+
+def test_the_json_export_of_a_current_case_is_unchanged(tmp_path: Path) -> None:
+    _, case = _compile(tmp_path, ANNEX)
+    record = _export_json(_write(tmp_path, case))
+    assert record == case.to_record()
+    assert "presentation" not in record and "stale_replay_claims" not in record
+
+
+def test_the_residual_risk_of_a_withdrawn_root_says_so(tmp_path: Path) -> None:
+    _, case = _compile(tmp_path, CLYMER, match="exact", mode="exact")
+    nodes = [
+        n.model_copy(update={"backing_state": BackingState.SUPPORTED}) if isinstance(n, Claim) else n
+        for n in case.nodes
+    ]
+    producer = case.created_by.model_copy(update={"replay_rules": None})
+    risk = case.residual_risk.model_copy(update={"caveat": ""})  # type: ignore[union-attr]
+    old = case.model_copy(
+        update={"nodes": nodes, "created_by": producer, "residual_risk": risk}
+    ).with_case_hash()
+    record = _export_json(_write(tmp_path, old))
+    assert _state_in(record, old.top_claim_id) == "UNKNOWN"
+    assert "Top claim backing_state is UNKNOWN" in record["residual_risk"]["caveat"]
+
+
+# --- limits of the stamp: documented, not fixed -----------------------------------------------
+
+
+def test_exports_never_check_the_case_hash_so_a_stamp_added_to_an_old_case_is_believed(
+    tmp_path: Path,
+) -> None:
+    """An export reads the stamp as stored. ``verify`` is the check."""
+    from novafabric.safetycase.compiler import REPLAY_RULES
+
+    _, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
+    old = _as_compiled_before(case, ANNEX[1])
+    forged = old.model_copy(
+        update={"created_by": old.created_by.model_copy(update={"replay_rules": REPLAY_RULES})}
+    )  # hash not recomputed
+    text = render_safety_case(forged, "markdown")
+    assert "SUPPORTED" in _claim_line(text, ANNEX[1])
+
+
+@pytest.mark.parametrize("recompute", [True, False], ids=["hash-recomputed", "hash-stale"])
+def test_verify_catches_a_stamp_added_to_an_old_case(tmp_path: Path, recompute: bool) -> None:
+    from novafabric.safetycase.compiler import REPLAY_RULES
+
+    cap, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
+    old = _as_compiled_before(case, ANNEX[1])
+    forged = old.model_copy(
+        update={"created_by": old.created_by.model_copy(update={"replay_rules": REPLAY_RULES})}
+    )
+    if recompute:
+        forged = forged.with_case_hash()
+    verdict = verify_safety_case(forged, cap)
+    assert verify_exit_code(verdict) == (7 if recompute else 3)
+
+
+def test_verify_does_not_check_the_attestation_signature(tmp_path: Path) -> None:
+    """Stated limit: a case that names an attestation with a valid bound comparison passes
+    ``verify`` whether or not that attestation is signed by anyone. The signature is checked
+    when the case is compiled (``--replay-pubkey``), not when it is verified."""
+    cap = _capsule(tmp_path)
+    write_replay(cap, tmp_path / "keys")  # signed, but the compiler is given no key
+    case = SafetyCaseCompiler().build(cap, ANNEX[0])
+    assert case.get_claim(ANNEX[1]).backing_state is BackingState.UNKNOWN  # type: ignore[union-attr]
+    nodes = [
+        n.model_copy(update={"backing_state": BackingState.SUPPORTED})
+        if isinstance(n, Claim) and n.id == ANNEX[1]
+        else n
+        for n in case.nodes
+    ]
+    verdict = verify_safety_case(case.model_copy(update={"nodes": nodes}).with_case_hash(), cap)
+    assert verdict.ok, verdict.summary()
 
 
 def test_the_stamp_does_not_change_the_hash_of_a_case_that_has_none(tmp_path: Path) -> None:

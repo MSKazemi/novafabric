@@ -215,6 +215,16 @@ def export_cmd(
         ExportFormat, typer.Option("--format", help="Output format")
     ] = ExportFormat.markdown,
     output: _OutOpt = None,
+    stored: Annotated[
+        bool,
+        typer.Option(
+            "--stored",
+            help=(
+                "json only: the record as compiled, marked presentation=stored "
+                "(history, not a statement of support)"
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Render a safety case as JSON, Markdown, an EU AI Act Annex IV section, or a
     NIST AI RMF report.
@@ -229,16 +239,19 @@ def export_cmd(
       nova safety-case export safety-case.json --format nist-rmf
       nova safety-case export safety-case.json --format json -o case.json
     """
+    if stored and fmt is not ExportFormat.json:
+        console.print("[red]--stored applies to --format json only.[/red]")
+        raise typer.Exit(code=2)
     case = _load_case(case_file)
     stale = unchecked_replay_claims(case)
     if stale:
+        shown = "as compiled (--stored)" if stored else "as UNKNOWN"
         err_console.print(
             f"[yellow]Stale replay claim(s): {', '.join(sorted(stale))}.[/yellow] "
             "This case was compiled before replay claims were checked against the "
-            "comparison evidence; the Markdown, Annex IV and NIST exports show them as "
-            "UNKNOWN, and the JSON export is the stored record. Rebuild the case."
+            f"comparison evidence; the export shows them {shown}. Rebuild the case."
         )
-    rendered = render_safety_case(case, fmt.value)
+    rendered = render_safety_case(case, fmt.value, stored=stored)
     if output:
         output.write_text(rendered + "\n")
         console.print(f"[green]✓[/green] Exported {fmt.value} → {output}")

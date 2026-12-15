@@ -23,7 +23,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   with an optional `comparison` block. The re-performance attestation records the fidelity checks a `semantic-match` rests on in an optional `fidelity` field. `sign_reperformance` and `attest_replay` sign a `match` of `exact` or `semantic-match` only with that comparison, and the safety-case compiler counts one as support only under the same rule (a match without it, and `not-compared`, count as unknown). A measured `BIT_EXACT` comparison also needs recorded output, verifying capsule seals and bounded reads.
   Records signed earlier parse, validate and verify as before.
   Where this is enforced today: the signer (`attest_replay`, `sign_reperformance`), the verdict
-  classifier (`verdict_for`), the safety-case compiler and `nova safety-case verify`, the
+  classifier (`verdict_for`), the safety-case compiler and `nova safety-case verify` (the content
+  rule, not the signature), the
   `NoopEngine` (the engine used when no `opa` is installed) denying the `replay_attestation`
   policy action, and `/api/policy/check` refusing verification facts typed into the request for
   that action (HTTP 422). Planned, and library-only for now: the `replay_attestation` Rego gate
@@ -44,12 +45,21 @@ longer forwards the submitting shell's environment (ADR-0270).
   options are unchanged.
 - **`nova safety-case verify` and the exports re-check replay claims against the comparison
   evidence.** `verify` re-judges a claim stored SUPPORTED on a replay attestation from the
-  attestation file with the rule the compiler uses, with no key. A case compiled earlier whose
-  attestation does not back the claim is reported as stale (exit `7`; the hash, artifacts,
-  references and subject still verify) and should be rebuilt. The Markdown, Annex IV and NIST
-  exports show such a claim, and the claims resting on it, as UNKNOWN with a note; the JSON
-  export is the stored record. New cases record `created_by.replay_rules` (optional; a case
-  without it keeps its `case_hash`).
+  attestation file with the rule the compiler uses. A case compiled earlier whose attestation
+  does not back the claim is reported as stale (exit `7`; the hash, artifacts, references and
+  subject still verify). Every export format, JSON included, shows such a claim, and the claims
+  resting on it, as UNKNOWN with a note; the JSON export lists them in `stale_replay_claims`,
+  carries `presentation: stale-replay-claims-withdrawn` and a `case_hash` over what it shows, and
+  `export --format json --stored` gives the record as compiled, marked `presentation: stored`
+  (history, not a statement of support). A case compiled earlier is recognised by having no
+  `created_by.replay_rules` (new cases record it; a case without it keeps its `case_hash`); an
+  export cannot see the capsule, so an earlier case whose replay claim is still backed (an
+  exact-mode eligibility claim) also shows as stale there until you rebuild it: run
+  `nova safety-case verify` with the capsule to see which claims are affected, then
+  `nova safety-case build` again (a signed case envelope made earlier cannot be re-judged:
+  recompile and re-sign). `verify` re-checks the claim from the attestation file's content; it
+  does not check the attestation's signature (that is checked when the case is compiled, with
+  `--replay-pubkey`), and an export does not check `case_hash` (`verify` does).
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,

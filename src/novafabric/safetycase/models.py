@@ -298,6 +298,13 @@ class SafetyCase(BaseModel):
     nodes: list[Node] = Field(min_length=1)
     residual_risk: ResidualRisk | None = None
     case_hash: str = ""
+    #: How an export presents the case: ``stale-replay-claims-withdrawn`` when claims a case
+    #: held as supported on a replay attestation are shown UNKNOWN, ``stored`` for the case as
+    #: compiled. Presentation metadata: not part of the ``case_hash`` pre-image, and left out
+    #: of the record when absent.
+    presentation: str | None = None
+    #: The claims an export withdrew (or, with ``stored``, would withdraw) as stale.
+    stale_replay_claims: list[str] | None = None
 
     def _node_records(self) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
@@ -334,6 +341,10 @@ class SafetyCase(BaseModel):
         """JSON-ready dict that validates against safety-case.schema.json."""
         record = self._body_record()
         record["case_hash"] = self.case_hash
+        if self.presentation is not None:
+            record["presentation"] = self.presentation
+        if self.stale_replay_claims is not None:
+            record["stale_replay_claims"] = list(self.stale_replay_claims)
         return record
 
     def get_claim(self, node_id: str) -> Claim | None:

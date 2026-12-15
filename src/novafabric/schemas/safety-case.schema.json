@@ -77,6 +77,15 @@
     "case_hash": {
       "$ref": "#/$defs/ContentHash",
       "description": "SHA-256 of the canonical (JCS) case serialization; the in-toto subject digest."
+    },
+    "presentation": {
+      "type": "string",
+      "description": "How an export presents the case: stale-replay-claims-withdrawn (claims held as supported on a replay attestation that is not backed are shown UNKNOWN) or stored (the case as compiled). Not part of the case_hash pre-image; absent in a case as compiled."
+    },
+    "stale_replay_claims": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Ids of the claims an export withdrew as stale (or, with presentation stored, would withdraw)."
     }
   },
   "$defs": {

@@ -12518,6 +12518,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output file (default: stdout)",
         "flag": "--output"
+      },
+      {
+        "key": "stored",
+        "label": "--stored",
+        "type": "toggle",
+        "hint": "json only: the record as compiled, marked presentation=stored (history, not a statement of support)",
+        "flag": "--stored"
       }
     ],
     "docsPath": "/docs/cli-reference/",

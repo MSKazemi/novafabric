@@ -4199,8 +4199,9 @@ Options:
 
 **Where a replay claim is checked today.** The signer (`attest_replay`, `sign_reperformance`) and the
 verdict classifier (`verdict_for`) refuse a `match` or a determinism class the recorded comparison
-does not back; the safety-case compiler and `nova safety-case verify` count a replay attestation
-only under the same rule; the policy engine used when no `opa` is installed denies the
+does not back; the safety-case compiler counts a replay attestation only under the same rule, and
+`nova safety-case verify` re-judges a stored claim by that rule from the attestation file's content
+(it does not check the attestation's signature; the compiler does, with `--replay-pubkey`); the policy engine used when no `opa` is installed denies the
 `replay_attestation` action; and `/api/policy/check` refuses verification facts typed into the
 request for it (422). The packaged `replay_attestation` Rego gate, its input builder
 (`build_replay_gate_input`) and the maker-checker approval exception it reports are **planned**: they
@@ -13481,8 +13482,9 @@ Re-verify a safety case against the capsule it was built from:
 - **replay claims** — a claim stored SUPPORTED on a replay attestation is re-judged from the
   attestation file with the rule the compiler uses (a measured, bound comparison for an
   equivalence claim; an exact-mode attestation also meets an eligibility claim). No key is
-  needed: the signature was checked when the case was compiled and the file's digest is
-  re-checked above. A case compiled before that rule can hold one the file does not back; it is
+  needed, and the attestation's signature is **not** checked here: it is checked when the case
+  is compiled (`--replay-pubkey`), and the file's digest is re-checked above. A case compiled
+  before that rule can hold one the file does not back; it is
   reported as **stale**, not tampered: the case is intact and should be rebuilt (exit `7`).
 
 Releases up to v0.107.0 checked none of the subject, accepted dangling references, and hashed
@@ -13509,15 +13511,23 @@ ADR-0095) binds to the same 15 EU AI Act Annex IV element ids as
 Honesty is structural: a CONTESTED claim renders its reason, an UNSUPPORTED claim is never
 laundered to "compliant", and a not-quantified residual risk is never fabricated. A case
 compiled before replay claims were checked against a comparison (its `created_by` carries no
-`replay_rules`) is read as not re-checked: the Markdown, Annex IV and NIST exports show a claim
-it holds as SUPPORTED on a replay attestation, and the claims that rest on it, as UNKNOWN with a
-"stale" note, and a notice goes to stderr; the `json` export is the stored record. Rebuild the
-case to get the current states.
+`replay_rules`) is read as not re-checked: every format, `json` included, shows a claim it holds
+as SUPPORTED on a replay attestation, and the claims that rest on it, as UNKNOWN with a "stale"
+note, and a notice goes to stderr. The `json` export names them in `stale_replay_claims`, carries
+`"presentation": "stale-replay-claims-withdrawn"` and a `case_hash` over what it shows (it
+verifies as a case of its own). `--stored` (json only) gives the record as compiled, marked
+`"presentation": "stored"`: history, not a statement of support. An export cannot see the
+capsule, so an earlier case whose replay claim is still backed (an exact-mode eligibility claim)
+also shows as stale until it is rebuilt: run `nova safety-case verify` with the capsule to see
+which claims are affected, then `nova safety-case build` again. An export does not check
+`case_hash` or the stamp; `verify` is the check. A signed case envelope made earlier cannot be
+re-judged: recompile and re-sign.
 
 ```bash
 nova safety-case export case.json --format markdown
 nova safety-case export case.json --format annex-iv --output annex-iv.md
 nova safety-case export case.json --format nist-rmf --output nist-rmf.md
+nova safety-case export case.json --format json --stored --output stored.json
 ```
 
 ### nova evidence bind-custody

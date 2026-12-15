@@ -375,10 +375,16 @@ def unchecked_replay_claims(case: SafetyCase) -> dict[str, str]:
     return flagged
 
 
+PRESENTATION_WITHDRAWN = "stale-replay-claims-withdrawn"
+PRESENTATION_STORED = "stored"
+
+
 def present_case(case: SafetyCase) -> SafetyCase:
     """*case* as a reader should see it: stale replay claims shown UNKNOWN with the reason.
 
-    Presentation only: the stored case, its ``case_hash`` and the JSON export are not changed.
+    Presentation only; the case on disk is not changed. The result names the withdrawn claims
+    in ``stale_replay_claims`` and carries a recomputed ``case_hash`` over what it shows, so an
+    exported file is a valid case of its own. A case with nothing to withdraw is returned as is.
     """
     flagged = unchecked_replay_claims(case)
     if not flagged:
@@ -391,4 +397,29 @@ def present_case(case: SafetyCase) -> SafetyCase:
         else n
         for n in case.nodes
     ]
-    return case.model_copy(update={"nodes": nodes})
+    update: dict[str, object] = {
+        "nodes": nodes,
+        "presentation": PRESENTATION_WITHDRAWN,
+        "stale_replay_claims": sorted(flagged),
+    }
+    root = case.get_claim(case.top_claim_id)
+    if (
+        case.residual_risk is not None
+        and root is not None
+        and root.id in flagged
+        and "Top claim backing_state" not in case.residual_risk.caveat
+    ):
+        caveat = (case.residual_risk.caveat + " Top claim backing_state is UNKNOWN.").strip()
+        update["residual_risk"] = case.residual_risk.model_copy(update={"caveat": caveat})
+    return case.model_copy(update=update).with_case_hash()
+
+
+def stored_case(case: SafetyCase) -> SafetyCase:
+    """*case* exactly as compiled, marked as history and naming the claims that would be stale."""
+    flagged = unchecked_replay_claims(case)
+    return case.model_copy(
+        update={
+            "presentation": PRESENTATION_STORED,
+            "stale_replay_claims": sorted(flagged) if flagged else None,
+        }
+    )
