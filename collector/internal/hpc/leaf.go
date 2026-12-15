@@ -72,9 +72,9 @@ const defaultTLSDir = "/etc/nats/tls"
 //
 // Local clients are served on loopback only (nats-server's default is every
 // interface), over TLS and with a password: every user of the node can reach
-// loopback, and listen on it while the leaf is down. The connection to the hub is TLS with a client certificate, which
-// is how the hub identifies a leaf node; nats-server refuses to start when one of
-// the files is missing.
+// loopback, and listen on it while the leaf is down. The connection to the hub is
+// TLS with a client certificate, which is how the hub identifies a leaf node.
+// nats-server refuses to start when one of the files is missing.
 const natsConfigTemplate = `# NovaFabric collector — NATS leaf node config
 # Generated automatically; do not edit by hand.
 
