@@ -222,6 +222,23 @@ read. Nothing is added to a capsule after its capture has ended.
   creator's scope explicitly. It is **not** detected and files every job into its creator's run
   with nothing to mark it: do not share such a worker between runs.
 
+  Two more cases are not detected either, because the check then sees only one capture and
+  takes it for the case where a capture is alone:
+
+  - Run B queues a job to a worker that was started inside run A, and B **ends before the job
+    runs**. When the job runs, A is the only run left, so nothing says the job is B's: what it
+    records is filed into A's capsule. A reads only `installed-contended`, with no count.
+  - A whole-process capture (`nova capture`) and **one** run A. A worker started inside A that
+    serves a job of the workload itself is filed into A, and the whole-process capsule lacks
+    it, with nothing to say so.
+
+  Both have the same remedy as above: do not share a worker that was started inside a run with
+  other runs or with the workload's own jobs, and give each job its own copied context.
+  Whenever a record **is** discarded because it came through an inherited scope while a second
+  run was live, a whole-process capture is marked incomplete as well: the record may have been
+  the process's own. It counts the record in `dropped_events` (it does not write
+  `discarded_ambiguous_events`) and reads `scoped-truncated`.
+
   This is a change from earlier releases for plain threads: a thread that a run starts for its
   own work used to be recorded into that run also while another run overlapped, and is now
   discarded then. To keep its records, give the thread the run's context

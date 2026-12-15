@@ -44,6 +44,13 @@ the sender's context over with each job (``contextvars.copy_context().run``), or
 executor: either holds the scope explicitly and is never discarded. A pool's own helper threads
 (``multiprocessing.pool.ThreadPool``'s handlers, the process pool's manager thread) keep
 no scope, since they run the callbacks of every submitter.
+
+Two cases are not detected, because the check then sees one capture and takes it for the
+case where a capture is alone: a job that run B queued to a worker started inside run A and
+that runs after B has ended is filed into A (A reads only "contended", with no count); and
+with a whole-process capture and one run A, a worker started inside A that serves a job of the
+workload itself is filed into A and missing from the whole-process capture. When a record is
+discarded, a whole-process capture is marked incomplete too, since it may have been its own.
 """
 
 from __future__ import annotations
