@@ -213,7 +213,7 @@ longer forwards the submitting shell's environment (ADR-0270).
 ### Changed
 
 - **One set of capture hooks serves every live capture, and a thread's records follow its capture
-  (ADR-0224).** Overlapping captures in one Python process (framework adapters, `@agent`,
+  (ADR-0224, ADR-0298).** Overlapping captures in one Python process (framework adapters, `@agent`,
   `install_all()`) now share a single reference-counted layer of hooks, and each run's calls are
   kept with the run that made them: adapters scope per run, and a thread, executor item or task
   that a run starts carries that run's scope. The layer is installed by the first capture and
@@ -235,7 +235,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   at the same time.
 - **Capture's own locks give up instead of waiting for ever; run ids take no lock.** A lock wait is
   bounded (5 s; installing a capture waits at most 60 s for the layer). A write that cannot get its
-  lock fails like any failed write (an `OSError`). If the layer is
+  lock fails like any failed write (an `OSError`); the hooks log it, count it in `dropped_events`, and the run reads
+  `scoped-truncated`. If the layer is
   still busy when a capture is installed, that run is not captured and a warning is logged
   (`wire_capture` reads `skipped-concurrent`); with strict capture (`NOVAFABRIC_CAPTURE_STRICT=1`
   or `strict=True`, default off) `install_all` raises `ConcurrentCaptureRefused` instead of
@@ -247,7 +248,7 @@ longer forwards the submitting shell's environment (ADR-0270).
   inside a run, or a worker that runs every job in one copied context, files other runs' jobs into
   its creator's run with no marker: do not share such a worker between runs. (d) Cleanup that
   starts when a reference count drops to zero (not a collection) runs in, and is recorded into,
-  the context that dropped it. Details: `docs/tutorials/multi-agent-capture.md`.
+  the context that dropped it. Limits (a) to (c) are described in `docs/tutorials/multi-agent-capture.md`.
 - **A mocked replay is `faithful` only on positive evidence, and an unchecked required
   comparison never passes** (experimental; a stricter contract, check your
   `--require-faithful` gates). The verdict is `not_compared` (so `--require-faithful` exits `4`,
