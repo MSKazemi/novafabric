@@ -86,10 +86,30 @@ _AWS_SECRET = (
 )
 # A name followed by more than ``_GAP_MAX`` characters that could only be the gap
 # (whitespace, quotes, ``: = , -``, control sequences): the value after it is not
-# looked for, it is refused with the gap. The two patterns together leave no gap
-# that keeps a value in clear.
+# looked for, it is refused with the gap and the word after it. The two patterns
+# together leave no gap that keeps a value in clear. It reads the name and the word
+# after the gap the way the pattern does in the view: a control sequence may sit
+# between any two characters.
+_SEQ = rf"(?:{SEQUENCE_PATTERN})*"
+# one run of sequences on each side of the separator, never two runs in a row (ambiguous)
+_SEP = rf"{_SEQ}(?:[_-]{_SEQ})?"
+
+
+def _word(word: str) -> str:
+    """*word* in any case, with sequences allowed between its letters."""
+    return _SEQ.join(f"[{c.lower()}{c.upper()}]" for c in word)
+
+
+_AWS_NAME_RAW = (
+    rf"(?:(?:{_word('aws')}{_SEP})?{_word('secret')}{_SEP}{_word('access')}{_SEP}{_word('key')}"
+    rf"|{_word('aws')}{_SEP}{_word('secret')}{_SEP}{_word('key')})"
+)
 _AWS_LONG_GAP = re.compile(
-    _AWS_NAME + rf"((?:{SEQUENCE_PATTERN}|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)\S*"
+    _AWS_NAME_RAW
+    + rf"((?:{SEQUENCE_PATTERN}|[\s\\\"':=,\-]){{{_GAP_MAX + 1},}}+)"
+    # The word after the gap, up to the next key name: that name, with its own gap
+    # and value, is what the next match (or the pattern) reads.
+    + rf"(?:(?!{_AWS_NAME_RAW})(?:{SEQUENCE_PATTERN}|\S))*"
 )
 _AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
 _GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"

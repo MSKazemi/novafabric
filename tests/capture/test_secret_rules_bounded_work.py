@@ -332,6 +332,71 @@ def test_a_gap_up_to_the_bound_is_matched_and_a_longer_one_is_refused(
     assert scan_text_rule_ids(text)[-1:] == (["scan-limit"] if gap > BOUND else ["aws-secret-access-key"])
 
 
+LONG = BOUND + 904  # 5000: well over the bound
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        NAME + " " * LONG + NAME + " " * LONG + AWS_VALUE,
+        (NAME + " " * LONG) * 3 + AWS_VALUE,
+        (NAME + " " * LONG) * 12 + AWS_VALUE,
+        NAME + "=" * LONG + NAME + "=" * LONG + AWS_VALUE,
+        NAME + " " * LONG + "x" + " " * LONG + NAME + " " * LONG + AWS_VALUE,
+        NAME + " " * LONG + "foo" + NAME + " " * LONG + AWS_VALUE,  # a name inside the refused word
+        NAME + " " * LONG + NAME + "=" + AWS_VALUE,
+        NAME + "\n" * LONG + NAME + "\t" * LONG + "aws_secret_key" + ":" * LONG + " " + AWS_VALUE,
+        NAME + " " * LONG + "\x1b[0m" + NAME + " " * LONG + AWS_VALUE,
+        NAME + " " * LONG + NAME + " " * 10 + AWS_VALUE,  # the second gap is within the bound
+    ],
+    ids=["two", "three", "twelve", "equals", "word between", "inside a word", "second plain", "mixed",
+         "sequence between", "second short"],
+)
+def test_a_refused_gap_does_not_hide_the_next_key_name(text: str) -> None:
+    """The word after a refused gap may be a key name: its own gap and value are still looked at."""
+    out = redact_secrets_in_text(text)
+    assert AWS_VALUE not in out and "Ab3dEf6hI" not in out
+    assert out.count(NAME) <= text.count(NAME)
+
+
+@pytest.mark.parametrize("gap", [BOUND - 1, BOUND, BOUND + 1, LONG])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "AWS_SECRET\x1b[0m_ACCESS_KEY",
+        "AWS_SECRET_ACCESS\x1b[1;31m_KEY",
+        "A\x1b[0mWS_SECRET_ACCESS_KEY",
+        "AWS_SECRET_ACCESS_KE\x1b[0mY",
+        "aws\\u001b[0m_secret_key",
+        "secret\x1b]0;a b\x07_access_key",
+        "AWS\x1b[0m_SECRET\x1b[0m_ACCESS\x1b[0m_KEY\x1b[0m",
+    ],
+)
+@pytest.mark.parametrize("separator", ["", "="])
+def test_a_key_name_split_by_a_control_sequence_with_any_gap_does_not_keep_the_value(
+    name: str, gap: int, separator: str
+) -> None:
+    """The refusal reads the name the way the pattern does, through the sequences."""
+    text = name + separator + " " * gap + AWS_VALUE + " tail"
+    out = redact_secrets_in_text(text)
+    assert "Ab3dEf6hI" not in out, (name, gap, separator)
+
+
+def test_a_sequence_inside_the_word_after_a_refused_gap_does_not_end_it() -> None:
+    """A sequence may hold a space; what follows it is still the value."""
+    text = NAME + " " * LONG + AWS_VALUE[:20] + "\x1b]0;a b\x07" + AWS_VALUE[20:] + " tail"
+    out = redact_secrets_in_text(text)
+    assert AWS_VALUE[20:] not in out and out.endswith(" tail")
+
+
+def test_a_refused_word_stops_before_the_next_key_name() -> None:
+    text = "start " + (NAME + " " * LONG) * 4 + "word end"
+    assert len([p for p in secrets._pieces(text) if p[2]]) == 4
+    assert redact_secrets_in_text(text) == f"start {(NAME + MARKER) * 4} end"
+    glued = NAME + " " * LONG + "foo" + NAME + "=" + AWS_VALUE
+    assert redact_secrets_in_text(glued) == f"{NAME}{MARKER}{NAME}=[REDACTED:aws-secret-access-key]"
+
+
 def test_the_pattern_itself_does_not_reach_over_the_bound() -> None:
     """A match is at most about three bounds long, so the overlap of a cut always holds it."""
     pattern = re.compile(secrets._AWS_SECRET)
@@ -470,6 +535,42 @@ def test_a_whole_call_is_linear_in_the_gap(family: str) -> None:
         for n in (20_000, 160_000)
     }
     assert times[160_000] < 10, times
+    assert times[160_000] <= 24 * max(times[20_000], 0.05), times
+
+
+_TRIGGER_FAMILIES = {
+    "sequences": lambda n: NAME + "\x1b[0m" * (n // 4) + "x",
+    "written sequences": lambda n: NAME + "\\u001b[0m" * (n // 8) + "x",
+    "split name": lambda n: "AWS_SECRET" + "\x1b[0m" * (n // 4) + "_ACCESS_KEY x",
+    "name parts": lambda n: "aws_" + "\x1b[0m" * (n // 4) + "secret_" + "\x1b[0m" * (n // 4) + "zzz",
+    "continuations": lambda n: NAME + "\\\n" * (n // 2) + "x",
+    "backslashes": lambda n: NAME + "\\" * n + "x",
+    "names": lambda n: NAME * (n // len(NAME)),
+    "names and gaps": lambda n: (NAME + " " * 4100 + "w ") * (n // 4130),
+    "names and sequences": lambda n: ("\x1b[0m" + NAME) * (n // 26),
+    "refused word": lambda n: NAME + " " * 5000 + "w" * n,
+}
+
+
+@pytest.mark.parametrize("family", sorted(_TRIGGER_FAMILIES))
+def test_the_refusal_trigger_is_linear(family: str) -> None:
+    """A name followed by sequences once took time quadratic in the bound; so would two runs in a row."""
+    search = secrets._AWS_LONG_GAP.finditer
+    times = {
+        n: min(_cpu(lambda t: list(search(t)), _TRIGGER_FAMILIES[family](n)) for _ in range(2))
+        for n in (20_000, 160_000)
+    }
+    assert times[160_000] < 5, times
+    assert times[160_000] <= 24 * max(times[20_000], 0.03), times
+
+
+@pytest.mark.parametrize("family", sorted(_TRIGGER_FAMILIES))
+def test_a_whole_call_is_linear_on_the_trigger_families(family: str) -> None:
+    times = {
+        n: min(_cpu(redact_secrets_in_text, _TRIGGER_FAMILIES[family](n)) for _ in range(2))
+        for n in (20_000, 160_000)
+    }
+    assert times[160_000] < 12, times
     assert times[160_000] <= 24 * max(times[20_000], 0.05), times
 
 

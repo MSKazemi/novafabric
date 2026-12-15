@@ -487,9 +487,12 @@ the whitespace around it stays, and the redaction proof carries a finding with t
 `scan-limit`. Nothing past a limit is passed on unscanned.
 
 The same holds for an AWS secret access key name followed by more than 4096 characters
-that can only be the gap (whitespace, quotes, `: = , -`, control sequences): what follows
-the name, the gap and the next word, is replaced by the same marker, so a long gap does not
-keep the value in clear. Up to 4096, the value is matched as usual.
+that can only be the gap (whitespace, quotes, `: = , -`, control sequences, which count
+as one each): what follows the name, the gap and the word after it, is replaced by the
+same marker, so a long gap does not keep the value in clear. The name may itself be split
+by control sequences. The refused word ends before another key name, so a second name
+and its value are read as usual, and the word that is replaced may be longer than the
+value (a harmless over-redaction). Up to 4096, the value is matched as usual.
 
 What is not bounded by these limits:
 

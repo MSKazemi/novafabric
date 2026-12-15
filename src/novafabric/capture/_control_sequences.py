@@ -70,8 +70,9 @@ _SEQUENCE_RE = re.compile(
     rf"|{_LONE}))"
 )
 
-#: The pattern of :data:`_SEQUENCE_RE`, for a rule that has to read through sequences.
-SEQUENCE_PATTERN = _SEQUENCE_RE.pattern
+#: The pattern of :data:`_SEQUENCE_RE` without its named groups, so that it can be
+#: repeated inside another pattern (a rule that has to read through sequences).
+SEQUENCE_PATTERN = _SEQUENCE_RE.pattern.replace("(?P<short>", "(?:").replace("(?P<move>", "(?:")
 
 
 class View:
