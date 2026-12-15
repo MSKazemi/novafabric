@@ -36,14 +36,15 @@ import re
 import secrets
 import threading
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import contextmanager
-from contextvars import ContextVar
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, ParamSpec, TypeVar
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
 from novafabric.capture._line_append import append_line
+from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture.events import (
     EvaluatorEvent,
     FileEvent,
@@ -112,7 +113,7 @@ def _is_ai_api(url: str) -> bool:
 # ---------------------------------------------------------------------------
 
 _current_recorder: EventRecorder | None = None
-_singleton_lock = threading.Lock()
+_singleton_lock = CaptureLock()
 
 _P = ParamSpec("_P")
 _R = TypeVar("_R")
@@ -173,12 +174,157 @@ _scope_var: ContextVar[_CaptureScope | None] = ContextVar(
     "novafabric_capture_scope", default=None
 )
 
+#: The scope this context holds only because its thread was started inside it. A
+#: context holds its scope *explicitly* -- bound there, copied there, or handed over
+#: with a pool item -- whenever this is not the very same object.
+_inherited_var: ContextVar[_CaptureScope | None] = ContextVar(
+    "novafabric_inherited_scope", default=None
+)
+
 #: Live scopes by handle. Exists so a binding can be released from a task
 #: *other* than the one that created it — see :func:`unbind_capture`. Bounded
 #: by the number of concurrent captures in the process (single digits), and
 #: every entry is removed by the release that pairs with its bind.
 _bindings: dict[str, _CaptureScope] = {}
-_binding_lock = threading.Lock()
+_binding_lock = CaptureLock()
+
+#: The handle of the scope of NovaFabric's own work (capsule finalisation): nothing done
+#: under it is evidence of any run. No capture's handle can be this short.
+_SUPPRESSED = "suppressed"
+
+#: Set by ``capture.hooks`` (ADR-0224): the recorder for a context with no live scope while
+#: hook-installing captures are live, or None when there are none.
+_unbound_recorder_provider: Callable[[], EventRecorder | None] | None = None
+
+
+def set_unbound_recorder_provider(provider: Callable[[], EventRecorder | None]) -> None:
+    global _unbound_recorder_provider
+    _unbound_recorder_provider = provider
+
+
+#: Set by ``capture.hooks``: asked, when a recorder is about to write through a thread scope
+#: that was only inherited, whether the write is ambiguous (another capture is live) and so
+#: must be discarded. It counts what it discards. True means: write nothing.
+_ambiguous_write_guard: Callable[[EventRecorder, str], bool] | None = None
+
+
+def set_ambiguous_write_guard(guard: Callable[[EventRecorder, str], bool]) -> None:
+    global _ambiguous_write_guard
+    _ambiguous_write_guard = guard
+
+
+def reinit_locks_after_fork() -> None:
+    """A forked child has none of the threads that may have held these."""
+    global _singleton_lock, _binding_lock
+    _singleton_lock = CaptureLock()
+    _binding_lock = CaptureLock()
+    for recorder in (_current_recorder, _discard):
+        if recorder is not None:
+            recorder.reinit_lock_after_fork()
+
+
+class _Collection(threading.local):
+    """A garbage collection running on this thread, and the scope it interrupted."""
+
+    interrupted: _CaptureScope | None = None
+    #: What puts this context's scope back when the collection ends; None if not changed.
+    token: Token[_CaptureScope | None] | None = None
+    #: The interrupted scope was live when the collection began.
+    was_live = False
+
+
+_collection = _Collection()
+#: What code started by the collector holds: a capture that has ended, so nobody's.
+_COLLECTED = _CaptureScope("collected", None, None, None)
+_COLLECTED.live = False
+
+
+def collection_started() -> None:
+    """Called by ``capture.hooks`` when the collector starts on this thread.
+
+    While it runs, this context holds a scope that has ended. A finaliser's own calls are
+    then nobody's, and so is whatever it schedules for later (a task, a callback, a thread
+    handoff): that work copies this context, so it carries the ended scope with it. A
+    collection started inside a block that records nothing leaves that block as it is.
+    """
+    interrupted = _scope_var.get()
+    _collection.interrupted = interrupted
+    _collection.token = None
+    _collection.was_live = interrupted is not None and interrupted.live
+    if interrupted is None or interrupted.handle != _SUPPRESSED:
+        try:
+            _collection.token = _scope_var.set(_COLLECTED)
+        except Exception:  # noqa: BLE001 - fail open; lookups still catch the finaliser
+            _collection.token = None
+
+
+def collection_ended() -> None:
+    interrupted, token = _collection.interrupted, _collection.token
+    was_live = _collection.was_live
+    _collection.interrupted = None
+    _collection.token = None
+    if token is None:
+        return
+    try:
+        # Whatever a finaliser did to this variable is undone with it.
+        _scope_var.reset(token)
+    except (ValueError, RuntimeError):
+        _scope_var.set(interrupted)
+    if (
+        was_live
+        and interrupted is not None
+        and not interrupted.live
+        and _scope_var.get() is interrupted
+    ):
+        # Released while the collector ran: tidy the slot as a release does.
+        _scope_var.set(_first_live(interrupted))
+
+
+def current_scope() -> _CaptureScope | None:
+    """The scope this context can be taken to work for, or None.
+
+    A thread started inside a capture holds that capture's scope by inheritance, as a task
+    created inside one does, and its work is that capture's for as long as the capture is
+    live and no other run overlaps it (while one does, a record it writes is discarded: see
+    :meth:`EventRecorder._refuse_ambiguous`). Once the capture has ended the scope says
+    nothing, and what the thread does is treated like the work of a thread with no scope at
+    all. A thread that was never given a scope (started before the capture, or a pool
+    worker) resolves nothing either.
+    """
+    scope = _scope_var.get()
+    if scope is not None and _inherited_var.get() is scope and not scope.live:
+        return None
+    return scope
+
+
+def scope_is_inherited() -> bool:
+    """True when this context's scope came only from having been started inside it."""
+    scope = _scope_var.get()
+    return scope is not None and _inherited_var.get() is scope
+
+
+def context_is_orphaned() -> bool:
+    """True when this context's capture has ended: what it does now is no other run's."""
+    scope = current_scope()
+    return scope is not None and not scope.live
+
+
+def context_is_suppressed() -> bool:
+    scope = current_scope()
+    return scope is not None and scope.handle == _SUPPRESSED
+
+
+@contextmanager
+def suppressed_capture() -> Iterator[None]:
+    """Record nothing done in the block, in any capsule."""
+    scope = _CaptureScope(_SUPPRESSED, None, None, None)
+    token = _scope_var.set(scope)
+    try:
+        yield
+    finally:
+        # Ends what threads started in the block hold: see current_scope().
+        scope.live = False
+        _scope_var.reset(token)
 
 
 def _first_live(scope: _CaptureScope | None) -> _CaptureScope | None:
@@ -192,8 +338,14 @@ def _first_live(scope: _CaptureScope | None) -> _CaptureScope | None:
 
 
 def _resolve(attr: str) -> Any | None:
-    """The innermost live scope's non-None *attr*, walking outwards."""
-    scope = _scope_var.get()
+    """The innermost scope's non-None *attr*, walking outwards through live scopes.
+
+    A context whose innermost capture has ended resolves nothing: it never falls back to
+    an enclosing capture, whose run it may not belong to.
+    """
+    scope = current_scope()
+    if scope is None or not scope.live:
+        return None
     depth = 0
     while scope is not None and depth < _MAX_SCOPE_DEPTH:
         if scope.live:
@@ -208,17 +360,32 @@ def _resolve(attr: str) -> Any | None:
 def get_current_recorder() -> EventRecorder | None:
     """Return the recorder active for the current capture run, or None.
 
-    A recorder bound to this task wins; otherwise the process-wide singleton
-    answers. That fallback is what keeps single-capture processes — the
-    subprocess ``sitecustomize`` loader and the orchestrator — working exactly
-    as before, and what makes a capture started on a bare thread still record:
-    **threads do not inherit context** (ADR-0224 D3), so a thread that binds
-    nothing sees the singleton rather than nothing at all. While a capture's
-    hooks are installed, threads and ``ThreadPoolExecutor`` items started inside
-    a capture carry its scope (:mod:`novafabric.capture.hooks._threads`).
+    A recorder bound to this task wins. With none bound, the capture layer answers
+    while any capture that records events is live: its recorder places each event,
+    which means a ``nova capture`` child records it and otherwise it is counted
+    as missing and written nowhere (ADR-0224). The process-wide singleton answers
+    only when the layer has nothing to say, as in the orchestrator, and never in
+    a context whose capture has ended.
+
+    **Threads do not inherit context** (ADR-0224 D3). While a capture's hooks are
+    installed, threads and ``ThreadPoolExecutor`` items started inside a capture
+    carry its scope (:mod:`novafabric.capture.hooks._threads`).
     """
+    if context_is_suppressed():
+        return _discarding_recorder()
     bound: EventRecorder | None = _resolve("recorder")
-    return bound if bound is not None else _current_recorder
+    if bound is not None:
+        return bound
+    if _unbound_recorder_provider is not None:
+        routed = _unbound_recorder_provider()
+        if routed is not None:
+            return routed
+    # An ended capture's record goes to no other capsule, whoever set the singleton.
+    scope = _scope_var.get()
+    ended = scope is not None and not scope.live
+    if _current_recorder is not None and ended:
+        return _discarding_recorder()
+    return _current_recorder
 
 
 def get_process_recorder() -> EventRecorder | None:
@@ -388,9 +555,38 @@ def unbind_capture(handle: str) -> bool:
         return False
     scope.live = False
     # Tidy the caller's own slot when it is the binding context; any other
-    # context skips the dead scope on lookup and drops it with the context.
-    if _scope_var.get() is scope:
+    # context keeps the dead scope, which resolves nothing (context_is_orphaned).
+    current = _scope_var.get()
+    if current is scope:
         _scope_var.set(_first_live(scope.parent))
+    elif current is not None and _first_live(current) is None and _encloses(scope, current):
+        _scope_var.set(None)
+    return True
+
+
+def _encloses(outer: _CaptureScope, inner: _CaptureScope) -> bool:
+    scope: _CaptureScope | None = inner
+    depth = 0
+    while scope is not None and depth < _MAX_SCOPE_DEPTH:
+        if scope is outer:
+            return True
+        scope = scope.parent
+        depth += 1
+    return False
+
+
+def enter_capture(handle: str) -> bool:
+    """Make *handle*'s live scope this context's capture scope. True when it did.
+
+    For an integration that is told which run a call belongs to just before the call is
+    made, in a context that another run may have bound since.
+    """
+    with _binding_lock:
+        scope = _bindings.get(handle)
+    if scope is None or not scope.live:
+        return False
+    _scope_var.set(scope)
+    _inherited_var.set(None)
     return True
 
 
@@ -411,15 +607,15 @@ def unbind_all_captures() -> int:
 
 
 def current_scope_snapshot() -> _CaptureScope | None:
-    """The innermost **live** capture scope bound in this context, or None.
+    """This context's capture scope, or None. It may have ended since it was bound.
 
     An opaque handle for carrying a capture across a thread boundary (see
     :mod:`novafabric.capture.hooks._threads`). It is the scope object itself,
     not a copy, so a release made anywhere still takes effect for a thread that
-    carries it: a thread that outlives its capture resolves the fallback, never
-    the finished capture (ADR-0224 D3 ▸ Amendment 4).
+    carries it: a thread that outlives its capture resolves nothing, neither the
+    finished capture nor another one (ADR-0224).
     """
-    return _first_live(_scope_var.get())
+    return _scope_var.get()
 
 
 def run_with_scope(snapshot: _CaptureScope | None, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
@@ -433,11 +629,63 @@ def run_with_scope(snapshot: _CaptureScope | None, fn: Any, /, *args: Any, **kwa
 
     Exceptions from *fn* propagate unchanged — they belong to the workload.
     """
+    return _run_in(snapshot, None, fn, args, kwargs)
+
+
+def run_inherited(snapshot: _CaptureScope | None, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+    """:func:`run_with_scope` for work that has *snapshot* only by where it was started."""
+    return _run_in(snapshot, snapshot, fn, args, kwargs)
+
+
+def _run_in(
+    snapshot: _CaptureScope | None,
+    inherited: _CaptureScope | None,
+    fn: Any,
+    args: tuple[Any, ...],
+    kwargs: dict[str, Any],
+) -> Any:
     token = _scope_var.set(snapshot)
+    marker = _inherited_var.set(inherited)
     try:
         return fn(*args, **kwargs)
     finally:
+        _inherited_var.reset(marker)
         _scope_var.reset(token)
+
+
+def detach_capture(handle: str) -> _CaptureScope | None:
+    """Take *handle*'s scope out of this context **without releasing it**.
+
+    For a lifetime that returns to its caller while still running: a streamed
+    run. Its binding must not stay in the caller's context, where it would claim
+    calls the stream never made. Returns the scope, to be entered for each step
+    with :func:`entered_scope`, or None when *handle* is not live.
+    """
+    with _binding_lock:
+        scope = _bindings.get(handle)
+    if scope is None:
+        return None
+    if _scope_var.get() is scope:
+        _scope_var.set(_first_live(scope.parent))
+    return scope
+
+
+@contextmanager
+def entered_scope(scope: _CaptureScope | None) -> Iterator[None]:
+    """Make *scope* this context's capture scope for the block; None changes nothing."""
+    if scope is None:
+        yield
+        return
+    token = _scope_var.set(scope)
+    marker = _inherited_var.set(None)
+    try:
+        yield
+    finally:
+        # A coroutine closed by the collector leaves from another context, which cannot
+        # reset these and never saw them set.
+        with suppress(ValueError):
+            _inherited_var.reset(marker)
+            _scope_var.reset(token)
 
 
 def get_current_writer(default: Any = None) -> Any:
@@ -463,7 +711,7 @@ def bind_recorder(recorder: EventRecorder) -> str:
 
     Kept as the narrow form of :func:`bind_capture` for callers that have no
     writer to bind. Prefer :func:`bind_capture` for a real capture: binding the
-    recorder alone leaves model calls filing into the hook owner's capsule.
+    recorder alone leaves model calls with no writer of this capture to go to.
     """
     return bind_capture(recorder=recorder)
 
@@ -471,6 +719,18 @@ def bind_recorder(recorder: EventRecorder) -> str:
 def unbind_recorder(handle: str) -> bool:
     """Release a binding made by :func:`bind_recorder` or :func:`bind_capture`."""
     return unbind_capture(handle)
+
+
+_discard: EventRecorder | None = None
+
+
+def _discarding_recorder() -> EventRecorder:
+    """A closed recorder: every record_* call on it writes nothing."""
+    global _discard
+    if _discard is None:
+        _discard = EventRecorder(capsule_dir=Path("."), run_id="", capsule_id="")
+        _discard.close()
+    return _discard
 
 
 # ---------------------------------------------------------------------------
@@ -489,7 +749,9 @@ class EventRecorder:
         self._capsule_dir = capsule_dir
         self._run_id = run_id
         self._capsule_id = capsule_id
-        self._lock = threading.Lock()
+        # Reentrant: the collector can run a capture's release, which reads these
+        # counts, on a thread that is already appending.
+        self._lock = CaptureLock()
         # Fail-open observability: swallowed failures are counted per stream
         # (bounded: one key per JSONL stream) so capture loss is visible in
         # logs and, via finalize_health(), in the capsule itself.
@@ -504,6 +766,14 @@ class EventRecorder:
         self._tampered: list[dict[str, str]] = []
         # Emitters that could not be set up, stream -> exception type name.
         self._disabled: dict[str, str] = {}
+        # Records that could not be given to one capture, per stream (ADR-0224).
+        self._unattributed: dict[str, int] = {}
+        # Records discarded because they came through a thread scope inherited at thread start
+        # while another capture was live, per stream: the thread may have been serving another
+        # run, and nothing says which. Counts only, never content.
+        self._discarded_ambiguous: dict[str, int] = {}
+        # Set when the capture is released: nothing is appended afterwards.
+        self._closed = False
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -531,11 +801,36 @@ class EventRecorder:
         except Exception:  # pragma: no cover — last-resort guard
             pass
 
+    def _refuse_ambiguous(self, stream: str) -> bool:
+        """True when this write comes through a thread scope that was only inherited while
+        another capture is live: it is discarded, and the capture layer has counted it.
+
+        The counterpart of what the capsule writer does for model and tool calls. When the
+        guard itself fails the write is refused too, and counted as a drop: nothing is filed
+        on a guess, and the capsule does not read complete.
+        """
+        guard = _ambiguous_write_guard
+        if guard is None:
+            return False
+        try:
+            if not scope_is_inherited() or _resolve("recorder") is not self:
+                return False
+            return bool(guard(self, stream))
+        except Exception:  # pragma: no cover — last-resort guard
+            self._note_drop(stream)
+            return True
+
     def _append(self, filename: str, data: dict) -> None:  # type: ignore[type-arg]
         """Append a JSON record to a JSONL file. Never raises."""
+        if self._refuse_ambiguous(filename):
+            return
         try:
             line = json.dumps(data, separators=(",", ":")) + "\n"
-            with self._lock:
+            with self._lock as held:
+                if not held:
+                    raise CaptureBusy("the event recorder was busy")
+                if self._closed:
+                    return
                 # O_NOFOLLOW | O_NONBLOCK: a link or FIFO planted at the stream
                 # is refused (counted as a drop), never written through.
                 with open_capsule_file_for_write(
@@ -547,6 +842,45 @@ class EventRecorder:
             # fail-open: never block the agent workflow — but never lose
             # the fact that an event was lost, either.
             self._note_drop(filename)
+
+    def close(self) -> None:
+        """Append nothing more; waits, briefly, for an append already in progress."""
+        self._closed = True
+        if self._lock.acquire():
+            self._lock.release()
+
+    def note_unattributed(self, stream: str, count: int = 1) -> None:
+        """Count one record that may have been this run's and was not written to it.
+
+        Raised where no single capture owns the context. It counts as a dropped event,
+        so what reads ``dropped_events`` sees it.
+        """
+        try:
+            with self._lock:
+                self._drops[stream] = self._drops.get(stream, 0) + 1
+                self._unattributed[stream] = self._unattributed.get(stream, 0) + 1
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
+
+    def note_discarded_ambiguous(self, stream: str, count: int = 1) -> None:
+        """Count one record that came through a thread scope that was only inherited, while
+        another capture was live, and was written nowhere.
+
+        A worker started inside one run that serves another's job cannot be told from the
+        first run's own thread, so the record may be either run's. It counts as a dropped,
+        unattributed event (so the capsule reads as having a gap) and under its own key, so a
+        reader can tell why. Counts only: nothing of the record is kept.
+        """
+        try:
+            with self._lock:
+                self._drops[stream] = self._drops.get(stream, 0) + count
+                self._unattributed[stream] = self._unattributed.get(stream, 0) + count
+                self._discarded_ambiguous[stream] = self._discarded_ambiguous.get(stream, 0) + count
+        except Exception:  # pragma: no cover — last-resort guard
+            pass
+
+    def reinit_lock_after_fork(self) -> None:
+        self._lock = CaptureLock()
 
     def note_drop(self, stream: str) -> None:
         """Count one record that a capture hook failed to persist to *stream*.
@@ -619,6 +953,11 @@ class EventRecorder:
         return {"orchestrator": own, **merged} if own else merged
 
     @property
+    def lock(self) -> Any:
+        """The lock an append holds (see capture.hooks: finalisers)."""
+        return self._lock
+
+    @property
     def drop_counts(self) -> dict[str, int]:
         """Events dropped by fail-open handling, keyed by JSONL stream."""
         with self._lock:
@@ -638,6 +977,8 @@ class EventRecorder:
             with self._lock:
                 tampered = [dict(e) for e in self._tampered]
                 disabled = dict(self._disabled)
+                unattributed = dict(self._unattributed)
+                discarded = dict(self._discarded_ambiguous)
             if not drops and not tampered:
                 return
             target_dir = capsule_dir or self._capsule_dir
@@ -650,6 +991,15 @@ class EventRecorder:
             # Additive, optional: present only when an emitter never started.
             if disabled:
                 report["disabled_emitters"] = disabled
+            # Additive, optional: the share of dropped_events that no capture's
+            # scope owned, or that was still on its way at release (ADR-0224).
+            if unattributed:
+                report["unattributed_events"] = unattributed
+            # Additive, optional: records discarded because they came through a thread scope
+            # that was only inherited while another capture was live (a part of
+            # unattributed_events, with the same counts as dropped_events). Counts only.
+            if discarded:
+                report["discarded_ambiguous_events"] = discarded
             # Additive, optional (M14): present only when another process's
             # drops were merged in, so every earlier report shape is unchanged.
             sources = self._sources_block()

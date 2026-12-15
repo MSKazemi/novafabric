@@ -36,8 +36,10 @@ import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
+from novafabric.adapters._context import leave as leave  # re-exported for the adapters on this core
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import AdapterRun, attach_facet, begin_adapter_run
 
 # Module-level so tests can patch via ``novafabric.adapters._capsule.<name>``.
@@ -126,6 +128,7 @@ class AdapterCapture:
         if self.error is None:
             self.partial_reason = reason
 
+    @finaliser_safe
     def finish(self) -> None:
         """Release the hooks and write the capsule. Never raises (eval-adapters-query-04).
 
@@ -137,7 +140,11 @@ class AdapterCapture:
 
         steps = TeardownSteps(f"adapter-{self.framework}")
         # The wire state is read *before* the hooks are released (ADR-0224).
-        wire_state = steps.run("wire-state", lambda: wire_capture_state(self.hook_token), "unknown")
+        wire_state = steps.run(
+            "wire-state",
+            lambda: wire_capture_state(self.hook_token, final=True),
+            "unknown",
+        )
         steps.do("hooks", lambda: uninstall_all(self.hook_token))
         self._write(wire_state, steps)
 

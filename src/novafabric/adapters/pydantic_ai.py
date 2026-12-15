@@ -34,13 +34,14 @@ import contextvars
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._capsule import begin_capture, require
+from novafabric.adapters._capsule import begin_capture, leave, require
 from novafabric.adapters._streaming import (
     ABANDONED,
     CANCELLED,
     GuardedAsyncContext,
     record_outcome,
 )
+from novafabric.capture.hooks._lifecycle import guarded
 
 #: Set while a capture is already in flight on this task. A nested call records
 #: into the capsule that is already open rather than opening a second one.
@@ -105,7 +106,7 @@ def wrap_agent(
                 record_outcome(cap, exc)
                 raise
             finally:
-                _in_flight.reset(token)
+                leave(_in_flight, token)
                 cap.finish()
 
         agent.run_sync = wrapped_run_sync
@@ -119,13 +120,13 @@ def wrap_agent(
             cap = _capture("run")
             token = _in_flight.set(True)
             try:
-                return await original_run(*args, **kwargs)
+                return await guarded(original_run(*args, **kwargs))
             except BaseException as exc:
                 # e.g. ``run_stream_events`` abandoned mid-run: not a success.
                 record_outcome(cap, exc)
                 raise
             finally:
-                _in_flight.reset(token)
+                leave(_in_flight, token)
                 cap.finish()
 
         agent.run = wrapped_run

@@ -55,7 +55,6 @@ import functools
 import json
 import logging
 import sys
-import threading
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -64,6 +63,8 @@ from typing import Any
 from novafabric.adapters import _adk_tool_seam as _base
 from novafabric.adapters._adk_tool_seam import AdkToolCall, AdkToolHandler, AdkToolHook
 from novafabric.capture import _tool_codec as codec
+from novafabric.capture._locks import CaptureLock
+from novafabric.capture.hooks._lifecycle import abandonment_safe
 
 _log = logging.getLogger(__name__)
 
@@ -320,6 +321,7 @@ class _SeamInvoker:
         # None: the copy keeps the SDK's own invoker, so its approval checks hold.
         return inner if seam is None else seam
 
+    @abandonment_safe
     async def __call__(self, context: Any, arguments_json: Any) -> Any:
         handler = _handler
         if handler is None or _skip(self._func):
@@ -344,7 +346,7 @@ class _SeamInvoker:
 _SDK_INVOKER = ("agents.tool", "_FailureHandlingFunctionToolInvoker")
 #: Generated seam classes, one per SDK invoker class.
 _SDK_SEAM_CLASSES: dict[type, type] = {}
-_SDK_SEAM_LOCK = threading.Lock()
+_SDK_SEAM_LOCK = CaptureLock()
 
 
 def _sdk_seam_class(cls: type) -> type:
@@ -485,7 +487,7 @@ _TRIGGER_MODULE = "agents.run_internal.tool_execution"
 #: Attribute marking the observer's replacement helper.
 _OBSERVER_MARKER = "__novafabric_oai_observer__"
 
-_OBSERVER_LOCK = threading.RLock()
+_OBSERVER_LOCK = CaptureLock()
 _observer_users = 0
 #: The helper the observer replaced (one function, bound in several modules).
 _observer_original: Any = None
@@ -506,6 +508,7 @@ def _observing(original: Any) -> Any:
     """The helper, asking the handler about every unwrapped function-tool call."""
 
     @functools.wraps(original)
+    @abandonment_safe
     async def invoke(*args: Any, **kwargs: Any) -> Any:
         handler = _handler
         tool = kwargs.get("function_tool")

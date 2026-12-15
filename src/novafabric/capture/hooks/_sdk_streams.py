@@ -41,15 +41,16 @@ from __future__ import annotations
 import contextvars
 import json
 import logging
-import threading
 import time
 import types
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from novafabric.capture.event_recorder import current_scope_snapshot
+from novafabric.capture._locks import CaptureLock, run_unblocked
+from novafabric.capture.event_recorder import current_scope
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
+from novafabric.capture.hooks._lifecycle import begin_call
 
 _log = logging.getLogger(__name__)
 
@@ -415,7 +416,7 @@ HookLiveness = Callable[[], bool]
 #: Records dropped because the capture that opened their stream had already
 #: ended when the stream did. Process-wide, monotonically increasing.
 _late_drops = 0
-_late_drops_lock = threading.Lock()
+_late_drops_lock = CaptureLock()
 _late_drop_warned = False
 
 
@@ -432,8 +433,10 @@ def late_stream_records_dropped() -> int:
         return _late_drops
 
 
-def _note_late_drop(binding: CaptureBinding) -> None:
-    """Count, log and attribute one dropped late record. Never raises."""
+def _note_late_drop(binding: CaptureBinding, *, counted: bool = False) -> None:
+    """Count, log and attribute one dropped late record. Never raises.
+
+    *counted*: the release already counted this call on its capture's recorder."""
     global _late_drops, _late_drop_warned
     try:
         with _late_drops_lock:
@@ -456,7 +459,7 @@ def _note_late_drop(binding: CaptureBinding) -> None:
         # The capture that made the call loses the record: count it there, never
         # on whichever capture is current now.
         recorder = getattr(binding.scope, "recorder", None)
-        if recorder is not None:
+        if recorder is not None and not counted:
             recorder.note_drop(MODEL_CALLS_STREAM)
     except Exception:  # noqa: BLE001 -- the guard itself must never raise
         pass
@@ -483,7 +486,10 @@ class CaptureBinding:
     @classmethod
     def capture(cls, hook_live: HookLiveness | None = None) -> CaptureBinding:
         """Bind to the capture active in the calling context. Never raises."""
-        return cls(contextvars.copy_context(), current_scope_snapshot(), hook_live)
+        scope = current_scope()
+        if scope is not None and not scope.live:
+            scope = None  # opened after its context's capture ended: an unbound stream
+        return cls(contextvars.copy_context(), scope, hook_live)
 
     def is_live(self) -> bool:
         """True while the capture that opened the stream is still running."""
@@ -513,7 +519,16 @@ class _StreamState:
         self._first_ms: int | None = None
         self._count = 0
         self._done = False
-        self._done_lock = threading.Lock()
+        self._done_lock = CaptureLock()
+        # An unread stream is a call still open: its capture must be able to say so.
+        self._call_done: Callable[[], bool] = lambda: False
+        try:
+            self._binding.run(self._note_open)
+        except Exception as exc:  # noqa: BLE001 -- capture must never fail the workload
+            _log.debug("novafabric: could not note an open stream (%s)", type(exc).__name__)
+
+    def _note_open(self) -> None:
+        self._call_done = begin_call(MODEL_CALLS_STREAM)
 
     def add(self, item: Any) -> None:
         if self._first_ms is None:
@@ -525,13 +540,19 @@ class _StreamState:
             _log.debug("novafabric: could not fold a stream chunk", exc_info=True)
 
     def finish(self, complete: bool, error: BaseException | None = None) -> None:
+        """Record the response, once. A finaliser can call this (see run_unblocked)."""
+        run_unblocked(self._finish, complete, error)
+
+    def _finish(self, complete: bool, error: BaseException | None) -> None:
         with self._done_lock:
             if self._done:
                 return
             self._done = True
         try:
             if not self._binding.is_live():
-                _note_late_drop(self._binding)
+                counted = self._call_done()
+                self._call_done = lambda: False
+                _note_late_drop(self._binding, counted=counted)
                 return
             self._binding.run(
                 self._on_done, self._acc.response(), self._count, self._first_ms,
@@ -539,6 +560,8 @@ class _StreamState:
             )
         except Exception:  # noqa: BLE001 -- capture must never fail the workload
             _log.debug("novafabric: could not record a streamed response", exc_info=True)
+        finally:
+            self._call_done()  # after the record: a release in between still marks it
 
 
 class RecordingStream:

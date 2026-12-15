@@ -11,8 +11,8 @@ auditors cross-check, but no stronger guarantee is claimed.
 ``dropped_counts`` comes from ``capture-health.json``, which ``nova capture``
 writes only when it counted a drop. An empty map therefore means "no drop was
 counted", not "nothing was lost": a workload killed before it handed off its
-counts, an action no hook observed, and an in-process (``@agent`` / framework
-adapter) capsule, which writes no health report, all show ``{}``.
+counts, and an action no hook observed all show ``{}``. An in-process (``@agent`` /
+framework adapter) capture writes the report when it is released.
 """
 
 from __future__ import annotations

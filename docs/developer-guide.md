@@ -1721,8 +1721,8 @@ complete. Getting that ordering wrong is the single easiest mistake here.
 **Watch for a framework whose sync entry point drives its async one** (Pydantic
 AI's `run_sync` calls `run`; Haystack 2.x's `AsyncPipeline.run` calls `run_async`).
 Patching both without a re-entrancy guard opens two capsules for one user-visible
-call, and the inner one takes the wire hooks from the outer, so neither stream is
-complete. `pydantic_ai.py` and `haystack.py` show the guard.
+call, and calls made under the inner one are filed in it and not in the outer, so
+neither capsule is complete. `pydantic_ai.py` and `haystack.py` show the guard.
 
 **Watch for an entry point that returns before the work runs.** LlamaIndex's
 agent `run` returns a `WorkflowHandler` whose work runs in a background task — an
@@ -1731,7 +1731,7 @@ agent `run` returns a `WorkflowHandler` whose work runs in a background task —
 points are the same shape: the model call happens while the caller iterates a
 generator (LlamaIndex `response_gen`) or inside an `async with` body (Pydantic AI
 `run_stream` / `iter`). Finishing the capsule when the method returns writes an
-empty, successful capsule and releases the hooks before the first model call.
+empty, successful capsule and releases the capture before the first model call.
 `adapters/_streaming.py` holds the helpers that move the close to where the run
 really ends and record how it ended (`success` / `failure` / `partial` with
 `metadata.partial_reason`); `AdapterCapture.mark_partial()` sets the schema's

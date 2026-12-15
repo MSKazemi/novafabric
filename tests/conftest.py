@@ -320,6 +320,8 @@ def _isolated_capture_recorder() -> Iterator[None]:
         # detector found no evidence it leaks, so it is left alone.
         _hooks._recorder_set_by_install = None
         _hooks._hook_owner = None
+        _hooks._lifecycle.reset()
+        _hooks._deferred_layer = False
 
     _reset()
     yield

@@ -22,6 +22,7 @@ from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
@@ -87,6 +88,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         # ownership token must travel with the trace, not with the processor.
         self._active[trace.trace_id] = (writer, run_id, span_id, created_at, t0, hook_token)
 
+    @finaliser_safe
     def on_trace_end(self, trace: Any) -> None:
         from novafabric.capture.hooks import uninstall_all, wire_capture_state
         from novafabric.capture.replay import minimal_replay_policy
@@ -102,7 +104,7 @@ class NovaCapsuleTracingProcessor(_TracingProcessor):
         steps = TeardownSteps("adapter-openai_agents")
         cwd = self._cwds.pop(run_id, None)
         _wire_state = steps.run(
-            "wire-state", lambda: wire_capture_state(hook_token), "unknown"
+            "wire-state", lambda: wire_capture_state(hook_token, final=True), "unknown"
         )
         steps.do("hooks", lambda: uninstall_all(hook_token))
 

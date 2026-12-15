@@ -14,9 +14,10 @@ closed. Never raises into the workload.
 
 from __future__ import annotations
 
-import threading
 from contextvars import ContextVar, Token
 from typing import Any
+
+from novafabric.capture._locks import CaptureLock
 
 WITHIN_TOOL_CALL_EXT = "io.novafabric.within_tool_call_id"
 
@@ -27,7 +28,7 @@ class _Boundary:
     def __init__(self, tool_call_id: str) -> None:
         self.tool_call_id = tool_call_id
         self.nested = 0
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
 
     def count(self) -> None:
         with self._lock:

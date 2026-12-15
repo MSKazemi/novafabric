@@ -52,7 +52,6 @@ import functools
 import importlib
 import logging
 import sys
-import threading
 from collections.abc import Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -64,6 +63,8 @@ from novafabric.adapters import _langgraph_command as _command
 from novafabric.adapters._adk_tool_seam import AdkToolCall, AdkToolHandler, AdkToolHook
 from novafabric.adapters._oai_tool_seam import Served
 from novafabric.capture import _tool_codec as codec
+from novafabric.capture._locks import CaptureLock
+from novafabric.capture.hooks._lifecycle import abandonment_safe
 
 __all__ = [
     "CALL_ID_EXT", "SEAM_EXT", "SEAM_OBSERVED", "SEAM_WRAPPED",
@@ -275,6 +276,7 @@ def _ask(handler: AdkToolHandler, current: _Current, body: Callable[[], Any]) ->
     return result
 
 
+@abandonment_safe
 async def _aask(handler: AdkToolHandler, current: _Current, body: Callable[[], Any]) -> Any:
     answer = handler.before(describe_call(current, current.mutation_class))
     if isinstance(answer, Served):
@@ -373,7 +375,7 @@ def _seam_class(cls: Any, mutation_class: str, base_tool: Any) -> type:
 #: Generated seam classes, keyed by (tool class, declared mutation class): at most
 #: five per tool class, however often ``wrap_tools`` is called.
 _CLASSES: dict[tuple[type, str], type] = {}
-_CLASSES_LOCK = threading.Lock()
+_CLASSES_LOCK = CaptureLock()
 
 
 class _Config:
@@ -454,7 +456,7 @@ def wrap_tools(
 #: The module defining ``BaseTool``; patched when the workload imports it.
 _BASE_MODULE = "langchain_core.tools.base"
 
-_OBSERVER_LOCK = threading.RLock()
+_OBSERVER_LOCK = CaptureLock()
 #: Active capture sinks and replay dispatchers that asked for the observer.
 _observer_users = 0
 #: ``(class, attribute) -> the function in that class's own __dict__`` that the

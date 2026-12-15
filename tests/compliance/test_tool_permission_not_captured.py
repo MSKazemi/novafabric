@@ -11,6 +11,7 @@ capsule does carry it (an SDK or third-party writer), it is evaluated as before.
 
 from __future__ import annotations
 
+import ast
 import json
 from pathlib import Path
 
@@ -37,12 +38,75 @@ def _capture_like_capsule(root: Path, name: str = "run-001") -> Path:
     return capsule
 
 
+def _calls_the_permission_writer(path: Path) -> bool:
+    """True when the file *calls* ``append_tool_permission_event`` (any receiver).
+
+    A definition is not a call: a forwarding proxy that implements the writer interface
+    for the hook layer (``capture/hooks/_lifecycle.py``) defines the method and writes
+    nothing. A call in any form -- ``w.append_tool_permission_event(x)``, a bare name, or
+    the name looked up by ``getattr`` and called -- is a producer. So is any *use* of the
+    attribute (``fn = w.append_tool_permission_event``, passed as an argument, kept in a class
+    body): reading it is how a call that is not written at the site gets made.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    name = "append_tool_permission_event"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == name and isinstance(
+            node.ctx, ast.Load
+        ):
+            return True
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == name:
+            return True
+        if isinstance(func, ast.Name) and func.id == name:
+            return True
+        if (
+            isinstance(func, ast.Call)
+            and isinstance(func.func, ast.Name)
+            and func.func.id == "getattr"
+            and any(isinstance(a, ast.Constant) and a.value == name for a in func.args)
+        ):
+            return True
+    return False
+
+
+def test_the_producer_check_sees_a_call_and_ignores_a_definition(tmp_path: Path) -> None:
+    """The check below must still find a producer, and must not find a proxy."""
+    producer = tmp_path / "producer.py"
+    producer.write_text("def f(w):\n    w.append_tool_permission_event({})\n")
+    aliased = tmp_path / "aliased.py"
+    aliased.write_text("def f(w):\n    getattr(w, 'append_tool_permission_event')({})\n")
+    spaced = tmp_path / "spaced.py"
+    spaced.write_text("def f(w):\n    w.append_tool_permission_event (\n{})\n")
+    proxy = tmp_path / "proxy.py"
+    proxy.write_text(
+        "class P:\n    def append_tool_permission_event(self, e):\n"
+        "        self._route('x.jsonl', 'append_tool_permission_event', e)\n"
+    )
+    aliased_attr = tmp_path / "aliased_attr.py"
+    aliased_attr.write_text("def f(w):\n    fn = w.append_tool_permission_event\n    fn({})\n")
+    in_class = tmp_path / "in_class.py"
+    in_class.write_text("class C:\n    write = writer.append_tool_permission_event\n")
+    passed = tmp_path / "passed.py"
+    passed.write_text("def f(w, pool):\n    pool.submit(w.append_tool_permission_event, {})\n")
+    assert _calls_the_permission_writer(aliased_attr)
+    assert _calls_the_permission_writer(in_class)
+    assert _calls_the_permission_writer(passed)
+    assert _calls_the_permission_writer(producer)
+    assert _calls_the_permission_writer(aliased)
+    assert _calls_the_permission_writer(spaced)
+    assert not _calls_the_permission_writer(proxy)
+
+
 def test_no_producer_writes_the_permission_stream() -> None:
     """The premise of this file. If a producer lands, delete the not-captured mapping."""
     callers = [
         p for p in SRC.rglob("*.py")
-        if "append_tool_permission_event(" in p.read_text(encoding="utf-8")
+        if "append_tool_permission_event" in p.read_text(encoding="utf-8")
         and p != SRC / "capture" / "capsule.py"
+        and _calls_the_permission_writer(p)
     ]
     assert not callers, f"a producer now exists — retire NOT_CAPTURED_EVIDENCE_TYPES: {callers}"
     writer_src = (SRC / "capture" / "capsule.py").read_text(encoding="utf-8")

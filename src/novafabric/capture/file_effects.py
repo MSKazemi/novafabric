@@ -93,6 +93,7 @@ from novafabric._capsule_fs import (
     pin_capsule_root,
     read_capsule_file,
 )
+from novafabric.capture._locks import CaptureLock
 
 __all__ = [
     "FILE_EFFECTS_REF",
@@ -408,7 +409,7 @@ class FileWriteObserver:
         self.capped = False
         self._pid = os.getpid()
         self._active = False
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
         self._busy = threading.local()
 
     @property

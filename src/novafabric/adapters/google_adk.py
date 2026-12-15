@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import threading
 import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
@@ -25,9 +24,11 @@ import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks import ConcurrentCaptureRefused
+from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
@@ -107,7 +108,7 @@ class NovaAdkPlugin:
     def __init__(self, data_dir: Path) -> None:
         self._data_dir = data_dir
         self._runs: dict[str, _Run] = {}
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
 
     async def before_run_callback(
         self, ctx: Any = None, *, invocation_context: Any = None, **kwargs: Any
@@ -182,6 +183,35 @@ class NovaAdkPlugin:
         run.task, run.on_task_done = task, _on_done
         task.add_done_callback(_on_done)
 
+    async def before_model_callback(
+        self, *, callback_context: Any = None, llm_request: Any = None, **kwargs: Any
+    ) -> None:
+        self._enter(callback_context)
+
+    async def before_tool_callback(
+        self, *, tool: Any = None, tool_args: Any = None, tool_context: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        self._enter(tool_context)
+
+    def _enter(self, ctx: Any) -> None:
+        """Bind the calling task to *ctx*'s invocation again (ADR-0224).
+
+        An invocation's generator shares its caller's context, so another one
+        stepped in the same task may have bound it since. ADK names the
+        invocation just before each model and tool call.
+        """
+        try:
+            with self._lock:
+                run = self._runs.get(_invocation_key(ctx))
+            if run is None:
+                return
+            from novafabric.capture.hooks import enter_capture_scope
+
+            enter_capture_scope(run.hook_token)
+        except Exception:
+            _log.debug("google_adk: could not enter a capture scope", exc_info=True)
+
     async def after_run_callback(
         self, ctx: Any = None, *, invocation_context: Any = None, **kwargs: Any
     ) -> None:
@@ -213,6 +243,7 @@ class NovaAdkPlugin:
         except Exception:
             _log.debug("google_adk: could not finalise a capture", exc_info=True)
 
+    @finaliser_safe
     def _finish(
         self, run: _Run, inv_key: str, error: BaseException | None, partial: str | None = None
     ) -> None:
@@ -224,7 +255,11 @@ class NovaAdkPlugin:
         # eval-adapters-query-04: a failed step is recorded and the capsule still
         # scanned, never abandoned unscanned with only a debug log line.
         steps = TeardownSteps("adapter-google_adk")
-        wire_state = steps.run("wire-state", lambda: wire_capture_state(run.hook_token), "unknown")
+        wire_state = steps.run(
+            "wire-state",
+            lambda: wire_capture_state(run.hook_token, final=True),
+            "unknown",
+        )
         steps.do("hooks", lambda: uninstall_all(run.hook_token))
 
         finished_at = _now()

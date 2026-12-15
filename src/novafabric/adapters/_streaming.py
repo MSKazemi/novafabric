@@ -18,6 +18,10 @@ first one wins.
 While a guarded step runs, the adapter's re-entrancy flag is set, so a nested
 call made while producing the stream records into this capsule instead of
 opening a second one that would steal the wire hooks.
+
+The capture's scope (ADR-0224) is likewise entered for each step only. A stream
+is suspended in its caller's context, and a binding left there would file the
+model calls of another stream, or the caller's own, into this capsule.
 """
 from __future__ import annotations
 
@@ -28,7 +32,9 @@ import weakref
 from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any, Protocol
 
-from novafabric.adapters._capsule import AdapterCapture
+from novafabric.adapters._capsule import AdapterCapture, leave
+from novafabric.capture._locks import CaptureLock, run_unblocked
+from novafabric.capture.event_recorder import entered_scope
 
 #: Reason recorded when the caller stopped reading before the stream ended.
 ABANDONED = "abandoned"
@@ -56,16 +62,27 @@ class Closer:
 
     def __init__(self, cap: ClosableRun) -> None:
         self._cap = cap
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
         self._closed = False
 
     @property
     def closed(self) -> bool:
         return self._closed
 
+    def detach_scope(self) -> Any:
+        """Take the run's capture scope out of the caller's context; see
+        :func:`~novafabric.capture.hooks.detach_capture_scope`."""
+        from novafabric.capture.hooks import detach_capture_scope
+
+        return detach_capture_scope(getattr(self._cap, "hook_token", ""))
+
     def close(
         self, *, error: BaseException | None = None, partial: str | None = None
     ) -> None:
+        # A finaliser can call this: a dropped stream, or a generator closed by the collector.
+        run_unblocked(self._close, error, partial)
+
+    def _close(self, error: BaseException | None, partial: str | None) -> None:
         with self._lock:
             if self._closed:
                 return
@@ -100,14 +117,28 @@ def guard_iterator(
     closer: Closer,
     in_flight: contextvars.ContextVar[bool],
 ) -> Iterator[Any]:
-    """Yield from *inner*; close the capsule when it ends, however it ends."""
+    """Yield from *inner*; close the capsule when it ends, however it ends.
+
+    Call it where the capture was opened: it detaches that capture's scope from
+    the calling context here, before the first step.
+    """
+    return _guard_iterator(inner, closer, in_flight, closer.detach_scope())
+
+
+def _guard_iterator(
+    inner: Iterator[Any],
+    closer: Closer,
+    in_flight: contextvars.ContextVar[bool],
+    scope: Any,
+) -> Iterator[Any]:
     error: BaseException | None = None
     exhausted = False
     try:
         while True:
             token = in_flight.set(True)
             try:
-                item = next(inner)
+                with entered_scope(scope):
+                    item = next(inner)
             except StopIteration:
                 exhausted = True
                 return
@@ -126,24 +157,35 @@ def guard_iterator(
             if not exhausted:
                 close = getattr(inner, "close", None)
                 if callable(close):
-                    close()
+                    with entered_scope(scope):
+                        close()
         finally:
             closer.close(error=error, partial=None if exhausted else ABANDONED)
 
 
-async def guard_async_iterator(
+def guard_async_iterator(
     inner: AsyncIterator[Any],
     closer: Closer,
     in_flight: contextvars.ContextVar[bool],
 ) -> AsyncIterator[Any]:
     """Async twin of :func:`guard_iterator`."""
+    return _guard_async_iterator(inner, closer, in_flight, closer.detach_scope())
+
+
+async def _guard_async_iterator(
+    inner: AsyncIterator[Any],
+    closer: Closer,
+    in_flight: contextvars.ContextVar[bool],
+    scope: Any,
+) -> AsyncIterator[Any]:
     error: BaseException | None = None
     reason: str | None = ABANDONED
     try:
         while True:
             token = in_flight.set(True)
             try:
-                item = await inner.__anext__()
+                with entered_scope(scope):
+                    item = await inner.__anext__()
             except StopAsyncIteration:
                 reason = None
                 return
@@ -162,7 +204,8 @@ async def guard_async_iterator(
             if reason is not None:
                 aclose = getattr(inner, "aclose", None)
                 if callable(aclose):
-                    await aclose()
+                    with entered_scope(scope):
+                        await aclose()
         finally:
             closer.close(error=error, partial=reason)
 
@@ -250,7 +293,7 @@ class GuardedAsyncContext:
         try:
             self._value = await self._cm.__aenter__()
         except BaseException as exc:
-            self._in_flight.reset(token)
+            leave(self._in_flight, token)
             record_outcome(cap, exc)
             cap.finish()
             raise

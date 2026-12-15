@@ -13039,8 +13039,9 @@ digest chain stays intact.
 Not captured: `batch` / `abatch`, `stream_events` / `astream_events`, and every other
 graph method pass straight through with no capsule. Because the capsule opens on the
 `stream()` call, consume one stream before creating the next: overlapping captures share
-the process's wire hooks, and each capsule's `metadata.wire_capture` (ADR-0224) records
-whether its wire stream is complete. `capture_node_capsules=` is reserved for
+the process's wire hooks. Each capsule's `metadata.wire_capture` (ADR-0224) records whether
+it overlapped another, and `capture-health.json` counts the calls that could not be given to
+one capture. `capture_node_capsules=` is reserved for
 per-node child capsules and does nothing today.
 
 Optional: `run_name=` (defaults to `langgraph-run`), `data_dir=`.
