@@ -31,8 +31,12 @@ _BEL = rf"(?:\x07|{_B}(?:u0007|x07|007|a))"
 _ST_WRITTEN = rf"{_B}(?:u001[bB]|x1[bB]|033|e)(?:{_CONT})?(?:\\\\){{1,4}}"
 _ST = rf"(?:\x1b\\|\x9c|{_ST_WRITTEN}|{_B}(?:u009[cC]|x9[cC]))"
 # The body of a string sequence: no control byte, and no backslash except an
-# escaped quote or slash, so an unterminated one cannot run on.
-_BODY = rf"(?:[^\x00-\x1f\x9c\\]|\\[\"/]|{_CONT}){{0,4096}}"
+# escaped quote or slash or a line continuation, so an unterminated one cannot
+# run on. No two alternatives may match the same text, or a failed match takes
+# exponential time: the continuation takes the tabs of the next line only, and
+# the spaces after it are ordinary body characters. 8-bit introducers are left
+# out so that a run of them is not rescanned from each one.
+_BODY = r"(?:[^\x00-\x1f\x9b-\x9d\\]|\\[\"/]|\\\r?\n\t*){0,4096}"
 _LONE = rf"[\x01-\x08\x0e-\x1f\x7f]|{_BEL}|{_B}(?:u000[eEfF]|x0[eEfF])"
 
 _SEQUENCE_RE = re.compile(

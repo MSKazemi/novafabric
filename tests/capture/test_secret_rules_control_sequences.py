@@ -459,3 +459,17 @@ def test_large_artifact_with_a_split_value_behind_its_key_name(
         _capsule(root, {"outputs/stdout.log": text.encode()})
         out = (root / "outputs/stdout.log").read_text()
         assert out == text.replace(split, "[REDACTED:aws-secret-access-key]"), pad
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\x1b]0;x" + "\\\n        " * 8 + "\n",
+        "printf '\\e]0;t \\\n" + "    word \\\n" * 9 + "'\n",
+    ],
+    ids=["raw", "shell-written"],
+)
+def test_unterminated_title_over_continued_lines_is_quick(text: str) -> None:
+    start = time.perf_counter()
+    redact_secrets_in_text(text)
+    assert time.perf_counter() - start < 5
