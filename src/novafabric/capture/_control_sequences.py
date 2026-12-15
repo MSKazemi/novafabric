@@ -1,0 +1,94 @@
+"""Terminal control sequences in scanned text, raw or written out as escapes.
+
+Coloured and cursor-driven output puts sequences around and inside words. The
+secret rules also match against a view of the text without them; :class:`View`
+maps an offset of that view back to the text it was made from.
+
+Forms covered: the ECMA-48 sequences (CSI, the string sequences OSC/DCS/SOS/PM/APC
+with their BEL or ST terminator, ``ESC``-prefixed short sequences, 8-bit CSI), a
+lone control byte, and each of them written as text -- ``\\u001b`` in a JSON string
+(also encoded again), ``\\x1b``, ``\\033`` or ``\\e`` in a ``repr``, a YAML scalar
+or a shell source line. Tab, newline, carriage return, form feed and NUL are not
+removed. Backspace overstrike is not rendered.
+"""
+
+from __future__ import annotations
+
+import re
+from bisect import bisect_left, bisect_right
+
+# A run of backslashes is bounded, not `\\+`: an unbounded one is quadratic on a
+# long run. Eight is three rounds of JSON encoding.
+_B = r"\\{1,8}"
+_ESC = rf"(?:\x1b|{_B}(?:u001[bB]|x1[bB]|033|e(?=[\[\]()])))"
+_CSI = rf"(?:{_ESC}\[|\x9b|{_B}(?:u009[bB]|x9[bB]))"
+_STRING_START = rf"(?:{_ESC}[\]PX^_]|\x9d)"
+_BEL = rf"(?:\x07|{_B}(?:u0007|x07|007|a))"
+_ST = rf"(?:\x1b\\|\x9c|{_B}(?:u001[bB]|x1[bB]|033|e)(?:\\\\){{1,4}}|{_B}(?:u009[cC]|x9[cC]))"
+# The body of a string sequence: no control byte, and no backslash except an
+# escaped quote or slash, so an unterminated one cannot run on.
+_BODY = r"(?:[^\x00-\x1f\x9c\\]|\\[\"/]){0,4096}"
+_LONE = rf"[\x01-\x08\x0e-\x1f\x7f]|{_BEL}|{_B}(?:u000[eEfF]|x0[eEfF])"
+
+_SEQUENCE_RE = re.compile(
+    r"(?=[\x01-\x08\x0e-\x1f\x7f\x9b\x9d\\])"  # cheap first-character filter
+    rf"(?:{_STRING_START}{_BODY}(?:{_BEL}|{_ST})"
+    # A backslash is never a final byte: in written-out text it starts the next escape.
+    rf"|{_CSI}[0-?]{{0,64}}[ -/]{{0,8}}[@-\[\]-~]"
+    rf"|{_ST}"
+    rf"|{_ESC}[ -/]{{0,4}}[0-\[\]-~]"
+    rf"|{_ESC}"
+    rf"|{_LONE})"
+)
+
+
+class View:
+    """*text* without its control sequences."""
+
+    def __init__(self, text: str) -> None:
+        pieces: list[str] = []
+        #: View offsets at which something was removed, ascending.
+        self.seams: list[int] = []
+        self._view_starts: list[int] = []
+        self._text_starts: list[int] = []
+        position = length = 0
+        for match in _SEQUENCE_RE.finditer(text):
+            start = match.start()
+            if start > position:
+                pieces.append(text[position:start])
+                self._view_starts.append(length)
+                self._text_starts.append(position)
+                length += start - position
+            if not self.seams or self.seams[-1] != length:
+                self.seams.append(length)
+            position = match.end()
+        if position < len(text):
+            pieces.append(text[position:])
+            self._view_starts.append(length)
+            self._text_starts.append(position)
+        self.text = "".join(pieces) if self.seams else text
+        self._seam_set = frozenset(self.seams)
+
+    def is_seam(self, offset: int) -> bool:
+        return offset in self._seam_set
+
+    def seams_between(self, start: int, end: int) -> list[int]:
+        """The seams strictly inside ``(start, end)``."""
+        return self.seams[bisect_right(self.seams, start) : bisect_left(self.seams, end)]
+
+    def touches(self, start: int, end: int) -> bool:
+        """Whether something was removed inside the span or right at either edge."""
+        index = bisect_left(self.seams, start)
+        return index < len(self.seams) and self.seams[index] <= end
+
+    def _source(self, offset: int) -> int:
+        index = bisect_right(self._view_starts, offset) - 1
+        return self._text_starts[index] + (offset - self._view_starts[index])
+
+    def span(self, start: int, end: int) -> tuple[int, int]:
+        """The span of *text* from view character *start* to view character *end* - 1."""
+        return self._source(start), self._source(end - 1) + 1
+
+
+def strip_sequences(text: str) -> str:
+    return _SEQUENCE_RE.sub("", text)

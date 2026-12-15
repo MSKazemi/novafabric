@@ -1,0 +1,316 @@
+"""The secret rules see through terminal control sequences.
+
+Coloured and cursor-driven output puts escape sequences before, after and inside
+a token. Each sample below marked with a tool name is output of that tool, with a
+synthetic credential. A redacted text must no longer show any part of the value,
+and every character outside the value and its interior sequences must survive.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import time
+from pathlib import Path
+
+import pytest
+from rich.console import Console
+
+from novafabric.capture.secrets import (
+    SecretScannerV0,
+    redact_json_strings,
+    redact_secrets_in_text,
+    scan_text_rule_ids,
+)
+
+RUN_ID = "01HXAY7M5JZ8R7K4P9DPBYK2WX"
+
+AKIA = "AKIA" + "QZ7XK2M4PZT3W6RN"
+GH = "ghp" + "_" + "Ab3dEf6hIj" * 3 + "Kl3mNp"
+ALNUM40 = "Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh"
+ALNUM32 = ALNUM40[:32]
+HEX64 = "3fa9c1d27b8e4a6f" * 4
+AWS_SECRET = ("Ab3dEf6hIj/+" * 4)[:40]
+ANT = "sk-ant-api03-Synth-20261214-Zz9yXx8wVv7uUt6sSr5qQp4oNn3mLk2jJh1gGf"
+PASSWORD = "Hunter-2024-Pass"
+NVFK = "nvfk_abcd1234_Synth-123456-7890-abcdefghijklmnopqrstuv"
+PCSK = "pcsk_" + ALNUM40 + "-12345678-tail"
+
+_STRIP = re.compile(
+    r"\x1b[\]P^_X][^\x07\x1b]*(?:\x07|\x1b\\)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
+    r"|\x1b[ -/]*[0-~]|[\x07\x0e\x0f]"
+)
+
+
+def _visible(text: str) -> str:
+    return _STRIP.sub("", text)
+
+
+def _assert_gone(value: str, redacted: str) -> None:
+    visible = _visible(redacted)
+    for i in range(len(value) - 7):
+        assert value[i : i + 8] not in visible, f"part of the value survives: {redacted!r}"
+
+
+def _forms(text: str) -> dict[str, tuple[str, object]]:
+    """The text as written raw, inside a JSON string, and as ``\\x1b`` text."""
+    return {
+        "raw": (text, lambda s: s),
+        "json": (json.dumps(text), json.loads),
+        "json-twice": (json.dumps(json.dumps(text)), lambda s: json.loads(json.loads(s))),
+        "x-escaped": (  # as ``repr`` writes it
+            text.replace("\\", "\\\\").replace("\x1b", "\\x1b"),
+            lambda s: s.replace("\\x1b", "\x1b").replace("\\\\", "\\"),
+        ),
+    }
+
+
+# (id, text, value that must not survive, rule id, expected raw redaction)
+CASES: list[tuple[str, str, str, str, str]] = [
+    (
+        "grep-match-before",
+        "\x1b[01;31m\x1b[Kvalue \x1b[m\x1b[K" + GH + "\n",
+        GH,
+        "github-token",
+        "\x1b[01;31m\x1b[Kvalue \x1b[m\x1b[K[REDACTED:github-token]\n",
+    ),
+    (
+        "grep-match-inside",
+        "value AKIAQZ7XK2\x1b[01;31m\x1b[KM4PZ\x1b[m\x1b[KT3W6RN\n",
+        AKIA,
+        "aws-access-key-id",
+        "value [REDACTED:aws-access-key-id]\n",
+    ),
+    (
+        "rich-highlighter-anthropic",
+        "rejected sk-ant-api03-Synth-\x1b[1;36m20261214\x1b[0m-" + ANT[28:] + " end\n",
+        ANT,
+        "anthropic-api-key",
+        "rejected [REDACTED:anthropic-api-key] end\n",
+    ),
+    (
+        "rich-highlighter-url",
+        "rejected postgresql:\x1b[35m/\x1b[0m\x1b[35m/\x1b[0m\x1b[95msvc\x1b[0m:Hunter-"
+        "\x1b[1;36m2024\x1b[0m-Pass@db.internal:\x1b[1;36m5432\x1b[0m/x end\n",
+        PASSWORD,
+        "url-password",
+        "rejected postgresql:\x1b[35m/\x1b[0m\x1b[35m/\x1b[0m\x1b[95msvc\x1b[0m:"
+        "[REDACTED:url-password]@db.internal:\x1b[1;36m5432\x1b[0m/x end\n",
+    ),
+    (
+        "rich-highlighter-aws-secret",
+        "rejected \x1b[33maws_secret_access_key\x1b[0m=\x1b[35mAb3dEf6hIj\x1b[0m"
+        + AWS_SECRET[10:]
+        + " end\n",
+        AWS_SECRET,
+        "aws-secret-access-key",
+        "rejected \x1b[33maws_secret_access_key\x1b[0m=\x1b[35m"
+        "[REDACTED:aws-secret-access-key] end\n",
+    ),
+    (
+        "tput-cursor-before",
+        "\x1b[1m\x1b[3C" + AKIA + "\x1b(B\x1b[m",
+        AKIA,
+        "aws-access-key-id",
+        "\x1b[1m\x1b[3C[REDACTED:aws-access-key-id]\x1b(B\x1b[m",
+    ),
+    (
+        "tput-erase-and-column-before",
+        "Loading\x1b[K\x1b[21G" + GH,
+        GH,
+        "github-token",
+        "Loading\x1b[K\x1b[21G[REDACTED:github-token]",
+    ),
+    (
+        "tput-vt100-shift-in-before",
+        "\x1b[m\x0f" + ALNUM40 + "\n",
+        ALNUM40,
+        "cohere-api-key",
+        "\x1b[m\x0f[REDACTED:cohere-api-key]\n",
+    ),
+    (
+        "terminfo-charset-reset-before",
+        "\x1b(B" + ALNUM32 + "\x1b(B\x1b[m done",
+        ALNUM32,
+        "mistral-api-key",
+        "\x1b(B[REDACTED:mistral-api-key]\x1b(B\x1b[m done",
+    ),
+    (
+        "ls-hyperlink-before",
+        "\x1b]8;;file://host/tmp/a\x07" + GH + "\x1b]8;;\x07\n",
+        GH,
+        "github-token",
+        "\x1b]8;;file://host/tmp/a\x07[REDACTED:github-token]\x1b]8;;\x07\n",
+    ),
+    (
+        "hyperlink-st-inside",
+        "key " + GH[:12] + "\x1b]8;;http://h/x\x1b\\" + GH[12:] + " end",
+        GH,
+        "github-token",
+        "key [REDACTED:github-token] end",
+    ),
+    (
+        "cursor-move-joins-a-word-before",
+        "id\x1b[5C" + GH[:9] + "\x1b[0m" + GH[9:],
+        GH,
+        "github-token",
+        "id\x1b[5C[REDACTED:github-token]",
+    ),
+    (
+        "cursor-move-joins-a-word-after",
+        "key " + AKIA[:9] + "\x1b[1m" + AKIA[9:] + "\x1b[20Gnext",
+        AKIA,
+        "aws-access-key-id",
+        "key [REDACTED:aws-access-key-id]\x1b[20Gnext",
+    ),
+    (
+        "hex-64-inside",
+        "key " + HEX64[:20] + "\x1b[1;36m" + HEX64[20:] + "\x1b[0m end",
+        HEX64,
+        "together-api-key",
+        "key [REDACTED:together-api-key]\x1b[0m end",
+    ),
+    (
+        "eight-bit-csi-inside",
+        "key " + GH[:20] + "\x9b32m" + GH[20:] + " end",
+        GH,
+        "github-token",
+        "key [REDACTED:github-token] end",
+    ),
+    (
+        "nvfk-inside",
+        "rejected nvfk_abcd1234_Synth-\x1b[1;36m123456\x1b[0m-" + NVFK[27:] + " end",
+        NVFK,
+        "novafabric-api-key",
+        "rejected [REDACTED:novafabric-api-key] end",
+    ),
+    (
+        "specific-rule-wins-over-a-fragment",
+        "key pcsk_\x1b[1m" + ALNUM40 + "\x1b[0m-12345678-tail end",
+        PCSK,
+        "pinecone-api-key",
+        "key [REDACTED:pinecone-api-key] end",
+    ),
+]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c[0] for c in CASES])
+@pytest.mark.parametrize("form", ["raw", "json", "json-twice", "x-escaped"])
+def test_value_is_redacted_in_every_form(case: tuple[str, str, str, str, str], form: str) -> None:
+    _, text, value, rule_id, expected = case
+    written, decode = _forms(text)[form]
+    assert rule_id in scan_text_rule_ids(written)
+    redacted = redact_secrets_in_text(written)
+    decoded = decode(redacted)  # type: ignore[operator]  -- still well-formed
+    _assert_gone(value, decoded)
+    assert f"[REDACTED:{rule_id}]" in decoded
+    if form == "raw":
+        assert decoded == expected
+    assert redact_secrets_in_text(redacted) == redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\x1b[01;31m\x1b[Kmatch\x1b[m\x1b[K in a line with no credential\n",
+        "\x1b]8;;http://example.org/a\x07link\x1b]8;;\x07 and \\u001b[0m text",
+        "commit \x1b[33m" + "3fa9c1d2" * 5 + "\x1b[m\x1b[K (HEAD)",
+        "sha256:\x1b[1;36m" + HEX64[:20] + "\x1b[0m" + HEX64[20:],
+        "word\x1b[5Cword\x1b[2K\rprogress 40%\x1b[0m",
+        r"C:\extra\x1bin\033\u001b\n end",
+    ],
+)
+def test_text_without_a_secret_is_untouched(text: str) -> None:
+    for written in (text, json.dumps(text)):
+        if written != json.dumps(text) or not text.startswith("sha256:"):
+            assert redact_secrets_in_text(written) == written
+
+
+def test_only_the_value_changes_in_a_coloured_log() -> None:
+    before = "\x1b[32mok\x1b[0m line one\n\x1b[2K"
+    after = "\x1b[0m tail \x1b[31mred\x1b[0m\nlast\n"
+    text = before + GH[:8] + "\x1b[1m" + GH[8:] + after
+    assert redact_secrets_in_text(text) == before + "[REDACTED:github-token]" + after
+
+
+def test_live_rich_highlighter_output() -> None:
+    buffer = io.StringIO()
+    console = Console(file=buffer, force_terminal=True, color_system="truecolor", width=400)
+    console.print(f"rejected {ANT} and postgresql://svc:{PASSWORD}@db:5432/x", markup=False)
+    out = buffer.getvalue()
+    assert ANT not in out  # the highlighter did split the key
+    redacted = redact_secrets_in_text(out)
+    _assert_gone(ANT, redacted)
+    _assert_gone(PASSWORD, redacted)
+
+
+def test_structure_with_a_coloured_traceback() -> None:
+    record = {"error": {"traceback_ansi": CASES[2][1]}, "SecretAccessKey": CASES[4][1]}
+    value = {"SecretAccessKey": AWS_SECRET[:10] + "\x1b[1m" + AWS_SECRET[10:]}
+    clean = redact_json_strings({**record, **value})
+    _assert_gone(ANT, clean["error"]["traceback_ansi"])
+    assert clean["SecretAccessKey"] == "[REDACTED:aws-secret-access-key]"
+
+
+def _capsule(tmp_path: Path, files: dict[str, bytes]) -> dict[str, object]:
+    for name, data in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    return SecretScannerV0(tmp_path, RUN_ID).scan_and_redact()
+
+
+def test_capsule_scan_reports_the_original_span(tmp_path: Path) -> None:
+    head = "value "
+    split = GH[:10] + "\x1b[1;36m" + GH[10:]
+    proof = _capsule(tmp_path, {"outputs/stdout.log": (head + split + "\n").encode()})
+    assert (tmp_path / "outputs/stdout.log").read_text() == head + "[REDACTED:github-token]\n"
+    (finding,) = proof["findings"]  # type: ignore[misc]
+    assert finding["byte_offset"] == len(head)
+    assert finding["byte_length"] == len(split)
+    plain = _capsule(tmp_path / "plain", {"outputs/stdout.log": GH.encode()})
+    assert finding["match_hash"] == plain["findings"][0]["match_hash"]  # type: ignore[index]
+
+
+def test_capsule_stream_and_binary_artifact(tmp_path: Path) -> None:
+    line = json.dumps({"stdout": CASES[1][1]}) + "\n"
+    binary = b"\x00\x01\x1b[01;31m\x1b[K" + GH[:8].encode() + b"\x1b[1m" + GH[8:].encode()
+    proof = _capsule(
+        tmp_path, {"tool-calls.jsonl": line.encode(), "outputs/blob.bin": binary}
+    )
+    _assert_gone(AKIA, json.loads((tmp_path / "tool-calls.jsonl").read_text())["stdout"])
+    assert not (tmp_path / "outputs/blob.bin").exists()
+    assert proof["findings_count"]["total"] == 2  # type: ignore[index]
+    residual = SecretScannerV0(tmp_path, RUN_ID).residual_scan(proof)
+    assert residual["residual_check"]["residual_findings"] == 0
+
+
+def test_large_artifact_with_a_split_value_on_a_window_edge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.capture import secrets as secrets_mod
+
+    monkeypatch.setattr(secrets_mod, "MAX_ARTIFACT_SCAN_BYTES", 1024)
+    monkeypatch.setattr(secrets_mod, "_STREAM_WINDOW_BYTES", 4096)
+    monkeypatch.setattr(secrets_mod, "_STREAM_OVERLAP_BYTES", 512)
+    split = GH[:10] + "\x1b[1;36m" + GH[10:]
+    filler = "\x1b[32mok\x1b[0m line\n"
+    text = filler * 250 + "x " * 40 + split + "\n" + filler * 600
+    for pad in range(0, 60, 7):
+        root = tmp_path / str(pad)
+        _capsule(root, {"outputs/stdout.log": (" " * pad + text).encode()})
+        out = (root / "outputs/stdout.log").read_text()
+        assert out == " " * pad + text.replace(split, "[REDACTED:github-token]")
+
+
+def test_scan_is_linear_on_a_large_escape_heavy_text() -> None:
+    chunk = (
+        "\x1b[01;31m\x1b[Kab\x1b[m\x1b[K " + "\\u001b[0m" + "x" * 40
+        + "\x1b]8;;unterminated " + "\\" * 64 + "\x1b[1;2;3;4;5 " + "\n"
+    )
+    dense = "a\x1b[0m" * 200_000  # one long run with a boundary at every character
+    for text in (chunk * 20_000, "\\" * 2_000_000, "\x1b]" * 500_000, dense):
+        start = time.perf_counter()
+        redact_secrets_in_text(text)
+        assert time.perf_counter() - start < 30

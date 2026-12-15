@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import codecs
 import functools
 import hashlib
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
+from novafabric.capture._control_sequences import View, strip_sequences
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -32,7 +34,8 @@ PACK_NAME = "gitleaks-core-v0"
 #        ghs_/ghr_) and `github-fine-grained-pat` (github_pat_).
 # 0.7.1: no new rule; matching in serialized streams and in structures.
 # 0.8.0: `url-password`, the password of a ``scheme://user:password@host`` URL.
-PACK_VERSION = "0.8.0"
+# 0.8.1: no new rule; matching across terminal control sequences.
+PACK_VERSION = "0.8.1"
 #                        0.4.0: + novafabric-webhook-secret (nvwh_, ADR-0205)
 
 # A rule that must not start inside a longer token is bounded on the left. In a
@@ -52,6 +55,26 @@ _AFTER_ESCAPE = "|".join(
 
 def _not_inside(token_class: str) -> str:
     return f"(?:(?<!{token_class})|{_AFTER_ESCAPE})"
+
+
+# Where control sequences were removed, a word may have been joined to the token,
+# so there a removal is a boundary too. A rule with a boundary carries what is
+# needed to check that: ``token`` (character class, length) of a fixed-length
+# token, or ``body``, the pattern without the boundary.
+_AWS_KEY_ID = r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}"
+_AWS_SECRET = (
+    r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
+    # `name=value`, `name value`, and the two serialized argv forms:
+    # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
+    r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\\?[\"']\s*,\s*\\?[\"']|\s*\n\s*-\s+|\s+)"
+    r"([A-Za-z0-9/+]{40})"
+)
+_AWS_SECRET_END = r"(?![A-Za-z0-9/+=])"
+_GITHUB_TOKEN = r"gh[pousr]_[A-Za-z0-9]{36,}"
+_GITHUB_PAT = r"github_pat_[A-Za-z0-9_]{22,}"
+_COHERE = r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}"
+_TOGETHER = r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}"
+_MISTRAL = r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}"
 
 
 # 18 key patterns — ordered from most to least specific to avoid false positives.
@@ -91,9 +114,9 @@ _RULES: list[dict[str, Any]] = [
     # Pack 0.7.0 (gitleaks `aws-access-token`): an access key id identifies the
     # account and is half of the credential pair.
     {"id": "aws-access-key-id", "severity": "high",
+     "token": ("[A-Za-z0-9]", 20), "body": re.compile(_AWS_KEY_ID),
      "pattern": re.compile(
-         _not_inside("[A-Za-z0-9]")
-         + r"(?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}(?![A-Za-z0-9])"
+         _not_inside("[A-Za-z0-9]") + _AWS_KEY_ID + r"(?![A-Za-z0-9])"
      )},
     # The secret access key has no prefix: alone it is any 40-char base64 run, so a
     # bare-value rule would redact digests and ids (the ADR-0261 failure class). It
@@ -102,20 +125,17 @@ _RULES: list[dict[str, Any]] = [
     # output and `--aws-secret-access-key <value>`. Only the value is redacted.
     {"id": "aws-secret-access-key", "severity": "critical",
      "secret_group": 1,
-     "pattern": re.compile(
-         r"(?i:(?:aws[_-]?)?secret[_-]?access[_-]?key|aws[_-]?secret[_-]?key)"
-         # `name=value`, `name value`, and the two serialized argv forms:
-         # `"name", "value"` (JSON) and `- name` / `- value` (YAML).
-         r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\\?[\"']\s*,\s*\\?[\"']|\s*\n\s*-\s+|\s+)"
-         r"([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])"
-     )},
+     "body": re.compile(_AWS_SECRET), "after": re.compile(_AWS_SECRET_END),
+     "pattern": re.compile(_AWS_SECRET + _AWS_SECRET_END)},
     # Pack 0.7.0 (gitleaks `github-pat`, `github-oauth`, `github-app-token`,
     # `github-refresh-token`, `github-fine-grained-pat`). No upper length bound,
     # for the reason given above the Anthropic rule.
     {"id": "github-token", "severity": "critical",
-     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + r"gh[pousr]_[A-Za-z0-9]{36,}")},
+     "body": re.compile(_GITHUB_TOKEN),
+     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_TOKEN)},
     {"id": "github-fine-grained-pat", "severity": "critical",
-     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + r"github_pat_[A-Za-z0-9_]{22,}")},
+     "body": re.compile(_GITHUB_PAT),
+     "pattern": re.compile(_not_inside("[A-Za-z0-9_]") + _GITHUB_PAT)},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 40-character token that
     # is entirely lowercase hex is a SHA-1 -- a git commit id, a blob digest --
     # not a Cohere key. `git rev-parse HEAD` is an ordinary coding-agent tool
@@ -124,27 +144,21 @@ _RULES: list[dict[str, Any]] = [
     # probability that one is all lowercase hex is (16/62)^40 ~ 1e-24, so the
     # recall cost is not measurable. Same reasoning as ADR-0125 below.
     {"id": "cohere-api-key", "severity": "high",
-     "pattern": re.compile(
-         _not_inside("[A-Za-z0-9]")
-         + r"(?![0-9a-f]{40}(?![A-Za-z0-9]))[A-Za-z0-9]{40}(?![A-Za-z0-9])"
-     )},
+     "token": ("[A-Za-z0-9]", 40), "body": re.compile(_COHERE),
+     "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _COHERE + r"(?![A-Za-z0-9])")},
     # False-positive guard (pack 0.2.1, ADR-0125): a bare 64-hex string that is
     # a capsule content address — prefixed "sha256:" (Artifact/MediaPart
     # content_hash) or "outputs/" (content-addressed blob ref) — is NOT a
     # Together API key. Real keys never carry those prefixes.
     {"id": "together-api-key", "severity": "high",
-     "pattern": re.compile(
-         _not_inside("[0-9a-f]")
-         + r"(?<!sha256:)(?<!outputs/)[0-9a-f]{64}(?![0-9a-f])"
-     )},
+     "token": ("[0-9a-f]", 64), "body": re.compile(_TOGETHER),
+     "pattern": re.compile(_not_inside("[0-9a-f]") + _TOGETHER + r"(?![0-9a-f])")},
     # False-positive guard (pack 0.5.0, ADR-0261): a bare 32-character token that
     # is entirely lowercase hex is an MD5 digest, not a Mistral key. Recall cost
     # is (16/62)^32 ~ 4e-19.
     {"id": "mistral-api-key", "severity": "high",
-     "pattern": re.compile(
-         _not_inside("[A-Za-z0-9]")
-         + r"(?![0-9a-f]{32}(?![A-Za-z0-9]))[A-Za-z0-9]{32}(?![A-Za-z0-9])"
-     )},
+     "token": ("[A-Za-z0-9]", 32), "body": re.compile(_MISTRAL),
+     "pattern": re.compile(_not_inside("[A-Za-z0-9]") + _MISTRAL + r"(?![A-Za-z0-9])")},
     # ADR-0261. This rule previously matched a bare UUID. A Pinecone legacy key
     # IS a UUID and a NovaFabric run id IS a UUID: they are structurally
     # identical, so no pattern can separate them, and the old rule therefore
@@ -228,7 +242,8 @@ ARTIFACT_SCAN_DIRS: list[tuple[str, str]] = [
 MAX_ARTIFACT_SCAN_BYTES = 64 * 1024 * 1024
 
 # ADR-0009: binaries are scanned via string extraction (ASCII runs >= 8 chars).
-_BINARY_STRING_RE = re.compile(rb"[\x20-\x7e]{8,}")
+# The control bytes of terminal sequences do not end a run.
+_BINARY_STRING_RE = re.compile(rb"[\x07\x0e\x0f\x1b\x20-\x7e]{8,}")
 _EMPTY_HASH = "sha256:" + hashlib.sha256(b"").hexdigest()
 # A binary with a match is DROPPED, so only rules with a distinctive key prefix may
 # decide it. These three match any 40/32-char alphanumeric or 64-hex run -- e.g. a
@@ -349,8 +364,7 @@ def _redact_strings(
     """
     if isinstance(value, str):
         new = value if name is None else _redact_named(name, value, lambda _id: "mask")
-        for rule in _DROP_RULES if anchored_only else _RULES:
-            new = _sub_rule(rule, new, "mask")
+        new = _redact(new, _DROP_RULES if anchored_only else _RULES, lambda _id: "mask")
         return new, int(new != value)
     if isinstance(value, dict):
         out: dict[Any, Any] = {}
@@ -453,6 +467,113 @@ def _secret_span(rule: dict[str, Any], m: re.Match[str]) -> tuple[int, str]:
     return start, m.string[start : m.end(group)]
 
 
+#: One redaction: ``(start, end, rule, secret)`` -- the span of the text to
+#: replace, and the secret in it with any control sequence taken out.
+_Match = tuple[int, int, dict[str, Any], str]
+
+
+def _run_spans(view: View, token_class: str, length: int, body: re.Pattern[str]) -> Iterator[
+    tuple[int, int]
+]:
+    """Tokens of *length* whose two ends are each a run edge or a removal."""
+    for run in re.finditer(f"{token_class}{{{length},}}", view.text):
+        start, end = run.span()
+        points = {start, end, _after_escape(view.text, start), *view.seams_between(start, end)}
+        for at in sorted(points):
+            if at + length in points and body.fullmatch(view.text, at, at + length):
+                yield at, at + length
+
+
+def _view_spans(rule: dict[str, Any], view: View) -> Iterator[tuple[int, int]]:
+    """Secret spans of one rule in the view, in view offsets."""
+    text = view.text
+    group = int(rule.get("secret_group", 0))
+    for m in rule["pattern"].finditer(text):
+        yield _after_escape(text, m.start(group)), m.end(group)
+    if "token" in rule:
+        yield from _run_spans(view, *rule["token"], rule["body"])
+    elif "body" in rule:
+        for m in rule["body"].finditer(text):
+            if "after" in rule:  # anchored by its context; the end is the boundary
+                end = m.end(group)
+                if view.is_seam(end) or rule["after"].match(text, end):
+                    yield m.start(group), end
+            elif view.is_seam(m.start()):
+                yield m.start(group), m.end(group)
+
+
+def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
+    """Matches that involve a control sequence, overlapping ones merged.
+
+    Every rule is matched on the original text before anything is replaced: a
+    generic rule that matched one fragment of a split token first would leave the
+    rest of it in clear. A merged match carries the rule of its longest part.
+    """
+    view = View(text)
+    if not view.seams:
+        return []
+    spans: list[tuple[int, int, int, bool]] = []  # start, end, rule index, involved
+    for index, rule in enumerate(rules):
+        for start, end in _view_spans(rule, view):
+            spans.append((*view.span(start, end), index, view.touches(start, end)))
+    if not any(span[3] for span in spans):
+        return []
+    for index, rule in enumerate(rules):
+        for m in rule["pattern"].finditer(text):
+            start, secret = _secret_span(rule, m)
+            spans.append((start, start + len(secret), index, False))
+    spans.sort()
+    clusters: list[list[tuple[int, int, int, bool]]] = []
+    reach = 0
+    for span in spans:
+        if not clusters or span[0] >= reach:
+            clusters.append([])
+        clusters[-1].append(span)
+        reach = max(reach, span[1])
+    out: list[_Match] = []
+    for cluster in clusters:
+        if not any(span[3] for span in cluster):
+            continue
+        start = cluster[0][0]
+        end = max(span[1] for span in cluster)
+        label = min(cluster, key=lambda s: (s[0] - s[1], s[2]))[2]
+        out.append((start, end, rules[label], strip_sequences(text[start:end])))
+    return out
+
+
+def _matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
+    """Everything :func:`_redact` replaces in *text*, as offsets of *text*."""
+    out = _sequence_matches(text, rules)
+    # Disjoint and ascending, so only the last one starting before a match's end
+    # can overlap it.
+    starts = [match[0] for match in out]
+    ends = [match[1] for match in out]
+    for rule in rules:
+        for m in rule["pattern"].finditer(text):
+            at, secret = _secret_span(rule, m)
+            before = bisect.bisect_left(starts, at + len(secret))
+            if not before or ends[before - 1] <= at:
+                out.append((at, at + len(secret), rule, secret))
+    return out
+
+
+def _redact(
+    text: str, rules: list[dict[str, Any]], strategy_for: Callable[[str], str]
+) -> str:
+    """Replace every match of *rules* in *text*."""
+    pieces: list[str] = []
+    done = 0
+    for start, end, rule, secret in _sequence_matches(text, rules):
+        rule_id = str(rule["id"])
+        pieces += (text[done:start], _replacement(rule_id, strategy_for(rule_id), secret))
+        done = end
+    if pieces:
+        text = "".join(pieces) + text[done:]
+    for rule in rules:
+        text = _sub_rule(rule, text, strategy_for(str(rule["id"])))
+    return text
+
+
 def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
     """Replace every match of one rule in ``text``; context outside ``secret_group`` stays."""
     rule_id = str(rule["id"])
@@ -484,28 +605,26 @@ def _redact_named(name: str, value: str, strategy_for: Callable[[str], str]) -> 
         # Rebuilt per rule: an earlier rule's replacement changes the length of
         # *value*, and stale offsets would splice the next mask off target.
         joined = f"{name} {value}"
-        for m in reversed(list(rule["pattern"].finditer(joined))):
-            start, secret = _secret_span(rule, m)
+        for start, end, _rule, secret in sorted(
+            _matches(joined, [rule]), key=lambda m: m[0], reverse=True
+        ):
             if start >= offset:
-                at = start - offset
                 value = (
-                    value[:at]
+                    value[: start - offset]
                     + _replacement(rule_id, strategy_for(rule_id), secret)
-                    + value[at + len(secret) :]
+                    + value[end - offset :]
                 )
     return value
 
 
-def redact_secrets_in_text(text: str) -> str:
+def redact_secrets_in_text(text: str, strategy: str = "mask") -> str:
     """Mask every rule match in ``text`` — same pack the capsule scanner uses.
 
     Reused by the lifecycle-event emitter (ADR-0137 D5) as the
-    scan-before-emit payload-hygiene pass. Always applies the ``mask``
-    strategy; returns the redacted text.
+    scan-before-emit payload-hygiene pass. Applies the ``mask`` strategy unless
+    another is named; returns the redacted text.
     """
-    for rule in _RULES:
-        text = _sub_rule(rule, text, "mask")
-    return text
+    return _redact(text, _RULES, lambda _id: strategy)
 
 
 def redact_json_strings(value: Any) -> Any:
@@ -531,7 +650,13 @@ def scan_text_rule_ids(text: str) -> list[str]:
     One rule set, one reader: this iterates the same ``_RULES`` the scanner and the redactor
     use, so a new rule reaches all three at once.
     """
-    return [str(rule["id"]) for rule in _RULES if rule["pattern"].search(text)]
+    view = View(text)
+    return [
+        str(rule["id"])
+        for rule in _RULES
+        if rule["pattern"].search(text)
+        or (view.seams and next(_view_spans(rule, view), None) is not None)
+    ]
 
 
 def recompute_chain_hash(proof: dict[str, Any]) -> dict[str, Any]:
@@ -625,6 +750,10 @@ def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
                     break
                 if m.end() > cut:
                     cut = m.end()
+        near = text[lookback : safe + _STREAM_OVERLAP_BYTES]
+        for start, end, _rule, _secret in _sequence_matches(near, _RULES):
+            if lookback + start < safe:
+                cut = max(cut, lookback + end)
         # Cut just after whitespace: rules anchor on word boundaries and
         # look-behinds, so a cut inside a run of word characters would give the
         # next segment a different context than the whole file has.
@@ -708,6 +837,7 @@ class SecretScannerV0:
         offset: int,
         matched: str,
         strategy: str,
+        length: int | None = None,
     ) -> dict[str, Any]:
         rule_id = str(rule["id"])
         return {
@@ -719,26 +849,37 @@ class SecretScannerV0:
             "target_kind": kind,
             "target_ref": ref,
             "byte_offset": offset,
-            "byte_length": len(matched.encode()),
+            # The span replaced in the file: *matched* and any sequence inside it.
+            "byte_length": len(matched.encode()) if length is None else length,
             "match_hash": "sha256:" + _match_digest(rule_id, matched),
             "redaction_strategy": strategy,
             "replacement": _replacement(rule_id, strategy, matched),
         }
 
+    def _span_findings(
+        self,
+        content: str,
+        rules: list[dict[str, Any]],
+        kind: str,
+        ref: str,
+        base: int = 0,
+        strategy: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return [
+            self._finding(
+                rule, kind, ref, base + start, secret,
+                strategy or self._strategy_for(str(rule["id"])),
+                len(content[start:end].encode()),
+            )
+            for start, end, rule, secret in _matches(content, rules)
+        ]
+
     def _text_findings(self, content: str, kind: str, ref: str) -> list[dict[str, Any]]:
         # Offsets are on the original content, before any substitution.
-        out: list[dict[str, Any]] = []
-        for rule in _RULES:
-            strategy = self._strategy_for(str(rule["id"]))
-            for m in rule["pattern"].finditer(content):
-                offset, secret = _secret_span(rule, m)
-                out.append(self._finding(rule, kind, ref, offset, secret, strategy))
-        return out
+        return self._span_findings(content, _RULES, kind, ref)
 
     def _redact_text(self, content: str) -> str:
-        for rule in _RULES:
-            content = _sub_rule(rule, content, self._strategy_for(str(rule["id"])))
-        return content
+        return _redact(content, _RULES, self._strategy_for)
 
     @staticmethod
     def _target(
@@ -815,13 +956,8 @@ class SecretScannerV0:
         ``outputs/media/<64-hex>`` must never trip the bare-hex rule. Offsets are
         into the path string.
         """
-        findings: list[dict[str, Any]] = []
-        safe_ref = ref
-        for rule in _DROP_RULES:
-            for m in rule["pattern"].finditer(ref):
-                offset, secret = _secret_span(rule, m)
-                findings.append(self._finding(rule, kind, ref, offset, secret, "drop"))
-            safe_ref = _sub_rule(rule, safe_ref, "mask")
+        findings = self._span_findings(ref, _DROP_RULES, kind, ref, strategy="drop")
+        safe_ref = _redact(ref, _DROP_RULES, lambda _id: "mask")
         for f in findings:
             f["target_ref"] = safe_ref
         return safe_ref, findings
@@ -953,14 +1089,9 @@ class SecretScannerV0:
         findings: list[dict[str, Any]] = []
         for run in _BINARY_STRING_RE.finditer(original):
             text = run.group().decode("ascii")
-            for rule in _RULES:
-                if rule["id"] in _BINARY_EXCLUDED_RULES:
-                    continue
-                for m in rule["pattern"].finditer(text):
-                    offset, secret = _secret_span(rule, m)
-                    findings.append(
-                        self._finding(rule, kind, ref, run.start() + offset, secret, "drop")
-                    )
+            findings.extend(
+                self._span_findings(text, _DROP_RULES, kind, ref, run.start(), "drop")
+            )
         hash_before = _sha256(original)
         if not findings:
             return (
@@ -1016,11 +1147,7 @@ class SecretScannerV0:
         findings: list[dict[str, Any]] = []
         offset = 0
         for segment in _text_segments(fh, before):
-            for rule in _RULES:
-                strategy = self._strategy_for(str(rule["id"]))
-                for m in rule["pattern"].finditer(segment):
-                    at, secret = _secret_span(rule, m)
-                    findings.append(self._finding(rule, kind, ref, offset + at, secret, strategy))
+            findings.extend(self._span_findings(segment, _RULES, kind, ref, offset))
             offset += len(segment)
         hash_before = "sha256:" + before.hexdigest()
         if not findings:
@@ -1068,14 +1195,9 @@ class SecretScannerV0:
                 if run.start() >= safe:
                     continue  # seen whole in the next window
                 text = run.group().decode("ascii")
-                for rule in _RULES:
-                    if rule["id"] in _BINARY_EXCLUDED_RULES:
-                        continue
-                    for m in rule["pattern"].finditer(text):
-                        at, secret = _secret_span(rule, m)
-                        findings.append(self._finding(
-                            rule, kind, ref, base + run.start() + at, secret, "drop"
-                        ))
+                findings.extend(self._span_findings(
+                    text, _DROP_RULES, kind, ref, base + run.start(), "drop"
+                ))
         hash_before = "sha256:" + before.hexdigest()
         if not findings:
             return (
