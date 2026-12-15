@@ -85,16 +85,18 @@ longer forwards the submitting shell's environment (ADR-0270).
   with the same id over it. The apply route refuses such a document while reading the request, so
   the audit record of that refusal carries no document id or kind.
 
-- **`nova server` limits a request body to 16 MiB by default, and both servers check the
-  credential first.** A body over `server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`,
+- **`nova server` limits a request body to 16 MiB by default and checks the credential before
+  reading it.** A body over `server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`,
   default 16 MiB, at least 1) is answered `413 payload_too_large`, and the message names the setting.
   `POST /v0/capsules` keeps `server.ingest.max_upload_bytes` and its 256 MiB default; the operator
   guide lists both settings and their `server.yaml` keys. On a route that takes a body, `nova server`
   and `nova serve` run the route's authentication first, so a missing or invalid credential is
-  answered `401` with a body within the limit. A request that declares a length over the limit is
-  answered `413` whatever its path or role. Upgrade note: a client that sends `nova server` a body
-  over 16 MiB, for example a large SCIM group payload, now gets `413`; raise `max_body_bytes` in
-  `server.yaml` or set `NOVAFABRIC_SERVER_MAX_BODY_BYTES`. Works today.
+  answered `401` when the declared length is within the limit. A request that declares a length
+  over the limit is answered `413` before its path or role is judged; on a route that takes a body,
+  `nova server` still answers a missing or invalid credential `401` first, and `nova serve`
+  answers `413` before it looks at the credential. Upgrade note: a client that sends `nova server`
+  a body over 16 MiB, for example a large SCIM group payload, now gets `413`; raise
+  `max_body_bytes` in `server.yaml` or set `NOVAFABRIC_SERVER_MAX_BODY_BYTES`. Works today.
 
 - **Dashboard `validate` and `apply` accept a stored form of at most 2 MiB.** A widget or
   dashboard whose indented form is larger is refused (`ok: false` on validate, `422` on apply). A

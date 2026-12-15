@@ -1,4 +1,4 @@
-"""``validate`` and ``apply`` answer with a bounded size, whatever the document's shape.
+"""``validate`` and ``apply`` answer with a bounded size.
 
 The stored form is indented, so its size depends on how the document is nested
 and not only on how long it is. It has its own cap; the error text does too.

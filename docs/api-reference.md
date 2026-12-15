@@ -176,10 +176,11 @@ the setting.
 `0` disables it). Neither setting changes the other. In `server.yaml` the keys are `max_body_bytes` and
 `ingest.max_upload_bytes`; see the [operator guide](operator-guide.md#request-body-limits-nova-server).
 
-A declared length over the limit is answered **413** whatever the path or role, a `GET` with such a
-body included. On a route that takes a body, `nova server` answers a missing or invalid credential
-**401** first and `413` on a `GET` or an unknown path; `nova serve` answers **413** to any declared
-length over its limit before it looks at the credential.
+A declared length over the limit is answered **413** before the path or role is judged, a `GET` with
+such a body included. On a route that takes a body, `nova server` still answers a missing or invalid
+credential **401** first, while `nova serve` answers **413** before it looks at the credential. From
+`nova server`, a `GET` or an unknown path with such a declared length gets **413** whether or not a
+credential is sent.
 
 A request-validation **422** lists at most 100 errors (`errors_omitted` counts the rest), replaces a
 repeated `input` or `ctx` over 2,000 characters of JSON with a placeholder, and cuts a location key at
