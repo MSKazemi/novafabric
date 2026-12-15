@@ -53,7 +53,7 @@ from novafabric.replay._errors import (
     ReplayOverrideUnenforceableError,
     ToolSurfaceNotServedError,
 )
-from novafabric.replay._fidelity import compute_fidelity
+from novafabric.replay._fidelity import compute_fidelity, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import (
@@ -62,6 +62,7 @@ from novafabric.replay._hermetic import (
     check_writable,
     select_sandbox,
 )
+from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
 from novafabric.replay._policy import INSTALL_REQUIRED_ENV, TOOL_POLICY_ENV, PolicyEvaluator
 from novafabric.replay._replay_capsule import (
     REPLAY_CAPSULE_FILE,
@@ -1042,6 +1043,11 @@ class ReplayEngine:
                 return refused
 
         policy = self._flags.divergence_policy
+        # ADR-0321: how the recorded files are before anything runs, so that a file
+        # left as the capture wrote it is not read as written by the replay.
+        files_before = recorded_file_signatures(
+            self._capsule_dir, manifest, cwd=Path.cwd(), home=Path.home()
+        )
         exit_code, run_error, events, outputs = self._run_replay_subprocess(
             plan.command, model_calls, tool_calls, divergence_policy=policy,
             tool_policy=evaluator.tool_policy_table(),
@@ -1054,6 +1060,10 @@ class ReplayEngine:
             model_calls, tool_calls, events,
             divergence_policy=policy, substitute_tools=True,
             adapter_runs_expected=plan.adapter_runs_expected,
+            # Resolved as the replay launched it, before any sandbox wrap.
+            launched_program=LaunchedProgram(launched_program_problem(
+                plan.command, cwd=plan.cwd or Path.cwd(), path=os.environ.get("PATH"),
+            )),
         )
         if unenforceable:  # --permissive: a warning on the result, not a failure
             message = ReplayOverrideUnenforceableError.describe(unenforceable)
@@ -1134,6 +1144,7 @@ class ReplayEngine:
             # The replayed command ran in this process's working directory.
             cwd=Path.cwd(),
             home=Path.home(),
+            files_before=files_before,
         )
 
         result = ReplayResult(

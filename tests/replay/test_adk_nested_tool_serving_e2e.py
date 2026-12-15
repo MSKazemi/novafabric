@@ -25,6 +25,7 @@ from typing import Any
 import jsonschema
 import pytest
 import yaml
+from _fidelity_asserts import assert_only_a_served_tools_file_is_uncompared
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -292,7 +293,7 @@ def test_strict_replay_serves_the_agent_tool_and_covers_the_sub_agent(env: Env) 
     assert result["model_calls_mocked"] == 2  # the root agent's two calls
     assert contract["model_calls_covered"] == 2  # the sub-agent's two calls
     assert contract["model_calls_unconsumed"] == 0
-    assert result["fidelity"]["verdict"] == "faithful", result["fidelity"]
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
 
     dry, _, cli = env.replay(capsule, "--dry-run")
     assert cli.exit_code == 0, cli.output
