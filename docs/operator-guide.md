@@ -1240,8 +1240,10 @@ The environment variable wins over the file.
   message that names the setting. A declared `Content-Length` over the limit is answered without
   reading the body. A body without one (chunked) is read until it passes the limit; an upload of
   unknown length is allowed 1 MiB more for its multipart framing.
-- **Order of checks.** On a route that takes a body, the credential is checked first: a missing or
-  invalid one is answered `401`. A `GET` or an unknown path that declares a body over the limit is
+- **Order of checks.** On a route that requires a credential, the credential is checked first: a
+  missing or invalid one is answered `401`. A SCIM route that takes a body answers `404` while SCIM
+  is disabled. A route that requires no credential (the device sign-in routes and the SAML consumer)
+  is judged by its size only. A `GET` or an unknown path that declares a body over the limit is
   answered `413`.
 - **Upgrading.** A request body over `max_body_bytes` (16 MiB by default) to any route other than the
   capsule upload is answered `413`. Check integrations that send large JSON, such as SCIM group

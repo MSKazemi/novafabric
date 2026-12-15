@@ -89,13 +89,15 @@ longer forwards the submitting shell's environment (ADR-0270).
   reading it.** A body over `server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`,
   default 16 MiB, at least 1) is answered `413 payload_too_large`, and the message names the setting.
   `POST /v0/capsules` keeps `server.ingest.max_upload_bytes` and its 256 MiB default; the operator
-  guide lists both settings and their `server.yaml` keys. On a route that takes a body, `nova server`
-  and `nova serve` run the route's authentication first, so a missing or invalid credential is
-  answered `401` when the declared length is within the limit. A request that declares a length
-  over the limit is answered `413` before its role is judged. On `nova server`, a route that takes a
-  body answers a missing or invalid credential `401` first, and a SCIM route that takes a body
-  answers `404` while SCIM is disabled. On `nova serve`, a declared length over the general limit
-  is answered `413` before the credential is looked at, except on the OTLP routes and the dashboard
+  guide lists both settings and their `server.yaml` keys. On a route that requires a credential,
+  `nova server` and `nova serve` run the route's authentication first, so a missing or invalid
+  credential is answered `401` when the declared length is within the limit. A request that
+  declares a length over the limit is answered `413` before its role is judged. On `nova server`, a
+  route that requires a credential answers a missing or invalid one `401` first, a SCIM route that
+  takes a body answers `404` while SCIM is disabled, and a route that requires no credential (the
+  device sign-in routes and the SAML consumer) is judged by its size only. On `nova serve`, a
+  declared length over the general limit is answered `413` before the credential is looked at,
+  except on the OTLP routes and the dashboard
   `validate` and `apply` routes, which keep their own limits and answer a missing or invalid
   credential `401` first (the dashboard routes answer `413` above 16 MiB regardless). Upgrade note:
   a client that sends `nova server` a body over 16 MiB, for example a large SCIM group payload, now
