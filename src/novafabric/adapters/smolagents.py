@@ -40,7 +40,6 @@ import contextvars
 import functools
 import hashlib
 import inspect
-import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -56,6 +55,7 @@ from novafabric.adapters._streaming import (
     guard_iterator,
 )
 from novafabric.capture import _tool_codec as codec
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import TOOL_CALLS_STREAM, fail_open
 
@@ -108,7 +108,7 @@ class _RunState:
         self.steps = 0
         #: True while this agent's steps go to another agent's open capsule (a nested run).
         self.nested_run = False
-        self.lock = threading.Lock()
+        self.lock = CaptureLock()
 
     def reset(self, cap: Any, *, nested_run: bool = False) -> None:
         with self.lock:
@@ -132,6 +132,10 @@ class _Handle:
 
     def __init__(self, cap: Any, agent: Any, state: _RunState, managed: list[str]) -> None:
         self._cap, self._agent, self._state, self._managed = cap, agent, state, managed
+
+    @property
+    def hook_token(self) -> str:
+        return str(getattr(self._cap, "hook_token", ""))
 
     def fail(self, exc: BaseException) -> None:
         # ``interrupt()`` makes the next step raise AgentError: the caller asked to stop, so

@@ -32,7 +32,7 @@ from __future__ import annotations
 import copy
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -42,6 +42,8 @@ from novafabric.capture import _tool_codec as codec
 from novafabric.capture import _tool_scope
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_writer
+from novafabric.capture.hooks._fail_open import note_capture_failure
+from novafabric.capture.hooks._lifecycle import TOOL_CALLS, begin_call
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -278,7 +280,7 @@ class _Pending:
 
     __slots__ = (
         "call", "tool_call_id", "started", "t0", "actions", "boundary",
-        "scope_token", "pending_token", "var",
+        "scope_token", "pending_token", "var", "done",
     )
 
     def __init__(
@@ -292,6 +294,8 @@ class _Pending:
         self.actions = _actions_snapshot(call.tool_context)
         self.boundary, self.scope_token = _tool_scope.enter(self.tool_call_id)
         self.pending_token: Token[_Pending | None] | None = None
+        #: Ends the "call still open" note a release counts (see capture.hooks).
+        self.done: Callable[[], object] = lambda: None
 
     def close(self) -> int:
         _tool_scope.leave(self.scope_token)
@@ -375,6 +379,7 @@ class AdkToolHook:
             var = self._pending_var()
             pending = _Pending(call, var)
             pending.pending_token = var.set(pending)
+            pending.done = begin_call(TOOL_CALLS)
         except Exception:  # noqa: BLE001 -- capture must never block the workload
             _log.debug("google_adk: could not start a tool record", exc_info=True)
         return None
@@ -388,11 +393,13 @@ class AdkToolHook:
     def _finish(
         self, tool_context: Any, *, value: Any = None, error: BaseException | None = None
     ) -> None:
+        pending = None
         try:
             pending = self._pending_var().get()
             # A call this plugin never saw start (another plugin answered it
             # first) has no entry, and one already finished has none either.
             if pending is None or pending.call.tool_context is not tool_context:
+                pending = None  # not this call's: it stays open
                 return
             nested = pending.close()
             writer = get_current_writer(self._writer)
@@ -419,8 +426,11 @@ class AdkToolHook:
                 self.SUBJECT, pending.call.tool_name, why,
             )
             writer.append_tool_call(self.fallback_record(pending, nested, error=error, why=why))
-        except Exception:  # noqa: BLE001 -- recording never raises into the workload
-            _log.debug("google_adk: could not write a tool record", exc_info=True)
+        except Exception as exc:  # noqa: BLE001 -- recording never raises into the workload
+            note_capture_failure("tool-seam", TOOL_CALLS, exc)
+        finally:
+            if pending is not None:
+                pending.done()  # after the record: a release in between still counts it
 
     def fallback_record(
         self, pending: _Pending, nested: int, *, error: BaseException | None, why: str

@@ -18,8 +18,9 @@ import contextvars
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._capsule import begin_capture, require
+from novafabric.adapters._capsule import begin_capture, leave, require
 from novafabric.adapters._streaming import record_outcome
+from novafabric.capture.hooks._lifecycle import guarded
 
 #: Set while a capture is in flight on this task; a nested call records into it.
 _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -79,7 +80,7 @@ def wrap_pipeline(
                 record_outcome(cap, exc)
                 raise
             finally:
-                _in_flight.reset(token)
+                leave(_in_flight, token)
                 cap.finish()
 
         pipeline.run = wrapped_run
@@ -94,12 +95,12 @@ def wrap_pipeline(
             cap.tags["entry_point"] = "run_async"
             token = _in_flight.set(True)
             try:
-                return await original_run_async(*args, **kwargs)
+                return await guarded(original_run_async(*args, **kwargs))
             except BaseException as exc:
                 record_outcome(cap, exc)
                 raise
             finally:
-                _in_flight.reset(token)
+                leave(_in_flight, token)
                 cap.finish()
 
         pipeline.run_async = wrapped_run_async
