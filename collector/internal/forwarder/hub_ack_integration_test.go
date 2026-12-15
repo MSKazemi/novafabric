@@ -1,5 +1,3 @@
-//go:build integration
-
 package forwarder
 
 import (
@@ -96,4 +94,23 @@ func TestPublishRefusesAnEventOverThePayloadLimit(t *testing.T) {
 	t.Cleanup(func() { _ = pub.Close() })
 
 	assert.Error(t, pub.Publish("hub.evidence.run", make([]byte, 1<<20)))
+}
+
+// A publish that nothing answers is not a delivery: the event may be nowhere.
+func TestAPublishWithoutAnAcknowledgementFails(t *testing.T) {
+	url := startDomainServer(t, "nova-hub", "")
+	nc, err := nats.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	// A subscriber that never replies, so the server does not say "no responders".
+	_, err = nc.Subscribe("hub.evidence.>", func(*nats.Msg) {})
+	require.NoError(t, err)
+	require.NoError(t, nc.Flush())
+	pub, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "HUB", Domain: "nova-hub"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pub.Close() })
+
+	err = pub.Publish("hub.evidence.run", []byte(`{"run_id":"run"}`))
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
 }
