@@ -149,6 +149,24 @@ def test_a_supported_equivalence_claim_is_inductive(tmp_path: Path) -> None:
             BackingState.UNKNOWN,
             id="nothing-checked",
         ),
+        # Before this series a forensic, semantic or intervention replay also signed
+        # ``exact`` on reported success. That says nothing about exact-replay eligibility.
+        pytest.param(
+            {"match": "exact", "mode": "forensic"}, BackingState.UNKNOWN, id="exact-from-forensic"
+        ),
+        pytest.param(
+            {"match": "exact", "mode": "semantic"}, BackingState.UNKNOWN, id="exact-from-semantic"
+        ),
+        pytest.param(
+            {"match": "exact", "mode": "intervention"},
+            BackingState.UNKNOWN,
+            id="exact-from-intervention",
+        ),
+        pytest.param({"match": "exact", "mode": "mocked"}, BackingState.UNKNOWN, id="exact-from-mocked"),
+        pytest.param({"match": "exact", "mode": None}, BackingState.UNKNOWN, id="exact-no-mode"),
+        pytest.param(
+            {"match": "not-compared", "mode": None}, BackingState.UNKNOWN, id="not-compared-no-mode"
+        ),
         pytest.param(
             {"match": "semantic-match", "mode": "forensic"},
             BackingState.UNKNOWN,
@@ -213,6 +231,11 @@ def test_the_replay_strategy_names_each_thing_it_does_and_does_not_show(
 def test_the_record_integrity_strategy_says_it_does_not_show_equivalence() -> None:
     text = _text("clymer-generic-v0", "A-replay").lower()
     assert "does not show" in text and "measured execution equivalence" in text
+
+
+def test_the_record_integrity_premise_admits_a_stronger_comparison() -> None:
+    text = _text("clymer-generic-v0", "A-replay").lower()
+    assert "or a stronger measured comparison" in text
 
 
 def test_the_annex_iv_strategy_requires_a_measured_comparison() -> None:

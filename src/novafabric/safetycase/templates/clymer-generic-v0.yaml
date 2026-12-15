@@ -40,7 +40,7 @@ claims:
           strategy: A signed replay attestation of this capsule records that the run met the exact-replay preconditions.
           inference_type: deductive
           premises:
-            - "Eligibility: an exact-mode attestation records that the run met exact-replay preconditions; nothing was re-executed."
+            - "Eligibility: an exact-mode attestation (or a stronger measured comparison) records that the run met exact-replay preconditions; an exact-mode attestation re-executes nothing."
             - "Signature validity: the attestation verifies under a trusted key."
             - "Evidence integrity: its subject digest is this capsule's capsule.yaml."
             - "This claim does not show measured execution equivalence; that needs a complete comparison of the recorded and replayed runs."

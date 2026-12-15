@@ -26,7 +26,7 @@ def write_replay(
     key_dir: Path,
     *,
     match: str = "semantic-match",
-    mode: str = "mocked",
+    mode: str | None = "mocked",
     bind: bool = True,
     binding: dict[str, Any] | None = None,
     **predicate: Any,

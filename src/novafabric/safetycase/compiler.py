@@ -488,13 +488,16 @@ class SafetyCaseCompiler:
             return _Resolved(
                 ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE
             )
-        if scope == "eligibility" and (
-            match == "exact"
-            or (match == "not-compared" and predicate.get("replay_mode") == "exact")
+        if (
+            scope == "eligibility"
+            and match in ("exact", "not-compared")
+            and predicate.get("replay_mode") == "exact"
         ):
             # Exact mode checks the run's preconditions and executes nothing; a signed record
             # of it shows eligibility, which is all this claim asks for. Records are signed
-            # only for an eligible run.
+            # only for an eligible run. The mode must say so: before this series a forensic,
+            # semantic or intervention replay also signed ``exact`` on reported success, and
+            # a record that names no mode shows nothing about eligibility.
             return _Resolved(
                 ev, BackingState.SUPPORTED, inference_override=InferenceType.DEDUCTIVE
             )
