@@ -14,7 +14,9 @@ from typing import Any
 import pytest
 import yaml
 from _mocked_replay_agent import mcp_record, openai_record
+from _observed_launch import OBSERVED_LAUNCH, root_events
 
+from novafabric.capture.file_effects import OBSERVED_OPERATIONS
 from novafabric.replay._contract import summarize
 from novafabric.replay._fidelity import (
     REQUIRED_CHECKS,
@@ -32,7 +34,7 @@ def _capsule(tmp_path: Path, *, stdout: bytes = b"hi\n", exit_code: Any = 0,
     if file_effects:  # a complete record of a workload that wrote no file
         (capsule / "file-effects.json").write_text(json.dumps({
             "schema": "novafabric.file-effects/1", "observer": "python-open-audit-hook",
-            "complete": True, "files": [],
+            "complete": True, "files": [], "operations": list(OBSERVED_OPERATIONS),
         }))
     manifest: dict[str, Any] = {"run_id": "R1", "capture_mode": capture_mode}
     if exit_code is not None:
@@ -62,9 +64,9 @@ def _verdict(
 ) -> Any:
     model_calls = model_calls or []
     tool_calls = tool_calls or []
-    events = [{"event": "installed"}, *(events or [])]
+    events = [*root_events(), *(events or [])]
     report = summarize(model_calls, tool_calls, events, divergence_policy="fail",
-                       substitute_tools=True)
+                       substitute_tools=True, launched_program=OBSERVED_LAUNCH)
     if extra_contract:
         original = report.as_dict
 
@@ -119,8 +121,9 @@ def test_a_live_model_call_event_is_never_faithful(tmp_path: Path) -> None:
     """Under --permissive an unsupported surface runs live and diverges nothing."""
     events = [{"event": "model_live", "provider": "openai", "surface": "x.create"}]
     model_calls: list[dict[str, Any]] = []
-    report = summarize(model_calls, [], [{"event": "installed"}, *events],
-                       divergence_policy="warn", substitute_tools=True)
+    report = summarize(model_calls, [], [*root_events(), *events],
+                       divergence_policy="warn", substitute_tools=True,
+                       launched_program=OBSERVED_LAUNCH)
     assert not report.diverged
     manifest = yaml.safe_load((_capsule(tmp_path) / "capsule.yaml").read_text())
     fidelity = compute_fidelity(
@@ -337,25 +340,21 @@ def test_missing_recorded_data_is_not_compared_never_faithful(
     assert set(fidelity.uncompared_checks) <= set(REQUIRED_CHECKS)
 
 
-def test_a_capsule_with_no_file_effects_record_is_judged_on_the_other_checks(
+def test_a_capsule_with_no_file_effects_record_is_not_compared(
     tmp_path: Path,
 ) -> None:
-    """An older capsule never had file-effects.json: not an inconsistency. The verdict
-    comes from exit code + normalised stdout, and says it does not cover file effects."""
+    """An older capsule never had file-effects.json: nothing shows which files the run
+    wrote, so the required comparison was not made."""
     capsule = _capsule(tmp_path, file_effects=False)
     fidelity = _verdict(capsule)
-    assert fidelity.verdict == "faithful", fidelity.as_dict()
-    assert fidelity.uncompared_checks == []
-    assert fidelity.unchecked == ["file_effects"]
+    assert fidelity.verdict == "not_compared", fidelity.as_dict()
+    assert fidelity.uncompared_checks == ["file_effects"]
     out = fidelity.as_dict()
-    assert out["unchecked"] == ["file_effects"]
+    assert "unchecked" not in out
     files = next(c for c in out["checks"] if c["name"] == "file_effects")
     assert files["equal"] is None and "not recorded" in files["note"]
-    # The other required checks still decide: a stdout difference still diverges.
+    # An observed difference still diverges.
     assert _verdict(capsule, stdout=b"other\n").verdict == "diverged"
-    # And a capsule that also lacks stdout is still not_compared.
-    bare = _capsule(tmp_path / "bare", stdout=b"", digests=False, file_effects=False)
-    assert _verdict(bare, stdout=b"").verdict == "not_compared"
 
 
 def test_unchecked_is_absent_when_every_check_has_its_record(tmp_path: Path) -> None:
@@ -366,7 +365,11 @@ def test_an_empty_stream_absent_from_a_digest_bound_capsule_is_empty(tmp_path: P
     """``nova capture`` writes a stream only when not empty; ADR-0251 digests
     bind every file, so there an absent stream was empty."""
     capsule = _capsule(tmp_path, stdout=b"")
-    assert _verdict(capsule, stdout=b"").verdict == "faithful"
+    empty = _verdict(capsule, stdout=b"")
+    assert _check(empty, "stdout_normalized_sha256")["equal"] is True
+    # Equal, but two empty streams are not evidence that anything was compared.
+    assert empty.verdict == "not_compared"
+    assert empty.uncompared_checks == ["outcome_evidence"]
     assert _verdict(capsule, stdout=b"x").failing_checks == ["stdout_normalized_sha256"]
 
 
@@ -377,7 +380,7 @@ def test_a_stream_that_no_longer_matches_its_evidence_digest_is_not_compared(
     (capsule / "outputs" / "stdout.txt").write_bytes(b"edited\n")
     fidelity = _verdict(capsule, stdout=b"edited\n")
     assert fidelity.verdict == "not_compared"
-    assert fidelity.uncompared_checks == ["stdout_normalized_sha256"]
+    assert fidelity.uncompared_checks == ["stdout_normalized_sha256", "outcome_evidence"]
 
 
 def test_a_divergence_outranks_missing_recorded_data(tmp_path: Path) -> None:

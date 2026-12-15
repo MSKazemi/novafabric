@@ -103,6 +103,12 @@ class ProducerInfo(BaseModel):
 
     name: str
     version: str
+    #: Which rule counted replay attestations when the case was compiled (see
+    #: ``safetycase.compiler.REPLAY_RULES``). Absent in a case compiled before replay claims
+    #: were checked against a comparison; a renderer, which has no capsule to re-check,
+    #: reads that as "not re-checked". Left out of the case's record when it is absent, so
+    #: such a case keeps its ``case_hash``.
+    replay_rules: str | None = None
 
 
 class Subject(BaseModel):
@@ -292,6 +298,13 @@ class SafetyCase(BaseModel):
     nodes: list[Node] = Field(min_length=1)
     residual_risk: ResidualRisk | None = None
     case_hash: str = ""
+    #: How an export presents the case: ``stale-replay-claims-withdrawn`` when claims a case
+    #: held as supported on a replay attestation are shown UNKNOWN,
+    #: ``stored-not-a-statement-of-support`` for the case as compiled. Presentation metadata:
+    #: not part of the ``case_hash`` pre-image, and left out of the record when absent.
+    presentation: str | None = None
+    #: The claims an export withdrew (or, with the stored presentation, would withdraw) as stale.
+    stale_replay_claims: list[str] | None = None
 
     def _node_records(self) -> list[dict[str, Any]]:
         records: list[dict[str, Any]] = []
@@ -305,7 +318,7 @@ class SafetyCase(BaseModel):
             "schema_version": self.schema_version,
             "case_id": self.case_id,
             "created_at": self.created_at,
-            "created_by": _dump(self.created_by),
+            "created_by": self.created_by.model_dump(mode="json", exclude_none=True),
             "template_id": self.template_id,
             "subject": _dump(self.subject),
             "top_claim_id": self.top_claim_id,
@@ -328,6 +341,10 @@ class SafetyCase(BaseModel):
         """JSON-ready dict that validates against safety-case.schema.json."""
         record = self._body_record()
         record["case_hash"] = self.case_hash
+        if self.presentation is not None:
+            record["presentation"] = self.presentation
+        if self.stale_replay_claims is not None:
+            record["stale_replay_claims"] = list(self.stale_replay_claims)
         return record
 
     def get_claim(self, node_id: str) -> Claim | None:

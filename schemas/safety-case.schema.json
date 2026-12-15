@@ -38,7 +38,8 @@
       "required": ["name", "version"],
       "properties": {
         "name": {"type": "string", "description": "Producing tool, e.g. 'novafabric'."},
-        "version": {"type": "string", "description": "Producer version."}
+        "version": {"type": "string", "description": "Producer version."},
+        "replay_rules": {"type": "string", "description": "Which rule counted replay attestations when the case was compiled. Absent in a case compiled before replay claims were checked against a comparison; such a case is read as not re-checked."}
       }
     },
     "template_id": {
@@ -76,6 +77,15 @@
     "case_hash": {
       "$ref": "#/$defs/ContentHash",
       "description": "SHA-256 of the canonical (JCS) case serialization; the in-toto subject digest."
+    },
+    "presentation": {
+      "type": "string",
+      "description": "How an export presents the case: stale-replay-claims-withdrawn (claims held as supported on a replay attestation that is not backed are shown UNKNOWN) or stored-not-a-statement-of-support (the case as compiled: history, not a statement of support). Not part of the case_hash pre-image; absent in a case as compiled."
+    },
+    "stale_replay_claims": {
+      "type": "array",
+      "items": {"type": "string"},
+      "description": "Ids of the claims an export withdrew as stale (or, with the stored presentation, would withdraw)."
     }
   },
   "$defs": {

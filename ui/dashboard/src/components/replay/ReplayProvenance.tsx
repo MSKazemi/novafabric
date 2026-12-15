@@ -18,7 +18,7 @@ import { applyInvestigation, isValidRunId } from '../../lib/investigationContext
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
 import { shellQuote } from './modes';
 import {
-  callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, recordedEventKey, verdictView,
+  callsOf, checkOutcome, faithfulCaveats, notServedRows, provenanceLabel, missingComparisons, recordedEventKey, uncheckedOf, uncomparedFiles, verdictView,
 } from './provenance';
 
 const LABEL = 'text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] font-mono';
@@ -240,7 +240,9 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
   const caveats = faithfulCaveats(replay);
   const notServed = notServedRows(replay);
   const checks = Array.isArray(replay.fidelity?.checks) ? replay.fidelity.checks : [];
-  const unchecked = Array.isArray(replay.fidelity?.unchecked) ? replay.fidelity.unchecked : [];
+  const unchecked = uncheckedOf(replay);
+  const missing = missingComparisons(replay);
+  const uncompared = uncomparedFiles(replay);
   // Mocked and intervention replays write a capsule beside the result (`nova diff` input).
   const canCompare = capsuleRef !== '' && (replay.mode === 'mocked' || replay.mode === 'intervention');
   return (
@@ -253,6 +255,9 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
           {verdict.label
             ? <Badge tone={verdict.tone}>fidelity: {verdict.label}</Badge>
             : <Badge tone="neutral">no fidelity verdict</Badge>}
+          {/* Beside the verdict, so a collapsed entry does not hide it. */}
+          {missing.length > 0 && <span className="text-[var(--color-status-pending)]">not compared: {missing.join(', ')}</span>}
+          {uncompared > 0 && <span className="text-[var(--color-status-pending)]">not compared: {uncompared} recorded file(s)</span>}
           {replay.start_time && <span className="text-[var(--color-text-faint)] font-mono">{replay.start_time}</span>}
         </summary>
         <div className="px-3 pb-3 space-y-3">
@@ -269,7 +274,7 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
           ))}
           {unchecked.length > 0 && (
             <p className="text-xs text-[var(--color-text-muted)]">
-              Not covered by the verdict (not recorded for this capsule):{' '}
+              Listed by the result as not compared (see the check below):{' '}
               {unchecked.map((u, i) => <span key={u}>{i ? ', ' : ''}<code className="font-mono">{u}</code></span>)}
             </p>
           )}
@@ -288,7 +293,14 @@ function ReplayEntry({ replay, capsuleRef, runId, open }: {
                       <code className="font-mono text-[var(--color-text)]">{c.name}</code>
                       <Badge tone={outcome.tone}>{outcome.text}</Badge>
                       {c.advisory ? <span className="text-[var(--color-text-faint)]">advisory — never decides the verdict</span> : null}
+                      {c.finding === 'no_file_effects' ? <span className="text-[var(--color-text-muted)]">no file effects recorded (complete record)</span> : null}
                       {c.note ? <span className="text-[var(--color-text-muted)]">{c.note}</span> : null}
+                      {Array.isArray(c.excluded) && c.excluded.length > 0 ? (
+                        <span className="text-[var(--color-text-muted)] break-all">
+                          excluded from the comparison: {c.excluded.slice(0, 5).map(e => `${e.path} (${e.rule})`).join(', ')}
+                          {c.excluded.length > 5 ? ` (+${c.excluded.length - 5} more)` : ''}
+                        </span>
+                      ) : null}
                     </li>
                   );
                 })}
@@ -364,7 +376,8 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
       <h4 id={headingId} className="text-sm font-medium text-[var(--color-text)]">Recorded replays</h4>
       <p className="text-xs text-[var(--color-text-muted)] max-w-prose">
         Replay results already written for this run (in <code className="font-mono">$NOVAFABRIC_HOME/replays</code> or
-        beside the capsule), newest first. Each verdict is shown exactly as the replay recorded it; nothing is re-run.
+        beside the capsule), newest first. Each verdict is shown as the replay recorded it, except that one lacking a
+        required comparison reads not_compared; nothing is re-run.
       </p>
       {loading && <p className="text-xs text-[var(--color-text-muted)]">Looking for recorded replays…</p>}
       {!loading && view && replays === undefined && (

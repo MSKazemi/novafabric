@@ -279,6 +279,17 @@
           },
           "description": "Additive: per host:port destination (first 20, first-seen order), the connection attempts counted in network_connections_live and how each ended -- ok (connect returned, connect_ex 0), in_progress (a non-blocking connect was started; its completion is not observed), timeout, error (any other exception), unknown (no outcome logged: the process ended inside the call), or the errno name (ENETUNREACH, ECONNREFUSED, ...). Outcomes sum to attempts. Python socket calls only: connects made inside C code -- glibc getaddrinfo's RFC 6724 address-ordering probes (a datagram connect that sends nothing), C-extension sockets, non-Python children -- are not seen, so a syscall tracer counts more. Absent when no attempt was observed."
         },
+        "network_call_surface": {
+          "type": "string",
+          "enum": [
+            "python-inet-connect"
+          ],
+          "description": "Experimental: the calls network_connections_live covers in the processes network_observation_scope names -- socket.socket connect/connect_ex to an IPv4/IPv6 address, nothing else. States a limit; it detects nothing. Additive and optional."
+        },
+        "launched_process_observed": {
+          "type": "boolean",
+          "description": "Experimental: the launched program is a Python interpreter or script replay can hook and that process itself reported its observers installed. false: network_observation_coverage is partial or none and the fidelity verdict is not faithful. Additive and optional."
+        },
         "network_observation_scope": {
           "type": "string",
           "enum": [
@@ -623,7 +634,7 @@
             "failed",
             "not_compared"
           ],
-          "description": "faithful: every computed check equal, no divergence, no live or unintercepted call. diverged: a computed check is unequal. failed: the replayed command did not run to completion (refused, timed out, not launched, dispatcher not installed). not_compared: the capsule lacks the recorded exit code or output streams, or its file-effects record is present but unusable (incomplete, redacted, not matching its evidence digest) or names a file that could not be compared. A capsule with no file-effects record at all (captured before it existed, a non-Python workload, a container or batch runner) is not not_compared on that account: file_effects is listed in unchecked and the verdict does not cover it. Never faithful by default."
+          "description": "faithful: every required comparison was made and none differs -- every computed check equal, every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared; never for a zero live-call count alone. diverged: a computed check is unequal. failed: the replayed command did not run to completion (refused, timed out, not launched, dispatcher not installed). not_compared: a required check could not be computed, for any reason: no recorded exit code or output; no usable file-effects record (an older release, a workload that is not Python, a container or batch runner, incomplete, redacted, not matching its digest); a record that did not observe every operation; a recorded file effect not compared (a served tool's write, a file written and then deleted, or one the replay did not change included); the launched process not observed; or nothing beyond the exit code compared. Never faithful by default."
         },
         "normalization": {
           "type": "string",
@@ -642,7 +653,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Required checks the capsule holds no record for at all (today only file_effects): each is equal null, the verdict is decided by the other checks and does not cover it. Additive (ADR-0321 amendment)."
+          "description": "No longer written. Results of an earlier, unreleased build listed here the required checks their verdict did not cover; a required check that could not be computed now makes the verdict not_compared."
         },
         "checks": {
           "type": "array",
@@ -655,7 +666,7 @@
             "properties": {
               "name": {
                 "type": "string",
-                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content; more may be added."
+                "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence; more may be added."
               },
               "equal": {
                 "type": [
@@ -670,6 +681,9 @@
               "replayed": {
                 "description": "The replayed value, in the same form (for file_effects the number of those files the replay wrote again, and so compared)."
               },
+              "uncompared_files": {"type": "integer", "minimum": 1, "description": "file_effects only, additive: how many recorded file effects were not compared."},
+              "finding": {"type": "string", "enum": ["matched", "no_file_effects", "differs", "not_observed"], "description": "file_effects only, additive: matched -- every recorded file effect was compared and matches; no_file_effects -- the complete record lists none; differs; not_observed -- the observation of either run is missing or incomplete (equal is null, the verdict not_compared)."},
+              "excluded": {"type": "array", "description": "file_effects only, additive: paths left out of the comparison, each with the rule that excluded it. Nothing is excluded for its name or for having been deleted.", "items": {"type": "object", "required": ["path", "rule"], "properties": {"path": {"type": "string"}, "rule": {"type": "string", "enum": ["moved_to_compared_file", "stdlib_tempdir_probe", "import_bytecode_cache", "kernel_or_device_interface"]}, "to": {"type": "string"}}}},
               "note": {
                 "type": "string"
               },
@@ -679,7 +693,7 @@
               },
               "differences": {
                 "type": "array",
-                "description": "file_effects: the recorded written files the replay wrote again whose state after the replay differs; file_writes_not_recorded: files only the replay wrote (recorded: not written). First 50. A state is a sha256:<hex> digest or absent, not_regular, too_large(<n> bytes), unreadable.",
+                "description": "file_effects: files whose state after the replay differs from the recorded end state (a moved file the replay left at its old name has recorded: absent (moved away)); file_writes_not_recorded: files only the replay wrote (recorded: not written) or removed (replayed: removed). First 50. A state is a sha256:<hex> digest or absent, not_regular, too_large(<n> bytes), unreadable.",
                 "items": {
                   "type": "object",
                   "required": [

@@ -2921,7 +2921,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "search-root-cause",
         "label": "--search-root-cause",
         "type": "toggle",
-        "hint": "Experimental (ADR-0101 NF-018): search for the earliest step whose correction flips the outcome (failure -> success). Sweeps the NF-019 causal-root candidates with bounded, zero-token intervention replays until one confirms; every attempt is recorded, so the search itself is auditable.",
+        "hint": "Experimental (ADR-0101 NF-018): search for the earliest step whose correction flips the outcome (failure -> success). Sweeps the NF-019 causal-root candidates with a bounded number of intervention replays until one confirms; every attempt is recorded, so the search itself is auditable. Each replay runs your command: tools run live and can spend tokens.",
         "flag": "--search-root-cause"
       },
       {
@@ -4844,7 +4844,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "certify",
         "label": "--certify",
         "type": "toggle",
-        "hint": "Also emit a signed determinism certificate (ReplayAttestation, ADR-0094 B): BIT_EXACT | BOUNDED_EQUIVALENT | NON_DETERMINISTIC",
+        "hint": "Also emit a signed determinism certificate (ReplayAttestation, ADR-0094 B). It claims BIT_EXACT or BOUNDED_EQUIVALENT only for a measured comparison, which this command does not run, so it signs NON_DETERMINISTIC with the reasons",
         "flag": "--certify"
       },
       {
@@ -11781,7 +11781,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "require-faithful",
         "label": "--require-faithful",
         "type": "toggle",
-        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), the files it wrote and the call sequence, with no divergence and no live call that replay can observe -- and exit 0 when it is, even for a faithful replay of a run that failed. A replay refused before it ran keeps its refusal code.",
+        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. A replay refused before it ran keeps its refusal code.",
         "flag": "--require-faithful"
       },
       {
@@ -12518,6 +12518,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output file (default: stdout)",
         "flag": "--output"
+      },
+      {
+        "key": "stored",
+        "label": "--stored",
+        "type": "toggle",
+        "hint": "json only: the record as compiled, marked presentation=stored-not-a-statement-of-support",
+        "flag": "--stored"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -12718,7 +12725,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "determinism",
         "label": "--determinism",
         "type": "text",
-        "hint": "Declared determinism class: bitwise|statistical|nondeterministic|undeclared.",
+        "hint": "Determinism class, declared by the operator and not measured: bitwise|statistical|nondeterministic|undeclared.",
         "flag": "--determinism",
         "defaultValue": "undeclared"
       },

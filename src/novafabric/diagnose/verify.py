@@ -23,15 +23,17 @@ corrected model-call queue. Tool/span/run hypotheses are honestly reported as
 not auto-intervenable — a tool-stream substitution never reaches the mocked
 re-execution queue, so any verdict for them would be fabricated evidence.
 
-Fidelity bound (ADR-0086, stated honestly): the counterfactual runs zero-token
-under mocked semantics — the verdict tests control-flow and downstream handling
-of the recorded run, not fresh model behavior.
+Fidelity bound (ADR-0086, stated honestly): the counterfactual answers model
+calls on the supported SDK surfaces from the recorded run; tools and calls on any
+other surface run live (ADR-0300), so it can spend tokens and cause side effects.
+The verdict tests control-flow and downstream handling of the recorded run, not
+fresh model behavior.
 
 This module also implements the **counterfactual root-cause search** (ADR-0101
 §NF-018): given a failed capsule, sweep the NF-019 causal-root candidates — in
 their existing shallowest/earliest-first rank order, which is exactly the
 pruning the ADR calls for over a naive linear sweep of every step — running a
-bounded number of zero-token mocked intervention replays until one flips the
+bounded number of intervention replays until one flips the
 outcome. The first confirmed flip is the decisive root cause, recorded with its
 counterfactual evidence; every attempt (confirmed, refuted, or honestly
 unmappable) is kept on the search record so the search is itself auditable.
@@ -62,9 +64,10 @@ from novafabric.diagnose.causal_graph import causal_root_candidates
 _FAILURE_STATUSES = {"failure", "failed", "error"}
 
 _FIDELITY_NOTE = (
-    "Counterfactual replay runs zero-token under mocked semantics (ADR-0086); "
-    "the verdict tests control-flow and downstream handling, not fresh model "
-    "behavior (ADR-0101)."
+    "Counterfactual replay answers model calls on the supported SDK surfaces "
+    "from the recorded run (ADR-0086); tools and calls on any other surface run "
+    "live, so it can spend tokens and cause side effects. The verdict tests "
+    "control-flow and downstream handling, not fresh model behavior (ADR-0101)."
 )
 
 #: NF-018 search bounds — a fixed default plus a hard ceiling so a caller-supplied
@@ -389,7 +392,7 @@ def search_root_cause(
     Sweeps the NF-019 causal-root candidates (:func:`causal_root_candidates`) in
     their existing shallowest/earliest-first rank order — the pruning ADR-0101
     calls for over a naive linear sweep of every step — driving a bounded number
-    of zero-token mocked intervention replays (:func:`_verify_step`, the same
+    of intervention replays (:func:`_verify_step`, the same
     machinery :func:`verify_hypothesis` uses) until one flips the outcome. The
     search is capped at *max_interventions* (clamped to
     ``[1, _MAX_INTERVENTIONS_CEILING]``) replays so a pathological capsule with

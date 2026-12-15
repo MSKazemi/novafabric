@@ -11,8 +11,10 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
+from _fidelity_blocks import agreeing_rows
 from jsonschema import Draft202012Validator
 
 from novafabric.safetycase.compiler import SafetyCaseCompiler
@@ -84,7 +86,7 @@ def _completeness(cap: Path) -> None:
 
 
 class TestSupportedAndContested:
-    def test_exact_replay_is_supported_and_deductive(
+    def test_a_replay_with_its_comparison_is_supported(
         self, tmp_path: Path, schema_validator
     ) -> None:
         cap = _capsule(tmp_path)
@@ -97,9 +99,9 @@ class TestSupportedAndContested:
         record_claim = case.get_claim("C-record-integrity")
         assert record_claim is not None
         assert record_claim.backing_state is BackingState.SUPPORTED
-        # the replay strategy is deductive for an exact match
+        # a mocked-replay fidelity comparison is inductive support, never deductive
         arg = next(n for n in case.nodes if getattr(n, "id", None) == "A-replay")
-        assert arg.inference_type is InferenceType.DEDUCTIVE
+        assert arg.inference_type is InferenceType.INDUCTIVE
 
     def test_low_kappa_forces_contested(self, tmp_path: Path) -> None:
         cap = _capsule(tmp_path)
@@ -199,7 +201,7 @@ class TestMismatchReplay:
 
     def test_semantic_match_is_inductive(self, tmp_path: Path) -> None:
         cap = _capsule(tmp_path)
-        pub = write_replay(cap, tmp_path / "keys", match="semantic-match", mode="semantic")
+        pub = write_replay(cap, tmp_path / "keys", match="semantic-match", mode="mocked")
         case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "clymer-generic-v0")
         arg = next(n for n in case.nodes if getattr(n, "id", None) == "A-replay")
         assert arg.inference_type is InferenceType.INDUCTIVE
@@ -207,6 +209,122 @@ class TestMismatchReplay:
         assert rec is not None
         # semantic-match still supports (weaker inference), not contested
         assert rec.backing_state is BackingState.SUPPORTED
+
+
+class TestNotComparedReplay:
+    def test_a_replay_that_compared_nothing_neither_supports_nor_contests(
+        self, tmp_path: Path
+    ) -> None:
+        cap = _capsule(tmp_path)
+        pub = write_replay(cap, tmp_path / "keys", match="not-compared", mode="exact")
+        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "eu-ai-act-annex-iv-v0")
+        rec = case.get_claim("C-annex-iv-13")
+        assert rec is not None
+        assert rec.backing_state is BackingState.UNKNOWN
+
+
+def _real_faithful_block_rows() -> dict[str, Any]:
+    from _fidelity_blocks import real_faithful_block
+
+    from novafabric.evidence.reperformance import _fidelity_facet
+    from novafabric.replay._result import ReplayResult
+
+    result = ReplayResult(
+        replay_id="r", replay_of_run_id="x", mode="mocked", status="success",
+        start_time="t", end_time="t", duration_ms=1, policy_flags_used=[], env_warnings=[],
+        fidelity=real_faithful_block(),
+    )
+    facet = _fidelity_facet(result)
+    assert facet is not None
+    return facet
+
+
+class TestLegacyMatchWithoutComparison:
+    """A signed ``exact`` / ``semantic-match`` with no comparison behind it is readable but
+    is not equivalence support: the gate is here, not at signature verification."""
+
+    @staticmethod
+    def _state(tmp_path: Path, **kw: Any) -> tuple[BackingState, Any]:
+        cap = _capsule(tmp_path)
+        pub = write_replay(cap, tmp_path / "keys", **kw)
+        case = SafetyCaseCompiler(replay_public_keys=[pub]).build(cap, "eu-ai-act-annex-iv-v0")
+        rec = case.get_claim("C-annex-iv-13")
+        assert rec is not None
+        return rec.backing_state, case
+
+    def test_signed_exact_is_not_support(self, tmp_path: Path) -> None:
+        state, case = self._state(tmp_path, match="exact", mode="exact")
+        assert state is BackingState.UNKNOWN
+        root = case.get_claim(case.top_claim_id)
+        assert root is not None
+        assert root.backing_state is not BackingState.SUPPORTED
+
+    @pytest.mark.parametrize("mode", ["exact", "forensic", "semantic", "intervention"])
+    def test_semantic_match_from_a_mode_that_compares_nothing_is_not_support(
+        self, tmp_path: Path, mode: str
+    ) -> None:
+        state, _ = self._state(tmp_path, match="semantic-match", mode=mode)
+        assert state is BackingState.UNKNOWN
+
+    def test_mocked_semantic_match_without_a_fidelity_block_is_not_support(
+        self, tmp_path: Path
+    ) -> None:
+        state, _ = self._state(tmp_path, match="semantic-match", mode="mocked", fidelity=None)
+        assert state is BackingState.UNKNOWN
+
+    @pytest.mark.parametrize(
+        "fidelity",
+        [
+            {"verdict": "faithful", "checks": []},
+            {"verdict": "faithful", "checks": [["exit_code", True, 0, 0]]},
+            {**agreeing_rows(), "checks": agreeing_rows()["checks"][1:]},
+            {"verdict": "faithful"},
+            "faithful",
+        ],
+    )
+    def test_a_fidelity_block_that_does_not_show_agreement_is_not_support(
+        self, tmp_path: Path, fidelity: Any
+    ) -> None:
+        state, _ = self._state(
+            tmp_path, match="semantic-match", mode="mocked", fidelity=fidelity
+        )
+        assert state is BackingState.UNKNOWN
+
+    @pytest.mark.parametrize(
+        "fidelity",
+        [
+            {"verdict": "faithful", "checks": [["stdout_normalized_sha256", False, "a", "b"]]},
+            {"verdict": "diverged", "checks": agreeing_rows()["checks"]},
+        ],
+    )
+    def test_a_fidelity_block_that_shows_a_difference_contests(
+        self, tmp_path: Path, fidelity: Any
+    ) -> None:
+        state, _ = self._state(
+            tmp_path, match="semantic-match", mode="mocked", fidelity=fidelity
+        )
+        assert state is BackingState.CONTESTED
+
+    def test_a_faithful_block_as_a_replay_emits_it_is_support(self, tmp_path: Path) -> None:
+        # null checks (unrecorded file effects, tool-result echo) and an advisory difference
+        # do not stop a faithful verdict, so they do not stop the record counting
+        state, _ = self._state(
+            tmp_path,
+            match="semantic-match",
+            mode="mocked",
+            fidelity=_real_faithful_block_rows(),
+        )
+        assert state is BackingState.SUPPORTED
+
+    def test_bit_exact_class_string_in_the_predicate_is_not_support(self, tmp_path: Path) -> None:
+        state, _ = self._state(
+            tmp_path, match="not-compared", mode="exact", determinism_class="BIT_EXACT"
+        )
+        assert state is BackingState.UNKNOWN
+
+    def test_mismatch_still_contests(self, tmp_path: Path) -> None:
+        state, _ = self._state(tmp_path, match="mismatch", mode="mocked")
+        assert state is BackingState.CONTESTED
 
 
 class TestResidualRiskHonesty:

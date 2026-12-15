@@ -13,15 +13,18 @@ import json
 from pathlib import Path
 
 import pytest
+from _measured_pair import ORIGINAL_RUN_ID, capsule_hash, capsule_pair
 from jsonschema import Draft202012Validator
 
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.evidence.intoto import dsse_verify
+from novafabric.evidence.measured_outcome import measure_comparison
 from novafabric.evidence.replay_attestation import (
     REPLAY_ATTESTATION_PREDICATE_TYPE,
     BoundedEquivalence,
     InputAuthorization,
     LedgerRef,
+    MeasuredComparison,
     PinnedBlock,
     PinnedEnv,
     PinnedModel,
@@ -150,6 +153,9 @@ def test_classify_best_effort_lock_precludes_bit_exact() -> None:
 # --- model / schema ----------------------------------------------------------
 
 
+_DIGEST = "f1d2d2f924e986ac86fdf7b36c94bcdf32beec15" + "0" * 24  # 64 hex
+
+
 def _attestation(determinism_class: str = "BIT_EXACT", **extra) -> ReplayAttestation:
     pinned = _underpinned() if determinism_class == "NON_DETERMINISTIC" else _fully_pinned()
     kwargs = {
@@ -157,11 +163,16 @@ def _attestation(determinism_class: str = "BIT_EXACT", **extra) -> ReplayAttesta
         "capsule_hash": "sha256:" + "9d" * 32,
         "replayed_at": "2026-06-19T11:00:00Z",
         "replay_mode": "exact",
-        "outcome_digest": "f1d2d2f924e986ac86fdf7b36c94bcdf32beec15",
+        "outcome_digest": _DIGEST,
         "match": "exact",
         "determinism_class": determinism_class,
         "pinned": pinned,
     }
+    if determinism_class == "BIT_EXACT":
+        # BIT_EXACT is signed only with the measured pair behind it.
+        kwargs["comparison"] = MeasuredComparison(
+            original_outcome_digest=_DIGEST, replay_outcome_digest=_DIGEST, executed=True
+        )
     kwargs.update(extra)
     return ReplayAttestation(**kwargs)
 
@@ -204,12 +215,24 @@ def test_ledger_ref_links_checkpoint(schema_validator: Draft202012Validator) -> 
 # --- signed certificate ------------------------------------------------------
 
 
+def _signable_bit_exact(tmp_path: Path) -> tuple[ReplayAttestation, Path, Path]:
+    """A BIT_EXACT certificate over capsules that really produce its comparison."""
+    original, replay = capsule_pair(tmp_path)
+    att = _attestation(
+        "BIT_EXACT",
+        run_id=ORIGINAL_RUN_ID,
+        capsule_hash=capsule_hash(original),
+        comparison=measure_comparison(original, replay),
+    )
+    return att, original, replay
+
+
 def test_attest_replay_produces_verifiable_envelope(
-    signer: LocalSigner, schema_validator: Draft202012Validator
+    tmp_path: Path, signer: LocalSigner, schema_validator: Draft202012Validator
 ) -> None:
-    att = _attestation("BIT_EXACT")
+    att, original, replay = _signable_bit_exact(tmp_path)
     schema_validator.validate(att.to_record())
-    envelope = attest_replay(att, signer)
+    envelope = attest_replay(att, signer, original_capsule=original, replay_capsule=replay)
 
     def verify_fn(pae: bytes, sig: bytes) -> bool:
         return verify_with_pem(signer.public_pem, pae, sig)
@@ -219,11 +242,11 @@ def test_attest_replay_produces_verifiable_envelope(
     assert statement["predicate"]["determinism_class"] == "BIT_EXACT"
 
 
-def test_attest_replay_tamper_rejected(signer: LocalSigner) -> None:
+def test_attest_replay_tamper_rejected(tmp_path: Path, signer: LocalSigner) -> None:
     import base64
 
-    att = _attestation("BIT_EXACT")
-    envelope = attest_replay(att, signer)
+    att, original, replay = _signable_bit_exact(tmp_path)
+    envelope = attest_replay(att, signer, original_capsule=original, replay_capsule=replay)
     tampered = json.loads(base64.b64decode(envelope["payload"]).decode())
     tampered["predicate"]["determinism_class"] = "NON_DETERMINISTIC"
     envelope["payload"] = base64.b64encode(

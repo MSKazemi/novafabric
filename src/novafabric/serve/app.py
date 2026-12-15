@@ -4772,6 +4772,23 @@ def create_app(
         except ValueError as exc:  # pydantic.ValidationError: the caller's input
             raise HTTPException(status_code=422, detail=f"invalid policy input: {exc}")
 
+        resource = policy_input.resource
+        if (
+            policy_input.action == "replay_attestation"
+            and policy_source is None
+            and (resource.replay_evidence is not None or resource.replay_exception is not None)
+        ):
+            # The gate allows an equivalence claim on verification facts. A caller typing
+            # them would be asserting their own evidence; the gate builds them from the
+            # signed artifacts (novafabric.evidence.replay_gate), so this route refuses them.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "replay_evidence and replay_exception are computed from the signed "
+                    "artifacts, not supplied by a caller"
+                ),
+            )
+
         try:
             engine = OpaEngine(timeout_s=_POLICY_OPA_TIMEOUT_S)
             decision = await asyncio.to_thread(

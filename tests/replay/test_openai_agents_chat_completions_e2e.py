@@ -21,6 +21,7 @@ from typing import Any
 import jsonschema
 import pytest
 import yaml
+from _fidelity_asserts import assert_only_a_served_tools_file_is_uncompared
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -161,4 +162,4 @@ def test_strict_mocked_replay_serves_a_chat_completions_model_agent(
     assert contract["divergences"] == []
     assert result["tool_calls_mocked"] == 1 and result["tool_calls_live"] == 0
     assert env.side_effects == [], "the recorded tool ran again"
-    assert result["fidelity"]["verdict"] == "faithful", result["fidelity"]
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])

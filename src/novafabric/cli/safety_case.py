@@ -23,9 +23,14 @@ from novafabric.compliance.export.safety_case import render_safety_case
 from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
 from novafabric.safetycase.models import SafetyCase
 from novafabric.safetycase.templates import KNOWN_TEMPLATE_IDS, TemplateError
-from novafabric.safetycase.verifier import verify_exit_code, verify_safety_case
+from novafabric.safetycase.verifier import (
+    unchecked_replay_claims,
+    verify_exit_code,
+    verify_safety_case,
+)
 
 console = Console()
+err_console = Console(stderr=True)
 
 safety_case_app = typer.Typer(
     help=(
@@ -180,7 +185,10 @@ def verify_cmd(
 
     Exit codes: 0 OK; 1 the capsule or case file is missing, unreadable or not a
     safety case; 3 case_hash mismatch; 4 artifact failure; 5 I1 violation;
-    6 the case describes another capsule (or the capsule changed since).
+    6 the case describes another capsule (or the capsule changed since);
+    7 the case is intact but holds a replay claim its attestation no longer backs
+    (stale, not tampered: it was compiled before replay claims were checked against
+    the comparison evidence; rebuild it).
 
     \b
     Examples:
@@ -207,6 +215,16 @@ def export_cmd(
         ExportFormat, typer.Option("--format", help="Output format")
     ] = ExportFormat.markdown,
     output: _OutOpt = None,
+    stored: Annotated[
+        bool,
+        typer.Option(
+            "--stored",
+            help=(
+                "json only: the record as compiled, marked "
+                "presentation=stored-not-a-statement-of-support"
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Render a safety case as JSON, Markdown, an EU AI Act Annex IV section, or a
     NIST AI RMF report.
@@ -221,8 +239,19 @@ def export_cmd(
       nova safety-case export safety-case.json --format nist-rmf
       nova safety-case export safety-case.json --format json -o case.json
     """
+    if stored and fmt is not ExportFormat.json:
+        console.print("[red]--stored applies to --format json only.[/red]")
+        raise typer.Exit(code=2)
     case = _load_case(case_file)
-    rendered = render_safety_case(case, fmt.value)
+    stale = unchecked_replay_claims(case)
+    if stale:
+        shown = "as compiled (--stored)" if stored else "as UNKNOWN"
+        err_console.print(
+            f"[yellow]Stale replay claim(s): {', '.join(sorted(stale))}.[/yellow] "
+            "This case was compiled before replay claims were checked against the "
+            f"comparison evidence; the export shows them {shown}. Rebuild the case."
+        )
+    rendered = render_safety_case(case, fmt.value, stored=stored)
     if output:
         output.write_text(rendered + "\n")
         console.print(f"[green]✓[/green] Exported {fmt.value} → {output}")

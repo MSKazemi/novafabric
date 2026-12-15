@@ -20,11 +20,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _fidelity_blocks import agreeing_rows, bound
 
-from novafabric.evidence.reperformance import (
-    ReperformanceAttestation,
-    sign_reperformance,
-)
+from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.evidence.reperformance import REPERFORMANCE_PREDICATE_TYPE
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.safetycase.compiler import DEFAULT_PASS_THRESHOLD, SafetyCaseCompiler
 from novafabric.safetycase.models import BackingState, Evidence
@@ -143,20 +142,40 @@ def test_a_seal_that_does_not_verify_is_contested(tmp_path: Path) -> None:
 # ----------------------------------------------------------------- replay
 
 
-def _signed_replay(cap: Path, key_dir: Path, capsule_hash: str | None = None) -> Path:
+def _signed_replay(
+    cap: Path,
+    key_dir: Path,
+    capsule_hash: str | None = None,
+    *,
+    legacy_exact: bool = False,
+) -> Path:
+    """A signed record: a faithful mocked comparison, or (``legacy_exact``) a record signed by
+    an earlier version that claims ``exact`` with no comparison (the library no longer signs one,
+    so the envelope is built directly)."""
     priv, pub = generate_keypair(key_dir)
-    attestation = ReperformanceAttestation(
-        run_id=RUN,
-        capsule_hash=capsule_hash
+    predicate = {
+        "schema_version": "0.1.0",
+        "run_id": RUN,
+        "capsule_hash": capsule_hash
         or hashlib.sha256((cap / "capsule.yaml").read_bytes()).hexdigest(),
-        replayed_at="2026-10-24T00:00:00Z",
-        replay_mode="exact",
-        outcome_digest="d" * 64,
-        match="exact",
-        replayer={"name": "novafabric", "version": "test"},
+        "replayed_at": "2026-10-24T00:00:00Z",
+        "replay_mode": "exact" if legacy_exact else "mocked",
+        "outcome_digest": "d" * 64,
+        "match": "exact" if legacy_exact else "semantic-match",
+        "replayer": {"name": "novafabric", "version": "test"},
+    }
+    if not legacy_exact:
+        predicate["fidelity"] = bound(
+            agreeing_rows(), run_id=RUN, capsule_hash=str(predicate["capsule_hash"])
+        )
+    statement = make_intoto_statement(
+        predicate_type=REPERFORMANCE_PREDICATE_TYPE,
+        subject_name=f"run-capsule/{RUN}",
+        subject_sha256=predicate["capsule_hash"],
+        predicate=predicate,
     )
     _write(cap / "attestations" / "reperformance.json",
-           sign_reperformance(attestation, LocalSigner(priv)))
+           dsse_sign(statement, LocalSigner(priv)))
     return pub
 
 
@@ -177,6 +196,16 @@ def test_a_replay_signed_by_the_trusted_key_is_supported(tmp_path: Path) -> None
     pub = _signed_replay(cap, tmp_path / "k")
     resolved = _resolve(cap, "replay_attestation", replay_public_keys=[pub.read_bytes()])
     assert resolved.state is BackingState.SUPPORTED
+
+
+def test_a_legacy_exact_replay_signed_by_the_trusted_key_is_not_support(tmp_path: Path) -> None:
+    """The signature verifies and the record is read, but an ``exact`` with no comparison is no
+    equivalence evidence: the gate is the resolver, not signature verification."""
+    cap = _capsule(tmp_path)
+    pub = _signed_replay(cap, tmp_path / "k", legacy_exact=True)
+    resolved = _resolve(cap, "replay_attestation", replay_public_keys=[pub.read_bytes()])
+    assert resolved.state is BackingState.UNKNOWN
+    assert resolved.inference_override is None
 
 
 def test_a_replay_signed_by_another_key_is_unknown(tmp_path: Path) -> None:

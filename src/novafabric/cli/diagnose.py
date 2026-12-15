@@ -85,9 +85,10 @@ def diagnose_cmd(
             help=(
                 "Experimental (ADR-0101 NF-018): search for the earliest step "
                 "whose correction flips the outcome (failure -> success). Sweeps "
-                "the NF-019 causal-root candidates with bounded, zero-token "
+                "the NF-019 causal-root candidates with a bounded number of "
                 "intervention replays until one confirms; every attempt is "
-                "recorded, so the search itself is auditable."
+                "recorded, so the search itself is auditable. Each replay runs "
+                "your command: tools run live and can spend tokens."
             ),
         ),
     ] = False,
@@ -112,13 +113,15 @@ def diagnose_cmd(
 
     With --intervene (experimental, ADR-0101 NF-017) the top hypothesis is
     additionally tested: an InterventionSpec is auto-synthesized, the capsule is
-    replayed counterfactually under mocked semantics (ADR-0086, zero-token), and
-    the verdict records whether the intervention flipped the outcome —
-    evidence-based, never guessed.
+    replayed counterfactually (ADR-0086), and the verdict records whether the
+    intervention flipped the outcome — evidence-based, never guessed. The replay
+    answers model calls on the supported SDK surfaces from the recorded run;
+    tools and calls on any other surface run live, so it can spend tokens and
+    cause side effects.
 
     With --search-root-cause (experimental, ADR-0101 NF-018) the search widens:
     the NF-019 causal-root candidates are swept, earliest/shallowest-ranked
-    first, with a bounded number of zero-token intervention replays, until one
+    first, with a bounded number of intervention replays, until one
     confirms an outcome flip — the decisive root cause, replay-proven rather
     than merely ranked.
 

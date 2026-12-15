@@ -80,7 +80,9 @@ Use something else if:
   (`grpcio`; `httpx.AsyncClient` on a `uvloop` event loop), a Unix socket, UDP sent without
   `connect` or a DNS lookup is not counted and can leave the verdict `faithful`. `--hermetic`
   (experimental, Linux) runs the replay without network access. A non-Python child process is not observed: the replay
-  reports it in `child_processes_unobserved`, and `--hermetic` contains it. MCP tool results, `record.tool` functions and the experimental Google
+  reports it in `child_processes_unobserved`, and `--hermetic` contains it. A capsule whose command is not a
+  Python interpreter or script (a shell, `uv run`) gets no `faithful` verdict, and neither does one
+  whose recorded file effects are not all compared (a served tool's file write is not repeated). MCP tool results, `record.tool` functions and the experimental Google
   ADK, OpenAI Agents SDK and LangChain / LangGraph tool seams are served too; every other
   tool runs live. Replay fidelity has not been independently evaluated; check it for your
   own workload (`nova replay --require-faithful`, experimental).

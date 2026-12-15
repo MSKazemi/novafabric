@@ -1008,8 +1008,6 @@ def _write_file_effects(
     as unchecked: the verdict does not cover them).
     """
     try:
-        from novafabric._paths import nova_home
-        from novafabric.audit._paths import resolve_audit_log_path
         from novafabric.capture.file_effects import (
             FILE_EFFECTS_REF,
             collect_file_effects,
@@ -1021,7 +1019,6 @@ def _write_file_effects(
             capsule_dir,
             cwd=cwd,
             home=Path.home(),
-            exclude=[nova_home(), resolve_audit_log_path()],
             # Another runner's paths name another filesystem: no record.
             digest=local,
         )

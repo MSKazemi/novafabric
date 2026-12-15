@@ -296,24 +296,39 @@ def test_a_workload_that_calls_nothing_is_unmeasured_not_a_faithful_replay(
     assert score.verdict == "unmeasured", score
 
 
-#: A file side effect at a path the recording never wrote (a per-run report file).
-_NEW_FILE_EACH_RUN = Scenario(
-    "S6b", "file side effect at a new path each run", ("model", "file_per_phase")
+#: A file side effect only the replay performs, at a path the recording never wrote.
+_REPLAY_ONLY_FILE = Scenario(
+    "S6b", "file side effect only the replay performs", ("model", "file_replay_only")
 )
+
+#: A new path each run (a timestamped report): the recorded one is never written again.
+_NEW_FILE_EACH_RUN = Scenario(
+    "S6d", "file side effect at a new path each run", ("model", "file_per_phase")
+)
+
+
+def test_a_file_under_a_new_name_each_run_is_not_compared(corpus: Corpus) -> None:
+    """Was read as ``faithful``: the recorded output was not judged because the replay
+    never wrote it. Under the strict contract a recorded file that was not compared
+    makes the verdict ``not_compared``."""
+    captured = corpus.harness.capture(_NEW_FILE_EACH_RUN, name="S6d-new-file")
+    score = corpus.harness.replay(captured, name="new-file")
+    assert score.replay.outside_writes == ["ledger.replay-new-file.txt"]
+    assert score.report["fidelity_verdict"] == "not_compared", score.report
 
 
 def test_replacing_the_oracles_with_the_report_flips_the_verdict(corpus: Corpus) -> None:
     """Harness mutation: scored from the report's own counters, the verdict changes.
 
-    Tied to a defect the report still has, on purpose: a replay that writes a file at a
-    path the recording never wrote. ``file_effects`` judges recorded paths only (a file
-    only the replay wrote is counted in its note, not judged), so the report says
-    faithful while the side-effect oracle sees the write. S5 (#52), S7 (#49) and S6 (file_effects) served
-    here until their fixes landed. When this is fixed, move the control to a case the
-    report still misses -- a harness whose oracles never disagree with the report
-    proves nothing.
+    Tied to a gap the report still has, on purpose: a replay that writes a file the
+    recording never wrote. That is advisory in the verdict (ADR-0321: listed in
+    ``file_writes_not_recorded``), so the report says faithful while the side-effect
+    oracle sees the write. S5, S7, S6 (file_effects) and a new file
+    name each run (now not_compared) served here until their fixes landed. When this is fixed, move
+    the control to a case the report still misses -- a harness whose oracles never
+    disagree with the report proves nothing.
     """
-    captured = corpus.harness.capture(_NEW_FILE_EACH_RUN, name="S6b-new-file")
+    captured = corpus.harness.capture(_REPLAY_ONLY_FILE, name="S6b-replay-only")
     score = corpus.harness.replay(captured, name="new-file")
     mutated = score_from_report_only(score)
     _record(corpus, "report-only:S6b", score, report_only=mutated)
@@ -330,3 +345,20 @@ def test_the_report_only_scorer_agrees_on_a_faithful_scenario(corpus: Corpus) ->
     """The mutation flips only where the report is wrong, not everywhere."""
     score = corpus.score("S1")
     assert score_from_report_only(score) == score.verdict == "faithful"
+
+
+def test_a_replay_that_starts_and_does_nothing_is_rejected_by_report_and_harness(
+    corpus: Corpus,
+) -> None:
+    """No live call and exit 0, and still nothing happened: a false positive must be refused.
+
+    The harness's start marker (written by the workload, read from no NovaFabric file) shows
+    the replayed program ran; the missing end marker shows it did none of its work.
+    """
+    captured = corpus.harness.capture(_CALLS_NOTHING, name="S0-early")
+    score = corpus.harness.replay(captured, extra={"FIDELITY_EXIT_EARLY": "1"}, name="early")
+    assert score.replay.started and not score.replay.finished
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "not_compared", score.report
+    assert score.verdict == "diverged"

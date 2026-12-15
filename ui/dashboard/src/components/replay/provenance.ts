@@ -2,10 +2,11 @@
  * Outcome provenance of a recorded replay (issue #269, second slice) — pure helpers.
  *
  * Everything here restates what `replay_result.yaml` and the replay capsule beside it
- * recorded; nothing is recomputed. The fidelity verdict is shown exactly as written
+ * recorded; nothing is recomputed. The fidelity verdict is shown as written
  * (`faithful`, `diverged`, `failed`, `not_compared` — docs/architecture/replay-modes.md
- * "Fidelity verdict"). A result without a verdict has none: it is never shown as
- * faithful. A faithful verdict is shown as a full pass only when the result also says
+ * "Fidelity verdict"), with one exception: `faithful` without every required
+ * comparison is shown as `not_compared`. A result without a verdict has none: it is
+ * never shown as faithful. A faithful verdict is shown as a full pass only when the result also says
  * calls were served and reports nothing not served or not observed; otherwise it keeps
  * its label and gets a caveat naming what the result reports beside it.
  *
@@ -27,7 +28,7 @@ const VERDICTS: Record<string, { tone: BadgeTone; meaning: string }> = {
   faithful: {
     tone: 'success',
     meaning:
-      'no check that decides the verdict was recorded as unequal or left uncompared (the checks are listed below). It does not show that nothing reached the network: replay observes only IPv4/IPv6 connect() calls on Python sockets.',
+      'no check that decides the verdict differs and every required comparison was made (the checks are listed below): exit code, output, every recorded file effect or a complete record listing none, an observed replayed program, and that something beyond the exit code was compared. It does not show that nothing reached the network: replay observes only IPv4/IPv6 connect() calls on Python sockets.',
   },
   diverged: {
     tone: 'danger',
@@ -41,9 +42,28 @@ const VERDICTS: Record<string, { tone: BadgeTone; meaning: string }> = {
   not_compared: {
     tone: 'pending',
     meaning:
-      'a required check (exit code, normalised stdout, file effects) could not be computed, so the outcome was not judged.',
+      'a required check (exit code, normalised stdout, file effects, observation of the replayed program, something beyond the exit code to compare) could not be computed, so the outcome was not judged.',
   },
 };
+
+/** The checks `faithful` needs; mirrors `REQUIRED_CHECKS` in replay/_fidelity.py. */
+const REQUIRED_CHECKS = [
+  'exit_code', 'stdout_normalized_sha256', 'file_effects', 'observation', 'outcome_evidence',
+] as const;
+
+/**
+ * The required comparisons a result file saying `faithful` does not record as made:
+ * no passing check, or recorded files left uncompared (an earlier release wrote such
+ * results). Empty for any other verdict.
+ */
+export function missingComparisons(replay: RecordedReplay): string[] {
+  if (replay.fidelity?.verdict !== 'faithful') return [];
+  const checks: unknown = replay.fidelity.checks;
+  const listed = Array.isArray(checks) ? checks : [];
+  return REQUIRED_CHECKS.filter(
+    name => !listed.some(c => c?.name === name && c.equal === true && !c.uncompared_files),
+  );
+}
 
 /** The recorded counters, or an empty map when the response carries none. */
 export function countsOf(replay: RecordedReplay): Record<string, number | null> {
@@ -58,8 +78,10 @@ export function callsOf(replay: RecordedReplay): ReplayCallProvenance[] {
 }
 
 /**
- * How to show *replay*'s verdict. No verdict, or an unknown one, is never success, and
- * a faithful verdict with any caveat (see {@link faithfulCaveats}) is not shown as a pass.
+ * How to show *replay*'s verdict. No verdict, or an unknown one, is never success. A
+ * result file saying faithful without every required comparison is shown as
+ * not_compared, and a faithful verdict with any caveat (see {@link faithfulCaveats})
+ * is not shown as a pass.
  */
 export function verdictView(replay: RecordedReplay): VerdictView {
   const verdict = replay.fidelity?.verdict;
@@ -76,6 +98,14 @@ export function verdictView(replay: RecordedReplay): VerdictView {
   const known = VERDICTS[verdict];
   if (!known) {
     return { label: verdict, tone: 'neutral', meaning: 'Unrecognised verdict, shown as recorded.' };
+  }
+  const missing = missingComparisons(replay);
+  if (missing.length > 0) {
+    return {
+      label: 'not_compared',
+      tone: 'pending',
+      meaning: `the result file says faithful, written under an earlier rule, but it does not record these required comparisons as made: ${missing.join(', ')}. Replay again for a verdict under the current rule.`,
+    };
   }
   const tone = verdict === 'faithful' && faithfulCaveats(replay).length > 0 ? 'pending' : known.tone;
   return { label: verdict, tone, meaning: known.meaning };
@@ -96,7 +126,11 @@ export function servedCount(replay: RecordedReplay): number | null {
  *
  * - the result does not record how many calls were served (no counters, no call rows);
  * - it records that none was served (the verdict then rests on the outcome checks);
- * - it records calls not served or not observed (named, with their counts).
+ * - it records calls not served or not observed (named, with their counts);
+ * - it records no `observation` check: it does not show that the replayed program was
+ *   observed at all (a result written by an earlier release, for one);
+ * - it lists a comparison in `unchecked`: the verdict does not cover it;
+ * - it counts recorded files holding content that were not compared.
  */
 export function faithfulCaveats(replay: RecordedReplay): string[] {
   if (replay.fidelity?.verdict !== 'faithful') return [];
@@ -108,14 +142,40 @@ export function faithfulCaveats(replay: RecordedReplay): string[] {
   if (served === null && rowsServed === null) {
     caveats.push('Served count not recorded: this result does not say whether any recorded call was served, so the verdict cannot be read as covering any call.');
   } else if (served === 0 || (served === null && rowsServed === 0)) {
-    caveats.push('This replay served no recorded model or tool call, so the verdict covers only the process outcome (exit code, output, file effects) — not any call.');
+    const outcome = uncheckedOf(replay).includes('file_effects') ? 'exit code, output' : 'exit code, output, file effects';
+    caveats.push(`This replay served no recorded model or tool call, so the verdict covers only the process outcome (${outcome}) — not any call.`);
   }
   const nonZero = notServedRows(replay).filter(r => r.value > 0);
   if (nonZero.length > 0) {
     const named = nonZero.map(r => `${r.value} ${r.label}`).join('; ');
     caveats.push(`The result also records calls not served or not observed (${named}). The verdict is shown as recorded; read these counts before relying on it.`);
   }
+  const checks: unknown = replay.fidelity.checks;
+  if (!Array.isArray(checks) || !checks.some(c => c?.name === 'observation' && c.equal === true)) {
+    caveats.push('This result does not record that the replayed program was observed (no passing observation check, as in results written by an earlier release), so its verdict may rest only on no live call having been counted.');
+  }
+  const unchecked = uncheckedOf(replay);
+  if (unchecked.length > 0) {
+    caveats.push(`Not compared: ${unchecked.join(', ')}. The result holds nothing to compare for it, so the verdict does not cover it.`);
+  }
+  const files = uncomparedFiles(replay);
+  if (files > 0) {
+    caveats.push(`Not compared: ${files} recorded file(s) holding content. The replay did not write them again, so the verdict does not cover them.`);
+  }
   return caveats;
+}
+
+/** Recorded files holding content that a check says it did not compare. */
+export function uncomparedFiles(replay: RecordedReplay): number {
+  const checks: unknown = replay.fidelity?.checks;
+  if (!Array.isArray(checks)) return 0;
+  return checks.reduce((n: number, c) => n + (typeof c?.uncompared_files === 'number' ? c.uncompared_files : 0), 0);
+}
+
+/** The comparisons the result lists in `fidelity.unchecked`; empty when it lists none. */
+export function uncheckedOf(replay: RecordedReplay): string[] {
+  const names: unknown = replay.fidelity?.unchecked;
+  return Array.isArray(names) ? names.map(String) : [];
 }
 
 export interface ProvenanceLabel {

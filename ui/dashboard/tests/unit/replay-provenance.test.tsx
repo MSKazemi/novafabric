@@ -9,6 +9,8 @@
  * - A `faithful` verdict keeps its label but is not shown as a pass, and carries a caveat,
  *   when the result served no call, does not record a served count, or records calls not
  *   served or not observed (named with their counts).
+ * - A `faithful` verdict recorded without an `observation` check (an earlier release, or a
+ *   response with no check list) says so and is not shown as a pass.
  * - A response without `counts`, `calls` or check lists renders instead of crashing.
  * - Directories the server did not scan turn "none recorded" into "may not be listed".
  * - Each call is labelled served from the capsule / ran live / refused / unmatched, and
@@ -29,6 +31,14 @@ import {
   faithfulCaveats,
 } from '@/components/replay/provenance';
 import type { RecordedReplay, ReplayCallProvenance, ReplayabilityView, RunSummary } from '@/lib/api';
+
+/** The required checks a current result records beside a `faithful` verdict. */
+const OBSERVED = [
+  'exit_code', 'stdout_normalized_sha256', 'file_effects', 'observation', 'outcome_evidence',
+].map(name => ({ name, equal: true as boolean | null }));
+/** The same, with one required check replaced. */
+const without = (name: string, check?: Record<string, unknown>) =>
+  [...OBSERVED.filter(c => c.name !== name), ...(check ? [{ name, ...check }] : [])] as typeof OBSERVED;
 
 function call(overrides: Partial<ReplayCallProvenance> = {}): ReplayCallProvenance {
   return {
@@ -82,9 +92,9 @@ function view(replays: RecordedReplay[] | undefined, overrides: Partial<Replayab
 describe('verdictView', () => {
   it('shows each recorded verdict verbatim', () => {
     for (const v of ['faithful', 'diverged', 'failed', 'not_compared']) {
-      expect(verdictView(replay({ fidelity: { verdict: v } })).label).toBe(v);
+      expect(verdictView(replay({ fidelity: { verdict: v, checks: OBSERVED } })).label).toBe(v);
     }
-    expect(verdictView(replay({ fidelity: { verdict: 'faithful' }, counts: { model_calls_mocked: 1, tool_calls_mocked: 0 } })).tone).toBe('success');
+    expect(verdictView(replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: { model_calls_mocked: 1, tool_calls_mocked: 0 } })).tone).toBe('success');
     expect(verdictView(replay({ fidelity: { verdict: 'not_compared' } })).tone).toBe('pending');
     expect(verdictView(replay({ fidelity: { verdict: 'diverged' } })).tone).toBe('danger');
   });
@@ -111,13 +121,13 @@ const CLEAN = { model_calls_mocked: 1, tool_calls_mocked: 1, model_calls_live: 0
 
 describe('faithfulCaveats', () => {
   it('is a full pass only when calls were served and nothing else is reported', () => {
-    const r = replay({ fidelity: { verdict: 'faithful' }, counts: CLEAN });
+    const r = replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: CLEAN });
     expect(faithfulCaveats(r)).toEqual([]);
     expect(verdictView(r).tone).toBe('success');
   });
 
   it('flags a faithful verdict over a replay that served no call', () => {
-    const r = replay({ fidelity: { verdict: 'faithful' }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 }, calls: [] });
+    const r = replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 }, calls: [] });
     const caveats = faithfulCaveats(r);
     expect(caveats).toHaveLength(1);
     expect(caveats[0]).toMatch(/served no recorded model or tool call/);
@@ -128,7 +138,7 @@ describe('faithfulCaveats', () => {
 
   it('names every not-served or not-observed counter reported beside a faithful verdict', () => {
     // The default fixture: 1 model call ran live, 2 tool calls on unintercepted surfaces.
-    const r = replay({ fidelity: { verdict: 'faithful' } });
+    const r = replay({ fidelity: { verdict: 'faithful', checks: OBSERVED } });
     const caveats = faithfulCaveats(r);
     expect(caveats).toHaveLength(1);
     expect(caveats[0]).toMatch(/1 model calls ran live/);
@@ -139,16 +149,79 @@ describe('faithfulCaveats', () => {
   });
 
   it('says the served count is not recorded when neither counters nor call rows say', () => {
-    const r = replay({ fidelity: { verdict: 'faithful' }, counts: {}, calls: [], calls_state: 'absent' });
+    const r = replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: {}, calls: [], calls_state: 'absent' });
     expect(servedCount(r)).toBeNull();
     expect(faithfulCaveats(r)).toEqual([expect.stringMatching(/^Served count not recorded/)]);
     expect(verdictView(r).tone).toBe('pending');
   });
 
   it('falls back to the call rows when the counters are not reported', () => {
-    const r = replay({ fidelity: { verdict: 'faithful' }, counts: {}, calls: [call({ provenance: 'live', placeholder: 'live' })] });
+    const r = replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: {}, calls: [call({ provenance: 'live', placeholder: 'live' })] });
     expect(servedCount(r)).toBeNull();
     expect(faithfulCaveats(r)[0]).toMatch(/served no recorded model or tool call/);
+  });
+
+  it('says a faithful verdict recorded without an observation check lacks that evidence', () => {
+    for (const checks of [undefined, [], [{ name: 'exit_code', equal: true }], [{ name: 'observation', equal: null }]]) {
+      const r = replay({
+        fidelity: { verdict: 'faithful', checks },
+        counts: { model_calls_mocked: 1, tool_calls_mocked: 0 },
+      });
+      expect(faithfulCaveats(r)).toEqual([expect.stringMatching(/does not record that the replayed program was observed/)]);
+      expect(verdictView(r).tone).toBe('pending');
+      expect(verdictView(r).label).toBe('not_compared');
+    }
+  });
+
+  it('states what a faithful verdict needs, and what it does not show', () => {
+    const meaning = verdictView(replay({ fidelity: { verdict: 'faithful', checks: OBSERVED } })).meaning;
+    expect(meaning).toMatch(/something beyond the exit code was compared/);
+    expect(meaning).toMatch(/does not show that nothing reached the network/);
+  });
+
+  it('shows a result file that says faithful without every required comparison as not compared', () => {
+    for (const fidelity of [
+      { verdict: 'faithful', checks: without('file_effects', { equal: null }), unchecked: ['file_effects'] },
+      { verdict: 'faithful', checks: without('file_effects', { equal: true, uncompared_files: 1 }) },
+      { verdict: 'faithful', checks: without('outcome_evidence') },
+      { verdict: 'faithful', checks: without('file_effects') },
+    ]) {
+      const shown = verdictView(replay({ fidelity, counts: CLEAN }));
+      expect([shown.label, shown.tone]).toEqual(['not_compared', 'pending']);
+      expect(shown.meaning).toMatch(/result file says faithful/);
+      expect(shown.meaning).toMatch(/file_effects|outcome_evidence/);
+    }
+  });
+
+  it('keeps faithful when every required comparison was made', () => {
+    const shown = verdictView(replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: CLEAN }));
+    expect([shown.label, shown.tone]).toEqual(['faithful', 'success']);
+  });
+
+  it('does not claim an unchecked comparison for a replay that served no call', () => {
+    const r = replay({
+      fidelity: { verdict: 'faithful', checks: OBSERVED, unchecked: ['file_effects'] },
+      counts: { model_calls_mocked: 0, tool_calls_mocked: 0 },
+      calls: [],
+    });
+    const [served] = faithfulCaveats(r);
+    expect(served).toMatch(/exit code, output\)/);
+    expect(served).not.toMatch(/file effects/);
+  });
+
+  it('says faithful means every required comparison was made', () => {
+    const meaning = verdictView(replay({ fidelity: { verdict: 'faithful', checks: OBSERVED } })).meaning;
+    expect(meaning).toMatch(/every required comparison was made/);
+  });
+
+  it('lists an excluded temporary with its rule, and a verified absence of file effects', () => {
+    const checks = without('file_effects', {
+      equal: true, finding: 'no_file_effects',
+      excluded: [{ path: 'out.tmp', rule: 'moved_to_compared_file', to: 'out.txt' }],
+    });
+    render(<ReplayProvenance view={view([replay({ fidelity: { verdict: 'faithful', checks } })])} loading={false} capsuleRef="" />);
+    expect(screen.getByText(/no file effects recorded/)).toBeInTheDocument();
+    expect(screen.getByText(/out\.tmp \(moved_to_compared_file\)/)).toBeInTheDocument();
   });
 
   it('is empty for any verdict other than faithful', () => {
@@ -157,7 +230,7 @@ describe('faithfulCaveats', () => {
   });
 
   it('reads a response without counts or calls as not recorded, never crashing', () => {
-    const partial = { ...replay({ fidelity: { verdict: 'faithful' } }) } as Partial<RecordedReplay>;
+    const partial = { ...replay({ fidelity: { verdict: 'faithful', checks: OBSERVED } }) } as Partial<RecordedReplay>;
     delete partial.counts;
     delete partial.calls;
     const r = partial as RecordedReplay;
@@ -213,6 +286,18 @@ describe('ReplayProvenance', () => {
     expect(document.querySelectorAll('button')).toHaveLength(0);
   });
 
+  it('names what was not compared beside the verdict, also on a collapsed entry', () => {
+    const r = replay({
+      fidelity: { verdict: 'faithful', checks: without('file_effects', { equal: null }), unchecked: ['file_effects'] },
+      counts: CLEAN,
+    });
+    render(<ReplayProvenance view={view([r])} loading={false} capsuleRef="" />);
+    const summary = document.querySelector('summary')!;
+    expect(summary).toHaveTextContent('fidelity: not_compared');
+    expect(summary).not.toHaveTextContent('fidelity: faithful');
+    expect(summary).toHaveTextContent('not compared: file_effects');
+  });
+
   it('says when no replay is recorded and when the server does not report them', () => {
     const { rerender } = render(<ReplayProvenance view={view([])} loading={false} capsuleRef="" />);
     expect(screen.getByText(/No replay of this run has been recorded/)).toBeInTheDocument();
@@ -244,7 +329,7 @@ describe('ReplayProvenance', () => {
   });
 
   it('shows the zero-call caveat beside an unchanged faithful verdict', () => {
-    const r = replay({ fidelity: { verdict: 'faithful', checks: [] }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 }, calls: [] });
+    const r = replay({ fidelity: { verdict: 'faithful', checks: OBSERVED }, counts: { model_calls_mocked: 0, tool_calls_mocked: 0 }, calls: [] });
     render(<ReplayProvenance view={view([r])} loading={false} capsuleRef="" />);
     expect(screen.getByText('fidelity: faithful')).toBeInTheDocument();
     const notes = screen.getAllByRole('note');
@@ -283,13 +368,13 @@ describe('ReplayProvenance: partial responses and scan bounds', () => {
     delete partial.counts;
     delete partial.calls;
     render(<ReplayProvenance view={view([partial as RecordedReplay])} loading={false} capsuleRef="" />);
-    expect(screen.getByText('fidelity: faithful')).toBeInTheDocument();
+    expect(screen.getByText('fidelity: not_compared')).toBeInTheDocument();
     expect(screen.getByText('Not reported by this result.')).toBeInTheDocument();
     expect(screen.getByText('The replay capsule records no model or tool call.')).toBeInTheDocument();
   });
 
   it('names the counters beside a faithful verdict in the panel', () => {
-    render(<ReplayProvenance view={view([replay({ fidelity: { verdict: 'faithful', checks: [] } })])} loading={false} capsuleRef="" />);
+    render(<ReplayProvenance view={view([replay({ fidelity: { verdict: 'faithful', checks: OBSERVED } })])} loading={false} capsuleRef="" />);
     expect(screen.getByRole('note')).toHaveTextContent(/1 model calls ran live/);
   });
 

@@ -118,12 +118,16 @@ claims:
         claim_kind: compliance
         strategy:
           id: A-annex-iv-13
-          strategy: A replay check reported success.
+          strategy: A signed replay attestation of this capsule carries a measured comparison of the recorded and the replayed run.
           inference_type: deductive
           premises:
-            - A replay check reported success.
+            - "Eligibility alone is not enough: an exact-mode attestation records only that the run met exact-replay preconditions, and re-executes nothing."
+            - "Signature validity: the attestation verifies under a trusted key."
+            - "Evidence integrity: its subject digest is this capsule's capsule.yaml."
+            - "Measured execution equivalence: the record carries a complete comparison of the required checks from a mocked replay, bound to the original and the replay capsule."
           defeaters:
-            - Replay match is not exact or semantic.
+            - The attestation records only eligibility, or carries no complete comparison bound to these capsules.
+            - The attestation records a mismatch, or a comparison that diverged.
         binding_spec:
           accepts: [replay_attestation]
       - id: C-annex-iv-14
