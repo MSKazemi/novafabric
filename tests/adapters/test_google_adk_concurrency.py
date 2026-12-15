@@ -115,10 +115,8 @@ def test_concurrent_invocations_resolve_their_own_writer(tmp_path: Path) -> None
     """Work done inside each invocation — in its task and in a thread it
     starts — resolves that invocation's capsule writer.
 
-    Both invocations sample while **both** are live. Without the barriers the
-    first one (the hook owner) can finish first, and its teardown removes the
-    patch layer — ``Thread.start`` scope propagation included — before the
-    second samples; that degradation is documented and pinned separately below.
+    Both invocations sample while **both** are live; one outliving the other is
+    pinned separately below.
     """
     from novafabric.adapters.google_adk import NovaAdkPlugin
 
@@ -157,14 +155,11 @@ def test_concurrent_invocations_resolve_their_own_writer(tmp_path: Path) -> None
 
 
 @pytest.mark.usefixtures("_fast_finalise")
-def test_a_participant_outliving_the_owner_is_marked_truncated(tmp_path: Path) -> None:
-    """The documented degradation (ADR-0224 D3, ``scoped-truncated``).
+def test_a_participant_outliving_the_owner_keeps_its_capture(tmp_path: Path) -> None:
+    """ADR-0224 Amendment 6: the owner's release leaves the layer to the live capture.
 
-    When the hook owner finishes first, its teardown removes the patch layer
-    while the participant still runs. The participant keeps its task binding,
-    but a thread it starts afterwards is no longer carried into its scope and
-    resolves no writer — and its capsule says so instead of claiming full wire
-    capture.
+    Its task binding and the ``Thread.start`` scope propagation both stay, so the
+    participant's capsule has no gap.
     """
     from novafabric.adapters.google_adk import NovaAdkPlugin
 
@@ -183,7 +178,41 @@ def test_a_participant_outliving_the_owner_is_marked_truncated(tmp_path: Path) -
     asyncio.run(scenario())
 
     manifests = {m["metadata"]["adk_invocation_id"]: m for m in _manifests(tmp_path)}
-    assert seen == {"task": manifests["inv-b"]["run_id"], "thread": None}
+    b_run = manifests["inv-b"]["run_id"]
+    assert seen == {"task": b_run, "thread": b_run}
+    assert manifests["inv-a"]["metadata"]["wire_capture"] == "installed-contended"
+    assert manifests["inv-b"]["metadata"]["wire_capture"] == "scoped-concurrent"
+
+
+@pytest.mark.usefixtures("_fast_finalise")
+def test_a_participant_whose_layer_the_legacy_teardown_removed_is_marked_truncated(
+    tmp_path: Path,
+) -> None:
+    """The unconditional teardown (``hooks.uninstall_all()``) still cuts a live capture off.
+
+    It also takes the bindings of every live capture, so neither the participant's task nor a
+    thread it starts afterwards resolves a writer -- and its capsule says so instead of
+    claiming full wire capture.
+    """
+    from novafabric.adapters.google_adk import NovaAdkPlugin
+
+    plugin = NovaAdkPlugin(tmp_path)
+    a, b = _ctx("inv-a"), _ctx("inv-b")
+    seen: dict[str, str | None] = {}
+
+    async def scenario() -> None:
+        await plugin.before_run_callback(invocation_context=a)  # owner
+        await plugin.before_run_callback(invocation_context=b)  # participant
+        await plugin.after_run_callback(invocation_context=a)
+        hooks.uninstall_all()
+        seen["task"] = _writer_name()
+        seen["thread"] = _writer_name_in_a_thread()
+        await plugin.after_run_callback(invocation_context=b)
+
+    asyncio.run(scenario())
+
+    manifests = {m["metadata"]["adk_invocation_id"]: m for m in _manifests(tmp_path)}
+    assert seen == {"task": None, "thread": None}
     assert manifests["inv-a"]["metadata"]["wire_capture"] == "installed-contended"
     assert manifests["inv-b"]["metadata"]["wire_capture"] == "scoped-truncated"
 
