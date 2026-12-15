@@ -174,19 +174,28 @@ also captured by the built-in MCP hook.
 *Status: **works today** for thread-scope propagation (a bug fix, on by default); strict mode
 is **works today**, opt-in, default off (ADR-0224).*
 
-The capture hooks are process-global. When two captures overlap in one Python process (for
-example two framework-adapter runs on different asyncio tasks), the first owns the hooks and
-the second is a *participant*: its own events are bound to its task and filed in its own
-capsule, and the marker says `installed-contended` so a reader knows the pair overlapped.
+The capture hooks are process-global: one set is installed, shared by every capture live in
+the process, and removed when the last one ends. When captures overlap (for example two
+framework-adapter runs on different asyncio tasks), each binds its own recorder and writer to
+its task, so events raised there are filed in its own capsule. The first capture's marker says
+`installed-contended` and the others say `scoped-concurrent`. Treat any marker other than
+`installed` as a reason to check the capsule.
 
-- **Threads follow their capture.** While the owner's hooks are installed, `Thread.start`
+A call made where no capture's scope is bound is recorded only when there is no choice to make.
+Under `nova capture` it goes to the run capsule. Otherwise it is recorded when exactly one
+capture is live, that capture holds its scope for its whole run (a stream or generator run holds
+it only while it is being read), and it was already the only one when the call began. Any other
+such call is written to no capsule, and each live capture counts it in `capture-health.json`
+(`unattributed_events`, also included in `dropped_events`). Nothing is added to a capsule after
+its capture has ended.
+
+- **Threads follow their capture.** While the hooks are installed, `Thread.start`
   (including `Timer` and `Thread` subclasses) and `ThreadPoolExecutor.submit` (so `map` and
   `run_in_executor` too) carry the scope of the capture that handed the work off. A pool item
   runs under its submitter's scope, not the scope of whichever capture created the worker.
-  Before this fix a thread started inside a participant filed its model calls in the
-  *owner's* capsule. Not covered: threads started before the capture bound its scope, threads
-  started by native code, and pools other than `ThreadPoolExecutor`; those still fall back to
-  the owner's capsule, which is why `installed-contended` still warns.
+  A thread that outlives its capture records nothing. Not covered: threads started before the
+  capture bound its scope, threads started by native code, and pools other than
+  `ThreadPoolExecutor`; their calls follow the rule above.
 - **Strict mode refuses overlap instead of degrading.** If a contended capsule is worse for
   you than no capsule, set `NOVAFABRIC_CAPTURE_STRICT=1` (or pass `strict=True` to
   `novafabric.capture.hooks.install_all`). An overlapping capture then raises
