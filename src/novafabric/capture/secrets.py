@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, replace_capsule_file
-from novafabric.capture._control_sequences import View, strip_sequences
+from novafabric.capture._control_sequences import View, sequence_limit, strip_sequences
 from novafabric.capture._ulid import new_ulid
 
 logger = logging.getLogger(__name__)
@@ -609,8 +609,89 @@ def _sequence_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     return out
 
 
+#: Bounded work. A text over ``_SCAN_SMALL_CHARS`` is scanned in pieces cut after
+#: whitespace, each of at most ``_SCAN_PIECE_CHARS`` and ``_SCAN_SEQUENCE_CAP``
+#: control sequences; what the scanner keeps for a piece (about 240 bytes for each
+#: sequence, measured in the worst case) is then bounded whatever the text's size.
+#: A piece that cannot be cut inside those limits -- a run of non-whitespace with
+#: more than ``_SCAN_SEQUENCE_HARD`` sequences, or one over ``_SCAN_RUN_CHARS``
+#: that holds any -- is not scanned: it is replaced whole by a ``scan-limit``
+#: marker. Nothing is passed on unscanned. A text of at most ``_SCAN_SMALL_CHARS``
+#: has at most that many sequences (one character each), so it is never cut.
+_SCAN_PIECE_CHARS = 1 << 20
+_SCAN_SEQUENCE_CAP = 64_000
+_SCAN_SEQUENCE_HARD = 2 * _SCAN_SEQUENCE_CAP
+_SCAN_SMALL_CHARS = _SCAN_SEQUENCE_HARD
+_SCAN_RUN_CHARS = 4 << 20
+#: How far from a cut a match can reach: a match that crosses a cut holds whitespace,
+#: and only a key name and its value are apart by more than a few characters.
+_SCAN_OVERLAP_CHARS = 16 * 1024
+_SCAN_LIMIT_ID = "scan-limit"
+#: What a replaced piece is reported as. Not a pack rule: it has no pattern.
+_SCAN_LIMIT_RULE: dict[str, Any] = {"id": _SCAN_LIMIT_ID, "severity": "high"}
+_CUT_CHARS = " \n\t\r\f\v"
+
+
+def _pieces(text: str) -> Iterator[tuple[int, int, bool]]:
+    """``(start, end, over_limit)`` pieces that tile *text*.
+
+    A cut follows whitespace, moved on past any match that starts before it (a key
+    name stays with its value), so a rule sees what it sees in the whole text.
+    """
+    size = len(text)
+    if size <= _SCAN_SMALL_CHARS:
+        yield 0, size, False
+        return
+    pos = 0
+    while pos < size:
+        stop = min(size, pos + _SCAN_PIECE_CHARS)
+        budget = sequence_limit(text, pos, stop, _SCAN_SEQUENCE_CAP)
+        if budget is None and stop == size:
+            end = size
+        else:
+            limit = stop if budget is None else budget
+            found = max(text.rfind(c, pos, limit) for c in _CUT_CHARS)
+            if found >= pos:
+                end = _extend_cut(text, found + 1, size, _SCAN_OVERLAP_CHARS)
+                if end > found + 1:
+                    space = _WHITESPACE_RE.search(text, end)
+                    end = space.end() if space else size
+            else:  # a run without whitespace: it ends at the next
+                space = _WHITESPACE_RE.search(text, limit)
+                end = space.end() if space else size
+        # A long piece is only a run of non-whitespace (or the rest of a text with
+        # none): it may hold no sequence at all, since each one costs memory.
+        allowed = 0 if end - pos > _SCAN_RUN_CHARS else _SCAN_SEQUENCE_HARD
+        if sequence_limit(text, pos, end, allowed) is None:
+            yield pos, end, False
+        else:  # the whitespace that ended it stays
+            last = end
+            while last > pos and text[last - 1].isspace():
+                last -= 1
+            yield pos, last, True
+            if last < end:
+                yield last, end, False
+        pos = end
+
+
 def _matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     """Everything :func:`_redact` replaces in *text*, as offsets of *text*."""
+    out: list[_Match] = []
+    for start, end, over in _pieces(text):
+        if over:
+            out.append((start, end, _SCAN_LIMIT_RULE, text[start:end]))
+        elif (start, end) == (0, len(text)):
+            out.extend(_piece_matches(text, rules))
+        else:
+            out.extend(
+                (s + start, e + start, rule, secret)
+                for s, e, rule, secret in _piece_matches(text[start:end], rules)
+            )
+    return out
+
+
+def _piece_matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
+    """:func:`_matches` for one piece of a text."""
     out = _sequence_matches(text, rules)
     # Disjoint and ascending, so only the last one starting before a match's end
     # can overlap it.
@@ -625,10 +706,10 @@ def _matches(text: str, rules: list[dict[str, Any]]) -> list[_Match]:
     return out
 
 
-def _redact(
+def _redact_piece(
     text: str, rules: list[dict[str, Any]], strategy_for: Callable[[str], str]
 ) -> str:
-    """Replace every match of *rules* in *text*."""
+    """:func:`_redact` for one piece of a text."""
     pieces: list[str] = []
     done = 0
     for start, end, rule, secret in _sequence_matches(text, rules):
@@ -640,6 +721,22 @@ def _redact(
     for rule in rules:
         text = _sub_rule(rule, text, strategy_for(str(rule["id"])))
     return text
+
+
+def _redact(
+    text: str, rules: list[dict[str, Any]], strategy_for: Callable[[str], str]
+) -> str:
+    """Replace every match of *rules* in *text*."""
+    out: list[str] = []
+    for start, end, over in _pieces(text):
+        if over:
+            marker = _replacement(_SCAN_LIMIT_ID, strategy_for(_SCAN_LIMIT_ID), text[start:end])
+            out.append(marker)
+        elif (start, end) == (0, len(text)):
+            return _redact_piece(text, rules, strategy_for)
+        else:
+            out.append(_redact_piece(text[start:end], rules, strategy_for))
+    return "".join(out)
 
 
 def _sub_rule(rule: dict[str, Any], text: str, strategy: str) -> str:
@@ -669,17 +766,17 @@ def _redact_named(name: str, value: str, strategy_for: Callable[[str], str]) -> 
     for rule in _RULES:
         if "secret_group" not in rule:
             continue
-        rule_id = str(rule["id"])
         # Rebuilt per rule: an earlier rule's replacement changes the length of
         # *value*, and stale offsets would splice the next mask off target.
         joined = f"{name} {value}"
-        for start, end, _rule, secret in sorted(
+        for start, end, matched, secret in sorted(
             _matches(joined, [rule]), key=lambda m: m[0], reverse=True
         ):
             if start >= offset:
+                replaced_by = str(matched["id"])  # the rule's, or the scan limit's
                 value = (
                     value[: start - offset]
-                    + _replacement(rule_id, strategy_for(rule_id), secret)
+                    + _replacement(replaced_by, strategy_for(replaced_by), secret)
                     + value[end - offset :]
                 )
     return value
@@ -718,13 +815,22 @@ def scan_text_rule_ids(text: str) -> list[str]:
     One rule set, one reader: this iterates the same ``_RULES`` the scanner and the redactor
     use, so a new rule reaches all three at once.
     """
-    view = View(text)
-    return [
-        str(rule["id"])
-        for rule in _RULES
-        if rule["pattern"].search(text)
-        or (view.seams and next(_view_spans(rule, view), None) is not None)
-    ]
+    found: set[str] = set()
+    limit = False
+    for start, end, over in _pieces(text):
+        if over:
+            limit = True
+            continue
+        piece = text if (start, end) == (0, len(text)) else text[start:end]
+        view = View(piece)
+        for rule in _RULES:
+            if str(rule["id"]) not in found and (
+                rule["pattern"].search(piece)
+                or (view.seams and next(_view_spans(rule, view), None) is not None)
+            ):
+                found.add(str(rule["id"]))
+    ids = [str(rule["id"]) for rule in _RULES if str(rule["id"]) in found]
+    return [*ids, _SCAN_LIMIT_ID] if limit else ids
 
 
 def recompute_chain_hash(proof: dict[str, Any]) -> dict[str, Any]:
@@ -786,6 +892,34 @@ def _byte_windows(fh: BinaryIO, digest: Any) -> Iterator[tuple[int, bytes, bool]
         carry = window[len(window) - keep:]
 
 
+def _extend_cut(text: str, safe: int, stop: int, overlap: int) -> int:
+    """*safe*, or the end of the last match that starts before it.
+
+    Only a match starting within one overlap of *safe* can cross it (the overlap
+    bounds the match length); *stop* ends the search, so the work is bounded by the
+    overlap, not by the text. A compiled pattern given *pos* still sees the text
+    before it for look-behinds and word boundaries.
+    """
+    cut = safe
+    lookback = max(0, safe - overlap)
+    region_end = min(stop, safe + overlap)
+    for rule in _RULES:
+        for m in rule["pattern"].finditer(text, lookback, region_end):
+            if m.start() >= safe:
+                break
+            if m.end() > cut:
+                cut = m.end()
+    # The same without control sequences. The whole match counts, not just
+    # the secret: an anchoring key name must stay with its value.
+    view = View(text[lookback:region_end])
+    for rule in _RULES if view.seams else []:
+        for m in rule["pattern"].finditer(view.text):
+            start, end = view.span(*m.span())
+            if lookback + start < safe:
+                cut = max(cut, lookback + end)
+    return cut
+
+
 def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
     """Decoded text of *fh* as consecutive segments that tile it exactly.
 
@@ -807,25 +941,7 @@ def _text_segments(fh: BinaryIO, digest: Any) -> Iterator[str]:
                 yield text
             return
         safe = max(0, len(text) - _STREAM_OVERLAP_BYTES)
-        cut = safe
-        # Only a match starting within one overlap of *safe* can cross it (the
-        # overlap bounds the match length); a compiled pattern given *pos* still
-        # sees the text before it for look-behinds and word boundaries.
-        lookback = max(0, safe - _STREAM_OVERLAP_BYTES)
-        for rule in _RULES:
-            for m in rule["pattern"].finditer(text, lookback):
-                if m.start() >= safe:
-                    break
-                if m.end() > cut:
-                    cut = m.end()
-        # The same without control sequences. The whole match counts, not just
-        # the secret: an anchoring key name must stay with its value.
-        view = View(text[lookback : safe + _STREAM_OVERLAP_BYTES])
-        for rule in _RULES if view.seams else []:
-            for m in rule["pattern"].finditer(view.text):
-                start, end = view.span(*m.span())
-                if lookback + start < safe:
-                    cut = max(cut, lookback + end)
+        cut = _extend_cut(text, safe, len(text), _STREAM_OVERLAP_BYTES)
         # Cut just after whitespace: rules anchor on word boundaries and
         # look-behinds, so a cut inside a run of word characters would give the
         # next segment a different context than the whole file has.

@@ -80,6 +80,12 @@ class View:
     """
 
     def __init__(self, text: str) -> None:
+        if _SEQUENCE_RE.search(text) is None:
+            # Nothing to remove: no copy of the text, and no bookkeeping.
+            self.seams = self._moves = self._view_starts = array("q")
+            self._text_starts = self._short_starts = self._short_ends = array("q")
+            self.text = text
+            return
         out = io.StringIO()
         #: View offsets at which something was removed, ascending.
         self.seams = array("q")
@@ -147,6 +153,18 @@ class View:
     def span(self, start: int, end: int) -> tuple[int, int]:
         """The span of *text* from view character *start* to view character *end* - 1."""
         return self._source(start), self._source(end - 1) + 1
+
+
+def sequence_limit(text: str, start: int, end: int, limit: int) -> int | None:
+    """Where the ``limit + 1``-th sequence of ``text[start:end]`` starts, else ``None``.
+
+    Counts without keeping anything, and stops there: the work is bounded by the
+    limit, not by the text.
+    """
+    for count, match in enumerate(_SEQUENCE_RE.finditer(text, start, end)):
+        if count == limit:
+            return match.start()
+    return None
 
 
 def strip_sequences(text: str) -> str:
