@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import pathlib
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -347,9 +348,33 @@ def _start(
     )
 
 
-def _grandchild(pidfile: pathlib.Path, body: str = "(trap - INT QUIT; exec sleep 60)") -> str:
-    """A command that starts a background grandchild, records its pid, then runs `body`."""
-    return f'{body} & echo $! > "{pidfile}"; wait'
+def _stderr_has(wrapper: subprocess.Popen[bytes], text: bytes, seconds: float) -> bool:
+    """Read the wrapper's stderr until `text` appears (bounded); the read bytes are kept."""
+    assert wrapper.stderr is not None
+    seen = getattr(wrapper, "_seen", b"")
+    deadline = time.monotonic() + seconds
+    while text not in seen and time.monotonic() < deadline:
+        if select.select([wrapper.stderr], [], [], 0.1)[0]:
+            chunk = os.read(wrapper.stderr.fileno(), 65536)
+            if not chunk:
+                break
+            seen += chunk
+    wrapper._seen = seen  # type: ignore[attr-defined]
+    return text in seen
+
+
+def _grandchild(pidfile: pathlib.Path, *, stubborn: bool = False, then: str = "wait") -> str:
+    """A command that starts a background grandchild, then runs `then`.
+
+    The grandchild writes its OWN pid, and only after it has set its signal dispositions:
+    a test that signals once the file exists then never races the grandchild's start-up
+    (a pid taken by the parent with `$!` exists before the trap does, and under load a
+    TERM sent in that gap simply kills it). `stubborn` ignores TERM, INT, QUIT and HUP;
+    otherwise it takes INT and QUIT at their defaults (a background job of a
+    non-interactive bash starts with them ignored). `exec` keeps the pid and the dispositions.
+    """
+    setup = 'trap "" TERM INT QUIT HUP' if stubborn else "trap - INT QUIT"
+    return f'( {setup}; echo $BASHPID > "{pidfile}"; exec sleep 60 ) & {then}'
 
 
 def _reap(*pids: int) -> None:
@@ -371,7 +396,7 @@ def test_a_signalled_wrapper_stops_the_group_and_keeps_the_lock_until_it_is_gone
     period; the lock may only become free after that.
     """
     lock, pidfile = tmp_path / "lock", tmp_path / "gc.pid"
-    stubborn = _grandchild(pidfile, "bash -c 'trap \"\" TERM; sleep 60'")
+    stubborn = _grandchild(pidfile, stubborn=True)
     wrapper = _start(
         lock, "bash", "-c", f'trap "" TERM; {stubborn}', **{"NOVA_TEST_POOL_GRACE": "2"}
     )
@@ -418,7 +443,7 @@ def test_the_timeout_stops_the_group_and_exits_124(tmp_path: pathlib.Path) -> No
         "bash",
         "-c",
         _grandchild(pidfile),
-        NOVA_TEST_POOL_TIMEOUT="1",
+        NOVA_TEST_POOL_TIMEOUT="2",
         **_GRACE,
     )
     gc = _read_pid(pidfile)
@@ -438,7 +463,7 @@ def test_the_timeout_wins_even_when_the_command_then_exits_zero(tmp_path: pathli
         "bash",
         "-c",
         "trap 'echo all-passed; exit 0' TERM; sleep 30 & wait",
-        NOVA_TEST_POOL_TIMEOUT="1",
+        NOVA_TEST_POOL_TIMEOUT="2",
         **_GRACE,
     )
     assert out.returncode == 124, (out.returncode, out.stderr)
@@ -551,8 +576,6 @@ def test_a_zero_timeout_is_refused(tmp_path: pathlib.Path) -> None:
 # the lock whatever the group handling did. Here the command exits as soon as it is told to
 # stop and only a grandchild refuses to: the lock must still stay held until it is dead.
 
-_STUBBORN = "bash -c 'trap \"\" TERM INT QUIT HUP; sleep 60'"
-
 
 def _assert_lock_held_until_the_group_is_gone(
     wrapper: subprocess.Popen[bytes], lock: pathlib.Path, gc: int
@@ -576,8 +599,8 @@ def test_a_dying_command_cannot_release_the_lock_ahead_of_its_stubborn_grandchil
     lock, pidfile = tmp_path / "lock", tmp_path / "gc.pid"
     extra = {"NOVA_TEST_POOL_GRACE": "2"}
     if how == "timeout":
-        extra["NOVA_TEST_POOL_TIMEOUT"] = "1"
-    wrapper = _start(lock, "bash", "-c", _grandchild(pidfile, _STUBBORN), **extra)
+        extra["NOVA_TEST_POOL_TIMEOUT"] = "2"
+    wrapper = _start(lock, "bash", "-c", _grandchild(pidfile, stubborn=True), **extra)
     gc = 0
     try:
         gc = _read_pid(pidfile)
@@ -620,7 +643,7 @@ def test_a_second_signal_skips_the_rest_of_the_grace_period(
         lock,
         "bash",
         "-c",
-        _grandchild(pidfile, _STUBBORN),
+        _grandchild(pidfile, stubborn=True),
         NOVA_TEST_POOL_GRACE="60",
     )
     gc = 0
@@ -628,7 +651,10 @@ def test_a_second_signal_skips_the_rest_of_the_grace_period(
         gc = _read_pid(pidfile)
         first, second = (getattr(signal, f"SIG{n}") for n in sigs)
         wrapper.send_signal(first)
-        time.sleep(0.5)  # inside the grace period: the wrapper is polling, the group is up
+        # Two signals that arrive before the first is handled are one signal: wait until
+        # the wrapper has said it is stopping the group, whatever the load.
+        assert _stderr_has(wrapper, b"received SIG", 20), "the wrapper never acted on the signal"
+        time.sleep(0.3)  # inside the grace period: the wrapper is polling, the group is up
         assert wrapper.poll() is None and _alive(gc), "the grace period ended early"
         wrapper.send_signal(second)
         # the command itself dies of the first signal; only the grandchild needed the second
@@ -740,13 +766,15 @@ def test_a_signal_during_the_sweep_after_a_normal_exit_means_stop_now(
         lock,
         "bash",
         "-c",
-        f'{_STUBBORN} & echo $! > "{pidfile}"; exit 4',
+        _grandchild(pidfile, stubborn=True, then="exit 4"),
         NOVA_TEST_POOL_GRACE="60",
     )
     gc = 0
     try:
         gc = _read_pid(pidfile)
-        time.sleep(1)  # the command is gone; the wrapper is waiting out the grace period
+        # the command is gone and the wrapper is waiting out the leftover's grace period
+        assert _stderr_has(wrapper, b"still alive in its process group", 20)
+        time.sleep(0.3)
         assert wrapper.poll() is None and _alive(gc), "the sweep did not wait for the leftover"
         started = time.monotonic()
         wrapper.send_signal(signal.SIGTERM)
@@ -758,3 +786,38 @@ def test_a_signal_during_the_sweep_after_a_normal_exit_means_stop_now(
         _reap(gc)
         wrapper.kill()
         wrapper.wait()
+
+
+def test_the_grandchild_helper_publishes_its_pid_only_once_its_signals_are_set(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Regression: a pid written by the parent exists before the grandchild's trap does.
+
+    A signal sent as soon as the file appeared then killed a "stubborn" grandchild that had
+    not yet started ignoring it (11 of 30 starts under load), and the wrapper rightly
+    exited at once; one test failed in a full run for that reason. The mask is read right
+    after the file appears, many times, so a helper that publishes early fails here.
+    """
+    ign = {"TERM": 15, "INT": 2, "QUIT": 3, "HUP": 1}  # signal number; bit = number - 1
+    for i in range(15):
+        for stubborn in (True, False):
+            pidfile = tmp_path / f"gc{i}-{stubborn}.pid"
+            leader = subprocess.Popen(
+                ["bash", "-c", _grandchild(pidfile, stubborn=stubborn)], start_new_session=True
+            )
+            gc = 0
+            try:
+                gc = _read_pid(pidfile)
+                status = pathlib.Path(f"/proc/{gc}/status").read_text()
+                mask = int(
+                    next(x for x in status.splitlines() if x.startswith("SigIgn")).split()[1], 16
+                )
+                ignored = {name for name, num in ign.items() if mask >> (num - 1) & 1}
+                assert ignored == ({"TERM", "INT", "QUIT", "HUP"} if stubborn else set()), (
+                    stubborn,
+                    ignored,
+                )
+            finally:
+                _reap(gc)
+                leader.kill()
+                leader.wait()
