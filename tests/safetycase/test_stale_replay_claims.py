@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.errors import MarkupError
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -214,6 +215,16 @@ def test_the_json_export_of_a_stale_case_prints_the_stale_notice_on_stderr(tmp_p
     result = runner.invoke(app, ["safety-case", "export", str(path), "--format", "json"])
     assert result.exit_code == 0 and "stale replay claim" in result.stderr.lower(), result.output
     assert "stale replay claim" not in result.stdout.lower()
+
+
+def test_the_stale_notice_shows_a_claim_id_containing_markup_literally(tmp_path: Path) -> None:
+    _, case = _compile(tmp_path, ANNEX, match="exact", mode="exact")
+    text = json.dumps(_as_compiled_before(case, ANNEX[1]).to_record())
+    path = tmp_path / "case.json"
+    path.write_text(text.replace(ANNEX[1], "C-x[bold]y[/x]"))
+    result = runner.invoke(app, ["safety-case", "export", str(path), "--format", "json"])
+    assert not isinstance(result.exception, MarkupError), result.output
+    assert "C-x[bold]y[/x]" in result.stderr.replace("\n", "")
 
 
 def test_the_exported_json_of_a_stale_case_is_a_valid_case_that_verifies(tmp_path: Path) -> None:

@@ -18,6 +18,7 @@ import pytest
 import yaml
 from _help_assert import assert_flag_in_help
 from jsonschema import Draft202012Validator
+from rich.errors import MarkupError
 from typer.testing import CliRunner
 
 from novafabric.cli.evidence import evidence_app
@@ -256,6 +257,15 @@ def test_a_diverged_mocked_replay_signs_mismatch_and_exits_2(
     res = _invoke(_capsule(tmp_path), keys[0], out)
     assert res.exit_code == 2, res.output
     assert _predicate_of(out)["match"] == "mismatch"
+
+
+def test_the_certify_line_shows_a_verdict_containing_markup_literally(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    fake_engine.fidelity = {"verdict": "odd[bold]x[/x]", "checks": []}
+    res = _invoke(_capsule(tmp_path), keys[0], tmp_path / "r.intoto.json", "--certify")
+    assert "Traceback" not in res.output and not isinstance(res.exception, MarkupError), res.output
+    assert "odd[bold]x[/x]" in res.output.replace("\n", "")
 
 
 def test_a_faithful_mocked_replay_signs_its_comparison_and_certifies(

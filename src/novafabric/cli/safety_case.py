@@ -19,6 +19,7 @@ import typer
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric.cli._markup import safe
 from novafabric.compliance.export.safety_case import render_safety_case
 from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
 from novafabric.safetycase.models import SafetyCase
@@ -247,9 +248,9 @@ def export_cmd(
     if stale:
         shown = "as compiled (--stored)" if stored else "as UNKNOWN"
         err_console.print(
-            f"[yellow]Stale replay claim(s): {', '.join(sorted(stale))}.[/yellow] "
+            f"[yellow]Stale replay claim(s): {safe(', '.join(sorted(stale)))}.[/yellow] "
             "This case was compiled before replay claims were checked against the "
-            f"comparison evidence; the export shows them {shown}. Rebuild the case."
+            f"comparison evidence; the export shows them {safe(shown)}. Rebuild the case."
         )
     rendered = render_safety_case(case, fmt.value, stored=stored)
     if output:
