@@ -272,6 +272,18 @@ def test_the_limits_keep_a_dense_piece_near_what_was_measured() -> None:
     assert secrets._SCAN_PIECE_CHARS * 4 <= 8 * 1024 * 1024  # bytes of one copy, worst case
 
 
+def test_the_documented_limits_are_the_real_ones() -> None:
+    doc = (Path(__file__).parents[2] / "docs/architecture/run-capsule.md").read_text(encoding="utf-8")
+    section = doc[doc.index("### Size limits") : doc.index("## Capsules written inside")]
+    assert secrets._SCAN_SMALL_CHARS == 128_000 and "128 000 characters" in section
+    assert secrets._SCAN_PIECE_CHARS == 1 << 20 and "1 Mi characters" in section
+    assert secrets._SCAN_SEQUENCE_CAP == 64_000 and "64 000" in section
+    assert secrets._SCAN_SEQUENCE_HARD == 128_000 and "more than 128 000 control sequences" in section
+    assert secrets._SCAN_RUN_CHARS == 4 << 20 and "4 Mi" in section
+    assert secrets._SCAN_OVERLAP_CHARS == 16 * 1024 and "16 KiB" in doc
+    assert "[REDACTED:scan-limit]" in section and secrets._SCAN_LIMIT_ID == "scan-limit"
+
+
 _PEAK = textwrap.dedent(
     """
     import resource, sys

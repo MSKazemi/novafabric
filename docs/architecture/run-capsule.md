@@ -474,6 +474,25 @@ Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the
 captured output.
 
+### Size limits
+
+**Works today.** What a scan holds in memory and the work it does at one time do not
+grow with the size of a text. A text of up to 128 000 characters is scanned as a whole.
+A longer one is scanned in pieces of at most 1 Mi characters, each cut after whitespace
+and moved on past any match that starts before the cut (a key name stays with its
+value, a token with the control sequences inside it). A piece holds at most 64 000
+control sequences. Only a run of characters without whitespace can be too dense to cut:
+more than 128 000 control sequences, or any control sequence in a run over 4 Mi
+characters. Such a run is **not scanned and is not kept**: it is replaced whole by
+`[REDACTED:scan-limit]` (with the `hash` strategy `[REDACTED:scan-limit:sha256:…]`, the
+digest being of its length, with `drop` nothing), the whitespace around it stays, and the
+redaction proof carries a finding with the rule id `scan-limit`. Nothing past a limit is
+passed on unscanned. Coloured output with ordinary whitespace stays far below the limits;
+a long single line made of control sequences does not. A text built to be dense costs
+the capsule that one run, not the scan. The text of the result is still built in
+memory, so a changed text of N characters costs about N more while it is built. An
+artifact over 64 MiB is read in windows, as before.
+
 ## Capsules written inside a framework call
 
 **Works today** (the streaming behaviour, the measured `host` block, the replay
