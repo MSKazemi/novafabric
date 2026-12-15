@@ -312,9 +312,9 @@ def scan_comment_body(body: str) -> list[str]:
     Reuses the exact rules the capsule sealer applies (``capture.secrets``),
     so a comment body is held to the same standard as any other capsule text.
     """
-    from novafabric.capture.secrets import _RULES
+    from novafabric.capture.secrets import scan_text_rule_ids
 
-    return [str(rule["id"]) for rule in _RULES if rule["pattern"].search(body)]
+    return scan_text_rule_ids(body)
 
 
 def gate_comment_body(body: str, *, redact: bool = False) -> tuple[str, bool]:

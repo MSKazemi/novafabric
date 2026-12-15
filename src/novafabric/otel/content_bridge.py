@@ -44,12 +44,9 @@ def redact_text(text: str, *, strategy: str = "mask") -> str:
     secret alone. Replacing the whole match dropped that context and made the hash
     disagree with the capsule's redaction proof.
     """
-    from novafabric.capture.secrets import _RULES, _sub_rule
+    from novafabric.capture.secrets import redact_secrets_in_text
 
-    redacted = text
-    for rule in _RULES:
-        redacted = _sub_rule(rule, redacted, strategy)
-    return redacted
+    return redact_secrets_in_text(text, strategy)
 
 
 def _redact_value(value: Any) -> Any:

@@ -424,7 +424,7 @@ The proof records what was scanned and what was redacted. It is **not** proof th
 a capsule contains no secret: detection is by pattern, so a secret in a format no
 rule knows passes through unchanged and the proof shows zero findings for it.
 
-**Detected** by `gitleaks-core-v0` 0.8.0 (19 rules, `capture/secrets.py:_RULES`):
+**Detected** by `gitleaks-core-v0` 0.8.1 (19 rules, `capture/secrets.py:_RULES`):
 API keys with a known prefix for OpenAI, Anthropic, Hugging Face, Replicate,
 LangFuse, LangSmith, Weaviate, Qdrant and Pinecone (`pckey_`/`pcsk_`); Cohere,
 Together and Mistral keys by shape alone (a bare 40-character alphanumeric, 64-hex
@@ -434,9 +434,11 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 `"SecretAccessKey": "…"`); GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`,
 `github_pat_`); NovaFabric's own API keys and webhook secrets; the password in a
 `scheme://user:password@host` URL (only the password is replaced, and the proof's
-`match_hash` for it is keyed, so it is not a plain SHA-256 of the password).
+`match_hash` for it is keyed, so it is not a plain SHA-256 of the password). Colour,
+cursor and title sequences next to or inside a token are read through, except in the forms
+listed under "Not detected".
 
-**Not detected** by the default pack (checked against pack 0.8.0):
+**Not detected** by the default pack (checked against pack 0.8.1):
 
 - a bare 40-character AWS secret access key with no key name next to it (one
   made only of letters and digits may still be caught, by accident, by the
@@ -451,6 +453,19 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
   backslash, `<` or `>`;
 - Slack, Stripe, Google Cloud / Google API, and Azure keys, and any other
   provider whose prefix is not in the list above;
+- a credential that a terminal control sequence splits, in a form the scanner does not
+  read (the forms it does read are listed in the module docstring of
+  `capture/_control_sequences.py`): `\33[` and `^[[` (as `cat -v` writes it), `\b` and
+  `\u0008`, a carriage return, a zero-width character, an 8-bit control byte other than the
+  CSI and the OSC introducer, an OSC or DCS string whose body holds a tab, another control
+  byte, a backslash or more than 4096 characters, a CSI with more than 64 parameter
+  characters, colour added as markup, and backspace overstrike; for the Cohere, Together
+  and Mistral shape rules also a cursor movement inside the token. A stray `ESC` directly
+  before a key can take the key's first letter;
+- an AWS secret access key whose key name is followed only by control sequences, with no
+  `=`, `:`, whitespace or carriage return between the name and the value (a colour, a
+  cursor movement or a backspace, or nothing at all): it is not read as a key and its
+  value;
 - generic high-entropy strings (there is no entropy rule);
 - personal data such as email addresses, names or phone numbers. The opt-in
   `novafabric-email` masker (ADR-0135, experimental) masks email addresses when
@@ -459,6 +474,43 @@ key *when its key name is next to it* (`AWS_SECRET_ACCESS_KEY=…`,
 Treat a capsule as **secret-scanned**, not as secret-free. If your workload can
 print credentials in a format above, add a masker for it or keep it out of the
 captured output.
+
+### Size limits
+
+**Works today.** For a text that holds control sequences, what a scan keeps in memory and
+the work it does at one time do not grow with the size of the text. A text of up to
+128 000 characters is scanned as a whole. A longer one is scanned in pieces of at most
+1 Mi characters, each cut after whitespace and moved on past any match that starts before
+the cut (a key name stays with its value, a token with the control sequences inside it).
+A piece holds at most 64 000 control sequences. Only a run of characters without
+whitespace can be too dense to cut: more than 128 000 control sequences, or any control
+sequence in a run over 4 Mi characters. Such a run is **not scanned and is not kept**: it
+is replaced whole by `[REDACTED:scan-limit]` (with the `hash` strategy
+`[REDACTED:scan-limit:sha256:…]`, the digest being of its length, with `drop` nothing),
+the whitespace around it stays, and the redaction proof carries a finding with the rule id
+`scan-limit`. Nothing past a limit is passed on unscanned.
+
+The same holds for an AWS secret access key name followed by more than 4096 characters
+that can only be the gap (whitespace, quotes, `: = , -`, control sequences, which count
+as one each): what follows the name, the gap and the word after it, is replaced by the
+same marker, so a long gap does not keep the value in clear. The name may itself be split
+by control sequences. The refused word ends before another key name, so a second name
+and its value are read as usual, and the word that is replaced may be longer than the
+value (a harmless over-redaction). Up to 4096, the value is matched as usual.
+
+What is not bounded by these limits:
+
+- a run of non-whitespace without any control sequence (a base64 line, a minified JSON
+  document) is not cut, whatever its length: it is scanned whole, and what the scan holds
+  grows with the run (about one more copy of it) and its time with its length;
+- the text of the result is built in memory, so a changed text of N characters costs about
+  N more while it is built;
+- in a JSON or JSONL file scanned as text, the replaced run reaches to the nearest
+  whitespace on each side, so a line that holds one no longer parses. A structure scanned
+  string by string (`redact_json_strings`, the event payloads) replaces only the string.
+
+Coloured output with ordinary whitespace stays far below the limits; a long single line
+made of control sequences does not. An artifact over 64 MiB is read in windows, as before.
 
 ## Capsules written inside a framework call
 

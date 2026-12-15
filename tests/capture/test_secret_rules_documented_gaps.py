@@ -22,6 +22,10 @@ from novafabric.capture.secrets import scan_text_rule_ids
 
 DOC = Path(__file__).parents[2] / "docs/architecture/run-capsule.md"
 
+_KEY_HEAD = "sk-" + "ant-api03-u8j"
+_TAIL_ALNUM = "Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4GhJ7kL"
+_KEY_TAIL = _TAIL_ALNUM[:33]
+
 UNDETECTED: dict[str, tuple[str, str]] = {
     # case id: (sample text, phrase the doc's "Not detected" list must carry)
     "aws-secret-bare-with-slash": (
@@ -51,6 +55,45 @@ UNDETECTED: dict[str, tuple[str, str]] = {
     "google-api-key": ("AIza" + "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY", "Google"),
     "azure-openai-hex32": ("0123456789abcdef" * 2, "Azure"),
     "email-address": ("jane.doe" + "@example.com", "email addresses"),
+    # A key split by a control sequence the scanner does not read. Each is the first
+    # 16 characters, the sequence, then 33 more: no rule matches either part.
+    **{
+        f"split-by-{name}": (_KEY_HEAD + sequence + _KEY_TAIL, phrase)
+        for name, sequence, phrase in [
+            ("written-33", "\\33[31m", "`\\33[`"),
+            ("caret-notation", "^[[31m", "^[["),
+            ("written-backspace", "\\b", "`\\b`"),
+            ("written-u0008", "\\u0008", "`\\u0008`"),
+            ("carriage-return", "\r", "carriage return"),
+            ("zero-width-space", "\u200b", "zero-width"),
+            ("8-bit-nel", "\x85", "8-bit control byte"),
+            ("osc-with-tab", "\x1b]0;a\tb\x07", "OSC or DCS string whose body holds a tab"),
+            ("osc-with-backslash", "\x1b]0;C:\\x\x07", "a backslash or more than 4096 characters"),
+            ("csi-over-64", "\x1b[" + "0;" * 33 + "m", "more than 64 parameter"),
+        ]
+    },
+    # A key name directly followed by the value, with only control sequences between
+    # them: no separator, so it is not read as a key and its value.
+    **{
+        f"aws-key-name-then-{name}": (
+            "aws_secret_access_key" + sequence + ("Ab3dEf6hIj/+" * 4)[:40],
+            "followed only by control sequences",
+        )
+        for name, sequence in [
+            ("nothing", ""),
+            ("colour", "\x1b[0m"),
+            ("cursor-position", "\x1b[3;40H"),
+            ("cursor-forward", "\x1b[5C"),
+            ("erase-line", "\x1b[2K"),
+            ("tab-forward", "\x1b[I"),
+            ("backspace", "\x08"),
+        ]
+    },
+    # Shape-only rules: a cursor movement ends the token.
+    "shape-only-split-by-cursor-movement": (
+        _TAIL_ALNUM[:20] + "\x1b[1C" + _TAIL_ALNUM[20:40],
+        "cursor movement inside the token",
+    ),
 }
 
 
@@ -70,6 +113,13 @@ def test_documented_gap_is_named_in_the_doc(case: str) -> None:
     start = text.index("**Not detected**")
     section = text[start : text.index("\n## ", start)]
     assert phrase in section, f"{case}: the 'Not detected' list no longer mentions {phrase!r}"
+
+
+@pytest.mark.parametrize("separator", [" ", "=", ": ", "\r", "\n", "\x1b[0m ", "\x1b[0m=\x1b[0m"])
+def test_the_same_key_with_a_separator_is_detected(separator: str) -> None:
+    """The boundary of the documented gap: any separator makes it a key and a value."""
+    sample = "aws_secret_access_key" + separator + ("Ab3dEf6hIj/+" * 4)[:40]
+    assert scan_text_rule_ids(sample) == ["aws-secret-access-key"]
 
 
 def test_doc_states_the_proof_is_not_a_proof_of_absence() -> None:
