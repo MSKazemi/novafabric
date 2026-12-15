@@ -172,6 +172,15 @@ def test_without_flags_output_unchanged(
 # --- --certify -----------------------------------------------------------------
 
 
+def test_certify_without_a_comparison_says_none_was_recorded(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out, "--certify")
+    assert res.exit_code == 0, res.output
+    assert "no comparison was recorded" in " ".join(res.output.split())
+
+
 def test_certify_underpinned_run_is_non_deterministic(
     tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
 ) -> None:
@@ -267,6 +276,11 @@ def test_a_faithful_mocked_replay_signs_its_comparison_and_certifies(
     assert cert["match"] == "semantic-match"
     assert cert["fidelity"] == base["fidelity"]
     assert cert["determinism_class"] == "NON_DETERMINISTIC"
+    # The certificate line says what is true: a fidelity comparison is recorded, but it is not
+    # a measured digest comparison of two capsules.
+    out_text = " ".join(res.output.split())
+    assert "fidelity comparison (faithful) is recorded but is not a measured digest" in out_text
+    assert "no measured comparison" not in out_text
 
 
 def test_a_faithful_comparison_with_no_replay_capsule_signs_not_compared(

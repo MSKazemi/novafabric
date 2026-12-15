@@ -387,7 +387,9 @@ def classify_match_verdict(
                 f"replay verdict is '{match}' (not exact) and no bounded metric was measured"
             )
             reasons.append(
-                "no measured comparison: no BIT_EXACT or BOUNDED_EQUIVALENT claim is made"
+                "no measured digest comparison of the original and replay capsules (a mocked "
+                "replay's fidelity check, when recorded, is not one): no BIT_EXACT or "
+                "BOUNDED_EQUIVALENT claim is made"
             )
         reasons.append(
             "NON_DETERMINISTIC records that no determinism guarantee was established; "

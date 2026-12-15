@@ -20,8 +20,8 @@ taken at ``temperature=1.2`` has told you almost nothing; the same divergence
 from a fully pinned run is a finding. Until now nothing recorded that difference.
 
 **Relationship to the shipped determinism classifier — read this first.**
-``evidence/replay_attestation.py`` (ADR-0094 B, consumed by ``nova replay
---certify``) already classifies a replay as ``BIT_EXACT`` /
+``evidence/replay_attestation.py`` (ADR-0094 B, consumed by ``nova evidence
+attest-replay --certify``) already classifies a replay as ``BIT_EXACT`` /
 ``BOUNDED_EQUIVALENT`` / ``NON_DETERMINISTIC``, and it *does* read pins:
 ``pinned_block_from_capsule()`` plus ``_is_fully_pinned()`` require a
 ``model_digest``, a ``seed``, a ``temperature`` (finite and the same on every

@@ -421,10 +421,18 @@ def _certify_attestation(
         / f"replay-attestation-{capsule_dir.name}.intoto.json"
     )
     _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n")
+    if attestation.fidelity is None:
+        compared = "no comparison was recorded"
+    else:
+        verdict = safe(attestation.fidelity.get("verdict"))
+        compared = (
+            f"the replay's fidelity comparison ({verdict}) is recorded but is not a measured "
+            "digest comparison of two capsules"
+        )
     console.print(
         f"[green]✓[/green] Determinism certificate: {safe(cert_path)} "
-        f"(class={safe(determinism_class)}; no measured comparison, so no "
-        "equivalence is claimed; nothing re-executed by this certificate)"
+        f"(class={safe(determinism_class)}; {compared}, so no determinism "
+        "guarantee is established; nothing re-executed by this certificate)"
     )
 
 
