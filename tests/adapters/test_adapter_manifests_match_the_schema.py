@@ -264,7 +264,7 @@ def test_wire_capture_state_covers_all_five_outcomes(tmp_path: Path) -> None:
     ADR-0224 phase 2 added ``scoped-concurrent``: a capture that owns no hooks
     but bound its own recorder and writer, so its own events reached its own
     capsule through the shared patch layer. ``scoped-truncated`` (Amendment 3) is
-    the same with a gap: since Amendment 6 only the legacy unconditional teardown
+    the same with a gap: now only the legacy unconditional teardown
     can cause it, because the owner's release no longer removes the layer. And a participant token that
     holds no binding now reads ``skipped-concurrent`` — it installed nothing and
     bound nothing, so claiming a scoped stream would be false.

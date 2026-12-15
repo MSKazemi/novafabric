@@ -156,7 +156,7 @@ def test_concurrent_invocations_resolve_their_own_writer(tmp_path: Path) -> None
 
 @pytest.mark.usefixtures("_fast_finalise")
 def test_a_participant_outliving_the_owner_keeps_its_capture(tmp_path: Path) -> None:
-    """ADR-0224 Amendment 6: the owner's release leaves the layer to the live capture.
+    """The owner's release leaves the layer to the live capture.
 
     Its task binding and the ``Thread.start`` scope propagation both stay, so the
     participant's capsule has no gap.

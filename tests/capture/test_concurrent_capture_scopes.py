@@ -16,7 +16,7 @@
 
 Phase 2 gave the race loser a participant token and a task-scoped binding. Two
 defects survived it, both reproduced against the real module before the fix
-(Amendment 6 then stopped the owner's release from removing the layer, so the second no
+(The owner's release no longer removes the layer, so the second no
 longer arises that way):
 
 1. **A release from another context did not release.** ``unbind_capture`` popped
@@ -249,7 +249,7 @@ class TestOwnerFinishesFirst:
 
         assert _model_calls(tmp_path, "run-c") == 1
         assert _model_calls(tmp_path, "run-b") == 0, "C's call was filed into B"
-        # Amendment 6: the owner's release left the layer in place, so B has no gap.
+        # The owner's release left the layer in place, so B has no gap.
         assert state_b == "scoped-concurrent"
 
     def test_asyncio_participant_in_a_persistent_context(self, tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""The rules for whose a record is (ADR-0224, Amendment 6).
+"""The rules for whose a record is (ADR-0224).
 
 A record is a capture's only when the code that raised it carries that capture's scope.
 The one exception is a ``nova capture`` child, whose capture covers the whole process.
@@ -1069,8 +1069,7 @@ class TestThreadsOfOverlappingRuns:
 
     While another run is live it is nobody's unless it holds the run's scope explicitly (a
     copied context, an executor item): see ``TestAnAmbiguousThreadRecordIsDiscarded``. A thread
-    never given a scope, and one whose run has ended, file nothing and say so. ADR-0224
-    Amendment 6.
+    never given a scope, and one whose run has ended, file nothing and say so.
     """
 
     @pytest.mark.parametrize("order", [(0, 1), (1, 0)], ids=["a-first", "b-first"])

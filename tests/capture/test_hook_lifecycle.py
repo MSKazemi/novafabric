@@ -1,4 +1,4 @@
-"""The shared capture hooks live while any capture lives (ADR-0224 Amendment 6, draft).
+"""The shared capture hooks live while any capture lives (ADR-0224).
 
 One section per guarantee. Every test drives the real wire hooks, the real capsule writer
 and the real adapter core; the model is an in-memory HTTP transport and every value is made
@@ -652,11 +652,11 @@ class TestNoWritesAfterFinalisation:
 
 
 # --------------------------------------------------------------------------- #
-# G5 - no cross-capsule evidence leakage
+# G5 - each capsule holds only the records of its own run
 # --------------------------------------------------------------------------- #
 
 
-class TestNoCrossCapsuleLeakage:
+class TestCapsulesHoldOnlyTheirOwnRecords:
     def test_the_callers_call_between_two_steps_is_in_no_capsule(self, tmp_path: Path) -> None:
         a, a_dir = _stream(tmp_path, "A")
         next(a)

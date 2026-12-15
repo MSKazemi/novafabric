@@ -32,7 +32,7 @@ _recorder_set_by_install: object | None = None
 # `_installed` is process-global. The first capture installs the layer; a
 # capture that starts while it is up installs nothing and binds its own
 # task-scoped recorder and writer; the layer is removed when the last live
-# capture is released (Amendment 6, draft). Which capture a record belongs to is
+# capture is released. Which capture a record belongs to is
 # decided when it is written (`_lifecycle`), never by which capture happened to
 # install the hooks. The first capture's token is still the "owner" token: it
 # says who the wire_capture marker treats as contended.

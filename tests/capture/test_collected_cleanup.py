@@ -550,7 +550,7 @@ def test_a_capture_a_finaliser_releases_leaves_its_slot_as_a_release_does(tmp_pa
     strict=True,
     reason="Cleanup started by a reference count is not a collection: it runs in the "
     "context of whoever dropped the last reference and cannot be told from that code's "
-    "own work (Amendment 6, limit 1).",
+    "own work.",
 )
 def test_limit_cleanup_a_reference_count_starts_is_filed_where_it_runs(tmp_path: Path) -> None:
     a, b = _Running(tmp_path / "a", "A"), _Running(tmp_path / "b", "B")
