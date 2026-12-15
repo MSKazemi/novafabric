@@ -533,6 +533,49 @@ def observed_program(
         return False
 
 
+#: Directories the probe rule trusts: the system's own, found by their real path.
+_SYSTEM_DIRS = frozenset({"/usr/bin", "/bin", "/usr/sbin", "/sbin"})
+#: ``uname`` with only these flags, and no operand, prints and writes nothing.
+_UNAME_FLAGS = re.compile(r"-[amnoprsvi]+")
+
+
+def _system_program(program: Any, cwd: Any, env: Any) -> str | None:
+    """The path *program* resolves to when that is a system directory, else ``None``.
+    Resolution is the one ``exec`` does: the first executable of that name on the
+    child's ``PATH``, a relative entry meaning the working directory."""
+    here = os.fsdecode(cwd) if cwd else os.getcwd()
+    name = os.fsdecode(program)
+    if os.sep in name:
+        found = [os.path.join(here, name)]
+    else:
+        found = [os.path.join(here, os.fsdecode(d), name) for d in os.get_exec_path(env)]
+    for path in found:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            real = os.path.realpath(os.path.dirname(path))
+            return path if real in _SYSTEM_DIRS else None
+    return None
+
+
+def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
+    """Is the program a spawn starts one of the system probes that only print?
+
+    Exactly ``uname`` with listed flags and ``ldconfig -p``, each the system's own
+    (never a same-named program found elsewhere on ``PATH``). Whatever they print goes
+    where the parent sent it, and a file the parent opened for that is itself observed.
+    A shell, and anything else, is not a probe: unknown is not observed."""
+    try:
+        path = _system_program(program, cwd, env)
+        if path is None:
+            return False
+        options = [os.fsdecode(a) for a in list(argv)[1:]]
+        program_name = os.path.basename(path)
+        if program_name == "uname":
+            return all(_UNAME_FLAGS.fullmatch(o) for o in options)
+        return program_name == "ldconfig" and options == ["-p"]
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
+
+
 def _unnamed(flags: Any) -> bool:
     """``O_TMPFILE``: the path is the directory, the file opened has no name."""
     anonymous = getattr(os, "O_TMPFILE", 0)
@@ -764,9 +807,13 @@ class WriteObserver:
         if event == "os.system":
             observed = False
         elif event == "subprocess.Popen":
-            observed = observed_program(args[0], args[1], args[2], args[3], self._site)
+            observed = observed_program(
+                args[0], args[1], args[2], args[3], self._site
+            ) or read_only_probe(args[0], args[1], args[2], args[3])
         else:
-            observed = observed_program(args[0], args[1], None, args[2], self._site)
+            observed = observed_program(
+                args[0], args[1], None, args[2], self._site
+            ) or read_only_probe(args[0], args[1], None, args[2])
         if not observed:
             self.unobserved_child = True
 

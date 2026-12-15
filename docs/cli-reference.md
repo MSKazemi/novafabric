@@ -1696,7 +1696,8 @@ a non-Python workload, a container or batch runner), when a served tool had writ
 does not run, so the write is not repeated), when the replay did not repeat a recorded write, rename
 or removal or left a recorded file unchanged, when the run wrote a file and then deleted it, or when
 an observed Python process forked or started a program that does not report its file writes
-(a shell, a compiled launcher such as `mpirun` or `srun`, `python -I`). Forked children and
+(a shell, a compiled launcher such as `mpirun` or `srun`, `python -I`). The system's own
+`uname` with plain flags and `ldconfig -p`, which only print, do not count. Forked children and
 programs the replay cannot show to report in are current limitations, not planned work, so Linux
 `multiprocessing` workers and `mpirun` or `srun` launches are likely to read `not_compared`. Files
 a compiled library writes inside an observed Python process leave no record: they do not make the

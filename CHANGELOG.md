@@ -280,7 +280,10 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`multiprocessing` with `fork` or `forkserver` included) is `not_compared`, because what the
   child writes is not observed (a current limitation, not planned work; it affects Linux
   `multiprocessing` workers), and so is a run that started a shell, a compiled program (an
-  `mpirun` or `srun` launch included) or `python -I`; a Python child that reports in is observed; so are a read-only `sqlite3` query on a database not opened with
+  `mpirun` or `srun` launch included) or `python -I`; a Python child that reports in is observed,
+  and so is the system's own `uname` (listed flags, no operand) or `ldconfig -p`, which only print
+  (the `openai` SDK runs `uname -p` for every request; a same-named program found elsewhere on
+  `PATH`, a shell and any other flag are not covered); so are a read-only `sqlite3` query on a database not opened with
   `mode=ro` and a log file that was opened and not written. Capture also observes `os.truncate`, `os.link`, `os.symlink` and
   `sqlite3.connect`. Writes by C code that raises no audit event, by non-Python processes and
   directory changes are still not observed, and `faithful` says nothing about them. The

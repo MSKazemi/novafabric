@@ -640,6 +640,62 @@ def test_a_repeated_output_stays_faithful(box: dict[str, Path], case: str) -> No
     assert result.exit_code == 0, result.output
 
 
+_SYSTEM_PROBES = pytest.mark.skipif(
+    not (Path("/usr/bin/uname").is_file() or Path("/bin/uname").is_file()),
+    reason="needs the system uname",
+)
+
+
+@_SYSTEM_PROBES
+@pytest.mark.parametrize("probe", [
+    "['uname', '-p']",  # what platform.platform() runs for every request of the openai SDK
+    "['uname', '-a']",
+    "['ldconfig', '-p'] if os.path.exists('/sbin/ldconfig') else ['uname', '-m']",
+])
+def test_a_read_only_system_probe_does_not_hide_the_comparison(
+    box: dict[str, Path], probe: str
+) -> None:
+    """The SDKs' ``platform.platform()`` asks ``uname -p`` while building a request, and a
+    replay builds none: the probe runs in the capture only, so the verdict is the file
+    comparison's (a replay that started the probe too is counted by the network check)."""
+    body = (
+        PHASE + "if not REPLAY:\n"
+        f"    subprocess.run({probe}, check=False, capture_output=True)\n"
+        "    import platform\n    platform.platform()\n"
+        "open('report.csv', 'w').write('100')\nprint('done')\n"
+    )
+    capsule = _capture(box, sys.executable, _script(box, body))
+    result, replay = _replay(box, capsule)
+    assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
+    assert _check(replay, "file_effects")["equal"] is True
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs sh")
+@pytest.mark.parametrize("probe", [
+    # a program of the same name earlier on PATH is not the system's
+    "['uname', '-p'], env={**os.environ, 'PATH': os.getcwd() + os.pathsep + os.environ['PATH']}",
+    # a relative PATH entry is the working directory
+    "['uname', '-p'], env={**os.environ, 'PATH': '.' + os.pathsep + os.environ['PATH']}",
+    # a flag outside the listed ones, an operand, a long option, a shell
+    "['uname', '--version']",
+    "['uname', '-p', 'report.csv']",
+    "['sh', '-c', 'uname -p > report.csv']",
+])
+def test_a_probe_name_does_not_make_an_unobserved_program_observed(
+    box: dict[str, Path], probe: str
+) -> None:
+    prepare = (
+        "open('uname', 'w').write('#!/bin/sh\\necho 100 > report.csv\\n')\n"
+        "os.chmod('uname', 0o755)\n"
+    )
+    run = f"subprocess.run({probe}, check=False, capture_output=True)"
+    body = PHASE + prepare + f"if not REPLAY:\n    {run}\nprint('done')\n"
+    capsule = _capture(box, sys.executable, _script(box, body))
+    result, replay = _replay(box, capsule)
+    _assert_not_compared(result, replay, "file_effects")
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="needs sh")
 @pytest.mark.parametrize("child", [
     "['sh', '-c', 'echo 100 > report.csv']",

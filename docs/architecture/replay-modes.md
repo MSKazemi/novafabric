@@ -902,7 +902,12 @@ replay itself runs as before:
   (as the replayed command, or started from a replayed Python process) reads
   `not_compared`, and so does one run through any other launcher the replay
   cannot show to be observed. This is a **current limitation**; what a rank or
-  task writes is not compared;
+  task writes is not compared. Two programs that only print are not counted as
+  such: the system's own `uname`, with only the flags `-a -m -n -o -p -r -s -v -i` and
+  no operand, and `ldconfig -p` (the one found in `/usr/bin`, `/bin`, `/usr/sbin`
+  or `/sbin`, not a program of the same name earlier on `PATH`, and never through a
+  shell). Python's `platform.platform()` runs the first, and the `openai` client
+  calls it for each request. Any other program, or another flag, still counts;
 - a capsule recorded by an earlier release, which observed opens only;
 - a recorded file that is absent with neither a removal nor a rename observed.
 

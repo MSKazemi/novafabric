@@ -470,3 +470,74 @@ def test_a_refilled_name_a_proc_path_and_a_fork_are_not_lost(tmp_path: Path, whi
     # "part" was written again after its move, so only the other move stands.
     assert [(e["path"], e.get("to")) for e in record.excluded] == [("part.done", "gone")]
     assert entries["gone"] == ("file", None), entries
+
+
+# ── a read-only system probe is not an unobserved program ────────────────────
+
+_UNAME = next((p for p in ("/usr/bin/uname", "/bin/uname") if os.path.isfile(p)), None)
+
+
+def _both() -> list[object]:
+    from novafabric.capture import file_effects
+    from novafabric.replay import _child_observer
+
+    return [file_effects, _child_observer]
+
+
+@pytest.mark.skipif(_UNAME is None, reason="needs the system uname")
+@pytest.mark.parametrize("module", range(2))
+@pytest.mark.parametrize("argv,expected", [
+    (["uname", "-p"], True), (["uname", "-a"], True), (["uname", "-srm"], True),
+    (["uname"], True), (["uname", "-p", "-m"], True),
+    (["uname", "--version"], False), (["uname", "-p", "out.txt"], False),
+    (["uname", "-z"], False), (["uname", "--"], False), (["uname", "-"], False),
+])
+def test_uname_is_a_read_only_probe_only_with_listed_flags(
+    module: int, argv: list[str], expected: bool
+) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    assert probe("uname", argv, None, None) is expected
+    assert probe(_UNAME, argv, None, {}) is expected  # by path, with no PATH at all
+
+
+@pytest.mark.skipif(_UNAME is None, reason="needs the system uname")
+@pytest.mark.parametrize("module", range(2))
+def test_a_program_that_only_has_the_name_is_not_a_probe(
+    module: int, tmp_path: Path
+) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    spoof = tmp_path / "uname"
+    spoof.write_text("#!/bin/sh\necho x > written\n")
+    spoof.chmod(0o755)
+    path = os.pathsep.join([str(tmp_path), "/usr/bin", "/bin"])
+    assert probe("uname", ["uname", "-p"], None, {"PATH": path}) is False
+    assert probe(str(spoof), ["uname", "-p"], None, {"PATH": "/usr/bin"}) is False
+    assert probe(str(spoof), ["uname", "-p"], None, None) is False
+    # a relative PATH entry is the working directory, not the system
+    assert probe("uname", ["uname", "-p"], tmp_path, {"PATH": ".:/usr/bin"}) is False
+    assert probe("./uname", ["uname", "-p"], tmp_path, {"PATH": "/usr/bin"}) is False
+    # a shell, whatever it is asked to run, and a Python are not probes
+    for shell in ("/bin/sh", "sh", "bash"):
+        assert probe(shell, [shell, "-c", "uname -p"], None, None) is False
+    assert probe(sys.executable, [sys.executable, "-c", "0"], None, None) is False
+    assert probe("no-such-program-here", ["x"], None, None) is False
+
+
+@pytest.mark.parametrize("module", range(2))
+def test_ldconfig_is_a_probe_only_to_print_its_cache(module: int) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    found = next((p for p in ("/sbin/ldconfig", "/usr/sbin/ldconfig") if os.path.isfile(p)), None)
+    if found is None:
+        pytest.skip("needs ldconfig")
+    assert probe(found, [found, "-p"], None, None) is True
+    for argv in ([found], [found, "-f", "conf"], [found, "-p", "-C", "x"], [found, "-v"]):
+        assert probe(found, argv, None, None) is False
+
+
+def test_the_two_observers_decide_a_probe_with_the_same_code() -> None:
+    import inspect
+
+    first, second = _both()
+    for name in ("read_only_probe", "_system_program"):
+        assert inspect.getsource(getattr(first, name)) == inspect.getsource(getattr(second, name))
+    assert first._SYSTEM_DIRS == second._SYSTEM_DIRS  # type: ignore[attr-defined]
