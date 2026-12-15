@@ -11,15 +11,21 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 import yaml
+from _observed_launch import OBSERVED_LAUNCH, root_events
 
-from novafabric.capture.file_effects import resolve_recorded_path
+from novafabric.capture.file_effects import OBSERVED_OPERATIONS, resolve_recorded_path
 from novafabric.replay._contract import summarize
-from novafabric.replay._fidelity import compute_fidelity, file_effects_check
+from novafabric.replay._fidelity import (
+    compute_fidelity,
+    file_effects_check,
+    recorded_file_signatures,
+)
 
 #: "The replay wrote every recorded file again" (the default of the helpers below).
 ALL = object()
@@ -43,6 +49,8 @@ def _capsule(
     reason: str | None = None,
     raw: bytes | None = None,
     bind: str | None = None,
+    excluded: list[dict[str, str]] | None = None,
+    operations: tuple[str, ...] | None = OBSERVED_OPERATIONS,
 ) -> tuple[Path, dict[str, Any]]:
     capsule = tmp_path / "capsule"
     (capsule / "outputs").mkdir(parents=True)
@@ -58,6 +66,10 @@ def _capsule(
         }
         if reason:
             doc["reason"] = reason
+        if operations is not None:
+            doc["operations"] = list(operations)
+        if excluded:
+            doc["excluded"] = excluded
         data = raw if raw is not None else json.dumps(doc).encode()
         (capsule / "file-effects.json").write_bytes(data)
         manifest["evidence_digests"]["file-effects.json"] = {
@@ -96,7 +108,7 @@ def _check(capsule: Path, manifest: dict[str, Any], cwd: Path, home: Path,
 
 
 def _events(paths: set[str] | None, *, capped: bool = False) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = [{"event": "installed"}]
+    out = root_events()
     if paths is not None:
         out.append({"event": "file_observer_installed", "pid": 1})
         out.append({"event": "files_written", "pid": 1, "paths": sorted(paths),
@@ -108,7 +120,8 @@ def _verdict(capsule: Path, manifest: dict[str, Any], cwd: Path, home: Path,
              events: list[dict[str, Any]] | None = None) -> Any:
     if events is None:
         events = _events(_recorded_abs(capsule, cwd, home))
-    report = summarize([], [], events, divergence_policy="fail", substitute_tools=True)
+    report = summarize([], [], events, divergence_policy="fail", substitute_tools=True,
+                       launched_program=OBSERVED_LAUNCH)
     return compute_fidelity(
         capsule_dir=capsule, manifest=manifest, model_calls=[], tool_calls=[],
         events=events, report=report, exit_code=0, run_error=None,
@@ -127,10 +140,10 @@ def test_files_left_as_the_recording_left_them_are_equal(tmp_path: Path) -> None
         _entry("out.json", b'{"a": 1}'),
         _entry(str(outside), b"row\n"),
         _entry("~/notes.txt", b"n"),
-        _entry("tmp.part", None),  # written, then removed, in both runs
     ])
     check = _check(capsule, manifest, cwd, home)
-    assert (check["equal"], check["recorded"], check["replayed"]) == (True, 4, 4), check
+    assert (check["equal"], check["recorded"], check["replayed"]) == (True, 3, 3), check
+    assert check["finding"] == "matched"
     fidelity = _verdict(capsule, manifest, cwd, home)
     assert fidelity.verdict == "faithful", fidelity.as_dict()
 
@@ -178,19 +191,18 @@ def test_a_file_the_recording_removed_that_the_replay_left_diverges(tmp_path: Pa
     assert check["differences"][0]["recorded"] == "absent"
 
 
-def test_a_capsule_without_a_record_is_unchecked_not_passed(tmp_path: Path) -> None:
-    """A capsule from before file effects were recorded: the check is null and listed in
-    ``unchecked`` -- never equal -- and the verdict comes from the other checks."""
+def test_a_capsule_without_a_record_is_not_compared(tmp_path: Path) -> None:
+    """A capsule from before file effects were recorded: nothing shows which files the
+    run wrote, so the required comparison was not made."""
     cwd, home = _dirs(tmp_path)
     capsule, manifest = _capsule(tmp_path, None)
     check = _check(capsule, manifest, cwd, home)
-    assert check["equal"] is None
+    assert (check["equal"], check["finding"]) == (None, "not_observed")
     assert "no file-effects.json" in check["note"]
-    assert "does not cover" in check["note"]
     fidelity = _verdict(capsule, manifest, cwd, home)
-    assert fidelity.verdict == "faithful"
-    assert fidelity.uncompared_checks == []
-    assert fidelity.as_dict()["unchecked"] == ["file_effects"]
+    assert fidelity.verdict == "not_compared"
+    assert fidelity.uncompared_checks == ["file_effects"]
+    assert "unchecked" not in fidelity.as_dict()
 
 
 @pytest.mark.parametrize("mutate,needle", [
@@ -236,7 +248,7 @@ def test_a_redacted_record_is_not_compared(tmp_path: Path, key: str) -> None:
     assert "redaction" in check["note"]
     assert file_effects_check(
         capsule, manifest, proof, cwd=cwd, home=home, replay_writes=(set(), None)
-    ).unrecorded is False
+    ).finding == "not_observed"
 
 
 def test_a_capsule_from_another_capture_mode_is_not_compared(tmp_path: Path) -> None:
@@ -283,19 +295,20 @@ def test_differences_are_listed_up_to_a_bound(tmp_path: Path) -> None:
 # ── only the files the replay wrote again are judged ─────────────────────────
 
 
-def test_a_recorded_file_the_replay_did_not_touch_is_not_judged(tmp_path: Path) -> None:
+def test_a_recorded_file_the_replay_did_not_touch_is_not_compared(tmp_path: Path) -> None:
     """A served tool wrote it at capture and is (rightly) not run again; it was then
-    deleted -- or another run appended to it. The replay did not repeat anything."""
+    deleted -- or another run appended to it. Nothing differs that the replay did,
+    and nothing was compared either."""
     cwd, home = _dirs(tmp_path)
     (cwd / "side.log").write_bytes(b"something else")
     capsule, manifest = _capsule(tmp_path, [_entry("side.log", b"tool ran\n"),
                                             _entry("out.json", b"x")])
     (cwd / "out.json").write_bytes(b"x")
     check = _check(capsule, manifest, cwd, home, written={str(cwd / "out.json")})
-    assert (check["equal"], check["recorded"], check["replayed"]) == (True, 2, 1), check
-    assert "1 not touched by the replay (not judged)" in check["note"]
+    assert (check["equal"], check["recorded"], check["replayed"]) == (None, 2, 1), check
+    assert check["uncompared_files"] == 1 and "side.log" in check["note"]
     events = _events({str(cwd / "out.json")})
-    assert _verdict(capsule, manifest, cwd, home, events).verdict == "faithful"
+    assert _verdict(capsule, manifest, cwd, home, events).verdict == "not_compared"
 
 
 def test_files_only_the_replay_wrote_are_counted_not_judged(tmp_path: Path) -> None:
@@ -306,7 +319,7 @@ def test_files_only_the_replay_wrote_are_counted_not_judged(tmp_path: Path) -> N
     check = _check(capsule, manifest, cwd, home,
                    written={str(cwd / "out.json"), str(cwd / "report-2.txt")})
     assert check["equal"] is True
-    assert "1 file(s) written only by the replay (not judged)" in check["note"]
+    assert "1 file(s) written only by the replay (advisory)" in check["note"]
 
 
 def _advisory(fidelity: Any) -> dict[str, Any]:
@@ -330,8 +343,10 @@ def test_files_only_the_replay_wrote_are_listed_as_an_advisory_difference(
     assert fidelity.advisory_differences == ["file_writes_not_recorded"]
     check = _advisory(fidelity)
     assert check["advisory"] is True and check["equal"] is False
+    # Nothing is left out for its name: the observer alone drops the import cache.
     assert check["differences"] == [
-        {"path": "report-2.txt", "recorded": "not written", "replayed": _sha(b"r")}
+        {"path": "__pycache__/m.pyc", "recorded": "not written", "replayed": "absent"},
+        {"path": "report-2.txt", "recorded": "not written", "replayed": _sha(b"r")},
     ]
     assert "report-2.txt" in check["note"]
 
@@ -357,7 +372,7 @@ def test_replay_only_writes_unknown_is_null(tmp_path: Path, record: bool) -> Non
 
 @pytest.mark.parametrize("events,needle", [
     (_events(None), "not observed"),
-    ([{"event": "installed"}, {"event": "file_observer_installed", "pid": 7}],
+    ([*root_events(), {"event": "file_observer_installed", "pid": 7}],
      "ended without reporting"),
     (_events(set(), capped=True), "more files than the observer keeps"),
 ])
@@ -373,10 +388,267 @@ def test_unknown_replay_writes_are_not_compared(
     assert "unchecked" not in fidelity.as_dict()
 
 
-def test_an_empty_record_needs_no_replay_observation(tmp_path: Path) -> None:
+def test_a_complete_record_listing_no_file_is_verified_absence(tmp_path: Path) -> None:
     cwd, home = _dirs(tmp_path)
     capsule, manifest = _capsule(tmp_path, [])
-    assert _verdict(capsule, manifest, cwd, home, _events(None)).verdict == "faithful"
+    fidelity = _verdict(capsule, manifest, cwd, home, _events(None))
+    assert fidelity.verdict == "faithful", fidelity.as_dict()
+    check = _named(fidelity, "file_effects")
+    assert (check["equal"], check["finding"]) == (True, "no_file_effects")
+
+
+# ── a comparison needs something observed to compare ─────────────────────────
+
+
+def _named(fidelity: Any, name: str) -> dict[str, Any]:
+    (check,) = [c for c in fidelity.as_dict()["checks"] if c["name"] == name]
+    return check
+
+
+@pytest.mark.parametrize("written", [ALL, ()])
+def test_an_absent_file_with_no_observed_cause_is_not_compared(
+    tmp_path: Path, written: Any
+) -> None:
+    """Neither removed nor renamed: unknown, not temporary -- whether or not the
+    replay opens it again."""
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(tmp_path, [_entry("gone.tmp", None)])
+    names = _recorded_abs(capsule, cwd, home) if written is ALL else set()
+    fidelity = _verdict(capsule, manifest, cwd, home, _events(names))
+    check = _named(fidelity, "file_effects")
+    assert (check["equal"], check["finding"]) == (None, "not_observed")
+    assert "why it is absent is not known" in check["note"] or "not compared" in check["note"]
+    assert fidelity.verdict == "not_compared"
+
+
+_MOVED = [{"path": "out.tmp", "rule": "moved_to_compared_file", "to": "out.json"}]
+
+
+def test_an_excluded_path_is_listed_with_its_rule(tmp_path: Path) -> None:
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.json").write_bytes(b"x")
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")], excluded=_MOVED)
+    fidelity = _verdict(capsule, manifest, cwd, home, _events({str(cwd / "out.json")}))
+    check = _named(fidelity, "file_effects")
+    assert (check["equal"], check["finding"]) == (True, "matched")
+    assert check["excluded"] == _MOVED
+    assert "moved_to_compared_file" in check["note"]
+    assert fidelity.verdict == "faithful"
+
+
+def test_a_moved_file_the_replay_leaves_behind_differs(tmp_path: Path) -> None:
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.tmp").write_bytes(b"left")
+    (cwd / "out.json").write_bytes(b"x")
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")], excluded=_MOVED)
+    written = {str(cwd / "out.tmp"), str(cwd / "out.json")}
+    fidelity = _verdict(capsule, manifest, cwd, home, _events(written))
+    check = _named(fidelity, "file_effects")
+    assert (check["equal"], check["finding"]) == (False, "differs")
+    assert check["differences"][0]["replayed"] == _sha(b"left")
+    assert fidelity.verdict == "diverged"
+
+
+@pytest.mark.parametrize("rule", [
+    "stdlib_tempdir_probe", "import_bytecode_cache", "kernel_or_device_interface",
+])
+def test_what_a_code_or_interface_rule_excluded_is_not_judged(
+    tmp_path: Path, rule: str
+) -> None:
+    cwd, home = _dirs(tmp_path)
+    (cwd / "there").write_bytes(b"x")
+    excluded = [{"path": "there", "rule": rule}]
+    capsule, manifest = _capsule(tmp_path, [], excluded=excluded)
+    fidelity = _verdict(capsule, manifest, cwd, home, _events({str(cwd / "there")}))
+    assert _named(fidelity, "file_effects")["finding"] == "no_file_effects"
+
+
+@pytest.mark.parametrize("rule", ["removed_after_write", "renamed_after_write", "temporary"])
+def test_a_record_excluding_by_an_unknown_rule_is_not_compared(
+    tmp_path: Path, rule: str
+) -> None:
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(tmp_path, [], excluded=[{"path": "a", "rule": rule}])
+    assert _verdict(capsule, manifest, cwd, home, _events(set())).verdict == "not_compared"
+
+
+@pytest.mark.parametrize("written", [ALL, ()])
+def test_a_file_written_and_discarded_is_not_compared(tmp_path: Path, written: Any) -> None:
+    """Created then deleted: whatever it held, nothing can compare it."""
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(
+        tmp_path, [{"path": "tmpa1b2c3", "state": "absent", "via": "discarded"}]
+    )
+    names = _recorded_abs(capsule, cwd, home) if written is ALL else set()
+    fidelity = _verdict(capsule, manifest, cwd, home, _events(names))
+    check = _named(fidelity, "file_effects")
+    assert (check["equal"], check["finding"], check["uncompared_files"]) == (
+        None, "not_observed", 1,
+    )
+    assert "tmpa1b2c3" in check["note"]
+    assert fidelity.verdict == "not_compared"
+    (cwd / "tmpa1b2c3").write_bytes(b"left behind")
+    left = _events({str(cwd / "tmpa1b2c3")})
+    assert _verdict(capsule, manifest, cwd, home, left).verdict == "diverged"
+
+
+def test_a_record_that_did_not_observe_every_operation_is_not_compared(
+    tmp_path: Path
+) -> None:
+    """Records of earlier releases saw opens only: a deletion may be missing."""
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.json").write_bytes(b"x")
+    for files, operations in (([], None), ([_entry("out.json", b"x")], ("open",))):
+        capsule, manifest = _capsule(
+            tmp_path / str(len(files)), files, operations=operations
+        )
+        fidelity = _verdict(capsule, manifest, cwd, home)
+        assert fidelity.verdict == "not_compared", fidelity.as_dict()
+        assert "earlier release" in _named(fidelity, "file_effects")["note"]
+
+
+def test_a_file_the_replay_opened_and_left_alone_is_not_compared(tmp_path: Path) -> None:
+    cwd, home = _dirs(tmp_path)
+    target = cwd / "log.txt"
+    target.write_bytes(b"row\n")
+    capsule, manifest = _capsule(tmp_path, [_entry("log.txt", b"row\n")])
+    before = recorded_file_signatures(capsule, manifest, cwd=cwd, home=home)
+    writes = ({str(target)}, None)
+
+    def check() -> dict[str, Any]:
+        return file_effects_check(
+            capsule, manifest, None, cwd=cwd, home=home, replay_writes=writes,
+            files_before=before,
+        ).as_dict()
+
+    untouched = check()
+    assert (untouched["equal"], untouched["finding"]) == (None, "not_observed")
+    assert "opened but not written" in untouched["note"]
+    os.utime(target, ns=(1, 1))  # as a write does: the signature moves
+    assert check()["finding"] == "matched"
+
+
+def test_a_database_is_compared_by_content_but_is_not_outcome_evidence(
+    tmp_path: Path
+) -> None:
+    cwd, home = _dirs(tmp_path)
+    (cwd / "rows.db").write_bytes(b"db")
+    entry = {**_entry("rows.db", b"db"), "database": True}
+    capsule, manifest = _capsule(tmp_path, [entry])
+    result = _check(capsule, manifest, cwd, home)
+    assert (result["equal"], result["finding"]) == (True, "matched")
+    fidelity = _verdict(capsule, manifest, cwd, home)
+    assert fidelity.verdict == "faithful"  # its stdout is the evidence
+    (cwd / "rows.db-wal").write_bytes(b"rows not yet in the file")
+    assert _check(capsule, manifest, cwd, home)["finding"] == "not_observed"
+
+
+@pytest.mark.parametrize("via", ["removed", "renamed"])
+def test_a_removal_the_replay_repeated_matches_one_it_did_not_is_not_compared(
+    tmp_path: Path, via: str
+) -> None:
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(tmp_path, [{"path": "stale.cfg", "state": "absent", "via": via}])
+    gone = str(cwd / "stale.cfg")
+    repeated = [*_events(set())[:-1],
+                {"event": "files_written", "pid": 1, "paths": [], "capped": False,
+                 "remove_attempted": [gone]}]
+    assert _verdict(capsule, manifest, cwd, home, repeated).verdict == "faithful"
+    assert _verdict(capsule, manifest, cwd, home, _events(set())).verdict == "not_compared"
+    (cwd / "stale.cfg").write_bytes(b"still here")
+    assert _verdict(capsule, manifest, cwd, home, repeated).verdict == "diverged"
+
+
+def test_a_recorded_file_the_replay_removed_differs(tmp_path: Path) -> None:
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")])
+    events = [*_events(set())[:-1],
+              {"event": "files_written", "pid": 1, "paths": [], "capped": False,
+               "removed": [str(cwd / "out.json")]}]
+    fidelity = _verdict(capsule, manifest, cwd, home, events)
+    assert fidelity.verdict == "diverged", fidelity.as_dict()
+
+
+def test_a_path_that_is_not_a_regular_file_is_not_compared(tmp_path: Path) -> None:
+    cwd, home = _dirs(tmp_path)
+    (cwd / "pipe").mkdir()
+    capsule, manifest = _capsule(tmp_path, [{"path": "pipe", "state": "not_regular"}])
+    fidelity = _verdict(capsule, manifest, cwd, home)
+    assert _named(fidelity, "file_effects")["equal"] is None
+    assert fidelity.verdict == "not_compared"
+
+
+def test_a_file_too_large_to_digest_still_holds_content(tmp_path: Path) -> None:
+    """No digest is not no content: never written again, it was not compared."""
+    cwd, home = _dirs(tmp_path)
+    capsule, manifest = _capsule(
+        tmp_path, [{"path": "big.bin", "state": "too_large", "size_bytes": 2**31}]
+    )
+    fidelity = _verdict(capsule, manifest, cwd, home, _events(set()))
+    assert fidelity.verdict == "not_compared"
+    assert fidelity.uncompared_checks == ["file_effects"]
+
+
+def test_an_empty_file_written_again_matches_but_is_not_outcome_evidence(
+    tmp_path: Path
+) -> None:
+    """A lock file left behind is a verified output; like empty stdout, it shows
+    nothing was produced."""
+    cwd, home = _dirs(tmp_path)
+    (cwd / "run.lock").write_bytes(b"")
+    capsule, manifest = _capsule(tmp_path, [_entry("run.lock", b"")])
+    fidelity = _verdict(capsule, manifest, cwd, home)
+    assert _named(fidelity, "file_effects")["finding"] == "matched"
+    assert "file(s) written again" not in _named(fidelity, "outcome_evidence")["note"]
+    assert fidelity.verdict == "faithful"  # on stdout; see the next test
+    assert "recorded stdout" in _named(fidelity, "outcome_evidence")["note"]
+
+
+@pytest.mark.parametrize("files", [
+    [_entry("out.json", b"x"), _entry("report.txt", b"result")],
+    [_entry("run.lock", b""), _entry("report.txt", b"result")],
+])
+def test_a_partial_comparison_is_not_compared(
+    tmp_path: Path, files: list[dict[str, Any]]
+) -> None:
+    cwd, home = _dirs(tmp_path)
+    first = files[0]["path"]
+    (cwd / first).write_bytes(b"x" if first == "out.json" else b"")
+    capsule, manifest = _capsule(tmp_path, files)
+    fidelity = _verdict(capsule, manifest, cwd, home, _events({str(cwd / first)}))
+    check = _named(fidelity, "file_effects")
+    assert (check["equal"], check["finding"], check["uncompared_files"]) == (
+        None, "not_observed", 1,
+    )
+    assert "report.txt" in check["note"]
+    assert fidelity.verdict == "not_compared"
+
+
+def test_a_missing_output_is_not_compared_however_the_file_looks(tmp_path: Path) -> None:
+    """The leftover of the recorded run is on disk; the replay never wrote it."""
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.json").write_bytes(b"x")
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")])
+    fidelity = _verdict(capsule, manifest, cwd, home, _events(set()))
+    assert _named(fidelity, "file_effects")["uncompared_files"] == 1
+    assert fidelity.verdict == "not_compared"
+
+
+@pytest.mark.parametrize("event", ["tool_mocked", "tool_covered"])
+def test_a_served_tool_call_does_not_make_uncompared_files_equal(
+    tmp_path: Path, event: str
+) -> None:
+    """A served call may explain a missing write; it does not compare a file."""
+    cwd, home = _dirs(tmp_path)
+    (cwd / "out.json").write_bytes(b"corrupted since")
+    capsule, manifest = _capsule(tmp_path, [_entry("out.json", b"x")])
+    events = [*_events(set()), {"event": event, "record_id": "t1"}]
+    fidelity = _verdict(capsule, manifest, cwd, home, events)
+    check = _named(fidelity, "file_effects")
+    assert check["equal"] is None and "served tool result" in check["note"]
+    # (a served event with no recorded call also differs on tool_call_sequence)
+    assert fidelity.verdict != "faithful"
+    assert "file_effects" in fidelity.uncompared_checks
 
 
 _PII_TOKEN = (

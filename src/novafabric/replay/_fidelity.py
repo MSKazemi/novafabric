@@ -20,10 +20,11 @@ comparing the replay with what the capsule recorded:
   (``file-effects.json``, ``capture/file_effects.py``) that the replay wrote
   again must hold, after the replay, the content it held after the recording: a
   replay that appends to the file again or writes something else diverges.
-  Required; a capsule with no record lists it in ``unchecked``;
-* ``file_writes_not_recorded`` -- files only the replay wrote, listed by path;
-  advisory (such names are often volatile). A recorded write the replay did not
-  repeat is not judged: it cannot be told from a served tool's effect;
+  Required, and every recorded effect must be compared: a file the replay did
+  not write (a served tool's included), or no usable record, is ``null``.
+  Temporaries (written, then observed removed or renamed) are listed as excluded;
+* ``file_writes_not_recorded`` -- files only the replay wrote or removed, listed
+  by path; advisory (such names are often volatile);
 * ``model_request_content`` -- advisory (issue #59): the model and messages of
   each served request against the recorded ones (``_request_compare.py``).
   Responses are served by position, so a changed prompt does not change them;
@@ -36,7 +37,13 @@ comparing the replay with what the capsule recorded:
   without usable timestamps the order is strict (``comparison: strict-order``);
 * ``divergence`` -- the replay contract's divergence state (ADR-0300);
 * ``live_calls`` -- calls the replay reported going live or could not intercept;
-* ``tool_result_echo`` -- the report-only echo check (ADR-0306 D10).
+* ``tool_result_echo`` -- the report-only echo check (ADR-0306 D10);
+* ``observation`` -- the launched program is a Python interpreter the replay can
+  hook, and that process reported its observers installed
+  (``_launched_program.py``). Required;
+* ``outcome_evidence`` -- something beyond the exit code was compared: recorded
+  stdout, the content of a recorded file the replay wrote again, or a served
+  call. Required. The content of an empty file is not such evidence.
 
 Only ``stdout_normalized_sha256`` is normalised, and only by the versioned rule
 set the result names in ``normalization``; a timestamp the workload prints still
@@ -55,6 +62,7 @@ import json
 import os
 from bisect import bisect_right
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -66,14 +74,23 @@ from novafabric._capsule_fs import (
 )
 from novafabric.capture.file_effects import (
     FILE_EFFECTS_REF,
+    OBSERVED_OPERATIONS,
+    RULE_MOVED,
+    STATE_ABSENT,
+    STATE_FILE,
+    STATE_NOT_REGULAR,
     UNCOMPARABLE_STATES,
-    FileState,
+    VIA_DISCARDED,
+    FileEffectsRecord,
     InvalidFileEffectsError,
     display_path,
     file_state,
     parse_record,
+    replay_removed_paths,
+    replay_truncated_paths,
     replay_written_paths,
     resolve_recorded_path,
+    scope_rule,
 )
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._contract import (
@@ -104,14 +121,20 @@ NORMALIZATION_NONE = "none"
 
 #: Checks a verdict needs: without them nothing establishes the outcome, so a
 #: verdict is ``not_compared`` (never ``faithful``) when any is ``null``.
-REQUIRED_CHECKS: tuple[str, ...] = ("exit_code", "stdout_normalized_sha256", "file_effects")
+REQUIRED_CHECKS: tuple[str, ...] = (
+    "exit_code", "stdout_normalized_sha256", "file_effects", "observation", "outcome_evidence",
+)
 
-#: Required checks whose *absent* record (not an unusable one) leaves the verdict to
-#: the other required checks: the check is ``null``, listed in ``unchecked``, and the
-#: verdict says nothing about it. Added after the fact (ADR-0321 amendment), so a
-#: capsule older than the record, a non-Python workload or a container/batch runner
-#: is not turned ``not_compared`` by a check it could never have had.
-UNCHECKED_WHEN_UNRECORDED: frozenset[str] = frozenset({"file_effects"})
+#: ``finding`` of the ``file_effects`` check: every recorded file effect was compared
+#: and matched; the complete record lists none; one differs; or the observation of
+#: either run is missing or incomplete, so the comparison was not made.
+FINDING_MATCHED = "matched"
+FINDING_NO_FILE_EFFECTS = "no_file_effects"
+FINDING_DIFFERS = "differs"
+FINDING_NOT_OBSERVED = "not_observed"
+
+#: Most uncompared paths named in the ``file_effects`` note.
+MAX_NAMED_UNCOMPARED = 5
 
 #: Checks that are computed and reported but never decide the verdict.
 ADVISORY_CHECKS: frozenset[str] = frozenset(
@@ -177,11 +200,16 @@ class FidelityCheck:
     normalizer: str | None = None
     #: Per-item differences (``file_effects``): ``{path, recorded, replayed}``.
     differences: list[dict[str, Any]] | None = None
-    #: The capsule carries no record for this check at all (a capsule older than
-    #: the check, or a capture that cannot produce it): the check is ``null`` but
-    #: does not make the verdict ``not_compared``; the result lists it in
-    #: ``unchecked``. Only for checks in :data:`UNCHECKED_WHEN_UNRECORDED`.
-    unrecorded: bool = False
+    #: ``file_effects`` only: one of the ``FINDING_*`` values.
+    finding: str | None = None
+    #: ``file_effects`` only: written paths left out of the comparison, each with
+    #: the observed rule that excluded it (``{path, rule, to?}``).
+    excluded: list[dict[str, str]] | None = None
+    #: ``file_effects`` only: recorded file effects that were not compared.
+    uncompared_files: int = 0
+    #: ``file_effects`` only, not serialised: compared files that held content.
+    #: One empty file equalling another is a match and no outcome evidence.
+    content_compared: int = 0
     #: How a sequence check compared (``tool_call_sequence`` only):
     #: :data:`COMPARISON_PER_TURN` or :data:`COMPARISON_STRICT`.
     comparison: str | None = None
@@ -199,6 +227,12 @@ class FidelityCheck:
             out["normalizer"] = self.normalizer
         if self.differences:
             out["differences"] = self.differences
+        if self.finding:
+            out["finding"] = self.finding
+        if self.excluded:
+            out["excluded"] = self.excluded
+        if self.uncompared_files:
+            out["uncompared_files"] = self.uncompared_files
         if self.comparison:
             out["comparison"] = self.comparison
         if self.name in ADVISORY_CHECKS:
@@ -227,14 +261,8 @@ class Fidelity:
     @property
     def uncompared_checks(self) -> list[str]:
         return [
-            c.name for c in self.checks
-            if c.equal is None and c.name in REQUIRED_CHECKS and not c.unrecorded
+            c.name for c in self.checks if c.equal is None and c.name in REQUIRED_CHECKS
         ]
-
-    @property
-    def unchecked(self) -> list[str]:
-        """Required checks the capsule holds no record for: the verdict does not cover them."""
-        return [c.name for c in self.checks if c.equal is None and c.unrecorded]
 
     def as_dict(self) -> dict[str, Any]:
         normalizers = sorted({c.normalizer for c in self.checks if c.normalizer})
@@ -243,8 +271,6 @@ class Fidelity:
             "normalization": normalizers[0] if normalizers else NORMALIZATION_NONE,
             "checks": [c.as_dict() for c in self.checks],
         }
-        if self.unchecked:
-            out["unchecked"] = self.unchecked
         if self.reason:
             out["reason"] = self.reason
         return out
@@ -430,8 +456,8 @@ def _stream_check(
 # ── file effects ─────────────────────────────────────────────────────────────
 
 
-def _uncompared_files(note: str, *, unrecorded: bool = False) -> FidelityCheck:
-    return FidelityCheck("file_effects", None, None, None, note, unrecorded=unrecorded)
+def _uncompared_files(note: str) -> FidelityCheck:
+    return FidelityCheck("file_effects", None, None, None, note, finding=FINDING_NOT_OBSERVED)
 
 
 def _names_file_effects(ref: str) -> bool:
@@ -450,20 +476,16 @@ def _manifest_field_paths(capsule_dir: Path) -> list[str]:
         return []
 
 
-class _NoFileEffectsRecord(Exception):
-    """The capsule holds no file-effects record at all (not an unusable one)."""
-
-
 def _recorded_file_effects(
     capsule_dir: Path, manifest: dict[str, Any], proof: dict[str, Any] | None
-) -> tuple[list[FileState] | None, str | None]:
-    """The recorded end-of-run file states, or ``(None, why they cannot be used)``.
-
-    Raises :class:`_NoFileEffectsRecord` when there is no record to use at all.
-    """
+) -> tuple[FileEffectsRecord | None, str | None]:
+    """The record of what the run did to files, or ``(None, why it cannot be used)``."""
     mode = manifest.get("capture_mode")
     if mode != _OUTPUT_CAPTURE_MODE:
-        raise _NoFileEffectsRecord(f"capture_mode {mode!r} does not record file effects")
+        return None, (
+            f"capture_mode {mode!r} does not record file effects, so the files the run "
+            "wrote cannot be compared"
+        )
     data, problem, present = _stored(capsule_dir, FILE_EFFECTS_REF)
     if problem is not None:
         return None, problem
@@ -473,10 +495,10 @@ def _recorded_file_effects(
     if not present or data is None:
         if bound is not None:
             return None, f"{FILE_EFFECTS_REF} is listed in evidence_digests but missing"
-        raise _NoFileEffectsRecord(
+        return None, (
             f"file effects were not recorded for this capsule (no {FILE_EFFECTS_REF}: "
             "captured before file effects were recorded, a non-Python workload, or a "
-            "container or batch runner), so the verdict does not cover files the run wrote"
+            "container or batch runner), so the files the run wrote cannot be compared"
         )
     if bound is not None and bound != _sha(data):
         return None, f"{FILE_EFFECTS_REF} does not match its evidence digest"
@@ -493,11 +515,55 @@ def _recorded_file_effects(
         record = parse_record(data)
     except InvalidFileEffectsError as exc:
         return None, str(exc)
-    if any("[REDACTED:" in f.path or TOKEN_RE.search(f.path) for f in record.files):
+    if set(OBSERVED_OPERATIONS) - set(record.operations):
+        return None, (
+            "the file effects were recorded by an earlier release, which did not observe "
+            "everything now compared (renames and removals among them), so the files the "
+            "run changed cannot be compared"
+        )
+    paths = [f.path for f in record.files]
+    paths += [v for e in record.excluded for k, v in e.items() if k != "rule"]
+    if any("[REDACTED:" in p or TOKEN_RE.search(p) for p in paths):
         return None, redacted
     if not record.complete:
         return None, "the recorded file effects are incomplete: " + (record.reason or "unknown")
-    return record.files, None
+    return record, None
+
+
+def _named(label: str, paths: list[str]) -> str:
+    more = len(paths) - MAX_NAMED_UNCOMPARED
+    return (
+        f"{label}: " + ", ".join(paths[:MAX_NAMED_UNCOMPARED])
+        + (f" (+{more} more)" if more > 0 else "")
+    )
+
+
+def _signature(path: Path) -> tuple[int, int, int, int] | None:
+    """Identity, modification time and size: what a write changes. Not the change
+    time, which ``chmod`` alone moves."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size
+
+
+def recorded_file_signatures(
+    capsule_dir: Path, manifest: dict[str, Any], *, cwd: Path, home: Path
+) -> dict[str, tuple[int, int, int, int]]:
+    """Each recorded file as it is **before** the replayed command starts.
+
+    A replay runs where the capture's files still are, so a file it opened and did
+    not change looks reproduced. One whose signature is the same afterwards was
+    not written by the replay, and is not compared."""
+    record, _problem = _recorded_file_effects(capsule_dir, manifest, None)
+    out: dict[str, tuple[int, int, int, int]] = {}
+    for rec in record.files if record is not None else []:
+        target = resolve_recorded_path(rec.path, cwd=cwd, home=home)
+        signature = _signature(target)
+        if signature is not None:
+            out[os.path.abspath(target)] = signature
+    return out
 
 
 def file_effects_check(
@@ -508,84 +574,166 @@ def file_effects_check(
     cwd: Path,
     home: Path,
     replay_writes: tuple[set[str] | None, str | None],
+    replay_removals: set[str] | None = None,
+    replay_truncations: set[str] | None = None,
+    served_tools: bool = False,
+    files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
 ) -> FidelityCheck:
-    """Each recorded written file **the replay wrote again**, digested now, against
-    its recorded end state.
+    """Every recorded file effect, compared with what the replay did to that path.
 
     *replay_writes*: the absolute paths the replayed processes opened for writing
-    (``capture/file_effects.py:replay_written_paths``), or ``(None, why unknown)``.
-    A recorded file the replay never touched is not judged -- a served tool's
-    write is legitimately not repeated, and something else may have changed the
-    file since the recording -- and is counted in the note. So are files only the
-    replay wrote (a documented limit: they do not decide the verdict).
+    or renamed into place (``capture/file_effects.py:replay_written_paths``), or
+    ``(None, why unknown)``; *replay_removals*: the paths they removed, tried to
+    remove, or renamed away.
 
-    ``equal`` is ``False`` when a re-written file differs (the paths are listed),
-    ``None`` when nothing differs but a file could not be compared (too large,
-    unreadable), the replay's writes are unknown, or the record is present but
-    unusable (incomplete, redacted, not matching its evidence digest) -- the
-    verdict is then ``not_compared``; ``True`` otherwise. No record at all:
-    ``None`` with ``unrecorded`` set, so the verdict comes from the other
-    required checks and lists it ``unchecked``.
+    ``equal`` is ``True`` only when **every** recorded effect was compared and
+    matched (``finding: matched``), or the complete record lists none
+    (``no_file_effects``). ``False`` (``differs``) when a compared one differs, or
+    the replay leaves behind a file the recorded run had removed again. ``None``
+    (``not_observed``) -- the verdict is then ``not_compared`` -- when anything is
+    missing or incomplete: no usable record, unknown replay writes, a recorded
+    file the replay never wrote, removed or renamed (whether a served tool
+    explains that or not: the file was not compared), one it opened and left as
+    *files_before* found it, one too large, unreadable or not a regular file, one
+    the recorded run wrote and discarded, or one absent with neither a removal nor
+    a rename observed. What the record excludes is listed with its rule; nothing
+    is excluded for its name or for having been deleted.
     """
-    try:
-        recorded, problem = _recorded_file_effects(capsule_dir, manifest, proof)
-    except _NoFileEffectsRecord as absent:
-        return _uncompared_files(str(absent), unrecorded=True)
-    if recorded is None:
+    record, problem = _recorded_file_effects(capsule_dir, manifest, proof)
+    if record is None:
         return _uncompared_files(problem or "no file effects recorded")
     written, unknown = replay_writes
+    total = len(record.files)
+    excluded = record.excluded
     if written is None:
-        if not recorded:
-            written = set()  # nothing recorded to compare: the replay's writes do not matter
-        else:
+        if total:
             return FidelityCheck(
-                "file_effects", None, len(recorded), None,
+                "file_effects", None, total, None,
                 (unknown or "the replay's file writes are unknown")
                 + "; the recorded files cannot be compared",
+                finding=FINDING_NOT_OBSERVED, excluded=excluded, uncompared_files=total,
             )
+        written = set()  # nothing recorded to compare: the replay's writes do not matter
+    touched = written | (replay_removals or set())
     differences: list[dict[str, Any]] = []
+    missing: list[str] = []
+    unexplained: list[str] = []
     uncomparable: list[str] = []
-    untouched = 0
+    discarded: list[str] = []
+    unchanged: list[str] = []
     matched: set[str] = set()
-    for rec in recorded:
+    compared = content_compared = 0
+    for rec in record.files:
         target = resolve_recorded_path(rec.path, cwd=cwd, home=home)
         key = os.path.abspath(target)
-        if key not in written:
-            untouched += 1
+        if key not in touched:
+            missing.append(rec.path)
             continue
         matched.add(key)
-        now = file_state(target, rec.path)
+        if (
+            files_before is not None and key in written and rec.state == STATE_FILE
+            and key not in (replay_removals or set())
+            and key not in (replay_truncations or set())
+            and files_before.get(key) is not None and files_before[key] == _signature(target)
+        ):
+            unchanged.append(rec.path)
+            continue
+        now = file_state(target, rec.path, database=rec.database)
         if rec.state in UNCOMPARABLE_STATES or now.state in UNCOMPARABLE_STATES:
             uncomparable.append(rec.path)
-        elif (rec.state, rec.sha256) != (now.state, now.sha256):
+            continue
+        if rec.state == now.state == STATE_NOT_REGULAR:
+            uncomparable.append(rec.path)
+            continue
+        if rec.state == now.state == STATE_ABSENT and rec.via in (None, VIA_DISCARDED):
+            (discarded if rec.via else unexplained).append(rec.path)
+            continue
+        compared += 1
+        content_compared += bool(
+            rec.sha256 and rec.sha256 != _sha(b"") and not rec.database
+        )
+        if (rec.state, rec.sha256) != (now.state, now.sha256):
             differences.append(
                 {"path": rec.path, "recorded": rec.describe(), "replayed": now.describe()}
             )
-    total = len(recorded)
-    rewritten = total - untouched
-    new_paths = len(written - matched)
+    for entry in excluded:
+        target = resolve_recorded_path(entry["path"], cwd=cwd, home=home)
+        key = os.path.abspath(target)
+        matched.add(key)
+        # Only a moved file says anything about what should be there afterwards.
+        if entry["rule"] != RULE_MOVED or key not in written:
+            continue
+        now = file_state(target, entry["path"])
+        if now.state != STATE_ABSENT:  # the recorded run did not leave it behind
+            differences.append({
+                "path": entry["path"], "recorded": "absent (moved away)",
+                "replayed": now.describe(),
+            })
+    uncompared = sum(map(len, (missing, unexplained, uncomparable, discarded, unchanged)))
+    rules = ", ".join(sorted({e["rule"] for e in excluded}))
     summary = (
-        f"{rewritten} of {total} recorded file(s) written again by the replay and compared; "
-        f"{untouched} not touched by the replay (not judged); {new_paths} file(s) written "
-        "only by the replay (not judged)"
+        f"{compared} of {total} recorded file effect(s) compared; {len(excluded)} "
+        f"path(s) excluded{f' ({rules})' if rules else ''}; "
+        f"{len({p for p in written - matched if not scope_rule(p)})} file(s) written only by "
+        "the replay (advisory)"
     )
-    listed = differences[:MAX_LISTED_FILE_DIFFERENCES]
+    reasons = []
+    if missing:
+        reasons.append(_named("the replay did not write, remove or rename", missing))
+        if served_tools:
+            reasons.append("a served tool result may explain that, but does not compare the file")
+    if unchanged:
+        reasons.append(_named(
+            "opened but not written by the replay (what is there is what the capture left)",
+            unchanged,
+        ))
+    if discarded:
+        reasons.append(_named(
+            "written and then discarded, so what was written cannot be compared", discarded
+        ))
+    if unexplained:
+        reasons.append(_named(
+            "absent with neither a removal nor a rename observed, so why it is absent is "
+            "not known", unexplained,
+        ))
+    if uncomparable:
+        reasons.append(_named(
+            "too large, unreadable, not a regular file, or a database with a pending journal",
+            uncomparable
+        ))
     if differences:
+        listed = differences[:MAX_LISTED_FILE_DIFFERENCES]
         more = len(differences) - len(listed)
         note = (
-            f"{len(differences)} recorded file(s) differ after the replay wrote them again: "
+            f"{len(differences)} file(s) differ after the replay: "
             + ", ".join(d["path"] for d in listed)
             + (f" (+{more} more)" if more else "")
-            + f". {summary}"
+            + ". " + "; ".join([*reasons, summary])
         )
-        return FidelityCheck("file_effects", False, total, rewritten, note, differences=listed)
-    if uncomparable:
         return FidelityCheck(
-            "file_effects", None, total, rewritten,
-            f"{len(uncomparable)} recorded file(s) are too large or unreadable to compare: "
-            + ", ".join(uncomparable[:MAX_LISTED_FILE_DIFFERENCES]) + f". {summary}",
+            "file_effects", False, total, compared, note, differences=listed,
+            finding=FINDING_DIFFERS, excluded=excluded, uncompared_files=uncompared,
+            content_compared=content_compared,
         )
-    return FidelityCheck("file_effects", True, total, rewritten, summary)
+    if uncompared:
+        note = (
+            f"{uncompared} of {total} recorded file effect(s) not compared -- "
+            + "; ".join([*reasons, summary])
+        )
+        return FidelityCheck(
+            "file_effects", None, total, compared, note, finding=FINDING_NOT_OBSERVED,
+            excluded=excluded, uncompared_files=uncompared,
+        )
+    if not total:
+        return FidelityCheck(
+            "file_effects", True, 0, 0,
+            f"the record is complete and lists no file effect; {summary}",
+            finding=FINDING_NO_FILE_EFFECTS, excluded=excluded,
+        )
+    return FidelityCheck(
+        "file_effects", True, total, compared, summary, finding=FINDING_MATCHED,
+        excluded=excluded, content_compared=content_compared,
+    )
 
 
 def replay_only_writes_check(
@@ -596,8 +744,9 @@ def replay_only_writes_check(
     cwd: Path,
     home: Path,
     replay_writes: tuple[set[str] | None, str | None],
+    replay_removed: set[str] | None = None,
 ) -> FidelityCheck:
-    """Advisory: files the replayed process wrote that the recording never wrote
+    """Advisory: files the replayed process wrote or removed that the recording never did
     (fidelity control S6b -- a report named after the run, say). Listed with their
     state now (first 50), never in the verdict: such paths are often volatile.
     ``null`` when the replay's writes or the recorded ones are unknown."""
@@ -605,22 +754,18 @@ def replay_only_writes_check(
     written, unknown = replay_writes
     if written is None:
         return FidelityCheck(name, None, 0, None, unknown)
-    try:
-        recorded, problem = _recorded_file_effects(capsule_dir, manifest, proof)
-    except _NoFileEffectsRecord:
-        recorded, problem = None, "file effects were not recorded for this capsule"
-    if recorded is None:
+    record, problem = _recorded_file_effects(capsule_dir, manifest, proof)
+    if record is None:
         return FidelityCheck(
             name, None, 0, len(written), (problem or "no usable record")
             + "; the files the replay wrote cannot be told apart from recorded ones",
         )
     known = {
-        os.path.abspath(resolve_recorded_path(r.path, cwd=cwd, home=home)) for r in recorded
+        os.path.abspath(resolve_recorded_path(r, cwd=cwd, home=home))
+        for r in [*(f.path for f in record.files), *(e["path"] for e in record.excluded)]
     }
-    new = sorted(
-        p for p in written - known
-        if "__pycache__" not in Path(p).parts and not p.endswith((".pyc", ".pyo"))
-    )
+    gone = {p for p in (replay_removed or set()) - written if not os.path.lexists(p)}
+    new = sorted(p for p in (written | gone) - known if not scope_rule(p))
     if not new:
         return FidelityCheck(name, True, 0, 0)
     listed = [
@@ -631,8 +776,8 @@ def replay_only_writes_check(
     ]
     more = len(new) - len(listed)
     note = (
-        f"{len(new)} file(s) written by the replay that the recording never wrote "
-        "(advisory, not in the verdict): "
+        f"{len(new)} file(s) written or removed by the replay that the recording never did "
+        "(advisory, not in the verdict: only the replay touched them): "
         + ", ".join(d["path"] for d in listed)
         + (f" (+{more} more)" if more else "")
     )
@@ -929,6 +1074,42 @@ def _echo_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
+def _observation_check(report: ReplayContractReport) -> FidelityCheck:
+    """A count of zero live calls means something only when the launched
+    process is one the replay observes, and it reported that it was."""
+    problem = report.launch_unobserved_reason
+    if problem is None:
+        return FidelityCheck(
+            "observation", True,
+            note="the launched Python process reported that its observers were installed",
+        )
+    return FidelityCheck(
+        "observation", None,
+        note=f"{problem}, so the absence of a counted live call says nothing",
+    )
+
+
+def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -> FidelityCheck:
+    """Was anything beyond the exit code actually compared?"""
+    by_name = {c.name: c for c in checks}
+    compared = []
+    stdout = by_name.get("stdout_normalized_sha256")
+    if stdout is not None and stdout.equal is not None and stdout.recorded != _sha(b""):
+        compared.append("the recorded stdout")
+    files = by_name.get("file_effects")
+    if files is not None and files.equal is not None and files.content_compared:
+        compared.append("recorded file(s) written again")
+    if any(ev.get("event") in ("model_served", "tool_mocked") for ev in events):
+        compared.append("served model or tool call(s)")
+    if compared:
+        return FidelityCheck("outcome_evidence", True, note="compared: " + ", ".join(compared))
+    return FidelityCheck(
+        "outcome_evidence", None,
+        note="nothing beyond the exit code was compared: no recorded stdout, no content of "
+        "a recorded file written again and no recorded model or tool call served",
+    )
+
+
 def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
     """Issue #59, advisory: did the replay send the recorded model requests?
     ``recorded`` counts the requests compared, ``replayed`` those that matched.
@@ -1001,15 +1182,18 @@ def compute_fidelity(
     replay_capsule: Path | None,
     cwd: Path | None = None,
     home: Path | None = None,
+    files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
 ) -> Fidelity:
     """The fidelity verdict of one mocked replay (ADR-0321).
 
     ``failed``: the replayed command did not run to completion (timeout, launch
     error, dispatcher not installed). ``diverged``: any computed check is
     unequal. ``not_compared``: a required check (exit code, normalised stdout,
-    file effects) could not be computed -- except a check whose record the
-    capsule never had (:data:`UNCHECKED_WHEN_UNRECORDED`), which is listed in
-    ``unchecked`` instead. ``faithful``: none of these.
+    file effects, observation, outcome evidence) could not be computed, whatever
+    the reason: unknown is never "not applicable". ``faithful``: none of these --
+    which needs positive evidence that every required comparison succeeded, that
+    the launched process was observed and that something beyond the exit code was
+    compared, never merely that no live call was counted.
 
     *cwd* / *home*: the directories the replayed process ran in, against which
     recorded file paths resolve (default: this process's).
@@ -1053,11 +1237,20 @@ def compute_fidelity(
         run_cwd = cwd if cwd is not None else Path.cwd()
         run_home = home if home is not None else Path.home()
         writes = replay_written_paths(events)
-        for check_fn in (file_effects_check, replay_only_writes_check):
-            checks.append(check_fn(
-                capsule_dir, manifest, recorded_proof,
-                cwd=run_cwd, home=run_home, replay_writes=writes,
-            ))
+        removals, removed = replay_removed_paths(events)
+        checks.append(file_effects_check(
+            capsule_dir, manifest, recorded_proof,
+            cwd=run_cwd, home=run_home, replay_writes=writes, replay_removals=removals,
+            replay_truncations=replay_truncated_paths(events),
+            served_tools=any(
+                ev.get("event") in ("tool_mocked", "tool_covered") for ev in events
+            ),
+            files_before=files_before,
+        ))
+        checks.append(replay_only_writes_check(
+            capsule_dir, manifest, recorded_proof,
+            cwd=run_cwd, home=run_home, replay_writes=writes, replay_removed=removed,
+        ))
     else:
         checks.append(_uncompared_files("the replayed command did not run to completion"))
 
@@ -1069,6 +1262,8 @@ def compute_fidelity(
     ))
     checks.append(_live_check(report, report.as_dict(), tool_calls))
     checks.append(_echo_check(report))
+    checks.append(_observation_check(report))
+    checks.append(_evidence_check(checks, events))
 
     not_run_kinds = {str(d.get("kind")) for d in report.divergences} & _NOT_RUN_DIVERGENCES
     if not completed or not_run_kinds:
