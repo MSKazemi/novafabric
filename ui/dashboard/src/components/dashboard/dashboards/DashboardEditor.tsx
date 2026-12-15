@@ -27,7 +27,7 @@ import SegmentedControl from '../../ui/primitives/SegmentedControl';
 import Select from '../../ui/primitives/Select';
 import Textarea from '../../ui/primitives/Textarea';
 import { KNOWN_CHARTS } from './model';
-import { EMPTY_WIDGET_FIELDS, composeWidgetText, lineDiff, type WidgetFields } from './editorModel';
+import { EMPTY_WIDGET_FIELDS, composeWidgetText, lineDiff, type DiffLine, type WidgetFields } from './editorModel';
 
 type Mode = 'json' | 'guided';
 
@@ -49,12 +49,20 @@ function saveErrorText(e: unknown): string {
 
 function DiffView({ verdict }: { verdict: DashboardValidateResponse }) {
   const fileName = `${verdict.id}.${verdict.kind}.json`;
-  const lines = lineDiff(verdict.existing ?? null, verdict.normalized ?? '');
+  // An update with no stored bytes: the server holds a file too large to send back.
+  const unseen = verdict.action === 'update' && verdict.existing == null;
+  const next = verdict.normalized ?? '';
+  // Not lineDiff(next, next): past its size limit it reads a file as replaced.
+  const lines: DiffLine[] = unseen
+    ? next.replace(/\n$/, '').split('\n').map((text) => ({ kind: 'same', text }))
+    : lineDiff(verdict.existing ?? null, next);
   const changed = lines.filter((l) => l.kind !== 'same').length;
   return (
     <section aria-label={`Preview of ${fileName}`} className="space-y-1">
       <p className="text-2xs text-[var(--color-text-faint)]">
-        {verdict.action === 'create'
+        {unseen
+          ? `The stored ${fileName} is not shown, so there is no comparison. It will be replaced by exactly these bytes.`
+          : verdict.action === 'create'
           ? `New file ${fileName} — exactly these bytes will be stored.`
           : verdict.action === 'unchanged'
             ? `${fileName} already holds exactly these bytes; saving would change nothing.`
