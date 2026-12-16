@@ -576,7 +576,10 @@ def _loads_or_logs(env: Any) -> bool:
     that can make it load code or write a file? Without an ``env`` the child inherits
     this process's real environment; when that cannot be read the answer is yes."""
     try:
-        names = _process_environment_names() if env is None else [os.fsdecode(k) for k in env]
+        names = (
+            _process_environment_names() if env is None
+            else [os.fsdecode(key) for key, _ in env.items()]  # as subprocess reads it
+        )
     except Exception:  # noqa: BLE001 -- unknown is not observed
         return True
     return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)

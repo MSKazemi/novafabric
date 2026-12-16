@@ -693,3 +693,68 @@ def test_the_probe_rule_in_a_real_capture_child(
     assert proc.returncode == 0, proc.stderr
     record = collect_file_effects(capsule, cwd=work, home=tmp_path / "home", digest=True)
     assert record is not None and record.complete is complete, record
+
+
+class _QuietEnv(dict):  # type: ignore[type-arg]
+    """``subprocess`` reads ``env.items()``; a mapping can hide its keys from ``iter``."""
+
+    def __iter__(self):  # type: ignore[no-untyped-def]
+        return iter(())
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_the_environment_is_read_as_subprocess_reads_it(module: int) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    quiet = _QuietEnv({"PATH": "/usr/bin:/bin", "LD_PRELOAD": "x"})
+    assert list(quiet) == [] and "LD_PRELOAD" in dict(quiet.items())
+    assert probe("uname", ["uname", "-p"], None, quiet) is False
+    assert probe("uname", ["uname", "-p"], None, _QuietEnv({"PATH": "/usr/bin:/bin"})) is True
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_a_process_environment_that_cannot_be_read_is_not_a_probe(
+    module: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod = _both()[module]
+    assert mod.read_only_probe("uname", ["uname", "-p"], None, None) is True  # type: ignore[attr-defined]
+
+    def unreadable() -> list[str]:
+        raise OSError("no environ here")
+
+    monkeypatch.setattr(mod, "_process_environment_names", unreadable)
+    assert mod.read_only_probe("uname", ["uname", "-p"], None, None) is False  # type: ignore[attr-defined]
+    # an explicit env does not need to read the process's
+    assert mod.read_only_probe(  # type: ignore[attr-defined]
+        "uname", ["uname", "-p"], None, {"PATH": "/usr/bin:/bin"}
+    ) is True
+
+
+def _frame(name: str, filename: str, local: object = "absent") -> object:
+    import types
+
+    f_locals = {} if local == "absent" else {"preexec_fn": local}
+    return types.SimpleNamespace(
+        f_code=types.SimpleNamespace(co_name=name, co_filename=filename), f_locals=f_locals
+    )
+
+
+@pytest.mark.parametrize("module", range(2))
+@pytest.mark.parametrize("frame,expected", [
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.py", None), True),
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.py", print), False),  # a preexec_fn
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.py"), False),  # no such local
+    (_frame("__init__", "/usr/lib/python3.12/subprocess.py", None), False),  # another function
+    (_frame("_execute_child", "/work/agent.py", None), False),  # another file
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.pyc.py", None), False),
+    (None, False),
+    (object(), False),  # not a frame at all
+])
+def test_a_popen_without_preexec_is_read_from_the_frame_that_raised_the_event(
+    module: int, frame: object, expected: bool
+) -> None:
+    check = _both()[module].popen_without_preexec  # type: ignore[attr-defined]
+    assert check(frame) is expected
