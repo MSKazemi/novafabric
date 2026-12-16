@@ -335,7 +335,7 @@ def replay_cmd(
       # No network for the whole replayed process tree (Linux, bubblewrap)
       nova replay --hermetic 01HXAY7M5JZ8R7K4P9DPBYK2WX
 
-      # CI gate: exit 0 only if the replay reproduced the recorded run
+      # CI gate: exit 0 only if the fidelity verdict is faithful
       nova replay --require-faithful 01HXAY7M5JZ8R7K4P9DPBYK2WX
 
       # CI gate: only replay capsules recorded in staging (exit 2 otherwise)

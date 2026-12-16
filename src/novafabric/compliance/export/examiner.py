@@ -106,7 +106,7 @@ while IFS='  ' read -r checksum filepath; do
         exit 1
     fi
 done < manifest-sha256.txt
-echo "All checksums verified OK"
+echo "All payload checksums in manifest-sha256.txt match (no signature is checked)"
 """
 
 
@@ -400,9 +400,15 @@ class PCCPExporter:
                 "modification_summary": self._compute_modification_summary(),
             },
             "section_2_modification_protocol": {
-                "testing_approach": "Automated replay comparison via nova diff",
+                "testing_approach": (
+                    "Proposed: compare the two capsules with `nova diff`; this export runs "
+                    "neither `nova diff` nor a replay."
+                ),
                 "performance_metrics": self._extract_performance_metrics(),
-                "acceptance_criteria": "No regression in eval suite scores",
+                "acceptance_criteria": (
+                    "Proposed: no regression in eval suite scores (not evaluated by this "
+                    "export)"
+                ),
             },
             "section_3_impact_assessment": {
                 "safety_impact": (
@@ -456,7 +462,7 @@ class PCCPExporter:
             )
         if baseline_model == proposed_model:
             return (
-                f"Model configuration update: {baseline_model}. "
+                f"Both capsules record the same model: {baseline_model}. "
                 "See section 2 for testing protocol and acceptance criteria."
             )
         return (
@@ -513,68 +519,73 @@ _ISO42001_CONTROLS: dict[str, dict[str, str]] = {
     "6.1": {
         "title": "Planning that responds to AI risks",
         "narrative": (
-            "NovaFabric captures every AI agent run as a signed capsule. "
-            "Risk assessments are conducted at promotion time via Rego policy gates. "
-            "Evidence of gate evaluation is included in the Evidence Bundle."
+            "Runs started under NovaFabric capture are stored as Run Capsules; signing is "
+            "optional. Asset promotion applies a policy gate and records the decision in the "
+            "local audit log; this package does not include it."
         ),
     },
     "6.2": {
         "title": "Setting and tracking AI goals",
         "narrative": (
-            "Objectives are defined per asset in the registry (asset_name, version, "
-            "task_type). Capsule metadata records actual vs. expected behaviour."
+            "The asset registry records assets by name and version. Capsules record what a "
+            "captured run did, not what it was expected to do."
         ),
     },
     "8.1": {
         "title": "Operating AI processes under control",
         "narrative": (
-            "Runs are captured deterministically. Capsules include redaction "
-            "proof, and OTel GenAI spans when requested; tool-permission events are "
-            "not captured by this version. Replay modes (forensic, "
-            "mocked, semantic) allow operational verification."
+            "Capsules written by `nova capture` carry a secret-scan record, which does not "
+            "show that every secret or item of personal data was removed; tool-permission "
+            "events are not captured by this version. `forensic`, `exact` and `semantic` are "
+            "capsule checks that execute nothing; `mocked` and experimental `intervention` "
+            "replay re-run the workload and write a replay capsule."
         ),
     },
     "8.2": {
         "title": "Assessing AI risks during operation",
         "narrative": (
-            "Maker-checker approval enforces separation of duties for production "
-            "promotion (ADR-0058). NovaSeal provides cryptographic non-repudiation."
+            "Production promotion is refused without maker-checker approval unless a policy "
+            "explicitly allows direct promotion. A NovaSeal signature can be checked against "
+            "its key; a self-asserted key does not prove who signed."
         ),
     },
     "8.3": {
         "title": "Acting on identified AI risks",
         "narrative": (
-            "WORM storage adapters (S3, Azure, GCS) enforce immutability of evidence. "
-            "Secret scanning and PII redaction are applied before archival."
+            "WORM storage adapters are available; any immutability depends on the storage "
+            "configuration, and this package does not show that a capsule was stored in one. "
+            "Secret scanning runs at capture; PII redaction is opt-in. Neither is shown to "
+            "remove everything."
         ),
     },
     "9.1": {
         "title": "Monitoring and evaluating performance",
         "narrative": (
-            "Eval suites (GAIA, SWE-bench, AgentBench, MMLU, Smoke) are run at "
-            "promotion time. Scores are stored in the capsule and compared against "
-            "regression thresholds via Rego policy."
+            "Promoting an agent asset to staging or production requires a previously recorded "
+            "passing evaluation unless forced. This package does not include evaluation "
+            "results or show that any suite was run."
         ),
     },
     "9.2": {
         "title": "Self-checks of the management system",
         "narrative": (
-            "Lineage graph records provenance of every asset version. "
-            "The Evidence Bundle ZIP provides a signed audit trail per ADR-0011."
+            "The lineage graph holds relationships that NovaFabric recorded or ingested. This "
+            "package is not signed. An Evidence Bundle is exported separately."
         ),
     },
     "9.3": {
         "title": "Leadership review of results",
         "narrative": (
-            "NovaFabric's Annex IV exporter (cap-002) provides management-ready "
-            "documentation covering all 15 mandatory EU AI Act elements."
+            "The Annex IV exporter lists all 15 elements; several need operator input and "
+            "others may be incomplete."
         ),
     },
     "10.1": {
         "title": "Improving the management system over time",
         "narrative": (
-            "PCCP export (this module) documents planned modifications. "
-            "Rollback is available via `nova rollback` for any production asset."
+            "PCCP export (this module) documents planned modifications. `nova rollback` can "
+            "restore an earlier production version of a registered asset when the registry "
+            "records one."
         ),
     },
     "10.2": {
@@ -582,8 +593,7 @@ _ISO42001_CONTROLS: dict[str, dict[str, str]] = {
         "narrative": (
             "Tool-permission denied events, when a capsule carries them (this "
             "version does not capture them; see 8.1), are surfaced in NIS2 incident "
-            "reports (cap-005). Corrective actions are logged against the incident "
-            "identifier."
+            "reports (cap-005). NovaFabric does not log corrective actions."
         ),
     },
 }
@@ -695,7 +705,10 @@ class ISO42001Exporter:
             f"Audit period: {self.period_start.date()} to {self.period_end.date()}\n"
             f"Controls included: {', '.join(selected)}\n\n"
             "Clause numbers follow ISO/IEC 42001:2023. Each title is a short NovaFabric\n"
-            "summary, not the standard's wording; use your licensed copy for that.\n"
+            "summary, not the standard's wording; use your licensed copy for that.\n\n"
+            "Narratives are generic descriptions, not findings about these capsules;\n"
+            "\"documented\" means a narrative exists. evidence_refs lists every capsule in\n"
+            "the period. This package is not signed and does not certify conformity.\n"
         )
 
         with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:

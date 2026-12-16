@@ -21,7 +21,7 @@ dependencies constrain the other. From this directory:
 ```bash
 python3.12 -m venv /tmp/nova-venv && /tmp/nova-venv/bin/pip install novafabric
 python3.12 -m venv /tmp/airflow-venv && /tmp/airflow-venv/bin/pip install -r requirements.txt \
-  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.4.0/constraints-3.12.txt
+  --constraint https://raw.githubusercontent.com/apache/airflow/constraints-3.4.1/constraints-3.12.txt
 
 export AIRFLOW_HOME=/tmp/airflow-home
 export AIRFLOW__CORE__DAGS_FOLDER="$PWD"

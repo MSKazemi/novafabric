@@ -44,7 +44,7 @@ controls:
         description: Run capsules as the documented record of AI system operation
       - evidence_type: seal_signature
         required: false
-        description: Cryptographic seals ensuring integrity of AI system records
+        description: Capsule seals that can detect changes
 
   - id: ISO42-8.1-OPERATIONAL-PLANNING
     title: Operating AI processes under control (§8.1)
@@ -70,7 +70,7 @@ controls:
     evidence_requirements:
       - evidence_type: policy_events
         required: true
-        description: Policy decision events documenting impact assessment outcomes
+        description: Policy deny events (not an impact assessment)
       - evidence_type: pii_scan
         required: false
         description: PII scan evidence showing assessment of personal data impact
@@ -83,7 +83,7 @@ controls:
     evidence_requirements:
       - evidence_type: model_calls
         required: true
-        description: Evaluation run capsules with performance measurements
+        description: Model call records (not necessarily from evaluation runs)
       - evidence_type: lineage
         required: false
         description: Lineage for tracing evaluation history

@@ -185,7 +185,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-aibom-status",
     "name": "nova aibom status",
     "journey": "audit",
-    "description": "Show AI-SBOM compliance status and EU CRA readiness.",
+    "description": "Show how many capsules have a valid aibom.json.",
     "fields": [
       {
         "key": "capsules-dir",
@@ -3825,7 +3825,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-euaiact-status",
     "name": "nova euaiact status",
     "journey": "audit",
-    "description": "Show EU AI Act compliance status for a capsule.",
+    "description": "Show the EU AI Act Art. 12 configuration (from environment variables).",
     "fields": [],
     "docsPath": "/docs/cli-reference/",
     "generated": true
@@ -5705,7 +5705,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-export-compliance-gpai53",
     "name": "nova export-compliance gpai53",
     "journey": "audit",
-    "description": "GPAI Art. 53 Model Documentation Form — first sealed revision (NF-093).",
+    "description": "GPAI Art. 53 Model Documentation Form — first revision (NF-093).",
     "fields": [
       {
         "key": "model",
@@ -5963,7 +5963,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "with-custody",
         "label": "--with-custody",
         "type": "toggle",
-        "hint": "Embed an FRE-902(14) court-admissibility block (chain-of-custody + self-authentication) in the manifest, built from the audit log + capsule hash (ADR-0095). Unwitnessed fields are marked operator_declared.",
+        "hint": "Embed an FRE-902(14) court-admissibility block (chain-of-custody + self-authentication; technical material only, a court decides admissibility) in the manifest, built from the audit log + capsule hash (ADR-0095). Unwitnessed fields are marked operator_declared.",
         "flag": "--with-custody"
       },
       {
@@ -6045,7 +6045,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "id": "nova-export-examiner-iso42001",
     "name": "nova export-examiner iso42001",
     "journey": "audit",
-    "description": "Export an ISO/IEC 42001 AI Management System compliance package.",
+    "description": "Export an ISO/IEC 42001 AI Management System evidence package.",
     "fields": [
       {
         "key": "output",

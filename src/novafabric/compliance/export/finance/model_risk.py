@@ -37,7 +37,7 @@ MODEL_RISK_PILLARS: tuple[str, ...] = (
     "model_inventory",
 )
 
-_MISSING_REASON = "no {pillar} evidence found in sealed capsules"
+_MISSING_REASON = "no {pillar} source reference was supplied"
 _PARTIAL_REASON = "{pillar} evidence present but incomplete"
 
 

@@ -129,10 +129,10 @@ const CURATED_COMMANDS: readonly CommandDef[] = [
     id: 'nova-replay',
     name: 'nova replay',
     journey: 'debug',
-    description: 'Replay a Run Capsule in forensic or mocked mode. Forensic is read-only; mocked re-executes agent code using cached model/tool responses.',
+    description: 'Check a Run Capsule, or re-run its workload. forensic, semantic and exact execute nothing; mocked re-runs your code, serving supported model and tool calls from the capsule, while other calls run live.',
     fields: [
       { key: 'run-id', label: 'run-id', type: 'text', required: true, positional: true, hint: 'The run_id or capsule path to replay.' },
-      { key: 'mode', label: '--mode', type: 'select', options: ['forensic', 'mocked', 'semantic', 'exact'], defaultValue: 'forensic', hint: 'forensic: read-only inspection. mocked: re-execute with cached responses. semantic/exact: match by semantics or exact hash.' },
+      { key: 'mode', label: '--mode', type: 'select', options: ['forensic', 'mocked', 'semantic', 'exact'], defaultValue: 'forensic', hint: 'forensic: read-only inspection. mocked: re-runs the workload, which may use the network and have side effects. semantic: similarity of the recorded responses. exact: eligibility check.' },
       { key: 'output', label: '--output', type: 'text', hint: 'Directory to write the replay capsule. Defaults to a timestamped sub-directory.' },
     ],
     docsPath: '/docs/cli-reference/',

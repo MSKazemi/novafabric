@@ -352,7 +352,8 @@ def export_evidence_cmd(
         "--with-custody",
         help=(
             "Embed an FRE-902(14) court-admissibility block (chain-of-custody + "
-            "self-authentication) in the manifest, built from the audit log + "
+            "self-authentication; technical material only, a court decides "
+            "admissibility) in the manifest, built from the audit log + "
             "capsule hash (ADR-0095). Unwitnessed fields are marked operator_declared."
         ),
     ),
