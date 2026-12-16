@@ -230,19 +230,21 @@ class ProcessObserver:
         if not self._active or event not in _SPAWN_EVENTS:
             return
         try:
-            self._seen(event, args)
+            self._seen(event, args, sys._getframe(1))
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             pass
 
-    def _seen(self, event: str, args: tuple[Any, ...]) -> None:
+    def _seen(self, event: str, args: tuple[Any, ...], frame: Any = None) -> None:
         probe = False
         if event == "subprocess.Popen":
             executable, argv, cwd, env = (list(args) + [None] * 4)[:4]
-            name = program_name(executable if executable is not None else _first_arg(argv))
-            self._last_popen.argv = argv
-            probe = read_only_probe(
-                executable if executable is not None else _first_arg(argv), argv, cwd, env
-            )
+            program = executable if executable is not None else _first_arg(argv)
+            name = program_name(program)
+            probe = read_only_probe(program, argv, cwd, env) and popen_without_preexec(frame)
+            # A Popen that itself goes through posix_spawn raises a second event with the
+            # same argv, counted once. A probe is not counted as a spawn, so it must not
+            # excuse a later posix_spawn of another program that was given the same argv.
+            self._last_popen.argv = None if probe else argv
         elif event == "os.posix_spawn":
             argv = args[1] if len(args) > 1 else None
             if argv is not None and getattr(self._last_popen, "argv", None) == argv:
@@ -553,11 +555,47 @@ _NATIVE_MAGIC = (
 )
 
 
+def _process_environment_names() -> list[str]:
+    """The names in the C environment of this process, which a child started without an
+    ``env`` inherits. ``os.environ`` is a copy taken at start: ``os.putenv`` and C code
+    change the environment and not the copy. Raises where libc does not expose it."""
+    import ctypes
+
+    environ = ctypes.POINTER(ctypes.c_char_p).in_dll(ctypes.CDLL(None), "environ")
+    names: list[str] = []
+    while len(names) < 65536:
+        entry = environ[len(names)]
+        if entry is None:
+            return names
+        names.append(os.fsdecode(entry.split(b"=", 1)[0]))
+    raise OverflowError("environment too large to read")
+
+
 def _loads_or_logs(env: Any) -> bool:
     """Does the child's environment hold a variable of the loader or the C library
-    that can make it load code or write a file? ``None`` is this process's own."""
-    mapping: Any = os.environ if env is None else env
-    return any(os.fsdecode(key).startswith(_LOADER_ENV_PREFIXES) for key in mapping)
+    that can make it load code or write a file? Without an ``env`` the child inherits
+    this process's real environment; when that cannot be read the answer is yes."""
+    try:
+        names = _process_environment_names() if env is None else [os.fsdecode(k) for k in env]
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return True
+    return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)
+
+
+def popen_without_preexec(frame: Any) -> bool:
+    """Did the ``subprocess.Popen`` that raised the audit event run no ``preexec_fn``?
+    That function is Python code the forked child runs before it executes the program;
+    the event does not carry it, so it is read from ``Popen._execute_child``'s locals.
+    Anything else the event came from is not shown to be a plain Popen."""
+    try:
+        return bool(
+            frame is not None
+            and frame.f_code.co_name == "_execute_child"
+            and os.path.basename(frame.f_code.co_filename) == "subprocess.py"
+            and frame.f_locals.get("preexec_fn", True) is None
+        )
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
 
 
 def _system_program(program: Any, cwd: Any, env: Any) -> str | None:
@@ -827,6 +865,7 @@ class WriteObserver:
         (a shell, a compiled program, ``python -I``), the record is incomplete."""
         if os.getpid() != self._pid:
             return
+        origin = frame
         while frame is not None:  # the standard library and our own wrapper are not the caller
             name = frame.f_code.co_filename
             wrapper = frame.f_code.co_name == "__init__" and name.endswith("child_observer.py")
@@ -838,9 +877,10 @@ class WriteObserver:
         if event == "os.system":
             observed = False
         elif event == "subprocess.Popen":
-            observed = observed_program(
-                args[0], args[1], args[2], args[3], self._site
-            ) or read_only_probe(args[0], args[1], args[2], args[3])
+            observed = observed_program(args[0], args[1], args[2], args[3], self._site) or (
+                read_only_probe(args[0], args[1], args[2], args[3])
+                and popen_without_preexec(origin)
+            )
         else:
             observed = observed_program(args[0], args[1], None, args[2], self._site)
         if not observed:

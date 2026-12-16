@@ -910,9 +910,12 @@ replay itself runs as before:
   `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin` (a program of the same name earlier on
   `PATH`, a relative `PATH` entry or a name with a directory does not qualify); it is
   called `uname`, with only the flags `-a -m -n -o -p -r -s -v -i` and no operand;
-  and the child's environment has no `LD_*`, `DYLD_*`, `MALLOC*`, `Malloc*`,
-  `GLIBC_*` or `GCONV_*` variable (so on a system that sets `LD_LIBRARY_PATH`, as
-  many module environments do, it does not qualify). Any other program, flag or
+  it runs no `preexec_fn`; and the child's environment has no `LD_*`, `DYLD_*`,
+  `MALLOC*`, `Malloc*`, `GLIBC_*` or `GCONV_*` variable (so on a system that sets
+  `LD_LIBRARY_PATH`, as many module environments do, it does not qualify). Without
+  an `env`, the child's environment is read as the C library holds it, so a variable
+  put there with `os.putenv` counts; on a platform where that cannot be read (only
+  Linux is tested), the probe does not qualify. Any other program, flag or
   environment still counts. A probe is not recorded in the capsule's file-effects
   record. During a replay, the same probe is counted in
   `replay_contract.child_processes_read_only_probes` and listed in

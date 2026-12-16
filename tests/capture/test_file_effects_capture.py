@@ -647,7 +647,49 @@ def test_the_two_observers_decide_a_probe_with_the_same_code() -> None:
     import inspect
 
     first, second = _both()
-    for name in ("read_only_probe", "_system_program", "_loads_or_logs"):
+    for name in (
+        "read_only_probe", "_system_program", "_loads_or_logs", "_process_environment_names",
+        "popen_without_preexec",
+    ):
         assert inspect.getsource(getattr(first, name)) == inspect.getsource(getattr(second, name))
     for name in ("_SYSTEM_DIRS", "_UNAME_FLAGS", "_LOADER_ENV_PREFIXES"):
         assert getattr(first, name) == getattr(second, name)
+
+
+_PROBE_CHILD = textwrap.dedent("""
+    import os, subprocess, sys, pathlib
+    from novafabric.capture.file_effects import install_file_write_observer
+    capsule, work = map(pathlib.Path, sys.argv[1:3])
+    assert install_file_write_observer(capsule) is not None
+    os.chdir(work)
+    exec(sys.argv[3])
+""")
+
+
+@pytestmark_uname
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the environment through libc; fork")
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("snippet,complete", [
+    ("subprocess.run(['uname', '-p'], capture_output=True)", True),
+    ("subprocess.run(['uname', '-p'], capture_output=True, preexec_fn=None)", True),
+    # Python code runs in the child first: the fork is marked, and the probe does not count
+    ("subprocess.run(['uname', '-p'], capture_output=True, preexec_fn=lambda: None)", False),
+    # os.putenv changes what the child inherits and not os.environ
+    ("os.putenv('LD_DEBUG_OUTPUT', 'x'); subprocess.run(['uname', '-p'], capture_output=True)",
+     False),
+    ("os.putenv('LD_DEBUG_OUTPUT', 'x'); os.unsetenv('LD_DEBUG_OUTPUT'); "
+     "subprocess.run(['uname', '-p'], capture_output=True)", True),
+])
+def test_the_probe_rule_in_a_real_capture_child(
+    tmp_path: Path, snippet: str, complete: bool
+) -> None:
+    capsule, work = tmp_path / "capsule", tmp_path / "work"
+    capsule.mkdir()
+    work.mkdir()
+    proc = subprocess.run(
+        [sys.executable, "-c", _PROBE_CHILD, str(capsule), str(work), snippet],
+        capture_output=True, text=True, timeout=60, check=False, env=_clean(),
+    )
+    assert proc.returncode == 0, proc.stderr
+    record = collect_file_effects(capsule, cwd=work, home=tmp_path / "home", digest=True)
+    assert record is not None and record.complete is complete, record
