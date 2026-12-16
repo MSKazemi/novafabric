@@ -74,9 +74,10 @@ accounts {
     users: [
       # Identified by the certificate subject: publish evidence and receive
       # acknowledgements. The name is no password: this user cannot connect to
-      # the client listener. Run nats-server 2.14.10 or later: older releases
-      # do not apply the publish permission to what a leaf node sends, or have
-      # published advisories that affect a config like this one (README.md §1).
+      # the client listener. Run nats-server 2.14.10 or later: older releases we
+      # tested (2.10.29, 2.11.15) let a leaf node publish outside this permission,
+      # and the NATS project has published advisories that affect a config like
+      # this one (README.md §1).
       {
         user: "CN=nova-leaf"
         allowed_connection_types: ["LEAFNODE"]

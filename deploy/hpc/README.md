@@ -29,10 +29,12 @@ the process exits at once and no leaf NATS instance runs.
 | `novafabric-hpc-hub` | 0.1.0 | Built from `collector/cmd/novafabric-hpc-hub`; **future design** — a stub that exits `1` |
 | `nats` CLI | 0.5.1 | Used by the epilog for one `$JS.API.STREAM.INFO` request (`nats request --raw`), which the leaf node of this release does not answer (§5); 0.5.1 is the version checked, older ones were not |
 
-**Why 2.14.10.** nats-server 2.10, 2.11.0 to 2.11.15 and 2.12.0 to 2.12.6 do not apply a leaf
-node's publish permission to what the node sends, so a node can publish into another node's
-reply inbox (a false acknowledgement, if it can guess the reply subject). The NATS project has
-also published advisories that affect leaf node listeners with per-user permissions, fixed in
+**Why 2.14.10.** In our tests nats-server 2.10.29 and 2.11.15 delivered a leaf node's publish
+into another node's reply inbox although the node's publish permission did not allow it (a false
+acknowledgement, if it can guess the reply subject); 2.11.17, 2.12.15, 2.14.10 and 2.15.3 did
+not. The 2.11.16 and 2.12.7 release notes say that ACL permissions are now enforced for inbound
+leaf messages in all cases. We did not test 2.11.0 to 2.11.14 or 2.12.0 to 2.12.14. The NATS
+project has also published advisories that affect leaf node listeners with per-user permissions, fixed in
 2.14.10 and 2.15.3
 ([GHSA-p849-62j6-rhc5](https://github.com/nats-io/nats-server/security/advisories/GHSA-p849-62j6-rhc5),
 [GHSA-fwrx-9r9q-h7p4](https://github.com/nats-io/nats-server/security/advisories/GHSA-fwrx-9r9q-h7p4),

@@ -434,7 +434,10 @@ service runs `nats:2.14.10-alpine` with `deploy/docker/nats.conf`: one user, `no
 with the password `NOVA_NATS_PASSWORD`, and no anonymous client. Before, it ran
 `nats:2.10-alpine` without a password. It is still published on
 `127.0.0.1:4222` only, over plain TCP: keep it there, and tunnel
-(`ssh -L 4222:127.0.0.1:4222 <host>`) rather than publish it. For a hub that other
+(`ssh -L 4222:127.0.0.1:4222 <host>`) rather than publish it. The HTTP monitoring port
+`127.0.0.1:8222` needs no password: it answers `/healthz`, `/varz`, `/jsz` and `/connz` to
+anyone who can reach the host's loopback (the password is not in the answers), so do not
+publish it either. For a hub that other
 machines reach, use the TLS hub of [`deploy/hpc/README.md`](../deploy/hpc/README.md).
 
 - `docker compose` now stops with `NOVA_NATS_PASSWORD is not set - run python3
