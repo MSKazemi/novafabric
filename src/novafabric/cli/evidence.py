@@ -258,8 +258,9 @@ def evidence_attest_replay_cmd(
 ) -> None:
     """Replay the run and emit a signed re-performance attestation.
 
-    Records that a replay at time T reproduced outcome digest D under mode M
-    with verdict V — audit-grade re-performance evidence. ``--certify`` and
+    Signs the replay mode, verdict and a digest of the replay result (status, exit code
+    and mocked-call count fields). It does not compare outputs with the original run, and
+    the forensic, exact and semantic checks execute nothing. ``--certify`` and
     ``--anchor`` (ADR-0094, experimental) are additive: without them the
     behavior is unchanged, including exit 2 on mismatch.
 
@@ -397,7 +398,8 @@ def _certify_attestation(
     _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n")
     console.print(
         f"[green]✓[/green] Determinism certificate: {safe(cert_path)} "
-        f"(class={safe(determinism_class)})"
+        f"(class={safe(determinism_class)}; eligibility and pins only, "
+        "nothing re-executed by this certificate)"
     )
 
 
@@ -458,6 +460,8 @@ def evidence_bind_custody_cmd(
     output: _OutOpt = None,
 ) -> None:
     """Build the chain-of-custody + FRE-902(14) self-authentication block (ADR-0095).
+
+    Technical material only; a court decides admissibility.
 
     Witnessed-or-declared (I3): fields NovaFabric cannot witness are emitted null
     with provenance=operator_declared, never fabricated. With ``--key`` the capsule

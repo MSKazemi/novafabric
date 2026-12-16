@@ -5,9 +5,9 @@ classified networks, HPC enclaves, regulated environments. Labels follow the
 [docs honesty rule](../../CONTRIBUTING.md#documentation-status-labels): **works today**, **experimental**,
 **planned**, or **future design**.
 
-The short version: NovaFabric is **local-first by design**. Core local-mode
-features — capture, validate, replay, diff, lineage on local capsules —
-require no network, ever. The features that *can* reach out (TSA, Sigstore,
+The short version: NovaFabric is **local-first by design**. NovaFabric itself
+needs no network for local capsules: validation, the capsule checks, diff and lineage work
+offline. `capture`, `mocked` and `intervention` replay run your workload, which may need it. The features that *can* reach out (TSA, Sigstore,
 cloud WORM/KMS, OIDC) are all opt-in, all configurable to private endpoints,
 and all have documented offline modes or honest "not usable offline" answers
 (§5).
@@ -144,9 +144,9 @@ also fully offline. Full setup:
 **Status: works today** (surfaces individually labelled in their own docs;
 most are experimental-maturity but network-free).
 
-- `nova capture / validate / replay / diff / lineage` — the entire local
-  core, by explicit project rule (core local-mode features must never
-  require internet).
+- `nova capture / validate / replay / diff / lineage` — the entire local core, by explicit
+  project rule (NovaFabric's local-mode features must never require internet). `capture`,
+  `mocked` and `intervention` replay run your workload, which may need it.
 - NovaSeal **local profile** signing (`profile: local`, ECDSA P-256 key on
   disk) and `nova verify` — signature and Merkle-log checks are local I/O.
 - Evidence Bundle verification — designed to be checked offline with

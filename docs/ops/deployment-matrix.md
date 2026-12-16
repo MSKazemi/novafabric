@@ -83,7 +83,7 @@ whatever the runner or the action provides on the day.
 | Helm | v3.22.1 in every workflow (the Kind smoke also checks its sha256) | `helm-kind.yml`, `release-toolchain.yml`, `publish-chart.yml`, `verify-release.yml`, `airgap-bundle.yml` | Exact; a test keeps every pin equal |
 | kubeconform and the Kubernetes API schemas it checks against | kubeconform v0.8.0 (sha256-verified); Kubernetes 1.37.0 schemas from `yannh/kubernetes-json-schema` at a fixed commit | `release-toolchain.yml`, `scripts/chart_schema_check.sh` | Exact |
 | Go | 1.26.12 (`go.mod` requires `go 1.26.5`) | `GO_VERSION` in `collector-ci.yml` | Exact |
-| OpenTelemetry Collector | `go.opentelemetry.io/collector/otelcol` v0.166.0; OCB `builder` v0.166.0 | `collector/go.mod`, `collector-ci.yml`, `collector/ocb/builder-config.yaml` | Exact (a Go test fails when they drift) |
+| OpenTelemetry Collector | `go.opentelemetry.io/collector/otelcol` v0.167.0; OCB `builder` v0.167.0 | `collector/go.mod`, `collector-ci.yml`, `collector/ocb/builder-config.yaml` | Exact (a Go test fails when they drift) |
 | Node.js | 22 with `check-latest: true` | `ci.yml` `web` and `browser-gates`, `dashboard.yml`, `airgap-bundle.yml` | Major only, floats on purpose |
 | Chromium | The build `@playwright/test` names | `ci.yml` `browser-gates` (`npx playwright install`) | Through `package-lock.json` |
 | SLURM, NATS, object storage | Not run against a real service in PR CI. `nightly-scale-gates.yml` `object-store-scale` uses SeaweedFS (`chrislusf/seaweedfs:4.48`, digest-pinned) as the S3-compatible store | `nightly-scale-gates.yml` | Tag + digest (SeaweedFS only) |

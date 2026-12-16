@@ -181,7 +181,11 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
     ),
     SurfaceRow(
-        surface="`with_raw_response` / `with_streaming_response` (any served surface)",
+        surface=(
+            "`with_raw_response` / `with_streaming_response` (any served surface), including "
+            "non-streaming `langchain-openai` and `langchain-anthropic` calls (checked "
+            "1.8.8 and 1.9.0)"
+        ),
         capture=(
             "recorded without a response; Anthropic `messages.create` through "
             "`with_raw_response`, not streamed, records the reply (experimental)"

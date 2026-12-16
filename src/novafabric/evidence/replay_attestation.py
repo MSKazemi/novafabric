@@ -294,8 +294,8 @@ def classify_match_verdict(
 ) -> tuple[DeterminismClass, list[str]]:
     """Classify a replay's match verdict without a measured bounded metric.
 
-    Reuses :func:`classify_determinism`: an ``exact`` verdict means the replay
-    reproduced the sealed outcome digest, so equal/unequal digest sentinels
+    Reuses :func:`classify_determinism`: an ``exact`` verdict means the exact-mode
+    check succeeded (it executes nothing), so equal/unequal digest sentinels
     stand in for the digest pair. With no bounded-equivalence measurement, any
     non-exact verdict downgrades to ``NON_DETERMINISTIC`` (normative downgrade
     rule, ADR-0094 §B). Returns the class plus the honest reasons for any

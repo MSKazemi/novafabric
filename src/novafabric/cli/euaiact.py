@@ -173,13 +173,13 @@ def euaiact_export_cmd(
 
 @euaiact_app.command("status")
 def euaiact_status_cmd() -> None:
-    """Show EU AI Act compliance status for a capsule.
+    """Show the EU AI Act Art. 12 configuration (from environment variables).
 
-    Scope: single capsule.
+    Scope: local configuration.
 
     \b
     Examples:
-      nova euaiact status path/to/my-capsule/
+      nova euaiact status
     """
     from novafabric.compliance.euaiact import EuAiActConfig
 

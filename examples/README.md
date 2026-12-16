@@ -63,9 +63,9 @@ Because **`langchain-agent/` covers them transitively**. LangChain, LangGraph,
 and deepagents all bottom out at the same provider SDKs
 (`langchain-openai`, `langchain-anthropic`) and HTTP transports
 (`httpx`, `requests`) that NovaFabric already hooks. One LangChain
-example proves the capture works for the entire family. Adding
-LangGraph and deepagents examples would be near-duplicate maintenance
-surface for the same proof.
+example therefore covers the same capture path for the family, with the
+same limits (see its README, including what is not recorded with
+`langchain-openai`).
 
 If you find a real capture *gap* specific to LangGraph or deepagents
 (some path that doesn't go through the shared transports), open an
