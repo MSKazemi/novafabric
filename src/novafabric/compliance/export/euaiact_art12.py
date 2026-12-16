@@ -253,8 +253,8 @@ def _purpose_entry(
     if has_events and capsule_ref is not None:
         return _entry(
             field_name,
-            f"capsule carries automatically-recorded events (model/tool calls, trace) "
-            f"that can serve {purpose}; which events are relevant is set by the "
+            "capsule carries event stream files (model/tool calls, trace), which may be "
+            f"empty, that can serve {purpose}; which events are relevant is set by the "
             "provider's risk management and is not checked here",
             complete=False, partial=True,
             source=EvidenceSource.capsule_verified, ref=capsule_ref,
@@ -334,9 +334,9 @@ def build_art12_report(
     if has_events and capsule_ref is not None:
         entries.append(_entry(
             "automatic_event_recording",
-            "capsule carries automatically-recorded event streams (model/tool calls, "
-            "trace) from this one run; one run shows that events were recorded then, not "
-            "that the system records them over its lifetime",
+            "capsule carries event stream files (model/tool calls, trace) from this one run, "
+            "which may be empty; one run does not show that the system records events over "
+            "its lifetime",
             complete=False, partial=True,
             source=EvidenceSource.capsule_verified, ref=capsule_ref,
         ))
@@ -373,7 +373,8 @@ def build_art12_report(
     has_io = _has_stream("model-calls.jsonl") or _ref_names_a_stream("model_calls_ref")
     entries.append(_entry(
         "input_output_records",
-        "capsule records model inputs/outputs enabling verification of results"
+        "capsule carries a model-call stream file; it may be empty and its content is not "
+        "checked here"
         if has_io else "no input/output records found",
         complete=has_io,
         source=_cv_or_unv(has_io, capsule_ref),
@@ -387,8 +388,9 @@ def build_art12_report(
     if sealed and capsule_ref is not None:
         entries.append(_entry(
             "tamper_evidence",
-            "the capsule's NovaSeal seal verifies against its files; a change to a sealed "
-            "log is detectable (the signer is not anchored to a trust list by this check)",
+            "the capsule's NovaSeal seal verifies against its files; a change made without "
+            "re-sealing fails that check (the signer is not anchored to a trust list by this "
+            "check)",
             complete=True, source=EvidenceSource.capsule_verified, ref=capsule_ref,
         ))
     elif seal_state == "unbound":
@@ -509,8 +511,8 @@ def build_art12_report(
         if has_io and capsule_ref is not None:
             entries.append(_entry(
                 "rbi_matched_input_data",
-                "capsule records model inputs, but does not mark which inputs led to "
-                "a match",
+                "capsule carries a model-call stream file, but does not mark which inputs led "
+                "to a match",
                 complete=False, partial=True,
                 source=EvidenceSource.capsule_verified, ref=capsule_ref,
             ))

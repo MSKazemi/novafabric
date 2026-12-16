@@ -111,9 +111,9 @@ nova lineage provenance 01HXAY7M5JZ8R7K4P9DPBYK2WX
 
 Capsules are written on **success and on failure**: a crash is captured evidence, not
 lost state. A replay writes a replay result (`replay_result.yaml`) under
-`$NOVAFABRIC_HOME/replays/` (default `~/.novafabric/replays/`), not a new capsule (only the experimental
-`intervention` mode also writes a counterfactual capsule). To compare behaviour, capture the run again and
-diff the two capsules.
+`$NOVAFABRIC_HOME/replays/` (default `~/.novafabric/replays/`), and `mocked` and the experimental `intervention` also write a replay capsule
+there, which you can `nova diff` against the original. Capsule checks write none. Replay
+fidelity has not been independently evaluated.
 
 <details>
 <summary><b>What is inside a capsule</b></summary>
@@ -214,7 +214,8 @@ more than one worker) is optional and additive. See the
 
 **Use it to:**
 
-- **Reproduce a run later**, for regression debugging or incident forensics.
+- **Re-run a supported run later** against its recorded responses, or inspect any run, for
+  regression debugging or incident forensics.
 - **Gate CI on agent behaviour** with `nova diff --assert-no-regressions`.
 - **Produce portable evidence** of what a run did, for governance and audit.
 - **Capture without code changes**, in your own environment, including air-gapped ones.
@@ -242,7 +243,7 @@ OpenAI Agents SDK do, and sits beside inference servers, never in the request pa
 | Run-to-run structural diff | **Yes** | Partial (evals) | Partial (evals) |
 | Cryptographic provenance | **Yes**, opt-in: in-toto DSSE, Sigstore, RFC 3161 | — | — |
 | Capture without code changes | **Yes**: SDK, wire-level, proxy | SDK instrumentation | SDK or proxy |
-| Works fully offline | **Yes** | Self-hosted only | — |
+| NovaFabric itself works offline | **Yes** | Self-hosted only | — |
 
 The two categories are complementary. Observability platforms are stronger at live
 cost and token analytics, alerting and prompt experimentation. NovaFabric emits

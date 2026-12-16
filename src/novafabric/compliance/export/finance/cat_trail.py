@@ -86,7 +86,7 @@ CAT_REGIME = (
 
 #: Mandatory CAT honesty line (ADR-0159 D6 / spec item 13) — carried in every artifact and output.
 CAT_HONESTY_LINE = (
-    "This is a firm-owned, self-hosted evidence trail of what the sealed capsule recorded, "
+    "This is a firm-owned, self-hosted evidence trail of what the capsule recorded, "
     "modelled on the CAT event lifecycle. It is NOT a CAT submission, is not in the CAT "
     "Industry Member Reporting Technical Specifications format, carries no CAT reporter or "
     "event-type code, and was not transmitted anywhere: NovaFabric never connects to the CAT "

@@ -8,7 +8,8 @@ const FRAMES = [
   { delayMs: 350, line: '  ↳ env.lock, redaction-proof.json, lineage.jsonl emitted', kind: 'log' as const },
   { delayMs: 600, line: '✓ capsule written to .novafabric/runs/01KR5SQZPDGTKE3MDP3ZRX8WP1', kind: 'ok' as const },
   { delayMs: 900, line: '$ nova replay 01KR5SQZPDGTKE3MDP3ZRX8WP1 --mode mocked', kind: 'cmd' as const },
-  { delayMs: 600, line: '✓ replay matches: 2/2 model calls, 2/2 tool calls served from cache', kind: 'ok' as const },
+  { delayMs: 600, line: '✓ replay complete: 2/2 model calls, 2/2 MCP tool results served from the capsule', kind: 'ok' as const },
+  { delayMs: 200, line: '  ↳ calls replay does not intercept run live', kind: 'log' as const },
 ];
 
 export default function TerminalReplay() {

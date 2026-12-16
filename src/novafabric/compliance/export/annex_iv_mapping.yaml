@@ -53,7 +53,7 @@ elements:
       - "replay_policy_ref"
       - "capture_mode"
     description_template: >
-      Execution trace available at {trace_ref} (root span: {trace_root_span_id}).
+      Execution trace reference: {trace_ref} (root span: {trace_root_span_id}).
       Capture mode: {capture_mode}. Replay policy: {replay_policy_ref}.
 
   - element_id: 4
@@ -64,7 +64,7 @@ elements:
       - "eval_results_ref"
       - "regression_report_ref"
     description_template: >
-      Eval results (if present) are attached at {eval_results_ref}.
+      Eval results reference: {eval_results_ref}.
 
   - element_id: 5
     element_title: "Detailed description of the risk management system"
@@ -74,7 +74,7 @@ elements:
       - "policy_ref"
       - "redaction_proof_ref"
     description_template: >
-      Redaction proof: {redaction_proof_ref}. Operator must supply risk management
+      Secret-scan record: {redaction_proof_ref}. Operator must supply risk management
       system description.
 
   - element_id: 6
@@ -115,7 +115,8 @@ elements:
       - "eval_results_ref"
       - "model_call_count"
     description_template: >
-      Post-market monitoring via NovaFabric run capsule replay and eval suite.
+      NovaFabric replay and eval suites can support post-market monitoring; this export
+      does not show that any monitoring was done.
       Eval results ref: {eval_results_ref}.
 
   - element_id: 10
@@ -136,7 +137,7 @@ elements:
       - "tool_permission_events_ref"
       - "policy_ref"
     description_template: >
-      Human oversight via policy gates and tool permission events.
+      Human-oversight measures must be confirmed by the operator.
       Tool permission events: {tool_permission_events_ref}.
 
   - element_id: 12
@@ -189,5 +190,5 @@ elements:
       - "redaction_proof_ref"
       - "seal_ref"
     description_template: >
-      Redaction proof: {redaction_proof_ref}. Seal: {seal_ref}.
+      Secret-scan record: {redaction_proof_ref}. Seal: {seal_ref}.
       Eval results: {eval_results_ref}.

@@ -428,7 +428,8 @@ class TestAibomStatusCli:
         runner = CliRunner()
         result = runner.invoke(app, ["aibom", "status"])
         assert result.exit_code == 0, result.output
-        assert "2026-09-11" in result.output
+        # SBOM duties apply from 2027-12-11; 2026-09-11 starts Art. 14 reporting only.
+        assert "2027-12-11" in result.output
 
     def test_status_shows_regulation(self) -> None:
         runner = CliRunner()

@@ -44,10 +44,10 @@ controls:
     evidence_requirements:
       - evidence_type: policy_events
         required: true
-        description: Policy decision events showing human oversight of automated AI decisions
+        description: Recorded tool-permission denials (not evidence of human review)
       - evidence_type: tool_permissions
         required: true
-        description: Tool permission events documenting human review of AI-driven actions
+        description: Tool permission records (not evidence of human review)
 
   - id: GDPR-ART25-PRIVACY-BY-DESIGN
     title: Data protection by design and by default (Art. 25)
@@ -72,7 +72,7 @@ controls:
     evidence_requirements:
       - evidence_type: seal_signature
         required: true
-        description: Cryptographically sealed evidence bundles ensuring processing security
+        description: A capsule seal that verifies
 
   - id: GDPR-ART30-RECORDS
     title: Records of processing activities (Art. 30)

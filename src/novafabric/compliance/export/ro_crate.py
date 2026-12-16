@@ -108,7 +108,7 @@ def _build_metadata(
         "name": f"NovaFabric Run Capsule {run_id}",
         "description": (
             f"Run capsule {run_id} exported from NovaFabric. "
-            "Contains AI agent execution evidence for reproducibility and compliance."
+            "Contains the files of one captured AI agent run."
         ),
         "datePublished": now,
         "conformsTo": {"@id": _RO_CRATE_SPEC},
