@@ -1697,8 +1697,9 @@ does not run, so the write is not repeated), when the replay did not repeat a re
 or removal or left a recorded file unchanged, when the run wrote a file and then deleted it, or when
 an observed Python process forked or started a program that does not report its file writes
 (a shell, a compiled launcher such as `mpirun` or `srun`, `python -I`). The system's own
-`uname` (plain flags, no operand, started with `subprocess.Popen`, no `LD_*` variable in the
-environment), which `platform.platform()` runs once per process, does not count. Forked children and
+`uname` (plain flags, no operand, started with `subprocess.Popen` without a `preexec_fn`, no
+`LD_*` variable in the environment, which on Linux is read as the C library holds it and elsewhere
+needs an explicit `env`), which `platform.platform()` runs once per process, does not count. Forked children and
 programs the replay cannot show to report in are current limitations, not planned work, so Linux
 `multiprocessing` workers and `mpirun` or `srun` launches are likely to read `not_compared`. Files
 a compiled library writes inside an observed Python process leave no record: they do not make the

@@ -285,8 +285,9 @@ longer forwards the submitting shell's environment (ADR-0270).
   `mpirun` or `srun` launch included) or `python -I`. A Python child that reports in is observed,
   and so is the system's own `uname` (listed flags, no operand, started with `subprocess.Popen`,
   a native executable in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin`, no `LD_*`, `DYLD_*`,
-  `MALLOC*`, `GLIBC_*` or `GCONV_*` variable in its environment, read as the C library holds it
-  so `os.putenv` counts, and no `preexec_fn`), which `platform.platform()`
+  `MALLOC*`, `GLIBC_*` or `GCONV_*` variable in its environment, and no `preexec_fn`; the process
+  environment is read as the C library holds it on Linux, so `os.putenv` counts, and elsewhere a
+  probe qualifies only with an explicit `env`), which `platform.platform()`
   runs once per process (the `openai` SDK, when it builds request headers). A same-named program
   elsewhere on `PATH`, `os.posix_spawn`, a shell and any other flag or program are not covered,
   and the probe is not recorded in the capsule; a replay counts it in the optional

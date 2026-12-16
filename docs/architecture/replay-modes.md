@@ -915,7 +915,10 @@ replay itself runs as before:
   `LD_LIBRARY_PATH`, as many module environments do, it does not qualify). Without
   an `env`, the child's environment is read as the C library holds it, so a variable
   put there with `os.putenv` counts; on a platform where that cannot be read (only
-  Linux is tested), the probe does not qualify. Any other program, flag or
+  Linux is tested), the probe does not qualify. The read takes no lock, so a native
+  thread that calls `setenv` at that moment could race it: an environment that
+  cannot be read is not a probe, but a crash in that narrow window cannot be
+  caught. Any other program, flag or
   environment still counts. A probe is not recorded in the capsule's file-effects
   record. During a replay, the same probe is counted in
   `replay_contract.child_processes_read_only_probes` and listed in

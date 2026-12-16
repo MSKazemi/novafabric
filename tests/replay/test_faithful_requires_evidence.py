@@ -773,15 +773,20 @@ def test_posix_spawn_resolves_the_program_in_another_way_than_the_rule(
     "subprocess.run(['uname', '-p'], check=False, capture_output=True, env={'PATH': "
     "'/usr/bin:/bin', 'LD_DEBUG': 'libs', 'LD_DEBUG_OUTPUT': 'hidden_ld'})",
     # in the environment the child inherits: os.putenv does not change os.environ
+    # (set around the probe only: every other child of the workload would inherit them)
     "os.putenv('LD_DEBUG', 'libs')\nos.putenv('LD_DEBUG_OUTPUT', 'hidden_ld')\n"
-    "subprocess.run(['uname', '-p'], check=False, capture_output=True)",
+    "subprocess.run(['uname', '-p'], check=False, capture_output=True)\n"
+    "os.unsetenv('LD_DEBUG')\nos.unsetenv('LD_DEBUG_OUTPUT')",
 ])
 def test_a_loader_variable_makes_the_probe_unobserved(
     probe_box: dict[str, Path], spawn: str
 ) -> None:
     """``LD_DEBUG_OUTPUT`` makes the dynamic loader write a file from inside ``uname``."""
     result, replay = _workload(probe_box, "capture", spawn)
-    _assert_not_compared(result, replay, "file_effects")
+    fidelity = replay["fidelity"]
+    differing = [(c["name"], c.get("note")) for c in fidelity["checks"] if c.get("equal") is False]
+    assert result.exit_code == 4, (result.output, differing)
+    assert _check(replay, "file_effects")["equal"] is None, (differing, fidelity)
     assert list(probe_box["work"].glob("hidden_ld*"))  # the loader did write it
 
 
