@@ -675,8 +675,8 @@ _PROBE_CHILD = textwrap.dedent("""
     # Python code runs in the child first: the fork is marked, and the probe does not count
     ("subprocess.run(['uname', '-p'], capture_output=True, preexec_fn=lambda: None)", False),
     # os.putenv changes what the child inherits and not os.environ
-    ("os.putenv('LD_DEBUG_OUTPUT', 'x'); subprocess.run(['uname', '-p'], capture_output=True)",
-     False),
+    ("os.putenv('LD_DEBUG_OUTPUT', 'x'); subprocess.run(['uname', '-p'], capture_output=True); "
+     "os.unsetenv('LD_DEBUG_OUTPUT')", False),
     ("os.putenv('LD_DEBUG_OUTPUT', 'x'); os.unsetenv('LD_DEBUG_OUTPUT'); "
      "subprocess.run(['uname', '-p'], capture_output=True)", True),
 ])
