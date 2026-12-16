@@ -147,8 +147,9 @@ The rule behind it: **serif means narrative/memory; monospace means evidence/dat
 
 - The terminal demo above (`demo.svg`) is the fastest honest illustration: capture →
   validate → replay → diff.
-- To generate your own, every command in [Quick start](../README.md#quick-start) runs
-  offline with no API key, so you can record a clean session on any machine.
+- To generate your own, `validate`, the `forensic` check,
+  `diff` and `lineage` run offline with no API key; `capture` runs your agent, which needs whatever
+  it needs.
 - Please show **real output**. If you need to trim it for space, say so in the caption.
 
 ---

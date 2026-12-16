@@ -415,8 +415,8 @@ from novafabric.replay._result import ReplayResult
 ```
 
 Replay re-executes or inspects a capsule with external calls controlled. A
-replay writes a `replay_result.yaml` report, not a capsule — only
-`intervention` mode also writes a minimal counterfactual Run Capsule
+replay writes a `replay_result.yaml` report. A `mocked` replay that runs the command also writes a replay capsule, and
+`intervention` a minimal counterfactual Run Capsule
 (`capsule.yaml` marked `replay_mode: intervention` plus the model/tool call
 streams) that you can `nova diff` against its source.
 

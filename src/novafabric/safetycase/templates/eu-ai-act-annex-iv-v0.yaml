@@ -25,7 +25,8 @@ residual_risk:
 claims:
   - id: C-root
     statement: >-
-      The AI system's technical documentation satisfies EU AI Act Annex IV and the
+      Claim under assessment, not a compliance determination: the AI system's technical
+      documentation satisfies EU AI Act Annex IV and the
       Art. 12 automatic-logging obligation.
     claim_kind: compliance
     strategy:
@@ -117,10 +118,10 @@ claims:
         claim_kind: compliance
         strategy:
           id: A-annex-iv-13
-          strategy: Re-performance reproduced the recorded outcome.
+          strategy: A replay check reported success.
           inference_type: deductive
           premises:
-            - Replay reproduced the sealed capsule outcome.
+            - A replay check reported success.
           defeaters:
             - Replay match is not exact or semantic.
         binding_spec:
@@ -140,7 +141,7 @@ claims:
           strategy: Multi-judge / metric evaluation over the test set.
           inference_type: statistical
           premises:
-            - Judges independently scored each trajectory.
+            - Each trajectory is to be scored independently by judges (required evidence).
           defeaters:
             - Inter-judge agreement below 0.6.
             - Wilson CI straddles the pass threshold.

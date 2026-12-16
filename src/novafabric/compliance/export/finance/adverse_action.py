@@ -70,7 +70,7 @@ ADVERSE_ACTION_REGIME = (
 
 #: Mandatory CFPB honesty line (ADR-0159 spec item 11) — carried in every artifact and CLI output.
 CFPB_HONESTY_LINE = (
-    "This pack is evidence of what the sealed capsule recorded. It is NOT an adverse-action "
+    "This pack is evidence of what the capsule recorded. It is NOT an adverse-action "
     "notice, contains no notice text, decides no credit outcome, and makes no legal "
     "determination. Under ECOA / Reg B the creditor must state the specific principal reasons "
     "for the action taken: 'the model decided', a generic or checklist reason, or the "

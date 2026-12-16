@@ -234,7 +234,7 @@ def export_iso42001(
         ),
     ),
 ) -> None:
-    """Export an ISO/IEC 42001 AI Management System compliance package.
+    """Export an ISO/IEC 42001 AI Management System evidence package.
 
     Scope: single capsule.
 

@@ -454,7 +454,7 @@ class SafetyCaseCompiler:
         return _Resolved(
             ev,
             BackingState.CONTESTED,
-            contest_reason=f"Replay match == {match!r}; re-performance diverged.",
+            contest_reason=f"Replay match == {match!r}; the replay check did not succeed.",
         )
 
     def _verified_statement(self, envelope: dict[str, Any]) -> dict[str, Any] | None:
@@ -716,7 +716,7 @@ class SafetyCaseCompiler:
         return _Resolved(
             ev,
             BackingState.CONTESTED,
-            contest_reason="The capsule's seal does not verify: it was altered after sealing.",
+            contest_reason="The capsule's seal does not verify.",
         )
 
     #: evidence_kind -> resolver (unbound; called as resolver(self, capsule_dir))

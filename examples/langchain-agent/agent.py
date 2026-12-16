@@ -3,8 +3,8 @@
 NovaFabric captures LangChain calls **without code changes**, because
 LangChain's provider integrations (`langchain-anthropic`,
 `langchain-openai`) ultimately call the underlying SDKs that NovaFabric
-already hooks. Same hook → same `model-calls.jsonl` schema → same
-replay/diff/lineage primitives.
+already hooks, so they are written to the same `model-calls.jsonl` schema.
+What that record holds depends on the provider package (see below).
 
 This example uses `langgraph.prebuilt.create_react_agent`, which is the
 modern recommended way to build a LangChain tool-using agent. By
@@ -15,14 +15,17 @@ covering this path, the example *transitively* covers:
   returns a graph)
 - **deepagents** (wraps `create_react_agent` with presets — same wire)
 
-What gets captured:
-  ✓ Every LLM round-trip (request messages, response, tool-call requests
-    the model makes, token usage) into `model-calls.jsonl` via the
-    openai/anthropic SDK hooks.
+What gets captured, through the openai/anthropic SDK hooks, in
+`model-calls.jsonl`:
+  ✓ The request messages of each model call.
+  ✓ With langchain-anthropic, the non-streaming response, tool-call requests
+    and token usage.
+  ✗ With langchain-openai the reply is not recorded for a non-streaming call
+    (LangChain uses `with_raw_response`): no response, tool-call requests or
+    token usage.
   ✗ Local Python tool execution is NOT separately recorded into
-    `tool-calls.jsonl` — only MCP and explicit-protocol tools are.
-    However, the tool's *result* shows up in the next LLM call's prompt,
-    so the full chain is reconstructable from the captured stream.
+    `tool-calls.jsonl` — only MCP and explicit-protocol tools are. The tool's
+    result shows up in the next model call's prompt.
 
 Run:
     export ANTHROPIC_API_KEY=sk-...     # or OPENAI_API_KEY=sk-...

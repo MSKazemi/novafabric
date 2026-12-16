@@ -110,6 +110,17 @@ BANNED: dict[str, re.Pattern[str]] = {
         r"core\s+workflow\s+\(capture,\s+validate,\s+replay|core\s+features\s+work\s+fully\s+offline",
         re.I,
     ),
+    "a stale count of five modes": re.compile(r"\bfive\s+honest\b|\bfive\s+replay\s+modes\b", re.I),
+    "replay said to need no network, ever": re.compile(r"require\s+no\s+network,\s+ever", re.I),
+    "only intervention said to write a capsule": re.compile(
+        r"only\s+(?:an\s+|the\s+experimental\s+)?`intervention`\s+(?:replay\s+|mode\s+)?also\s+writes", re.I
+    ),
+    "a signature or anchor called non-repudiation": re.compile(
+        r"non-repudiation\s+binding|cryptographic\s+non-repudiation", re.I
+    ),
+    "every model call said to be captured": re.compile(
+        r"captures\s+every\s+(?:LLM|model)\s+(?:round-trip|call)", re.I
+    ),
 }
 
 
@@ -126,6 +137,13 @@ def test_no_claim_surface_makes_an_unsupported_claim(label: str) -> None:
         for number, line in enumerate(_lines(rel), 1)
         if pattern.search(line)
     ]
+    # A claim can straddle two wrapped lines: search each surface whole as well.
+    offenders += [
+        f"{rel}: (wrapped)"
+        for rel in CLAIM_SURFACES
+        if pattern.search(" ".join(" ".join(_lines(rel)).split()))
+        and not any(pattern.search(line) for line in _lines(rel))
+    ]
     assert not offenders, f"{label}:\n" + "\n".join(offenders)
 
 
@@ -135,10 +153,16 @@ def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
         "an unscoped 'no live model call' replay claim",
         "workload re-execution promised offline",
         "core workflow promised offline",
+        "a stale count of five modes",
+        "replay said to need no network, ever",
+        "only intervention said to write a capsule",
+        "a signature or anchor called non-repudiation",
+        "every model call said to be captured",
     )
     documents = [
         path.relative_to(REPO).as_posix()
-        for path in sorted((REPO / "docs").rglob("*.md"))
+        for folder in ("docs", "examples")
+        for path in sorted((REPO / folder).rglob("*.md"))
         if "releases" not in path.relative_to(REPO).parts
     ]
     offenders = [
@@ -146,6 +170,14 @@ def test_no_public_doc_promises_offline_or_call_free_replay() -> None:
         for rel in documents
         for number, line in enumerate(_lines(rel), 1)
         if any(BANNED[label].search(line) for label in labels)
+    ]
+    # Prose wraps, so a claim can straddle two lines: search each document whole as well.
+    offenders += [
+        f"{rel}: (wrapped) {label}"
+        for rel in documents
+        for label in labels
+        if BANNED[label].search(" ".join(" ".join(_lines(rel)).split()))
+        and not any(BANNED[label].search(line) for line in _lines(rel))
     ]
     assert not offenders, "\n".join(offenders)
 
@@ -155,6 +187,13 @@ def test_the_replay_pages_say_what_re_executing_a_workload_can_do() -> None:
     warning = "can run external code, access the network, incur costs and produce side effects"
     for rel in ("docs/for-researchers.md", "docs/architecture/replay-modes.md"):
         assert warning in " ".join((REPO / rel).read_text(encoding="utf-8").split()), rel
+
+
+def test_the_replay_surfaces_say_fidelity_is_not_independently_evaluated() -> None:
+    """Until a measured k/N from an independent evaluation exists, say there is none."""
+    for rel in ("README.md", "llms.txt", "docs/architecture/replay-modes.md", "docs/comparison.md"):
+        text = " ".join((REPO / rel).read_text(encoding="utf-8").split())
+        assert "fidelity has not been independently evaluated" in text, rel
 
 
 def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
@@ -188,6 +227,11 @@ def test_the_banned_patterns_match_the_phrasings_they_exist_to_catch() -> None:
         "core workflow promised offline": (
             "the core workflow (capture, validate, replay, diff, lineage)"
         ),
+        "a stale count of five modes": "in one of **five honest, falsifiable",
+        "replay said to need no network, ever": "require no network, ever. The features",
+        "only intervention said to write a capsule": "only an `intervention` replay also writes a new",
+        "a signature or anchor called non-repudiation": "finality, and non-repudiation binding (P1/P2)",
+        "every model call said to be captured": "captures every LLM round-trip into",
     }
     assert set(shipped) == set(BANNED)
     for label, phrase in shipped.items():
@@ -290,3 +334,30 @@ def test_pypi_keywords_mirror_citation_cff() -> None:
     citation = yaml.safe_load((REPO / "CITATION.cff").read_text(encoding="utf-8"))
     extra = set(project["keywords"]) - set(citation["keywords"])
     assert not extra, f"PyPI keywords not in CITATION.cff: {sorted(extra)}"
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "examples/langchain-agent/README.md",
+        "examples/langchain-agent/agent.py",
+        "docs/tutorials/feature-tour.md",
+    ],
+)
+def test_the_langchain_capture_text_states_the_openai_gap(rel: str) -> None:
+    """``langchain-openai`` calls the SDK through ``with_raw_response``, recorded without a reply."""
+    text = " ".join(" ".join(_lines(rel)).split())
+    assert re.search(r"langchain-openai`?[^.]{0,80}reply is not recorded", text), rel
+    assert not re.search(r"every LLM round-trip \(", text, re.I), rel
+
+
+@pytest.mark.parametrize(
+    "rel", ["examples/langchain-agent/README.md", "docs/tutorials/feature-tour.md"]
+)
+def test_the_langchain_text_does_not_offer_mocked_replay_for_either_provider(rel: str) -> None:
+    """Both provider packages call ``with_raw_response``, which mocked replay refuses."""
+    text = " ".join(" ".join(_lines(rel)).split())
+    assert re.search(
+        r"(Both|either)[^.]{0,60}package[^.]{0,120}`with_raw_response`[^.]{0,140}refuses to start",
+        text,
+    ), rel

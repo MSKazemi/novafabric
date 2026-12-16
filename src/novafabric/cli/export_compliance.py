@@ -19,7 +19,7 @@ capsule directory or a JSON file) and writes a report as JSON (to ``--out`` or s
 * ``genai-profile`` — NIST GenAI + CSA Agentic overlay, built from a capsule's NIST-RMF
   report (integrates :class:`~novafabric.compliance.export.nist_rmf.NISTAIRMFReporter`);
 * ``iso42001`` — ISO/IEC 42001 control mapping from a declared control catalog;
-* ``gpai53`` — a GPAI Art. 53 documentation form (first sealed revision);
+* ``gpai53`` — a GPAI Art. 53 documentation form (first revision, content digest, unsigned);
 * ``pmm`` — an Art. 72 post-market-monitoring report from monitoring findings.
 
 The exporters themselves live under ``novafabric.compliance.export``; this module only
@@ -215,7 +215,10 @@ def gpai53_cmd(
     ],
     out: _OutOpt = None,
 ) -> None:
-    """GPAI Art. 53 Model Documentation Form — first sealed revision (NF-093)."""
+    """GPAI Art. 53 Model Documentation Form — first revision (NF-093).
+
+    The revision carries a content digest; it is not signed.
+    """
     data = _load_json(fields)
     if not isinstance(data, dict) or not data:
         raise typer.BadParameter("fields JSON must be a non-empty object of {field: value}")
