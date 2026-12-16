@@ -16,7 +16,7 @@
 # ── uv, the installer used by both stages ───────────────────────────────────
 # A named stage rather than `COPY --from=<image>` so Dependabot sees it: it
 # updates `FROM` lines, and this keeps the uv binary on an audited release.
-FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 # ── stage 1: build wheel ─────────────────────────────────────────────────────
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS builder

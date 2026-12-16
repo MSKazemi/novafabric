@@ -51,7 +51,7 @@ jobs:
     if: github.repository == 'MSKazemi/novafabric'
     services:
       postgres:
-        image: postgres:16-alpine@sha256:f2f98726820d0342055351c6e9d36e705f5bfffb3dd53ff556325114b08afb6d  # 16.16; bump by hand, see docs/ci.md
+        image: postgres:16-alpine@sha256:38fc304aa5b136f221507ef048367b45c83eb46f171b72bb944de128966a79d6  # 16.16; bump by hand, see docs/ci.md
         env:
           POSTGRES_PASSWORD: testpass
           POSTGRES_USER: postgres
@@ -71,7 +71,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.14"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.13.15"  # keep equal to the uv stage in deploy/docker/Dockerfile
           python-version: "3.12"
 
       - name: Install dependencies
