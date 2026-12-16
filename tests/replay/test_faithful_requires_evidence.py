@@ -80,7 +80,8 @@ def _check(replay: dict[str, Any], name: str) -> dict[str, Any]:
 
 def _assert_not_compared(result: Any, replay: dict[str, Any], check: str) -> None:
     fidelity = replay["fidelity"]
-    assert fidelity["verdict"] == "not_compared", fidelity
+    differing = [(c["name"], c.get("note")) for c in fidelity["checks"] if c.get("equal") is False]
+    assert fidelity["verdict"] == "not_compared", (differing, fidelity)
     assert _check(replay, check)["equal"] is None, fidelity
     assert result.exit_code == 4, result.output
     assert "fidelity: not_compared" in result.output
@@ -767,12 +768,18 @@ def test_posix_spawn_resolves_the_program_in_another_way_than_the_rule(
 
 @_SYSTEM_PROBES
 @pytest.mark.skipif(sys.platform != "linux", reason="the GNU loader's debug output")
-def test_a_loader_variable_makes_the_probe_unobserved(probe_box: dict[str, Path]) -> None:
+@pytest.mark.parametrize("spawn", [
+    # in the env given to the child
+    "subprocess.run(['uname', '-p'], check=False, capture_output=True, env={'PATH': "
+    "'/usr/bin:/bin', 'LD_DEBUG': 'libs', 'LD_DEBUG_OUTPUT': 'hidden_ld'})",
+    # in the environment the child inherits: os.putenv does not change os.environ
+    "os.putenv('LD_DEBUG', 'libs')\nos.putenv('LD_DEBUG_OUTPUT', 'hidden_ld')\n"
+    "subprocess.run(['uname', '-p'], check=False, capture_output=True)",
+])
+def test_a_loader_variable_makes_the_probe_unobserved(
+    probe_box: dict[str, Path], spawn: str
+) -> None:
     """``LD_DEBUG_OUTPUT`` makes the dynamic loader write a file from inside ``uname``."""
-    spawn = (
-        "subprocess.run(['uname', '-p'], check=False, capture_output=True, env={'PATH': "
-        "'/usr/bin:/bin', 'LD_DEBUG': 'libs', 'LD_DEBUG_OUTPUT': 'hidden_ld'})"
-    )
     result, replay = _workload(probe_box, "capture", spawn)
     _assert_not_compared(result, replay, "file_effects")
     assert list(probe_box["work"].glob("hidden_ld*"))  # the loader did write it
