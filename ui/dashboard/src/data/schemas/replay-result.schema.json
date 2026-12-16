@@ -369,6 +369,11 @@
           "minimum": 0,
           "description": "ADR-0319 (#52 part 2): child_processes_spawned minus child_processes_network_observed -- children whose network activity is unknown (non-Python programs, Python started with -I/-E or without the replay environment)."
         },
+        "child_processes_read_only_probes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Started children that are one of the system's own read-only probes (uname with plain flags and no operand, called by its name from a system directory, with no loader variable in the environment, started through subprocess.Popen). They are not counted in child_processes_spawned or child_processes_unobserved, and appear in child_processes_argv0. Present only when non-zero."
+        },
         "child_processes_argv0": {
           "type": "array",
           "items": {

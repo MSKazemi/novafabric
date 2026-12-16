@@ -470,3 +470,184 @@ def test_a_refilled_name_a_proc_path_and_a_fork_are_not_lost(tmp_path: Path, whi
     # "part" was written again after its move, so only the other move stands.
     assert [(e["path"], e.get("to")) for e in record.excluded] == [("part.done", "gone")]
     assert entries["gone"] == ("file", None), entries
+
+
+# ── a read-only system probe is not an unobserved program ────────────────────
+
+_UNAME = next((p for p in ("/usr/bin/uname", "/bin/uname") if os.path.isfile(p)), None)
+_LOADER_VARS = ("LD_", "DYLD_", "MALLOC", "Malloc", "GLIBC_", "GCONV_")
+
+
+def _both() -> list[object]:
+    from novafabric.capture import file_effects
+    from novafabric.replay import _child_observer
+
+    return [file_effects, _child_observer]
+
+
+def _clean(**extra: str) -> dict[str, str]:
+    """The ambient environment without anything the rule refuses, plus *extra*."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(_LOADER_VARS)}
+    env.update(extra)
+    return env
+
+
+@pytest.fixture
+def clean_loader_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [k for k in os.environ if k.startswith(_LOADER_VARS)]:
+        monkeypatch.delenv(name)
+
+
+pytestmark_uname = pytest.mark.skipif(_UNAME is None, reason="needs the system uname")
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+@pytest.mark.parametrize("argv,expected", [
+    (["uname", "-p"], True), (["uname", "-a"], True), (["uname", "-srm"], True),
+    (["uname"], True), (["uname", "-p", "-m"], True), (["uname", "-ip"], True),
+    (["uname", "--version"], False), (["uname", "-p", "out.txt"], False),
+    (["uname", "-z"], False), (["uname", "--"], False), (["uname", "-"], False),
+    (["uname", "-pf"], False), (["uname", "-pz"], False), (["uname", "p"], False),
+    (["uname", "-p\n"], False), ([], False),
+])
+def test_uname_is_a_read_only_probe_only_with_listed_flags(
+    module: int, argv: list[str], expected: bool
+) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    assert probe("uname", argv, None, None) is expected
+    assert probe(_UNAME, [_UNAME, *argv[1:]] if argv else [], None, {}) is expected
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_a_program_that_only_has_the_name_is_not_a_probe(
+    module: int, tmp_path: Path
+) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    spoof = tmp_path / "uname"
+    spoof.write_text("#!/bin/sh\necho x > written\n")
+    spoof.chmod(0o755)
+    path = os.pathsep.join([str(tmp_path), "/usr/bin", "/bin"])
+    assert probe("uname", ["uname", "-p"], None, {"PATH": path}) is False
+    assert probe(str(spoof), ["uname", "-p"], None, {"PATH": "/usr/bin"}) is False
+    assert probe(str(spoof), ["uname", "-p"], None, None) is False
+    # a name with a directory is run as given, so only an absolute one can be the system's
+    assert probe("./uname", ["uname", "-p"], tmp_path, {"PATH": "/usr/bin"}) is False
+    assert probe("../uname", ["uname", "-p"], tmp_path / "x", {"PATH": "/usr/bin"}) is False
+    # a shell, whatever it is asked to run, and a Python are not probes
+    for shell in ("/bin/sh", "sh", "bash"):
+        assert probe(shell, [shell, "-c", "uname -p"], None, None) is False
+    assert probe(sys.executable, [sys.executable, "-c", "0"], None, None) is False
+    assert probe("no-such-program-here", ["x"], None, None) is False
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_a_relative_path_entry_is_the_childs_working_directory(
+    module: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``exec`` runs after the child's ``chdir``: ``PATH=bin`` means ``<cwd>/bin``."""
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    child, elsewhere = tmp_path / "child", tmp_path / "elsewhere"
+    for where in (child, elsewhere):
+        (where / "bin").mkdir(parents=True)
+    spoof = child / "bin" / "uname"
+    spoof.write_text("#!/bin/sh\n")
+    spoof.chmod(0o755)
+    monkeypatch.chdir(elsewhere)  # this process is not where the child runs
+    env = {"PATH": f"bin{os.pathsep}/usr/bin"}
+    assert probe("uname", ["uname", "-p"], child, env) is False  # the child finds the spoof
+    assert probe("uname", ["uname", "-p"], None, env) is True  # no uname here: the system's
+    (elsewhere / "bin" / "uname").write_text("#!/bin/sh\n")
+    (elsewhere / "bin" / "uname").chmod(0o755)
+    assert probe("uname", ["uname", "-p"], None, env) is False  # now this directory's
+    assert probe("uname", ["uname", "-p"], str(tmp_path / "none"), env) is True
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_a_native_uname_outside_the_system_directories_is_not_the_probe(
+    module: int, tmp_path: Path
+) -> None:
+    """A real ``uname`` binary, copied where the workload can write, is the same bytes
+    as the system's and still not the system's: the directory decides, not the content."""
+    import shutil
+
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    copy = tmp_path / "uname"
+    shutil.copy(_UNAME, copy)  # type: ignore[arg-type]
+    copy.chmod(0o755)
+    first = {"PATH": os.pathsep.join([str(tmp_path), "/usr/bin", "/bin"])}
+    assert probe("uname", ["uname", "-p"], None, first) is False
+    assert probe(str(copy), ["uname", "-p"], None, {"PATH": "/usr/bin"}) is False
+    assert probe("uname", ["uname", "-p"], None, {"PATH": "/usr/bin:/bin"}) is True  # control
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_only_a_native_executable_in_a_system_directory_is_the_probe(
+    module: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The directory is trusted by real path; a script there is another program."""
+    import shutil
+
+    mod = _both()[module]
+    monkeypatch.setattr(mod, "_SYSTEM_DIRS", frozenset({str(tmp_path.resolve())}))
+    env = {"PATH": str(tmp_path)}
+    script = tmp_path / "uname"
+    script.write_text("#!/bin/sh\necho x\n")
+    script.chmod(0o755)
+    assert mod.read_only_probe("uname", ["uname", "-p"], None, env) is False  # type: ignore[attr-defined]
+    script.unlink()
+    shutil.copy(_UNAME, script)  # type: ignore[arg-type]
+    assert mod.read_only_probe("uname", ["uname", "-p"], None, env) is True  # type: ignore[attr-defined]
+    script.chmod(0o644)  # not executable: exec skips it
+    assert mod.read_only_probe("uname", ["uname", "-p"], None, env) is False  # type: ignore[attr-defined]
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+def test_the_childs_argv0_must_name_the_program(module: int) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    assert probe(_UNAME, ["sh", "-p"], None, None) is False
+    assert probe(_UNAME, ["/usr/bin/uname", "-p"], None, None) is True
+    assert probe("uname", ["sh", "-p"], None, None) is False
+
+
+@pytestmark_uname
+@pytest.mark.usefixtures("clean_loader_env")
+@pytest.mark.parametrize("module", range(2))
+@pytest.mark.parametrize("name", [
+    "LD_DEBUG", "LD_DEBUG_OUTPUT", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+    "DYLD_INSERT_LIBRARIES", "MALLOC_CONF", "MallocStackLogging", "GLIBC_TUNABLES",
+    "GCONV_PATH",
+])
+def test_a_variable_that_makes_the_loader_load_or_write_is_never_a_probe(
+    module: int, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    probe = _both()[module].read_only_probe  # type: ignore[attr-defined]
+    clean = _clean(PATH="/usr/bin:/bin")
+    assert probe("uname", ["uname", "-p"], None, clean) is True
+    assert probe("uname", ["uname", "-p"], None, {**clean, name: "x"}) is False
+    assert probe("uname", ["uname", "-p"], None, {**clean, name: ""}) is False
+    # no env given: the child inherits this process's
+    monkeypatch.setenv(name, "x")
+    assert probe("uname", ["uname", "-p"], None, None) is False
+    assert probe("uname", ["uname", "-p"], None, {b"PATH": b"/usr/bin", name.encode(): b"x"}) is False
+
+
+def test_the_two_observers_decide_a_probe_with_the_same_code() -> None:
+    import inspect
+
+    first, second = _both()
+    for name in ("read_only_probe", "_system_program", "_loads_or_logs"):
+        assert inspect.getsource(getattr(first, name)) == inspect.getsource(getattr(second, name))
+    for name in ("_SYSTEM_DIRS", "_UNAME_FLAGS", "_LOADER_ENV_PREFIXES"):
+        assert getattr(first, name) == getattr(second, name)

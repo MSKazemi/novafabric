@@ -170,6 +170,11 @@
         "child_processes_spawned": {"type": "integer", "minimum": 0, "description": "ADR-0319: processes the observed Python processes started (subprocess, os.system, posix_spawn, fork, exec); see child_processes_network_observed / child_processes_unobserved for which reported their network activity. File activity is never observed. A lower bound when child_processes_capped is true."},
         "child_processes_network_observed": {"type": "integer", "minimum": 0, "description": "ADR-0319 (#52 part 2): started children that reported their own connections (Python children, including those whose environment dropped the replay variables, such as MCP stdio servers)."},
         "child_processes_unobserved": {"type": "integer", "minimum": 0, "description": "ADR-0319 (#52 part 2): child_processes_spawned minus child_processes_network_observed -- children whose network activity is unknown (non-Python programs, Python started with -I/-E or without the replay environment)."},
+        "child_processes_read_only_probes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Started children that are one of the system's own read-only probes (uname with plain flags and no operand, called by its name from a system directory, with no loader variable in the environment, started through subprocess.Popen). They are not counted in child_processes_spawned or child_processes_unobserved, and appear in child_processes_argv0. Present only when non-zero."
+        },
         "child_processes_argv0": {"type": "array", "items": {"type": "string"}, "description": "ADR-0319: distinct basenames of the programs started, first 10 (never arguments)."},
         "child_processes_capped": {"type": "boolean", "description": "ADR-0319: more child processes were started than the observer logs per process."},
         "tool_calls_mocked_by_source": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}, "description": "ADR-0306 r3 amendment: served tool calls whose result did not come from the tool record itself, by source. `model-request-echo`: a record captured without its result, served from the tool result the next recorded model request sent back, only when it matches the recorded result_digest. Also counted in tool_calls_mocked. Additive and optional; omitted when empty."},

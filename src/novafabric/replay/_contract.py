@@ -1209,6 +1209,9 @@ class ReplayContractReport:
     #: (``observer_started`` from a process whose parent was observed), and the
     #: connections made by observed processes other than the root.
     child_processes_network_observed: int = 0
+    #: Started children that are one of the system's read-only probes (``uname`` with
+    #: plain flags, see ``read_only_probe``): counted here, not in ``child_processes_spawned``.
+    child_processes_read_only_probes: int = 0
     network_connections_live_children: int = 0
     #: What the replay launched (``None``: not examined) and whether that
     #: process itself -- not merely some Python process below it -- reported that its
@@ -1364,6 +1367,8 @@ class ReplayContractReport:
             out["network_connections_capped"] = True
         if self.child_processes_capped:
             out["child_processes_capped"] = True
+        if self.child_processes_read_only_probes:
+            out["child_processes_read_only_probes"] = self.child_processes_read_only_probes
         if len(self.tool_calls_live_by_tool) > MAX_LISTED_LIVE_TOOLS:
             out["tool_calls_live_by_tool_not_listed"] = (
                 len(self.tool_calls_live_by_tool) - MAX_LISTED_LIVE_TOOLS
@@ -1607,9 +1612,11 @@ def summarize(
             report.child_processes_observed = True
         elif kind == "observer_started":
             root_pid = _fold_observer_started(ev, observed_pids, fork_instances, report, root_pid)
-        elif kind in ("child_process", "child_process_exec"):
+        elif kind in ("child_process", "child_process_exec", "child_process_probe"):
             if kind == "child_process":
                 report.child_processes_spawned += 1
+            elif kind == "child_process_probe":
+                report.child_processes_read_only_probes += 1
             elif ev.get("pid") in fork_instances:
                 # A fork child became another program: no longer observed.
                 fork_instances.discard(ev.get("pid"))

@@ -235,10 +235,14 @@ class ProcessObserver:
             pass
 
     def _seen(self, event: str, args: tuple[Any, ...]) -> None:
+        probe = False
         if event == "subprocess.Popen":
-            executable, argv = (list(args) + [None, None])[:2]
+            executable, argv, cwd, env = (list(args) + [None] * 4)[:4]
             name = program_name(executable if executable is not None else _first_arg(argv))
             self._last_popen.argv = argv
+            probe = read_only_probe(
+                executable if executable is not None else _first_arg(argv), argv, cwd, env
+            )
         elif event == "os.posix_spawn":
             argv = args[1] if len(args) > 1 else None
             if argv is not None and getattr(self._last_popen, "argv", None) == argv:
@@ -259,7 +263,7 @@ class ProcessObserver:
         self._count += 1
         if self._count <= self._cap:
             self._events.emit(
-                "child_process", audit_event=event,
+                "child_process_probe" if probe else "child_process", audit_event=event,
                 **({"argv0": name} if name is not None else {}),
             )
         elif self._count == self._cap + 1:
@@ -533,6 +537,76 @@ def observed_program(
         return False
 
 
+#: Directories the probe rule trusts: the system's own, found by their real path.
+_SYSTEM_DIRS = frozenset({"/usr/bin", "/bin", "/usr/sbin", "/sbin"})
+#: ``uname`` with only these flags, and no operand, prints and writes nothing.
+_UNAME_FLAGS = re.compile(r"-[amnoprsvi]+")
+#: Variables that make the dynamic loader or the C library load code or write a
+#: diagnostic file from inside the probe (``LD_PRELOAD``, ``LD_DEBUG_OUTPUT``,
+#: ``DYLD_INSERT_LIBRARIES``, macOS ``MallocStackLogging``, ``GCONV_PATH`` modules).
+#: ``NLSPATH``, ``LOCPATH`` and ``TZDIR`` only name data files and are not listed.
+_LOADER_ENV_PREFIXES = ("LD_", "DYLD_", "MALLOC", "Malloc", "GLIBC_", "GCONV_")
+#: Magic numbers of a native executable (ELF, Mach-O): a script is another program.
+_NATIVE_MAGIC = (
+    b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+)
+
+
+def _loads_or_logs(env: Any) -> bool:
+    """Does the child's environment hold a variable of the loader or the C library
+    that can make it load code or write a file? ``None`` is this process's own."""
+    mapping: Any = os.environ if env is None else env
+    return any(os.fsdecode(key).startswith(_LOADER_ENV_PREFIXES) for key in mapping)
+
+
+def _system_program(program: Any, cwd: Any, env: Any) -> str | None:
+    """The system program ``exec`` runs for *program*, else ``None``.
+
+    A name with a directory is run as given: only an absolute one qualifies. A bare name
+    is looked up on the child's ``PATH`` as ``subprocess`` does, entry by entry, and a
+    relative entry is relative to the child's working directory. The first executable
+    found decides: it must live in a system directory (by real path) and be native."""
+    name = os.fsdecode(program)
+    here = os.path.join(os.getcwd(), os.fsdecode(cwd)) if cwd else os.getcwd()
+    if os.sep in name:
+        found = [name] if os.path.isabs(name) else []
+    else:
+        found = [os.path.join(here, os.fsdecode(d), name) for d in os.get_exec_path(env)]
+    for path in found:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            if os.path.realpath(os.path.dirname(path)) not in _SYSTEM_DIRS:
+                return None
+            with open(path, "rb") as handle:
+                return path if handle.read(4).startswith(_NATIVE_MAGIC) else None
+    return None
+
+
+def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
+    """Is the program a ``subprocess.Popen`` starts one of the system's own probes?
+
+    Only ``uname``, with listed flags and no operand, found in a system directory
+    (never a same-named program elsewhere on ``PATH``), as a native executable, under
+    the name it is called by, and with no loader variable in the child's environment.
+    ``os.posix_spawn`` is never asked: its file actions can open a file in the C library
+    without an audit event, and its event does not say whether the name is searched for.
+    A shell, any other program and any other flag are not probes: unknown is not observed.
+    Whatever the probe prints goes where the parent sent it; a file the parent opens for
+    that with ``open`` or ``os.open`` is itself observed."""
+    try:
+        if _loads_or_logs(env):
+            return False
+        path = _system_program(program, cwd, env)
+        words = [os.fsdecode(a) for a in list(argv)]
+        if path is None or not words or os.path.basename(words[0]) != os.path.basename(path):
+            return False
+        return os.path.basename(path) == "uname" and all(
+            _UNAME_FLAGS.fullmatch(option) for option in words[1:]
+        )
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
+
+
 def _unnamed(flags: Any) -> bool:
     """``O_TMPFILE``: the path is the directory, the file opened has no name."""
     anonymous = getattr(os, "O_TMPFILE", 0)
@@ -764,7 +838,9 @@ class WriteObserver:
         if event == "os.system":
             observed = False
         elif event == "subprocess.Popen":
-            observed = observed_program(args[0], args[1], args[2], args[3], self._site)
+            observed = observed_program(
+                args[0], args[1], args[2], args[3], self._site
+            ) or read_only_probe(args[0], args[1], args[2], args[3])
         else:
             observed = observed_program(args[0], args[1], None, args[2], self._site)
         if not observed:

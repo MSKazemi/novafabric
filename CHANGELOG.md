@@ -282,8 +282,18 @@ longer forwards the submitting shell's environment (ADR-0270).
   (`multiprocessing` with `fork` or `forkserver` included) is `not_compared`, because what the
   child writes is not observed (a current limitation, not planned work; it affects Linux
   `multiprocessing` workers), and so is a run that started a shell, a compiled program (an
-  `mpirun` or `srun` launch included) or `python -I`; a Python child that reports in is observed; so are a read-only `sqlite3` query on a database not opened with
-  `mode=ro` and a log file that was opened and not written. Capture also observes `os.truncate`, `os.link`, `os.symlink` and
+  `mpirun` or `srun` launch included) or `python -I`. A Python child that reports in is observed,
+  and so is the system's own `uname` (listed flags, no operand, started with `subprocess.Popen`,
+  a native executable in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin`, no `LD_*`, `DYLD_*`,
+  `MALLOC*`, `GLIBC_*` or `GCONV_*` variable in its environment), which `platform.platform()`
+  runs once per process (the `openai` SDK, when it builds request headers). A same-named program
+  elsewhere on `PATH`, `os.posix_spawn`, a shell and any other flag or program are not covered,
+  and the probe is not recorded in the capsule; a replay counts it in the optional
+  `replay_contract.child_processes_read_only_probes`, not in `child_processes_unobserved`.
+  `ctypes.util.find_library` (it runs `ldconfig -p`) and `platform.architecture()` (it runs
+  `file -b`) are not exempt: a capture that runs them is `not_compared`, and a replay that runs
+  them is `diverged`. A read-only `sqlite3` query on a database not opened with
+  `mode=ro`, and a log file that was opened and not written, are `not_compared` too. Capture also observes `os.truncate`, `os.link`, `os.symlink` and
   `sqlite3.connect`. Writes by C code that raises no audit event, by non-Python processes and
   directory changes are still not observed, and `faithful` says nothing about them. The
   `file_effects` check gains the optional `finding` (`matched`, `no_file_effects`, `differs`,
