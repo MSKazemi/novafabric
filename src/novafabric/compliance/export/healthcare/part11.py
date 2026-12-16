@@ -31,7 +31,8 @@ MEDICAL_HONESTY_BANNER = (
     "assessment or Expert Determination, does not transmit anything to a regulator, and does "
     "not constitute "
     "clinical advice or a medical determination. NovaFabric is not a medical device and is not "
-    "clinical decision support software: it records and renders sealed facts; a qualified human "
+    "clinical decision support software: it renders the source references supplied to it and "
+    "does not check that they exist or are sealed; a qualified human "
     "makes every regulated and clinical call."
 )
 
@@ -48,7 +49,7 @@ PART11_ELEMENTS: tuple[str, ...] = (
     "audit_trail",
 )
 
-_MISSING_REASON = "no {element} evidence found in sealed capsules"
+_MISSING_REASON = "no {element} source reference was supplied"
 
 
 class Part11Field(BaseModel):

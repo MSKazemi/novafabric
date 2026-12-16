@@ -440,9 +440,14 @@ cat $RUN/model-calls.jsonl | jq -c '{
 ```
 
 You see two LLM round-trips: the model deciding to call `add_two_numbers(17, 25)`, and
-then incorporating the result `42` into its final answer. The whole tool-use chain is
-captured without any LangChain-specific hooks — the same mechanism records LangGraph,
-AutoGen, CrewAI, DSPy, or the OpenAI Agents SDK.
+then incorporating the result `42` into its final answer. No LangChain-specific hook is
+needed. The tool's own execution is not a separate record.
+
+Both provider packages call the SDK through `with_raw_response` for a non-streaming
+call, which mocked replay does not serve, so default `mocked` replay refuses to start on
+this capsule. With `langchain-openai` the reply is not recorded either: the capsule holds
+the requests only.
+Other frameworks are recorded only as far as the SDK calls they make are hooked.
 
 ---
 
@@ -837,7 +842,7 @@ or auditors.
 | Panel | Sub-group | CLI equivalent | Endpoint | Regulation |
 |---|---|---|---|---|
 | GDPR Art.30 RoPA Export | Privacy | `nova export-ropa` | `POST /api/compliance/export/ropa` | GDPR Art.30 |
-| AI-SBOM Export | Exports | `nova export-aibom` | `POST /api/compliance/export/aibom` | EU CRA (2026-09-11) |
+| AI-SBOM Export | Exports | `nova export-aibom` | `POST /api/compliance/export/aibom` | EU CRA (SBOM duties from 2027-12-11) |
 | NIST AI RMF Report | Frameworks | `nova export-nist-rmf` | `POST /api/compliance/export/nist-rmf` | NIST AI 100-1 |
 | AI-SBOM Coverage Status | Exports | `nova aibom status` | `GET /api/aibom/status` | EU CRA |
 

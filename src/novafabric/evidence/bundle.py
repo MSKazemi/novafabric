@@ -97,6 +97,7 @@ VERIFIER_INSTRUCTIONS = (
     "     signatures[]. If the run statement's predicate names this statement in\n"
     "     `members_statement`, it must be present. Bundles exported before this\n"
     "     statement existed carry neither: only steps 3-5 cover their files.\n"
+    "A successful check shows the files match what that key signed, not who holds it.\n"
 )
 
 

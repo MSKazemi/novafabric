@@ -31,7 +31,7 @@ export default function AibomGeneratePanel({ runIds }: { runIds: string[] }) {
         <div>
           <h3 className="text-xs font-semibold text-[var(--color-text)]">Generate AI-SBOM</h3>
           <p className="text-[10px] text-[var(--color-text-faint)] mt-0.5">
-            Write CycloneDX 1.7 aibom.json per capsule (EU CRA, deadline 2026-09-11) — <code className="font-mono">nova aibom generate</code>
+            Write CycloneDX 1.7 aibom.json per capsule (EU CRA SBOM duties apply from 2027-12-11) — <code className="font-mono">nova aibom generate</code>
           </p>
         </div>
         <span className="text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-faint)] shrink-0">

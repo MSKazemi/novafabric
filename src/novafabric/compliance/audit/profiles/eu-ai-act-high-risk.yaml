@@ -26,7 +26,7 @@ controls:
     evidence_requirements:
       - evidence_type: seal_signature
         required: true
-        description: Cryptographically sealed evidence bundles for tamper-evident logs
+        description: A capsule seal that verifies
       - evidence_type: model_calls
         required: true
         description: Automatically generated model call records in run capsules
@@ -40,7 +40,7 @@ controls:
     evidence_requirements:
       - evidence_type: model_calls
         required: true
-        description: Model call records with prompt/response transparency
+        description: Model call records
 
   - id: AIA-ART14-HUMAN-OVERSIGHT
     title: Human oversight (Art. 14)
@@ -51,10 +51,10 @@ controls:
     evidence_requirements:
       - evidence_type: policy_events
         required: true
-        description: Policy enforcement events showing human-in-the-loop decisions
+        description: Recorded tool-permission denials (not evidence of human review)
       - evidence_type: tool_permissions
         required: true
-        description: Tool permission events showing human oversight of tool usage
+        description: Tool permission records (not evidence of human review)
 
   - id: AIA-ART15-ACCURACY
     title: Accuracy, robustness and cybersecurity (Art. 15)
@@ -64,7 +64,7 @@ controls:
     evidence_requirements:
       - evidence_type: model_calls
         required: true
-        description: Evaluation run capsules documenting accuracy testing
+        description: Model call records (not necessarily from evaluation runs)
 
   - id: AIA-ART15-4-CYBERSECURITY
     title: Cybersecurity resilience (Art. 15(4))
@@ -108,4 +108,4 @@ controls:
         description: Lineage records showing data set provenance and transformation chain
       - evidence_type: pii_scan
         required: false
-        description: PII scan confirming data quality and privacy compliance
+        description: PII redaction manifest present
