@@ -758,3 +758,22 @@ def test_a_popen_without_preexec_is_read_from_the_frame_that_raised_the_event(
 ) -> None:
     check = _both()[module].popen_without_preexec  # type: ignore[attr-defined]
     assert check(frame) is expected
+
+
+@pytestmark_uname
+@pytest.mark.parametrize("module", range(2))
+@pytest.mark.parametrize("frame,unobserved", [
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.py", None), False),
+    # the classifier itself, not the fork hook, refuses a probe that runs Python first
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.py", print), True),
+    (_frame("_execute_child", "/usr/lib/python3.12/subprocess.py"), True),
+    (_frame("__init__", "/usr/lib/python3.12/subprocess.py", None), True),
+])
+def test_the_observer_counts_a_probe_only_for_a_plain_popen_frame(
+    module: int, frame: object, unobserved: bool
+) -> None:
+    mod = _both()[module]
+    observer = (mod.FileWriteObserver if module == 0 else mod.WriteObserver)([])  # type: ignore[attr-defined]
+    env = {"PATH": "/usr/bin:/bin"}
+    observer._started("subprocess.Popen", ("uname", ["uname", "-p"], None, env), frame)
+    assert observer.unobserved_child is unobserved
