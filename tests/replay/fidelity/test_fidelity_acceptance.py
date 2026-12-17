@@ -259,6 +259,7 @@ def test_provenance_of_another_harness_is_not_evidence_grade(
 
 def _claims(name: str) -> tuple[str, ...]:
     sid = {"tool-not-served": "S3", "changed-source:clock": "S14"}.get(name, "S1")
+    sid = "S15" if name.endswith(":S15") else sid
     if name == "calls-nothing":
         return ()
     if name == "report-only:S6b":
@@ -396,6 +397,67 @@ _BUDGET = _set("replay.wall_s", 100.0)  # over the replay budget: diverged with 
             "the recorded outcome was not reproduced",
         ),
         (
+            "drop-tool-record:S15",
+            _consistently("drop-tool-record:S15", _set("replay.tool_bodies", 1)),
+            "a tool call reached the server",
+        ),
+        (
+            "drop-tool-record:S15",
+            _set("report.divergences", []),
+            "not exactly one recorded result was missing",
+        ),
+        (
+            "drop-tool-record:S15",
+            _set("report.tool_calls_mocked", 2),
+            "not exactly one recorded result was missing",
+        ),
+        (
+            "drop-tool-record:S15",
+            _set("outcome_equal", True),
+            "did not start and then fail to reproduce the outcome",
+        ),
+        (
+            "extra-live-tool:S15",
+            _set("live", {"model": 0, "tool": 2, "network": 0, "side_effects": 0}),
+            "live activity is not the one extra tool call",
+        ),
+        (
+            "extra-live-tool:S15",
+            _set("report.tool_calls_mocked", 0),
+            "not every recorded call was served",
+        ),
+        (
+            "extra-live-tool:S15",
+            _set("report.divergences", ["tool_calls_unconsumed"]),
+            "not every recorded call was served",
+        ),
+        (
+            "extra-live-tool:S15",
+            _consistently("extra-live-tool:S15", _set("capture.output_digest", "f" * 64)),
+            "the recorded outcome was not reproduced",
+        ),
+        (
+            "structured-content:S15",
+            _consistently(
+                "structured-content:S15",
+                _set("replay.output", {"mcp_stdio": [{"structuredContent": {"echo": "q1"}}]}),
+            ),
+            "structuredContent was not captured and then lost without a live call",
+        ),
+        (
+            "structured-content:S15",
+            _consistently(
+                "structured-content:S15",
+                _set("capture.output", {"mcp_stdio": [{"structuredContent": None}]}),
+            ),
+            "structuredContent was not captured and then lost without a live call",
+        ),
+        (
+            "structured-content:S15",
+            _consistently("structured-content:S15", _set("replay.tool_bodies", 1)),
+            "structuredContent was not captured and then lost without a live call",
+        ),
+        (
             "report-only:S6b",
             _set("report.status", "failure"),
             "report_only is not what the report alone gives",
@@ -512,6 +574,10 @@ def test_an_unlisted_control_that_really_scores_faithful_still_fails() -> None:
         ("tool-not-served", ("model", "tool")),
         ("changed-source:uuid", ("model",)),
         ("extra-live-call", ("model",)),
+        ("drop-tool-record:S15", ("tool",)),
+        ("extra-live-tool:S15", ("tool",)),
+        ("mutated-output:S15", ("tool",)),
+        ("structured-content:S15", ("tool",)),
         ("calls-nothing", ()),
         ("report-only:S6b", ("model", "side_effects")),
         ("surprise", None),

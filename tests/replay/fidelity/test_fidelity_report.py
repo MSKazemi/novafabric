@@ -1049,8 +1049,9 @@ def test_a_scenario_that_claims_nothing_can_never_be_faithful(
 def test_every_classify_call_in_the_harness_passes_claims() -> None:
     """``claims=None`` skips the non-vacuity guard, so no caller may omit it.
 
-    A source-level guard rather than a signature change: the measuring files (_harness.py,
-    _workload.py, conftest.py) stay byte-identical to the ones the retained sessions ran.
+    A source-level guard rather than a signature change, so the guard itself changes no
+    measuring file (_harness.py, _mcp_server.py, _workload.py, conftest.py). Each session pins
+    those files by SHA-256 in its provenance; sessions from different versions do not combine.
     """
     import ast
 

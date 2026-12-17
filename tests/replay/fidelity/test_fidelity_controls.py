@@ -398,6 +398,8 @@ def test_a_live_mcp_call_beside_the_served_ones_is_not_scored_faithful(corpus: C
 def test_the_report_reads_the_extra_live_mcp_call_as_a_faithful_success(corpus: Corpus) -> None:
     """Hypothesis H of the S15 pre-registration, measured 2026-12-14 on ``1bcdba385``.
 
+    Measured again 2026-12-17 on ``fda1c4db1``, after the rebase: H still holds.
+
     A ``tools/call`` sent below ``ClientSession.call_tool`` reaches the server, and the report
     says success, ``faithful`` and zero live tool calls. This pins the engine's *current*
     reading, it does not endorse it: if the engine learns to disclose such a call, this test
