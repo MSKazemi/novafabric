@@ -3,8 +3,10 @@ bounded retries, cooperative cancel, clean stop."""
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -102,32 +104,41 @@ def test_failures_retry_bounded_then_fail(store: JobStore) -> None:
     finally:
         runner.stop()
     got = store.get(job.job_id)
-    # The assertion is UNCHANGED and deliberately still strict -- widening it
-    # would delete the evidence. Only the failure *message* is enriched.
-    #
-    # Known flake, seen three times in a real gate (2026-09-03, 2026-09-10 x2),
-    # always as `[1, 2] != [1, 2, 3]`: the job reached FAILED having run the
-    # handler twice with max_attempts=3. Two candidate mechanisms, neither
-    # confirmed, and the `error` column is what discriminates them:
-    #
-    #   "lease expired after N attempt(s)" -> an attempt was CLAIMED (which
-    #       increments `attempt`) but starved before the handler ran, and
-    #       expire_leases() failed the job on a budget that was never spent.
-    #       That is a real reliability defect in the jobs subsystem.
-    #   "boom on attempt 3"               -> a pure test race; the state was
-    #       read before the third attempt's bookkeeping landed.
-    #
-    # Two prior attempts to reproduce on demand (40 in-process iterations and
-    # 12 pytest runs, both under 20 CPU burners) produced 0 failures, so the
-    # column has never been read. It is printed here so the NEXT occurrence in
-    # any gate is decisive rather than another sighting.
-    assert attempts == [1, 2, 3], (
-        f"attempts={attempts} state={got.state} error={got.error!r} "
-        f"max_attempts=3 -- see .claude/plans/known-flake-jobs-retry-2026-09-03.md; "
-        f"an 'error' naming a lease expiry means the retry budget was charged "
-        f"for an attempt that never ran"
-    )
+    assert attempts == [1, 2, 3], f"attempts={attempts} state={got.state} error={got.error!r}"
     assert got.error is not None and "boom on attempt 3" in got.error
+
+
+def test_a_retried_job_is_never_written_as_failed(store: JobStore, tmp_path: Path) -> None:
+    """A handler failure with attempts left goes straight back to the queue.
+
+    Every reader takes ``failed`` as final, and ``cancel()`` does nothing to a
+    failed job, so that state must not be committed on the way to a retry. A
+    trigger records each state written, so no poll has to hit the window.
+    """
+    with closing(sqlite3.connect(tmp_path / "jobs.db")) as conn, conn:
+        conn.executescript(
+            "CREATE TABLE state_log (state TEXT);"
+            "CREATE TRIGGER log_state AFTER UPDATE OF state ON jobs"
+            " BEGIN INSERT INTO state_log VALUES (NEW.state); END;"
+        )
+
+    def flaky(job: Job) -> dict:
+        raise RuntimeError("boom")
+
+    def written() -> list[str]:
+        with closing(sqlite3.connect(tmp_path / "jobs.db")) as conn:
+            return [s for (s,) in conn.execute("SELECT state FROM state_log ORDER BY rowid")]
+
+    runner = JobRunner(
+        store, [JobHandler(kind="flaky", fn=flaky, idempotent=True)], poll_interval=0.05
+    )
+    store.enqueue("flaky", max_attempts=3)
+    runner.start()
+    try:
+        _wait_for(lambda: written().count("running") == 3 and written()[-1] == "failed")
+    finally:
+        runner.stop()
+    assert written() == ["running", "queued", "running", "queued", "running", "failed"]
 
 
 def test_cancel_requested_drops_late_result(store: JobStore) -> None:

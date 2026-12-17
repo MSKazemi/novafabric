@@ -7,8 +7,8 @@ heartbeats while running, and applies the per-kind handler contract:
   an ``already_done`` guard — a kind cannot register without declaring which
   (the lease is the lock; the guard is only the idempotency backstop);
 - retries are bounded by the job's ``max_attempts`` — never an unbounded loop;
-- a handler exception marks the attempt failed (requeue happens via lease
-  bookkeeping on the terminal write, visibly, with the error recorded).
+- a handler exception records the error and, while attempts remain, returns
+  the job to the queue in the same write; ``failed`` means none are left.
 
 No broker, no new process type: callers start/stop the runner from an app
 lifespan or a CLI command.
@@ -207,10 +207,9 @@ class JobRunner:
         except Exception as exc:  # noqa: BLE001 — handler errors become job state
             try:
                 if job.attempt < job.max_attempts:
-                    # Record the error, return the job to the queue for a
-                    # bounded retry: fail-then-requeue in one guarded step.
-                    self._store.fail(job.job_id, self._worker_id, str(exc))
-                    self._store.requeue_failed(job.job_id)
+                    # Record the error and return the job to the queue for a
+                    # bounded retry, without passing through ``failed``.
+                    self._store.retry(job.job_id, self._worker_id, str(exc))
                 else:
                     self._store.fail(job.job_id, self._worker_id, str(exc))
             except StaleWorkerError:

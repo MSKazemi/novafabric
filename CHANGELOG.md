@@ -637,6 +637,11 @@ and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
   that arrives while the command is still starting is no longer lost. The exit status stays the
   command's own, and 124 now means only that the timeout fired. The command no longer has a
   controlling terminal, so it cannot prompt on `/dev/tty`.
+- **`JobRunner` no longer shows a job being retried as `failed` between attempts.** It now
+  returns the job to `queued` in one write. Before, a reader could see `failed` for a job about to
+  run again, and a cancel arriving in that moment did nothing. This affects code that runs its own
+  `JobRunner`; replay jobs in `nova server` are single-attempt and were not affected.
+
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
