@@ -559,8 +559,8 @@ def export_annex_iv_cmd(
 
     \b
     Examples:
-      nova export-annex-iv path/to/my-capsule/
-      nova export-annex-iv path/to/my-capsule/ --output annex-iv.json
+      nova export-annex-iv path/to/my-capsule/ --output-dir ./compliance \\
+        --deployment-id prod-v1
     """
     try:
         from novafabric.compliance.export.annex_iv import AnnexIVExporter
@@ -646,8 +646,8 @@ def export_nis2_cmd(
 
     \b
     Examples:
-      nova export-nis2 path/to/my-capsule/
-      nova export-nis2 path/to/my-capsule/ --output incident.json
+      nova export-nis2 path/to/my-capsule/ --output incident.json \\
+        --incident-id INC-001
     """
     try:
         from novafabric.compliance.export.nis2 import NIS2Exporter
@@ -720,7 +720,6 @@ def export_ropa_cmd(
 
     \b
     Examples:
-      nova export-ropa path/to/my-capsule/
       nova export-ropa path/to/my-capsule/ --output ropa.json
     """
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
@@ -905,7 +904,6 @@ def export_nist_rmf_cmd(
 
     \b
     Examples:
-      nova export-nist-rmf path/to/my-capsule/
       nova export-nist-rmf path/to/my-capsule/ --output nist-rmf.json
     """
     from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
