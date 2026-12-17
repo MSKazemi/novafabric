@@ -34,6 +34,7 @@ def model_call(call_id: str) -> dict[str, Any]:
 def files(*, tool_calls: int = 3, model_calls: int = 2) -> dict[str, str]:
     """The evidence files of a complete run (``capsule.yaml`` is added by ``write``)."""
     return {
+        "assets.jsonl": "",
         "env.lock": "mode: deterministic\n",
         "replay.yaml": "mode: forensic\n",
         "trace.jsonl": jsonl({"span_id": "s1", "status": "ok"}),
@@ -42,7 +43,15 @@ def files(*, tool_calls: int = 3, model_calls: int = 2) -> dict[str, str]:
         "outputs/stdout.txt": STDOUT,
         "redaction-proof.json": json.dumps(
             {
+                "schema_version": "0.1.0",
+                "proof_id": "01CHALLENGEPROOF",
                 "capsule_run_id": RUN,
+                "created_at": "2026-01-01T00:00:00Z",
+                "scanner": {"name": "synthetic", "version": "0", "engine": "none"},
+                "packs": [],
+                "bytes_scanned": 0,
+                "bytes_redacted": 0,
+                "chain_hash": "sha256:" + hashlib.sha256(b"synthetic proof").hexdigest(),
                 "findings_count": {"total": 0, "by_severity": {}},
                 "findings": [],
                 "targets": [{"ref": "trace.jsonl", "skipped": False}],
