@@ -8,7 +8,9 @@ already do. An unsealed capsule, and a validly sealed one, export as before.
 
 from __future__ import annotations
 
+import shutil
 import sys
+import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -92,6 +94,11 @@ def _signer(tmp_path: Path) -> LocalSigner:
     return LocalSigner(priv)
 
 
+def _bundles(home: Path) -> list[Path]:
+    """Every bundle any route could have written: both evidence directories."""
+    return [p for d in (home / "evidence", home.parent / "evidence") for p in d.rglob("*.zip*")]
+
+
 # -- the builders -------------------------------------------------------------
 
 
@@ -130,6 +137,40 @@ def test_an_edit_between_the_check_and_the_copy_is_refused(
         EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
     assert caught.value.capsule_dir.name == capsule.name
     assert not out.exists()
+
+
+def test_a_seal_removed_between_the_check_and_the_copy_is_refused(
+    home: Path, runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _sealed(home, runs)
+    monkeypatch.setattr(
+        EvidenceBundleBuilder,
+        "_run_policy_gate",
+        lambda self, *a: shutil.rmtree(capsule / ".seal"),
+    )
+    out = tmp_path / "unsealed-in-flight.zip"
+    with pytest.raises(CapsuleSealInvalidError):
+        EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
+    assert not out.exists()
+
+
+def test_everything_signed_is_read_from_the_checked_copy(
+    home: Path, runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A change to the source after the copy was checked does not reach the bundle."""
+    capsule = _sealed(home, runs)
+    original = EvidenceBundleBuilder._stage_lineage_subgraph
+
+    def edit_source_then_stage(self: EvidenceBundleBuilder, *args: object) -> None:
+        with (capsule / "lineage.jsonl").open("a") as fh:
+            fh.write('{"added": "after the copy"}\n')
+        original(self, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(EvidenceBundleBuilder, "_stage_lineage_subgraph", edit_source_then_stage)
+    out = tmp_path / "copy.zip"
+    EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
+    with zipfile.ZipFile(out) as zf:
+        assert zf.read("lineage-subgraph/edges.jsonl") == zf.read("run-capsule/lineage.jsonl")
 
 
 def test_unsealed_and_validly_sealed_capsules_still_export(
@@ -175,7 +216,7 @@ def test_dashboard_export_answers_409(home: Path, runs: Path) -> None:
     assert reply.status_code == 409, reply.text
     assert "seal" in reply.json()["detail"]
     assert str(runs) not in reply.text  # the capsule is named, never its server path
-    assert not list((home.parent / "evidence").glob("*.zip"))
+    assert not _bundles(home)
 
 
 def test_cart_export_answers_409(home: Path, runs: Path) -> None:
@@ -195,7 +236,10 @@ def test_cart_export_answers_409(home: Path, runs: Path) -> None:
         body = {"confirmed": True, "items": items}
         reply = client.post("/api/evidence/cart/export", json=body, headers=HEADERS)
     assert reply.status_code == 409, reply.text
-    assert not list((home.parent / "evidence").rglob("*.zip*"))
+    detail = reply.json()["detail"]  # this route also answers 409 for unresolved items
+    assert "seal verification failed" in detail and bad.name in detail, detail
+    assert str(runs) not in reply.text
+    assert not _bundles(home)
 
 
 def test_server_export_answers_409(home: Path, runs: Path, tmp_path: Path) -> None:
@@ -213,4 +257,6 @@ def test_server_export_answers_409(home: Path, runs: Path, tmp_path: Path) -> No
     client = TestClient(app, raise_server_exceptions=False)
     reply = client.post("/v0/evidence", json={"run_id": capsule.name})
     assert reply.status_code == 409, reply.text
-    assert "seal" in reply.text
+    assert "seal verification failed" in reply.text and capsule.name in reply.text
+    assert str(runs) not in reply.text
+    assert not _bundles(home)

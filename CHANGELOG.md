@@ -18,7 +18,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   export routes answer `409`, as the compliance exporters already do. Unsealed and validly
   sealed capsules export as before. **Behaviour change:** an export that used to succeed now
   fails. `nova verify` on a bundle still does not check the seal inside the capsule copy, so
-  for a bundle built by an earlier release, unzip it and run `nova verify` on `run-capsule/`.
+  for a bundle built by an earlier release, unzip it and run `nova verify` on `run-capsule/`
+  (each `run-capsule/<run_id>/` in a capsule set).
 
 ### Fixed
 
