@@ -708,7 +708,8 @@ jobs:
   #                              dialog trap
   #   a11y, dashboard-a11y, dashboard-runs, dashboard-shell (.spec.ts)
   #                              axe (serious/critical) on the site and the
-  #                              dashboard views, Runs list truncation and
+  #                              dashboard views (dashboard-reflow.spec.ts: the
+  #                              same views at 200 % / 400 % zoom widths), Runs list truncation and
   #                              errors, shell boot, navigation and shortcuts
   #   dashboard-sidebar.spec.ts  sidebar width, no truncated label, the shortcut
   #                              hint never over a badge (hover or keyboard

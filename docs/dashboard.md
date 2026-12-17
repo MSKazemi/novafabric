@@ -1766,7 +1766,16 @@ fallback colour and now uses it too.
 - **Size and theme matrix** *(experimental, written for CI; not yet run)*: the same seven views are
   checked by axe at widths 390, 768, 1024 and 1440 px, each in the light and the dark theme (eight
   tests, one API mock per cell). This is "checked by axe at these sizes", not a conformance claim.
-  Not covered: 200% zoom (**planned**) and manual screen-reader output (above).
+  Not covered by this matrix: manual screen-reader output (above).
+- **Reflow at 200 % and 400 % zoom widths** *(experimental, written for CI; run locally once)*:
+  `tests/e2e/dashboard-reflow.spec.ts` loads the same seven views in a 640 x 400 and a 320 x 256 CSS
+  viewport (a 1280 x 800 window at 200 % and 400 % zoom), fails when the page itself scrolls
+  sideways (a table or code block scrolling inside its own container is allowed) and runs axe
+  (serious/critical). It also checks that the skip link, the single `h1` and the `main` landmark
+  stay reachable. It resizes the viewport; it does not drive the browser's zoom control, so it is
+  not a manual zoom review. It found one defect, now fixed: in a short viewport the **Runs** filter
+  controls filled the whole list pane, the run list got no height and rendered no rows. The list
+  now keeps a minimum height and the pane scrolls.
 - **Forced colors (Windows High Contrast)** *(experimental)*: a `forced-colors: active` block in
   `src/styles/global.css` keeps the focus ring, control borders and status pills visible with
   system colors; outlines are never removed. A Playwright test emulates forced colors and checks
@@ -1787,8 +1796,9 @@ fallback colour and now uses it too.
 - **Live Topology has no table alternative** *(future design)*. It is a canvas/SVG/3D view with
   no structured table of nodes and edges for screen readers or keyboard-only use. The Lineage
   view does have one: its **Table** view *(experimental)*, see the Lineage explorer section.
-- **No manual screen-reader or zoom verification** *(not done)*: NVDA/VoiceOver output, 200 %
-  zoom, 390 px/768 px widths, Windows high-contrast (`forced-colors`) mode.
+- **No manual screen-reader or zoom verification** *(not done)*: NVDA/VoiceOver output, a
+  manual 200 % zoom review (the automated reflow check above is not one), Windows high-contrast
+  (`forced-colors`) mode in a real session. Real-screen-reader results are NOT_RUN.
 - **Only part of the 30 views was audited by reading the code** (shell, sidebar, dialogs,
   palette, toasts, Evidence list, data table, form labels everywhere; then the run **Events**
   view and failed-runs strip, the per-check verification list, the replay workspace, the
