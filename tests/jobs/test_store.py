@@ -232,12 +232,14 @@ def test_retry_returns_a_running_job_to_the_queue_in_one_write(store: JobStore) 
     assert store.claim("w2") is not None
 
 
-@pytest.mark.parametrize("why", ["another worker", "cancelled", "no attempt left"])
+@pytest.mark.parametrize("why", ["another worker", "cancelled", "finished", "no attempt left"])
 def test_retry_is_refused_and_changes_nothing(store: JobStore, why: str) -> None:
     job = store.enqueue("demo", max_attempts=1 if why == "no attempt left" else 2)
     store.claim("w1")
     if why == "cancelled":
         store.cancel(job.job_id)
+    if why == "finished":
+        store.finish(job.job_id, "w1", {"ok": True})
     before = store.get(job.job_id)
     with pytest.raises(StaleWorkerError):
         store.retry(job.job_id, "w2" if why == "another worker" else "w1", "boom")
