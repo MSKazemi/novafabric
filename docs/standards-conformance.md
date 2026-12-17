@@ -85,17 +85,31 @@ these instruments.
 ### Which exporters refuse a broken seal
 
 A capsule whose `.seal` exists but fails verification (edited after sealing, or a damaged or
-substituted seal) is **refused**, with nothing written, by `nova export-examiner bagit`,
-`pccp` (if either capsule's seal fails) and `iso42001` (any capsule inside the audit period),
-`nova export-compliance iso42001 --capsule` and `nova export-ropa` (all exit 2), and by
-`build_art12_report` (raises `CapsuleSealInvalidError`). `nova export-compliance iso42001`
-also refuses a seal made before evidence digests, which signs the manifest only.
-`nova audit map` and `nova audit coverage` report a `seal_invalid` finding and exit 1. A
-capsule with no `.seal` still exports, visibly unsigned. A valid seal means the bytes it
-names are unchanged since sealing; it does not identify the signer unless you pin a CA
-(`nova verify --ca-bundle`). The other §3 exporters (Annex IV, NIST AI RMF, NIS2, HIPAA,
-`nova euaiact export` among them) do not check the seal, so run `nova verify <capsule>`
-before you hand any of their output over.
+substituted seal) is treated in one of three ways. A capsule with no `.seal` still exports,
+visibly unsigned.
+
+**Refused, with nothing written:**
+
+- `nova export-evidence` (exit 2), and the Evidence Bundle export routes of the dashboard,
+  the evidence cart and `nova server` (409).
+- `nova export-examiner bagit`, `pccp` (if either capsule's seal fails) and `iso42001` (any
+  capsule inside the audit period), `nova export-compliance iso42001 --capsule` and
+  `nova export-ropa` (all exit 2). `nova export-compliance iso42001` also refuses a seal made
+  before evidence digests, which signs the manifest only.
+- `nova export-nist-rmf` and `nova export-compliance genai-profile` (exit 1).
+- `build_art12_report` (raises `CapsuleSealInvalidError`).
+
+**Written, with the verified labels removed:** `nova export-annex-iv` and `nova export-nis2`
+still produce the report and exit 0, because a filing deadline does not wait. Entries that would
+read `capsule_verified` read `unverifiable`, and a warning names the seal failure.
+
+**Not checked:** `nova export-hipaa-proof` and `nova euaiact export`, among others. Run
+`nova verify <capsule>` before you hand any of their output over.
+
+`nova audit map` and `nova audit coverage` report a `seal_invalid` finding and exit 1. A valid
+seal means the bytes it names are unchanged since sealing; it does not identify the signer unless
+you pin a CA (`nova verify --ca-bundle`). `nova verify` on an Evidence Bundle does not check the
+seal of the capsule copy inside it: unzip the bundle and verify `run-capsule/`.
 
 ### Records-retention (WORM) conformance
 

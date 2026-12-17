@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from novafabric.assure.checks import ALL_CHECKS, BaseCheck, read_yaml_mapping
+from novafabric.assure.integrity import check_integrity
 from novafabric.assure.models import AssuranceReport
 
 
@@ -19,8 +20,11 @@ class AssuranceChecker:
             run_id = "unknown"
 
         results = [check.run(capsule_dir) for check in self._checks]
+        integrity, integrity_detail = check_integrity(capsule_dir)
         return AssuranceReport(
             run_id=run_id,
             capsule_path=str(capsule_dir),
             results=results,
+            integrity=integrity,
+            integrity_detail=integrity_detail,
         )

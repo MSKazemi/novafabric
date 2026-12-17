@@ -13,6 +13,7 @@ import json
 import pytest
 
 from novafabric.compliance.export.safety_case import render_safety_case
+from novafabric.safetycase.compiler import REPLAY_RULES
 from novafabric.safetycase.models import (
     SAFETY_CASE_SCHEMA_VERSION,
     ArgumentStrategy,
@@ -38,7 +39,7 @@ from novafabric.safetycase.models import (
 
 
 def _producer() -> ProducerInfo:
-    return ProducerInfo(name="novafabric", version="0.1.0")
+    return ProducerInfo(name="novafabric", version="0.1.0", replay_rules=REPLAY_RULES)
 
 
 def _subject() -> Subject:

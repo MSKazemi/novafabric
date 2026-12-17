@@ -359,6 +359,8 @@ async def schemas(_actor: _Actor) -> JSONResponse:
 async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     try:
         payload = await request.json()
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
         raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
     fields = _parse_user_payload(payload)
@@ -511,6 +513,8 @@ async def patch_user(
     user = _get_user_or_404(user_id, db_path=db_path)
     try:
         payload = await request.json()
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
         raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
     changes = _parse_patch_operations(payload)
@@ -698,6 +702,8 @@ def _refuse_stranding_the_last_admin(
 async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSONResponse:
     try:
         payload = await request.json()
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
         raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
     fields = _parse_group_payload(payload)
@@ -743,6 +749,8 @@ async def patch_group(
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
     try:
         payload = await request.json()
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
         raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
     if not isinstance(payload, dict) or PATCH_OP_URN not in (payload.get("schemas") or []):
@@ -815,6 +823,8 @@ async def put_group(
         raise _ScimError(404, f"Group {group_id} not found", "invalidValue")
     try:
         payload = await request.json()
+    except HTTPException:
+        raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
         raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
     fields = _parse_group_payload(payload)

@@ -43,7 +43,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._capsule import AdapterCapture, begin_capture, require
+from novafabric.adapters._capsule import AdapterCapture, begin_capture, leave, require
 from novafabric.adapters._streaming import (
     CANCELLED,
     Closer,
@@ -54,6 +54,8 @@ from novafabric.adapters._streaming import (
     watch_awaitable,
     watch_thread,
 )
+from novafabric.capture.event_recorder import entered_scope
+from novafabric.capture.hooks._lifecycle import guarded
 
 #: Checked in order. ``query`` first: on an object exposing both, the query
 #: path is the one that runs a retrieval + synthesis round-trip.
@@ -140,14 +142,17 @@ def wrap_engine(
                 result = original(*args, **kwargs)
                 if inspect.iscoroutine(result):
                     deferred = True
-                    return _finish_after(cap, result)
+                    # It runs later, in whatever context awaits it (ADR-0224).
+                    return _finish_after(cap, result, _leave_callers_context(cap))
                 deferred = _defer_until_done(cap, result)
+                if deferred:
+                    _leave_callers_context(cap)
                 return result
             except BaseException as exc:
                 record_outcome(cap, exc)
                 raise
             finally:
-                _in_flight.reset(token)
+                leave(_in_flight, token)
                 if not deferred:
                     cap.finish()
 
@@ -163,14 +168,16 @@ def wrap_engine(
             token = _in_flight.set(True)
             deferred = False
             try:
-                result = await original(*args, **kwargs)
+                result = await guarded(original(*args, **kwargs))
                 deferred = _defer_until_done(cap, result)
+                if deferred:
+                    _leave_callers_context(cap)
                 return result
             except BaseException as exc:
                 record_outcome(cap, exc)
                 raise
             finally:
-                _in_flight.reset(token)
+                leave(_in_flight, token)
                 if not deferred:
                     cap.finish()
 
@@ -189,19 +196,22 @@ def wrap_engine(
     return engine
 
 
-async def _finish_after(cap: Any, coro: Any) -> Any:
+async def _finish_after(cap: Any, coro: Any, scope: Any = None) -> Any:
     """Await a coroutine a sync entry point handed back, then close its capsule."""
     token = _in_flight.set(True)
     deferred = False
     try:
-        result = await coro
-        deferred = _defer_until_done(cap, result)
+        with entered_scope(scope):
+            result = await guarded(coro)
+            deferred = _defer_until_done(cap, result)
+            if deferred:
+                _leave_callers_context(cap)
         return result
     except BaseException as exc:
         record_outcome(cap, exc)
         raise
     finally:
-        _in_flight.reset(token)
+        leave(_in_flight, token)
         if not deferred:
             cap.finish()
 
@@ -232,6 +242,14 @@ def _defer_until_done(cap: AdapterCapture, result: Any) -> bool:
             watch_awaitable(stop_event_result(), Closer(cap))
         return True
     return _defer_stream(cap, result)
+
+
+def _leave_callers_context(cap: Any) -> Any:
+    """The run goes on in its own task or thread, which already carries its scope; the
+    caller's context must not (ADR-0224)."""
+    from novafabric.capture.hooks import detach_capture_scope
+
+    return detach_capture_scope(getattr(cap, "hook_token", ""))
 
 
 def _close_on_done(cap: AdapterCapture, fut: asyncio.Future[Any]) -> None:

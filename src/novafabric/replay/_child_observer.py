@@ -62,8 +62,11 @@ import functools
 import json
 import os
 import re
+import shutil
 import sys
 import threading
+import time
+import urllib.parse
 from typing import Any
 
 #: Path of the replay's event log; set for every observed process.
@@ -126,6 +129,18 @@ _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 _PSEUDO_ROOTS = ("/dev", "/proc", "/sys")
 #: Frames looked through for the code that asked for the open.
 _MAX_CALLER_FRAMES = 8
+#: Audit events the write observer reads (``file_effects._OBSERVED_EVENTS``).
+_OBSERVED_EVENTS = frozenset({
+    "open", "os.rename", "os.remove", "os.truncate", "os.link", "os.symlink",
+    "sqlite3.connect", "subprocess.Popen", "os.posix_spawn", "os.system",
+})
+_STARTS_A_PROGRAM = frozenset({"subprocess.Popen", "os.posix_spawn", "os.system"})
+#: The exclusion rules tied to the code that touched a file (``file_effects.RULE_*``).
+RULE_PROBE = "stdlib_tempdir_probe"
+RULE_BYTECODE = "import_bytecode_cache"
+RULE_DEVICE = "kernel_or_device_interface"
+#: ``file_effects.UNNAMED_FILE``.
+UNNAMED_FILE = "(unnamed temporary file)"
 #: Replay event log, as the dispatcher reads it; the child is told it under
 #: OBSERVE_ENV when its environment lost this one.
 EVENTS_ENV = "NOVAFABRIC_REPLAY_EVENTS_PATH"
@@ -215,15 +230,21 @@ class ProcessObserver:
         if not self._active or event not in _SPAWN_EVENTS:
             return
         try:
-            self._seen(event, args)
+            self._seen(event, args, sys._getframe(1))
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             pass
 
-    def _seen(self, event: str, args: tuple[Any, ...]) -> None:
+    def _seen(self, event: str, args: tuple[Any, ...], frame: Any = None) -> None:
+        probe = False
         if event == "subprocess.Popen":
-            executable, argv = (list(args) + [None, None])[:2]
-            name = program_name(executable if executable is not None else _first_arg(argv))
-            self._last_popen.argv = argv
+            executable, argv, cwd, env = (list(args) + [None] * 4)[:4]
+            program = executable if executable is not None else _first_arg(argv)
+            name = program_name(program)
+            probe = read_only_probe(program, argv, cwd, env) and popen_without_preexec(frame)
+            # A Popen that itself goes through posix_spawn raises a second event with the
+            # same argv, counted once. A probe is not counted as a spawn, so it must not
+            # excuse a later posix_spawn of another program that was given the same argv.
+            self._last_popen.argv = None if probe else argv
         elif event == "os.posix_spawn":
             argv = args[1] if len(args) > 1 else None
             if argv is not None and getattr(self._last_popen, "argv", None) == argv:
@@ -244,7 +265,7 @@ class ProcessObserver:
         self._count += 1
         if self._count <= self._cap:
             self._events.emit(
-                "child_process", audit_event=event,
+                "child_process_probe" if probe else "child_process", audit_event=event,
                 **({"argv0": name} if name is not None else {}),
             )
         elif self._count == self._cap + 1:
@@ -408,8 +429,254 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
+def scope_rule(path: str) -> str | None:
+    """The rule that excludes *path* by where it is: a kernel or device interface."""
+    if _under(path, "/dev/shm"):
+        return None  # a memory file system: its files are files
+    return RULE_DEVICE if any(_under(path, r) for r in _PSEUDO_ROOTS) else None
+
+
+def _settled(raw: str, *, follow: bool) -> str:
+    """The absolute path of *raw*. A name under a kernel interface that leads out of
+    it (``/proc/self/cwd/...``) is the file it leads to, as this process sees it;
+    *follow* False leaves the last component alone (a rename or removal)."""
+    text = os.path.abspath(raw)
+    if scope_rule(text) is None:
+        return text
+    real = os.path.realpath(raw) if follow else os.path.join(
+        os.path.realpath(os.path.dirname(raw) or "."), os.path.basename(raw)
+    )
+    return text if scope_rule(real) else real
+
+
+_PYTHON_NAME = re.compile(r"(?:python|pypy)(?:\d+(?:\.\d+)*)?[dt]?(?:\.exe)?", re.IGNORECASE)
+#: Flags under which an interpreter does not load the observers' ``sitecustomize``.
+_SKIPS_SITE = frozenset("IES")
+
+
+def _skips_site(options: list[str]) -> bool:
+    """Do the interpreter's own options include ``-I``, ``-E`` or ``-S``?"""
+    words = iter(options)
+    for word in words:
+        if word == "--check-hash-based-pycs":
+            next(words, None)
+        elif word.startswith("--") and len(word) > 2:
+            continue
+        elif not word.startswith("-") or word in ("-", "--"):
+            return False  # the script: what follows is the program's own
+        else:
+            for index, letter in enumerate(word[1:], start=1):
+                if letter in "cm":
+                    return False
+                if letter in _SKIPS_SITE:
+                    return True
+                if letter in "WX":
+                    if index == len(word) - 1:
+                        next(words, None)
+                    break
+    return False
+
+
+def _loader_dir() -> str | None:
+    """The directory of the ``sitecustomize`` that installed the observers."""
+    where = getattr(sys.modules.get("sitecustomize"), "__file__", None)
+    return os.path.dirname(os.path.realpath(where)) if where else None
+
+
+def _reaches_loader(env: Any, site: str | None) -> bool:
+    """Does a child started with *env* find the observers' loader on ``PYTHONPATH``?"""
+    if not site:
+        return False
+    try:
+        mapping: Any = os.environ if env is None else env
+        value = mapping["PYTHONPATH"] if "PYTHONPATH" in mapping else mapping.get(b"PYTHONPATH", "")
+        entries = os.fsdecode(value).split(os.pathsep)
+        return any(e and os.path.realpath(e) == site for e in entries)
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
+
+
+def observed_program(
+    program: Any, argv: Any, cwd: Any, env: Any, site: str | None = None
+) -> bool:
+    """Is the program a spawn starts a Python that loads the observers? Anything
+    that cannot be shown to be one (a shell, a compiled program, ``python -I``) is not."""
+    try:
+        if not _reaches_loader(env, site):
+            return False
+        name = os.fsdecode(program)
+        if os.sep not in name:
+            search = (env or os.environ).get("PATH", os.defpath)
+            name = shutil.which(name, path=os.fsdecode(search)) or ""
+        elif cwd:
+            name = os.path.join(os.fsdecode(cwd), name)
+        if not name:
+            return False
+        with open(name, "rb") as handle:
+            header = handle.read(512)
+        options = [os.fsdecode(a) for a in list(argv)[1:]]
+        if header.startswith(b"#!"):
+            words = header[2:].split(b"\n", 1)[0].decode("utf-8", "replace").split()
+            if words and os.path.basename(words[0]) == "env":
+                words = words[1:]
+                while words and (words[0].startswith("-") or "=" in words[0]):
+                    # env's own -S only splits the line; any other option or a
+                    # PYTHON* assignment may change the child's environment
+                    if words[0] not in ("-S", "--split-string") or words[0].startswith("PYTHON"):
+                        return False
+                    words = words[1:]
+            if not words:
+                return False
+            if words[0] == "/bin/sh":  # the trampoline pip and uv write for a long path
+                lines = header.split(b"\n")
+                return len(lines) > 1 and lines[1].startswith(b"'''exec' ")
+            return bool(_PYTHON_NAME.fullmatch(os.path.basename(words[0]))) and not (
+                _skips_site(words[1:] + ["-"])
+            )
+        real = os.path.basename(os.path.realpath(name))
+        return bool(_PYTHON_NAME.fullmatch(real)) and not _skips_site(options)
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
+
+
+#: Directories the probe rule trusts: the system's own, found by their real path.
+_SYSTEM_DIRS = frozenset({"/usr/bin", "/bin", "/usr/sbin", "/sbin"})
+#: ``uname`` with only these flags, and no operand, prints and writes nothing.
+_UNAME_FLAGS = re.compile(r"-[amnoprsvi]+")
+#: Variables that make the dynamic loader or the C library load code or write a
+#: diagnostic file from inside the probe (``LD_PRELOAD``, ``LD_DEBUG_OUTPUT``,
+#: ``DYLD_INSERT_LIBRARIES``, macOS ``MallocStackLogging``, ``GCONV_PATH`` modules).
+#: ``NLSPATH``, ``LOCPATH`` and ``TZDIR`` only name data files and are not listed.
+_LOADER_ENV_PREFIXES = ("LD_", "DYLD_", "MALLOC", "Malloc", "GLIBC_", "GCONV_")
+#: Magic numbers of a native executable (ELF, Mach-O): a script is another program.
+_NATIVE_MAGIC = (
+    b"\x7fELF", b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe",
+    b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+)
+
+
+def _process_environment_names() -> list[str]:
+    """The names in the C environment of this process, which a child started without an
+    ``env`` inherits. ``os.environ`` is a copy taken at start: ``os.putenv`` and C code
+    change the environment and not the copy. Raises where libc does not expose it."""
+    import ctypes
+
+    environ = ctypes.POINTER(ctypes.c_char_p).in_dll(ctypes.CDLL(None), "environ")
+    names: list[str] = []
+    while len(names) < 65536:
+        entry = environ[len(names)]
+        if entry is None:
+            return names
+        names.append(os.fsdecode(entry.split(b"=", 1)[0]))
+    raise OverflowError("environment too large to read")
+
+
+def _loads_or_logs(env: Any) -> bool:
+    """Does the child's environment hold a variable of the loader or the C library
+    that can make it load code or write a file? Without an ``env`` the child inherits
+    this process's real environment; when that cannot be read the answer is yes."""
+    try:
+        names = (
+            _process_environment_names() if env is None
+            else [os.fsdecode(key) for key, _ in env.items()]  # as subprocess reads it
+        )
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return True
+    return any(name.startswith(_LOADER_ENV_PREFIXES) for name in names)
+
+
+def popen_without_preexec(frame: Any) -> bool:
+    """Did the ``subprocess.Popen`` that raised the audit event run no ``preexec_fn``?
+    That function is Python code the forked child runs before it executes the program;
+    the event does not carry it, so it is read from ``Popen._execute_child``'s locals.
+    Anything else the event came from is not shown to be a plain Popen."""
+    try:
+        return bool(
+            frame is not None
+            and frame.f_code.co_name == "_execute_child"
+            and os.path.basename(frame.f_code.co_filename) == "subprocess.py"
+            and frame.f_locals.get("preexec_fn", True) is None
+        )
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
+
+
+def _system_program(program: Any, cwd: Any, env: Any) -> str | None:
+    """The system program ``exec`` runs for *program*, else ``None``.
+
+    A name with a directory is run as given: only an absolute one qualifies. A bare name
+    is looked up on the child's ``PATH`` as ``subprocess`` does, entry by entry, and a
+    relative entry is relative to the child's working directory. The first executable
+    found decides: it must live in a system directory (by real path) and be native."""
+    name = os.fsdecode(program)
+    here = os.path.join(os.getcwd(), os.fsdecode(cwd)) if cwd else os.getcwd()
+    if os.sep in name:
+        found = [name] if os.path.isabs(name) else []
+    else:
+        found = [os.path.join(here, os.fsdecode(d), name) for d in os.get_exec_path(env)]
+    for path in found:
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            if os.path.realpath(os.path.dirname(path)) not in _SYSTEM_DIRS:
+                return None
+            with open(path, "rb") as handle:
+                return path if handle.read(4).startswith(_NATIVE_MAGIC) else None
+    return None
+
+
+def read_only_probe(program: Any, argv: Any, cwd: Any, env: Any) -> bool:
+    """Is the program a ``subprocess.Popen`` starts one of the system's own probes?
+
+    Only ``uname``, with listed flags and no operand, found in a system directory
+    (never a same-named program elsewhere on ``PATH``), as a native executable, under
+    the name it is called by, and with no loader variable in the child's environment.
+    ``os.posix_spawn`` is never asked: its file actions can open a file in the C library
+    without an audit event, and its event does not say whether the name is searched for.
+    A shell, any other program and any other flag are not probes: unknown is not observed.
+    Whatever the probe prints goes where the parent sent it; a file the parent opens for
+    that with ``open`` or ``os.open`` is itself observed."""
+    try:
+        if _loads_or_logs(env):
+            return False
+        path = _system_program(program, cwd, env)
+        words = [os.fsdecode(a) for a in list(argv)]
+        if path is None or not words or os.path.basename(words[0]) != os.path.basename(path):
+            return False
+        return os.path.basename(path) == "uname" and all(
+            _UNAME_FLAGS.fullmatch(option) for option in words[1:]
+        )
+    except Exception:  # noqa: BLE001 -- unknown is not observed
+        return False
+
+
+def _unnamed(flags: Any) -> bool:
+    """``O_TMPFILE``: the path is the directory, the file opened has no name."""
+    anonymous = getattr(os, "O_TMPFILE", 0)
+    return bool(anonymous) and isinstance(flags, int) and flags & anonymous == anonymous
+
+
+def code_rule(frame: Any, stdlib: tuple[str, ...]) -> str | None:
+    """The exclusion rule tied to the code that asked for the file operation."""
+    if frame is None:
+        return None
+    name, where = frame.f_code.co_name, frame.f_code.co_filename
+    if (
+        name == "_get_default_tempdir" and where.startswith(stdlib)
+        and os.path.basename(where) == "tempfile.py"
+    ):
+        return RULE_PROBE
+    frozen = "<frozen importlib._bootstrap_external>"
+    if name != "_write_atomic" or where != frozen:
+        return None
+    # get_code computes the cache path from the source; a direct call does not.
+    for caller in ("set_data", "_cache_bytecode", "get_code"):
+        frame = frame.f_back
+        if frame is None or (frame.f_code.co_name, frame.f_code.co_filename) != (caller, frozen):
+            return None
+    return RULE_BYTECODE
+
+
 def write_intent(mode: Any, flags: Any) -> bool:
-    """Does an ``open`` audit event's ``(mode, flags)`` open the file for writing?"""
+    """Does an ``open`` audit event's ``(mode, flags)`` open a file for writing?"""
     if isinstance(mode, str) and _WRITE_MODE_CHARS.intersection(mode):
         return True
     return isinstance(flags, int) and not isinstance(flags, bool) and bool(flags & _WRITE_FLAGS)
@@ -450,9 +717,26 @@ class WriteObserver:
         self._skip = tuple(os.path.abspath(r) for r in skip_roots)
         self._stdlib = _stdlib_prefixes()
         self._own = _own_code_prefixes()
+        self._site = _loader_dir()
+        self._own_code = self._own
         self._cap = cap
         self._paths: set[str] = set()
-        self._handled: set[str] = set()
+        self._renames: set[tuple[str, str, bool]] = set()
+        self._removed: set[str] = set()
+        self._remove_attempted: set[str] = set()
+        self._ruled: dict[str, str] = {}
+        self._databases: set[str] = set()
+        #: ``time.monotonic_ns`` of each path's last write or rename into it, and of
+        #: each rename away (path -> (when, is a directory)): which came last,
+        #: across processes, says whether the path holds what was written.
+        self._writes: dict[str, int] = {}
+        self._left: dict[str, tuple[int, bool]] = {}
+        #: Paths opened with truncation (they cannot have been left as found).
+        self._truncated: set[str] = set()
+        #: A program was started that does not report its file writes.
+        self.unobserved_child = False
+        #: This process forked: what the child writes is not observed.
+        self.forked = False
         self.capped = False
         self._pid = os.getpid()
         self._active = False
@@ -464,9 +748,56 @@ class WriteObserver:
         with self._lock:
             return sorted(self._paths)
 
+    @property
+    def renamed(self) -> list[list[Any]]:
+        with self._lock:
+            return [list(m) for m in sorted(self._renames)]
+
+    @property
+    def removed(self) -> list[str]:
+        with self._lock:
+            return sorted(self._removed)
+
+    @property
+    def remove_attempted(self) -> list[str]:
+        with self._lock:
+            return sorted(self._remove_attempted)
+
+    @property
+    def ruled(self) -> list[list[str]]:
+        with self._lock:
+            return [list(m) for m in sorted(self._ruled.items())]
+
+    @property
+    def databases(self) -> list[str]:
+        with self._lock:
+            return sorted(self._databases)
+
+    @property
+    def writes(self) -> list[list[Any]]:
+        with self._lock:
+            return [[p, t] for p, t in sorted(self._writes.items())]
+
+    @property
+    def left(self) -> list[list[Any]]:
+        with self._lock:
+            return [[p, t, d] for p, (t, d) in sorted(self._left.items())]
+
+    @property
+    def truncated(self) -> list[str]:
+        with self._lock:
+            return sorted(self._truncated)
+
+    def _fork(self) -> None:
+        if self._active and os.getpid() == self._pid:
+            self.forked = True
+
     def install(self) -> bool:
         try:
             sys.addaudithook(self._hook)
+            # Runs before os.fork, forkpty and a subprocess preexec_fn.
+            if hasattr(os, "register_at_fork"):
+                os.register_at_fork(before=self._fork)
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             return False
         self._pid = os.getpid()
@@ -489,52 +820,212 @@ class WriteObserver:
         return False
 
     def _hook(self, event: str, args: tuple[Any, ...]) -> None:
-        if event != "open" or not self._active or getattr(self._busy, "on", False):
+        # Cheapest tests first: this runs for every audit event of the process.
+        if (
+            event not in _OBSERVED_EVENTS or not self._active
+            or getattr(self._busy, "on", False)
+        ):
             return
         self._busy.on = True
         try:
-            if len(args) < 3 or not write_intent(args[1], args[2]):
+            if event == "open":
+                if len(args) < 3 or not (_unnamed(args[2]) or write_intent(args[1], args[2])):
+                    return
+            if event in _STARTS_A_PROGRAM:
+                self._started(event, args, sys._getframe(1))
                 return
-            raw = args[0]
-            if isinstance(raw, os.PathLike):
-                raw = os.fspath(raw)
-            if raw in self._handled:
+            frame = sys._getframe(1)
+            if os.getpid() != self._pid or self._called_from_own_code(frame):
                 return
-            if not self._called_from_own_code(sys._getframe(1)):
-                self._seen(args)
+            rule = code_rule(frame, self._stdlib)
+            if event == "open":
+                if rule is None:
+                    self._opened(args)
+                elif rule == RULE_PROBE:  # the bytecode cache is listed at its rename
+                    self._exclude(os.path.abspath(os.fsdecode(args[0])), rule)
+            elif rule is not None:
+                if rule == RULE_BYTECODE and event == "os.rename":
+                    self._exclude(os.path.abspath(os.fsdecode(args[1])), rule)
+            elif event == "os.rename":
+                self._renaming(args)
+            elif event == "os.remove":
+                self._removing(args)
+            elif event == "os.truncate":
+                self._written(args[0], None)
+            elif event == "os.link":
+                self._written(args[1], args[3])
+            elif event == "os.symlink":
+                self._written(args[1], args[2])
+            elif event == "sqlite3.connect":
+                self._connected(args[0])
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             pass
         finally:
             self._busy.on = False
 
-    def _seen(self, args: tuple[Any, ...]) -> None:
+    def _started(self, event: str, args: tuple[Any, ...], frame: Any) -> None:
+        """A program is started: when it cannot be shown to report its file writes
+        (a shell, a compiled program, ``python -I``), the record is incomplete."""
         if os.getpid() != self._pid:
             return
-        path = args[0]
+        origin = frame
+        while frame is not None:  # the standard library and our own wrapper are not the caller
+            name = frame.f_code.co_filename
+            wrapper = frame.f_code.co_name == "__init__" and name.endswith("child_observer.py")
+            if not (wrapper or name.startswith(self._stdlib) or name.startswith("<")):
+                break
+            frame = frame.f_back
+        if frame is not None and frame.f_code.co_filename.startswith(self._own_code):
+            return  # NovaFabric's own
+        if event == "os.system":
+            observed = False
+        elif event == "subprocess.Popen":
+            observed = observed_program(args[0], args[1], args[2], args[3], self._site) or (
+                read_only_probe(args[0], args[1], args[2], args[3])
+                and popen_without_preexec(origin)
+            )
+        else:
+            observed = observed_program(args[0], args[1], None, args[2], self._site)
+        if not observed:
+            self.unobserved_child = True
+
+    def _exclude(self, path: str, rule: str) -> None:
+        with self._lock:
+            if len(self._ruled) >= self._cap or len(path) > MAX_PATH_CHARS:
+                self.capped = True
+                return
+            self._ruled[path] = rule
+
+    def _keep(self, path: str, *, database: bool = False) -> None:
+        with self._lock:
+            if database:
+                self._databases.add(path)
+            if path in self._writes or len(self._writes) < self._cap:
+                self._writes[path] = time.monotonic_ns()
+            if path in self._paths:
+                return
+            if len(self._paths) >= self._cap or len(path) > MAX_PATH_CHARS:
+                self.capped = True
+                return
+            self._paths.add(path)
+
+    def _written(self, raw: Any, dir_fd: Any) -> None:
+        """A change made without an ``open``: truncate, hard link, symbolic link."""
+        if isinstance(raw, int):
+            raw = os.readlink(f"/proc/self/fd/{raw}")
+        path = self._target(raw, dir_fd)
+        if path is not None and not any(_under(path, r) for r in self._skip):
+            self._keep(path)
+
+    def _connected(self, database: Any) -> None:
+        """A SQLite connection that can write; SQLite's own writes raise no event."""
+        text = os.fsdecode(database)
+        if text.startswith("file:"):
+            parts = urllib.parse.urlsplit(text)
+            query = urllib.parse.parse_qs(parts.query)
+            if query.get("mode") in (["memory"], ["ro"]) or query.get("immutable") == ["1"]:
+                return
+            text = urllib.parse.unquote(parts.path)
+        if text in ("", ":memory:"):
+            return
+        path = _settled(text, follow=True)
+        if not any(_under(path, r) for r in self._skip):
+            self._keep(path, database=True)
+
+    def _target(self, raw: Any, dir_fd: Any) -> str | None:
+        text = os.fsdecode(raw)
+        if not os.path.isabs(text) and isinstance(dir_fd, int) and dir_fd >= 0:
+            try:
+                text = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), text)
+            except OSError:
+                self.capped = True
+                return None
+        return _settled(text, follow=False)
+
+    def _ignored(self, path: str) -> bool:
+        return scope_rule(path) is not None or any(_under(path, r) for r in self._skip)
+
+    def _renaming(self, args: tuple[Any, ...]) -> None:
+        source, target = self._target(args[0], args[2]), self._target(args[1], args[3])
+        if source is None or target is None or source == target:
+            return
+        if not os.path.lexists(source) or (self._ignored(source) and self._ignored(target)):
+            return
+        try:
+            if os.lstat(source).st_dev != os.stat(os.path.dirname(target)).st_dev:
+                return  # the call fails (EXDEV): nothing moves
+        except OSError:
+            return  # no such target directory: nothing moves
+        move = (source, target, os.path.isdir(source) and not os.path.islink(source))
+        with self._lock:
+            if len(self._renames) >= self._cap or max(len(source), len(target)) > MAX_PATH_CHARS:
+                self.capped = True
+                return
+            self._renames.add(move)
+            self._moved_away(*move)
+
+    def _moved_away(self, source: str, target: str, is_dir: bool) -> None:
+        """*source* no longer holds what was written there; a later write makes
+        it hold again, and then this rename does not explain its absence. Called
+        with the lock held."""
+        def inside(path: str) -> bool:
+            return path == source or (is_dir and path.startswith(source + "/"))
+
+        now = time.monotonic_ns()
+        self._left[source] = (now, is_dir)
+        if is_dir:
+            for p in [p for p in self._writes if inside(p)]:
+                self._writes[target + p[len(source):]] = now
+        else:
+            self._writes[target] = now
+
+    def _removing(self, args: tuple[Any, ...]) -> None:
+        path = self._target(args[0], args[1])
+        if path is None or self._ignored(path) or len(path) > MAX_PATH_CHARS:
+            return
+        there = os.path.lexists(path)
+        with self._lock:
+            kept = self._removed if there else self._remove_attempted
+            if len(kept) >= self._cap:
+                self.capped = self.capped or there
+                return
+            kept.add(path)
+
+    def _opened(self, args: tuple[Any, ...]) -> None:
+        path, flags = args[0], args[2]
         if isinstance(path, int):
             return
         decoded = os.fsdecode(path)
-        text = os.path.abspath(decoded)
-        if decoded == text and len(self._handled) < 4 * self._cap:
-            self._handled.add(decoded)
-        if any(_under(text, r) for r in self._skip) or any(
-            _under(text, r) for r in _PSEUDO_ROOTS
-        ):
+        text = _settled(decoded, follow=True)
+        if _unnamed(flags):
+            # No name, so nothing to compare: written and discarded.
+            unnamed = os.path.join(text, UNNAMED_FILE)
+            self._keep(unnamed)
+            with self._lock:
+                self._removed.add(unnamed)
             return
-        with self._lock:
-            if text in self._paths:
-                return
-            if len(self._paths) >= self._cap or len(text) > MAX_PATH_CHARS:
-                self.capped = True
-                return
-            self._paths.add(text)
+        if os.path.isdir(text):
+            return  # no directory opens as a file: tempfile.TemporaryFile's opener
+        if (
+            isinstance(flags, int) and flags & os.O_TRUNC and not flags & os.O_EXCL
+            and (os.access(text, os.W_OK) or not os.path.lexists(text))
+        ):
+            with self._lock:  # empties what is there, or makes it: not left as found
+                self._truncated.add(text)
+        if not any(_under(text, r) for r in self._skip):
+            self._keep(text)
 
 
 def _report_writes_at_exit(observer: WriteObserver, events: Any, pid: int) -> None:
     if os.getpid() != pid:
         return  # a fork child inherited the handler; its parent reports
     observer.stop()
-    events.emit(REPLAY_WRITES_EVENT, paths=observer.paths, capped=observer.capped)
+    events.emit(
+        REPLAY_WRITES_EVENT, paths=observer.paths, capped=observer.capped,
+        renamed=observer.renamed, removed=observer.removed,
+        remove_attempted=observer.remove_attempted, forked=observer.forked,
+        truncated=observer.truncated,
+    )
 
 
 def install_write_observer(events: Any, events_path: str | None) -> WriteObserver | None:
@@ -742,7 +1233,13 @@ def _hand_off_at_exit(
     if os.getpid() != pid:
         return  # a fork child inherited the handler; its parent hands off
     observer.stop()
-    payload = json.dumps({"pid": pid, "paths": observer.paths, "capped": observer.capped})
+    payload = json.dumps({
+        "pid": pid, "paths": observer.paths, "capped": observer.capped,
+        "renamed": observer.renamed, "removed": observer.removed,
+        "ruled": observer.ruled, "databases": observer.databases,
+        "writes": observer.writes, "left": observer.left, "forked": observer.forked,
+        "unobserved_child": observer.unobserved_child,
+    })
     _write_handoff(
         capsule_dir, identity, f"{HANDOFF_PREFIX}{pid}{_DONE_SUFFIX}",
         payload.encode("utf-8") + b"\n",
@@ -766,7 +1263,7 @@ def bootstrap_capture_child(site_file: str) -> None:
     pid = os.getpid()
     if not _write_handoff(capsule_dir, identity, f"{HANDOFF_PREFIX}{pid}{_STARTED_SUFFIX}", b""):
         return
-    observer = WriteObserver([capsule_dir])
+    observer = WriteObserver([])  # a workload write in the capsule dir is a write too
     if not observer.install():
         return
     atexit.register(_hand_off_at_exit, observer, capsule_dir, identity, pid)

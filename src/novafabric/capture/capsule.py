@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 from pathlib import Path
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
 from novafabric.capture._jsonable import json_default, to_jsonable
 from novafabric.capture._line_append import append_line
+from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._tool_scope import mark_nested
 from novafabric.capture.log_level import validate_severity_fields
 
@@ -52,7 +52,20 @@ class CapsuleWriter:
         self._base_dir = base_dir
         self._dir: Path | None = None
         self._root_identity: tuple[int, int] | None = None
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
+        # Set as an in-process capsule is finalised; a late callback writes nothing.
+        self._appends_sealed = False
+        self._sealed = False
+
+    def _seal_appends(self) -> None:
+        """Take no more records; finalisation may still rewrite whole files."""
+        with self._lock:
+            self._appends_sealed = True
+
+    def _seal_writes(self) -> None:
+        """The capsule is finished: write nothing more through this writer."""
+        with self._lock:
+            self._appends_sealed = self._sealed = True
 
     def open(self) -> None:
         self._dir = self._base_dir / self._run_id
@@ -84,7 +97,11 @@ class CapsuleWriter:
 
     def _append(self, filename: str, record: dict) -> None:  # type: ignore[type-arg]
         line = _dumps(record)
-        with self._lock:
+        with self._lock as held:
+            if not held:
+                raise CaptureBusy("the capsule was busy; the record was not written")
+            if self._appends_sealed:
+                return
             with open_capsule_file_for_write(
                 self.capsule_dir, filename, mode="a", operation="the capsule writer"
             ) as f:
@@ -94,6 +111,8 @@ class CapsuleWriter:
     def append_model_call(self, record: dict) -> None:  # type: ignore[type-arg]
         # ADR-0127: reject an out-of-domain severity at write; absent fields
         # pass through untouched (absence is preserved, never back-filled).
+        if self._appends_sealed:
+            return  # before the media pass below, which writes files of its own
         validate_severity_fields(record)
         # ADR-0306 D3: inside a record.tool boundary, mark the record as nested.
         mark_nested(record)
@@ -145,7 +164,11 @@ class CapsuleWriter:
         An atomic rename that never follows a link planted at *filename* or in
         a parent directory (see the class docstring).
         """
-        with self._lock:
+        with self._lock as held:
+            if not held:
+                raise CaptureBusy("the capsule was busy; the file was not written")
+            if self._sealed:
+                return
             replace_capsule_file(
                 self.capsule_dir, filename, content, operation="the capsule writer"
             )

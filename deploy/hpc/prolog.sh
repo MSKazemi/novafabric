@@ -6,7 +6,7 @@
 #   NOVAFABRIC_SPOOL_BASE       Base directory for per-job spools (default: /tmp/novafabric)
 #   NOVAFABRIC_HPC_STORAGE      Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH           Lustre mount point for spool (required if NOVAFABRIC_HPC_STORAGE=lustre)
-#   NOVAFABRIC_HUB_ADDRESS      Address of the NATS cluster hub (default: localhost:4222)
+#   NOVAFABRIC_HUB_ADDRESS      The NATS hub's leaf node listener (default: localhost:7422)
 #   NOVAFABRIC_CLUSTER_ID       Cluster identifier string (default: local)
 #   NOVAFABRIC_ENV              Runtime environment label (default: hpc)
 #
@@ -15,7 +15,7 @@
 # and the job runs without one. (No `set -e`, for the same reason.)
 
 NOVAFABRIC_SPOOL_BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
-NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:4222}"
+NOVAFABRIC_HUB_ADDRESS="${NOVAFABRIC_HUB_ADDRESS:-localhost:7422}"
 NOVAFABRIC_CLUSTER_ID="${NOVAFABRIC_CLUSTER_ID:-local}"
 NOVAFABRIC_ENV="${NOVAFABRIC_ENV:-hpc}"
 

@@ -15,24 +15,19 @@ import (
 // instead of being silently lost.
 const envDLQDir = "NOVA_DLQ_DIR"
 
-// envSpoolMode is the environment variable that activates spool-backed storage
-// for the NATS JetStream leaf node.  When set to any non-empty value the leaf
-// node's store_dir is pointed at the spool directory, allowing the NATS server
-// to persist messages using the same directory as the NovaFabric spool.
+// envSpoolMode is the environment variable IsSpoolMode reads. The leaf node no
+// longer keeps a JetStream store, so nothing in the collector acts on it.
 const envSpoolMode = "NOVAFABRIC_HPC_STORAGE"
 
 // IsSpoolMode returns true if NOVAFABRIC_HPC_STORAGE is set to a non-empty
-// value, indicating that the NATS leaf node should use the spool directory as
-// its JetStream store_dir.
+// value.
 func IsSpoolMode() bool {
 	return os.Getenv(envSpoolMode) != ""
 }
 
-// SpoolStore wraps a spool.Spool to present a thin file-based store interface
-// that the NATS leaf node configuration can reference.
+// SpoolStore wraps a spool.Spool to present a thin file-based store interface.
 //
-// When IsSpoolMode() returns true, the Leaf sets store_dir to the spool
-// directory.  SpoolStore provides the Write/Drain/Close operations that the
+// SpoolStore provides the Write/Drain/Close operations that the
 // collector pipeline uses independently of NATS internals.
 //
 // When NOVA_DLQ_DIR is set, events dropped under backpressure are preserved

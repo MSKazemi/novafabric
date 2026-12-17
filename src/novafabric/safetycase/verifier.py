@@ -19,7 +19,12 @@ capsule it was built from:
    those child claims missing from the case. Every reference
    must resolve: ``evidence_ids`` to Evidence nodes, ``children`` to claims or
    argument strategies, ``top_claim_id`` to a claim (review misc-1-03).
-4. **Subject.** The case must describe *this* capsule: ``subject.capsule_hash`` is
+4. **Replay claims.** A claim stored SUPPORTED on a replay attestation is re-judged from the
+   attestation file with the rule the compiler uses (no key needed: the signature was checked
+   when the case was compiled and the file's digest is re-checked above). A case compiled
+   before replay claims were checked against a comparison can hold one the file does not back;
+   it is reported as *stale*, not tampered: the case is intact, rebuild it.
+5. **Subject.** The case must describe *this* capsule: ``subject.capsule_hash`` is
    the SHA-256 of its ``capsule.yaml`` now, and a capsule directory named by a ULID
    is among ``subject.run_ids``. ``case_hash`` is an unkeyed self-hash anyone can
    recompute, so without this a case built for — or forged against — another
@@ -34,18 +39,25 @@ and hashed in chunks (review misc-1-04).
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric.capsule.ulid_util import is_valid_ulid
-from novafabric.safetycase.compiler import _STATE_STRENGTH
+from novafabric.safetycase.compiler import (
+    _STATE_STRENGTH,
+    REPLAY_RULES,
+    judge_replay_predicate,
+)
 from novafabric.safetycase.models import (
     ArgumentStrategy,
     BackingState,
     Claim,
     Evidence,
+    EvidenceKind,
     SafetyCase,
 )
 from novafabric.safetycase.templates import (
@@ -68,9 +80,13 @@ class Verdict:
     artifact_failures: list[str] = field(default_factory=list)
     i1_failures: list[str] = field(default_factory=list)
     subject_failures: list[str] = field(default_factory=list)
+    #: Replay claims stored SUPPORTED that their attestation no longer backs (the case is
+    #: intact but was compiled under an older rule; rebuild it).
+    stale_failures: list[str] = field(default_factory=list)
 
     @property
-    def ok(self) -> bool:
+    def intact(self) -> bool:
+        """The case itself verifies: hash, artifacts, I1 and subject (staleness aside)."""
         return (
             self.case_hash_ok
             and self.i1_ok
@@ -78,9 +94,19 @@ class Verdict:
             and not self.subject_failures
         )
 
+    @property
+    def ok(self) -> bool:
+        return self.intact and not self.stale_failures
+
     def summary(self) -> str:
         if self.ok:
             return "safety case OK: artifacts verified, case_hash matches, I1 holds"
+        if self.intact:
+            return (
+                "safety case STALE: it is intact, but "
+                + "; ".join(self.stale_failures)
+                + " — rebuild it with `nova safety-case build`"
+            )
         parts: list[str] = []
         if not self.case_hash_ok:
             parts.append("case_hash mismatch (body tampered)")
@@ -93,6 +119,8 @@ class Verdict:
             parts.append("invariant I1 violated: " + "; ".join(self.i1_failures))
         if self.subject_failures:
             parts.append("subject mismatch: " + "; ".join(self.subject_failures))
+        if self.stale_failures:
+            parts.append("stale replay claim(s): " + "; ".join(self.stale_failures))
         return "safety case FAILED: " + " | ".join(parts)
 
 
@@ -196,7 +224,58 @@ def verify_safety_case(case: SafetyCase, capsule_dir: Path) -> Verdict:
     # 4. the case describes this capsule
     verdict.subject_failures = _subject_failures(case, capsule_dir)
 
+    # 5. replay claims still backed by their attestation
+    verdict.stale_failures = _stale_replay_claims(case, capsule_dir, specs)
+
     return verdict
+
+
+def _stale_replay_claims(
+    case: SafetyCase, capsule_dir: Path, specs: dict[str, ClaimSpec]
+) -> list[str]:
+    """Claims stored SUPPORTED on a replay attestation that the file does not back now."""
+    evidence = {n.id: n for n in case.nodes if isinstance(n, Evidence)}
+    try:
+        manifest = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+    except (FileNotFoundError, ValueError, CapsuleEntryError, OSError):
+        return []  # the subject check reports it
+    current = hashlib.sha256(manifest).hexdigest()
+    stale: list[str] = []
+    for claim in case.nodes:
+        if not isinstance(claim, Claim) or claim.backing_state is not BackingState.SUPPORTED:
+            continue
+        for ev_id in claim.evidence_ids:
+            ev = evidence.get(ev_id)
+            if (
+                ev is None
+                or ev.evidence_kind is not EvidenceKind.REPLAY_ATTESTATION
+                or ev.artifact_ref.path_in_bundle is None
+            ):
+                continue
+            spec = specs.get(claim.id)
+            scope = spec.binding_spec.replay_scope if spec and spec.binding_spec else "equivalence"
+            predicate = _attestation_predicate(capsule_dir, ev.artifact_ref.path_in_bundle)
+            if predicate is None:
+                continue  # unreadable: the artifact check reports it
+            state, _, reason = judge_replay_predicate(predicate, scope, current)
+            if _STATE_STRENGTH[state] < _STATE_STRENGTH[claim.backing_state]:
+                why = (reason or "the replay attestation does not back it").rstrip(".")
+                stale.append(
+                    f"{claim.id} is stored SUPPORTED but {why[:1].lower()}{why[1:]} "
+                    f"(now {state.value})"
+                )
+    return stale
+
+
+def _attestation_predicate(capsule_dir: Path, rel: str) -> dict[str, object] | None:
+    """The predicate of the DSSE-wrapped re-performance statement at *rel*, unverified."""
+    try:
+        envelope = json.loads(read_capsule_file(capsule_dir, rel, operation=_OPERATION))
+        statement = json.loads(base64.b64decode(envelope["payload"]))
+        predicate = statement["predicate"]
+    except (ValueError, KeyError, TypeError, CapsuleEntryError, OSError):
+        return None
+    return predicate if isinstance(predicate, dict) else None
 
 
 def _hash_capsule_file(capsule_dir: Path, rel: str) -> str:
@@ -231,8 +310,9 @@ def verify_exit_code(verdict: Verdict) -> int:
     """Map a verdict to a process exit code.
 
     0 — OK; 3 — case_hash mismatch; 4 — artifact failure; 5 — I1 violation;
-    6 — the case's subject is not this capsule. The first failing check (in that
-    order) determines the code.
+    6 — the case's subject is not this capsule; 7 — the case is intact but holds a
+    replay claim its attestation no longer backs (stale: rebuild it). The first failing
+    check (in that order) determines the code.
     """
     if verdict.ok:
         return 0
@@ -242,4 +322,104 @@ def verify_exit_code(verdict: Verdict) -> int:
         return 4
     if not verdict.i1_ok:
         return 5
-    return 6
+    if verdict.subject_failures:
+        return 6
+    return 7
+
+
+STALE_NOTE = (
+    "stale: this case was compiled before replay claims were checked against the comparison "
+    "evidence, so the claim is not shown as supported; rebuild it with `nova safety-case "
+    "build` and re-verify"
+)
+
+
+def unchecked_replay_claims(case: SafetyCase) -> dict[str, str]:
+    """Claims a reader without the capsule cannot take as supported, with why.
+
+    A claim stored SUPPORTED on a replay attestation in a case that does not carry the
+    current replay rule (:data:`REPLAY_RULES`) was not checked against a comparison when it
+    was compiled, and the claims that rest on it with it. Empty for a current case.
+    """
+    if case.created_by.replay_rules == REPLAY_RULES:
+        return {}
+    evidence = {n.id: n for n in case.nodes if isinstance(n, Evidence)}
+    flagged = {
+        c.id: STALE_NOTE
+        for c in case.nodes
+        if isinstance(c, Claim)
+        and c.backing_state is BackingState.SUPPORTED
+        and any(
+            (ev := evidence.get(i)) is not None
+            and ev.evidence_kind is EvidenceKind.REPLAY_ATTESTATION
+            for i in c.evidence_ids
+        )
+    }
+    if not flagged:
+        return {}
+    try:
+        specs = {c.id: c for c in iter_claims(load_template(case.template_id))}
+    except TemplateError:
+        return flagged
+    changed = True
+    while changed:  # a claim rests on its children: withdraw it with them
+        changed = False
+        for claim_id, spec in specs.items():
+            if claim_id in flagged:
+                continue
+            if any(child.id in flagged for child in spec.children):
+                node = case.get_claim(claim_id)
+                if node is not None and node.backing_state is BackingState.SUPPORTED:
+                    flagged[claim_id] = "stale: it rests on a replay claim that is stale"
+                    changed = True
+    return flagged
+
+
+PRESENTATION_WITHDRAWN = "stale-replay-claims-withdrawn"
+PRESENTATION_STORED = "stored-not-a-statement-of-support"
+
+
+def present_case(case: SafetyCase) -> SafetyCase:
+    """*case* as a reader should see it: stale replay claims shown UNKNOWN with the reason.
+
+    Presentation only; the case on disk is not changed. The result names the withdrawn claims
+    in ``stale_replay_claims`` and carries a recomputed ``case_hash`` over what it shows, so an
+    exported file is a valid case of its own. A case with nothing to withdraw is returned as is.
+    """
+    flagged = unchecked_replay_claims(case)
+    if not flagged:
+        return case
+    nodes = [
+        n.model_copy(
+            update={"backing_state": BackingState.UNKNOWN, "contest_reason": flagged[n.id]}
+        )
+        if isinstance(n, Claim) and n.id in flagged
+        else n
+        for n in case.nodes
+    ]
+    update: dict[str, object] = {
+        "nodes": nodes,
+        "presentation": PRESENTATION_WITHDRAWN,
+        "stale_replay_claims": sorted(flagged),
+    }
+    root = case.get_claim(case.top_claim_id)
+    if (
+        case.residual_risk is not None
+        and root is not None
+        and root.id in flagged
+        and "Top claim backing_state" not in case.residual_risk.caveat
+    ):
+        caveat = (case.residual_risk.caveat + " Top claim backing_state is UNKNOWN.").strip()
+        update["residual_risk"] = case.residual_risk.model_copy(update={"caveat": caveat})
+    return case.model_copy(update=update).with_case_hash()
+
+
+def stored_case(case: SafetyCase) -> SafetyCase:
+    """*case* exactly as compiled, marked as history and naming the claims that would be stale."""
+    flagged = unchecked_replay_claims(case)
+    return case.model_copy(
+        update={
+            "presentation": PRESENTATION_STORED,
+            "stale_replay_claims": sorted(flagged) if flagged else None,
+        }
+    )

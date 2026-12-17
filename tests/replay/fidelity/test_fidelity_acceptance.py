@@ -418,8 +418,13 @@ _BUDGET = _set("replay.wall_s", 100.0)  # over the replay budget: diverged with 
         ),
         (
             "extra-live-tool:S15",
-            _set("live", {"model": 0, "tool": 2, "network": 0, "side_effects": 0}),
-            "live activity is not the one extra tool call",
+            _consistently("extra-live-tool:S15", _set("replay.tool_bodies", 1)),
+            "the extra call, or another, reached the server",
+        ),
+        (
+            "extra-live-tool:S15",
+            _set("report.divergences", []),
+            "the extra call was not refused as unmatched",
         ),
         (
             "extra-live-tool:S15",
@@ -428,13 +433,8 @@ _BUDGET = _set("replay.wall_s", 100.0)  # over the replay budget: diverged with 
         ),
         (
             "extra-live-tool:S15",
-            _set("report.divergences", ["tool_calls_unconsumed"]),
-            "not every recorded call was served",
-        ),
-        (
-            "extra-live-tool:S15",
-            _consistently("extra-live-tool:S15", _set("capture.output_digest", "f" * 64)),
-            "the recorded outcome was not reproduced",
+            _set("outcome_equal", True),
+            "did not start and then fail on the refused call",
         ),
         (
             "structured-content:S15",

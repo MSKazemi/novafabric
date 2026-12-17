@@ -118,6 +118,15 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     return data
 
 
+def _determinism_line(determinism_class: str) -> str:
+    """``determinism_class: <class>``, labelled as the operator's declaration when there is one."""
+    from novafabric.science.reproducibility import DETERMINISM_DECLARED_NOTE
+
+    if determinism_class == "undeclared":
+        return f"determinism_class: {determinism_class}"
+    return f"determinism_class: {determinism_class} ({DETERMINISM_DECLARED_NOTE})"
+
+
 def _boundary() -> None:
     from novafabric.science.reproducibility import IN_MISSION_BOUNDARY
 
@@ -148,7 +157,10 @@ def receipt_build(
         str,
         typer.Option(
             "--determinism",
-            help="Declared determinism class: bitwise|statistical|nondeterministic|undeclared.",
+            help=(
+                "Determinism class, declared by the operator and not measured: "
+                "bitwise|statistical|nondeterministic|undeclared."
+            ),
         ),
     ] = "undeclared",
     write: Annotated[
@@ -161,7 +173,9 @@ def receipt_build(
 
     Binds every supplied digest and seed under one ``bound_root`` (plus the
     capsule's sealed science root when the facet records one). Components not
-    supplied are named in ``receipt_incomplete`` — never fabricated.
+    supplied are named in ``receipt_incomplete`` — never fabricated. The determinism
+    class is what the operator declares with ``--determinism``: it is not measured,
+    and a verified receipt does not show the run reproduces.
 
     ``--write`` replaces capsule.yaml atomically. A NovaSeal-sealed capsule is
     refused (exit 2) unless ``--force-unseal`` is passed — the seal then no
@@ -213,7 +227,7 @@ def receipt_build(
         print(json.dumps(body, indent=2, sort_keys=True))
         raise typer.Exit(0)
     console.print(f"bound_root: {receipt.bound_root}")
-    console.print(f"determinism_class: {receipt.determinism_class}")
+    console.print(_determinism_line(receipt.determinism_class))
     console.print(f"receipt_incomplete: {receipt.receipt_incomplete or '[]'}")
     if persist:
         console.print(
@@ -290,7 +304,7 @@ def receipt_verify(
     console.print(f"capsule_root_matches: {root_mark[result.capsule_root_matches]}")
     console.print(f"incomplete_declared_correctly: {result.incomplete_declared_correctly}")
     console.print(f"receipt_incomplete: {result.receipt_incomplete or '[]'}")
-    console.print(f"determinism_class: {result.determinism_class}")
+    console.print(_determinism_line(result.determinism_class))
     console.print("re_executed: false   reproducible_in_fact: null")
     _boundary()
     raise typer.Exit(1 if failed else 0)

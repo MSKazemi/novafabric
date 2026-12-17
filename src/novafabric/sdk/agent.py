@@ -18,7 +18,9 @@ from opentelemetry import trace
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import abbreviate_home
+from novafabric.capture.event_recorder import entered_scope
 from novafabric.capture.hooks._fail_open import note_capture_failure
+from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version
@@ -80,7 +82,7 @@ def agent(
                     if capture is None:
                         return await fn(*args, **kwargs)
                     try:
-                        result = await fn(*args, **kwargs)
+                        result = await guarded(fn(*args, **kwargs))
                     except BaseException as exc:
                         capture.finish(exc)
                         raise
@@ -97,20 +99,27 @@ def agent(
             async def async_gen_wrapper(*args: Any, **kwargs: Any) -> Any:
                 with _agent_span(name, version):
                     capture = _SdkCapture.start(name, version, store, tags)
+                    # Suspended between steps in the caller's context, so the
+                    # capture's scope is entered for each step only (ADR-0224).
+                    scope = None if capture is None else capture.detach_scope()
                     agen = fn(*args, **kwargs)
                     failure: BaseException | None = None
                     try:
-                        value = await agen.__anext__()
+                        with entered_scope(scope):
+                            value = await agen.__anext__()
                         while True:
                             try:
                                 sent = yield value
                             except GeneratorExit:
-                                await agen.aclose()
+                                with entered_scope(scope):
+                                    await agen.aclose()
                                 raise
                             except BaseException as exc:
-                                value = await agen.athrow(exc)
+                                with entered_scope(scope):
+                                    value = await agen.athrow(exc)
                             else:
-                                value = await agen.asend(sent)
+                                with entered_scope(scope):
+                                    value = await agen.asend(sent)
                     except StopAsyncIteration:
                         return
                     except GeneratorExit:
@@ -130,9 +139,10 @@ def agent(
             def gen_wrapper(*args: Any, **kwargs: Any) -> Any:
                 with _agent_span(name, version):
                     capture = _SdkCapture.start(name, version, store, tags)
+                    scope = None if capture is None else capture.detach_scope()
                     failure: BaseException | None = None
                     try:
-                        return (yield from fn(*args, **kwargs))
+                        return (yield from _stepped(fn(*args, **kwargs), scope))
                     except GeneratorExit:
                         raise
                     except BaseException as exc:
@@ -161,6 +171,27 @@ def agent(
         return wrapper  # type: ignore[return-value]
 
     return decorator
+
+
+def _stepped(inner: Any, scope: Any) -> Any:
+    """``yield from inner`` with *scope* entered only while *inner* runs."""
+    resume, value = inner.send, None
+    while True:
+        try:
+            with entered_scope(scope):
+                item = resume(value)
+        except StopIteration as stop:
+            return stop.value
+        try:
+            sent = yield item
+        except GeneratorExit:
+            with entered_scope(scope):
+                inner.close()
+            raise
+        except BaseException as exc:
+            resume, value = inner.throw, exc
+        else:
+            resume, value = inner.send, sent
 
 
 @contextlib.contextmanager
@@ -293,11 +324,24 @@ class _SdkCapture:
             cwd=cwd,
         )
 
+    def detach_scope(self) -> Any:
+        from novafabric.capture.hooks import detach_capture_scope
+
+        return detach_capture_scope(self.hook_token)
+
+    @finaliser_safe
     def finish(self, exc: BaseException | None) -> None:
         """Write the root span, env.lock, replay.yaml and the manifest. Never raises."""
         from novafabric.capture.finalize import finalize_in_process_capsule
-        from novafabric.capture.hooks import uninstall_all
+        from novafabric.capture.hooks import uninstall_all, wire_capture_state
 
+        # Read before the hooks are released, and counted below with the other steps.
+        steps = TeardownSteps("sdk-agent")
+        wire_state = steps.run(
+            "wire-state",
+            lambda: wire_capture_state(self.hook_token, final=True),
+            "unknown",
+        )
         try:
             uninstall_all(self.hook_token)
         except Exception as err:
@@ -305,7 +349,6 @@ class _SdkCapture:
         exit_code, error = _outcome(exc)
         finished_at = _now()
         duration_ms = int((time.monotonic() - self.t0) * 1000)
-        steps = TeardownSteps("sdk-agent")
         steps.do("trace", lambda: self.writer.append_trace_span(
             self._root_span(finished_at, duration_ms, exit_code)
         ))
@@ -355,6 +398,8 @@ class _SdkCapture:
         if error:
             manifest["error"] = error
         attach_facet(manifest, self.invocation)
+        if wire_state != "installed":  # otherwise there is nothing to report
+            manifest["metadata"] = {**manifest.get("metadata", {}), "wire_capture": wire_state}
 
         # Main scan (after replay.yaml), manifest redaction, lineage, residual pass,
         # evidence_digests, gate and opt-in seal: the path `nova capture` uses.

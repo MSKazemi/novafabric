@@ -96,7 +96,9 @@ $ nova lineage replay-chain <artifact>   # what must be re-run to regenerate it
 **6. Pin what a re-run must match, and export a FAIR research object** (**experimental**,
 ADR-0164 P2). A *reproducibility receipt* binds the environment digest, seed(s), input-data
 digest, code digest and optional workflow digest under one `bound_root`, plus your declared
-`determinism_class`. Anything you do not supply is listed in `receipt_incomplete` — it is
+`determinism_class`. The class is your own declaration and is labelled that way in the output;
+nothing is re-run to measure it, and a verified receipt shows the recorded digests are intact,
+not that the run reproduces. Anything you do not supply is listed in `receipt_incomplete` — it is
 never filled in for you:
 
 ```console
@@ -210,7 +212,7 @@ behaviour changes between releases, and a citation without a version is not repr
 either.
 
 A DOI is being minted via Zenodo; until it appears in `CITATION.cff`, cite the repository URL
-and the exact version, e.g. `novafabric 0.112.0`.
+and the exact version, e.g. `novafabric 0.113.0`.
 
 ### Erratum to arXiv:2609.12582v1 — Replay evaluation (RQ1)
 

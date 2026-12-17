@@ -52,6 +52,7 @@ from novafabric.capture.record_roles import (
     classify_model_calls,
     is_transport_record,
 )
+from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
 from novafabric.replay._unserved_network import (
     MAX_LISTED_UNSERVED_DESTINATIONS,
@@ -152,6 +153,10 @@ MAX_LISTED_NETWORK_DESTINATIONS = 20
 #: process -- and of Python children that load the replay dispatcher or the
 #: child observer -- never those of a non-Python child process.
 NETWORK_OBSERVATION_SCOPE = "python-process"
+#: ``network_call_surface``: the calls the network count covers in those processes
+#: (``socket.socket`` ``connect``/``connect_ex`` to an IPv4/IPv6 address). Stated
+#: scope, not a detector: nothing else is seen.
+NETWORK_CALL_SURFACE = "python-inet-connect"
 
 #: ``network_connect_outcomes``: an attempt whose outcome was never logged.
 CONNECT_OUTCOME_UNKNOWN = "unknown"
@@ -1204,7 +1209,15 @@ class ReplayContractReport:
     #: (``observer_started`` from a process whose parent was observed), and the
     #: connections made by observed processes other than the root.
     child_processes_network_observed: int = 0
+    #: Started children that are one of the system's read-only probes (``uname`` with
+    #: plain flags, see ``read_only_probe``): counted here, not in ``child_processes_spawned``.
+    child_processes_read_only_probes: int = 0
     network_connections_live_children: int = 0
+    #: What the replay launched (``None``: not examined) and whether that
+    #: process itself -- not merely some Python process below it -- reported that its
+    #: observers were installed.
+    launched_program: LaunchedProgram | None = None
+    root_reported: bool = False
 
     def connect_outcomes_listed(self) -> list[dict[str, Any]]:
         """``network_connect_outcomes``: per destination (first
@@ -1228,11 +1241,26 @@ class ReplayContractReport:
         return max(0, self.child_processes_spawned - self.child_processes_network_observed)
 
     @property
+    def launch_unobserved_reason(self) -> str | None:
+        """Why the replay holds no positive evidence that it observed what it
+        launched, or ``None`` when it does."""
+        if self.launched_program is None:
+            return "the launched command was not examined"
+        if self.launched_program.problem is not None:
+            return self.launched_program.problem
+        if not self.root_reported:
+            return "the launched process did not report that its observers were installed"
+        if self.child_processes_capped:
+            return "the child process count was capped, so not every child is accounted for"
+        return None
+
+    @property
     def network_observation_coverage(self) -> str:
         if not self.network_observed:
             return COVERAGE_NONE
         if (
-            self.child_processes_unobserved
+            (self.launched_program is not None and self.launch_unobserved_reason)
+            or self.child_processes_unobserved
             or self.child_processes_capped
             or not self.child_processes_observed
         ):
@@ -1313,6 +1341,8 @@ class ReplayContractReport:
             "network_connections_live": self.network_connections_live,
             "network_destinations": self.network_destinations[:MAX_LISTED_NETWORK_DESTINATIONS],
             "network_observation_scope": NETWORK_OBSERVATION_SCOPE,
+            "network_call_surface": NETWORK_CALL_SURFACE,
+            "launched_process_observed": self.launch_unobserved_reason is None,
             "network_connections_unserved": self.network_connections_unserved,
             "network_destinations_unserved": self.network_destinations_unserved[
                 :MAX_LISTED_UNSERVED_DESTINATIONS
@@ -1337,6 +1367,8 @@ class ReplayContractReport:
             out["network_connections_capped"] = True
         if self.child_processes_capped:
             out["child_processes_capped"] = True
+        if self.child_processes_read_only_probes:
+            out["child_processes_read_only_probes"] = self.child_processes_read_only_probes
         if len(self.tool_calls_live_by_tool) > MAX_LISTED_LIVE_TOOLS:
             out["tool_calls_live_by_tool_not_listed"] = (
                 len(self.tool_calls_live_by_tool) - MAX_LISTED_LIVE_TOOLS
@@ -1385,6 +1417,11 @@ _SURFACE_COUNTERS = (
     "recorded", "available", "mocked", "live", "refused", "unmatched", "covered",
     "unconsumed",
 )
+
+
+#: The events a launched process must itself report before its replay counts as
+#: observed.
+_ROOT_OBSERVERS = ("installed", "network_observer_installed", "process_observer_installed")
 
 
 def _count_unserved(report: ReplayContractReport, destination: str, *, child: bool) -> None:
@@ -1446,6 +1483,7 @@ def summarize(
     divergence_policy: str,
     substitute_tools: bool,
     adapter_runs_expected: int | None = None,
+    launched_program: LaunchedProgram | None = None,
 ) -> ReplayContractReport:
     """Fold the dispatchers' event log into a :class:`ReplayContractReport`.
 
@@ -1483,10 +1521,17 @@ def summarize(
     covered: dict[str, int] = dict.fromkeys(queues, 0)
     serving_pids: set[Any] = set()
     root_pid: Any = None
+    root_seen = False
+    #: Per observer event, the processes that reported it (the root needs all).
+    installed: dict[str, set[Any]] = {name: set() for name in _ROOT_OBSERVERS}
     observed_pids: set[Any] = set()
     fork_instances: set[Any] = set()
     for ev in events:
         kind = ev.get("event")
+        if kind in installed:
+            installed[kind].add(ev.get("pid"))
+        if kind == "observer_started" and ev.get("role") == "root":
+            root_seen = True
         if kind == "installed":
             report.dispatcher_installed = True
         elif kind == "install_failed":
@@ -1567,9 +1612,11 @@ def summarize(
             report.child_processes_observed = True
         elif kind == "observer_started":
             root_pid = _fold_observer_started(ev, observed_pids, fork_instances, report, root_pid)
-        elif kind in ("child_process", "child_process_exec"):
+        elif kind in ("child_process", "child_process_exec", "child_process_probe"):
             if kind == "child_process":
                 report.child_processes_spawned += 1
+            elif kind == "child_process_probe":
+                report.child_processes_read_only_probes += 1
             elif ev.get("pid") in fork_instances:
                 # A fork child became another program: no longer observed.
                 fork_instances.discard(ev.get("pid"))
@@ -1622,6 +1669,9 @@ def summarize(
                 if entry.get("consumed"):
                     surface = str(entry.get("surface") or TOOL_SURFACE_MCP)
                     consumed_unserved[surface] = consumed_unserved.get(surface, 0) + 1
+
+    report.launched_program = launched_program
+    report.root_reported = root_seen and all(root_pid in pids for pids in installed.values())
 
     leftovers = {
         p: len(q) - served[p] - covered.get(p, 0)

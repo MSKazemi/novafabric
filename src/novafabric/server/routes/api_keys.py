@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 
 from novafabric.server import api_keys
 from novafabric.server.auth import AuthContext
@@ -31,7 +31,9 @@ router = APIRouter(prefix="/api-keys", tags=["api-keys"])
 
 class CreateApiKeyRequest(BaseModel):
     owner: str = Field(..., min_length=1, max_length=256)
-    roles: list[str] = Field(default_factory=lambda: ["reader"], min_length=1)
+    roles: Annotated[list[str], FailFast()] = Field(
+        default_factory=lambda: ["reader"], min_length=1
+    )
     workspace: str | None = Field(default=None, max_length=256)
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
 

@@ -477,16 +477,20 @@ URL (`view=replay-modes`), so a link opens on the same report.
   `--output-dir` elsewhere is not listed. The server examines the 2,000 newest names in
   each of those directories; when there are more, the view says that older replays may
   not be listed instead of saying none was recorded. For each: mode, process status, and the
-  **fidelity verdict exactly as the replay recorded it** — `faithful`, `diverged`,
+  **fidelity verdict as the replay recorded it** — `faithful`, `diverged`,
   `failed` or `not_compared` — with every check as recorded (`equal: null` reads *not
   compared*, never *equal*; advisory checks are marked as never deciding the verdict) and
-  any checks the verdict does not cover. A result with no verdict (forensic, semantic and
+  any excluded paths with their rule. One exception: a result stored as `faithful`
+  that does not record every required comparison as made (an earlier build wrote such results)
+  is shown as `not_compared`, with the missing checks named. A result with no verdict (forensic, semantic and
   exact replays, or a mocked result older than the verdict) says *no fidelity verdict*;
   it is never shown as faithful. A `faithful` verdict always keeps its label, but is
   shown as a pass only when the result records served calls and nothing not served or
   not observed; otherwise it carries a note saying which: no recorded call was served
-  (the verdict covers only the process outcome), the served count is not recorded, or
-  the result also records calls not served or not observed (each named, with its count).
+  (the verdict covers only the process outcome), the served count is not recorded,
+  the result also records calls not served or not observed (each named, with its count), or
+  it was written before replay required evidence that the launched process was observed
+  (it has no `observation` check).
   Then the counters of what was not served or not observed (calls that ran live, refused
   or unmatched calls, recorded tool calls on surfaces replay does not intercept, `connect`
   attempts on Python sockets, unobserved child processes; when the result says the network

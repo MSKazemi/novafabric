@@ -27,8 +27,9 @@ from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._capsule import begin_capture
+from novafabric.adapters._capsule import begin_capture, leave
 from novafabric.adapters._streaming import record_outcome
+from novafabric.capture.hooks._lifecycle import guarded
 
 
 def set_method(target: Any, name: str, fn: Callable[..., Any]) -> None:
@@ -85,12 +86,12 @@ def _wrapper(
             cap = _begin()
             token = in_flight.set(True)
             try:
-                return await original(*args, **kwargs)
+                return await guarded(original(*args, **kwargs))
             except BaseException as exc:
                 record_outcome(cap, exc)
                 raise
             finally:
-                in_flight.reset(token)
+                leave(in_flight, token)
                 cap.finish()
 
         return async_wrapper
@@ -107,7 +108,7 @@ def _wrapper(
             record_outcome(cap, exc)
             raise
         finally:
-            in_flight.reset(token)
+            leave(in_flight, token)
             cap.finish()
 
     return sync_wrapper

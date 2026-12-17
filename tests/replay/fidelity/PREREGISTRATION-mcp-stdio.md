@@ -103,3 +103,30 @@ Not measured: `nova mcp-proxy`, HTTP or SSE transports, `isError` results and pr
 image, audio or embedded-resource content, server-initiated requests (sampling, elicitation,
 roots), progress, concurrent or repeated identical calls, resources and prompts, a
 non-Python server, or what session set-up does at replay on a server with side effects there.
+
+## Amendment 2026-12-17 (the text above is unchanged)
+
+The engine changed under this file, so three items are re-registered rather than edited to
+fit. Measured on the 0.113.0 replay engine, which is stricter: a mocked
+replay is `faithful` only when every required comparison was made, and a `tools/call` sent
+with `send_request` is refused as an unmatched call under the default policy.
+
+1. **Oracle logs.** With the stricter rule, the server's two logs counted as recorded file
+   effects the replay did not repeat, and S15 read `not_compared`. They measure the run; they
+   are not effects of the workload. The server now writes them through libc, as the
+   workload's own oracle logs do on the 0.113.0 engine, so no file comparison sees them; a failed
+   write raises instead of losing a line. Expected results 1 to 4 and the S15 verdict
+   `faithful` stand unchanged. New limit: S15 no longer exercises file observation of the MCP
+   child process (its writes are now invisible to the observer by construction).
+2. **`extra-live-tool:S15`, new required result:** verdict `diverged`; the server's log is the
+   session set-up only (item 2) and no sentinel line exists, so the extra call never reached
+   it; divergence `tool_call_unmatched`; both recorded calls served; the replay starts, its
+   outcome differs from the recording, and `status` is `failure`. The old row's `live-*` verdicts no longer apply. Not covered: a
+   message written to the transport directly, and a call run under `--permissive` with
+   `--allow-unknown-mutation`.
+3. **H** held before this change (measured 2026-12-14 on `1bcdba385` and 2026-12-17 on
+   `fda1c4db1`). It is now false by design, and its test asserts the opposite: refused, never
+   received, not `faithful`.
+
+What would falsify the amendment: a `tools/call` in the `extra-live-tool` replay log, or that
+control or the report reading `faithful`.

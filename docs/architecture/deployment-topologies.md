@@ -26,7 +26,8 @@ flowchart LR
     subgraph C["Cluster-scale · experimental, partial"]
         CN["compute node<br/>nova capture --emit-spool"] --> SP[("node spool")]
         SP --> FW["novafabric-spool-forwarder"] --> NATS[["NATS JetStream<br/>NOVA_EVIDENCE"]]
-        NATS --> CO["consumers<br/>lineage · evidence fabric"]
+        NATS --> CO["evidence fabric consumer"]
+        NATS -. "needs --subject · not proven" .-> LCO["lineage consumer"]
         HUB["HPC hub signing<br/>(future design)"]:::planned
     end
     LD -- "POST /v0/capsules" --> SV
@@ -89,7 +90,7 @@ or graph.** They append to a local spool, and something else ingests it.
 | 1 | `nova capture --emit-spool` | `capture/spool_sink.py:SpoolSink` writes Event Envelope v1 records (`schemas/event-envelope-v1/`) to the node spool. Opt-in. | experimental |
 | 2 | Node spool | `$NOVAFABRIC_HOME/spool` (or `NOVAFABRIC_SPOOL_DIR`) on the Python side; the Go forwarder has no default and exits 2 without `--spool` or `NOVAFABRIC_SPOOL_DIR`. It uses the Go `libnovaspool` when present (segments, checkpoints, dead-letter queue), otherwise a pure-Python fallback (`collector_cffi/spool.py`). | experimental |
 | 3 | `novafabric-spool-forwarder` (Go) | Drains the spool to the NATS JetStream stream `NOVA_EVIDENCE` on `nova.evidence.<run_id>` (`collector/cmd/novafabric-spool-forwarder/`) | experimental |
-| 4 | Consumers | `nova lineage consume` writes lineage edges into Kuzu (`--kuzu-path`, `cli/lineage_consume.py`); the evidence-fabric NATS consumer feeds an accumulator, an in-memory DuckDB one unless another (such as ClickHouse) is passed in (`evidence_fabric/nats_consumer.py`) | experimental |
+| 4 | Consumers | `nova lineage consume` writes lineage edges into Kuzu (`--kuzu-path`, `cli/lineage_consume.py`). Its default subject is `novafabric.lineage.>`, which nothing in NovaFabric publishes to: the operator supplies a publisher, and feeding it from `nova.evidence.>` is not proven end to end; the evidence-fabric NATS consumer feeds an accumulator, an in-memory DuckDB one unless another (such as ClickHouse) is passed in (`evidence_fabric/nats_consumer.py`) | experimental |
 | — | Python collector app | `collector_app/app.py`: `POST /capsule` into an in-memory DuckDB accumulator, or ClickHouse when `NOVA_CLICKHOUSE_URL` is set; `GET /health` | experimental |
 | — | `novafabric-verifier` (Go) | Offline check of NovaSeal Ed25519 batch signatures (`collector/cmd/novafabric-verifier/`) | experimental |
 | — | OTel collector with the NovaSeal processor | A custom build via the OpenTelemetry Collector Builder (`collector/ocb/builder-config.yaml`) | experimental |
@@ -101,7 +102,8 @@ or graph.** They append to a local spool, and something else ingests it.
 
 The cluster path does not feed the server today. Captured capsules reach a
 server only through `POST /v0/capsules` or directory indexing. The spool, NATS
-and consumer path builds query and lineage indexes alongside the capsules.
+and consumer path builds query indexes alongside the capsules; building lineage
+from it is not proven end to end.
 
 For the step-by-step version with SLURM prolog and epilog scripts, see the
 [cluster-scale tutorial](../tutorials/cluster-scale.md) and the

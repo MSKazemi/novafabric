@@ -124,7 +124,7 @@ uvicorn --factory novafabric.collector_app:create_collector_app --host 0.0.0.0 -
   `event_type`. `run_id`, `model`, `model_id` and `tool_name` must be strings when
   present; `tokens_in`/`tokens_out` must be integers in 0–2³¹−1 and `tokens_total`
   in 0–2⁶³−1. One event that breaks this refuses the whole batch; nothing in it is
-  ingested, and the response's `detail` names the event index and the field. Other
+  ingested, and `detail` names the first such event's index and field. Other
   keys pass through unchanged. (Before, such an event crashed the request with `500`.)
 - **Either spelling of the model and token fields is counted by either backend.** The
   model is `model_id`, else `model`. ClickHouse stores `tokens_total` when given, else

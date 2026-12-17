@@ -87,7 +87,12 @@ CAP_ADD_ALLOWED: dict[str, frozenset[str]] = {
 #: Services that publish no port and join only the internal network.
 INTERNAL_ONLY = frozenset({"postgres"})
 INTERNAL_NETWORK = "backend"  # the Compose file's key for the internal network
-SECRET_NAMES = ("NOVA_POSTGRES_PASSWORD", "NOVA_CLICKHOUSE_PASSWORD", "NOVA_AGE_PASSWORD")
+SECRET_NAMES = (
+    "NOVA_POSTGRES_PASSWORD",
+    "NOVA_CLICKHOUSE_PASSWORD",
+    "NOVA_AGE_PASSWORD",
+    "NOVA_NATS_PASSWORD",
+)
 NATS_MONITOR = "http://127.0.0.1:8222"
 KAFKA_TOPIC = "nova-services-smoke"
 WRONG_PASSWORD = "wrong-password-for-the-services-smoke"

@@ -35,9 +35,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypeVar
 
-from novafabric.adapters._capsule import AdapterCapture, begin_capture, resolve_data_dir
+from novafabric.adapters._capsule import AdapterCapture, begin_capture, leave, resolve_data_dir
 from novafabric.adapters._streaming import record_outcome
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.hooks._lifecycle import guarded
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ def capture_task(name: str | None = None, *, data_dir: Path | None = None) -> Ca
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 cap, token = _begin(spec, kwargs.pop(CONTEXT_KWARG, None))
                 try:
-                    return await func(*args, **kwargs)
+                    return await guarded(func(*args, **kwargs))
                 except BaseException as exc:
                     record_outcome(cap, exc)
                     raise
@@ -172,7 +173,7 @@ def _begin(spec: _Spec, context: object) -> tuple[Any, contextvars.Token[str | N
 
 
 def _end(cap: Any, token: contextvars.Token[str | None]) -> None:
-    _CURRENT.reset(token)
+    leave(_CURRENT, token)
     cap.finish()
 
 

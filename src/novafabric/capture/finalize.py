@@ -47,6 +47,7 @@ from novafabric._capsule_incomplete import (
     CAPTURE_INCOMPLETE_KEY,
     CAPTURE_INCOMPLETE_NOTE,
 )
+from novafabric.capture.event_recorder import suppressed_capture
 from novafabric.capture.secrets import (
     ResidualSecretError,
     SecretScannerV0,
@@ -483,6 +484,30 @@ def finalize_in_process_capsule(
 ) -> FinalizeResult:
     """Finalize a capsule written inside the user's process. Never raises.
 
+    From here on the writer takes no more records, and once this returns nothing at
+    all, so a callback that arrives late cannot change the finished capsule
+    (ADR-0224). See :func:`_finalize_written_capsule` for the steps.
+    """
+    getattr(writer, "_seal_appends", lambda: None)()
+    try:
+        return _finalize_written_capsule(
+            capsule_dir, manifest, run_id=run_id, writer=writer,
+            incomplete_reason=incomplete_reason,
+        )
+    finally:
+        getattr(writer, "_seal_writes", lambda: None)()
+
+
+def _finalize_written_capsule(
+    capsule_dir: Path,
+    manifest: dict[str, Any],
+    *,
+    run_id: str,
+    writer: Any,
+    incomplete_reason: str | None = None,
+) -> FinalizeResult:
+    """Finalize a capsule written inside the user's process. Never raises.
+
     For the framework adapters and the ``@agent`` decorator. The caller has
     written every workload file plus ``env.lock`` and ``replay.yaml``; this runs
     the main secret scan over them, then the same two steps ``nova capture`` runs
@@ -500,16 +525,19 @@ def finalize_in_process_capsule(
     """
     proof: dict[str, Any] | None = None
     try:
-        scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id)
-        proof = scanner.scan_and_redact()
-        manifest, proof = write_redacted_manifest(
-            manifest, scanner=scanner, proof=proof, writer=writer, run_id=run_id
-        )
-        result = finalize_capsule(
-            capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
-            proof=proof,
-            seal=None if incomplete_reason is None else (lambda *_: incomplete_reason),
-        )
+        # NovaFabric's own traffic here (a timestamp request, a KMS signature) is
+        # not evidence of this run or of any run still open (ADR-0224).
+        with suppressed_capture():
+            scanner = SecretScannerV0(capsule_dir=capsule_dir, run_id=run_id)
+            proof = scanner.scan_and_redact()
+            manifest, proof = write_redacted_manifest(
+                manifest, scanner=scanner, proof=proof, writer=writer, run_id=run_id
+            )
+            result = finalize_capsule(
+                capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
+                proof=proof,
+                seal=None if incomplete_reason is None else (lambda *_: incomplete_reason),
+            )
     except Exception as exc:  # noqa: BLE001 — never fail the user's call
         reason = f"finalization failed: {type(exc).__name__}: {exc}"
         logger.warning(

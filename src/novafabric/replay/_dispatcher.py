@@ -36,6 +36,7 @@ operator's safety-ladder flags permit its class, and never against a
 from __future__ import annotations
 
 import builtins
+import contextvars
 import functools
 import importlib
 import inspect
@@ -2137,13 +2138,22 @@ class _PythonToolServer:
         raise error
 
 
+#: Set while a ``call_tool`` the dispatcher let run live is running, so the
+#: ``tools/call`` it sends through ``send_request`` is not judged twice.
+_CALL_TOOL_LIVE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "novafabric_replay_call_tool_live", default=False
+)
+
+
 class MockToolDispatcher:
     """Serve recorded tool results, one-to-one (ADR-0300, ADR-0306).
 
     Two surfaces, each with its own matcher (a record answers only calls on the
     surface it was recorded on):
 
-    * MCP ``tools/call`` through a patch of ``mcp.ClientSession.call_tool``;
+    * MCP ``tools/call`` through a patch of ``mcp.ClientSession.call_tool``; a
+      ``tools/call`` sent with the SDK's ``send_request`` instead is never served
+      (capture records ``call_tool`` only) and is refused like any unmatched call;
     * ``record.tool`` functions through a server registered with the façade
       (ADR-0306, experimental), asked before the function body runs;
     * Google ADK tools through a server registered with the ADK tool seam
@@ -2279,6 +2289,9 @@ class MockToolDispatcher:
             "mcp.client.session", "ClientSession", "call_tool", self._make_call_tool
         ):
             self.installed_surfaces.append(TOOL_SURFACE_MCP)
+        self._patcher.patch(
+            "mcp.shared.session", "BaseSession", "send_request", self._make_send_request
+        )
         from novafabric.adapters import _adk_tool_seam, _langchain_tool_seam, _oai_tool_seam
         from novafabric.capture import record
 
@@ -2332,6 +2345,77 @@ class MockToolDispatcher:
 
         return mocked_call_tool
 
+    def _make_send_request(self, original: Any) -> Any:
+        dispatcher = self
+
+        @functools.wraps(original)
+        async def mocked_send_request(
+            inner_self: Any, request: Any, *args: Any, **kwargs: Any
+        ) -> Any:
+            message = getattr(request, "root", request)
+            if getattr(message, "method", None) == "tools/call" and not _CALL_TOOL_LIVE.get():
+                params = getattr(message, "params", None)
+                dispatcher._unserved_request(
+                    str(getattr(params, "name", "?")), getattr(params, "arguments", None)
+                )
+            return await original(inner_self, request, *args, **kwargs)
+
+        return mocked_send_request
+
+    def _unserved_request(self, name: str, arguments: Any) -> None:
+        """A ``tools/call`` sent below ``call_tool``: nothing was recorded for it, so
+        it is never served and no record is consumed. Returns when it may run live
+        (an ``allow`` override or ``--permissive``, with the ladder flag); raises
+        otherwise."""
+        override = self._overrides.get(name)
+        gating = gating_mutation_class(TOOL_SURFACE_MCP, "unknown")
+        permitted = gating in self._permitted
+        fields: dict[str, Any] = {
+            "tool_name": name, "surface": TOOL_SURFACE_MCP, "mutation_class": gating,
+        }
+        if override is True and permitted:
+            self._events.emit("tool_live", override="allow", **fields)
+            return
+        live = decide_intercepted(
+            override=override, servable_match=False, permitted=permitted,
+            permissive=self._policy == "warn",
+        ) == "live"
+        label = _override_label(override)
+        reason = (
+            "it was sent with send_request, below ClientSession.call_tool, and mocked "
+            "replay records and serves call_tool only"
+        )
+        error = ReplayToolUnmatchedError(
+            f"{TOOL_SURFACE_MCP}({name!r}) has no recorded result: {reason}; "
+            + _divergence_outcome(
+                live=live, policy=self._policy, override=override, gating=gating,
+                permitted=permitted, subject="the live tool",
+            ),
+            tool_name=name,
+            arguments_hash=_tool_codec.redacted_arguments_digest(arguments),
+            reason=reason,
+            surface=TOOL_SURFACE_MCP,
+            mutation_class=gating,
+            **({"override": label} if label is not None else {}),
+        )
+        _report_divergence(self._events, self._policy, error)  # raises under ``fail``
+        if live:
+            self._events.emit("tool_live", **fields, **{AFTER_DIVERGENCE: True})
+            return
+        self._events.emit(
+            "tool_refused", **fields, **{AFTER_DIVERGENCE: True},
+            **({"override": label} if label is not None else {}),
+        )
+        raise error
+
+    @staticmethod
+    async def _run_live(original: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _CALL_TOOL_LIVE.set(True)
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            _CALL_TOOL_LIVE.reset(token)
+
     async def _call(
         self, original: Any, inner_self: Any, name: str, arguments: Any,
         args: tuple[Any, ...], kwargs: dict[str, Any],
@@ -2348,7 +2432,7 @@ class MockToolDispatcher:
                 "tool_live", tool_name=name, surface=TOOL_SURFACE_MCP,
                 mutation_class=gating, override="allow", consumed=consumed,
             )
-            return await original(inner_self, name, arguments, *args, **kwargs)
+            return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
         match = self._matcher.match(None, name, arguments)
         if match.record is not None:
             self._events.emit(
@@ -2384,7 +2468,7 @@ class MockToolDispatcher:
                 "tool_live", tool_name=name, surface=TOOL_SURFACE_MCP, mutation_class=gating,
                 **{AFTER_DIVERGENCE: True},
             )
-            return await original(inner_self, name, arguments, *args, **kwargs)
+            return await self._run_live(original, inner_self, name, arguments, *args, **kwargs)
         self._events.emit(
             "tool_refused", tool_name=name, surface=TOOL_SURFACE_MCP, mutation_class=gating,
             **{AFTER_DIVERGENCE: True},

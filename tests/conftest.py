@@ -45,6 +45,7 @@ CONTAINER_FIXTURES = frozenset(
         "restore_target_dsn",  # tests/metadata_store/test_backup_pg_restore.py
         "oci_registries",  # tests/test_release_image_registry.py, tests/deploy/conftest.py (two registry:2)
         "live_docker_daemon",  # tests/test_runners_docker.py (live smoke)
+        "nats_docker",  # tests/deploy/test_hpc_hub_{auth,delivery}.py (nats-server hub + leaf)
     }
 )
 
@@ -319,6 +320,8 @@ def _isolated_capture_recorder() -> Iterator[None]:
         # detector found no evidence it leaks, so it is left alone.
         _hooks._recorder_set_by_install = None
         _hooks._hook_owner = None
+        _hooks._lifecycle.reset()
+        _hooks._deferred_layer = False
 
     _reset()
     yield

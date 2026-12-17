@@ -217,15 +217,15 @@ class TestOWASPChecks:
         # Nothing to compare is not a pass (misc-3-02); see test_checks_read_real_record_shapes.
         assert result.status.value == "SKIP"
 
-    def test_llm08_pass_when_replay_policy_exists(self, tmp_path: Path) -> None:
+    def test_llm08_skips_when_a_replay_policy_exists(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         result = LLM08Check().run(cap)
-        assert result.status.value == "PASS"
+        assert result.status.value == "SKIP"
 
-    def test_llm09_pass_when_trace_spans_present(self, tmp_path: Path) -> None:
+    def test_llm09_skips_when_trace_spans_are_present(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)
         result = LLM09Check().run(cap)
-        assert result.status.value == "PASS"
+        assert result.status.value == "SKIP"
 
     def test_llm10_pass_reasonable_duration(self, tmp_path: Path) -> None:
         cap = _make_capsule_dir(tmp_path)

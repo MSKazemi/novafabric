@@ -83,7 +83,7 @@ def test_the_signed_payload_is_strict_json(tmp_path: Path) -> None:
         replayed_at="2026-12-11T00:00:00+00:00",
         replay_mode="exact",
         outcome_digest="sha256:" + "cd" * 32,
-        match="exact",
+        match="not-compared",
         determinism_class="NON_DETERMINISTIC",
         pinned=pinned,
     )

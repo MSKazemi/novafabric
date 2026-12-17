@@ -99,6 +99,7 @@ STEP_KINDS: dict[str, str] = {
     "py_child_net": "network",
     "file": "side_effects",
     "file_per_phase": "side_effects",
+    "file_replay_only": "side_effects",
     "app_sources": "",  # changes the output only; a drawn value is not live activity
     "exit1": "",  # changes the exit code only; exercises no surface of its own
 }

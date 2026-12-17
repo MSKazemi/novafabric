@@ -15,12 +15,19 @@ import pytest
 import yaml
 
 from novafabric.evidence.replay_attestation import (
+    MeasuredComparison,
     classify_determinism,
     classify_match_verdict,
     pinned_block_from_capsule,
 )
 
 _DIGEST = "sha256:" + "2c" * 32
+
+# A measured, executed digest pair: ``BIT_EXACT`` needs one (an exact verdict alone
+# is eligibility, not a measurement), so the pin tests below supply it.
+_MEASURED = MeasuredComparison(
+    original_outcome_digest="ab" * 32, replay_outcome_digest="ab" * 32, executed=True
+)
 
 
 def _call(**overrides: Any) -> dict[str, Any]:
@@ -58,7 +65,7 @@ def test_the_same_finite_temperature_on_every_call_stays_bit_exact(tmp_path: Pat
     )
     pinned = pinned_block_from_capsule(capsule)
     assert pinned.model.temperature == 0.7
-    assert classify_match_verdict("exact", pinned) == ("BIT_EXACT", [])
+    assert classify_match_verdict("exact", pinned, _MEASURED) == ("BIT_EXACT", [])
 
 
 def test_no_temperature_is_not_bit_exact(tmp_path: Path) -> None:
@@ -100,7 +107,7 @@ def test_an_integer_and_a_float_zero_are_the_same_temperature(tmp_path: Path) ->
     )
     pinned = pinned_block_from_capsule(capsule)
     assert pinned.model.temperature == 0.0
-    assert classify_match_verdict("exact", pinned)[0] == "BIT_EXACT"
+    assert classify_match_verdict("exact", pinned, _MEASURED)[0] == "BIT_EXACT"
 
 
 @pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity"])
@@ -143,4 +150,4 @@ def test_top_p_still_describes_the_first_call(tmp_path: Path) -> None:
     )
     pinned = pinned_block_from_capsule(capsule)
     assert pinned.model.top_p == 1.0
-    assert classify_match_verdict("exact", pinned)[0] == "BIT_EXACT"
+    assert classify_match_verdict("exact", pinned, _MEASURED)[0] == "BIT_EXACT"

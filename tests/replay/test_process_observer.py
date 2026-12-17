@@ -7,6 +7,7 @@ runs in a fresh interpreter rather than in the test process.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import textwrap
@@ -109,3 +110,75 @@ def test_summary_caps_and_lists_names_once() -> None:
     assert contract["child_processes_argv0"] == ["ssh"]
     assert contract["child_processes_capped"] is True
     assert contract["network_observation_scope"] == "python-process"
+
+
+# ── a read-only system probe is counted apart, and hides nothing after it ────
+
+_LOADER_VARS = ("LD_", "DYLD_", "MALLOC", "Malloc", "GLIBC_", "GCONV_")
+_UNAME = [p for p in ("/usr/bin/uname", "/bin/uname") if os.path.isfile(p)]
+
+
+@pytest.fixture
+def no_loader_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in [k for k in os.environ if k.startswith(_LOADER_VARS)]:
+        monkeypatch.delenv(name)
+
+
+def _kinds(events: list[dict[str, object]]) -> list[tuple[object, object]]:
+    return [
+        (e["event"], e.get("argv0")) for e in events
+        if e["event"] in ("child_process", "child_process_probe")
+    ]
+
+
+@pytest.mark.skipif(not _UNAME, reason="needs the system uname")
+@pytest.mark.usefixtures("no_loader_env")
+def test_a_probe_is_counted_apart_from_the_children_that_can_do_more(tmp_path: Path) -> None:
+    events = _observe(tmp_path, """
+        subprocess.run(["uname", "-a"], capture_output=True)
+        subprocess.run(["/bin/true"])
+    """)
+    assert _kinds(events) == [("child_process_probe", "uname"), ("child_process", "true")]
+    report = summarize([], [], events, divergence_policy="fail", substitute_tools=True)
+    assert report.child_processes_spawned == 1
+    assert report.child_processes_read_only_probes == 1
+    assert report.child_processes_argv0 == ["uname", "true"]
+
+
+@pytest.mark.skipif(not _UNAME, reason="needs the system uname")
+@pytest.mark.usefixtures("no_loader_env")
+def test_a_probe_does_not_hide_a_later_spawn_with_the_same_arguments(tmp_path: Path) -> None:
+    """The deduplication of a Popen's own ``posix_spawn`` must not outlive a probe."""
+    events = _observe(tmp_path, """
+        subprocess.run(["uname", "-a"], capture_output=True)
+        os.waitpid(os.posix_spawn("/bin/true", ["uname", "-a"], os.environ), 0)
+    """)
+    assert _kinds(events) == [("child_process_probe", "uname"), ("child_process", "true")]
+    report = summarize([], [], events, divergence_policy="fail", substitute_tools=True)
+    assert report.child_processes_spawned == 1
+
+
+@pytest.mark.skipif(not _UNAME, reason="needs the system uname")
+@pytest.mark.usefixtures("no_loader_env")
+def test_a_probe_with_a_preexec_fn_is_not_a_probe(tmp_path: Path) -> None:
+    """Python code runs in the child before it executes the program."""
+    events = _observe(tmp_path, """
+        subprocess.run(["uname", "-p"], capture_output=True, preexec_fn=lambda: None)
+        subprocess.run(["uname", "-p"], capture_output=True, preexec_fn=None)
+    """)
+    assert _kinds(events) == [("child_process", "uname"), ("child_process_probe", "uname")]
+
+
+@pytest.mark.skipif(not _UNAME, reason="needs the system uname")
+@pytest.mark.skipif(sys.platform != "linux", reason="reads the environment through libc")
+@pytest.mark.usefixtures("no_loader_env")
+def test_a_loader_variable_put_in_the_environment_after_start_is_seen(tmp_path: Path) -> None:
+    """``os.putenv`` changes what a child inherits and not ``os.environ``."""
+    events = _observe(tmp_path, """
+        os.putenv("LD_DEBUG_OUTPUT", "elsewhere")
+        assert "LD_DEBUG_OUTPUT" not in os.environ
+        subprocess.run(["uname", "-p"], capture_output=True)
+        os.unsetenv("LD_DEBUG_OUTPUT")
+        subprocess.run(["uname", "-p"], capture_output=True)
+    """)
+    assert _kinds(events) == [("child_process", "uname"), ("child_process_probe", "uname")]

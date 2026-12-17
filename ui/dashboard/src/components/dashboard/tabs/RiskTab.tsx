@@ -14,6 +14,7 @@ import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { ASSURE_TONE_COLOR, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -22,6 +23,39 @@ function StatusChip({ status }: { status: string }) {
     : s.includes('fail') || s.includes('critical') || s.includes('high') ? 'var(--color-status-failure)'
     : 'var(--color-text-muted)';
   return <span className="font-mono text-[10px] uppercase" style={{ color: tone }}>{status}</span>;
+}
+
+/** The assurance headline: a PASS with skipped checks is qualified and they are named. */
+function AssureHeadline({ report }: { report: AssureReportBody }) {
+  const verdict = assureVerdict(report);
+  const integrity = assureIntegrity(report);
+  return (
+    <>
+      <div className="flex items-center gap-3 mb-1">
+        <span
+          data-testid="assure-verdict"
+          data-tone={verdict.tone}
+          className="font-mono text-[10px] uppercase"
+          style={{ color: ASSURE_TONE_COLOR[verdict.tone] }}
+        >
+          {verdict.label}
+        </span>
+        <span className="text-[10px] text-[var(--color-text-faint)]">
+          {report.pass_count ?? 0} pass · {report.fail_count ?? 0} fail · {report.warn_count ?? 0} warn · {report.skip_count ?? 0} skip
+        </span>
+      </div>
+      {integrity && (
+        <p data-testid="assure-integrity" className="font-mono text-[10px] break-words" style={{ color: ASSURE_TONE_COLOR[integrity.tone] }}>
+          {integrity.text}
+        </p>
+      )}
+      {verdict.notAssessed.length > 0 && (
+        <p data-testid="assure-not-assessed" className="font-mono text-[10px] text-[var(--color-status-warning)]">
+          Not assessed: {verdict.notAssessed.join(', ')}
+        </p>
+      )}
+    </>
+  );
 }
 
 type Check = 'assure' | 'scan' | 'diagnose' | 'classify';
@@ -103,19 +137,20 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         {/* Assurance */}
         {assure.result && shows('assure') && (
           <ResultCard title="OWASP LLM Assurance" runId={ranFor.assure}>
-            <div className="flex items-center gap-3 mb-1">
-              <StatusChip status={assure.result.overall_status ?? (assure.result.ok ? 'ok' : 'stub')} />
-              <span className="text-[10px] text-[var(--color-text-faint)]">
-                {assure.result.pass_count ?? 0} pass · {assure.result.fail_count ?? 0} fail · {assure.result.warn_count ?? 0} warn
-              </span>
-            </div>
+            {assure.result.overall_status ? (
+              <AssureHeadline report={assure.result} />
+            ) : (
+              <StatusChip status={assure.result.ok ? 'ok' : 'stub'} />
+            )}
             {(assure.result.results ?? []).slice(0, 12).map((c) => (
               <div key={c.check_id} className="flex items-center gap-2 font-mono text-[10px]">
                 <StatusChip status={c.status} />
                 <span className="truncate">{c.check_id}: {c.message}</span>
               </div>
             ))}
-            {assure.result.reason && <p className="text-[var(--color-text-faint)]">{assure.result.reason}</p>}
+            {(assure.result.error ?? assure.result.reason) && (
+              <p className="text-[var(--color-text-faint)]">{assure.result.error ?? assure.result.reason}</p>
+            )}
           </ResultCard>
         )}
 

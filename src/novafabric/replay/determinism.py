@@ -20,8 +20,8 @@ taken at ``temperature=1.2`` has told you almost nothing; the same divergence
 from a fully pinned run is a finding. Until now nothing recorded that difference.
 
 **Relationship to the shipped determinism classifier — read this first.**
-``evidence/replay_attestation.py`` (ADR-0094 B, consumed by ``nova replay
---certify``) already classifies a replay as ``BIT_EXACT`` /
+``evidence/replay_attestation.py`` (ADR-0094 B, consumed by ``nova evidence
+attest-replay --certify``) already classifies a replay as ``BIT_EXACT`` /
 ``BOUNDED_EQUIVALENT`` / ``NON_DETERMINISTIC``, and it *does* read pins:
 ``pinned_block_from_capsule()`` plus ``_is_fully_pinned()`` require a
 ``model_digest``, a ``seed``, a ``temperature`` (finite and the same on every
@@ -33,11 +33,11 @@ narrower, earlier question *"was the original run's **sampling** regime one wher
 a replay could be expected to match?"*, from the capsule alone, with **no replay
 required**. The classifier only asks that a temperature be recorded and shared;
 this module also judges its *value* (a pinned ``temperature=1.2`` is
-``not-eligible`` here, while the classifier still lets it reach ``BIT_EXACT`` on
-an exact match, as the schema's "non-zero, unpinned" wording allows).
+``not-eligible`` here, while the classifier gives ``BIT_EXACT`` to a measured equal
+pair under such a pin, as the schema's "non-zero, unpinned" wording allows).
 
-The two are complementary, not rivals, and they are deliberately kept apart.
-``verdict_for()`` is untouched.
+The two are complementary, not rivals, and they are deliberately kept apart. This
+module does not change ``verdict_for()``.
 
 Three properties shape the design:
 

@@ -241,7 +241,9 @@ def evidence_attest_replay_cmd(
             "--certify",
             help=(
                 "Also emit a signed determinism certificate (ReplayAttestation, "
-                "ADR-0094 B): BIT_EXACT | BOUNDED_EQUIVALENT | NON_DETERMINISTIC"
+                "ADR-0094 B). It claims BIT_EXACT or BOUNDED_EQUIVALENT only "
+                "for a measured comparison, which this command does not run, so "
+                "it signs NON_DETERMINISTIC with the reasons"
             ),
         ),
     ] = False,
@@ -258,11 +260,12 @@ def evidence_attest_replay_cmd(
 ) -> None:
     """Replay the run and emit a signed re-performance attestation.
 
-    Signs the replay mode, verdict and a digest of the replay result (status, exit code
-    and mocked-call count fields). It does not compare outputs with the original run, and
-    the forensic, exact and semantic checks execute nothing. ``--certify`` and
-    ``--anchor`` (ADR-0094, experimental) are additive: without them the
-    behavior is unchanged, including exit 2 on mismatch.
+    Signs the replay mode, a verdict and a digest of the replay result (status, exit code,
+    mocked-call counts and, for a ``mocked`` replay, its fidelity comparison). The verdict is
+    ``semantic-match`` or ``mismatch`` only when a ``mocked`` replay compared the replay with
+    the recording, and ``not-compared`` otherwise (the forensic, exact and semantic checks
+    execute nothing). Exit 2 on ``mismatch``. ``--certify`` and ``--anchor`` (ADR-0094,
+    experimental) add output; they do not change the verdict or the exit code.
 
     ``--mode exact`` re-executes nothing: it attests whether the recorded run
     meets the exact-replay preconditions, and refuses (exit 1, nothing signed)
@@ -285,11 +288,22 @@ def evidence_attest_replay_cmd(
     flags = ReplayFlags(mode=mode.value, output_dir=base)
     result = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base).run()
     try:
-        attestation = build_reperformance_attestation(capsule_dir, result)
+        replay_capsule: Path | None = base / result.replay_id
+        if replay_capsule is not None and not (replay_capsule / "capsule.yaml").is_file():
+            replay_capsule = None
+        attestation = build_reperformance_attestation(
+            capsule_dir, result, replay_capsule=replay_capsule
+        )
     except (NotAttestableError, CapsuleManifestMissingError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
         raise typer.Exit(code=1) from exc
-    envelope = sign_reperformance(attestation, signer)
+    try:
+        envelope = sign_reperformance(
+            attestation, signer, replay_capsule=replay_capsule, original_capsule=capsule_dir
+        )
+    except NotAttestableError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.")
+        raise typer.Exit(code=1) from exc
     path = output or Path(f"reperformance-{capsule_dir.name}.intoto.json")
     _write_output(path, json.dumps(envelope, indent=2) + "\n")
     console.print(
@@ -298,7 +312,9 @@ def evidence_attest_replay_cmd(
     )
     checkpoint = _anchor_attestation(capsule_dir, path, signer) if anchor else None
     if certify:
-        _certify_attestation(capsule_dir, attestation, signer, path, checkpoint)
+        _certify_attestation(
+            capsule_dir, attestation, signer, path, checkpoint, replay_capsule=replay_capsule
+        )
     if attestation.match == "mismatch":
         raise typer.Exit(code=2)
 
@@ -355,6 +371,7 @@ def _certify_attestation(
     signer: LocalSigner,
     attestation_path: Path,
     checkpoint: "CheckpointRecord | None",
+    replay_capsule: Path | None = None,
 ) -> None:
     """Emit the DSSE-signed determinism certificate (ADR-0094 B).
 
@@ -362,6 +379,12 @@ def _certify_attestation(
     capsule (missing pins are recorded as null, never fabricated), the class
     follows the normative downgrade rule, and ``ledger_ref`` back-links to
     the checkpoint from ``--anchor`` or a pre-existing one when present.
+
+    No comparison is passed to the classifier: nothing here measures a digest pair
+    or a metric against the original run, and ``--mode exact`` checks eligibility
+    and re-executes nothing, so an ``exact`` verdict cannot become ``BIT_EXACT``.
+    The certificate states ``NON_DETERMINISTIC`` and why; it never signs an
+    equivalence it did not measure.
     """
     from novafabric.evidence.replay_attestation import (
         LedgerRef,
@@ -390,16 +413,26 @@ def _certify_attestation(
         ledger_ref=ledger_ref,
         reasons=reasons or None,
     )
-    cert_envelope = attest_replay(certificate, signer)
+    cert_envelope = attest_replay(
+        certificate, signer, replay_capsule=replay_capsule, original_capsule=capsule_dir
+    )
     cert_path = (
         attestation_path.parent
         / f"replay-attestation-{capsule_dir.name}.intoto.json"
     )
     _write_output(cert_path, json.dumps(cert_envelope, indent=2) + "\n")
+    if attestation.fidelity is None:
+        compared = "no comparison was recorded"
+    else:
+        verdict = attestation.fidelity.get("verdict")
+        compared = (
+            f"the replay's fidelity comparison ({verdict}) is recorded but is not a measured "
+            "digest comparison of two capsules"
+        )
     console.print(
         f"[green]✓[/green] Determinism certificate: {safe(cert_path)} "
-        f"(class={safe(determinism_class)}; eligibility and pins only, "
-        "nothing re-executed by this certificate)"
+        f"(class={safe(determinism_class)}; {safe(compared)}, so no determinism "
+        "guarantee is established; nothing re-executed by this certificate)"
     )
 
 

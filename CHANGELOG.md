@@ -11,7 +11,103 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.113.0] - 2026-12-18
+
+**Check before you trust it.** A security and correctness release. An Evidence Bundle is no longer
+built from a capsule whose seal fails verification. The HPC hub reference config and the Compose stack's
+NATS service now ask for credentials, and the bundled NATS server is 2.14.10. `nova assure` fails a sealed
+capsule that differs from what was sealed, stops passing two checks it could not assess, and names the
+checks a PASS did not assess; `--require` makes a gate exit `1` unless the named checks pass. A mocked
+replay is `faithful` only when every required comparison was made, and an MCP `tools/call` sent with
+`send_request` instead of `call_tool` is refused under the default policy. Overlapping captures in one process share one set of hooks and keep
+each run's records with that run. `nova server` limits request bodies, and OTLP ingest keeps span
+structure but not content unless the capture level asks for it. **Several entries change behaviour and
+need upgrade steps** (the HPC hub config, spool forwarders and leaf nodes, the Compose NATS password,
+`--require-faithful` gates, a run's own threads while another capture overlaps, request size and nesting
+limits, OTLP content at the default capture level, `nova assure` exit codes). Full notes
+and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
+
+### Security
+
+- **An Evidence Bundle is no longer built from a capsule whose seal fails verification.**
+  `nova export-evidence` now exits `2` and writes no file, and the dashboard, cart and server
+  export routes answer `409`, as the compliance exporters already do. Unsealed and validly
+  sealed capsules export as before. A capsule whose `.seal` was deleted is treated as unsealed
+  and still exports, so this refusal does not detect a removed seal. **Behaviour change:** an export that used to succeed now
+  fails. `nova verify` on a bundle still does not check the seal inside the capsule copy, so
+  for a bundle built by an earlier release, unzip it and run `nova verify` on `run-capsule/`
+  (each `run-capsule/<run_id>/` in a capsule set).
+
+- **The HPC hub reference config accepted anonymous clients and leaf nodes.**
+  `deploy/hpc/cluster-hub.conf.tmpl`, present in the repository and the sdist since 0.57.0, set up
+  a hub that listened on every interface on ports 4222 and 7422 with no authentication and no TLS.
+  Anyone who could reach such a hub could read, write to and delete the evidence stream. The config
+  now listens on loopback, requires TLS with an NKey for the operator and a client certificate for
+  leaf nodes, keeps leaf nodes out of the operator's account, and does not start when a credential
+  is missing. The leaf node configs now listen on loopback too, and require TLS and a password
+  from local clients, since any user of a compute node can reach loopback or listen on it. The wheel, container image, Helm
+  chart and release Compose bundle of 0.112.0 do not contain the hub config; the Compose stack's own
+  NATS service is covered in the next entry.
+
+  **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2f; certificates and
+  variables: §2c):
+
+  1. Use nats-server 2.14.10 or later (2.15.3 or later on the 2.15 line). In our tests 2.10.29
+     and 2.11.15 delivered a leaf node's publish into another node's reply inbox although its
+     publish permission did not allow it; 2.11.17, 2.12.15, 2.14.10 and 2.15.3 did not (2.11.0 to
+     2.11.14 and 2.12.0 to 2.12.14 were not tested). The NATS project has also published
+     advisories about leaf node listeners, fixed in 2.14.10 and 2.15.3. No version stops a leaf
+     node from having the hub send its genuine acknowledgement to another node's reply subject;
+     see `deploy/hpc/README.md` §1.
+  2. Back up the stream while the old hub still runs (`nats stream backup <stream> <dir>`). The new
+     config puts it in another NATS account: the old data stays on disk, but the hub no longer
+     loads it. After the new hub starts, restore it with `nats stream restore <dir>` and the
+     operator's key.
+  3. Issue a CA, a hub certificate and a leaf node certificate, and set
+     `NOVA_HUB_SERVER_NAME`, `NOVA_HUB_EVIDENCE_SUBJECT` (under `nova.`) and
+     `NOVA_HUB_ADMIN_NKEY`. Install the file as it is; there is no placeholder to render.
+  4. To serve compute nodes, change the leaf node `listen` address. Leaf nodes dial port 7422
+     over TLS with their certificate. Port 4222 is for the operator on the hub host.
+
+  Rollback steps are in `deploy/hpc/README.md` §2f. A backup taken on nats-server 2.15.3 does not
+  restore on 2.14 or older.
+
+- **The Compose stack's NATS service asked for no password.** In the `prod` profile (the default
+  profile does not start it), `deploy/docker/docker-compose.yml` ran a `nats:2.10-alpine` server with
+  JetStream that accepted clients without credentials or TLS, in every release from 0.57.0 (the
+  earliest checked) to 0.112.0. In 0.57.0 to 0.63.0 its ports 4222 (clients) and 8222 (monitoring)
+  were published on every interface, so anything that could reach the host could use it. In 0.64.0 to
+  0.112.0 they are published on `127.0.0.1` only: local users and processes, any container on the
+  Compose network `novafabric-net`, and anything that can reach the host's loopback could use it;
+  other hosts could not. Whoever reached it could read,
+  write to and delete its streams. It now runs nats-server 2.14.10, above the floor named in the
+  previous entry, and asks clients on port 4222 for the password `NOVA_NATS_PASSWORD` (see "Secure
+  defaults for the bundled NATS services" under Fixed). Both ports are still published on `127.0.0.1`
+  only, over plain TCP, and the monitoring port 8222 still answers `/healthz`, `/varz`, `/jsz` and
+  `/connz` without a password (the password is not in the answers). If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
+  8222 to trusted hosts now. An existing `.env` needs `python3 scripts/compose_bootstrap.py` before
+  `docker compose` will start any profile.
+
+  NovaFabric's own NATS clients (the collector forwarder and the Python consumers) have no option
+  for an NKey or a client certificate, so they cannot use the hub's client port.
+  `NOVAFABRIC_HUB_ADDRESS` in the Slurm prolog and the Ansible playbook now defaults to
+  `localhost:7422`.
+
 ### Changed
+
+- **LLM08 and LLM09 no longer report PASS.** They passed because `replay.yaml` or a trace record
+  existed, which says nothing about retrieval, embeddings or correctness. They are now SKIP, and
+  still FAIL when the file is missing. A gate that counted ten passes will count at most seven.
+- **A sealed capsule that differs from what was sealed now fails.** `nova assure` compares the
+  sealed evidence digests with the files and exits `1` on a mismatch or an unreadable seal, where
+  it exited `0` before. This is a digest comparison, not signature verification: keep running
+  `nova verify`. Unsealed capsules behave as before.
+- **LLM01 now reports a recorded, allowed attempt.** It is FAIL for an allowed injection or an
+  allowed `confirmed` jailbreak in `facets.safety`, WARN for an allowed jailbreak that is
+  `suspected` or has no verdict, and SKIP otherwise. It never passes.
+- **A PASS with gaps names them.** The `Overall:` line reads `PASS for 7 of 10 checks; not
+  assessed: ...`, and both dashboard assurance views read `PASS · 7 of 10 assessed` above the list,
+  instead of a plain PASS.
 
 - **The AIUC-1 crosswalk now says where each tier was read, and when.**
   `examples/catalogs/aiuc-1-id-sources.yaml` records, per control ID, the edition, the source and
@@ -19,75 +115,103 @@ longer forwards the submitting shell's environment (ADR-0270).
   *mandatory* and *supplemental*, in place of *core*; A006.1, previously unconfirmed, is mandatory.
   IDs and tier labels only, no standard text.
 
-### Fixed
+- **One set of capture hooks serves every live capture, and a thread's records follow its capture
+  (ADR-0224, ADR-0298).** Overlapping captures in one Python process (framework adapters, `@agent`,
+  `install_all()`) now share a single reference-counted layer of hooks, and each run's calls are
+  kept with the run that made them: adapters scope per run, and a thread, executor item or task
+  that a run starts carries that run's scope. The layer is installed by the first capture and
+  removed by the last. Works today on CPython 3.12 on Linux, the supported platform. Other Python
+  versions, free-threaded builds and other implementations are experimental (not tested).
+- **A record that cannot be tied to one run is written to neither, counted, and the runs read
+  incomplete.** A thread that a run starts holds that run's scope only because of where it was
+  started. While another capture is live it cannot be told from a worker serving the other run,
+  so what it records is **discarded**. Each live run counts it under `discarded_ambiguous_events`
+  in `capture-health.json` (per stream, counts only; also in `dropped_events` and
+  `unattributed_events`) and its `wire_capture` marker reads `scoped-truncated`. No content is
+  kept. A capture that covers the whole process (`nova capture`) is marked incomplete too: in one
+  process its marker reads `scoped-truncated` (read it before release); under `nova capture` you
+  see the count in `dropped_events`, source `workload`.
+- **Behaviour change: a plain thread that a run starts for its own work is discarded while another
+  run overlaps** (before, its records were kept in that run). Keep them with any of: give the
+  thread the run's context (`threading.Thread(target=contextvars.copy_context().run, args=(work,))`),
+  run the work in a `ThreadPoolExecutor`, use `asyncio.to_thread`, or do not run a second capture
+  at the same time.
+- **Capture's own locks give up instead of waiting for ever; run ids take no lock.** A lock wait is
+  bounded (5 s; installing a capture waits at most 60 s for the layer). A write that cannot get its
+  lock fails like any failed write (an `OSError`); the hooks log it, count it in `dropped_events`, and the run reads
+  `scoped-truncated`. If the layer is
+  still busy when a capture is installed, that run is not captured and a warning is logged
+  (`wire_capture` reads `skipped-concurrent`); with strict capture (`NOVAFABRIC_CAPTURE_STRICT=1`
+  or `strict=True`, default off) `install_all` raises `ConcurrentCaptureRefused` instead of
+  carrying on uncaptured. Run ids (ULIDs) are made without a lock.
+- **Limits, not detected and not fixed.** (a) A job that run B queued to a worker started inside run
+  A, and B ended before it ran, is filed into A, which shows only `installed-contended`. (b) With a
+  whole-process capture and one run A, a worker started in A that serves a job of the workload
+  itself is filed into A, not the whole-process capture. (c) An `asyncio` consumer task created
+  inside a run, or a worker that runs every job in one copied context, files other runs' jobs into
+  its creator's run with no marker: do not share such a worker between runs. (d) Cleanup that
+  starts when a reference count drops to zero (not a collection) runs in, and is recorded into,
+  the context that dropped it. Limits (a) to (c) are described in `docs/tutorials/multi-agent-capture.md`.
+- **A mocked replay is `faithful` only on positive evidence, and an unchecked required
+  comparison never passes** (experimental; a stricter contract, check your
+  `--require-faithful` gates). The verdict is `not_compared` (so `--require-faithful` exits `4`,
+  not `0`) when:
+  - a recorded file effect was not compared. Capture now records the files the workload's Python
+    processes renamed or removed, not only the files it opened for writing, and every one must be
+    repeated and match;
+  - **a served tool had written a file.** A tool answered from the capsule does not run, so the
+    write is not repeated. This affects tool workloads (MCP servers, `record.tool` functions,
+    framework tools, sub-agents run as tools) whose tools write in an observed Python process;
+  - **the capsule has no usable file-effects record**: captured by an earlier release or
+    through an SDK adapter, a non-Python workload, or a container or batch runner.
+    Capture again with `nova capture` and the local runner to get a verdict;
+  - the capsule's command is not a Python interpreter or a Python script: a shell (also one that
+    runs or `exec`s Python), `env`, `uv run`, a version manager's shell shim, a compiled program
+    (the exact `sh` trampoline pip and uv write for a long interpreter path is recognised);
+  - Python was started with `-I`, `-E` or `-S`, or the launched process did not report that its
+    observers were installed;
+  - nothing beyond the exit code was compared: no recorded stdout, no recorded file content
+    written again, no served model or tool call. stderr does not count, so a run that only logs
+    to stderr, or only prints a traceback there, can no longer be `faithful`.
 
-- **Docs and `nova --help` examples now match the code.** Export examples use the options the
-  commands require, `nova assure` no longer says it accepts a run ID, and the asset registry and
-  server metadata database are no longer described as fully rebuildable from capsules.
-- **`JobRunner` no longer shows a job being retried as `failed` between attempts.** It now
-  returns the job to `queued` in one write. Before, a reader could see `failed` for a job about to
-  run again, and a cancel arriving in that moment did nothing. This affects code that runs its own
-  `JobRunner`; replay jobs in `nova server` are single-attempt and were not affected.
-
-- **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
-  package no longer says every run is captured, signed or deterministic, or that a signature is
-  non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
-  audit profile descriptions, Annex IV and Article 12 text, finance and health missing-evidence
-  reasons, and `nova` help for evidence, AI-SBOM and compliance commands are narrowed to what is
-  checked. The `nova replay` help in the dashboard says which modes re-run the workload. Wording
-  only: verdict values, field names and schemas are unchanged. Some descriptive text inside newly
-  signed Evidence Bundle manifests differs; bundles exported earlier verify as before.
-- **The EU Cyber Resilience Act date for SBOM duties is corrected to 2027-12-11** (Regulation (EU)
-  2024/2847, Art. 71(2)). `nova aibom status`, `GET /api/aibom/status` (`cra_deadline`) and the
-  dashboard showed 2026-09-11, which is when the Art. 14 reporting duties start.
-
-- **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
-  `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`
-  was read as label 1. A `crit` header must now be a non-empty array (RFC 9052) of integer labels
-  this verifier understands. A signed payload nested too deeply to parse is also refused with
-  `ScittError` instead of `RecursionError`.
-- **Docs: what a replay's network count covers.** Several pages and the support matrix said a gRPC
-  call shows up as a network connection. It does not: replay counts only IPv4/IPv6 `connect` calls
-  on Python sockets. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP
-  connect), a Unix socket, UDP sent without `connect` or a DNS lookup is not counted and can leave
-  the fidelity verdict `faithful`. `--hermetic` (experimental, Linux) runs the replay without
-  network access. Behaviour is unchanged.
-- **The same limit is now stated where the count is shown:** the `network:` line of `nova replay`,
-  `nova replay --help`, the `unserved_network` message and the dashboard's replay view. When no
-  Python process of the replay reported its connections, `nova replay` now says so and the
-  dashboard omits the two network counters instead of showing 0. Verdicts and exit codes are
-  unchanged.
-
-### Added
-
-- **Release check for the Docker Hub mirror (experimental).** `verify-release.yml` now compares
-  Docker Hub's `X.Y.Z` tag with the verified GHCR index digest, and tells a mirror that was
-  switched off for that release apart from a missing or different image (#221).
-
-- **Per-installation content digest key and keyed digest helper.**
-  `novafabric.capture.content_digest` creates one per-installation key at
-  `$NOVAFABRIC_HOME/content-digest.key` (32 random bytes, `0600`, created once even when several
-  server workers start together; never inside a capsule, Evidence Bundle or replay directory) and
-  computes HMAC-SHA-256 content digests with domain separation, as 64 uppercase hex characters
-  (the secret scan treats a bare lowercase 64-character hex string as a credential). An existing key
-  that is group- or world-readable, a link, or not 32 bytes is refused, never regenerated. Digests
-  are per installation and cannot be compared across installations. OTLP trace ingest writes them
-  (see Changed); native capture does not yet (planned). Works today.
-
-- **Audit record and start-up warning when OTLP ingest stores content.** When `nova serve`
-  starts with `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, it logs one WARNING naming the level,
-  saying OTLP trace ingest will store message content, and how to stop it (unset the variable or
-  set it to `standard`, then restart). Each ingest at those levels that writes a capsule appends
-  one `otlp.ingest.content_stored` record to the dashboard audit log with the capsule id, the level,
-  the number of content values stored, the call counts and the outcome (`error` when finalization
-  failed or the write failed); it holds no content value or digest. Default-level ingests, refused
-  requests and payloads with no GenAI span append none. Upgrade note: capsules ingested earlier are
-  not modified; the user guide gives a read-only listing of those that have no
-  `metadata.otlp.content` key. The docs now also state that a digest is an equality oracle: anyone
-  who can ingest under the same installation key and read capsules can confirm a guessed value.
-  Works today.
-
-### Changed
+  Ordinary replay (without the flag) runs as before for every capsule. **Nothing is excluded from
+  the comparison for its name or for having been deleted:** a file the run wrote and then deleted
+  (every `tempfile` helper included) is `not_compared`, as is a file the replay opened and did not
+  change. Four documented rules exclude a path, and each excluded path is listed with its rule
+  (`moved_to_compared_file`, `stdlib_tempdir_probe`, `import_bytecode_cache`,
+  `kernel_or_device_interface`). A run in which an observed Python process forked
+  (`multiprocessing` with `fork` or `forkserver` included) is `not_compared`, because what the
+  child writes is not observed (a current limitation, not planned work; it affects Linux
+  `multiprocessing` workers), and so is a run that started a shell, a compiled program (an
+  `mpirun` or `srun` launch included) or `python -I`. A Python child that reports in is observed,
+  and so is the system's own `uname` (listed flags, no operand, started with `subprocess.Popen`,
+  a native executable in `/usr/bin`, `/bin`, `/usr/sbin` or `/sbin`, no `LD_*`, `DYLD_*`,
+  `MALLOC*`, `GLIBC_*` or `GCONV_*` variable in its environment, and no `preexec_fn`; the process
+  environment is read as the C library holds it on Linux, so `os.putenv` counts, and elsewhere a
+  probe qualifies only with an explicit `env`), which `platform.platform()`
+  runs once per process (the `openai` SDK, when it builds request headers). A same-named program
+  elsewhere on `PATH`, `os.posix_spawn`, a shell and any other flag or program are not covered,
+  and the probe is not recorded in the capsule; a replay counts it in the optional
+  `replay_contract.child_processes_read_only_probes`, not in `child_processes_unobserved`.
+  `ctypes.util.find_library` (it runs `ldconfig -p`) and `platform.architecture()` (it runs
+  `file -b`) are not exempt: a capture that runs them is `not_compared`, and a replay that runs
+  them is `diverged`. A read-only `sqlite3` query on a database not opened with
+  `mode=ro`, and a log file that was opened and not written, are `not_compared` too. Capture also observes `os.truncate`, `os.link`, `os.symlink` and
+  `sqlite3.connect`. Writes by C code that raises no audit event, by non-Python processes and
+  directory changes are still not observed, and `faithful` says nothing about them. The
+  `file_effects` check gains the optional `finding` (`matched`, `no_file_effects`, `differs`,
+  `not_observed`), `excluded` and `uncompared_files`; `file-effects.json` gains optional
+  `operations`, `excluded` and per-file `via` and `database`. A record made by an earlier release
+  observed opens only and is `not_compared`. An MCP
+  `tools/call` sent with the SDK's `send_request` rather than `call_tool` is now refused at replay
+  like any unmatched call (verdict `diverged`, status `failure` under the default policy), instead
+  of reaching the server uncounted. `replay_contract` gains the optional `network_call_surface`
+  and `launched_process_observed`; `network_observation_coverage` reads `partial` when the
+  launched process was not observed. The dashboard shows a stored `faithful` result that lacks a
+  required comparison as `not_compared`. Stored results are not rewritten, and the replay
+  workspace API returns them as written. Verdict names and exit
+  codes are unchanged.
+  See [what `faithful` covers](docs/architecture/replay-modes.md#what-faithful-covers-the-supported-scope).
 
 - **Compatibility: Agent Cards and dashboard documents nested more than 512 levels deep are now
   refused.** This covers `nova a2a-card capture|verify`, `nova dashboard` file loading, the
@@ -100,6 +224,38 @@ longer forwards the submitting shell's environment (ADR-0270).
   `nova dashboard list` shows the others and names it: flatten it, or apply a shallower document
   with the same id over it. The apply route refuses such a document while reading the request, so
   the audit record of that refusal carries no document id or kind.
+
+- **`nova server` limits a request body to 16 MiB by default and checks the credential before
+  reading it.** A body over `server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`,
+  default 16 MiB, at least 1) is answered `413 payload_too_large`, and the message names the setting.
+  `POST /v0/capsules` keeps `server.ingest.max_upload_bytes` and its 256 MiB default; the operator
+  guide lists both settings and their `server.yaml` keys. On a route that requires a credential,
+  `nova server` and `nova serve` run the route's authentication first, so a missing or invalid
+  credential is answered `401` when the declared length is within the limit. A request that
+  declares a length over the limit is answered `413` before its role is judged. On `nova server`, a
+  route that requires a credential answers a missing or invalid one `401` first, a SCIM route that
+  takes a body answers `404` while SCIM is disabled, and a route that requires no credential (the
+  device sign-in routes and the SAML consumer) is judged by its size only. On `nova serve`, a
+  declared length over the general limit is answered `413` before the credential is looked at,
+  except on the OTLP routes and the dashboard
+  `validate` and `apply` routes, which keep their own limits and answer a missing or invalid
+  credential `401` first (the dashboard routes answer `413` above 16 MiB regardless). Upgrade note:
+  a client that sends `nova server` a body over 16 MiB, for example a large SCIM group payload, now
+  gets `413`; raise `max_body_bytes` in `server.yaml` or set
+  `NOVAFABRIC_SERVER_MAX_BODY_BYTES`. Works today.
+
+- **Dashboard `validate` and `apply` accept a stored form of at most 2 MiB.** A widget or
+  dashboard whose indented form is larger is refused (`ok: false` on validate, `422` on apply). A
+  stored file larger than 2 MiB is reported by size and digest and not returned in `existing`, and a
+  refusal reason over 2,000 characters keeps its head and tail. The dashboard editor shows the new
+  bytes with no comparison when the stored file is not sent. `nova dashboard apply` is unchanged.
+  Works today.
+
+- **Request-validation `422` answers list at most 100 errors.** `nova serve`, `nova server` and the
+  collector list at most 100 errors (`errors_omitted` counts the rest), leave out a repeated value over 2,000
+  characters of JSON, cut a location key at 200 characters, and report only the first invalid item of
+  a list field, including the collector's `events`. An answer that none of these touches is
+  unchanged, as are the OpenAPI documents. Works today.
 
 - **`novafabric-spool-forwarder` reports a zero or negative `--interval` or `--max-events` as a
   usage error.** It is now refused right after the flags are parsed, before the spool or NATS is
@@ -309,9 +465,225 @@ longer forwards the submitting shell's environment (ADR-0270).
   on tenant-partitioned capsule storage: no transport code ships, and the stdio server
   (`nova mcp serve`) stays the default and is unchanged.
 
+### Added
+
+- `nova assure --require LLM02,LLM05` exits `1` unless every named check is PASS, and `2` for an
+  unknown id. The JSON report gains `required`, `required_not_passed`, `integrity` and
+  `integrity_detail`; existing fields are unchanged.
+- An assurance challenge kit under `tests/assurance_challenge/`: synthetic capsules and bundles
+  with results stated in advance, checked by a verifier that shares no code with NovaFabric. It is
+  verification evidence, not a certification or an independent audit, and its README lists the
+  cases `nova assure` does not run on or does not reject.
+
+- **Release check for the Docker Hub mirror (experimental).** `verify-release.yml` now compares
+  Docker Hub's `X.Y.Z` tag with the verified GHCR index digest, and tells a mirror that was
+  switched off for that release apart from a missing or different image (#221).
+
+- **Per-installation content digest key and keyed digest helper.**
+  `novafabric.capture.content_digest` creates one per-installation key at
+  `$NOVAFABRIC_HOME/content-digest.key` (32 random bytes, `0600`, created once even when several
+  server workers start together; never inside a capsule, Evidence Bundle or replay directory) and
+  computes HMAC-SHA-256 content digests with domain separation, as 64 uppercase hex characters
+  (the secret scan treats a bare lowercase 64-character hex string as a credential). An existing key
+  that is group- or world-readable, a link, or not 32 bytes is refused, never regenerated. Digests
+  are per installation and cannot be compared across installations. OTLP trace ingest writes them
+  (see Changed); native capture does not yet (planned). Works today.
+
+- **Audit record and start-up warning when OTLP ingest stores content.** When `nova serve`
+  starts with `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, it logs one WARNING naming the level,
+  saying OTLP trace ingest will store message content, and how to stop it (unset the variable or
+  set it to `standard`, then restart). Each ingest at those levels that writes a capsule appends
+  one `otlp.ingest.content_stored` record to the dashboard audit log with the capsule id, the level,
+  the number of content values stored, the call counts and the outcome (`error` when finalization
+  failed or the write failed); it holds no content value or digest. Default-level ingests, refused
+  requests and payloads with no GenAI span append none. Upgrade note: capsules ingested earlier are
+  not modified; the user guide gives a read-only listing of those that have no
+  `metadata.otlp.content` key. The docs now also state that a digest is an equality oracle: anyone
+  who can ingest under the same installation key and read capsules can confirm a guessed value.
+  Works today.
+
 ### Fixed
 
-- **`ingest_otlp_json` returns a length-bounded agent name for model-call spans** (#73). For an
+- **Replay attestations claim a match or an equivalence only from a recorded comparison.** A
+  determinism certificate is `BIT_EXACT` only for a digest pair the signer re-derives from the
+  original and replay capsules, and `BOUNDED_EQUIVALENT` is not issued without a metric it can
+  re-derive. `nova evidence attest-replay --certify` measures neither, so it now records
+  `NON_DETERMINISTIC` (no determinism guarantee established) with the reasons. A replay's `match`
+  is `semantic-match` or `mismatch` only when a comparison ran (a `mocked` replay's fidelity
+  check); otherwise it is the new value `not-compared`, added to `schemas/replay-attestation.schema.json`
+  with an optional `comparison` block. The re-performance attestation records the fidelity checks a `semantic-match` rests on in an optional `fidelity` field. `sign_reperformance` and `attest_replay` sign a `match` of `exact` or `semantic-match` only with that comparison, and the safety-case compiler counts one as support only under the same rule (a match without it, and `not-compared`, count as unknown). A measured `BIT_EXACT` comparison also needs recorded output, verifying capsule seals and bounded reads.
+  Records signed earlier parse, validate and verify as before.
+  Where this is enforced today: the signer (`attest_replay`, `sign_reperformance`), the verdict
+  classifier (`verdict_for`), the safety-case compiler and `nova safety-case verify` (the content
+  rule, not the signature), the
+  `NoopEngine` (the engine used when no `opa` is installed) denying the `replay_attestation`
+  policy action, and `/api/policy/check` refusing verification facts typed into the request for
+  that action (HTTP 422). Planned, and library-only for now: the `replay_attestation` Rego gate
+  and its input builder `build_replay_gate_input`, which no CLI or server flow calls, and the
+  maker-checker approval exception that gate reports.
+  The comparison a `semantic-match` rests on is now bound to the original and replay capsules
+  (run ids, `capsule.yaml` SHA-256, replay mode and the checks covered, in the optional
+  `fidelity.binding`), and `attest-replay` passes the replay capsule it wrote so the signer can
+  check it. A safety-case claim of measured equivalence counts only such a comparison; a claim
+  of eligibility only (clymer `C-record-integrity`, `replay_scope: eligibility`) still counts an
+  attestation made in `exact` mode (an `exact` verdict from another mode, or from a record naming no mode, is unknown). The signer also checks the binding against the original capsule when given it (`nova evidence attest-replay` passes it) and refuses a replay capsule whose seal does not verify. A record whose comparison diverged, differs in a check or is bound to
+  another run or capsule is contested; one with no complete bound comparison is unknown.
+- **A reproducibility receipt's determinism class is labelled as declared.** `nova science receipt
+  build` and `verify`, the RO-Crate export and the help say the class is the operator's own
+  declaration and was not measured. A new optional `determinism_basis: declared` field records
+  that (outside `bound_root`), and `verify` reports `determinism_basis` and
+  `determinism_measured: false`. Receipts stored earlier read and verify unchanged, and the
+  options are unchanged.
+- **`nova safety-case verify` and the exports re-check replay claims against the comparison
+  evidence.** `verify` re-judges a claim stored SUPPORTED on a replay attestation from the
+  attestation file with the rule the compiler uses. A case compiled earlier whose attestation
+  does not back the claim is reported as stale (exit `7`; the hash, artifacts, references and
+  subject still verify). Every export format, JSON included, shows such a claim, and the claims
+  resting on it, as UNKNOWN with a note; the JSON export lists them in `stale_replay_claims`,
+  carries `presentation: stale-replay-claims-withdrawn` and a `case_hash` over what it shows, and
+  `export --format json --stored` gives the record as compiled, marked
+  `presentation: stored-not-a-statement-of-support`. A case compiled earlier is recognised by
+  having no `created_by.replay_rules` (new cases record it; a case without it keeps its `case_hash`); an
+  export cannot see the capsule, so an earlier case whose replay claim is still backed (an
+  exact-mode eligibility claim) also shows as stale there until you rebuild it: run
+  `nova safety-case verify` with the capsule to see which claims are affected, then
+  `nova safety-case build` again (a signed case envelope made earlier cannot be re-judged:
+  recompile and re-sign). `verify` re-checks the claim from the attestation file's content; it
+  does not check the attestation's signature (that is checked when the case is compiled, with
+  `--replay-pubkey`), and an export does not check `case_hash` (`verify` does).
+- **Secure defaults for the bundled NATS services.** The `nats` service of the Compose `prod`
+  profile (`deploy/docker/docker-compose.yml`) now runs `nats:2.14.10-alpine` with
+  `deploy/docker/nats.conf`: one user, `nova`, and no anonymous client. It is still published on
+  `127.0.0.1` only, over plain TCP. Its HTTP monitoring port 8222, also on `127.0.0.1` only,
+  needs no password: it answers `/healthz`, `/varz`, `/jsz` and `/connz` to anyone who can reach
+  it (the password is not in the answers). The HPC test rig (`deploy/hpc/test-cluster`, test only) runs the
+  same server release from `nats-hub.conf` and `nats-leaf.conf` (its `--leafnodes_listen` and
+  `--leafnode_remotes` flags do not exist in nats-server, so the hub never started), no longer
+  publishes the leaf node port, and says it is for tests only. An evidence subject outside `nova.`
+  now has an explanation in the hub template and the deploy guide (§2c).
+
+  **Breaking (Compose users):** `docker compose` stops with `NOVA_NATS_PASSWORD is not set - run
+  python3 scripts/compose_bootstrap.py first` until the new variable is set, for every profile.
+  An existing `.env` needs `python3 scripts/compose_bootstrap.py` (adds only the missing secret,
+  keeps the rest, mode 0600) before `docker compose` will start any profile. Do not give the
+  variable a `:-` default: an empty value starts the server without a password.
+  Clients connect with `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. An existing `nats-data`
+  volume was read by 2.14.10 in place; back it up first, because a server cannot go back
+  (`docs/installation.md`).
+
+- **The spool forwarder could delete events that never reached the NATS hub**
+  (`novafabric-spool-forwarder`, experimental). On a compute node it created a JetStream stream on
+  the node's leaf server and treated that acknowledgement as delivery. With the default subject,
+  which the documented hub did not accept, or during a hub outage, events left the spool and were
+  lost when the job ended, and the forwarder reported no error. Now an event leaves the spool only
+  when the destination stream has acknowledged it.
+
+  **Breaking:**
+
+  - The forwarder no longer creates a stream. For a single NATS server that is itself the
+    destination, add `--create-stream`.
+  - It accepts an acknowledgement only from `--stream` in the JetStream domain `--hub-domain`
+    (default `nova-hub`; `--hub-domain=` turns that check off).
+  - The hub config declares that domain, keeps its store in `/var/lib/nova-hub` and flushes it
+    before acknowledging (`sync_interval: always`, slower than the server default).
+  - The leaf node configs have no JetStream. Replace leaf configs and forwarders together.
+  - The leaf node's local listener requires TLS and a password. Each compute node needs its own
+    `local.crt`, `local.key` and `NOVA_LEAF_PASSWORD` (`deploy/hpc/README.md` §2d).
+  - The forwarder dials only `tls://` URLs (default `tls://127.0.0.1:4222`), verifies the server
+    (`--nats-ca`), and refuses a password or token in `--nats`; use `NOVA_NATS_URL`.
+  - The guide's evidence subject and stream are now `nova.evidence.>` and `NOVA_EVIDENCE`, the
+    forwarder's defaults, and the stream has no age limit.
+
+  Delivery is at least once, not exactly once. Events an earlier forwarder left in a node's own
+  stream are not sent again: back up that stream before replacing a leaf config. See `deploy/hpc/README.md` §2e and §2f.
+
+- The spool forwarder no longer deletes a segment it could not read. It kept 16 set-aside
+  `*.unreadable` files and deleted older ones, although their events were never sent; now it keeps
+  them all, and they count toward the spool's size bound (for `nova capture --emit-spool` too).
+  A segment it cannot open or read (permissions, a disk error) is no longer set aside: the
+  forwarder exits `1` and reads it again when restarted. A segment it cannot rename aside also
+  stops it, where the next checkpoint would have deleted that segment.
+- A Go spool writer reopened after the forwarder had removed every segment numbered its next
+  events below the checkpoint, so they were never forwarded and could be evicted.
+- A hub address written `host:port`, as the Slurm prolog and Ansible inventory hold it, made the
+  collector's leaf node config dial no host at all. It is now read as `tls://host:port`, and an
+  address the leaf cannot dial is refused.
+- A user and password in a NATS URL are no longer written to the spool forwarder's log or its
+  help text, the lineage consumer's log or the `nova lineage consume` banner.
+
+- **The secret scanner's memory and work no longer grow with the size of a text.** A text over
+  128 000 characters is scanned in pieces cut after whitespace, each of at most 1 Mi characters
+  and 64 000 control sequences; a run of non-whitespace that is too dense to cut (over 128 000
+  sequences, or any in a run over 4 Mi characters) is not scanned and not kept: it is replaced
+  whole by `[REDACTED:scan-limit]` and reported as a `scan-limit` finding, so nothing past a
+  limit is passed on unscanned. Texts up to 128 000 characters are scanned as before. The gap
+  between an AWS secret access key name and its value is limited to 4096 characters and is
+  matched in linear time (a name followed by many newlines took quadratic time); after a longer
+  gap, the next word is replaced by the same marker instead of being left in clear (see "Size
+  limits" in [`docs/architecture/run-capsule.md`](docs/architecture/run-capsule.md)).
+- **The secret scanner reads through terminal control sequences.** Colour, cursor and title
+  sequences (CSI, OSC and short `ESC` sequences, raw or written as `\u001b`, `\x1b`, `\033` or
+  `\e`, also inside JSON, YAML and `repr` text) beside or inside a credential no longer keep the
+  rules from matching it. Rule pack 0.8.1; no rule is added. A backslash at the end of a line
+  (a line continuation) is read through too; text with neither a control byte nor a line
+  continuation is scanned as before. A redaction replaces the credential and any sequence inside
+  it. The forms the scanner still does not read are listed under "Not detected" in
+  [`docs/architecture/run-capsule.md`](docs/architecture/run-capsule.md).
+- **The test-pool wrapper no longer lets a stopped run leave a pytest pool behind (developer
+  tooling).** `scripts/test-pool.sh` ran its command in the caller's process group, so when
+  `timeout --foreground` stopped the wrapper at its limit, pytest's controller and workers kept
+  running while the lock was already free and the next gate started a second pool. The command
+  now runs in its own process group; on TERM, INT, HUP or the new `NOVA_TEST_POOL_TIMEOUT` the
+  wrapper stops the whole group (SIGKILL after `NOVA_TEST_POOL_GRACE`, default 30 s) and releases
+  the lock only afterwards, and processes left in the group after a normal exit are reported and
+  killed. A second signal while the wrapper waits skips the rest of the grace period, and a signal
+  that arrives while the command is still starting is no longer lost. The exit status stays the
+  command's own, and 124 now means only that the timeout fired. The command no longer has a
+  controlling terminal, so it cannot prompt on `/dev/tty`.
+- **Docs and `nova --help` examples now match the code.** Export examples use the options the
+  commands require, `nova assure` no longer says it accepts a run ID, and the asset registry and
+  server metadata database are no longer described as fully rebuildable from capsules.
+
+- **`JobRunner` no longer shows a job being retried as `failed` between attempts.** It now
+  returns the job to `queued` in one write. Before, a reader could see `failed` for a job about to
+  run again, and a cancel arriving in that moment did nothing. This affects code that runs its own
+  `JobRunner`; replay jobs in `nova server` are single-attempt and were not affected.
+
+- **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
+  package no longer says every run is captured, signed or deterministic, or that a signature is
+  non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
+  audit profile descriptions, Annex IV and Article 12 text, finance and health missing-evidence
+  reasons, and `nova` help for evidence, AI-SBOM and compliance commands are narrowed to what is
+  checked. The `nova replay` help in the dashboard says which modes re-run the workload. Wording
+  only: verdict values, field names and schemas are unchanged. Some descriptive text inside newly
+  signed Evidence Bundle manifests differs; bundles exported earlier verify as before.
+- **The EU Cyber Resilience Act date for SBOM duties is corrected to 2027-12-11** (Regulation (EU)
+  2024/2847, Art. 71(2)). `nova aibom status`, `GET /api/aibom/status` (`cra_deadline`) and the
+  dashboard showed 2026-09-11, which is when the Art. 14 reporting duties start.
+
+- **SCITT statement verification refuses a malformed `crit` header.** A list or map inside
+  `crit` raised `TypeError` instead of `ScittError`, before any signature check, and `true`
+  was read as label 1. A `crit` header must now be a non-empty array (RFC 9052) of integer labels
+  this verifier understands. A signed payload nested too deeply to parse is also refused with
+  `ScittError` instead of `RecursionError`.
+- **Docs: what a replay's network count covers.** Several pages and the support matrix said a gRPC
+  call shows up as a network connection. It does not: replay counts only IPv4/IPv6 `connect` calls
+  on Python sockets. A connection native code opens itself (`grpcio`, or `uvloop`'s own TCP
+  connect), a Unix socket, UDP sent without `connect` or a DNS lookup is not counted and can leave
+  the fidelity verdict `faithful`. `--hermetic` (experimental, Linux) runs the replay without
+  network access. Behaviour is unchanged.
+- **The same limit is now stated where the count is shown:** the `network:` line of `nova replay`,
+  `nova replay --help`, the `unserved_network` message and the dashboard's replay view. When no
+  Python process of the replay reported its connections, `nova replay` now says so and the
+  dashboard omits the two network counters instead of showing 0. That wording change left
+  verdicts and exit codes alone; see Changed for the verdict rule.
+- **`nova diagnose` no longer calls its intervention replays zero-token.** `--intervene` and
+  `--search-root-cause` answer model calls on the supported SDK surfaces from the recording, but
+  tools, and calls on any other surface, run live and can spend tokens and cause side effects. The
+  `--help` text, the printed fidelity note, the recorded verification `note` and the dashboard's
+  command hint now say so. Behaviour is unchanged.
+
+- **`ingest_otlp_json` returns a length-bounded agent name for model-call spans**. For an
   agent named only on a model-call span, the returned `agent` field carried the name at full
   length. The capsule's `otlp.agent_name` was already bounded.
 

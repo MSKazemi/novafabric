@@ -129,6 +129,74 @@ _STATE_STRENGTH = {
 }
 
 
+#: Which rule counted replay attestations when a case was compiled; stored in the case so a
+#: renderer, which has no capsule, can tell a case compiled under an older rule.
+REPLAY_RULES = "replay-claims/2"
+
+
+def judge_replay_predicate(
+    predicate: dict[str, Any], scope: str, current_capsule_sha256: str
+) -> tuple[BackingState, InferenceType | None, str | None]:
+    """What a re-performance predicate backs for a claim of *scope*, keylessly.
+
+    The part of replay resolution that reads the record's content (the signature and the
+    statement's subject are checked by the caller). Returns ``(state, inference, reason)``;
+    *reason* says why the state is not SUPPORTED. Shared by the compiler and the verifier,
+    so ``verify`` re-checks a stored case with the rule that compiled it.
+    """
+    from novafabric.evidence.comparison_support import (  # noqa: PLC0415
+        comparison_backs_match,
+        fidelity_contradicts,
+    )
+
+    match = str(predicate.get("match", ""))
+    recorded = predicate.get("capsule_hash")
+    if isinstance(recorded, str) and recorded.removeprefix("sha256:") != current_capsule_sha256:
+        return (
+            BackingState.CONTESTED,
+            None,
+            "The replay attestation records a capsule digest that is not this "
+            "capsule's capsule.yaml.",
+        )
+    contradiction = fidelity_contradicts(
+        predicate.get("fidelity"), predicate.get("run_id"), current_capsule_sha256
+    )
+    if contradiction and match in ("exact", "semantic-match", "not-compared"):
+        return (
+            BackingState.CONTESTED,
+            None,
+            f"The replay attestation contradicts itself: {contradiction}.",
+        )
+    if comparison_backs_match(predicate):
+        # A measured comparison, bound to this run and capsule, backs either kind of claim.
+        return BackingState.SUPPORTED, InferenceType.INDUCTIVE, None
+    if (
+        scope == "eligibility"
+        and match in ("exact", "not-compared")
+        and predicate.get("replay_mode") == "exact"
+    ):
+        # Exact mode checks the run's preconditions and executes nothing; a signed record
+        # of it shows eligibility, which is all this claim asks for. Records are signed
+        # only for an eligible run. The mode must say so: before this series a forensic,
+        # semantic or intervention replay also signed ``exact`` on reported success, and
+        # a record that names no mode shows nothing about eligibility.
+        return BackingState.SUPPORTED, InferenceType.DEDUCTIVE, None
+    if match in ("exact", "semantic-match", "not-compared"):
+        # Readable and correctly signed, but not what this claim asks for: no comparison,
+        # an incomplete one, or one that is not bound to this run.
+        need = (
+            "an attestation made in exact mode"
+            if scope == "eligibility"
+            else "a complete comparison bound to this run and capsule"
+        )
+        return BackingState.UNKNOWN, None, f"The replay attestation does not carry {need}."
+    return (
+        BackingState.CONTESTED,
+        None,
+        f"Replay match == {match!r}; the replay check did not succeed.",
+    )
+
+
 class _Resolved:
     """A leaf resolution: the evidence node, the parent claim state, an optional
     contest reason, and a possible strategy inference-type override."""
@@ -198,7 +266,11 @@ class SafetyCaseCompiler:
             schema_version=SAFETY_CASE_SCHEMA_VERSION,
             case_id=new_ulid(),
             created_at=datetime.now(timezone.utc).isoformat(),
-            created_by=ProducerInfo(name="novafabric", version=self._producer_version),
+            created_by=ProducerInfo(
+                name="novafabric",
+                version=self._producer_version,
+                replay_rules=REPLAY_RULES,
+            ),
             template_id=template_id,
             subject=Subject(
                 kind=SubjectKind.RUN_CAPSULE,
@@ -390,7 +462,11 @@ class SafetyCaseCompiler:
             resolver = self._RESOLVERS.get(kind)
             if resolver is None:
                 continue
-            resolved = resolver(self, capsule_dir)
+            if kind == "replay_attestation":
+                scope = spec.binding_spec.replay_scope if spec.binding_spec else "equivalence"
+                resolved = self._resolve_replay(capsule_dir, scope)
+            else:
+                resolved = resolver(self, capsule_dir)
             if resolved is not None:
                 return resolved
         # honest hole: no resolvable artifact
@@ -398,8 +474,15 @@ class SafetyCaseCompiler:
 
     # each resolver returns a _Resolved or None (artifact absent)
 
-    def _resolve_replay(self, capsule_dir: Path) -> _Resolved | None:
+    def _resolve_replay(
+        self, capsule_dir: Path, scope: str = "equivalence"
+    ) -> _Resolved | None:
         """A re-performance attestation, counted only when signed by a trusted key.
+
+        What it counts for depends on what the claim asks (*scope*): ``equivalence`` needs
+        a measured comparison (a complete, bound fidelity block) and ``eligibility`` needs
+        only that the attestation records exact-mode eligibility. A record that does not
+        back the claim is UNKNOWN; one whose own evidence contradicts it is CONTESTED.
 
         Review misc-1-02: the DSSE envelope was decoded and never verified, so a
         hand-written ``{"match": "exact"}`` made the record-integrity claim
@@ -445,16 +528,14 @@ class SafetyCaseCompiler:
                 ),
             )
         predicate = statement.get("predicate")
-        match = str(predicate.get("match", "")) if isinstance(predicate, dict) else ""
-        if match == "exact":
-            return _Resolved(ev, BackingState.SUPPORTED, inference_override=InferenceType.DEDUCTIVE)
-        if match == "semantic-match":
-            return _Resolved(ev, BackingState.SUPPORTED, inference_override=InferenceType.INDUCTIVE)
-        # mismatch (or unknown) -> CONTESTED
+        state, inference, reason = judge_replay_predicate(
+            predicate if isinstance(predicate, dict) else {}, scope, current
+        )
         return _Resolved(
             ev,
-            BackingState.CONTESTED,
-            contest_reason=f"Replay match == {match!r}; the replay check did not succeed.",
+            state,
+            contest_reason=reason if state is BackingState.CONTESTED else None,
+            inference_override=inference,
         )
 
     def _verified_statement(self, envelope: dict[str, Any]) -> dict[str, Any] | None:

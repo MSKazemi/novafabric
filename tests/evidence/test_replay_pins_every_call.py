@@ -17,11 +17,18 @@ from typing import Any
 import yaml
 
 from novafabric.evidence.replay_attestation import (
+    MeasuredComparison,
     classify_match_verdict,
     pinned_block_from_capsule,
 )
 
 _DIGEST = "sha256:" + "2c" * 32
+
+# A measured, executed digest pair: ``BIT_EXACT`` needs one (an exact verdict alone
+# is eligibility, not a measurement), so the pin tests below supply it.
+_MEASURED = MeasuredComparison(
+    original_outcome_digest="ab" * 32, replay_outcome_digest="ab" * 32, executed=True
+)
 _OTHER_DIGEST = "sha256:" + "3d" * 32
 
 
@@ -54,7 +61,7 @@ def test_every_call_pinned_keeps_the_pins_and_bit_exact(tmp_path: Path) -> None:
     pinned = pinned_block_from_capsule(capsule)
     assert pinned.model.model_digest == _DIGEST
     assert pinned.model.seed == 42
-    cls, reasons = classify_match_verdict("exact", pinned)
+    cls, reasons = classify_match_verdict("exact", pinned, _MEASURED)
     assert cls == "BIT_EXACT"
     assert reasons == []
 

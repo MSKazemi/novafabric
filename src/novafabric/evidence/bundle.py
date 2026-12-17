@@ -384,6 +384,8 @@ class EvidenceBundleBuilder:
         self._output_path = output_path
         self._allow_unsafe_skips = allow_unsafe_skips
         self._unsafe_skip_count = 0
+        #: Resolved capsules that carried a valid seal when validated.
+        self._sealed: set[Path] = set()
         self._actor = actor
         self._with_custody = with_custody
         self._custodian = custodian
@@ -415,6 +417,14 @@ class EvidenceBundleBuilder:
                 + ", ".join(missing)
             )
 
+        # A seal that is present and fails means the capsule is not what was sealed.
+        # `nova verify` on a bundle checks the bundle's own signatures, not the seal
+        # inside each copy, so such a capsule is stopped here. Unsealed is allowed.
+        from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
+
+        if seal_is_valid_or_refuse(capsule_dir):
+            self._sealed.add(capsule_dir.resolve())
+
         proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
         skips = proof_data.get("unsafe_skips") or []
         self._unsafe_skip_count += len(skips)
@@ -431,11 +441,11 @@ class EvidenceBundleBuilder:
         with tempfile.TemporaryDirectory() as raw_tmp:
             staging = Path(raw_tmp) / "bundle"
             staging.mkdir()
-            self._stage_capsule_copy(staging)
-            self._stage_lineage_subgraph(staging)
+            copy = self._stage_capsule_copy(staging)
+            self._stage_lineage_subgraph(staging, copy)
             self._stage_schemas(staging)
             self._stage_readme(staging)
-            attestations, signatures = self._stage_attestations_and_signatures(staging)
+            attestations, signatures = self._stage_attestations_and_signatures(staging, copy)
             manifest = self._build_manifest(staging, attestations, signatures)
             self._seal_members(staging, manifest)
             (staging / "manifest.json").write_text(
@@ -529,7 +539,12 @@ class EvidenceBundleBuilder:
 
     def _stage_capsule_copy(
         self, staging: Path, capsule_dir: Path | None = None, dest_rel: str = "run-capsule"
-    ) -> None:
+    ) -> Path:
+        """Copy one capsule into *staging* and return the copy.
+
+        Everything staged or signed after this is read from the copy, so what the
+        bundle attests is what was checked here.
+        """
         dest = staging / dest_rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         source = (capsule_dir or self._capsule_dir).resolve()
@@ -538,7 +553,32 @@ class EvidenceBundleBuilder:
         # that window was copied *through* the link. copy_capsule_tree opens every
         # file with O_NOFOLLOW on each path component and re-checks the copy, so
         # a link that appeared after _validate_capsule is refused, never followed.
-        copy_capsule_tree(source, dest, operation=_OPERATION, error=CapsuleSymlinkError)
+        listing = copy_capsule_tree(
+            source, dest, operation=_OPERATION, error=CapsuleSymlinkError
+        )
+        # The copy skips a FIFO, socket or device, and everything after this reads
+        # the copy. NovaFabric writes none, so refuse rather than bundle the rest.
+        if listing.skipped:
+            raise CapsuleValidationError(
+                f"capsule {source.name}: {listing.skipped[0]} is not a regular file"
+            )
+
+        # Check the seal again on the copy, which is what goes into the bundle: an
+        # edit made after _validate_capsule would otherwise be bundled and signed.
+        from novafabric.compliance.export._seal_guard import (
+            CapsuleSealInvalidError,
+            seal_is_valid_or_refuse,
+        )
+
+        try:
+            sealed = seal_is_valid_or_refuse(dest)
+        except CapsuleSealInvalidError as exc:
+            # Name the capsule the caller asked for, not the staging directory.
+            raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir, exc.reason) from exc
+        if source in self._sealed and not sealed:
+            # The seal was removed after validation: not the same as never sealed.
+            raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)
+        return dest
 
     def _stage_lineage_subgraph(
         self,
@@ -716,9 +756,10 @@ class EvidenceBundleBuilder:
         attestations: list[dict[str, Any]],
         signatures: list[dict[str, Any]],
     ) -> dict[str, Any]:
-        manifest_yaml = yaml.safe_load(_capsule_text(self._capsule_dir, "capsule.yaml"))
+        copy = staging / "run-capsule"
+        manifest_yaml = yaml.safe_load(_capsule_text(copy, "capsule.yaml"))
         run_id = manifest_yaml["run_id"]
-        capsule_hash = _capsule_hash(self._capsule_dir)
+        capsule_hash = _capsule_hash(copy)
 
         artifacts: list[dict[str, Any]] = []
         for path in sorted(staging.rglob("*")):
@@ -776,7 +817,7 @@ class EvidenceBundleBuilder:
         if self._with_custody:
             manifest.update(
                 admissibility_block(
-                    self._capsule_dir,
+                    copy,
                     audit_log_path=self._audit_log_path,
                     run_id=run_id,
                     custodian=self._custodian,
@@ -970,17 +1011,17 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             for capsule_dir, run_id in zip(self._capsule_dirs, run_ids, strict=True):
                 capsule_rel = f"run-capsule/{run_id}"
                 lineage_rel = f"lineage-subgraph/{run_id}"
-                self._stage_capsule_copy(staging, capsule_dir, capsule_rel)
-                self._stage_lineage_subgraph(staging, capsule_dir, lineage_rel)
+                copy = self._stage_capsule_copy(staging, capsule_dir, capsule_rel)
+                self._stage_lineage_subgraph(staging, copy, lineage_rel)
                 att, sig = self._stage_attestations_and_signatures(
-                    staging, capsule_dir, lineage_rel, name_prefix=run_id
+                    staging, copy, lineage_rel, name_prefix=run_id
                 )
                 attestations.extend(att)
                 signatures.extend(sig)
                 subjects.append({
                     "kind": "run-capsule",
                     "run_id": run_id,
-                    "capsule_hash": _capsule_hash(capsule_dir),
+                    "capsule_hash": _capsule_hash(copy),
                     "capsule_path_in_bundle": f"{capsule_rel}/",
                 })
 

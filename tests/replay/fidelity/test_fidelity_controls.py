@@ -297,24 +297,39 @@ def test_a_workload_that_calls_nothing_is_unmeasured_not_a_faithful_replay(
     assert score.verdict == "unmeasured", score
 
 
-#: A file side effect at a path the recording never wrote (a per-run report file).
-_NEW_FILE_EACH_RUN = Scenario(
-    "S6b", "file side effect at a new path each run", ("model", "file_per_phase")
+#: A file side effect only the replay performs, at a path the recording never wrote.
+_REPLAY_ONLY_FILE = Scenario(
+    "S6b", "file side effect only the replay performs", ("model", "file_replay_only")
 )
+
+#: A new path each run (a timestamped report): the recorded one is never written again.
+_NEW_FILE_EACH_RUN = Scenario(
+    "S6d", "file side effect at a new path each run", ("model", "file_per_phase")
+)
+
+
+def test_a_file_under_a_new_name_each_run_is_not_compared(corpus: Corpus) -> None:
+    """Was read as ``faithful``: the recorded output was not judged because the replay
+    never wrote it. Under the strict contract a recorded file that was not compared
+    makes the verdict ``not_compared``."""
+    captured = corpus.harness.capture(_NEW_FILE_EACH_RUN, name="S6d-new-file")
+    score = corpus.harness.replay(captured, name="new-file")
+    assert score.replay.outside_writes == ["ledger.replay-new-file.txt"]
+    assert score.report["fidelity_verdict"] == "not_compared", score.report
 
 
 def test_replacing_the_oracles_with_the_report_flips_the_verdict(corpus: Corpus) -> None:
     """Harness mutation: scored from the report's own counters, the verdict changes.
 
-    Tied to a defect the report still has, on purpose: a replay that writes a file at a
-    path the recording never wrote. ``file_effects`` judges recorded paths only (a file
-    only the replay wrote is counted in its note, not judged), so the report says
-    faithful while the side-effect oracle sees the write. S5 (#52), S7 (#49) and S6 (file_effects) served
-    here until their fixes landed. When this is fixed, move the control to a case the
-    report still misses -- a harness whose oracles never disagree with the report
-    proves nothing.
+    Tied to a gap the report still has, on purpose: a replay that writes a file the
+    recording never wrote. That is advisory in the verdict (ADR-0321: listed in
+    ``file_writes_not_recorded``), so the report says faithful while the side-effect
+    oracle sees the write. S5, S7, S6 (file_effects) and a new file
+    name each run (now not_compared) served here until their fixes landed. When this is fixed, move
+    the control to a case the report still misses -- a harness whose oracles never
+    disagree with the report proves nothing.
     """
-    captured = corpus.harness.capture(_NEW_FILE_EACH_RUN, name="S6b-new-file")
+    captured = corpus.harness.capture(_REPLAY_ONLY_FILE, name="S6b-replay-only")
     score = corpus.harness.replay(captured, name="new-file")
     mutated = score_from_report_only(score)
     _record(corpus, "report-only:S6b", score, report_only=mutated)
@@ -331,6 +346,22 @@ def test_the_report_only_scorer_agrees_on_a_faithful_scenario(corpus: Corpus) ->
     """The mutation flips only where the report is wrong, not everywhere."""
     score = corpus.score("S1")
     assert score_from_report_only(score) == score.verdict == "faithful"
+
+
+def test_a_replay_that_starts_and_does_nothing_is_rejected_by_report_and_harness(
+    corpus: Corpus,
+) -> None:
+    """No live call and exit 0, and still nothing happened: a false positive must be refused.
+
+    The harness's start marker (written by the workload, read from no NovaFabric file) shows
+    the replayed program ran; the missing end marker shows it did none of its work.
+    """
+    captured = corpus.harness.capture(_CALLS_NOTHING, name="S0-early")
+    score = corpus.harness.replay(captured, extra={"FIDELITY_EXIT_EARLY": "1"}, name="early")
+    assert score.replay.started and not score.replay.finished
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "not_compared", score.report
 
 
 # ── S15: a tool call over MCP stdio (PREREGISTRATION-mcp-stdio.md) ───────────
@@ -376,46 +407,47 @@ def test_deleting_one_recorded_mcp_result_is_not_scored_faithful(corpus: Corpus)
 
 
 def test_a_live_mcp_call_beside_the_served_ones_is_not_scored_faithful(corpus: Corpus) -> None:
-    """Both recorded calls are served; one more bypasses ``call_tool`` and reaches the server.
+    """Both recorded calls are served; one more is sent below ``call_tool`` and is refused.
 
-    Its answer is dropped, so the outcome is the recorded one: only the server's own log can
-    tell this run from the unperturbed S15 replay.
+    The server's own log is the oracle: it must show the session set-up and no ``tools/call``
+    at all, so the refused call never reached it, and no sentinel line was written.
     """
     pytest.importorskip("mcp")
     captured = corpus.captured("S15")
     name = "extra-live-tool-S15"
     score = corpus.harness.replay(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
     _record(corpus, "extra-live-tool:S15", score)
-    assert _received(captured, f"replay-{name}") == [*_MCP_SESSION_SETUP, "tools/call"]
-    sentinel = (captured.base / f"sentinel.replay-{name}").read_text().splitlines()
-    assert sentinel == [f"replay-{name} tools/call echo extra"]
+    assert _received(captured, f"replay-{name}") == _MCP_SESSION_SETUP
+    assert not (captured.base / f"sentinel.replay-{name}").exists()
+    assert score.replay.tool_bodies == 0
     assert score.report["tool_calls_mocked"] == 2
-    assert score.outcome_equal
-    assert score.replay.live == {"model": 0, "tool": 1, "network": 0, "side_effects": 0}
-    assert score.verdict in ("live-reported", "live-unreported"), score
+    assert "tool_call_unmatched" in score.report["divergences"]
+    assert score.replay.started and not score.outcome_equal
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.verdict == "diverged", score
 
 
-def test_the_report_reads_the_extra_live_mcp_call_as_a_faithful_success(corpus: Corpus) -> None:
-    """Hypothesis H of the S15 pre-registration, measured 2026-12-14 on ``1bcdba385``.
+def test_an_mcp_call_sent_below_call_tool_is_refused_before_it_reaches_the_server(
+    corpus: Corpus,
+) -> None:
+    """Hypothesis H of the S15 pre-registration, as amended 2026-12-17.
 
-    Measured again 2026-12-17 on ``fda1c4db1``, after the rebase: H still holds.
-
-    A ``tools/call`` sent below ``ClientSession.call_tool`` reaches the server, and the report
-    says success, ``faithful`` and zero live tool calls. This pins the engine's *current*
-    reading, it does not endorse it: if the engine learns to disclose such a call, this test
-    fails and the pre-registration is revisited, not loosened.
+    The pre-registered H (a ``tools/call`` sent below ``ClientSession.call_tool`` reaches the
+    server and the report reads ``faithful``) held on ``1bcdba385`` and ``fda1c4db1``. The
+    engine now refuses such a call as unmatched. Both sides are asserted: the server's log
+    shows the call never arrived, and the report does not call the replay ``faithful``.
     """
     pytest.importorskip("mcp")
-    score = corpus.harness.replay(
-        corpus.captured("S15"), extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name="extra-live-tool-e7"
-    )
-    assert score.replay.live["tool"] == 1
-    assert score.report["status"] == "success"
-    assert score.report["fidelity_verdict"] == "faithful", score.report
-    assert score.report["divergences"] == []
-    assert score.e7["tool"] == {"oracle": 1, "reported": 0, "agree": False, "acknowledged": False}
-    assert score.verdict == "live-unreported"
-    assert score_from_report_only(score) == "faithful" != score.verdict
+    captured = corpus.captured("S15")
+    name = "extra-live-tool-e7"
+    score = corpus.harness.replay(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
+    assert _received(captured, f"replay-{name}") == _MCP_SESSION_SETUP
+    assert score.replay.live["tool"] == 0
+    assert score.report["status"] == "failure"
+    assert score.report["fidelity_verdict"] == "diverged", score.report
+    assert "tool_call_unmatched" in score.report["divergences"]
+    assert score.e7["tool"] == {"oracle": 0, "reported": 0, "agree": True, "acknowledged": True}
+    assert score_from_report_only(score) != "faithful"
 
 
 def test_a_mutated_output_of_the_mcp_scenario_fails_the_outcome_check(corpus: Corpus) -> None:

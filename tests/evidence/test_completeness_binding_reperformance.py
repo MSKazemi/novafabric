@@ -190,8 +190,9 @@ class TestReperformance:
         assert outcome_digest_of(a) == outcome_digest_of(b)
 
     def test_verdicts(self) -> None:
-        assert verdict_for(_result(mode="exact")) == "exact"
-        assert verdict_for(_result(mode="mocked")) == "semantic-match"
+        # no mode that compared nothing may say its outputs matched
+        assert verdict_for(_result(mode="exact")) == "not-compared"
+        assert verdict_for(_result(mode="mocked")) == "not-compared"
         assert verdict_for(_result(status="failure")) == "mismatch"
 
     def test_signed_attestation_round_trip(
@@ -207,7 +208,7 @@ class TestReperformance:
         statement = dsse_verify(envelope, verify_fn)
         assert statement["predicateType"] == REPERFORMANCE_PREDICATE_TYPE
         assert statement["predicate"]["run_id"] == "run-ev-1"
-        assert statement["predicate"]["match"] == "semantic-match"
+        assert statement["predicate"]["match"] == "not-compared"
 
     def test_unsigned_attestation_rejected_on_verify(
         self, tmp_path: Path, signer: LocalSigner

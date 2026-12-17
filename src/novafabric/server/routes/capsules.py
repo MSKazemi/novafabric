@@ -27,7 +27,7 @@ from typing import Annotated, Any
 import anyio
 import yaml
 from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 from starlette.concurrency import run_in_threadpool
 
 from novafabric._capsule_fs import (
@@ -698,7 +698,7 @@ async def delete_capsule(
 class BulkDeleteRequest(BaseModel):
     """Body of ``POST /v0/capsules/bulk-delete`` (spec bulk-ops-pagination-v0)."""
 
-    run_ids: list[str] = Field(default_factory=list)
+    run_ids: Annotated[list[str], FailFast()] = Field(default_factory=list)
     dry_run: bool = False
 
 

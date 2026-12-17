@@ -21,7 +21,7 @@ name: compose-services
 # build its image, and verify-release.yml deploys the release bundle.
 #
 # Weekly as well as on changes: several images float on a minor tag
-# (clickhouse 24.12-alpine, nats 2.10-alpine), so a new patch image can break a
+# (clickhouse 24.12-alpine; nats is pinned to 2.14.10-alpine), so a new patch image can break a
 # service with no change in this repository. A failed scheduled run opens an
 # issue through scheduled-run-alerts.yml.
 on:
@@ -29,6 +29,7 @@ on:
     branches: [main]
     paths:
       - "deploy/docker/docker-compose.yml"
+      - "deploy/docker/nats.conf"
       - "scripts/compose_services_smoke.py"
       - "scripts/compose_bootstrap.py"
       - ".github/workflows/compose-services.yml"
@@ -36,6 +37,7 @@ on:
     branches: [main]
     paths:
       - "deploy/docker/docker-compose.yml"
+      - "deploy/docker/nats.conf"
       - "scripts/compose_services_smoke.py"
       - "scripts/compose_bootstrap.py"
       - ".github/workflows/compose-services.yml"

@@ -16,6 +16,7 @@ read back from NovaFabric:
   after the recorded ones and discards its answer;
 - ``FIDELITY_STDLIB_DRAWS``: one clock / random / uuid4 reading of the standard library,
   logged beside the outcome, never in it;
+- ``FIDELITY_EXIT_EARLY`` (control) makes a replay exit 0 right after its start marker;
 - ``FIDELITY_CHANGED_SOURCES``: which application-scoped sources (``_app_sources.py``)
   see changed inputs; unset means none at capture and all of them otherwise;
 - ``FIDELITY_FORCE_LIVE_MODEL`` / ``FIDELITY_EXTRA_LIVE_MODEL``: controls. The first makes
@@ -30,6 +31,7 @@ canary was answered live.
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import subprocess
@@ -39,9 +41,28 @@ PHASE = os.environ["FIDELITY_PHASE"]
 STEPS = [s for s in os.environ.get("FIDELITY_STEPS", "").split(",") if s]
 
 
+_LIBC = ctypes.CDLL(None, use_errno=True)
+_LIBC.fopen.restype = ctypes.c_void_p
+_LIBC.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIBC.fputs.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+_LIBC.fclose.argtypes = [ctypes.c_void_p]
+
+
 def _append(var: str, line: str) -> None:
-    with open(os.environ[var], "a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
+    """One line in an oracle log of the harness.
+
+    A measuring instrument, not an effect of the workload under test: each replay
+    writes its own set, which no comparison should judge. So it is written through
+    libc, which the file observer does not see -- the documented limit of the
+    observer, used here on purpose.
+    """
+    fh = _LIBC.fopen(os.fsencode(os.environ[var]), b"a")
+    if not fh:
+        raise OSError(ctypes.get_errno(), "cannot open an oracle log", os.environ[var])
+    written = _LIBC.fputs((line + "\n").encode("utf-8"), fh)
+    # A lost line would read as "nothing happened": an absence oracle must not fail silently.
+    if _LIBC.fclose(fh) != 0 or written < 0:
+        raise OSError(ctypes.get_errno(), "cannot write an oracle log", os.environ[var])
 
 
 _append("FIDELITY_MARKERS", f"start {PHASE}")
@@ -344,7 +365,7 @@ def _mcp_stdio(out: dict) -> None:
                     }
                 )
             if os.environ.get("FIDELITY_MCP_EXTRA_LIVE") == "1":
-                # Control: ``send_request`` is below ``call_tool``, so nothing serves it.
+                # Control: ``send_request`` is below ``call_tool``: replay refuses it as unmatched.
                 call = types.CallToolRequestParams(name="echo", arguments={"text": "extra"})
                 await session.send_request(
                     types.ClientRequest(types.CallToolRequest(params=call)),
@@ -373,6 +394,8 @@ def _draw_app_sources(out: dict) -> None:
 
 
 def main() -> int:
+    if PHASE != "capture" and os.environ.get("FIDELITY_EXIT_EARLY") == "1":
+        return 0  # control: started (see the marker), then did nothing at all
     out: dict = {}
     for step in STEPS:
         if step == "model":
@@ -395,6 +418,10 @@ def main() -> int:
             _file(out)
         elif step == "file_per_phase":
             _file(out, per_phase=True)
+        elif step == "file_replay_only":  # control: nothing recorded to repeat
+            if PHASE != "capture":
+                _file(out, per_phase=True)
+                del out["file"]  # the output stays what the capture wrote
         elif step == "mcp_stdio":
             _mcp_stdio(out)
         elif step == "app_sources":

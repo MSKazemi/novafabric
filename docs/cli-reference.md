@@ -980,7 +980,7 @@ nova collector rebuild --target ./rebuilt --stream NOVA_EVIDENCE \
 Options:
 - `--target DIR` — directory to materialize per-run JSONL partitions into (required)
 - `--nats-url URL` — broker (default: `$NOVA_NATS_URL` or `nats://localhost:4222`)
-- `--stream NAME` — JetStream stream (default: `$NOVA_NATS_STREAM` or `NOVA_EVIDENCE`, the stream `novafabric-spool-forwarder` creates)
+- `--stream NAME` — JetStream stream (default: `$NOVA_NATS_STREAM` or `NOVA_EVIDENCE`, the stream `novafabric-spool-forwarder` publishes to)
 - `--subject FILTER` — subject filter (default: `$NOVA_NATS_SUBJECT` or `nova.evidence.>`)
 - `--report PATH` — write the `RebuildReport` JSON (per-run sha256 digests, order flags)
 
@@ -1523,7 +1523,7 @@ Options:
 - **Policy gate.** Any of the three write-permitting rungs (`--allow-mutating`, `--allow-external-side-effects`, `--allow-unknown-mutation`), alone or combined, triggers the audited `replay_mutating` policy check before the replay starts, in every mode and with `--dry-run`. A deny, or a policy-engine error, refuses the replay before anything runs. `--allow-readonly` and no flag are not gated. *Since v0.106.0:* up to v0.105.0 only `--allow-mutating` triggered the check.
 - The four rungs drive the `--dry-run` report. In a `mocked` replay they gate the intercepted tool surfaces (MCP `call_tool`, `record.tool`, Google ADK tools through the tool plugin, and OpenAI Agents function tools and LangChain tools through their `wrap_tools`) in two places only — ADR-0306, experimental: under `--permissive` an unmatched call runs live only if its class is permitted (`none` always is; a `record.tool` call uses its declared class, an ADK tool the class `make_tool_plugin` declares, an Agents SDK or LangChain tool the class its `wrap_tools` declares, a LangChain or Agents SDK tool not passed through `wrap_tools` `unknown`), and a `replay.yaml` `allow: true` override re-executes a tool only if its class is permitted. They never stop a tool replay does not intercept.
 - `--permissive` — `mocked` mode only (ADR-0300): do **not** fail on divergence. A model call with no recorded response gets an empty reply with a warning (the pre-ADR-0300 behaviour), unsupported model surfaces run **live**, an unmatched MCP, `record.tool`, ADK, Agents SDK or LangChain tool call runs live only if a ladder flag permits its mutation class — `--allow-unknown-mutation` for MCP, the declared class for `record.tool`, ADK, Agents SDK and LangChain tools — and never when `replay.yaml` says `allow: false` (otherwise it is refused and counted in `replay_contract.tool_calls_refused`), and unconsumed recordings are only reported. *Changed in v0.105.0 (ADR-0306 Q3):* `--permissive` alone used to run every unmatched MCP call live. Every divergence is still recorded in `replay_result.yaml` (`divergence_reason`, `replay_contract.divergences`) and `--permissive` is listed in `policy_flags_used`. Exit 1 with any other mode.
-- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, the end state of the files the recorded run wrote and the call sequence, with no divergence and no live call that replay can observe; raw stdout and stderr bytes are advisory), and exit `0` when it is — also for a faithful replay of a run that failed at capture. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
+- `--require-faithful` — `mocked` mode only, **experimental** (ADR-0321): exit `4` unless the replay's `fidelity.verdict` is `faithful` (it replays the recorded exit code, stdout — RFC 4122 UUIDs masked —, every file effect of the recorded run and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process replay observed, with something beyond the exit code compared — see [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope); raw stdout and stderr bytes are advisory; anything required that was not compared, such as a file a served tool wrote or a capsule with no file-effects record, is `not_compared`), and exit `0` when it is — also for a faithful replay of a run that failed at capture. It replaces the replay's own exit code; a replay refused before it ran keeps its refusal code. Exit 1 with any other mode.
 - `--hermetic` — `mocked` mode only, **experimental**, Linux (ADR-0322, new in v0.109.0): run the replayed process tree in a sandbox with no network beyond its own loopback (host loopback services included), a read-only host filesystem, and only the working directory (the workload's outputs reach the host) and the replay result directory writable; served model/tool calls still work. Two backends, chosen by preflight: bubblewrap (`bwrap`: a private network namespace; `/run`, `/tmp`, `/var/tmp` and `$XDG_RUNTIME_DIR` masked) and, where unprivileged user namespaces are restricted (stock Ubuntu 24.04), Landlock + seccomp (Linux >= 6.7, Landlock ABI >= 4: every TCP connect/bind denied, loopback included; UDP, raw, MPTCP and Unix socket creation denied; host `/tmp` and `/run` stay readable; `TMPDIR` points into the replay's temp dir). The result carries a `hermetic` block naming the `mechanism` and what it does (`enforced`) and does not (`not_enforced`) enforce, and the summary a `hermetic:` line. If no backend can be set up (not Linux, no `bwrap` or its namespaces denied and no usable Landlock, or the working directory is `/`, a masked directory or under `/run`) the replay is refused before anything runs: `error.type: HermeticUnavailable` with the failed `check` (`no-backend` lists every `attempts` entry), exit `5`, also under `--dry-run`. Blocked attempts are not counted from outside the process yet (`counting: none`). See [Hermetic replay](architecture/replay-modes.md#hermetic-replay---hermetic-experimental-adr-0322). Exit 1 with any other mode.
 - `--hermetic-backend auto|bwrap|landlock` — with `--hermetic` only, **experimental** (ADR-0322 amendment, new in v0.109.0): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only backend tried, refused with exit `5` if unavailable. A named backend appears in `policy_flags_used` as `--hermetic-backend=<name>`. Exit 1 without `--hermetic`.
 - `--output-dir, -o PATH` — base directory for replay output (default: `$NOVAFABRIC_HOME/replays/`, the directory `nova init` creates; up to v0.106.0 it was `./.novafabric/replays/` under the current directory)
@@ -1678,17 +1678,36 @@ exit 3, also under `--dry-run`); `--permissive` starts and reports an
 **Fidelity verdict** (`mocked`, experimental, ADR-0321). `status` keeps its meaning — how
 the replayed process ended. `fidelity.verdict` says whether the replay reproduced the
 recorded run: `faithful` (exit code, stdout digest after the declared `volatile-ids/1`
-rule set — RFC 4122 UUIDs masked, nothing else —, the end state of every file the
-recorded workload wrote, model and tool call sequence all equal — the raw stdout and
+rule set — RFC 4122 UUIDs masked, nothing else —, every file effect of the
+recorded workload, model and tool call sequence all equal — the raw stdout and
 stderr digests are compared but advisory, never in the verdict; no divergence; no live or
 unintercepted call that replay can observe), `diverged` (the differing checks are named, and the files that
 differ), `failed` (refused, timed out, not launched, dispatcher not installed) or
-`not_compared` (the capsule did not record the exit code or output streams, or its file-effects
-record is present but unusable — never `faithful` by default). A capsule with no file-effects
-record (older capsules, non-Python workloads, container and batch runners) is judged on the
-other checks and lists `file_effects` in `fidelity.unchecked`; `nova replay` says the verdict
-does not cover files the run wrote. A faithful replay of a run that failed is
-`status: failure`, `fidelity.verdict: faithful`.
+`not_compared` (a required comparison could not be made — never `faithful` by default). `faithful`
+needs positive evidence (experimental): the capsule's command is a Python interpreter or a script
+whose `#!` line names one, not started with `-I`, `-E` or `-S` (a shell, `env` or `uv run` wrapper is
+not recognised); that process reported its observers installed (`observation` check); and recorded
+stdout, the content of a file written again or a served call was compared (`outcome_evidence`
+check; stderr does not count). A zero count of live calls is never enough by itself.
+**An unchecked required comparison never passes:** every file the recorded run wrote, renamed or
+removed must be compared (or the complete record must list none). The verdict is `not_compared`
+when the capsule has no usable file-effects record (captured by an older release or an SDK adapter,
+a non-Python workload, a container or batch runner), when a served tool had written a file (the tool
+does not run, so the write is not repeated), when the replay did not repeat a recorded write, rename
+or removal or left a recorded file unchanged, when the run wrote a file and then deleted it, or when
+an observed Python process forked or started a program that does not report its file writes
+(a shell, a compiled launcher such as `mpirun` or `srun`, `python -I`). The system's own
+`uname` (plain flags, no operand, started with `subprocess.Popen` without a `preexec_fn`, no
+`LD_*` variable in the environment, which on Linux is read as the C library holds it and elsewhere
+needs an explicit `env`), which `platform.platform()` runs once per process, does not count. Forked children and
+programs the replay cannot show to report in are current limitations, not planned work, so Linux
+`multiprocessing` workers and `mpirun` or `srun` launches are likely to read `not_compared`. Files
+a compiled library writes inside an observed Python process leave no record: they do not make the
+verdict `not_compared`, and `faithful` does not cover them.
+Nothing is excluded for its name or for being deleted; the four documented rules that do exclude a
+path are listed in the result. The replay itself runs as before; only `--require-faithful` changes the exit code. See
+[what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope).
+A faithful replay of a run that failed is `status: failure`, `fidelity.verdict: faithful`.
 `faithful` does not mean the same prompts were sent: responses are served by
 position. The advisory `model_request_content` check and a `warning:` line report
 model requests whose model or messages differ from the recording (experimental;
@@ -1724,6 +1743,7 @@ Output is written to `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
   network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, direct _socket use or DNS lookups
   fidelity: faithful
+    scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs; not proof that nothing else ran or was contacted
 ```
 
 ---
@@ -3690,28 +3710,31 @@ Run OWASP Top 10 for LLM (2025) evidence checks against a captured capsule.
 nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json
 nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json > assurance.json
+nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --require LLM02,LLM05
 ```
 
-Performs 10 deterministic checks against capsule artifacts:
+Performs 10 deterministic checks against capsule artifacts, and compares a sealed capsule's evidence digests with its files:
 
 | Check | OWASP Category | What is verified |
 |---|---|---|
-| LLM01 | Prompt Injection | nothing: always SKIP (not assessed), because `nova assure` reads no prompt injection assessment from a capsule |
+| LLM01 | Prompt Injection | recorded attempts in `facets.safety.injection` and `.jailbreak`: FAIL for an allowed injection or an allowed `confirmed` jailbreak, WARN for an allowed jailbreak that is `suspected` or has no verdict, otherwise SKIP. Never PASS |
 | LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); FAIL when `redaction-proof.json` is absent, unusable, not this run's (`capsule_run_id` differs from `run_id`), or does not list its scanned files with none skipped |
 | LLM03 | Supply Chain | a non-empty `env.lock` + `novafabric_version` recorded |
 | LLM04 | Data/Model Poisoning | the sum of `gen_ai.usage.input_tokens` over the model calls < 100,000 |
 | LLM05 | Improper Output Handling | `tool-calls.jsonl` holds a record with a `tool_call_id` for every call `tool_call_count` records |
 | LLM06 | Excessive Agency | tool/model call ratio < 10 (warn) / < 50 (fail) |
 | LLM07 | System Prompt Leakage | no response reproduces a recorded system (or developer) message of 40+ characters, whitespace-normalised; SKIP when no system message is recorded, or a call with one records no reply (tool-call arguments are not compared) |
-| LLM08 | Vector/Embedding Weakness | a non-empty `replay.yaml` policy is recorded; retrieval itself is not checked |
-| LLM09 | Misinformation | `trace.jsonl` has ≥1 record with a string `span_id` |
+| LLM08 | Vector/Embedding Weakness | nothing about retrieval or embeddings: SKIP when a non-empty `replay.yaml` is recorded, FAIL when it is missing. Never PASS |
+| LLM09 | Misinformation | no output is checked for correctness: SKIP when `trace.jsonl` has ≥1 record with a string `span_id`, FAIL when it does not. Never PASS |
 | LLM10 | Unbounded Consumption | `duration_ms` < 1,800,000 (warn) / < 3,600,000 (fail) |
 
 Releases up to v0.107.0 read LLM02, LLM04 and LLM07 from fields no capsule carries (`secrets_found`, `tokens.input`, a `level: DEBUG` record with a `system_prompt` key), so the three passed for every capsule.
 
-Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 is now SKIP for every capsule. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
+Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 no longer reads the proof. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
 
-SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. They are listed in `not_assessed` (JSON) and on the `Not assessed:` line of the text report.
+SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. They are listed in `not_assessed` (JSON), on the `Not assessed:` line of the text report, and on the `Overall:` line itself: a PASS with gaps reads `PASS for 7 of 10 checks; not assessed: LLM01, LLM08, LLM09`. Because LLM01, LLM08 and LLM09 never pass, every report has at least those gaps unless one of them fails or warns.
+
+**LLM01 records.** A record states what a detector reported and what the guardrail did with the attempt (ADR-0145). The result names that detector; it does not say the detector was right or that the attack worked. A blocked or rewritten attempt, a `benign` jailbreak verdict, a record with no disposition and no record at all are SKIP: none of them shows that no attack got through.
 
 **No PASS without usable evidence.** A check that cannot use what it reads does not pass:
 
@@ -3732,15 +3755,40 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | Kind of evidence | What `nova assure` does with it |
 |---|---|
 | Secret redaction (`redaction-proof.json`) | LLM02 only. It says nothing about prompt injection |
-| Detector observations and recorded attack attempts (`facets.safety`) | Not read |
+| Recorded attack attempts (`facets.safety.injection`, `.jailbreak`) | LLM01 only. An allowed attempt is FAIL or WARN; anything else never becomes PASS |
+| Other detector observations (`facets.safety.decisions`) | Not read |
 | Authorization and enforcement decisions | Not read. A recorded decision is not proof that it was enforced |
-| Unknown: nothing in the capsule assesses it (always the case for LLM01) | SKIP, listed in `not_assessed`, never counted as a pass |
-| Integrity: seal, signature, file digests | Not checked. Run [`nova verify`](#nova-verify-capsule); a PASS from `nova assure` on an edited capsule means nothing |
+| Unknown: nothing in the capsule assesses it | SKIP, listed in `not_assessed`, never counted as a pass |
+| Evidence digests of a sealed capsule | Compared with the files and the manifest (see **Integrity** below) |
+| Seal signature, signer identity, timestamp, transparency log | **Not checked.** Run [`nova verify`](#nova-verify-capsule) |
+
+**Integrity.** The report's `integrity` field (the `Integrity:` line of the text report) is:
+
+| `integrity` | Meaning | Effect |
+|---|---|---|
+| `digests_match` | every file the seal names has its sealed digest, and `capsule.yaml` matches the signed payload's fields | none |
+| `unsealed` | there is no `.seal`; no seal is required | none |
+| `no_digests` | the seal records no evidence digests (as older releases did); files were not compared | none |
+| `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
+| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope | FAIL, exit `1` |
+
+A match is **not** proof that the capsule is authentic: whoever can edit the files can also rewrite the digests inside `.seal/manifest.dsse`, which only signature verification detects. Files derived after sealing (such as a C2PA manifest) do not count as a mismatch. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
+
+Removing `.seal` leaves an `unsealed` capsule, which can PASS: `nova assure` does not require a seal, and `--require` cannot demand one. A PASS on an unsealed capsule says nothing about whether it was edited.
+
+**Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
+
+```bash
+nova assure <capsule> --require LLM02,LLM05 --require LLM10
+```
+
+A required check that is FAIL, WARN, SKIP or absent makes the command exit `1` and prints `Required but not PASS: ...`. It does not change any check status or the overall status. An id that is not `LLM01` to `LLM10` exits `2` before anything is read. LLM01, LLM08 and LLM09 can never be PASS, so requiring one always exits `1`. The JSON report adds `required` and `required_not_passed`.
 
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
+- `--require IDS` — comma-separated check ids that must be PASS. Repeatable.
 
-Exit codes: `0` = all PASS/WARN/SKIP, `1` = any FAIL, `2` = capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
+Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check or the digest comparison) or an unmet `--require`, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
 
 ---
 
@@ -4003,6 +4051,12 @@ local ed25519 key; optionally publishes the DSSE envelope to a Rekor transparenc
 when `--sigstore` and `NOVA_REKOR_URL` are both set. The ZIP holds
 a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-toto DSSE attestations, and a `manifest.json` with a SHA-256 for every file plus the verification recipe ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
+A capsule whose `.seal/` is present and **fails verification** is refused: exit `2`, no file
+is written. An unsealed capsule, or one whose seal verifies, is exported. `nova verify` on a
+bundle checks the bundle's signatures, **not** the seal inside the capsule copy, so for a
+bundle you received, unzip it and also run `nova verify` on the directory under
+`run-capsule/` (bundles built by earlier releases were not refused at export).
+
 ```bash
 nova export-evidence <capsule> --key ~/.novafabric/keys/signing_key.pem --output evidence.zip   # the key `nova init` wrote
 nova export-evidence <capsule> --key key.pem --output e.zip --allow-unsafe-skips
@@ -4189,13 +4243,23 @@ checks that sealed bytes are unchanged; it does not check completeness.
 Options:
 - `--key PATH` — unencrypted PEM-encoded ed25519 private key; when given, output is a DSSE-signed in-toto envelope (predicate types `novafabric.io/{completeness,criterion-binding,reperformance}/v0`). `attest-replay` always requires it. A passphrase-protected key is refused with exit 1 and a "passphrase-protected" message, as is every other command's `--key`; there is no passphrase option.
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).
-- `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict (`exact`/`semantic-match`/`mismatch`) is recorded separately from the mode. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it attests whether the recorded run meets the exact-replay preconditions (`exact_eligible`). An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
-- `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` ∈ `BIT_EXACT`/`BOUNDED_EQUIVALENT`/`NON_DETERMINISTIC` is derived honestly from the capsule's recorded pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`): a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) or a non-`exact` verdict downgrades to `NON_DETERMINISTIC` with the reasons recorded — hosted models without a digest and pinned seed never classify `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`.
+- `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
+- `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`.
 - `--anchor` — (experimental, ADR-0094 A) append the attestation digest to `<capsule>/attestations.jsonl` and seal it via the accountability-ledger path (per-stream sidecar hash chains + a signed checkpoint with a local finalize anchor), making the attestation tamper-evident. Verify with `nova ledger verify`. Existing `.jsonl` evidence streams are never modified.
 - `--output, -o PATH` — output file.
 - `--output-dir PATH` — `attest-replay` only: base directory for the replay it performs (default: `$NOVAFABRIC_HOME/replays`).
 
-Without `--certify`/`--anchor`, `attest-replay` behavior is unchanged (including exit 2 on mismatch).
+`--certify` and `--anchor` add output; the verdict and the exit code (2 on `mismatch`, which includes a `mocked` replay whose fidelity comparison diverged) follow the rules above. A verifier that does not know a `match` value or an optional field of these records (`not-compared`, `fidelity`, `comparison`) should read it as "no comparison was recorded", not as a match.
+
+**Where a replay claim is checked today.** The signer (`attest_replay`, `sign_reperformance`) and the
+verdict classifier (`verdict_for`) refuse a `match` or a determinism class the recorded comparison
+does not back; the safety-case compiler counts a replay attestation only under the same rule, and
+`nova safety-case verify` re-judges a stored claim by that rule from the attestation file's content
+(it does not check the attestation's signature; the compiler does, with `--replay-pubkey`); the policy engine used when no `opa` is installed denies the
+`replay_attestation` action; and `/api/policy/check` refuses verification facts typed into the
+request for it (422). The packaged `replay_attestation` Rego gate, its input builder
+(`build_replay_gate_input`) and the maker-checker approval exception it reports are **planned**: they
+exist as a library policy with tests, and no CLI command or server route calls them.
 
 A signed `bind --key` statement's subject is the digest of `capsule.yaml`. With no
 `capsule.yaml` nothing is signed ("capsule.yaml missing: nothing to bind"), never a digest
@@ -5992,7 +6056,7 @@ scheduled for v0.26.x), or **future** (ADR accepted, implementation not yet sche
 | `nova aibom status` | AI-SBOM coverage: the date CRA SBOM duties apply (2027-12-11), format, per-capsule coverage | v0.35.0 |
 | `nova aibom generate [--all] [--force]` | Per-deployment automation: generate/refresh `aibom.json` for one or all capsules | v0.45.0 |
 | `nova export-nist-rmf <capsule_dir>` | NIST AI RMF 1.0 quantitative risk report (cap-009) | v0.25.1 |
-| `nova assure <capsule_dir>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure (E-10) | v0.25.1 |
+| `nova assure <capsule_dir>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure or an unmet `--require` (E-10) | v0.25.1 |
 | `nova mcp scan <manifest>` | OWASP LLM supply-chain risk scanner for MCP manifests (E-9) | v0.25.1 |
 
 #### Signing intent (FDA 21 CFR Part 11 §11.50)
@@ -6233,7 +6297,10 @@ one, the sealed capsule root — under one `bound_root`. Components not supplied
 declared incompleteness. When the receipt and the science facet both record a capsule root, the
 two must be equal (`capsule_root_matches`); when either records none, it is not compared.
 Record-only: nothing is re-executed and `reproducible_in_fact` is
-always `null`.
+always `null`. The `determinism_class` is **declared by the operator, not measured**: a receipt
+stores it as `determinism_basis: declared` (optional; receipts stored before the field read and
+verify unchanged), `verify` reports `determinism_basis` and `determinism_measured: false`, and a
+verified receipt shows the recorded digests are intact, not that the run reproduces.
 
 ```bash
 nova science receipt build --capsule 01HX... --env sha256:<hex> --data sha256:<hex> \
@@ -6242,7 +6309,7 @@ nova science receipt verify --capsule 01HX... [--strict] [--json]
 ```
 
 `build` options: `--env`, `--data`, `--code`, `--workflow` (each `sha256:<64 hex>`), `--seed INT`
-(repeatable, ordered), `--determinism bitwise|statistical|nondeterministic|undeclared`,
+(repeatable, ordered), `--determinism bitwise|statistical|nondeterministic|undeclared` (your own declaration; never checked),
 `--write` (persist into `capsule.yaml` under `facets.science_provenance.reproducibility_receipt`;
 atomic replace, symlinked `capsule.yaml` refused), `--force-unseal` (with `--write`: rewrite a
 NovaSeal-sealed capsule — refused with exit `2` otherwise — and warn that its seal no longer
@@ -10236,7 +10303,7 @@ failed).
 | `NOVAFABRIC_OFFLINE_KEY_PATH` | server: unset; `issue-token`: `$NOVAFABRIC_HOME/keys/offline-key.pem` | The offline-token keypair, named by either file: the private key (`issue-token`, service accounts) or its `.pub` (enough for the server to verify). A `.pub` path signs with its private sibling. **The server accepts offline tokens only when this is set** — unset, every offline token is rejected. Environment only (ignored in `server.yaml`). |
 | `NOVA_ADMIN_TOKEN` | — | Bearer token with admin role, used by `nova server flush-jwks-cache` |
 | `NOVAFABRIC_CLUSTER_ID` | — | Cluster identifier for collector and HPC hub binaries |
-| `NOVAFABRIC_HUB_ADDRESS` | — | NATS hub address (e.g. `nats://hub:4222`) for HPC hub binary |
+| `NOVAFABRIC_HUB_ADDRESS` | — | NATS hub address (e.g. `tls://hub:7422`, the leaf node listener of the shipped hub config) for HPC hub binary |
 | `NOVASEAL_KMS_ENDPOINT` | — | NovaSeal KMS endpoint URL for collector batch signing |
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
 | `NOVAFABRIC_ENV` | — | Set to `production` to block LocalWAL key usage |
@@ -10245,6 +10312,10 @@ failed).
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
 | `NOVAFABRIC_SPOOL_SUBJECT` | `nova.evidence` | JetStream subject prefix for the spool forwarder; per-run subject is `<prefix>.<run_id>` |
+| `NOVAFABRIC_SPOOL_HUB_DOMAIN` | `nova-hub` | JetStream domain an acknowledgement must name before the spool forwarder drops the event (`--hub-domain`); empty turns the check off |
+| `NOVAFABRIC_SPOOL_NATS_CA` | — | PEM file the spool forwarder verifies the NATS server's certificate against (`--nats-ca`); unset uses the system's CA certificates |
+| `NOVA_LEAF_PASSWORD` | — | Password local clients give the NATS leaf node on a compute node, read by nats-server and required by the collector's leaf (at least 32 letters, digits, `-`, `_`, starting with a letter) |
+| `NOVAFABRIC_SPOOL_CREATE_STREAM` | — | `1` makes the spool forwarder create or update its stream on the server it connects to (`--create-stream`); never on a leaf node |
 | `NOVA_BYPASS_NOTIFY_FILE` | — | Path to JSONL file for maker-checker bypass notifications; a failure is logged and audited (`seal.bypass.notify`), never blocking |
 | `NOVA_BYPASS_NOTIFY_WEBHOOK` | — | HTTP(S) URL for maker-checker bypass webhook notifications (5 s total deadline); a failure is logged and audited (`seal.bypass.notify`), never blocking |
 | `NOVA_EVENTS_LOG` | — | Path of the local append-only lifecycle-event log (`events.jsonl`); enables the file sink (ADR-0137, experimental) |
@@ -10255,9 +10326,10 @@ failed).
 | `NOVA_EVENTS_SIGN_SECRET` | — | HMAC-SHA256 shared secret; enables lifecycle-event signing. Never written to config, the log, or any payload (ADR-0137) |
 | `NOVA_EVENTS_SIGN_KEYID` | `default` | Key identifier recorded in the lifecycle-event `signature.keyid` (ADR-0137) |
 | `NOVA_INTEGRATION` | `0` | Set to `1` to enable integration-gated tests (metadata scale, JanusGraph) (v0.24.0) |
-| `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. **future design:** the Go leaf-node code reads any non-empty value as "use the spool as the NATS leaf store", but no shipped binary runs that code. `deploy/hpc/leaf-node.conf.tmpl` (with its 1 GB JetStream bound) is a reference config nothing renders; the Go leaf's built-in config sets no bound |
+| `NOVAFABRIC_HPC_STORAGE` | — | Set to `lustre` (with `LUSTRE_SPOOL_PATH`) for the Slurm Prolog/Epilog to put the per-job spool on Lustre; any other value is ignored by them. Neither the Go leaf node nor `deploy/hpc/leaf-node.conf.tmpl` keeps a JetStream store: events wait in the spool until the hub acknowledges them |
 | `NOVAFABRIC_EPILOG_FLUSH_TIMEOUT` | `50` | Wall-clock seconds the Slurm Epilog's stream-info request may take; with the 5 s leaf stop it must stay below Slurm's `EpilogTimeout` (or `PrologEpilogTimeout`). Nothing is flushed |
-| `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
+| `NOVA_NATS_URL` | — | NATS server URL for `NATSJetStreamConsumer` (Evidence Fabric Tier 2); e.g. `nats://nats:4222`. The bundled Compose stack's NATS asks clients on port 4222 for a password (its monitoring port 8222 does not): `nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222`. Requires `pip install novafabric[nats]` (v0.29.0) |
+| `NOVA_NATS_PASSWORD` | — | Read by the bundled Compose stack, not by `nova`: the password of the `nova` user of its NATS service (`prod` profile). `python3 scripts/compose_bootstrap.py` writes it into `deploy/docker/.env`; `docker compose` stops without it |
 | `NOVA_NATS_STREAM` | `NOVA_EVIDENCE` | NATS JetStream stream name for the Evidence Fabric consumer and `nova collector rebuild`; matches the spool forwarder's default stream (v0.29.0). Changed in v0.110.0: the default was `nova-evidence` up to v0.109.0, see CHANGELOG `[0.110.0]` |
 | `NOVA_NATS_SUBJECT` | `nova.evidence.>` | NATS subject filter for Evidence Fabric consumer (v0.29.0) |
 | `NOVA_NATS_CONSUMER` | `nova-evidence-consumer` | NATS durable consumer name for Evidence Fabric consumer (v0.29.0) |
@@ -13024,8 +13096,9 @@ digest chain stays intact.
 Not captured: `batch` / `abatch`, `stream_events` / `astream_events`, and every other
 graph method pass straight through with no capsule. Because the capsule opens on the
 `stream()` call, consume one stream before creating the next: overlapping captures share
-the process's wire hooks, and each capsule's `metadata.wire_capture` (ADR-0224) records
-whether its wire stream is complete. `capture_node_capsules=` is reserved for
+the process's wire hooks. Each capsule's `metadata.wire_capture` (ADR-0224) records whether
+it overlapped another, and `capture-health.json` counts the calls that could not be given to
+one capture. `capture_node_capsules=` is reserved for
 per-node child capsules and does nothing today.
 
 Optional: `run_name=` (defaults to `langgraph-run`), `data_dir=`.
@@ -13456,7 +13529,7 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 | Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number, or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
 | Completeness (`completeness.json`) | it parses and reports no dropped events | dropped events → CONTESTED (the counts are in the reason); not a completeness assertion → UNKNOWN |
 | Seal | the capsule's `.seal/` verifies (signature, content binding, capsule id) | a `.seal/` that does not verify → CONTESTED; a file named `seal-bundle.json` or `seal.json` is not a seal |
-| Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and `match` is `exact` (deductive) or `semantic-match` (inductive) | unsigned or no trusted key → UNKNOWN; another capsule state, an empty-input capsule digest, or `mismatch` → CONTESTED |
+| Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example Annex IV item 13) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |
 
 Releases up to v0.107.0 decided these from the files' existence: an eval whose interval lay
 wholly below the threshold, a completeness assertion reporting dropped events, any parseable
@@ -13486,9 +13559,20 @@ Re-verify a safety case against the capsule it was built from:
   its strategy, and an unknown `template_id` fails.
 - **subject** — `subject.capsule_hash` must be the SHA-256 of the capsule's `capsule.yaml` now,
   and a capsule directory named by a run ULID must be among `subject.run_ids` (exit `6`).
+- **replay claims** — a claim stored SUPPORTED on a replay attestation is re-judged from the
+  attestation file with the rule the compiler uses (a measured, bound comparison for an
+  equivalence claim; an exact-mode attestation also meets an eligibility claim). No key is
+  needed, and the attestation's signature is **not** checked here: it is checked when the case
+  is compiled (`--replay-pubkey`), and the file's digest is re-checked above. A case compiled
+  before that rule can hold one the file does not back; it is
+  reported as **stale**, not tampered: the case is intact and should be rebuilt (exit `7`).
 
 Releases up to v0.107.0 checked none of the subject, accepted dangling references, and hashed
 any path the case named, so a case built for one capsule verified against another.
+
+Exit `7` is not a verification failure of the case's integrity: the hash, artifacts, references
+and subject all verify, and the finding names the claim and why its attestation no longer backs
+it. Rebuild with `nova safety-case build`.
 
 Exit `1` means the capsule or the case file could not be used: missing, not a regular file (a
 directory or FIFO is refused before it is opened), unreadable, not UTF-8, not JSON, or not a
@@ -13505,12 +13589,26 @@ Render a safety case as JSON, Markdown, or a regulatory safety-case document
 ADR-0095) binds to the same 15 EU AI Act Annex IV element ids as
 `compliance/export/annex_iv_mapping.yaml`; `nist-rmf` renders the NIST AI RMF view.
 Honesty is structural: a CONTESTED claim renders its reason, an UNSUPPORTED claim is never
-laundered to "compliant", and a not-quantified residual risk is never fabricated.
+laundered to "compliant", and a not-quantified residual risk is never fabricated. A case
+compiled before replay claims were checked against a comparison (its `created_by` carries no
+`replay_rules`) is read as not re-checked: every format, `json` included, shows a claim it holds
+as SUPPORTED on a replay attestation, and the claims that rest on it, as UNKNOWN with a "stale"
+note, and a notice goes to stderr. The `json` export names them in `stale_replay_claims`, carries
+`"presentation": "stale-replay-claims-withdrawn"` and a `case_hash` over what it shows (it
+verifies as a case of its own). `--stored` (json only) gives the record as compiled, marked
+`"presentation": "stored-not-a-statement-of-support"`. A withdrawn export keeps the original
+`case_id` but has a different `case_hash`, so index exported cases by `case_hash`, not by
+`case_id`. An export cannot see the capsule, so an earlier case whose replay claim is still backed (an exact-mode eligibility claim)
+also shows as stale until it is rebuilt: run `nova safety-case verify` with the capsule to see
+which claims are affected, then `nova safety-case build` again. An export does not check
+`case_hash` or the stamp; `verify` is the check. A signed case envelope made earlier cannot be
+re-judged: recompile and re-sign.
 
 ```bash
 nova safety-case export case.json --format markdown
 nova safety-case export case.json --format annex-iv --output annex-iv.md
 nova safety-case export case.json --format nist-rmf --output nist-rmf.md
+nova safety-case export case.json --format json --stored --output stored.json
 ```
 
 ### nova evidence bind-custody

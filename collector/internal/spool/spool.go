@@ -20,8 +20,10 @@ package spool
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -139,6 +141,12 @@ func NewSpool(dir string, maxBytes int64, metrics SpoolMetrics) (*Spool, error) 
 		if seq := seqFromPath(seg); seq >= seqNum {
 			seqNum = seq + 1
 		}
+	}
+
+	// Acknowledged segments are removed, so the files alone do not say how far the
+	// numbers went: never write at or below the checkpoint, which the reader skips.
+	if cp.HasAcked() && seqNum <= cp.LastAckSeq() {
+		seqNum = cp.LastAckSeq() + 1
 	}
 
 	// Find the first segment that has NOT been fully acknowledged.
@@ -271,11 +279,14 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 
 		events, newOffset, err := readSegmentEvents(segPath, s.readOffset)
 		if err != nil {
-			if s.metrics != nil {
-				s.metrics.IncDroppedSegments() // events in it are never forwarded: count the loss
+			err = s.handleUnreadableLocked(segPath, err)
+			if err == nil {
+				continue
 			}
-			s.setAsideLocked(segPath, err)
-			continue
+			if len(results) > 0 {
+				break // deliver what came before it; the next call reports the failure
+			}
+			return nil, err
 		}
 
 		// How many events can we still fit in this batch?
@@ -305,86 +316,56 @@ func (s *Spool) ReadBatch(maxEvents int) ([][]byte, error) {
 
 // unreadableSuffix ends the name of a segment the reader set aside. It does not end in
 // ".jsonl", so no reader, writer or eviction treats the file as a segment; its bytes do
-// count toward the spool's size bound (totalSpoolBytes).
+// count toward the spool's size bound (totalSpoolBytes), which is what limits how many
+// there can be. Nothing deletes one: it holds events the destination never stored.
 const unreadableSuffix = ".unreadable"
 
-// maxSetAside is how many set-aside files the spool keeps. A recurring read error would
-// otherwise move segments aside without end while writers refill the freed budget.
-const maxSetAside = 16
-
-// setAsideLocked takes the unreadable segment at readIdx out of the read list and renames
-// it to <segment>.<unix-nanos>.unreadable. Only the maxSetAside limit deletes it
-// (pruneSetAsideLocked), and that deletion is logged as an error.
+// handleUnreadableLocked deals with the segment at readIdx that could not be read. A nil
+// result means the segment is out of the read list and the caller may go on. Caller holds
+// s.mu.
 //
-// It used to be skipped in memory only, and the next Commit then unlinked it with the
-// acknowledged segments (it sat before readIdx at or below the checkpoint), as did the first
-// Commit after a restart. A transient open or read error, or a segment in a format this
-// reader does not know, destroyed an event that was never forwarded. The file now stays
-// for an operator to inspect. Removing it from the list keeps the rescan floor below its
-// sequence, so a writer that reuses the freed name is still read.
-//
-// If the rename fails the segment is skipped in memory only, as before. Caller holds s.mu.
-func (s *Spool) setAsideLocked(segPath string, readErr error) {
-	s.readOffset = 0
-	kept := fmt.Sprintf("%s.%d%s", segPath, time.Now().UnixNano(), unreadableSuffix)
-	if err := os.Rename(segPath, kept); err != nil {
-		slog.Warn("spool: skipping unreadable segment; it could not be set aside",
-			"path", segPath, "error", readErr, "rename_error", err)
-		s.readIdx++
-		return
+// Only a segment whose content this reader cannot take (a header it does not know, a line
+// over MaxEventBytes) is set aside: reading it again would not help. An error from opening
+// or reading the file (permissions, a failing disk) says nothing about the content, so the
+// file stays a segment, the checkpoint does not pass it, and the error is returned.
+func (s *Spool) handleUnreadableLocked(segPath string, readErr error) error {
+	var ioErr *fs.PathError
+	if errors.As(readErr, &ioErr) && !errors.Is(readErr, fs.ErrNotExist) {
+		return fmt.Errorf("spool: segment %s cannot be read; it is kept, and nothing after it is read: %w",
+			segPath, readErr)
 	}
-	slog.Warn("spool: unreadable segment set aside, not forwarded",
-		"path", kept, "error", readErr)
-	s.readSegments = append(s.readSegments[:s.readIdx], s.readSegments[s.readIdx+1:]...)
-	s.pruneSetAsideLocked()
+	if err := s.setAsideLocked(segPath, readErr); err != nil {
+		return err
+	}
+	if s.metrics != nil {
+		s.metrics.IncDroppedSegments() // its events are not forwarded: count it
+	}
+	return nil
 }
 
-// pruneSetAsideLocked deletes the oldest set-aside files (by the unix-nanos in their name)
-// until at most maxSetAside remain. Each deletion is logged at error level with the path,
-// so the loss is explicit. It is not counted again: the segment was already counted as
-// dropped when it was set aside. A listing error is logged; the next set-aside retries.
-// Caller holds s.mu.
-func (s *Spool) pruneSetAsideLocked() {
-	entries, err := os.ReadDir(s.dir)
-	if err != nil {
-		slog.Warn("spool: could not list set-aside segments", "dir", s.dir, "error", err)
-		return
+// setAsideLocked takes the segment at readIdx out of the read list and renames it to
+// <segment>.<unix-nanos>.unreadable, where it stays for an operator. Removing it from the
+// list keeps the rescan floor below its sequence, so a writer that reuses the freed name is
+// still read.
+//
+// A segment that cannot be renamed is not skipped: the next Commit of a later segment would
+// delete it with the acknowledged ones. The error is returned instead. A segment that has
+// already disappeared is only dropped from the list. Caller holds s.mu.
+func (s *Spool) setAsideLocked(segPath string, readErr error) error {
+	kept := fmt.Sprintf("%s.%d%s", segPath, time.Now().UnixNano(), unreadableSuffix)
+	switch err := os.Rename(segPath, kept); {
+	case err == nil:
+		slog.Warn("spool: unreadable segment set aside, not forwarded",
+			"path", kept, "error", readErr)
+	case errors.Is(err, fs.ErrNotExist):
+		slog.Warn("spool: segment disappeared before it was read", "path", segPath, "error", readErr)
+	default:
+		return fmt.Errorf("spool: segment %s is unreadable (%v) and cannot be set aside: %w",
+			segPath, readErr, err)
 	}
-	type setAsideFile struct {
-		name  string
-		nanos uint64
-	}
-	var files []setAsideFile
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasSuffix(name, unreadableSuffix) {
-			continue
-		}
-		stem := strings.TrimSuffix(name, unreadableSuffix)
-		var nanos uint64
-		if i := strings.LastIndexByte(stem, '.'); i >= 0 {
-			_, _ = fmt.Sscanf(stem[i+1:], "%d", &nanos)
-		}
-		files = append(files, setAsideFile{name: name, nanos: nanos})
-	}
-	if len(files) <= maxSetAside {
-		return
-	}
-	sort.Slice(files, func(i, j int) bool {
-		if files[i].nanos != files[j].nanos {
-			return files[i].nanos < files[j].nanos
-		}
-		return files[i].name < files[j].name
-	})
-	for _, f := range files[:len(files)-maxSetAside] {
-		path := filepath.Join(s.dir, f.name)
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			slog.Warn("spool: could not delete a set-aside segment over the limit", "path", path, "error", err)
-			continue
-		}
-		slog.Error("spool: deleted the oldest set-aside unreadable segment; its events are lost",
-			"path", path, "limit", maxSetAside)
-	}
+	s.readOffset = 0
+	s.readSegments = append(s.readSegments[:s.readIdx], s.readSegments[s.readIdx+1:]...)
+	return nil
 }
 
 // rescanLocked appends committed segments that appeared since the list was

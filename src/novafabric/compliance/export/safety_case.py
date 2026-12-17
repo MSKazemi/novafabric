@@ -46,6 +46,7 @@ from novafabric.safetycase.models import (
     ResidualRisk,
     SafetyCase,
 )
+from novafabric.safetycase.verifier import present_case, stored_case
 
 RenderFormat = Literal["markdown", "annex-iv", "nist-rmf", "json"]
 
@@ -55,14 +56,23 @@ _NIST_FUNCTIONS: tuple[str, ...] = ("GOVERN", "MAP", "MEASURE", "MANAGE")
 _UNGROUPED = "Ungrouped"
 
 
-def render_safety_case(case: SafetyCase, fmt: RenderFormat) -> str:
+def render_safety_case(case: SafetyCase, fmt: RenderFormat, *, stored: bool = False) -> str:
     """Render *case* into *fmt*; pure (string in, string out).
+
+    A claim a case holds as SUPPORTED on a replay attestation, in a case compiled before replay
+    claims were checked against a comparison, is shown UNKNOWN (with the claims resting on it)
+    in every format, and the ``json`` record names them in ``stale_replay_claims``. ``stored``
+    (``json`` only) gives the record as compiled instead, marked
+    ``"presentation": "stored-not-a-statement-of-support"``.
 
     Raises:
         ValueError: if *fmt* is not one of the four known formats.
     """
+    if stored and fmt != "json":
+        raise ValueError("the stored record is available in the json format only")
     if fmt == "json":
-        return _render_json(case)
+        return _render_json(stored_case(case) if stored else present_case(case))
+    case = present_case(case)
     if fmt == "markdown":
         return _render_markdown(case)
     if fmt == "annex-iv":

@@ -37,6 +37,7 @@ _ACTION_TO_PACKAGE: dict[str, str] = {
     "replay_mutating": "novafabric/defaults/replay_mutating",
     "evidence_export": "novafabric/defaults/evidence_export",
     "dataset_license": "novafabric/defaults/dataset_license",
+    "replay_attestation": "novafabric/defaults/replay_attestation",
 }
 
 

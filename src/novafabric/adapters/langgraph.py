@@ -35,6 +35,10 @@ import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
+
+# These are imported at module level so tests can patch them via
+# ``novafabric.adapters.langgraph.<name>``.
+from novafabric.adapters._context import leave
 from novafabric.adapters._streaming import (
     Closer,
     close_when_collected,
@@ -42,12 +46,10 @@ from novafabric.adapters._streaming import (
     guard_iterator,
     record_outcome,
 )
-
-# These are imported at module level so tests can patch them via
-# ``novafabric.adapters.langgraph.<name>``.
 from novafabric.capture import record as _record
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._lifecycle import finaliser_safe, guarded
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _payloads_enabled
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
@@ -235,6 +237,7 @@ class _GraphRun:
         if self.error is None:
             self.partial_reason = reason
 
+    @finaliser_safe
     def finish(self) -> None:
         from novafabric.capture.hooks import uninstall_all, wire_capture_state
 
@@ -247,7 +250,7 @@ class _GraphRun:
         # eval-adapters-query-04: teardown never replaces the graph call's outcome.
         steps = TeardownSteps("adapter-langgraph")
         wire_state = steps.run(
-            "wire-state", lambda: wire_capture_state(self.hook_token), "unknown"
+            "wire-state", lambda: wire_capture_state(self.hook_token, final=True), "unknown"
         )
         steps.do("hooks", lambda: uninstall_all(self.hook_token))
         _run_capture(
@@ -392,7 +395,7 @@ class _WrappedGraph:
             record_outcome(run, exc)
             raise
         finally:
-            _in_flight.reset(token)
+            leave(_in_flight, token)
             run.finish()
 
     async def ainvoke(self, input: Any, config: Any = None, **kwargs: Any) -> Any:
@@ -401,14 +404,14 @@ class _WrappedGraph:
         run, input_digest, input_payload = self._start_invoke(input)
         token = _in_flight.set(True)
         try:
-            result = await self._inner.ainvoke(input, config, **kwargs)
+            result = await guarded(self._inner.ainvoke(input, config, **kwargs))
             self._end_invoke(input_digest, input_payload, result)
             return result
         except BaseException as exc:
             record_outcome(run, exc)
             raise
         finally:
-            _in_flight.reset(token)
+            leave(_in_flight, token)
             run.finish()
 
     def stream(self, input: Any, config: Any = None, **kwargs: Any) -> Iterator[Any]:

@@ -20,7 +20,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, BinaryIO
+from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
 
 from fastapi import (
@@ -39,7 +39,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, FailFast
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import (
@@ -64,6 +64,7 @@ from novafabric.serve import audit, token_store
 from novafabric.serve import csp as _csp
 from novafabric.serve import paths as _serve_paths
 from novafabric.serve import reports as _reports
+from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import aibom_state
 from novafabric.serve.auth import (
@@ -112,6 +113,7 @@ from novafabric.serve.routers.saved_views import build_saved_views_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
+from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -563,7 +565,7 @@ class ErasureRequestBody(BaseModel):
     """ADR-0210: GDPR Art.17 erasure request (safe-mutations gated, extra=forbid)."""
 
     subject_id: str
-    capsule_ids: list[str] | None = None
+    capsule_ids: Annotated[list[str], FailFast()] | None = None
     reason: str = "gdpr_art_17"
     confirmed: bool = False
 
@@ -1036,6 +1038,7 @@ def create_app(
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
+    install_bounded_validation_errors(app)
 
     # CORS: only same-origin and localhost dev servers (Astro at :4321 by default)
     app.add_middleware(
@@ -1212,6 +1215,9 @@ def create_app(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="missing or invalid token",
         )
+
+    # The same check, run first.
+    install_serve_admission(app, verify_token)
 
     # ---------- routes ----------
 
@@ -3890,6 +3896,7 @@ def create_app(
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
             from novafabric.evidence.bundle import (
                 CapsuleValidationError,
                 EvidenceBundleBuilder,
@@ -3952,6 +3959,20 @@ def create_app(
                 allow_unsafe_skips=body.allow_unsafe_skips,
             )
             out = builder.build()
+        except CapsuleSealInvalidError as e:
+            detail = (
+                f"capsule {e.capsule_dir.name}: seal verification failed "
+                f"(reason: {e.reason}); not exported"
+            )
+            audit.append(
+                action="export_evidence",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=detail,
+            )
+            raise HTTPException(status_code=409, detail=detail) from e
         except UnsafeSkipsError as e:
             audit.append(
                 action="export_evidence",
@@ -4771,6 +4792,23 @@ def create_app(
             policy_input = PolicyInput.model_validate(body)
         except ValueError as exc:  # pydantic.ValidationError: the caller's input
             raise HTTPException(status_code=422, detail=f"invalid policy input: {exc}")
+
+        resource = policy_input.resource
+        if (
+            policy_input.action == "replay_attestation"
+            and policy_source is None
+            and (resource.replay_evidence is not None or resource.replay_exception is not None)
+        ):
+            # The gate allows an equivalence claim on verification facts. A caller typing
+            # them would be asserting their own evidence; the gate builds them from the
+            # signed artifacts (novafabric.evidence.replay_gate), so this route refuses them.
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "replay_evidence and replay_exception are computed from the signed "
+                    "artifacts, not supplied by a caller"
+                ),
+            )
 
         try:
             engine = OpaEngine(timeout_s=_POLICY_OPA_TIMEOUT_S)
@@ -8668,8 +8706,8 @@ def create_app(
 
         try:
             from novafabric.assure.checker import AssuranceChecker
-            checker = AssuranceChecker()
-            report = checker.check_all(cap)
+            # Off the event loop: the integrity check hashes every evidence file.
+            report = await asyncio.to_thread(AssuranceChecker().check_all, cap)
             return report.model_dump(mode="json")
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="assurance check")}

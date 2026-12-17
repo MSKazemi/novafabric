@@ -47,7 +47,7 @@ HOOK_LOADER: str = textwrap.dedent("""\
                 from novafabric.capture.hooks import install_all_deferred as _ia
             else:
                 from novafabric.capture.hooks import install_all as _ia
-            _ia(writer=_w, parent_span_id=_span_id)
+            _ia(writer=_w, parent_span_id=_span_id, process_wide=True)
             # M14: this process's recorder is never finalized here; at exit,
             # hand its drop counts to the orchestrator via a capsule file,
             # which merges them into capture-health.json. Fail-open.
@@ -59,14 +59,27 @@ HOOK_LOADER: str = textwrap.dedent("""\
             _ifw(_P(_capsule_dir))
         except Exception as _e:
             print(f"[novafabric] hook install failed: {_e}", file=_sys.stderr)
+            # Nothing observes this process: a started marker that is never followed
+            # by a hand-off makes the file-effects record incomplete.
+            try:
+                open(_os.path.join(
+                    _capsule_dir, ".file-effects.workload.%d.started" % _os.getpid()
+                ), "x").close()
+            except OSError:
+                pass
         # #52 (capture side): a Python child whose environment drops the capture
         # variables (an MCP stdio server) loads the observe-only bootstrap and
         # records its file writes. Only where the runner wrote the bootstrap
         # beside this loader (the local runner); inert elsewhere.
+        # Our own module, in a throwaway directory: leave no bytecode cache there
+        # (it would be listed as a file the workload's import wrote).
+        _dwb, _sys.dont_write_bytecode = _sys.dont_write_bytecode, True
         try:
             import _nf_child_observer as _nfo
         except ImportError:
             _nfo = None
+        finally:
+            _sys.dont_write_bytecode = _dwb
         if _nfo is not None:
             try:
                 _nfo.start_capture_propagation(

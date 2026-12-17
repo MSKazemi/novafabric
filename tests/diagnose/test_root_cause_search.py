@@ -14,7 +14,7 @@
 """ADR-0101 §NF-018 — counterfactual root-cause search.
 
 Sweeps the NF-019 causal-root candidates (shallowest/earliest-ranked first) with
-bounded, zero-token intervention replays until one confirms an outcome flip — the
+a bounded number of intervention replays until one confirms an outcome flip — the
 decisive root cause, replay-proven rather than merely ranked. Every attempt
 (confirmed, refuted, or honestly unmappable) is recorded so the search itself is
 auditable, and the sweep is always bounded so a capsule with many causal roots can

@@ -17,7 +17,7 @@ Several commands share the `assure` prefix; they are different things:
 
 | Command | What it is |
 |---|---|
-| `nova assure <capsule>` | OWASP LLM Top 10 (2025) evidence checks against a **single capsule** — an older, separate surface (exits 1 if any check fails) |
+| `nova assure <capsule>` | OWASP LLM Top 10 (2025) evidence checks against a **single capsule** — an older, separate surface (exits 1 if a check or its sealed-digest comparison fails, or a `--require` check is not PASS) |
 | `nova assure-case <document>` / `nova assure-coverage <document>` | The ADR-0166 assurance-case surface documented on this page |
 | `nova assure-baseline` / `assure-run` / `assure-impact` / `assure-alarm` / `assure-canary` | ADR-0147 continuous-assurance slices (NF-153/154/156/159/160), **experimental**, each run by hand — see `nova <command> --help` |
 

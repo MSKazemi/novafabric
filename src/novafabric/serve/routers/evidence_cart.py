@@ -74,11 +74,11 @@ import os
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Final
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, FailFast, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import CapsuleEntryError, CapsuleLinkError
@@ -121,7 +121,7 @@ class CartItemIn(BaseModel):
 class CartExportRequest(BaseModel):
     #: Joined into the bundle's file name, so one plain segment only.
     cart_id: str | None = Field(default=None, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
-    items: list[CartItemIn] = Field(default_factory=list)
+    items: Annotated[list[CartItemIn], FailFast()] = Field(default_factory=list)
     confirmed: bool = False
     #: Proceed when some references did not resolve, recording the omissions.
     accept_unresolved: bool = False
@@ -278,6 +278,7 @@ def build_evidence_cart_router(
 
     def _export(body: CartExportRequest, actor_fp: str) -> dict[str, Any] | JSONResponse:
         from novafabric.audit import AuditEventType, AuditLog
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.evidence.bundle import (
             CapsuleSetBundleBuilder,
             CapsuleValidationError,
@@ -488,6 +489,14 @@ def build_evidence_cart_router(
             partial.unlink(missing_ok=True)
             _record_failure(f"policy denied: {exc}")
             raise HTTPException(status_code=403, detail=f"policy denied export: {exc}") from exc
+        except CapsuleSealInvalidError as exc:
+            partial.unlink(missing_ok=True)
+            detail = (
+                f"capsule {exc.capsule_dir.name}: seal verification failed "
+                f"(reason: {exc.reason}); nothing was exported"
+            )
+            _record_failure(detail)
+            raise HTTPException(status_code=409, detail=detail) from exc
         except UnsafeSkipsError as exc:
             partial.unlink(missing_ok=True)
             _record_failure(str(exc))

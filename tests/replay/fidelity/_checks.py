@@ -327,15 +327,14 @@ def own_failure(name: str, record: dict[str, Any]) -> list[str]:
         ):
             out.append("not exactly one recorded result was missing")
     elif kind == "extra-live-tool":
-        if record["live"] != {"model": 0, "tool": 1, "network": 0, "side_effects": 0}:
-            out.append("live activity is not the one extra tool call")
-        if (
-            report["tool_calls_mocked"] != cap.tool_bodies
-            or "tool_calls_unconsumed" in report["divergences"]
-        ):
+        if rep.tool_bodies or any(record["live"].values()):
+            out.append("the extra call, or another, reached the server")
+        if "tool_call_unmatched" not in report["divergences"]:
+            out.append("the extra call was not refused as unmatched")
+        if report["tool_calls_mocked"] != cap.tool_bodies:
             out.append("not every recorded call was served")
-        if not record["outcome_equal"]:
-            out.append("the recorded outcome was not reproduced")
+        if not rep.started or record["outcome_equal"]:
+            out.append("did not start and then fail on the refused call")
     elif kind == "structured-content":
         recorded, replayed = _structured(cap), _structured(rep)
         if (

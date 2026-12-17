@@ -311,7 +311,15 @@ def _control_entry(name: str) -> dict[str, Any]:
             "divergences": ["tool_call_unmatched"],
         }
     elif kind == "extra-live-tool":
-        rep = {"tool_bodies": 1}
+        cap = dataclasses.replace(cap, tool_bodies=2)  # S15 records two calls
+        rep = _DIED
+        counters = {
+            "status": "failure",
+            "exit_code": 1,
+            "tool_calls_mocked": 2,
+            "fidelity_verdict": "diverged",
+            "divergences": ["tool_call_unmatched"],
+        }
     elif kind == "structured-content":
 
         def answers(value: dict[str, str] | None) -> dict[str, Any]:

@@ -1497,6 +1497,12 @@ export interface ReplayFidelityCheck {
   equal: boolean | null;
   advisory?: boolean;
   note?: string;
+  /** `file_effects`: recorded file effects that were not compared. */
+  uncompared_files?: number;
+  /** `file_effects`: matched, no_file_effects, differs or not_observed. */
+  finding?: string;
+  /** `file_effects`: written paths not compared, each with the observed rule. */
+  excluded?: { path: string; rule: string; to?: string }[];
   [extra: string]: unknown;
 }
 export interface ReplayFidelity {
@@ -2258,10 +2264,14 @@ export const api = {
       fail_count?: number;
       warn_count?: number;
       skip_count?: number;
+      not_assessed?: string[];
+      integrity?: string;
+      integrity_detail?: string[];
       results?: Array<{ check_id: string; category: string; status: string; message: string }>;
       ok?: boolean;
       backend?: string;
       reason?: string;
+      error?: string;
     }>(
       `/api/assure/${encodeURIComponent(runId)}`,
       capsulePath ? { capsule_path: capsulePath } : {},

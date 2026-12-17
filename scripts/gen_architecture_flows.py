@@ -47,7 +47,7 @@ STORY_END = "/* END generated story */"
 MATURITY = ("works today", "experimental", "planned", "future design")
 # The last tagged release. Steps marked ``unreleased`` describe behaviour on main
 # after it; bump this (and clear those flags) when the next release is cut.
-LAST_RELEASE = "v0.112.0"
+LAST_RELEASE = "v0.113.0"
 
 WIDTH = 980
 SLOT_SECONDS = 3.4  # how long each step stays lit
@@ -946,7 +946,7 @@ STORY = Flow(
              ("sitecustomize hooks", "sync · async · stream", "Responses API",
               "1 logical record/call"), "cap"),
         Node("scan", 406, 84, 170, 116, "Secret scan",
-             ("SecretScannerV0", "redact in place", "rule pack 0.8.0",
+             ("SecretScannerV0", "redact in place", "rule pack 0.8.1",
               "+ maskers (opt-in)"), "warn"),
         Node("capsule", 598, 84, 170, 264, "Run Capsule",
              ("capsule.yaml", "model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl",

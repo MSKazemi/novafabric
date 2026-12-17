@@ -39,13 +39,14 @@ from __future__ import annotations
 import hashlib
 import os
 import sys
-import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+from novafabric.capture._locks import CaptureLock
 
 FACET_NAME = "process_invocation"
 SCHEMA_VERSION = "0.1.0"
@@ -268,7 +269,7 @@ class RunCounter:
     """
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        self._lock = CaptureLock()
         self._pid = os.getpid()
         self._count = 0
 

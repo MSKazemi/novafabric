@@ -24,12 +24,12 @@ from __future__ import annotations
 import json
 import logging
 import os
-import threading
 import time
 from pathlib import Path
 from typing import Any, Union
 
 from novafabric._capsule_fs import read_capsule_text_or_none
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.event_recorder import get_current_recorder
 from novafabric.capture.hooks._fail_open import note_capture_failure
@@ -139,6 +139,27 @@ def _scan_segments(spool_dir: Path) -> list[tuple[int, Path, int]]:
     return found
 
 
+def _set_aside_bytes(spool_dir: Path) -> int:
+    """Bytes of the segments the forwarder set aside (``*.unreadable``).
+
+    They hold events that were never forwarded and nothing deletes them, so they
+    count toward the spool's bound.
+    """
+    total = 0
+    try:
+        with os.scandir(spool_dir) as entries:
+            for entry in entries:
+                if not entry.name.endswith(".unreadable"):
+                    continue
+                try:
+                    total += entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    continue  # moved by an operator while we looked
+    except OSError:
+        return 0
+    return total
+
+
 def _read_acked_seq(spool_dir: Path) -> int | None:
     """The forwarder's last acknowledged sequence, or ``None`` (none, or unreadable).
 
@@ -199,11 +220,13 @@ class SpoolSink:
         #: Eviction frees acknowledged segments down to this mark, not just one
         #: event's worth, so a spool at the bound is not rescanned on every write.
         self._low_water_bytes = self._max_bytes - self._max_bytes // 10
-        self._lock = threading.Lock()
-        #: Running estimate of the committed segments' bytes, from one scan now.
+        self._lock = CaptureLock()
+        #: Running estimate of the bytes counted against the bound (committed and
+        #: set-aside segments), from one scan now.
         #: Writes add to it; a rescan (only when a write would cross the bound)
         #: corrects it for segments the forwarder or another writer changed.
         self._spool_bytes = sum(size for _, _, size in _scan_segments(self._spool_dir))
+        self._spool_bytes += _set_aside_bytes(self._spool_dir)
         self._full_recheck_at = 0.0
         self._next_full_warning_at = 0.0
         self._full_drops_since_warning = 0
@@ -215,12 +238,12 @@ class SpoolSink:
 
     @property
     def max_bytes(self) -> int:
-        """The byte bound on the committed segments in the spool directory."""
+        """The byte bound on the committed and set-aside segments in the spool."""
         return self._max_bytes
 
     @property
     def spool_bytes(self) -> int:
-        """The running estimate of the committed segments' bytes."""
+        """The running estimate of the committed and set-aside segments' bytes."""
         return self._spool_bytes
 
     def _make_room(self, size: int) -> bool:
@@ -236,7 +259,7 @@ class SpoolSink:
         if now < self._full_recheck_at:
             return False
         segments = _scan_segments(self._spool_dir)
-        total = sum(seg_size for _, _, seg_size in segments)
+        total = sum(seg_size for _, _, seg_size in segments) + _set_aside_bytes(self._spool_dir)
         if total + size > self._max_bytes:
             acked = _read_acked_seq(self._spool_dir)
             for seq, path, seg_size in segments:

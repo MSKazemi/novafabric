@@ -12,7 +12,7 @@ Public surface:
   (ADR-0101 §NF-019); candidates are verification-gated ``unverified`` (§NF-022).
 * :func:`search_root_cause`, :class:`RootCauseSearch`, :class:`RootCauseAttempt` —
   counterfactual root-cause search (ADR-0101 §NF-018): sweeps NF-019 causal-root
-  candidates with bounded, zero-token intervention replays for the earliest
+  candidates with a bounded number of intervention replays for the earliest
   confirmed outcome-flipping step.
 """
 from __future__ import annotations

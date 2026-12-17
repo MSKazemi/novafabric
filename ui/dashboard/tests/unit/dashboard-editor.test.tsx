@@ -125,6 +125,31 @@ describe('editor model', () => {
 });
 
 describe('DashboardEditor', () => {
+  it('marks no line as changed in a long document with no stored bytes', async () => {
+    // Long enough that lineDiff would give up comparing it with itself.
+    const long = `{\n${'  "x": 1,\n'.repeat(1999)}}\n`;
+    mocks.validateDashboardDocument.mockResolvedValue(accepted({ existing: null, normalized: long }));
+    renderEditor();
+    await userEvent.type(box(), '{{}');
+    await userEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    const preview = await screen.findByRole('region', { name: 'Preview of w1.widget.json' });
+    expect(preview.querySelectorAll('[data-diff="same"]')).toHaveLength(2001);
+    expect(preview.querySelectorAll('[data-diff="add"], [data-diff="del"]')).toHaveLength(0);
+  });
+
+  it('claims no comparison when the stored file is too large to be sent', async () => {
+    const warning = 'the stored file is 3000000 bytes, over the 2097152-byte preview limit, so it is not shown';
+    mocks.validateDashboardDocument.mockResolvedValue(accepted({ existing: null, warnings: [warning] }));
+    renderEditor();
+    await userEvent.type(box(), '{{}');
+    await userEvent.click(screen.getByRole('button', { name: 'Validate' }));
+    const preview = await screen.findByRole('region', { name: 'Preview of w1.widget.json' });
+    expect(preview).toHaveTextContent('there is no comparison');
+    expect(preview).not.toHaveTextContent(/changed lines?/);
+    expect(preview.querySelectorAll('[data-diff="add"], [data-diff="del"]')).toHaveLength(0);
+    expect(preview.querySelector('pre')).toHaveTextContent('"title": "New"');
+  });
+
   it('shows the server refusal with its reason and offers no Save', async () => {
     mocks.validateDashboardDocument.mockResolvedValue({
       ok: false,

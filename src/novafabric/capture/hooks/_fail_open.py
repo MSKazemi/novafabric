@@ -31,10 +31,10 @@ cancellation are the workload's, never the recorder's to swallow.
 from __future__ import annotations
 
 import logging
-import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture.event_recorder import get_current_recorder
 
 _log = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ TOOL_CALLS_STREAM = "tool-calls.jsonl"
 _MAX_WARNED_KEYS = 256
 
 _warned: set[tuple[str, str, str]] = set()
-_warned_lock = threading.Lock()
+_warned_lock = CaptureLock()
 
 
 def _first_time(key: tuple[str, str, str]) -> bool:

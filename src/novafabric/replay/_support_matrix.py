@@ -83,6 +83,7 @@ _WIRE = "tests/replay/test_generic_wire_replay_e2e.py"
 _WIRE_UNIT = "tests/replay/test_wire_serving.py"
 _WIRE_CLIENT = "tests/replay/test_wire_custom_transport_e2e.py"
 _CLIENT_UNIT = "tests/replay/test_client_transport_serving.py"
+_FAITHFUL = "tests/replay/test_faithful_requires_evidence.py"
 
 ROWS: tuple[SurfaceRow, ...] = (
     SurfaceRow(
@@ -669,6 +670,10 @@ ROWS: tuple[SurfaceRow, ...] = (
         replay_note=(
             "one-to-one; an unmatched call is refused (`--permissive` runs it live only "
             "with `--allow-unknown-mutation`: MCP calls count as `unknown`); "
+            "a `tools/call` sent with the SDK's `send_request` instead is never served "
+            "and is handled as an unmatched call (experimental); a message "
+            "written to the transport directly, or an MCP client that is not the Python "
+            "SDK's session, is not intercepted; "
             "`replay.yaml` `tool_overrides` enforced in-process (experimental, ADR-0306); "
             "arguments matched after secret redaction, raw-equal records first, so an "
             "argument the capsule scanner redacted still matches (experimental, ADR-0306 "
@@ -682,10 +687,13 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_CONTRACT}::test_s4_repeated_identical_calls_consume_distinct_records",
             f"{_CONTRACT}::test_s8_missing_tool_record_fails_closed_even_if_the_workload_swallows_it",
             f"{_CONTRACT}::test_s13_permissive_refuses_an_unmatched_mcp_call_without_the_ladder_flag",
+            f"{_FAITHFUL}::test_an_mcp_call_sent_with_send_request_is_never_faithful",
             f"{_OVERRIDES}::test_dry_run_report_equals_replayed_behaviour",
             f"{_SLICE4}::test_an_mcp_call_whose_argument_the_scanner_redacted_is_served",
             f"{_SLICE4}::test_an_unsealed_capsule_matches_exactly_as_before_redact_then_hash",
         ),
+        # `BaseSession.send_request` is patched too, but only to refuse: it serves
+        # nothing, so it is not listed as a served surface.
         patches=(("mcp.client.session", "ClientSession", "call_tool"),),
     ),
     SurfaceRow(
@@ -997,18 +1005,16 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture="not recorded as tool calls",
         replay="not intercepted",
         replay_note=(
-            "runs **live**. So does a `tools/call` the workload sends below "
-            "`ClientSession.call_tool` (for example with `send_request`): it reaches the real "
-            "server and is not counted, so the result can read `faithful` with "
-            "`tool_calls_live: 0`"
+            "runs **live**: the server is started and receives them, so a `faithful` "
+            "verdict does not mean the server was not contacted"
         ),
         streaming="—",
         asynchronous="—",
         status="not controlled",
         evidence=(
             "e2e tests start a real in-memory MCP server during replay",
-            "tests/replay/fidelity/test_fidelity_controls.py"
-            "::test_the_report_reads_the_extra_live_mcp_call_as_a_faithful_success",
+            "tests/replay/fidelity/test_fidelity_corpus.py"
+            "::test_s15_replay_starts_the_mcp_server_but_sends_it_no_tool_call",
         ),
     ),
     SurfaceRow(

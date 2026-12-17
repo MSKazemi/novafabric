@@ -873,7 +873,9 @@ class TestA2AInterceptor:
                 # wire_capture_state reports `scoped-concurrent` only for a
                 # participant that did — so the fake binds through the real path.
                 tok = hooks_mod._PARTICIPANT_PREFIX + str(kw["parent_span_id"])
-                hooks_mod._bind_scope(tok, kw["writer"], own_recorder=True)  # type: ignore[arg-type]
+                capture = hooks_mod._lifecycle.LiveCapture(
+                    tok, kw["writer"], str(kw["parent_span_id"]), layer_span_id="")
+                hooks_mod._bind_scope(capture, own_recorder=True)
                 return tok
             _owner.append(hooks_mod._OWNER_PREFIX + str(kw["parent_span_id"]))
             return _owner[0]

@@ -14,14 +14,33 @@ the command line: ``<phase> <messages> <sentinel> <plain|structured>``. It answe
 
 from __future__ import annotations
 
+import ctypes
 import json
+import os
 import sys
 from typing import Any
 
+_LIBC = ctypes.CDLL(None, use_errno=True)
+_LIBC.fopen.restype = ctypes.c_void_p
+_LIBC.fopen.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+_LIBC.fputs.argtypes = [ctypes.c_char_p, ctypes.c_void_p]
+_LIBC.fclose.argtypes = [ctypes.c_void_p]
+
 
 def _append(path: str, line: str) -> None:
-    with open(path, "a", encoding="utf-8") as fh:
-        fh.write(line + "\n")
+    """One line in an oracle log, written through libc as ``_workload._append`` does.
+
+    The two logs measure the run; they are not effects of the workload under test, and each
+    phase writes its own. The replay's file observer does not see libc writes (its
+    documented limit, used here on purpose), so no file comparison judges them.
+    """
+    fh = _LIBC.fopen(os.fsencode(path), b"a")
+    if not fh:
+        raise OSError(ctypes.get_errno(), "cannot open an oracle log", path)
+    written = _LIBC.fputs((line + "\n").encode("utf-8"), fh)
+    # A lost line would read as "nothing happened": an absence oracle must not fail silently.
+    if _LIBC.fclose(fh) != 0 or written < 0:
+        raise OSError(ctypes.get_errno(), "cannot write an oracle log", path)
 
 
 def main() -> None:

@@ -30,6 +30,7 @@ from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
+from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
@@ -64,7 +65,7 @@ _CALL_KEY: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 )
 
 #: Hook ownership now lives in `capture.hooks` itself (ADR-0224): install_all()
-#: returns a token, and uninstall_all(token) only tears down for the owner. This
+#: returns a token, and uninstall_all(token) releases that capture only. This
 #: adapter used to carry its own copy of that guard; keeping a second, parallel
 #: ownership lock would mean two answers to one question.
 
@@ -299,6 +300,11 @@ class NovaA2AInterceptor:
 
         call.steps.do("a2a-tasks", _append_task_response)
         if not _is_final(args.method, args.result):
+            # Events arrive between the caller's own work, so the call's scope must
+            # not stay in the caller's context (ADR-0224). Its request is already out.
+            from novafabric.capture.hooks import detach_capture_scope
+
+            detach_capture_scope(call.hook_token)
             return
         state = _task_state(args.result)
         self._close(
@@ -319,6 +325,7 @@ class NovaA2AInterceptor:
 
             note_capture_failure("a2a", "capsule", exc)
 
+    @finaliser_safe
     def _close(
         self,
         key: str,
@@ -351,7 +358,7 @@ class NovaA2AInterceptor:
         # Read before teardown: uninstall_all forgets the contention record.
         # eval-adapters-query-04: teardown never replaces the call's outcome.
         _wire_state = steps.run(
-            "wire-state", lambda: wire_capture_state(hook_token), "unknown"
+            "wire-state", lambda: wire_capture_state(hook_token, final=True), "unknown"
         )
         steps.do("hooks", lambda: uninstall_all(hook_token))
 

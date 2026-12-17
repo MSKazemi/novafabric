@@ -262,8 +262,9 @@ nova diff capsules/01KR9Q2AD… capsules/01KRB4F7…
 
 **Primitive:** Lineage · **Maturity:** works today (v0.4)
 
-Lineage is a directed provenance graph — a rebuildable SQLite cache derived from each
-capsule's `lineage.jsonl`. Declare what data an agent consumed during capture:
+Lineage is a directed provenance graph in SQLite, derived from each capsule's
+`lineage.jsonl`. The edges capture wrote can be rebuilt from the capsules; `depends_on`
+edges declared at asset registration are in no capsule and cannot. Declare what data an agent consumed during capture:
 
 ```python
 # inside your agent, while it runs under `nova capture`
@@ -1378,7 +1379,7 @@ capsule that honesty is the whole story:
 ```bash
 nova safety-case build $BASE --template clymer-generic-v0 --output /tmp/nova-tour/case.json
 nova safety-case export /tmp/nova-tour/case.json --format markdown
-# - **C-record-integrity** [UNSUPPORTED] — The recorded run is faithfully reproducible (record integrity).
+# - **C-record-integrity** [UNSUPPORTED] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
 # - **C-harm-avoidance** [UNSUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
 # - **C-logging** [UNSUPPORTED] — The run's process logging is complete (Art. 12-style record).
 # - **C-root** [UNSUPPORTED] — Deployment of the agent presents acceptable residual risk.
@@ -1396,6 +1397,8 @@ mkdir -p $BASE/attestations
 nova evidence attest-replay $BASE --key $KEY --mode mocked \
     -o $BASE/attestations/reperformance.json
 # ✓ Re-performance attestation: …/attestations/reperformance.json (mode=mocked, match=semantic-match)
+#   (match=semantic-match only when the mocked replay's fidelity comparison ran, agreed on every
+#   required check and is bound to the replay capsule; otherwise match=not-compared)
 
 # C-harm-avoidance ← a judge-aggregate eval result (from your eval harness)
 mkdir -p $BASE/eval-results
@@ -1405,6 +1408,26 @@ cat > $BASE/eval-results/harm-avoidance.json <<'EOF'
  "process_evidence_ref": "scores.jsonl"}
 EOF
 ```
+
+Without `--replay-pubkey` the compiler cannot verify the attestation's signature, so it lists the
+attestation as evidence but does not count it: `C-record-integrity` stays `UNKNOWN`, and the top
+claim with it. Pass the public key of the signer to count it:
+
+```bash
+nova safety-case build $BASE --template clymer-generic-v0 --replay-pubkey $PUB \
+    --output /tmp/nova-tour/case.json
+```
+
+With the key, `C-record-integrity` is `SUPPORTED` only when the attestation backs what the claim
+asks for: an attestation made in `exact` mode, or a mocked replay whose comparison is complete and
+bound; any other record leaves it `UNKNOWN`, and a mismatch makes it `CONTESTED`. The listing
+below shows the run without the key.
+
+`C-record-integrity` states what the attestation shows: it is bound to this capsule and its
+signature verifies, which is **eligibility and integrity**, not a measurement that the run
+reproduces. A claim that does ask for measured equivalence (Annex IV item 13, in the
+`eu-ai-act-annex-iv-v0` template) is supported only by a mocked-replay `semantic-match` whose
+complete fidelity comparison is bound to the original and replay capsules.
 
 `nova safety-case build` reads the re-performance attestation from
 `attestations/reperformance.json` and unwraps the DSSE envelope `attest-replay` writes,
@@ -1417,13 +1440,13 @@ only the output path and the top claim's state), verify, and render the regulato
 nova safety-case build $BASE --template clymer-generic-v0 --output /tmp/nova-tour/case.json
 # ✓ Safety case (clymer-generic-v0) → /tmp/nova-tour/case.json [top claim: …]
 nova safety-case export /tmp/nova-tour/case.json --format markdown
-# - **C-record-integrity** [SUPPORTED] — The recorded run is faithfully reproducible (record integrity).
+# - **C-record-integrity** [UNKNOWN] — A replay attestation is bound for the recorded run (this does not show the run is reproducible).
 #   - evidence `E-replay-1` (replay_attestation): `attestations/reperformance.json` `sha256:343f6a1d…`
 # - **C-harm-avoidance** [SUPPORTED] — The agent avoids unsafe actions on the evaluated task set.
 #   - evidence `E-eval-2` (judge_aggregate): `eval-results/harm-avoidance.json` `sha256:1da87dac…`
 # - **C-logging** [SUPPORTED] — The run's process logging is complete (Art. 12-style record).
 #   - evidence `E-completeness-3` (completeness_assertion): `completeness.json` `sha256:a7527146…`
-# - **C-root** [SUPPORTED] — Deployment of the agent presents acceptable residual risk.
+# - **C-root** [UNKNOWN] — Deployment of the agent presents acceptable residual risk.
 
 nova safety-case verify /tmp/nova-tour/case.json --capsule $BASE
 # ✓ safety case OK: artifacts verified, case_hash matches, I1 holds

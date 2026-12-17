@@ -14,6 +14,7 @@ from novafabric.capture.hooks._finish_reason import (
     canonical_finish_reason,
 )
 from novafabric.capture.hooks._httpx import _buffered_content
+from novafabric.capture.hooks._lifecycle import MODEL_CALLS, tracked
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
@@ -233,6 +234,7 @@ class AnthropicHook:
                 pass
         self._original = None
 
+    @tracked(MODEL_CALLS)
     def _intercept(self, original_bound: Any, **kwargs: Any) -> Any:
         started = _now()
         t0 = time.monotonic()
@@ -262,6 +264,7 @@ class AnthropicHook:
                          call_id=call_id, raw_response=raw)
         return response
 
+    @tracked(MODEL_CALLS)
     async def _intercept_async(self, original_bound: Any, kwargs: dict[str, Any]) -> Any:
         started = _now()
         t0 = time.monotonic()
@@ -476,6 +479,7 @@ class _RecordingManager:
         self._nf_hook = hook
         self._nf_kwargs = kwargs
 
+    @tracked(MODEL_CALLS)
     def __enter__(self) -> Any:
         if not self._nf_hook.is_live():
             return self._nf_inner.__enter__()
@@ -501,6 +505,7 @@ class _RecordingManager:
 class _AsyncRecordingManager(_RecordingManager):
     """The async counterpart: ``AsyncMessageStreamManager``."""
 
+    @tracked(MODEL_CALLS)
     async def __aenter__(self) -> Any:
         if not self._nf_hook.is_live():
             return await self._nf_inner.__aenter__()

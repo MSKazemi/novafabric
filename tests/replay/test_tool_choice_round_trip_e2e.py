@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _fidelity_asserts import assert_only_a_served_tools_file_is_uncompared
 from _mocked_replay_agent import openai_body, write_agent, write_fake_anthropic
 from typer.testing import CliRunner
 
@@ -119,10 +120,11 @@ def test_openai_tool_calls_round_trip_through_capture_and_mocked_replay(
     # ADR-0321: the model and MCP tool sequences match the recording. The
     # capture's stderr holds the log lines of the httpx transport and the MCP
     # server, which never run under mocked replay, so stderr differs -- but stderr
-    # is advisory (reported, never in the verdict), so the replay is `faithful`;
-    # `nova diff` still shows the stderr change.
+    # is advisory (reported, never in the verdict); `nova diff` still shows it.
+    # The verdict is `not_compared` only because the served tool's file was not
+    # written again.
     fidelity = replay["fidelity"]
-    assert fidelity["verdict"] == "faithful"
+    assert_only_a_served_tools_file_is_uncompared(fidelity)  # the MCP tool did not run
     differing = [c for c in fidelity["checks"] if c["equal"] is False]
     assert [(c["name"], c.get("advisory")) for c in differing] == [("stderr_sha256", True)]
     (replay_dir,) = list(env["replays"].iterdir())

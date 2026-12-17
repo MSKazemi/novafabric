@@ -251,8 +251,11 @@ GitHub Release (v0.110.0 is the first to carry it, signed). Its `README.md` carr
 
 **Back up and upgrade the source-tree stack.** Dump PostgreSQL first:
 `docker compose -f deploy/docker/docker-compose.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" --format=custom "$POSTGRES_DB"' > pre-upgrade.dump`.
-Then check out the new version, run steps 2 and 4 again, and `make dev-up`. The `nova` container
-migrates the database when it starts. Never use `docker compose down -v`, which deletes the volumes.
+Then check out the new version, run steps 1, 2 and 4 again, and `make dev-up`. Step 1 keeps the
+secrets you have and adds any the new version requires: 0.113.0 requires `NOVA_NATS_PASSWORD` for
+every profile. If you run the `prod` profile, back up the `nats-data` volume before you check out
+0.113.0 ([Upgrade guide](upgrade-guide.md#v01130--nats-credentials-and-other-breaking-changes)). The
+`nova` container migrates the database when it starts. Never use `docker compose down -v`, which deletes the volumes.
 A stack created before the secrets change still expects the old demo passwords. Follow
 [Installation](../installation.md#upgrading-a-stack-created-before-this-change) before step 1.
 

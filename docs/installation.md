@@ -280,12 +280,13 @@ make dev-up                                   # or: make prod-up / make age-up
 
 What the script does:
 
-- writes `NOVA_POSTGRES_PASSWORD`, `NOVA_CLICKHOUSE_PASSWORD` and
-  `NOVA_AGE_PASSWORD` as random 256-bit hex values into `deploy/docker/.env`,
+- writes `NOVA_POSTGRES_PASSWORD`, `NOVA_CLICKHOUSE_PASSWORD`,
+  `NOVA_AGE_PASSWORD` and `NOVA_NATS_PASSWORD` as random 256-bit hex values (the
+  NATS one with a leading `n`, so the server reads it as text) into `deploy/docker/.env`,
   the file Compose reads automatically for this compose file. The file is
   git-ignored, excluded from the Docker build context (`.dockerignore`), and
   created with mode `0600` (an existing file is tightened to `0600`);
-- generates all three even if you only use the default profile: the always-on
+- generates all four even if you only use the default profile: the always-on
   `nova` service references the PostgreSQL and ClickHouse secrets, and Compose
   can resolve variables for services outside the active profile too;
 - **never overwrites a value that is already set** and **never prints a
@@ -293,7 +294,7 @@ What the script does:
 - refuses to write through a symlink.
 
 A variable exported in your shell overrides the file, so a secrets manager can
-inject the three variables instead of the script. `docker compose config`
+inject the four variables instead of the script. `docker compose config`
 prints the resolved values, so treat its output as secret.
 
 ### Preflight before `docker compose up` (experimental)
@@ -424,8 +425,37 @@ disposable test fixture, not a deployment path, and does carry a throwaway
 password. Since 2026-12-10 it publishes PostgreSQL (15432) and PgBouncer (16432)
 on `127.0.0.1` only, as the stacks above do; before, they listened on every
 interface. `tests/docs/test_compose_no_literal_secrets.py` checks this statically.
-`deploy/hpc/test-cluster/docker-compose.yml` (a NATS leaf-node test rig with no
-credentials) still publishes on every interface.
+`deploy/hpc/test-cluster/docker-compose.yml` is a test-only NATS leaf-node rig
+with no credentials: it publishes on `127.0.0.1` only and does not publish the leaf
+node port at all (`tests/deploy/test_hpc_test_cluster_ports.py` checks this).
+
+**NATS in the `prod` profile asks for a password (works today).** The `nats`
+service runs `nats:2.14.10-alpine` with `deploy/docker/nats.conf`: one user, `nova`,
+with the password `NOVA_NATS_PASSWORD`, and no anonymous client. Before, it ran
+`nats:2.10-alpine` without a password. It is still published on
+`127.0.0.1:4222` only, over plain TCP: keep it there, and tunnel
+(`ssh -L 4222:127.0.0.1:4222 <host>`) rather than publish it. The HTTP monitoring port
+`127.0.0.1:8222` needs no password: it answers `/healthz`, `/varz`, `/jsz` and `/connz` to
+anyone who can reach the host's loopback (the password is not in the answers), so do not
+publish it either. For a hub that other
+machines reach, use the TLS hub of [`deploy/hpc/README.md`](../deploy/hpc/README.md).
+
+- `docker compose` now stops with `NOVA_NATS_PASSWORD is not set - run python3
+  scripts/compose_bootstrap.py first` until the variable is set, for every profile
+  (an empty value stops it too). An existing `.env` needs
+  `python3 scripts/compose_bootstrap.py` (adds only the missing secret, keeps the rest,
+  mode 0600) before `docker compose` will start any profile. Do not give the variable a
+  default (`${NOVA_NATS_PASSWORD:-...}`): an empty value starts the server without a password.
+- Point clients at it with the password in the URL:
+  `export NOVA_NATS_URL="nats://nova:<NOVA_NATS_PASSWORD>@localhost:4222"` (also for
+  `nova lineage consume --nats-url` and `nova kg ingest --nats-url`). A client without it
+  gets `Authorization Violation`.
+- An existing `nats-data` volume keeps its streams: a store written by 2.10 was
+  read by 2.14.10 in place (checked with a stream of 10 messages), but a server
+  cannot go back, so take `nats stream backup <stream> <dir>` first if the events matter.
+- The password must start with a letter and use only letters, digits, `-` and `_`
+  (at least 32): `python3 scripts/compose_bootstrap.py --check` says so if it does
+  not, because a value made only of digits stops the server at start.
 
 ### Reach the dashboard over TLS (reference, not tested in CI)
 

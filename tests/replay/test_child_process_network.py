@@ -530,6 +530,11 @@ def test_the_child_write_observer_constants_match_file_effects() -> None:
         "_WRITE_FLAGS": "_WRITE_FLAGS",
         "_PSEUDO_ROOTS": "_PSEUDO_ROOTS",
         "_MAX_CALLER_FRAMES": "_MAX_CALLER_FRAMES",
+        "_OBSERVED_EVENTS": "_OBSERVED_EVENTS",
+        "RULE_PROBE": "RULE_PROBE",
+        "RULE_BYTECODE": "RULE_BYTECODE",
+        "RULE_DEVICE": "RULE_DEVICE",
+        "UNNAMED_FILE": "UNNAMED_FILE",
         # the capture-side hand-off collect_file_effects merges
         "HANDOFF_PREFIX": "HANDOFF_PREFIX",
         "_STARTED_SUFFIX": "_STARTED_SUFFIX",

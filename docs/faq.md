@@ -158,7 +158,13 @@ Not necessarily. The replay `status` says how the replayed **process** ended. Th
 `fidelity` verdict in `replay_result.yaml` (experimental, new in v0.109.0) says
 whether it **reproduced** the recording: exit code, normalized stdout, the files the
 workload wrote, and the model and tool call sequence, with no divergence and no live
-call that replay can observe (it observes only part of the network). It does not cover prompts: responses are served by position, so changed model
+call that replay can observe (it observes only part of the network). A zero count is not enough:
+the verdict is `not_compared` unless the launched program was a Python interpreter or script
+that replay observed, something beyond the exit code was compared, and every file the run
+wrote, renamed or removed was compared — a file a served tool wrote is not, so such a run reads
+`not_compared` (see
+[what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope)).
+It does not cover prompts: responses are served by position, so changed model
 requests are only reported (advisory `model_request_content` check and a warning).
 `nova replay --require-faithful` exits `4` unless the verdict is `faithful`. See
 [Fidelity verdict](architecture/replay-modes.md#fidelity-verdict-adr-0321-experimental).

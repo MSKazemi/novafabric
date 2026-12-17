@@ -376,6 +376,7 @@ def test_source_tree_stack_names_the_bootstrap_script(tmp_path: Path) -> None:
         "secret:NOVA_POSTGRES_PASSWORD",
         "secret:NOVA_CLICKHOUSE_PASSWORD",
         "secret:NOVA_AGE_PASSWORD",
+        "secret:NOVA_NATS_PASSWORD",
     }
     for check in secrets.values():
         assert check.status == "FAIL"

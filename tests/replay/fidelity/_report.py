@@ -75,9 +75,11 @@ ORACLE_SCOPE = (
     "MCP oracle: the harness's own stdio server logs the messages it receives. Only two "
     "text-content tools/call results through the in-process hook are scored. Session set-up "
     "(server start, initialize, list_tools) runs live and does not count against faithful; "
-    "structuredContent is not replayed; a tools/call sent below ClientSession.call_tool "
-    "reaches the server and the engine does not count it; nova mcp-proxy, other transports "
-    "and other content types are not scored.",
+    "structuredContent is not replayed; a tools/call sent with send_request is refused as "
+    "unmatched under the default policy and, in control extra-live-tool:S15, never reached "
+    "the server; a message written to the transport directly, or a call run under "
+    "--permissive with --allow-unknown-mutation, is not covered; nova mcp-proxy, other "
+    "transports and other content types are not scored.",
     "The corpus is synthetic: fake transports, no real model, no cloud account, no paid API. "
     "It is not a realistic-workload evaluation and says nothing about one.",
     "replay_result.yaml counters are compared with the oracles (E7); they are never the "
@@ -111,7 +113,7 @@ for _sid in ("S10", "S11", "S12"):
     REQUIRED_CONTROLS[f"force-live:{_sid}"] = REQUIRED_CONTROLS["force-live"]
     REQUIRED_CONTROLS[f"mutated-output:{_sid}"] = REQUIRED_CONTROLS["mutated-output"]
 REQUIRED_CONTROLS["drop-tool-record:S15"] = frozenset({"diverged"})
-REQUIRED_CONTROLS["extra-live-tool:S15"] = _NOT_FAITHFUL_LIVE
+REQUIRED_CONTROLS["extra-live-tool:S15"] = frozenset({"diverged"})
 REQUIRED_CONTROLS["mutated-output:S15"] = REQUIRED_CONTROLS["mutated-output"]
 REQUIRED_CONTROLS["structured-content:S15"] = frozenset({"diverged"})
 #: Control name -> the replay output digest that shows it diverged (or, for the extra live

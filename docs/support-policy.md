@@ -27,9 +27,11 @@ older version, the supported action is: upgrade to latest.
 - **N→N+1 migration compatibility** is a release gate, not an aspiration: every shipped
   database migration must be backward-compatible with the previous minor's code
   (expand-contract; see [release-process.md §0](release-process.md)). Skipping
-  versions is *not* covered pre-1.0 — upgrade sequentially through minors, or
-  re-migrate from capsules (the capsule store is the source of truth; indexes are
-  rebuildable).
+  versions is *not* covered pre-1.0: upgrade sequentially through minors. Back up
+  `registry.db` and the server metadata database first: capsules do not hold the asset
+  registry (assets, eval results, promotions, approvals), and `nova rebuild-metadata-db`
+  recovers only what the chain log holds, and needs a durable object-store chain log (it
+  refuses the local backend).
 - **Old capsules stay readable forever.** Schema changes are additive; every capsule
   carries a `schema_version`. This holds across every upgrade path.
 - **One label per format generation.** Every writer — `nova capture`, `@agent`, OTLP

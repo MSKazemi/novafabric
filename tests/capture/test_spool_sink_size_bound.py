@@ -269,3 +269,20 @@ def test_an_invalid_argument_is_a_named_error(tmp_path: Path, value: int) -> Non
 
 def test_the_config_error_is_a_value_error() -> None:
     assert issubclass(SpoolSizeConfigError, ValueError)
+
+
+def test_segments_the_forwarder_set_aside_count_toward_the_bound(tmp_path: Path) -> None:
+    """They hold unsent events and are never deleted, so the bound must see them."""
+    spool = tmp_path / "spool"
+    spool.mkdir()
+    aside = spool / "00000000000000000001.jsonl.1765768800000000000.unreadable"
+    with open(aside, "wb") as fh:
+        fh.truncate(16 * _MIB)
+
+    sink = SpoolSink(spool, max_mb=16)
+    assert sink.spool_bytes == 16 * _MIB
+    _emit(sink)
+
+    assert sink.dropped == 1
+    assert _segments(spool) == []
+    assert aside.exists()

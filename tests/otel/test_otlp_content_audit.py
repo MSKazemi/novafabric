@@ -515,10 +515,17 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def _unreleased() -> str:
+def _changelog_section_with(phrase: str) -> str:
+    """The CHANGELOG section (``## [...]`` to the next one) that contains ``phrase``.
+
+    Not just ``[Unreleased]``: a release moves its entries under the version heading,
+    and the claim must still be found there. Fails when no section contains it.
+    """
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    start = changelog.index("## [Unreleased]")
-    return _flat(changelog[start : changelog.index("\n## [", start + 1)])
+    sections = [_flat(part) for part in changelog.split("\n## [")[1:]]
+    found = [section for section in sections if phrase in section]
+    assert found, f"no CHANGELOG section says {phrase!r}"
+    return found[0]
 
 
 def _otlp_guide_section() -> str:
@@ -533,8 +540,7 @@ def _architecture() -> str:
 
 
 def test_the_changelog_and_docs_say_earlier_ingests_are_not_modified() -> None:
-    changelog = _unreleased()
-    assert "capsules ingested earlier are not modified" in changelog
+    changelog = _changelog_section_with("capsules ingested earlier are not modified")
     assert CONTENT_STORED_ACTION in changelog
 
     section = _otlp_guide_section()

@@ -9,7 +9,7 @@
 # Variables (set in inventory or via --extra-vars):
 #   novafabric_install_dir     Installation root (default: /opt/novafabric)
 #   novafabric_cluster_id      Cluster identifier string
-#   novafabric_hub_address     NATS hub address (host:port)
+#   novafabric_hub_address     NATS hub leaf node listener (host:7422)
 
 - name: Install NovaFabric collector on Slurm compute nodes
   hosts: slurm_compute
@@ -69,6 +69,7 @@
         owner: root
         group: root
 
+    # Known gap: env.j2 is not in this directory, so this task fails as shipped.
     - name: Write environment variable configuration to /etc/novafabric/env
       ansible.builtin.template:
         src: env.j2
@@ -79,7 +80,7 @@
       vars:
         env_content: |
           NOVAFABRIC_SPOOL_BASE=/tmp/novafabric
-          NOVAFABRIC_HUB_ADDRESS={{ novafabric_hub_address | default('localhost:4222') }}
+          NOVAFABRIC_HUB_ADDRESS={{ novafabric_hub_address | default('localhost:7422') }}
           NOVAFABRIC_CLUSTER_ID={{ novafabric_cluster_id | default('local') }}
           NOVAFABRIC_ENV=hpc
 
@@ -120,10 +121,21 @@
     - name: Show hub configuration instructions
       ansible.builtin.debug:
         msg: |
-          To configure the NATS hub, render the template and start NATS:
+          The hub config listens on loopback only, asks clients for an NKey and
+          leaf nodes for a client certificate (subject CN=nova-leaf), over TLS.
+          It does not start until you provide (deploy/hpc/README.md §2c):
 
-            ClusterID={{ novafabric_cluster_id | default('local') }} \
-            HubAddress={{ novafabric_hub_address | default('localhost:4222') }} \
-            envsubst < {{ novafabric_conf_dir }}/cluster-hub.conf.tmpl > /etc/nats/nova-hub.conf
+            /etc/nats/tls/hub.crt, hub.key and ca.crt
+            NOVA_HUB_SERVER_NAME='nova-hub-{{ novafabric_cluster_id | default('local') }}'
+            NOVA_HUB_EVIDENCE_SUBJECT='nova.evidence.>'
+            NOVA_HUB_ADMIN_NKEY='<public key of the operator>'
 
+          Put the variables in /etc/nats/nova-hub.env (mode 0600), then start NATS
+          with the file as it is (nothing to render):
+
+            install -m 0644 {{ novafabric_conf_dir }}/cluster-hub.conf.tmpl /etc/nats/nova-hub.conf
+            set -a; . /etc/nats/nova-hub.env; set +a
             nats-server -c /etc/nats/nova-hub.conf
+
+          To serve compute nodes, change the leafnodes listen address in
+          /etc/nats/nova-hub.conf to the cluster-network address.

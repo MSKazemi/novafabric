@@ -18,6 +18,7 @@ import pytest
 import yaml
 from _help_assert import assert_flag_in_help
 from jsonschema import Draft202012Validator
+from rich.errors import MarkupError
 from typer.testing import CliRunner
 
 from novafabric.cli.evidence import evidence_app
@@ -73,12 +74,35 @@ class _FakeEngine:
     """Replay-engine stand-in — returns a canned :class:`ReplayResult`."""
 
     status = "success"
+    fidelity: dict | None = None
+    #: Write the mocked replay capsule a real replay leaves at ``<base_dir>/<replay_id>``.
+    write_replay_capsule = False
 
     def __init__(self, *, capsule_dir: Path, flags: object, base_dir: Path) -> None:
         self._capsule_dir = capsule_dir
+        self._base_dir = base_dir
         self._mode = getattr(flags, "mode", "mocked")
 
+    def _write_capsule(self, replay_id: str) -> None:
+        import yaml
+
+        from novafabric.capture.finalize import evidence_digests
+
+        replay = self._base_dir / replay_id
+        (replay / "outputs").mkdir(parents=True)
+        (replay / "outputs" / "stdout.txt").write_bytes(b"ok\n")
+        manifest = {
+            "run_id": replay_id,
+            "replay_mode": "mocked",
+            "replay_of_run_id": self._capsule_dir.name,
+            "exit_code": 0,
+        }
+        manifest["evidence_digests"] = evidence_digests(replay)
+        (replay / "capsule.yaml").write_text(yaml.safe_dump(manifest))
+
     def run(self) -> ReplayResult:
+        if self.write_replay_capsule:
+            self._write_capsule("rp-b2")
         return ReplayResult(
             replay_id="rp-b2",
             replay_of_run_id=self._capsule_dir.name,
@@ -92,6 +116,7 @@ class _FakeEngine:
             # The real engine always reports eligibility in exact mode; the
             # attestation refuses an exact verdict without it.
             exact_eligible=True if self._mode == "exact" else None,
+            fidelity=self.fidelity,
         )
 
 
@@ -148,6 +173,15 @@ def test_without_flags_output_unchanged(
 # --- --certify -----------------------------------------------------------------
 
 
+def test_certify_without_a_comparison_says_none_was_recorded(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out, "--certify")
+    assert res.exit_code == 0, res.output
+    assert "no comparison was recorded" in " ".join(res.output.split())
+
+
 def test_certify_underpinned_run_is_non_deterministic(
     tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
 ) -> None:
@@ -170,7 +204,7 @@ def test_certify_underpinned_run_is_non_deterministic(
     assert "ledger_ref" not in cert
 
 
-def test_certify_exact_fully_pinned_is_bit_exact(
+def test_certify_exact_fully_pinned_claims_no_equivalence_it_did_not_measure(
     tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
 ) -> None:
     capsule = _capsule(tmp_path, pinned=True)
@@ -178,8 +212,10 @@ def test_certify_exact_fully_pinned_is_bit_exact(
     res = _invoke(capsule, keys[0], out, "--mode", "exact", "--certify")
     assert res.exit_code == 0, res.output
     cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
-    assert cert["match"] == "exact"
-    assert cert["determinism_class"] == "BIT_EXACT"
+    assert cert["match"] == "not-compared"  # exact mode compared nothing
+    # exact mode checks eligibility and re-executes nothing: BIT_EXACT needs a
+    # measured digest pair (tests/evidence/test_certificate_requires_measured_comparison.py)
+    assert cert["determinism_class"] == "NON_DETERMINISTIC"
     assert cert["pinned"]["model"]["seed"] == 42
     assert cert["pinned"]["env"]["lock_mode"] == "deterministic"
 
@@ -208,6 +244,78 @@ def test_certify_on_mismatch_still_exits_2_with_certificate(
     cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
     assert cert["match"] == "mismatch"
     assert cert["determinism_class"] == "NON_DETERMINISTIC"
+
+
+def test_a_diverged_mocked_replay_signs_mismatch_and_exits_2(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    fake_engine.fidelity = {
+        "verdict": "diverged",
+        "checks": [{"name": "exit_code", "equal": False, "recorded": 0, "replayed": 1}],
+    }
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out)
+    assert res.exit_code == 2, res.output
+    assert _predicate_of(out)["match"] == "mismatch"
+
+
+def test_the_certify_line_shows_a_verdict_containing_markup_literally(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    fake_engine.fidelity = {"verdict": "odd[bold]x[/x]", "checks": []}
+    res = _invoke(_capsule(tmp_path), keys[0], tmp_path / "r.intoto.json", "--certify")
+    assert "Traceback" not in res.output and not isinstance(res.exception, MarkupError), res.output
+    assert "odd[bold]x[/x]" in res.output.replace("\n", "")
+
+
+def test_a_faithful_mocked_replay_signs_its_comparison_and_certifies(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    from _fidelity_blocks import real_faithful_block
+
+    fake_engine.fidelity = real_faithful_block()
+    fake_engine.write_replay_capsule = True
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path, pinned=True), keys[0], out, "--certify")
+    assert res.exit_code == 0, res.output
+    base = _predicate_of(out)
+    assert base["match"] == "semantic-match"
+    assert base["fidelity"]["verdict"] == "faithful"
+    assert base["fidelity"]["binding"]["replay_run_id"] == "rp-b2"
+    cert = _predicate_of(tmp_path / "replay-attestation-run-b2.intoto.json")
+    assert cert["match"] == "semantic-match"
+    assert cert["fidelity"] == base["fidelity"]
+    assert cert["determinism_class"] == "NON_DETERMINISTIC"
+    # The certificate line says what is true: a fidelity comparison is recorded, but it is not
+    # a measured digest comparison of two capsules.
+    out_text = " ".join(res.output.split())
+    assert "fidelity comparison (faithful) is recorded but is not a measured digest" in out_text
+    assert "no measured comparison" not in out_text
+
+
+def test_a_faithful_comparison_with_no_replay_capsule_signs_not_compared(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    from _fidelity_blocks import real_faithful_block
+
+    fake_engine.fidelity = real_faithful_block()
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out)
+    assert res.exit_code == 0, res.output
+    base = _predicate_of(out)
+    assert base["match"] == "not-compared"
+    assert "not bound to a replay capsule" in base["notes"]
+    assert "binding" not in (base["fidelity"] or {})
+
+
+def test_a_faithful_mocked_replay_with_no_agreeing_checks_signs_not_compared(
+    tmp_path: Path, fake_engine: type[_FakeEngine], keys: tuple[Path, Path]
+) -> None:
+    fake_engine.fidelity = {"verdict": "faithful", "checks": []}
+    out = tmp_path / "reperformance.intoto.json"
+    res = _invoke(_capsule(tmp_path), keys[0], out)
+    assert res.exit_code == 0, res.output
+    assert _predicate_of(out)["match"] == "not-compared"
 
 
 # --- --anchor --------------------------------------------------------------
@@ -359,8 +467,8 @@ def test_certify_ignores_corrupt_checkpoint(
 def test_classify_match_verdict_downgrade_rule(tmp_path: Path) -> None:
     fully = pinned_block_from_capsule(_capsule(tmp_path, pinned=True))
     cls, reasons = classify_match_verdict("exact", fully)
-    assert cls == "BIT_EXACT"
-    assert reasons == []
+    assert cls == "NON_DETERMINISTIC"  # eligibility alone is not a measurement
+    assert any("measured comparison" in r for r in reasons)
     cls, reasons = classify_match_verdict("semantic-match", fully)
     assert cls == "NON_DETERMINISTIC"
     assert any("not exact" in r for r in reasons)

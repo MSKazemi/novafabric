@@ -81,6 +81,7 @@ from novafabric.science.provenance import (
     facet_from_capsule,
 )
 from novafabric.science.reproducibility import (
+    DETERMINISM_DECLARED_NOTE,
     IN_MISSION_BOUNDARY,
     ReproducibilityReceipt,
     receipt_from_capsule,
@@ -353,6 +354,19 @@ def _node_id(node: ScienceNode) -> str:
     return "#science-node-" + node.node_digest.removeprefix("sha256:")
 
 
+def receipt_description(receipt: ReproducibilityReceipt) -> str:
+    """The crate's one-line account of a receipt, which labels a class as the operator's own."""
+    incomplete = ", ".join(receipt.receipt_incomplete) or "none"
+    declared = (
+        f" ({DETERMINISM_DECLARED_NOTE})" if receipt.determinism_class != "undeclared" else ""
+    )
+    return (
+        f"determinism_class={receipt.determinism_class}{declared}; "
+        f"receipt_incomplete={incomplete}. Record-only: binds what would "
+        "have to match to re-run; never re-executed."
+    )
+
+
 def _ref(entity_id: str) -> dict[str, str]:
     return {"@id": entity_id}
 
@@ -536,7 +550,6 @@ def build_science_metadata(
         science["identifier"] = facet.bound_root
     extra.append(science)
     if receipt is not None:
-        incomplete = ", ".join(receipt.receipt_incomplete) or "none"
         extra.append(
             {
                 "@id": "#reproducibility-receipt",
@@ -544,11 +557,7 @@ def build_science_metadata(
                 "name": "Reproducibility receipt (ADR-0164 NF-323)",
                 "identifier": receipt.bound_root,
                 "about": _ref("#science-run"),
-                "description": (
-                    f"determinism_class={receipt.determinism_class}; "
-                    f"receipt_incomplete={incomplete}. Record-only: binds what would "
-                    "have to match to re-run; never re-executed."
-                ),
+                "description": receipt_description(receipt),
             }
         )
 

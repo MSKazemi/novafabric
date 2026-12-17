@@ -28,6 +28,7 @@ from typing import Any
 import jsonschema
 import pytest
 import yaml
+from _fidelity_asserts import assert_only_a_served_tools_file_is_uncompared
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -287,7 +288,7 @@ def test_strict_replay_serves_the_command_and_reaches_the_same_final_state(
     contract = result["replay_contract"]
     assert contract["divergences"] == []
     assert contract["tool_calls_unconsumed"] == 0
-    assert result["fidelity"]["verdict"] == "faithful", result["fidelity"]
+    assert_only_a_served_tools_file_is_uncompared(result["fidelity"])
 
 
 @pytest.mark.parametrize(("tool", "args", "why"), [

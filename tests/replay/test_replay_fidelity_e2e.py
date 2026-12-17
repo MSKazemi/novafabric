@@ -373,11 +373,11 @@ def test_a_capsule_without_recorded_outputs_is_not_compared(
     assert gate.exit_code == 4, gate.output
 
 
-def test_a_capsule_without_recorded_file_effects_is_judged_without_them(
+def test_an_old_capsule_without_recorded_file_effects_is_not_compared(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A capsule captured before file effects were recorded keeps its verdict from the
-    other checks; the result and the CLI say file effects are not covered."""
+    """A capsule captured before file effects were recorded still replays; its verdict
+    is not_compared and the CLI says why. Only --require-faithful changes the exit."""
     capsule = _capture(env, monkeypatch)
     (capsule / "file-effects.json").unlink()
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
@@ -385,19 +385,19 @@ def test_a_capsule_without_recorded_file_effects_is_judged_without_them(
     (capsule / "capsule.yaml").write_text(yaml.safe_dump(manifest))
     result, replay, _dir = _replay(env, capsule)
 
-    assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
-    assert replay["fidelity"]["unchecked"] == ["file_effects"]
+    assert result.exit_code == 0, result.output
+    assert replay["status"] == "success"
+    assert replay["fidelity"]["verdict"] == "not_compared", replay["fidelity"]
+    assert "unchecked" not in replay["fidelity"]
     check = _check(replay, "file_effects")
-    assert check["equal"] is None and "file-effects.json" in check["note"]
+    assert (check["equal"], check["finding"]) == (None, "not_observed")
     printed = " ".join(result.output.split())
-    assert "file effects were not recorded for this capsule, so the verdict does not cover" in (
-        printed
-    )
-    assert "not compared: file_effects" not in printed
+    assert "not compared: file_effects" in printed
+    assert "file effects were not recorded for this capsule" in printed
     gate = runner.invoke(
         app, ["replay", str(capsule), "-o", str(env["replays"]), "--require-faithful"]
     )
-    assert gate.exit_code == 0, gate.output
+    assert gate.exit_code == 4, gate.output
 
 
 def test_an_incomplete_file_effects_record_is_not_compared(

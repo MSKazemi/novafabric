@@ -40,6 +40,7 @@ GENERATED_ENV = {
     "NOVA_POSTGRES_PASSWORD": "pg-generated-0123456789abcdef",
     "NOVA_CLICKHOUSE_PASSWORD": "ch-generated-0123456789abcdef",
     "NOVA_AGE_PASSWORD": "age-generated-0123456789abcdef",
+    "NOVA_NATS_PASSWORD": "nats-generated-0123456789abcdef0123456789abcdef",
 }
 _MARKER = re.compile(r"nova_smoke_[0-9a-f]{16}")
 

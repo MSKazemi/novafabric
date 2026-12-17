@@ -72,11 +72,35 @@ def _validate_against(document: Any, schema_path: Path, *, what: str) -> None:
         raise DashboardError("jsonschema is required to validate a widget") from exc
 
     validator = offline_validator(_schema(schema_path))
-    errors = sorted(validator.iter_errors(document), key=lambda e: list(e.absolute_path))
-    if errors:
-        first = errors[0]
+    # Only the first error by path is reported, so the others are not kept.
+    first = min(
+        validator.iter_errors(document), key=lambda e: list(e.absolute_path), default=None
+    )
+    if first is not None:
         pointer = "/".join(str(p) for p in first.absolute_path) or "<root>"
         raise WidgetValidationError(f"{what} is invalid at {pointer}: {first.message}")
+
+
+def _serialise(raw: dict[str, Any], max_bytes: int | None) -> str:
+    """The stored form of *raw*; with *max_bytes*, refused past that size.
+
+    The encoder is consumed piece by piece, so a form over the limit is never
+    built in full.
+    """
+    encoder = json.JSONEncoder(indent=2, sort_keys=True, ensure_ascii=False)
+    if max_bytes is None:
+        return encoder.encode(raw) + "\n"
+    pieces: list[str] = []
+    size = 1  # the trailing newline
+    for piece in encoder.iterencode(raw):
+        size += len(piece.encode("utf-8", "surrogatepass"))
+        if size > max_bytes:
+            raise WidgetValidationError(
+                "the document is too large: its stored (indented) form is over the "
+                f"{max_bytes}-byte limit"
+            )
+        pieces.append(piece)
+    return "".join(pieces) + "\n"
 
 
 @dataclass(frozen=True)
@@ -99,14 +123,14 @@ class Widget:
     def chart(self) -> str:
         return str(self.raw["presentation"]["chart"])
 
-    def to_json(self) -> str:
+    def to_json(self, *, max_bytes: int | None = None) -> str:
         """Serialise from ``raw``, so unknown fields survive (D6).
 
         Re-rendering from the parsed attributes would silently drop any field a
         newer version added — which is exactly how a mixed-version team destroys
         each other's work through ordinary use.
         """
-        return json.dumps(self.raw, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+        return _serialise(self.raw, max_bytes)
 
 
 @dataclass(frozen=True)
@@ -129,8 +153,8 @@ class Dashboard:
     def widget_ids(self) -> tuple[str, ...]:
         return tuple(str(entry["widget"]) for entry in self.raw.get("widgets", []))
 
-    def to_json(self) -> str:
-        return json.dumps(self.raw, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+    def to_json(self, *, max_bytes: int | None = None) -> str:
+        return _serialise(self.raw, max_bytes)
 
 
 def load_widget(document: Any) -> Widget:

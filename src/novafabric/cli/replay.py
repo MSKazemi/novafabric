@@ -167,8 +167,13 @@ def replay_cmd(
             help=(
                 "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's "
                 "fidelity verdict is `faithful` -- the replay reproduced the recorded "
-                "exit code, stdout (UUIDs masked), the files it wrote and the call "
-                "sequence, with no divergence and no live call that replay can observe "
+                "exit code, stdout (UUIDs masked), every file it wrote, renamed or "
+                "removed, and the call "
+                "sequence, with no divergence and no live call that replay can observe, "
+                "in a launched Python process it observed, with something beyond the "
+                "exit code compared. Anything required that was not compared or not "
+                "observed (a file a served tool wrote, a capsule with no file record) "
+                "is `not_compared`, exit 4 "
                 "-- and exit 0 when it is, even for a faithful replay of a run "
                 "that failed. A replay refused before it ran keeps its refusal code."
             ),
@@ -279,13 +284,27 @@ def replay_cmd(
     A mocked replay also reports a fidelity verdict (experimental, ADR-0321):
     faithful, diverged, failed or not_compared, against the recorded exit
     code, stdout digest (RFC 4122 UUIDs masked, rule set volatile-ids/1; raw
-    stdout/stderr digests advisory), the files the recorded run wrote and
-    the call sequence. The status (and the exit
-    code) still says how the replayed process ended; --require-faithful gates
-    on the verdict instead. `faithful` requires no live call that replay can
-    observe, which is not proof of none. Responses are served by position: changed prompts
-    do not change the verdict, they are reported as a warning. The replay
-    directory holds a replay capsule:
+    stdout/stderr digests advisory), every file the recorded run wrote, renamed
+    or removed, and the call sequence. The status (and the exit code) still says
+    how the replayed process ended; --require-faithful gates on the verdict
+    instead. `faithful` needs positive evidence: the launched program is a
+    Python interpreter or a Python script (not a shell, env or uv run wrapper,
+    and not started with -I, -E or -S), that process reported its observers
+    installed, and something beyond the exit code was compared (recorded stdout,
+    a file written again, or a served call). Without it the verdict is
+    not_compared. Unknown is never "not applicable": a recorded file the replay
+    did not write, remove or rename again (a served tool's write included), one
+    it opened and did not change, one the run wrote and then deleted, a run
+    that forked or started a shell or other unobserved program (a compiled
+    launcher such as mpirun or srun included; a current limitation), and a
+    capsule with no usable file-effects record (an older release, a non-Python
+    workload, a container or batch runner) also give not_compared. Nothing is
+    excluded for its name or for being deleted; what a documented rule excludes
+    is listed.
+    It also requires no live call that replay can observe, which is not proof of
+    none. An MCP tools/call sent with send_request is refused, not served.
+    Responses are served by position: changed prompts do not change the verdict,
+    they are reported as a warning. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.
 
     \b
@@ -644,7 +663,11 @@ def _print_network(contract: dict[str, Any]) -> None:
             "only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, "
             "direct _socket use or DNS lookups"
         )
-        if unobserved or contract.get("child_processes_capped"):
+        if (
+            unobserved
+            or contract.get("child_processes_capped")
+            or contract.get("launched_process_observed") is False  # a wrapper ran unseen
+        ):
             line += "; a lower bound (network_observation_coverage: partial)"
         console.print(line, markup=False, highlight=False)
         _print_unserved_network(contract)
@@ -734,6 +757,15 @@ def _print_capsule_seal(seal: dict[str, str] | None) -> None:
                   soft_wrap=True)
 
 
+#: What a ``faithful`` verdict covers, printed with it.
+FIDELITY_SCOPE = (
+    "the launched Python process and the Python children that reported in, the "
+    "intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared "
+    "outputs (files those processes opened for writing, renamed or removed); not proof "
+    "that nothing else ran, was contacted or changed"
+)
+
+
 def _print_fidelity(fidelity: dict[str, Any]) -> None:
     """One line: the verdict, the checks that differ and those not compared."""
     verdict = str(fidelity.get("verdict"))
@@ -742,11 +774,9 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
         str(c.get("name")) for c in checks if c.get("equal") is False and not c.get("advisory")
     ]
     advisory = [str(c.get("name")) for c in checks if c.get("equal") is False and c.get("advisory")]
-    unchecked = [str(n) for n in fidelity.get("unchecked") or []]
     uncompared = [
         str(c.get("name")) for c in checks
         if c.get("equal") is None and c.get("name") in REQUIRED_CHECKS
-        and c.get("name") not in unchecked
     ]
     line = f"  fidelity: {verdict}"
     if differs:
@@ -759,6 +789,14 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
         line += f" — {fidelity['reason']}"
     colour = "green" if verdict == FIDELITY_FAITHFUL else "yellow"
     console.print(line, style=colour, markup=False, highlight=False)
+    if verdict == FIDELITY_FAITHFUL:  # a verdict never without its scope
+        console.print(f"    scope: {FIDELITY_SCOPE}", markup=False, highlight=False)
+    for check in checks:  # why a required check could not be computed
+        if check.get("name") in uncompared and check.get("note"):
+            console.print(
+                f"    {check.get('name')}: {check.get('note')}",
+                style="yellow", markup=False, highlight=False,
+            )
     for check in checks:  # issue #59: "faithful" does not mean the same prompts
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             console.print(
@@ -766,16 +804,20 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 f"not cover prompts): {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
-    if "file_effects" in unchecked:
+    files = next((c for c in checks if c.get("name") == "file_effects"), {})
+    stated = {
+        "matched": f"file effects: {files.get('replayed')} recorded, all compared and matching",
+        "no_file_effects": "file effects: none (the complete record lists no file effect)",
+    }.get(str(files.get("finding")))
+    if stated and files.get("equal") is True:
+        console.print(f"    {stated}", markup=False, highlight=False)
+    excluded = [e for e in files.get("excluded") or [] if isinstance(e, dict)]
+    if excluded:  # never silently: each with the observed rule that excluded it
+        named = ", ".join(f"{e.get('path')} ({e.get('rule')})" for e in excluded[:5])
+        more = f" (+{len(excluded) - 5} more)" if len(excluded) > 5 else ""
         console.print(
-            "    file effects were not recorded for this capsule, so the verdict does not "
-            "cover files the run wrote",
-            style="yellow", markup=False, highlight=False,
-        )
-    for name in (n for n in unchecked if n != "file_effects"):
-        console.print(
-            f"    {name} was not recorded for this capsule; the verdict does not cover it",
-            style="yellow", markup=False, highlight=False,
+            f"    excluded from the file comparison: {named}{more}",
+            markup=False, highlight=False,
         )
     for check in checks:  # a file the replay changed: name it (first 5)
         diffs = check.get("differences") if check.get("equal") is False else None

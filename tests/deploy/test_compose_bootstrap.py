@@ -46,7 +46,10 @@ def test_creates_every_secret_with_mode_0600(tmp_path: Path) -> None:
     assert _mode(env) == 0o600
     values = _values(env)
     for name in cb.REQUIRED_SECRETS:
-        assert re.fullmatch(r"[0-9a-f]{64}", values[name]), name
+        # the NATS password starts with a letter: the server's config parser reads a
+        # value made only of digits as a number
+        pattern = r"n[0-9a-f]{64}" if name in cb.LETTER_FIRST else r"[0-9a-f]{64}"
+        assert re.fullmatch(pattern, values[name]), name
     assert len({values[name] for name in cb.REQUIRED_SECRETS}) == len(cb.REQUIRED_SECRETS)
 
 
@@ -141,3 +144,14 @@ def test_check_passes_after_bootstrap(tmp_path: Path) -> None:
     cb.bootstrap(env)
     assert cb.check(env) == []
     assert cb.main(["--check", "--env-file", str(env)]) == 0
+
+
+def test_check_rejects_a_nats_password_the_server_would_read_as_a_number(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    assert cb.main(["--env-file", str(env)]) == 0
+    assert cb.check(env) == []
+    for bad in ("1" * 40, "0123456789" * 4, "short", "n" + "a" * 5):
+        text = re.sub(r"(?m)^NOVA_NATS_PASSWORD=.*$", f"NOVA_NATS_PASSWORD={bad}", env.read_text())
+        env.write_text(text, encoding="utf-8")
+        problems = cb.check(env)
+        assert any("NOVA_NATS_PASSWORD must be at least 32" in p for p in problems), (bad, problems)

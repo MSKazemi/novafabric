@@ -350,6 +350,9 @@ these live in `cli/seal_propose.py`.
    the capsule Merkle root cannot represent one. The refusal names each link
    and whether it points inside or outside the capsule, or dangles. The path
    used to reach the capsule may itself be a link (`runs/latest`).
+   A capsule whose `.seal/` is present and fails verification is refused too, as
+   the compliance exporters do (CLI exit `2`, HTTP `409`; a capsule set is refused
+   if any member fails). An unsealed capsule is exported.
 2. **Policy gate.** The export decision is recorded in the audit log.
 3. **Stage the contents:** `run-capsule/`, `lineage-subgraph/edges.jsonl`,
    `schemas/` and a `README.md`. The capsule is copied with links kept as links
@@ -397,6 +400,11 @@ The recipe needs only a SHA-256 tool and an Ed25519 verifier:
 5. Check the members statement (`attestations/bundle.intoto.json`): every file except
    `manifest.json` and the statement's own three files has the digest it signs, and
    the manifest's fields hash to its `manifest_core_sha256`.
+
+These steps verify the bundle's signatures and members. They do **not** verify the
+capsule's own seal. For that, run `nova verify` on the unzipped `run-capsule/`
+directory (`run-capsule/<run_id>/` in a capsule set). Export refuses a failing seal,
+but bundles built by earlier releases did not.
 
 #### Every member is signed (works today; review r8)
 
