@@ -15,6 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+from _help_assert import assert_flag_in_help, strip_ansi
 from typer.testing import CliRunner
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
@@ -200,8 +201,8 @@ def test_cli_flag_exits_2_and_writes_no_file_and_default_exports(
 def test_cli_help_names_the_flag_and_what_it_does_not_do() -> None:
     result = runner.invoke(cli, ["export-evidence", "--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0
-    assert "--require-seal" in result.output
-    flat = " ".join(result.output.split())
+    assert_flag_in_help(result, "--require-seal")
+    flat = " ".join(strip_ansi(result.output).split())
     assert "does not make `nova verify`" in flat or "does not make nova verify" in flat
 
 
