@@ -21,6 +21,10 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **A background job being retried is no longer shown as `failed` between attempts.** The runner
+  now returns it to `queued` in one write. Before, a reader could see `failed` for a job about to
+  run again, and a cancel arriving in that moment did nothing.
+
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,

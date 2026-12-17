@@ -218,3 +218,27 @@ def test_claim_job_refuses_a_job_that_is_not_queued(store: JobStore) -> None:
     assert store.claim_job(job.job_id, "w1") is not None
     assert store.claim_job(job.job_id, "w2") is None  # already running
     assert store.claim_job("no-such-job", "w1") is None
+
+
+def test_retry_returns_a_running_job_to_the_queue_in_one_write(store: JobStore) -> None:
+    job = store.enqueue("demo", max_attempts=2)
+    store.claim("w1")
+    got = store.retry(job.job_id, "w1", "boom")
+    assert got.state is JobState.QUEUED
+    assert got.error == "boom"
+    assert got.attempt == 1
+    assert got.worker_id is None
+    assert got.finished_at is None
+    assert store.claim("w2") is not None
+
+
+@pytest.mark.parametrize("why", ["another worker", "cancelled", "no attempt left"])
+def test_retry_is_refused_and_changes_nothing(store: JobStore, why: str) -> None:
+    job = store.enqueue("demo", max_attempts=1 if why == "no attempt left" else 2)
+    store.claim("w1")
+    if why == "cancelled":
+        store.cancel(job.job_id)
+    before = store.get(job.job_id)
+    with pytest.raises(StaleWorkerError):
+        store.retry(job.job_id, "w2" if why == "another worker" else "w1", "boom")
+    assert store.get(job.job_id) == before
