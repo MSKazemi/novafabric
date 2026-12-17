@@ -151,8 +151,8 @@ imported from OpenTelemetry) is refused before anything is spawned
 invocation passes every guard (experimental, ADR-0306 Q7). What v0.104.0 served versus v0.105.0 is in
 [Replay modes › Release scope](replay-modes.md). `forensic`, `semantic` and `exact` analyse the capsule
 without re-running it. Every mode writes
-`$NOVAFABRIC_HOME/replays/<ulid>/replay_result.yaml` (or under `-o <dir>`). `intervention` is the only mode
-that also writes a new capsule.
+`$NOVAFABRIC_HOME/replays/<ulid>/replay_result.yaml` (or under `-o <dir>`). `mocked` and `intervention`
+also write a replay capsule there.
 
 Details: [Replay modes](replay-modes.md).
 

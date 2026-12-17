@@ -399,6 +399,14 @@ a failure hypothesis rather than just rank it — see
 
 ## Step 7: Detect regressions with diff
 
+Steps 7 and 8 use scripts from the repository, which the PyPI package does not
+include. Clone it and run both steps from the checkout:
+
+```bash
+git clone https://github.com/MSKazemi/novafabric.git
+cd novafabric
+```
+
 Capture two runs of the same command with a controlled difference, then let
 NovaFabric show you what changed **structurally** — no reading log files:
 

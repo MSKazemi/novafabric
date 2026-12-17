@@ -33,8 +33,9 @@ your own workload before committing hardware.
 path above moves with it (`src/novafabric/_paths.py`), and `NOVAFABRIC_CAPSULE_DIR` moves the
 capsule store on its own.
 
-The design invariant: **the capsule is the source of truth; the registry,
-metadata DB, and lineage graph are derived, rebuildable indexes**
+The design invariant: **the capsule is the source of truth.** The lineage graph,
+the runs index and the metadata database are derived from capsules and can be
+rebuilt; the asset registry cannot, so back up `registry.db`
 ([Concepts](../concepts.md)).
 
 ---

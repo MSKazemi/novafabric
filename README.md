@@ -204,9 +204,10 @@ verifier, with **no NovaFabric runtime required**
 ([what the bundle contains](docs/architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
 **Architecture.** There are exactly two top-level formats, the Run Capsule and the
-Evidence Bundle. The capsule is the source of truth; the registry, metadata database
-and lineage graph are derived, rebuildable indexes. Local mode uses SQLite and never
-needs a server. Server mode (SQLite by default, Postgres for row-level security and
+Evidence Bundle. The capsule is the source of truth; the lineage graph, the runs index
+and the metadata database are derived from capsules and can be rebuilt. The asset
+registry (assets, eval results, promotions, approvals) is **not**: back up
+`registry.db`. Local mode uses SQLite and never needs a server. Server mode (SQLite by default, Postgres for row-level security and
 more than one worker) is optional and additive. See the
 [architecture overview](docs/architecture.md).
 

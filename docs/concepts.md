@@ -14,7 +14,8 @@ signed evidence is produced.
   the Run Capsule: **Capture → Replay → Diff** (developer) and
   **Capture → Seal → Verify → Audit** (trust; sealing is opt-in).
 - The exact on-disk anatomy of a **Run Capsule** and why it is the source of
-  truth (everything else is a rebuildable index).
+  truth (lineage and the other capsule indexes can be rebuilt from it; the asset
+  registry cannot).
 - How **zero-code-change capture** works via a `sitecustomize.py` loader and
   per-SDK plus wire-level hooks, and what each **capture level** stores — model
   prompts and responses are stored at every level.
@@ -54,8 +55,10 @@ Evidence Bundle / trust layer, not a sixth primitive.
 | 4 | **Lineage** | A directed provenance graph (SQLite cache) with mechanical edge types and OpenLineage emission | v0.4 |
 | 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
 
-The design invariant behind all five: **the capsule is the source of truth; the
-registry, metadata DB, and lineage graph are derived, rebuildable indexes.**
+The design invariant behind all five: **the capsule is the source of truth.** The
+lineage graph, the runs index and the metadata database are derived from capsules
+and can be rebuilt. The asset registry (assets, eval results, promotions,
+approvals) is **not**: back up `registry.db`.
 Only two top-level formats exist — Run Capsule and Evidence Bundle — and
 introducing a third requires an accepted ADR.
 

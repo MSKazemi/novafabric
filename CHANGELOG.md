@@ -20165,7 +20165,7 @@ See [`docs/releases/v0.48.0.md`](docs/releases/v0.48.0.md).
 
 ### Fixed
 - **Stale virtualenv shebangs after repo move** — `.venv/bin/*` scripts still
-  pointed at the old `~/scratch/novafabric/.venv` interpreter, so `uv run
+  pointed at the interpreter under the old checkout path, so `uv run
   pytest` / `uv run mypy` silently executed against the obsolete environment.
   Rebuilt the env (`uv sync --all-extras --reinstall`). Note: the correctly
   resolved mypy now reports 85 pre-existing errors (tracked as backlog; zero
@@ -21828,7 +21828,7 @@ BQ-015: KuzuDB v2a lineage backend promoted to production — blast_radius p99=4
 
 - **ADR-0053** — status updated from `Proposed` to `Accepted` (BDFL self-sign 2026-05-16); v2a KuzuDB tier promoted from `production-candidate` to `production`; BQ-015 benchmark results appended (hardware/software provenance recorded in `nova-lineage-bench/MEASURED_CEILING.md`).
 - **`docs/lineage/MIGRATION_GUIDE.md`** — KuzuDB installation prereq and migration steps re-labelled from `experimental` to `works today`; known-limitations table updated: BQ-015 gate cleared.
-- **`nova-lineage-bench` benchmark harness** (separate repo `~/scratch/nova-lineage-bench/`):
+- **`nova-lineage-bench` benchmark harness** (a separate repository):
   - Rewrote `KuzuDBRunner.load()` — replaced row-by-row `MERGE/CREATE` with parquet bulk-load via `COPY FROM`; creates 6 parquet files (nodes, LINEAGE, CONTAINS, SPAWNED, DELEGATED_TO, REPLAYED_FROM) using DuckDB COPY TO; eliminates the O(N) Python→Kuzu insert bottleneck.
   - Fixed `_substitute_params()` — string values now quoted as Cypher literals (was injected unquoted, causing parse errors at runtime).
   - Fixed KuzuDB database path: use `Path(tmpdir) / "kuzu_db"` inside `mkdtemp()` — KuzuDB 0.11+ requires a non-existent path, not a directory.

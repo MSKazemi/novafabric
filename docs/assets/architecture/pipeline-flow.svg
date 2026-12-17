@@ -113,5 +113,5 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="card2" x="22" y="286" width="936" height="54" rx="10"/>
 <path class="flow c-aud" d="M40 313 H940"/>
 <rect class="card" x="130.0" y="297" width="720" height="32" rx="8"/>
-<text class="t" x="490.0" y="318" text-anchor="middle">The capsule directory is the source of truth — registry, lineage and metadata DB are rebuildable indexes</text>
+<text class="t" x="490.0" y="318" text-anchor="middle">The capsule directory is the source of truth — lineage and metadata DB are rebuildable indexes</text>
 </svg>
