@@ -244,7 +244,7 @@ def test_a_file_that_cannot_be_parsed_gives_no_report(
     assert "error:" in result.stderr
 
 
-def test_recorded_safety_observations_do_not_assess_llm01(tmp_path: Path) -> None:
+def test_recorded_allowed_attempts_fail_llm01(tmp_path: Path) -> None:
     allowed = {"payload_digest": digest_payload("x"), "detected_at": "2026-10-24T00:00:00Z"}
     facet = build_facet(
         [],
@@ -260,7 +260,7 @@ def test_recorded_safety_observations_do_not_assess_llm01(tmp_path: Path) -> Non
     manifest = attach_facet(yaml.safe_load(_manifest()), facet)
     assert manifest["facets"]["safety"]["injection"]
     cap = _capsule(tmp_path, capsule__yaml=yaml.safe_dump(manifest))
-    assert _status(cap, "LLM01") == "SKIP"
+    assert _status(cap, "LLM01") == "FAIL"
 
 
 def test_the_text_report_names_what_was_not_assessed(tmp_path: Path) -> None:

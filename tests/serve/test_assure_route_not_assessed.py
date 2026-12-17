@@ -4,10 +4,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from assure.test_assure_never_passes_without_evidence import RUN, _capsule
 from fastapi.testclient import TestClient
 
 from novafabric.serve.app import create_app
-from assure.test_assure_never_passes_without_evidence import RUN, _capsule
 
 TOKEN = "test-token-assure-gaps"
 AUTH = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}

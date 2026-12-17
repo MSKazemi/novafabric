@@ -14,9 +14,9 @@ from typing import Any
 
 import pytest
 import yaml
+from assurance_challenge import corpus
 from typer.testing import CliRunner
 
-from assurance_challenge import corpus
 from novafabric.cli.main import app
 
 
