@@ -11,6 +11,30 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed — `nova assure` verdicts (read before upgrading a gate)
+
+- **LLM08 and LLM09 no longer report PASS.** They passed because `replay.yaml` or a trace record
+  existed, which says nothing about retrieval, embeddings or correctness. They are now SKIP, and
+  still FAIL when the file is missing. A gate that counted ten passes will count at most seven.
+- **A sealed capsule that differs from what was sealed now fails.** `nova assure` compares the
+  sealed evidence digests with the files and exits `1` on a mismatch or an unreadable seal, where
+  it exited `0` before. This is a digest comparison, not signature verification: keep running
+  `nova verify`. Unsealed capsules behave as before.
+- **LLM01 now reports a recorded, allowed attempt.** It is FAIL for an allowed injection or an
+  allowed `confirmed` jailbreak in `facets.safety`, WARN for an allowed `suspected` one, and SKIP
+  otherwise. It never passes.
+- **A PASS with gaps names them.** The `Overall:` line and both dashboard assurance views read
+  `PASS for 7 of 10 checks; not assessed: ...` instead of a plain PASS.
+
+### Added
+
+- `nova assure --require LLM02,LLM05` exits `1` unless every named check is PASS, and `2` for an
+  unknown id. The JSON report gains `required`, `required_not_passed`, `integrity` and
+  `integrity_detail`; existing fields are unchanged.
+- An independent assurance challenge kit under `tests/assurance_challenge/`: synthetic capsules and
+  bundles with results stated in advance, checked by a verifier that does not import NovaFabric. It
+  is verification evidence, not a certification.
+
 ### Fixed
 
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001

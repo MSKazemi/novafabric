@@ -110,13 +110,17 @@ def assure_cmd(
     """Run OWASP Top 10 for LLMs evidence checks against a capsule.
 
     One check per OWASP LLM Top 10 (2025) category, each reading only what the
-    capsule records. SKIP means not assessed: LLM01 (prompt injection) is
-    always SKIP. No check passes on a missing or invalid value, and LLM02 fails
-    on a redaction proof that is unusable or belongs to another run. Exits 0 if
-    no check fails (PASS, WARN or SKIP), so exit 0 does not mean every category
-    was assessed; exits 1 if any check fails; exits 2 (no report) if an evidence
-    file a check reads is present but unusable (a link, FIFO, directory, or
-    content that does not parse). The seal is not verified here: use nova verify.
+    capsule records. SKIP means not assessed. LLM08 and LLM09 never pass, and
+    LLM01 never passes: it fails or warns only on a recorded injection or
+    jailbreak attempt that was allowed. A sealed capsule whose evidence digests
+    do not match, or whose seal cannot be read, fails. That is not signature
+    verification: the seal signature is not checked here, use nova verify.
+
+    Exits 0 if nothing fails, so exit 0 does not mean every category was
+    assessed. Exits 1 if a check or the digest comparison fails, or a --require
+    check is not PASS. Exits 2 (no report) for an unknown --require id, or an
+    evidence file that is present but unusable (a link, FIFO, directory, or
+    content that does not parse).
 
     Scope: single capsule.
 
@@ -124,6 +128,7 @@ def assure_cmd(
     Examples:
       nova assure path/to/my-capsule/
       nova assure --format json path/to/my-capsule/
+      nova assure --require LLM02,LLM05 path/to/my-capsule/
     """
     from novafabric.assure.checker import AssuranceChecker
 

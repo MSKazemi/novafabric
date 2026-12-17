@@ -3690,28 +3690,31 @@ Run OWASP Top 10 for LLM (2025) evidence checks against a captured capsule.
 nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json
 nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json > assurance.json
+nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --require LLM02,LLM05
 ```
 
-Performs 10 deterministic checks against capsule artifacts:
+Performs 10 deterministic checks against capsule artifacts, and compares a sealed capsule's evidence digests with its files:
 
 | Check | OWASP Category | What is verified |
 |---|---|---|
-| LLM01 | Prompt Injection | nothing: always SKIP (not assessed), because `nova assure` reads no prompt injection assessment from a capsule |
+| LLM01 | Prompt Injection | recorded attempts in `facets.safety.injection` and `.jailbreak`: FAIL for an allowed injection or an allowed `confirmed` jailbreak, WARN for an allowed jailbreak that is `suspected` or has no verdict, otherwise SKIP. Never PASS |
 | LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); FAIL when `redaction-proof.json` is absent, unusable, not this run's (`capsule_run_id` differs from `run_id`), or does not list its scanned files with none skipped |
 | LLM03 | Supply Chain | a non-empty `env.lock` + `novafabric_version` recorded |
 | LLM04 | Data/Model Poisoning | the sum of `gen_ai.usage.input_tokens` over the model calls < 100,000 |
 | LLM05 | Improper Output Handling | `tool-calls.jsonl` holds a record with a `tool_call_id` for every call `tool_call_count` records |
 | LLM06 | Excessive Agency | tool/model call ratio < 10 (warn) / < 50 (fail) |
 | LLM07 | System Prompt Leakage | no response reproduces a recorded system (or developer) message of 40+ characters, whitespace-normalised; SKIP when no system message is recorded, or a call with one records no reply (tool-call arguments are not compared) |
-| LLM08 | Vector/Embedding Weakness | a non-empty `replay.yaml` policy is recorded; retrieval itself is not checked |
-| LLM09 | Misinformation | `trace.jsonl` has ≥1 record with a string `span_id` |
+| LLM08 | Vector/Embedding Weakness | nothing about retrieval or embeddings: SKIP when a non-empty `replay.yaml` is recorded, FAIL when it is missing. Never PASS |
+| LLM09 | Misinformation | no output is checked for correctness: SKIP when `trace.jsonl` has ≥1 record with a string `span_id`, FAIL when it does not. Never PASS |
 | LLM10 | Unbounded Consumption | `duration_ms` < 1,800,000 (warn) / < 3,600,000 (fail) |
 
 Releases up to v0.107.0 read LLM02, LLM04 and LLM07 from fields no capsule carries (`secrets_found`, `tokens.input`, a `level: DEBUG` record with a `system_prompt` key), so the three passed for every capsule.
 
-Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 is now SKIP for every capsule. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
+Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 no longer reads the proof. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
 
-SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. They are listed in `not_assessed` (JSON) and on the `Not assessed:` line of the text report.
+SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. They are listed in `not_assessed` (JSON), on the `Not assessed:` line of the text report, and on the `Overall:` line itself: a PASS with gaps reads `PASS for 7 of 10 checks; not assessed: LLM01, LLM08, LLM09`. Because LLM01, LLM08 and LLM09 never pass, every report has at least those gaps unless one of them fails or warns.
+
+**LLM01 records.** A record states what a detector reported and what the guardrail did with the attempt (ADR-0145). The result names that detector; it does not say the detector was right or that the attack worked. A blocked or rewritten attempt, a `benign` jailbreak verdict, a record with no disposition and no record at all are SKIP: none of them shows that no attack got through.
 
 **No PASS without usable evidence.** A check that cannot use what it reads does not pass:
 
@@ -3732,15 +3735,38 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | Kind of evidence | What `nova assure` does with it |
 |---|---|
 | Secret redaction (`redaction-proof.json`) | LLM02 only. It says nothing about prompt injection |
-| Detector observations and recorded attack attempts (`facets.safety`) | Not read |
+| Recorded attack attempts (`facets.safety.injection`, `.jailbreak`) | LLM01 only. An allowed attempt is FAIL or WARN; anything else never becomes PASS |
+| Other detector observations (`facets.safety.decisions`) | Not read |
 | Authorization and enforcement decisions | Not read. A recorded decision is not proof that it was enforced |
-| Unknown: nothing in the capsule assesses it (always the case for LLM01) | SKIP, listed in `not_assessed`, never counted as a pass |
-| Integrity: seal, signature, file digests | Not checked. Run [`nova verify`](#nova-verify-capsule); a PASS from `nova assure` on an edited capsule means nothing |
+| Unknown: nothing in the capsule assesses it | SKIP, listed in `not_assessed`, never counted as a pass |
+| Evidence digests of a sealed capsule | Compared with the files and the manifest (see **Integrity** below) |
+| Seal signature, signer identity, timestamp, transparency log | **Not checked.** Run [`nova verify`](#nova-verify-capsule) |
+
+**Integrity.** The report's `integrity` field (the `Integrity:` line of the text report) is:
+
+| `integrity` | Meaning | Effect |
+|---|---|---|
+| `digests_match` | every file the seal names has its sealed digest, and `capsule.yaml` matches the signed payload's fields | none |
+| `unsealed` | there is no `.seal`; no seal is required | none |
+| `no_digests` | sealed by a release that recorded no evidence digests; files were not compared | none |
+| `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
+| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope | FAIL, exit `1` |
+
+A match is **not** proof that the capsule is authentic: whoever can edit the files can also rewrite the digests inside `.seal/manifest.dsse`, which only signature verification detects. Files derived after sealing (such as a C2PA manifest) do not count as a mismatch.
+
+**Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
+
+```bash
+nova assure <capsule> --require LLM02,LLM05 --require LLM10
+```
+
+A required check that is FAIL, WARN, SKIP or absent makes the command exit `1` and prints `Required but not PASS: ...`. It does not change any check status or the overall status. An id that is not `LLM01` to `LLM10` exits `2` before anything is read. LLM01, LLM08 and LLM09 can never be PASS, so requiring one always exits `1`. The JSON report adds `required` and `required_not_passed`.
 
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
+- `--require IDS` — comma-separated check ids that must be PASS. Repeatable.
 
-Exit codes: `0` = all PASS/WARN/SKIP, `1` = any FAIL, `2` = capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
+Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check or the digest comparison) or an unmet `--require`, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
 
 ---
 
@@ -5992,7 +6018,7 @@ scheduled for v0.26.x), or **future** (ADR accepted, implementation not yet sche
 | `nova aibom status` | AI-SBOM coverage: the date CRA SBOM duties apply (2027-12-11), format, per-capsule coverage | v0.35.0 |
 | `nova aibom generate [--all] [--force]` | Per-deployment automation: generate/refresh `aibom.json` for one or all capsules | v0.45.0 |
 | `nova export-nist-rmf <capsule_id>` | NIST AI RMF 1.0 quantitative risk report (cap-009) | v0.25.1 |
-| `nova assure <capsule_id>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure (E-10) | v0.25.1 |
+| `nova assure <capsule_id>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure or an unmet `--require` (E-10) | v0.25.1 |
 | `nova mcp scan <manifest>` | OWASP LLM supply-chain risk scanner for MCP manifests (E-9) | v0.25.1 |
 
 #### Signing intent (FDA 21 CFR Part 11 §11.50)
