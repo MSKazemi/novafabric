@@ -107,10 +107,9 @@ non-Python server, or what session set-up does at replay on a server with side e
 ## Amendment 2026-12-17 (the text above is unchanged)
 
 The engine changed under this file, so three items are re-registered rather than edited to
-fit. Measured on the internal integration candidate `149ff7011` and its successor, whose
-replay engine adds commit `1986084c6`: a mocked replay is `faithful` only when every required
-comparison was made, and a `tools/call` sent with `send_request` is refused as an unmatched
-call under the default policy.
+fit. Measured on the 0.113.0 release candidate, whose replay engine is stricter: a mocked
+replay is `faithful` only when every required comparison was made, and a `tools/call` sent
+with `send_request` is refused as an unmatched call under the default policy.
 
 1. **Oracle logs.** With the stricter rule, the server's two logs counted as recorded file
    effects the replay did not repeat, and S15 read `not_compared`. They measure the run; they

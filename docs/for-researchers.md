@@ -212,7 +212,7 @@ behaviour changes between releases, and a citation without a version is not repr
 either.
 
 A DOI is being minted via Zenodo; until it appears in `CITATION.cff`, cite the repository URL
-and the exact version, e.g. `novafabric 0.112.0`.
+and the exact version, e.g. `novafabric 0.113.0`.
 
 ### Erratum to arXiv:2609.12582v1 — Replay evaluation (RQ1)
 
