@@ -87,8 +87,9 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ### 0.111.0 (2026-12-11)
 
-Seven Medium-severity issues fixed in 0.111.0 are published as
-[GitHub security advisories](https://github.com/MSKazemi/novafabric/security/advisories).
+Seven Medium-severity issues were fixed in 0.111.0. Their GitHub security advisories
+are not published yet; when they are, they appear under
+[security advisories](https://github.com/MSKazemi/novafabric/security/advisories).
 Three Low-severity issues were fixed in the same release and are recorded here
 rather than as advisories. All three affect 0.110.0 and earlier; upgrade to
 0.111.0 or later.
