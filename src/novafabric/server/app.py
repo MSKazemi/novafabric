@@ -170,6 +170,17 @@ def create_app(config: ServerConfig) -> FastAPI:
         finally:
             conn.close()
 
+        # Users an older server deleted over SCIM left no tombstone: write the missing ones
+        # from the audit trail, so their offline tokens and API keys stop working. Idempotent;
+        # a store error stops the start rather than leave the gap open.
+        from novafabric.server import scim_store
+
+        _backfilled = scim_store.backfill_tombstones(db_path=db_path)
+        if _backfilled:
+            logger.warning(
+                "blocked %d SCIM user(s) deleted before tombstones existed", _backfilled
+            )
+
         # B9: reclaim ingest spool files stranded by a crash. A spool is owned
         # by its request and removed on every exit path, but a kill between
         # creation and cleanup left it forever — one was measured surviving 52

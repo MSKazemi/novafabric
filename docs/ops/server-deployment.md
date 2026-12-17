@@ -834,6 +834,10 @@ the NovaFabric `/v0/` error model.
   deleted `userName`'s offline tokens and API keys keep failing with `401`.
   Creating a User with the same `userName` again clears the tombstone; the new
   user's `active` flag then decides.
+  A user deleted by an older server left no tombstone: `nova server start` writes
+  the missing ones from the `user.delete` audit events each time it starts (it
+  logs a warning with the count). A delete whose audit event is gone cannot be
+  recovered; revoke that subject's keys and tokens yourself.
 - If the SCIM tables cannot be read, offline tokens and API keys are refused
   (`401`) rather than let through. A registry that never used SCIM is not
   touched: the check is read-only and creates no tables.

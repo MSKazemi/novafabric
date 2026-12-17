@@ -364,6 +364,72 @@ def delete_user(user_id: str, *, db_path: Path | None = None) -> bool:
         conn.close()
 
 
+def backfill_tombstones(*, db_path: Path | None = None) -> int:
+    """Tombstone every user an older server deleted, from its ``user.delete`` audit events.
+
+    Before 0.111.0 a SCIM ``DELETE`` removed the ``scim_users`` row and appended a ``user.delete``
+    event, and wrote no tombstone, so :func:`is_deprovisioned` found nothing for the subject and its
+    offline tokens and API keys kept working. A subject gets a tombstone here when the latest
+    ``user.create`` or ``user.delete`` event for it (by time, then event id) is a delete, no
+    ``scim_users`` row holds that ``userName``, and it has no tombstone yet. Re-created users,
+    users that still exist, group events and other operations are left alone. The server runs
+    this at start; it is idempotent. The tombstone's ``user_id`` is ``backfilled:<event id>``
+    (the old event does not record the SCIM id) and its ``deleted_at`` is the event's time.
+
+    A registry with no SCIM audit table is not changed and no file is created. A delete whose audit
+    event was never written, or was pruned, cannot be recovered here. Returns the number of
+    tombstones written. Store errors propagate: the server does not start with the gap open.
+    """
+    from novafabric.registry.store import get_connection, get_db_path
+
+    path = db_path or get_db_path()
+    if not path.exists():
+        return 0
+    conn = get_connection(path)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+                " AND name IN ('scim_users', 'scim_audit_events', 'scim_user_tombstones')"
+            ).fetchall()
+        }
+        if "scim_audit_events" not in tables:
+            return 0
+        latest: dict[str, tuple[str, str, str]] = {}
+        for row in conn.execute(
+            "SELECT subject, operation, occurred_at, event_id FROM scim_audit_events"
+            " WHERE resource_type = 'User' AND operation IN ('user.create', 'user.delete')"
+            " ORDER BY occurred_at, event_id"
+        ):
+            latest[row["subject"]] = (row["operation"], row["occurred_at"], row["event_id"])
+        deleted = {name: v for name, v in latest.items() if v[0] == "user.delete"}
+        if not deleted:
+            return 0
+        existing: set[str] = set()
+        if "scim_users" in tables:
+            existing |= {r[0] for r in conn.execute("SELECT user_name FROM scim_users")}
+        if "scim_user_tombstones" in tables:
+            existing |= {r[0] for r in conn.execute("SELECT user_name FROM scim_user_tombstones")}
+        todo = {name: v for name, v in deleted.items() if name not in existing}
+        if not todo:
+            return 0
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS scim_user_tombstones ("
+            " user_name TEXT PRIMARY KEY, user_id TEXT NOT NULL, deleted_at TEXT NOT NULL)"
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO scim_user_tombstones (user_name, user_id, deleted_at)"
+            " VALUES (?, ?, ?)",
+            [(name, f"backfilled:{event_id}", at) for name, (_op, at, event_id) in todo.items()],
+        )
+        conn.commit()
+        return len(todo)
+    finally:
+        conn.close()
+
+
 # ---------------------------------------------------------------------------
 # Append-only provisioning audit log (ADR-0139 D5)
 # ---------------------------------------------------------------------------

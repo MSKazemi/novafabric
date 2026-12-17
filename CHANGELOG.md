@@ -11,6 +11,16 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Security
+
+- **Users that an older server deleted over SCIM are now blocked.** Before 0.111.0 a `DELETE
+  /scim/v2/Users/{id}` removed the user and left no tombstone, so the subject's offline tokens and API
+  keys kept working; 0.111.0 made new deletes leave one but did not cover earlier ones. The server now
+  writes the missing tombstones from the `user.delete` audit events each time it starts (idempotent;
+  logged as a warning with the count). A user created again after the delete, a user that still exists,
+  and group events are not touched. This cannot recover a delete whose audit event was never written or
+  was removed from the registry: revoke those subjects' API keys and offline tokens by hand.
+
 ## [0.113.0] - 2026-12-18
 
 **Check before you trust it.** A security and correctness release. An Evidence Bundle is no longer
