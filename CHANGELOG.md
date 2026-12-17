@@ -11,7 +11,7 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
-## [0.113.0] - 2026-12-17
+## [0.113.0] - 2026-12-18
 
 **Check before you trust it.** A security and correctness release. An Evidence Bundle is no longer
 built from a capsule whose seal fails verification. The HPC hub reference config and the Compose stack's
