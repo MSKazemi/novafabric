@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from assurance_challenge import cases
@@ -92,6 +95,27 @@ def test_bundle_case(cid: str, kit: cases.Kit, intact_bundle: Path, tmp_path: Pa
     assert _independent(case) == spec["expected"]
     verify = CliRunner().invoke(app, ["verify", str(case / "bundle.zip")])
     assert verify.exit_code == spec["product"]["verify_exit"], verify.output
+
+
+def _linked_manifest_copy(capsule: Path) -> None:
+    written = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    outside = capsule.parent / "copy.json"
+    outside.write_text(json.dumps(written))
+    os.symlink(outside, capsule / "capsule.json")
+
+
+@pytest.mark.parametrize(
+    "plant",
+    [_linked_manifest_copy, lambda capsule: os.mkfifo(capsule / "pipe")],
+    ids=["link", "fifo"],
+)
+def test_a_planted_link_or_special_file_is_invalid(
+    plant: Callable[[Path], None], kit: cases.Kit, tmp_path: Path
+) -> None:
+    case = cases.build(kit, "P01", ["integrity"], tmp_path / "planted")
+    plant(case / "capsule")
+    verdict = _independent(case)
+    assert (verdict["integrity"], verdict["disposition"]) == ("INVALID", "REJECT")
 
 
 def test_every_registered_case_is_still_here() -> None:

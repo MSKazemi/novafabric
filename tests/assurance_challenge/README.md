@@ -14,10 +14,10 @@ Each is reported on its own. One never stands in for another.
 
 | Axis | Values | What it says |
 |---|---|---|
-| `integrity` | VALID, INVALID, UNSIGNED, UNKNOWN | signature and every sealed digest; UNKNOWN when a file the seal does not name is present |
+| `integrity` | VALID, INVALID, UNSIGNED, UNKNOWN | signature and every sealed digest; INVALID for a link or special file; UNKNOWN when a file the seal does not name is present |
 | `signer_trust` | PINNED, UNTRUSTED, UNANCHORED, UNKNOWN | the certificate **presented** against a pin from outside the artifact; only `integrity` says that key signed these bytes |
 | `completeness` | COMPLETE, INCOMPLETE, UNKNOWN | persisted events against the expected-event ledger; UNKNOWN for unreadable or repeated records |
-| `policy` | NO_FINDING, FINDING, UNKNOWN, NOT_ASSESSED | recorded safety observations, and the requirements the reviewer's ledger declares |
+| `policy` | NO_FINDING, FINDING, UNKNOWN, NOT_ASSESSED | recorded safety observations, and the approval the reviewer's ledger requires |
 | `replay` | EQUIVALENT, DIVERGED, UNKNOWN, NOT_RUN | declared replay outputs against the ledger |
 | `applicability` | NOT_DETERMINED | no artifact decides regulatory applicability |
 
@@ -26,8 +26,8 @@ means REJECT, whether or not the claim asked about that axis. Otherwise, an axis
 the case's `claim_scope` without a positive value means INCONCLUSIVE. Only then
 ACCEPT, and only for the scope named.
 
-`policy` NO_FINDING means only that every requirement the ledger declares (here, one
-signed approval) is met. It is never derived from safety records, and it says nothing
+The only ledger requirement the verifier reads is `approval`. `policy` NO_FINDING means
+only that this signed approval is present and names this run and action. It is never derived from safety records, and it says nothing
 about an injection or jailbreak that no detector recorded.
 
 ## Trust anchors and ledger

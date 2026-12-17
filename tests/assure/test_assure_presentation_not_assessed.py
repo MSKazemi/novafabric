@@ -103,7 +103,8 @@ def test_a_report_that_assessed_nothing_is_not_worded_as_a_pass() -> None:
 
 def test_llm03_and_llm05_remain_proxy_passes_until_decided(tmp_path: Path) -> None:
     """Presence and applicability proxies ADR-0336 D1 did not name; pinned on purpose."""
-    report = _capsule(tmp_path)
-    for check in checks.ALL_CHECKS:
-        if check.check_id in ("LLM03", "LLM05"):
-            assert check.run(report).status == CheckStatus.PASS
+    cap = _capsule(tmp_path, capsule__yaml=_manifest(tool_call_count=0), tool_calls__jsonl="")
+    results = {c.check_id: c.run(cap) for c in checks.ALL_CHECKS if c.check_id in ("LLM03", "LLM05")}
+    assert results["LLM03"].status == CheckStatus.PASS
+    assert results["LLM05"].status == CheckStatus.PASS
+    assert "not applicable" in results["LLM05"].message.lower()

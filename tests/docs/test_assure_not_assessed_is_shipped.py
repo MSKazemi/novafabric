@@ -29,7 +29,7 @@ def test_each_assurance_view_shows_the_gaps_and_the_integrity_line(
 
 @pytest.mark.parametrize(
     "phrase",
-    ["Nothing assessed", " assessed", "signature not checked", "differs from what was sealed"],
+    ["Nothing assessed", "PASS · ", "} assessed", "signature not checked", "differs from what was sealed"],
 )
 def test_the_shipped_wording_is_current(chunks: dict[str, str], phrase: str) -> None:
     assert phrase in "".join(chunks.values()), f"{phrase!r}: {_REBUILD}"

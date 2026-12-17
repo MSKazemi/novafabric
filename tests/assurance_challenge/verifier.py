@@ -130,9 +130,11 @@ def capsule_seal(capsule: Path, pin: str | None) -> tuple[str, str]:
     unnamed = set()
     for member in capsule.rglob("*"):
         rel = member.relative_to(capsule).as_posix()
-        if (member.is_symlink() or member.is_file()) and not rel.startswith(".seal/"):
+        if member.is_symlink() or not (member.is_file() or member.is_dir()):
+            ok = False  # a link, FIFO or socket is never sealed content
+        elif member.is_file() and not rel.startswith(".seal/"):
             unnamed |= {rel} - named
-    if "capsule.json" in unnamed:
+    if "capsule.json" in unnamed and not (capsule / "capsule.json").is_symlink():
         try:
             ok = ok and json.loads((capsule / "capsule.json").read_text()) == signed
             unnamed.discard("capsule.json")
