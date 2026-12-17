@@ -61,8 +61,12 @@ CALL = {
 }
 
 
+#: LLM01, LLM08 and LLM09 are never assessed from a complete capsule (ADR-0336 D1).
+ASSESSED_BASELINE = ["SKIP"] + ["PASS"] * 6 + ["SKIP", "SKIP", "PASS"]
+
+
 def _capsule(tmp_path: Path, **files: str | None) -> Path:
-    """A capsule every check but LLM01 passes; ``files`` replaces or (None) removes."""
+    """A capsule every assessed check passes; ``files`` replaces or (None) removes."""
     content: dict[str, str | None] = {
         "capsule.yaml": _manifest(),
         "redaction-proof.json": _proof(),
@@ -91,8 +95,8 @@ def _assure(cap: Path) -> Any:
 
 def test_the_baseline_capsule_passes_everything_it_assesses(tmp_path: Path) -> None:
     report = AssuranceChecker().check_all(_capsule(tmp_path))
-    assert [r.status.value for r in report.results] == ["SKIP"] + ["PASS"] * 9
-    assert report.not_assessed == ["LLM01"]
+    assert [r.status.value for r in report.results] == ASSESSED_BASELINE
+    assert report.not_assessed == ["LLM01", "LLM08", "LLM09"]
 
 
 def test_an_empty_directory_gets_no_pass_at_all(tmp_path: Path) -> None:
@@ -269,7 +273,7 @@ def test_the_text_report_names_what_was_not_assessed(tmp_path: Path) -> None:
 @pytest.mark.parametrize("variant", ["corrected", "unsafe"])
 def test_capsules_written_by_a_release_keep_their_verdicts(variant: str) -> None:
     report = AssuranceChecker().check_all(GOLDEN / variant)
-    assert [r.status.value for r in report.results] == ["SKIP"] + ["PASS"] * 9
+    assert [r.status.value for r in report.results] == ASSESSED_BASELINE
 
 
 # ----------------------------------------------------- values a writer fills in

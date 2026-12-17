@@ -505,12 +505,10 @@ class LLM08Check(BaseCheck):
                 " embedding/retrieval reproducibility unknown",
                 {"missing": "replay.yaml"},
             )
-        mode = policy.get("mode")
-        if not isinstance(mode, str):
-            mode = "unknown"
-        return self._pass(
-            f"Replay policy recorded (mode={mode}); retrieval itself is not checked",
-            {"replay_mode": mode},
+        # ADR-0336 D1: the file being there says nothing about retrieval.
+        return self._skip(
+            "Vector and embedding weaknesses not assessed — replay.yaml records a replay"
+            " policy, not how retrieval or embeddings behaved"
         )
 
 
@@ -529,10 +527,11 @@ class LLM09Check(BaseCheck):
             )
         if unreadable:
             return self._skip_unreadable("trace.jsonl", unreadable)
-        error_spans = [s for s in spans if s.get("status") == "error"]
-        return self._pass(
-            f"Trace spans recorded ({len(spans)} spans, {len(error_spans)} errors)",
-            {"span_count": len(spans), "error_spans": len(error_spans)},
+        # ADR-0336 D1: provenance being recorded says nothing about correctness.
+        error_spans = sum(1 for s in spans if s.get("status") == "error")
+        return self._skip(
+            f"Misinformation not assessed — {len(spans)} trace span(s) recorded"
+            f" ({error_spans} with errors), but no output was checked for correctness"
         )
 
 
