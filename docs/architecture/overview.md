@@ -13,9 +13,13 @@ layer over capsules and bundles, not a sixth primitive.
 
 ## The invariant everything follows
 
-> **The Run Capsule on disk is the source of truth.** The registry, the metadata
-> store and the lineage graph are indexes derived from capsules, and can be
-> rebuilt from them.
+> **The Run Capsule on disk is the source of truth.** The lineage graph and the runs
+> index are derived from capsules, and can be rebuilt from them.
+
+The asset registry (assets, eval results, promotions, approvals) is **not**
+derived from capsules and cannot be rebuilt: back up `registry.db`. The server
+metadata database is only partly rebuildable (`nova rebuild-metadata-db` restores
+capsule records from the object store), so back it up too.
 
 Three consequences of this invariant are visible in the code:
 
@@ -85,8 +89,9 @@ flowchart TB
   (`runners/_sitecustomize.py`). The hooks record calls in-process. No daemon or
   server is involved.
 - **Everything after capture is a CLI command over a capsule directory.**
-  `nova verify`, `nova replay`, `nova diff` and `nova export-evidence` take a
-  capsule path or a run ID; `nova audit` works over a data directory
+  `nova replay` and `nova diff` take a capsule path or a run ID; `nova verify` and
+  `nova export-evidence` take a capsule directory path; `nova audit` works over a
+  data directory
   (`--data-dir`, with `nova audit map --capsule <id>` for a single capsule).
 - **Servers are optional.** See [Deployment topologies](deployment-topologies.md)
   for `nova serve` (local dashboard, experimental) and `nova server` (team server,

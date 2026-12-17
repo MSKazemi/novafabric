@@ -1585,4 +1585,5 @@ no source supplies a level; `span_status` is an OTel span status (`ERROR` / `OK`
   `novafabric.capture.hooks._plugin` module docstring (RFC-0001).
 - **The five primitives** — Asset Registry, Run Capsule, Replay, Lineage, and
   Evidence Bundle. Each has a public JSON Schema; the capsule is the source of
-  truth and the registry/lineage graph are rebuildable indexes derived from it.
+  truth and the lineage graph is a rebuildable index derived from it. The asset
+  registry is not rebuildable from capsules: back up `registry.db`.

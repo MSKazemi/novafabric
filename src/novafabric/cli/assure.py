@@ -101,7 +101,7 @@ def _exit_code(report: AssuranceReport) -> int:
 def assure_cmd(
     capsule_path: Annotated[
         Path,
-        typer.Argument(help="Path to capsule directory (or run ID resolved via NOVAFABRIC_HOME)."),
+        typer.Argument(help="Path to a capsule directory."),
     ],
     format: Annotated[
         AssureOutputFormat,

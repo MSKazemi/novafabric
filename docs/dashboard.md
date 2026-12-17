@@ -1050,7 +1050,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Capability | CLI | Dashboard | Notes |
 |---|---|---|---|
 | List capsules under `.novafabric/runs/` | `nova` *(no direct command — discovers them)* | ✅ Runs tab | Search by run_id or command, filter by status, sort by time/duration, opt-in 5s auto-refresh. **v0.12.9 (DU-1):** status filter pill-bar (All / running / success / failure / error) above the table. **v0.12.9 (DU-2):** hover-reveal copy icon on each run ID cell. |
-| Inspect a single capsule | `nova inspect <run-id>` | ✅ Runs tab → click row | File-tree + YAML pane + expandable JSONL rows + in-browser Ajv validate. |
+| Inspect a single capsule | *(no direct CLI equivalent; `nova validate <capsule-dir>` checks it)* | ✅ Runs tab → click row | File-tree + YAML pane + expandable JSONL rows + in-browser Ajv validate. |
 | Validate a capsule against its schema | `nova validate <capsule>` | ✅ Capsule view → "Validate" button | Same `run-capsule.schema.json` compiled in-browser via Ajv. |
 | List registered assets | `nova list [--type] [--status]` | ✅ Registry tab | A status filter and a name/type/version search narrow the loaded rows in the browser; they do not pass `type`/`status` to `/api/assets`. |
 | Get a single asset | `nova inspect <name@version>` | ✅ Registry tab → click row | Eval results for the selected asset are lazy-fetched. |
@@ -1534,11 +1534,11 @@ The **Infra** sidebar entry (under the Platform group) shows the operational sta
 
 | Component | Status | CLI to verify |
 |---|---|---|
-| Run Capsule (Phase 0 / v0.1) | `shipped` | `nova inspect <run-id>` |
+| Run Capsule (Phase 0 / v0.1) | `shipped` | `nova validate <run-capsule-dir>` |
 | NovaSeal v0.1 (Phase 0) | `shipped` | `nova verify <capsule>` |
 | Event Envelope v1 (Phase 1) | `shipped` | `nova validate <capsule>` |
 | Collector tier (Phase 2) | `shipped` | `nova collector rebuild` (Python side) · `novafabric-collector --config <yaml>` (Go gateway, after `go build`) |
-| Parent/Child Capsule (Phase 3) | `shipped` | `nova run show <id> --with-children` |
+| Parent/Child Capsule (Phase 3) | `shipped` | `nova run show <parent-capsule-dir> --with-children` |
 | Object Capsule Store (Phase 4) | `shipped` | `nova storage validate` / `nova storage inspect` |
 | Metadata DB (Phase 5) | `shipped` | `nova db upgrade` |
 | Lineage at Scale (Phase 6) | `shipped` | `nova lineage provenance <ref>` |

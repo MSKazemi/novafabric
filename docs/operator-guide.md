@@ -528,24 +528,28 @@ nova capture \
 
 #### Site environment template
 
-A ready-made environment template is at:
-
-```
-site-config/examples/slurm-hpc/nova-env.sh
-```
-
-Copy it to `site-config/local/slurm-hpc/nova-env.sh` (the `local/` directory
-is gitignored), fill in your site values, and source it before running
-`nova capture`:
+Keep your site values in a small shell file, for example `~/nova-slurm-env.sh`:
 
 ```bash
-cp site-config/examples/slurm-hpc/nova-env.sh site-config/local/slurm-hpc/nova-env.sh
-# Edit the file — set NOVAFABRIC_SLURM_SHARED_DIR, NOVAFABRIC_SLURM_VENV_PYTHON, partition
-source site-config/local/slurm-hpc/nova-env.sh
-nova capture --runner slurm --runner-option partition=$NOVAFABRIC_SLURM_PARTITION python my_agent.py
+# ~/nova-slurm-env.sh — site values; fill in your own
+export NOVAFABRIC_SLURM_SHARED_DIR=/path/to/shared/fs   # mounted on every node
+export NOVAFABRIC_SLURM_PARTITION=gpu
+export PATH=/path/to/shared/venv/bin:$PATH              # venv with novafabric installed
+# export NOVAFABRIC_URL_REGISTRY=/path/to/shared/fs/url_registry.yaml   # see section 4
 ```
 
-Never commit the filled-in `local/` copy — it contains site-specific paths.
+Source it before running `nova capture`. The runner reads neither `SLURM` variable,
+so pass both on the command line:
+
+```bash
+source ~/nova-slurm-env.sh
+nova capture --runner slurm \
+  --output-dir "$NOVAFABRIC_SLURM_SHARED_DIR/runs" \
+  --runner-option partition="$NOVAFABRIC_SLURM_PARTITION" \
+  python my_agent.py
+```
+
+Do not commit the file — it contains site-specific paths.
 
 #### Project-level SLURM defaults in runners.yaml
 
@@ -889,9 +893,9 @@ echo 'OLLAMA_BASE_URL=http://localhost:11437' >> .env
 nova capture python agent.py
 ```
 
-If you prefer an explicit registry entry (e.g. for a shared site config), copy
-`site-config/examples/local-ollama/url_registry.yaml` to
-`~/.novafabric/url_registry.yaml` and add an entry for the port:
+If you prefer an explicit registry entry (e.g. for a shared site config), create
+`~/.novafabric/url_registry.yaml` with an entry for the port. The file replaces the
+bundled registry, so list every other endpoint you still want captured:
 
 ```yaml
 schema_version: "0.1.0"
@@ -908,12 +912,16 @@ patterns:
   - match: "api.openai.com"
     gen_ai_system: "openai"
     transport: "http"
+  - match: "api.anthropic.com"
+    gen_ai_system: "anthropic"
+    transport: "http"
 ```
 
 **Case 2: vLLM, TGI, llama.cpp, or any OpenAI-compatible server on a remote host**
 
-Use `site-config/examples/remote-inference/url_registry.yaml` as a starting
-point. Set `match` to `host:port` of the inference server:
+Write a registry file like this one and point `NOVAFABRIC_URL_REGISTRY` at it (or
+save it as `~/.novafabric/url_registry.yaml`). Set `match` to `host:port` of the
+inference server:
 
 ```yaml
 schema_version: "0.1.0"
@@ -943,7 +951,7 @@ If the server is reachable locally via a port forward, match the local address:
 Put the registry file on shared filesystem and reference it in the site env file:
 
 ```bash
-# In site-config/local/slurm-hpc/nova-env.sh:
+# In your site env file, e.g. ~/nova-slurm-env.sh:
 export NOVAFABRIC_URL_REGISTRY=/lustre/scratch/myproject/nova-url-registry.yaml
 ```
 
@@ -1728,23 +1736,25 @@ If the dashboard opens but tabs are empty, check:
    [Upgrading a stack created before this change](installation.md#upgrading-a-stack-created-before-this-change)
    instead: the Postgres volume keeps the password it was initialised with.
 
-### 7.5 Remote access via SSH tunnel (`make nova-dashboard`)
+### 7.5 Remote access via SSH tunnel
 
-The `lpt/` orchestrator project includes a `nova-dashboard` Makefile target
-that automates the SSH tunnel + token fetch in one command:
+The compose file publishes the dashboard on the host's loopback address only
+(`127.0.0.1:4321`). To reach it from another machine, forward the port over SSH:
 
 ```bash
-# From ~/scratch/lpt/ on your laptop:
-make nova-dashboard
-# → ensures postgres + nova are up on the server
-# → fetches the live token
-# → opens an SSH tunnel on localhost:4321
-# → prints the dashboard URL
-# → keeps tunnel open until Ctrl-C
+# On your laptop
+ssh -L 4321:127.0.0.1:4321 <user>@<host>
 ```
 
-The target uses `docker compose exec nova` (service name, not container name)
-to read the token — this is robust to container renames across deploys.
+On the host, from the repository checkout, read the session token:
+
+```bash
+docker compose -f deploy/docker/docker-compose.yml exec nova \
+  sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'
+```
+
+Then open `http://localhost:4321/dashboard?token=<token>` on your laptop. The
+token is a secret: do not share the URL.
 
 ### 7.6 Deployment mode: dashboard or server (`NOVA_MODE`)
 

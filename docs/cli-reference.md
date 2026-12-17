@@ -1275,8 +1275,8 @@ whose counts disagree (fewer children arrived than expected, or none at all when
 child capsules themselves are not opened.
 
 ```bash
-nova run validate-distributed .novafabric/runs/01HXPARENT/
-nova run validate-distributed .novafabric/runs/01HXPARENT/ --parent-run-id 01HXPARENT
+nova run validate-distributed ~/.novafabric/capsules/01HXPARENT/
+nova run validate-distributed ~/.novafabric/capsules/01HXPARENT/ --parent-run-id 01HXPARENT
 ```
 
 Options:
@@ -1289,8 +1289,8 @@ Exit codes: `0` = COMPLETE, `1` = FAILED, `2` = PARTIALLY_COMPLETE, `3` = RUNNIN
 Show a parent capsule and optionally its children in a tree view.
 
 ```bash
-nova run show .novafabric/runs/01HXPARENT/
-nova run show .novafabric/runs/01HXPARENT/ --with-children
+nova run show ~/.novafabric/capsules/01HXPARENT/
+nova run show ~/.novafabric/capsules/01HXPARENT/ --with-children
 nova run show .novafabric/spool/ --run-id 01HXPARENT --with-children --output json
 ```
 
@@ -1334,8 +1334,8 @@ List the memory provenance edges implied by a capsule: `wrote_memory`
 read. Deletes emit no edge.
 
 ```bash
-nova memory lineage .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/
-nova memory lineage .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output json
+nova memory lineage ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
+nova memory lineage ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output json
 ```
 
 Options:
@@ -1347,8 +1347,8 @@ Back-trace one memory key: which runs wrote it (oldest first), and which
 runs read it (the blast radius).
 
 ```bash
-nova memory trace .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --key user_prefs
-nova memory trace .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ -k user_prefs -o json
+nova memory trace ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --key user_prefs
+nova memory trace ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ -k user_prefs -o json
 ```
 
 ```bash
@@ -1503,13 +1503,13 @@ append cut short): the warning names the stream, and that record is not replayed
 # By run id — what `nova capture` hands you
 nova replay 01HXAY7M5JZ8R7K4P9DPBYK2WX --mode forensic
 
-# By path — including the ./.novafabric/runs/ the in-process SDK writes to
-nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode forensic
-nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode mocked
-nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode semantic
-nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode exact
-nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --dry-run
-nova replay .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output-dir /mnt/replays
+# By path (a ./.novafabric/runs/<run-id>/ written by the in-process SDK works too)
+nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode forensic
+nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode mocked
+nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode semantic
+nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --mode exact
+nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --dry-run
+nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output-dir /mnt/replays
 ```
 
 Options:
@@ -3431,16 +3431,16 @@ If `--output` is omitted, the target is resolved from `OPENLINEAGE_URL` → `OPE
 
 ```bash
 # Stdout
-nova lineage emit-openlineage .novafabric/runs/01HX.../  --output -
+nova lineage emit-openlineage ~/.novafabric/capsules/01HX.../  --output -
 
 # HTTP endpoint (Marquez, Atlan, etc.)
-nova lineage emit-openlineage .novafabric/runs/ --output http://marquez:5000
+nova lineage emit-openlineage ~/.novafabric/capsules/ --output http://marquez:5000
 
 # With NovaFabric custom facets + OTel correlation
-nova lineage emit-openlineage .novafabric/runs/01HX.../ --with-facets --otel-correlation
+nova lineage emit-openlineage ~/.novafabric/capsules/01HX.../ --with-facets --otel-correlation
 
 # Environment variable
-OPENLINEAGE_URL=http://marquez:5000 nova lineage emit-openlineage .novafabric/runs/
+OPENLINEAGE_URL=http://marquez:5000 nova lineage emit-openlineage ~/.novafabric/capsules/
 ```
 
 **Dashboard equivalent:** Lineage tab → Export OpenLineage Events panel (returns JSON preview + copy button).
@@ -3685,7 +3685,7 @@ Read-only inspection of a capsule's `redaction-proof.json`. Reports findings wit
 modifying the capsule. Designed as a CI gate.
 
 ```bash
-nova scan-secrets .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/
+nova scan-secrets ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova scan-secrets <capsule> --fail-on critical    # exit 2 on any critical finding
 nova scan-secrets <capsule> --fail-on high        # exit 2 on critical or high
 nova scan-secrets <capsule> --json                # emit the proof as JSON to stdout
@@ -3707,10 +3707,10 @@ the `findings` list, the same list `--fail-on` gates on.
 Run OWASP Top 10 for LLM (2025) evidence checks against a captured capsule.
 
 ```bash
-nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/
-nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json
-nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json > assurance.json
-nova assure .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --require LLM02,LLM05
+nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
+nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json
+nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json > assurance.json
+nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --require LLM02,LLM05
 ```
 
 Performs 10 deterministic checks against capsule artifacts, and compares a sealed capsule's evidence digests with its files:
@@ -4154,8 +4154,8 @@ recipient with no NovaFabric install and no server opens in any browser from
 `file://` (email it, attach it to a ticket, carry it on a USB stick).
 
 ```bash
-nova export --html .novafabric/runs/01HX.../
-nova export --html .novafabric/runs/01HX.../ -o run.html --title "Nightly agent run"
+nova export --html ~/.novafabric/capsules/01HX.../
+nova export --html ~/.novafabric/capsules/01HX.../ -o run.html --title "Nightly agent run"
 ```
 
 Options:
@@ -4300,7 +4300,7 @@ required, so an independent auditor can verify on a fresh machine; a configured
 shipped v0.10; see [v0.10.0 release notes](releases/v0.10.0.md).
 
 ```bash
-nova verify .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/
+nova verify ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova verify <capsule> --seal-config ~/.novafabric/novaseal.yaml
 NOVAFABRIC_SEAL_CONFIG=./novaseal.yaml nova verify <capsule>
 ```
@@ -4657,7 +4657,7 @@ present but unreadable: it renders `fail`, never `ok`, so the verdict cannot be
 `attested`.
 
 ```bash
-nova trust-radar --capsule .novafabric/runs/01HX.../
+nova trust-radar --capsule ~/.novafabric/capsules/01HX.../
 nova trust-radar verify.json
 nova trust-radar verify.json --json --capsule-id run-42
 ```
@@ -4744,7 +4744,7 @@ lowers coverage, and is listed under **masking FAILED** (`masking_failures` in
 cannot read with the failure `unreadable_proof` instead of an empty report.
 
 ```bash
-nova redaction-xray --capsule .novafabric/runs/01HX.../
+nova redaction-xray --capsule ~/.novafabric/capsules/01HX.../
 nova redaction-xray xray.json
 nova redaction-xray xray.json --json --capsule-id run-42
 ```
@@ -5302,7 +5302,7 @@ These commands require `pip install 'novafabric[compliance]'` for full functiona
 Export EU AI Act Annex IV technical documentation from a Run Capsule (Regulation (EU) 2024/1689 Art. 11). Produces a JSON-LD file covering all 15 mandatory Annex IV elements, with an optional PDF.
 
 ```bash
-nova export-annex-iv .novafabric/runs/01HX.../ \
+nova export-annex-iv ~/.novafabric/capsules/01HX.../ \
   --output-dir ./compliance/ \
   --deployment-id "prod-eu-classifier-v2"
 
@@ -5328,7 +5328,7 @@ Exit codes: `0` (success), `1` (missing compliance extra or export error).
 Export a NIS2 incident report (Directive (EU) 2022/2555 Art. 23) from a Run Capsule.
 
 ```bash
-nova export-nis2 .novafabric/runs/01HX.../ \
+nova export-nis2 ~/.novafabric/capsules/01HX.../ \
   --output incident-report.json \
   --incident-id "INC-2026-0042" \
   --phase 1    # initial report (≤24h, default)
@@ -5363,9 +5363,9 @@ Exit codes: `0` (success), `1` (missing compliance extra or export error).
 Export a GDPR Art.30 Records of Processing Activities (RoPA) entry from a Run Capsule (cap-007).
 
 ```bash
-nova export-ropa .novafabric/runs/01HX.../ --output ropa-entry.json
+nova export-ropa ~/.novafabric/capsules/01HX.../ --output ropa-entry.json
 
-nova export-ropa .novafabric/runs/01HX.../ \
+nova export-ropa ~/.novafabric/capsules/01HX.../ \
   --output ropa.json \
   --controller-name "Acme Corp" \
   --controller-contact "dpo@acme.example"
@@ -5399,7 +5399,7 @@ Exit codes: `0` (success), `1` (export error), `2` (usage error, or the capsule'
 Export a NIST AI RMF 1.0 quantitative risk assessment report from a Run Capsule (cap-009).
 
 ```bash
-nova export-nist-rmf .novafabric/runs/01HX.../ --output nist-rmf.json
+nova export-nist-rmf ~/.novafabric/capsules/01HX.../ --output nist-rmf.json
 ```
 
 Options:
@@ -6043,20 +6043,20 @@ scheduled for v0.26.x), or **future** (ADR accepted, implementation not yet sche
 | Command | Regulation | Version |
 |---|---|---|
 | NovaSeal signing intent (DSSE `intent` field; Python API, no CLI flag — see below) | FDA 21 CFR Part 11 §11.50 | v0.12.15+ |
-| `nova export-annex-iv <capsule_id>` | EU AI Act Annex IV (Reg. 2024/1689 Art. 11) | v0.15.0 |
-| `nova export-nis2 <capsule_id>` | NIS2 Directive Art. 23 (Phase 1/2/3) | v0.15.0 |
+| `nova export-annex-iv <capsule_dir>` | EU AI Act Annex IV (Reg. 2024/1689 Art. 11) | v0.15.0 |
+| `nova export-nis2 <capsule_dir>` | NIS2 Directive Art. 23 (Phase 1/2/3) | v0.15.0 |
 | `nova subject-proof <subject_id>` | GDPR Art.17 HMAC subject lookup | v0.15.0 |
 | `nova audit coverage` | Multi-profile control coverage scoring | v0.16.0 |
 | `nova audit bundle` | ZIP export of full audit report | v0.16.0 |
 | `nova audit verify` | AuditReport schema check (the report is unsigned) | v0.16.0 |
 | `nova classify run` | EU AI Act / NIST RMF / OMB M-24-10 risk tier | v0.16.0 |
 | `nova verify <capsule>` | DSSE + RFC 3161 TSR + Merkle log verification | v0.10.0+ |
-| `nova export-ropa <capsule_id>` | GDPR Art.30 Records of Processing Activities (cap-007) | v0.25.1 |
+| `nova export-ropa <capsule_dir>` | GDPR Art.30 Records of Processing Activities (cap-007) | v0.25.1 |
 | `nova export-aibom <capsule_dir>` | CycloneDX 1.7 AI-SBOM / ML-BOM (cap-008); default output `aibom.json` | v0.25.1 |
 | `nova aibom status` | AI-SBOM coverage: the date CRA SBOM duties apply (2027-12-11), format, per-capsule coverage | v0.35.0 |
 | `nova aibom generate [--all] [--force]` | Per-deployment automation: generate/refresh `aibom.json` for one or all capsules | v0.45.0 |
-| `nova export-nist-rmf <capsule_id>` | NIST AI RMF 1.0 quantitative risk report (cap-009) | v0.25.1 |
-| `nova assure <capsule_id>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure or an unmet `--require` (E-10) | v0.25.1 |
+| `nova export-nist-rmf <capsule_dir>` | NIST AI RMF 1.0 quantitative risk report (cap-009) | v0.25.1 |
+| `nova assure <capsule_dir>` | OWASP LLM Top 10 (2025) evidence checks — exit 1 on failure or an unmet `--require` (E-10) | v0.25.1 |
 | `nova mcp scan <manifest>` | OWASP LLM supply-chain risk scanner for MCP manifests (E-9) | v0.25.1 |
 
 #### Signing intent (FDA 21 CFR Part 11 §11.50)
@@ -6215,7 +6215,7 @@ Subjects appear only as HMACs — no key material or plaintext PII is ever shown
 
 ```bash
 nova pii status 01HXAMPLECAPSULEID                  # resolve by capsule ID
-nova pii status .novafabric/runs/01HX.../           # or by capsule directory path
+nova pii status ~/.novafabric/capsules/01HX.../           # or by capsule directory path
 nova pii status 01HXAMPLECAPSULEID --json           # machine-readable PIIStatusReport
 NOVA_PII_PEPPER=secret nova pii status 01HX...      # pepper enables DEK correlation
 ```
@@ -6240,8 +6240,8 @@ Export a Run Capsule as a FAIR-compliant RO-Crate v1.1 research object (ZIP arch
 **works today** — implemented in v0.32.0.
 
 ```bash
-nova export-rocrate .novafabric/runs/01HX.../
-nova export-rocrate .novafabric/runs/01HX.../ --output ./out.rocrate.zip
+nova export-rocrate ~/.novafabric/capsules/01HX.../
+nova export-rocrate ~/.novafabric/capsules/01HX.../ --output ./out.rocrate.zip
 ```
 
 Options:
@@ -6263,7 +6263,7 @@ W3C-PROV-aligned `CreateAction`, the reproducibility-receipt digests and seeds a
 science root as an `identifier`. Byte-deterministic when the capsule carries a timestamp.
 
 ```bash
-nova export-rocrate-science --capsule .novafabric/runs/01HX.../ --out ./crates
+nova export-rocrate-science --capsule ~/.novafabric/capsules/01HX.../ --out ./crates
 nova export-rocrate-science --capsule 01HX... --orcid 0000-0002-1825-0097 --ror 03yrm5c26 --json
 ```
 
@@ -6371,9 +6371,9 @@ Export a W3C PROV provenance graph from a capsule's `lineage.jsonl`, as PROV-JSO
 **works today** — PROV-JSON since v0.32.0; PROV-N added (ADR-0176).
 
 ```bash
-nova lineage export-prov .novafabric/runs/01HX.../
-nova lineage export-prov .novafabric/runs/01HX.../ --output prov.json
-nova lineage export-prov .novafabric/runs/01HX.../ --format prov-n -o prov.provn
+nova lineage export-prov ~/.novafabric/capsules/01HX.../
+nova lineage export-prov ~/.novafabric/capsules/01HX.../ --output prov.json
+nova lineage export-prov ~/.novafabric/capsules/01HX.../ --format prov-n -o prov.provn
 ```
 
 Options:
@@ -6401,8 +6401,8 @@ advice, NOT a compliance certification, and does NOT guarantee Safe Harbor
 legal sufficiency.
 
 ```bash
-nova export-hipaa-proof .novafabric/runs/01HX.../                           # writes hipaa-proof.json in capsule dir
-nova export-hipaa-proof .novafabric/runs/01HX.../ --output hipaa-proof.json
+nova export-hipaa-proof ~/.novafabric/capsules/01HX.../                           # writes hipaa-proof.json in capsule dir
+nova export-hipaa-proof ~/.novafabric/capsules/01HX.../ --output hipaa-proof.json
 ```
 
 Options:
@@ -6416,11 +6416,11 @@ EU Cyber Resilience Act (CRA) compliance. SBOM duties apply from **2027-12-11** 
 **works today** — implemented in v0.25.1; `--output` default + `nova aibom status` added v0.35.0; `nova aibom generate` (per-deployment automation) added 2026-06-04.
 
 ```bash
-nova export-aibom .novafabric/runs/01HX.../            # writes aibom.json in the capsule dir
-nova export-aibom .novafabric/runs/01HX.../ --output /tmp/aibom.cdx.json
+nova export-aibom ~/.novafabric/capsules/01HX.../            # writes aibom.json in the capsule dir
+nova export-aibom ~/.novafabric/capsules/01HX.../ --output /tmp/aibom.cdx.json
 nova aibom status                                       # show deadline + per-capsule coverage
 nova aibom status --capsules-dir ~/novafabric-data/capsules
-nova aibom generate .novafabric/runs/01HX.../          # generate one (skips if present)
+nova aibom generate ~/.novafabric/capsules/01HX.../          # generate one (skips if present)
 nova aibom generate --all                              # batch: every capsule missing an aibom.json
 nova aibom generate --all --force                      # batch: refresh all (overwrite)
 # NF-056 CycloneDX 1.7 extensions (opt-in; default output unchanged):
@@ -6492,9 +6492,9 @@ Required by EU AI Act Art.50. Deadline: **2026-08-02**.
 **works today** — implemented in v0.33.0.
 
 ```bash
-nova export-c2pa .novafabric/runs/01HX.../
-nova export-c2pa .novafabric/runs/01HX.../ --output manifest.json
-nova export-c2pa .novafabric/runs/01HX.../ --training-mining   # adds notAllowed assertion
+nova export-c2pa ~/.novafabric/capsules/01HX.../
+nova export-c2pa ~/.novafabric/capsules/01HX.../ --output manifest.json
+nova export-c2pa ~/.novafabric/capsules/01HX.../ --training-mining   # adds notAllowed assertion
 ```
 
 Options:
@@ -6526,10 +6526,10 @@ stdout). The CLI only parses and serialises — the exporter logic lives in
 
 ```bash
 # NIST GenAI + CSA Agentic profile, built from a capsule's NIST-RMF report (NF-097)
-nova export-compliance genai-profile .novafabric/runs/01HX.../ --evidence tool_permissions,eval_gate --out profile.json
+nova export-compliance genai-profile ~/.novafabric/capsules/01HX.../ --evidence tool_permissions,eval_gate --out profile.json
 
 # Control-evidence mapping from a declared catalog — ISO/IEC 42001 or your own (NF-095)
-nova export-compliance iso42001 --catalog controls.json --evidence eval_gate --capsule .novafabric/runs/01HX.../ --out iso.json
+nova export-compliance iso42001 --catalog controls.json --evidence eval_gate --capsule ~/.novafabric/capsules/01HX.../ --out iso.json
 
 # First sealed revision of a GPAI Art. 53 documentation form (NF-093)
 nova export-compliance gpai53 --model my-gpai --fields art53.json --out form.json
@@ -6583,8 +6583,8 @@ for Evidence Bundles.
 **works today** — implemented in v0.48.0.
 
 ```bash
-nova export-system-card .novafabric/runs/01HX.../
-nova export-system-card .novafabric/runs/01HX.../ -o card.intoto.json --key ed25519.pem
+nova export-system-card ~/.novafabric/capsules/01HX.../
+nova export-system-card ~/.novafabric/capsules/01HX.../ -o card.intoto.json --key ed25519.pem
 ```
 
 Options:
@@ -7208,7 +7208,7 @@ Create a promotion proposal (maker step). Builds a `promote/proposal/v1` DSSE pr
 
 The proposal's `capsule_digest` is the SHA-256 of the capsule's `capsule.yaml` — which binds every evidence file through `evidence_digests` — so the capsule must exist in the capsule store (resolved like every `<capsule-id>` argument); an unknown id exits `1` and nothing is proposed. `nova seal bypass` signs the same digest. Releases up to v0.107.0 signed a hash of the id string, so an approval bound nothing about the capsule's content.
 
-`<capsule-id>` (and `--capsule-id` on `nova seal approve`) may also be the capsule directory path, for example `.novafabric/runs/01KZ…`. The bundles are stored under the capsule's run id — the name of its directory, links resolved — so `nova seal approve`, `nova seal verify` and `nova seal bypass` find them by id or by path. A path that names no capsule is refused ("capsule id must be a run id, not a path"); the bundle store itself refuses any id that is not one name. Proposals, approvals and bypasses created with a path instead of a run id by earlier releases are not found any more: re-propose them.
+`<capsule-id>` (and `--capsule-id` on `nova seal approve`) may also be the capsule directory path, for example `~/.novafabric/capsules/01KZ…`. The bundles are stored under the capsule's run id — the name of its directory, links resolved — so `nova seal approve`, `nova seal verify` and `nova seal bypass` find them by id or by path. A path that names no capsule is refused ("capsule id must be a run id, not a path"); the bundle store itself refuses any id that is not one name. Proposals, approvals and bypasses created with a path instead of a run id by earlier releases are not found any more: re-propose them.
 
 ```bash
 nova seal propose capsule-abc123 \
@@ -8589,7 +8589,7 @@ An existing path always wins, so an asset spec, a capsule directory and a replay
 directory are all routed exactly as before.
 
 ```bash
-nova validate .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/
+nova validate ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova validate my-model.yaml
 ```
 
@@ -8603,9 +8603,9 @@ capsule directories only:
 | `--write` | off | With `--schemas`: persist the computed `schema_validation` verdict blocks back into `tool-calls.jsonl` (backfill capsules captured before this feature; `checked_at` records the backfill time). Only lines that gain a verdict change; every other line — including a truncated or non-object one — is kept byte-for-byte, and nothing is written when no record was annotated. Refused with exit `1` on a sealed capsule (its seal covers `tool-calls.jsonl`). Releases up to v0.107.0 deleted every line they could not parse and rewrote sealed capsules in place. |
 
 ```bash
-nova validate --schemas .novafabric/runs/<run-id>/                            # report-only
-nova validate --schemas --fail-on-schema-violation .novafabric/runs/<run-id>/ # CI gate
-nova validate --schemas --write .novafabric/runs/<run-id>/                    # backfill verdicts
+nova validate --schemas ~/.novafabric/capsules/<run-id>/                            # report-only
+nova validate --schemas --fail-on-schema-violation ~/.novafabric/capsules/<run-id>/ # CI gate
+nova validate --schemas --write ~/.novafabric/capsules/<run-id>/                    # backfill verdicts
 ```
 
 At capture time the same verdict is attached automatically whenever a tool-call record declares a
@@ -11543,7 +11543,7 @@ Export a capsule as an RFC 8493 BagIt archive with SHA-256 checksums.
 
 ```bash
 nova export-examiner bagit 01HXAY7M5JZ8R7K4P9DPBYK2WX \
-  --data-dir .novafabric/runs/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output-dir ./exports
+  --data-dir ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output-dir ./exports
 ```
 
 **Options:**
@@ -11576,7 +11576,7 @@ AI/ML-based software as a medical device — comparing a baseline capsule with a
 
 ```bash
 nova export-examiner pccp --baseline 01HXBASE... --proposed 01HXPROP... \
-  --data-dir .novafabric/runs/ --output pccp.json
+  --data-dir ~/.novafabric/capsules/ --output pccp.json
 ```
 
 **Options (all required):** `--baseline ID` / `-b` (the current, approved version),
@@ -11604,9 +11604,9 @@ verification (edited after sealing, or damaged, substituted or not a directory),
 Export an ISO/IEC 42001 AI Management System evidence package for an audit period.
 
 ```bash
-nova export-examiner iso42001 --data-dir .novafabric/runs/ \
+nova export-examiner iso42001 --data-dir ~/.novafabric/capsules/ \
   --period 2026-01-01/2026-06-30 --output iso42001.zip
-nova export-examiner iso42001 --data-dir .novafabric/runs/ \
+nova export-examiner iso42001 --data-dir ~/.novafabric/capsules/ \
   --period 2026-01-01/2026-06-30 --output iso42001.zip --control 6.1 --control 8.1
 ```
 
@@ -11632,16 +11632,27 @@ message. (`nova export-compliance iso42001 --capsule DIR` is a different command
 
 ## HPC runner commands (v0.16)
 
+The classes below only run the job. To get a Run Capsule, use
+`nova capture --runner pbs` or `--runner lsf`, which drives the same classes.
+
 ### PBSRunner (Python API)
 
 Run a capsule job on a PBS/Torque cluster:
 
 ```python
-from novafabric.runners import PBSRunner
-from novafabric.runners.spec import RunnerSpec
+from pathlib import Path
 
-runner = PBSRunner(RunnerSpec(image=None, command=["python", "agent.py"]))
-result = runner.run(capsule_dir=Path(".novafabric/runs/01HXAY7M"))
+from novafabric.runners import PBSRunner, RunnerJobSpec
+
+job = RunnerJobSpec(
+    run_id="01HXAY7M5JZ8R7K4P9DPBYK2WX",
+    command=["python", "agent.py"],
+    capsule_dir=Path("/shared/nova/01HXAY7M5JZ8R7K4P9DPBYK2WX"),  # shared filesystem
+    env={},
+    runner_options={"queue": "batch"},
+)
+result = PBSRunner().run(job)
+print(result.exit_code, result.runner_status)
 ```
 
 The runner submits via `qsub`, polls via `qstat`, and cancels via `qdel` on timeout or signal. Job script is injected at `PBS_JOBSCRIPT`. A job that `qstat -f` no longer lists is looked up with `qstat -x -f` (OpenPBS shows finished jobs only there; Torque's XML form is read too), and OpenPBS's `Exit_status` is read as the exit code. PBS's own values are mapped and reported as `killed`: a negative status (PBS could not run the job) gives exit 1, and `256+N` (killed by signal N) gives `128+N`. A job that left the queue with no exit status (for example deleted before it ran) is recorded as a failure. Logs are written to `stdout.<run_id>.log` / `stderr.<run_id>.log` in `output_dir`, so captures sharing an `output_dir` never read each other's output. Releases up to v0.107.0 polled a finished OpenPBS job until the timeout and used one `stdout.log` for every job.
@@ -11651,10 +11662,19 @@ The runner submits via `qsub`, polls via `qstat`, and cancels via `qdel` on time
 Run a capsule job on an IBM Spectrum LSF cluster:
 
 ```python
-from novafabric.runners import LSFRunner
+from pathlib import Path
 
-runner = LSFRunner(RunnerSpec(image=None, command=["python", "agent.py"]))
-result = runner.run(capsule_dir=Path(".novafabric/runs/01HXAY7M"))
+from novafabric.runners import LSFRunner, RunnerJobSpec
+
+job = RunnerJobSpec(
+    run_id="01HXAY7M5JZ8R7K4P9DPBYK2WX",
+    command=["python", "agent.py"],
+    capsule_dir=Path("/shared/nova/01HXAY7M5JZ8R7K4P9DPBYK2WX"),  # shared filesystem
+    env={},
+    runner_options={"queue": "normal"},
+)
+result = LSFRunner().run(job)
+print(result.exit_code, result.runner_status)
 ```
 
 The runner submits via `bsub`, polls via `bjobs`, and cancels via `bkill`. The job script shell-quotes every exported value (the capsule path, `PYTHONPATH`, `extra_env`); `#BSUB` directive values cannot be quoted, so a `job_name`, `queue`, `walltime` or `output_dir` (which defaults to the capsule directory) containing whitespace or a line break is refused with `failed_setup` before anything is submitted, and `resource_requirement` is wrapped in double quotes. The PBS runner applies the same rules to its `#PBS` lines. Releases up to v0.107.0 interpolated these unquoted, so a capsule path with a space silently produced an empty capture. Only the job's own `stdout.<jobid>.log` / `stderr.<jobid>.log` is read; a missing one is empty (releases up to v0.107.0 fell back to another job's log in a shared `output_dir`). The job script is piped to `bsub` on stdin; it is never written to disk or put on a command line, because it carries the `extra_env` values.
@@ -12252,7 +12272,7 @@ command line and does not read the seal.
 
 ```bash
 # Single capsule
-nova kg ingest .novafabric/runs/01HXAY7M --path /data/nova/kg/nova_kg.kuzu
+nova kg ingest ~/.novafabric/capsules/01HXAY7M --path /data/nova/kg/nova_kg.kuzu
 # Ingested 42 events (0 skipped) → wrote 7 KG edges to /data/nova/kg/nova_kg.kuzu
 
 # All capsules in the default capsule directory
@@ -12312,11 +12332,11 @@ is not a whole number (`killed`, `1.5`, `.nan`, `true`) is left out of the graph
 timestamp is; it never stops the command or gets rounded.
 
 ```bash
-nova kg build-provenance .novafabric/runs/01HXAY7M
+nova kg build-provenance ~/.novafabric/capsules/01HXAY7M
 # ✓ SHACL-valid: 7 PROV-O triples from 01HXAY7M
 # @prefix nf: <https://novafabric.io/ns/spkg#> . …
 
-nova kg build-provenance .novafabric/runs/01HXAY7M -o prov.ttl --format turtle
+nova kg build-provenance ~/.novafabric/capsules/01HXAY7M -o prov.ttl --format turtle
 ```
 
 Findings emitted by `nova kg detect` must map to a MITRE ATT&CK technique and/or a D3FEND
@@ -12346,7 +12366,7 @@ Exit codes: `0` (both layers built), `1` (SHACL validation failed, or the `[spkg
 `2` (an unusable `lineage.jsonl` or line, as for `build-provenance`; no edge is written).
 
 ```bash
-nova kg build .novafabric/runs/01HXAY7M
+nova kg build ~/.novafabric/capsules/01HXAY7M
 # ✓ SPKG built from 01HXAY7M (SHACL-valid): 7 PROV-O triples · 3 LPG edges → .nova/kg/spkg.kuzu
 ```
 
@@ -12375,7 +12395,7 @@ nova kg detect CAPSULE_DIR [--baseline DIR ...] [--top/-k K] [--json] [-o OUTPUT
 Exit code `0` (an anomaly scan is informational — a finding is not a failure).
 
 ```bash
-nova kg detect .novafabric/runs/01HXAY7M -k 10
+nova kg detect ~/.novafabric/capsules/01HXAY7M -k 10
 # SPKG anomaly scan — 01HXAY7M (top 10, self-baseline)  → ranked table with ATT&CK column
 
 nova kg detect suspect/ --baseline normal-week-1/ --baseline normal-week-2/ --json -o findings.json
@@ -12400,11 +12420,11 @@ nova kg attack-path CAPSULE_DIR --from KIND:REF --to KIND:REF [--max-depth N]
 | `--max-depth N` | Maximum path length to search (default: `6`). |
 
 ```bash
-nova kg attack-path .novafabric/runs/01HXAY7M \
+nova kg attack-path ~/.novafabric/capsules/01HXAY7M \
   --from run:attacker --to dataset:aws_credentials
 # ⚠ Attack path found: run:attacker → … → dataset:aws_credentials in 3 hop(s)
 
-nova kg attack-path .novafabric/runs/01HXAY7M \
+nova kg attack-path ~/.novafabric/capsules/01HXAY7M \
   --from agent:a1 --to artifact:report.md --max-depth 4
 # ✓ No attack path from agent:a1 to artifact:report.md within 4 hop(s)
 ```
@@ -12430,10 +12450,10 @@ nova kg blast-radius CAPSULE_DIR --entity KIND:REF [--downstream|--upstream] [--
 
 ```bash
 # What did the poisoned model touch? (downstream / impact)
-nova kg blast-radius .novafabric/runs/01HXAY7M --entity model:poisoned-model
+nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity model:poisoned-model
 
 # Where did this artifact come from? (upstream / provenance)
-nova kg blast-radius .novafabric/runs/01HXAY7M --entity artifact:report.md --upstream
+nova kg blast-radius ~/.novafabric/capsules/01HXAY7M --entity artifact:report.md --upstream
 ```
 
 ### nova kg query
@@ -13767,13 +13787,13 @@ with no accounts. A typical first pass through the five primitives looks like:
 nova capture python agent.py
 
 # 2. Validate — confirm the capsule is schema-valid
-nova validate .novafabric/runs/<ulid>/
+nova validate ~/.novafabric/capsules/<ulid>/
 
 # 3. Replay — re-run against the recorded LLM/tool calls (default: mocked)
-nova replay .novafabric/runs/<ulid>/
+nova replay ~/.novafabric/capsules/<ulid>/
 
 # 4. Diff — structurally compare two runs; fail CI on any regression
-nova diff .novafabric/runs/<ulid-a>/ .novafabric/runs/<ulid-b>/ --assert-no-regressions
+nova diff ~/.novafabric/capsules/<ulid-a>/ ~/.novafabric/capsules/<ulid-b>/ --assert-no-regressions
 
 # 5. Trace — see what a run consumed and what it would impact
 nova lineage provenance <ulid>
