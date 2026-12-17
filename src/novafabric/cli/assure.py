@@ -4,12 +4,15 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
+
+if TYPE_CHECKING:
+    from novafabric.assure.models import AssuranceReport
 
 console = Console()
 err_console = Console(stderr=True)
@@ -23,6 +26,20 @@ class AssureOutputFormat(str, Enum):
 def _printable(text: str) -> str:
     """Capsule text made safe for Rich: no markup, no unencodable characters."""
     return escape(text.encode("utf-8", "replace").decode("utf-8"))
+
+
+def _headline(report: AssuranceReport, summary: str) -> str:
+    """The ``Overall:`` line, naming every check that was not assessed."""
+    status = report.overall_status.value
+    if not report.not_assessed:
+        return f"Overall: [bold]{status}[/bold]  {summary}"
+    gaps = _printable(", ".join(report.not_assessed))
+    if status != "PASS":
+        return f"Overall: [bold]{status}[/bold]  {summary}; not assessed: {gaps}"
+    return (
+        f"Overall: [bold yellow]PASS for {report.pass_count} of {len(report.results)}"
+        f" checks[/bold yellow]; not assessed: {gaps}  {summary}"
+    )
 
 
 def assure_cmd(
@@ -101,9 +118,10 @@ def assure_cmd(
         f"({report.pass_count} pass / {report.warn_count} warn"
         f" / {report.fail_count} fail / {report.skip_count} skip)"
     )
-    console.print(
-        f"\nOverall: [bold]{report.overall_status.value}[/bold]  {summary}"
-    )
+    # PASS is also the status of a report that skipped checks, so it is never printed
+    # alone beside a gap. One unwrapped line, so the gap cannot be cut from the verdict.
+    console.print()
+    console.print(_headline(report, summary), soft_wrap=True, highlight=False)
 
     if report.not_assessed:
         console.print(f"Not assessed: {_printable(', '.join(report.not_assessed))}")

@@ -1,6 +1,7 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
+import { assureVerdict } from '../../../../lib/assureVerdict';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
@@ -42,6 +43,9 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
       default: return 'text-[var(--color-text-faint)] bg-[var(--color-bg-sunken)]';
     }
   };
+
+  const toneCls = { success: 'PASS', failure: 'FAIL', warning: 'WARN', muted: 'SKIP' } as const;
+  const verdict = result?.overall_status ? assureVerdict(result) : null;
 
   const statusIcon = (s: string) => {
     switch (s) {
@@ -94,19 +98,28 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
         </div>
       )}
       {result && current && result.ok === false && (
-        <p className="text-xs text-[var(--color-text-faint)] font-mono">{result.reason ?? 'Capsule not found'}</p>
+        <p className="text-xs text-[var(--color-text-faint)] font-mono">{result.error ?? result.reason ?? 'Capsule not found'}</p>
       )}
-      {result && current && result.overall_status && (
+      {result && current && verdict && (
         <div className="space-y-2">
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex items-center gap-2">
-            <span className={clsx('text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded', statusCls(result.overall_status))}>
-              {result.overall_status}
+            <span
+              data-testid="assure-verdict"
+              data-tone={verdict.tone}
+              className={clsx('text-[9px] font-mono uppercase tracking-wider px-1.5 py-0.5 rounded', statusCls(toneCls[verdict.tone]))}
+            >
+              {verdict.label}
             </span>
             <span className="text-[10px] font-mono text-[var(--color-text-faint)]">
               {result.pass_count}P / {result.warn_count}W / {result.fail_count}F / {result.skip_count}S
             </span>
           </div>
+          {verdict.notAssessed.length > 0 && (
+            <p data-testid="assure-not-assessed" className="text-[10px] font-mono text-[var(--color-status-warning)]">
+              Not assessed: {verdict.notAssessed.join(', ')}
+            </p>
+          )}
           <div className="space-y-0.5 max-h-52 overflow-y-auto">
             {result.results?.map(r => (
               <div key={r.check_id} className="flex items-start gap-1.5 text-[10px]">
