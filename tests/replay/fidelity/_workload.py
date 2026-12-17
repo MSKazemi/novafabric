@@ -59,8 +59,10 @@ def _append(var: str, line: str) -> None:
     fh = _LIBC.fopen(os.fsencode(os.environ[var]), b"a")
     if not fh:
         raise OSError(ctypes.get_errno(), "cannot open an oracle log", os.environ[var])
-    _LIBC.fputs((line + "\n").encode("utf-8"), fh)
-    _LIBC.fclose(fh)
+    written = _LIBC.fputs((line + "\n").encode("utf-8"), fh)
+    # A lost line would read as "nothing happened": an absence oracle must not fail silently.
+    if _LIBC.fclose(fh) != 0 or written < 0:
+        raise OSError(ctypes.get_errno(), "cannot write an oracle log", os.environ[var])
 
 
 _append("FIDELITY_MARKERS", f"start {PHASE}")

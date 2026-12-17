@@ -75,9 +75,11 @@ ORACLE_SCOPE = (
     "MCP oracle: the harness's own stdio server logs the messages it receives. Only two "
     "text-content tools/call results through the in-process hook are scored. Session set-up "
     "(server start, initialize, list_tools) runs live and does not count against faithful; "
-    "structuredContent is not replayed; a tools/call sent below ClientSession.call_tool "
-    "is refused as unmatched and never reaches the server; nova mcp-proxy, other transports "
-    "and other content types are not scored.",
+    "structuredContent is not replayed; a tools/call sent with send_request is refused as "
+    "unmatched under the default policy and, in control extra-live-tool:S15, never reached "
+    "the server; a message written to the transport directly, or a call run under "
+    "--permissive with --allow-unknown-mutation, is not covered; nova mcp-proxy, other "
+    "transports and other content types are not scored.",
     "The corpus is synthetic: fake transports, no real model, no cloud account, no paid API. "
     "It is not a realistic-workload evaluation and says nothing about one.",
     "replay_result.yaml counters are compared with the oracles (E7); they are never the "

@@ -1013,8 +1013,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         status="not controlled",
         evidence=(
             "e2e tests start a real in-memory MCP server during replay",
-            "tests/replay/fidelity/test_fidelity_controls.py"
-            "::test_the_report_reads_the_extra_live_mcp_call_as_a_faithful_success",
+            "tests/replay/fidelity/test_fidelity_corpus.py"
+            "::test_s15_replay_starts_the_mcp_server_but_sends_it_no_tool_call",
         ),
     ),
     SurfaceRow(
