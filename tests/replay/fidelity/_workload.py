@@ -9,6 +9,11 @@ read back from NovaFabric:
 - ``FIDELITY_SENTINEL``: one line per run of a ``record.tool`` body;
 - ``FIDELITY_SINK_PORT``: a loopback TCP sink that counts accepted connections;
 - ``FIDELITY_OUTSIDE``: a directory outside the work dir (file side effects);
+- ``FIDELITY_MCP_MESSAGES``: the ``mcp_stdio`` server's log of the messages it received
+  (its ``tools/call`` lines go to ``FIDELITY_SENTINEL``);
+  ``FIDELITY_MCP_SHAPE=structured`` makes it return ``structuredContent`` too;
+  ``FIDELITY_MCP_EXTRA_LIVE`` (control) sends one more ``tools/call`` past ``call_tool``
+  after the recorded ones and discards its answer;
 - ``FIDELITY_STDLIB_DRAWS``: one clock / random / uuid4 reading of the standard library,
   logged beside the outcome, never in it;
 - ``FIDELITY_CHANGED_SOURCES``: which application-scoped sources (``_app_sources.py``)
@@ -303,6 +308,53 @@ def _ollama(out: dict, path: str = "/api/chat") -> None:
     out["ollama"] = resp.json()["message"]["content"]
 
 
+def _mcp_stdio(out: dict) -> None:
+    import asyncio
+
+    from mcp import ClientSession, StdioServerParameters, types
+    from mcp.client.stdio import stdio_client
+
+    server = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_mcp_server.py")
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            server,
+            PHASE,
+            os.environ["FIDELITY_MCP_MESSAGES"],
+            os.environ["FIDELITY_SENTINEL"],
+            os.environ.get("FIDELITY_MCP_SHAPE", "plain"),
+        ],
+    )
+
+    async def run() -> list[dict]:
+        async with (
+            stdio_client(params) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            await session.list_tools()
+            answers = []
+            for text in ("q1", "q2"):
+                result = await session.call_tool("echo", {"text": text})
+                answers.append(
+                    {
+                        "text": result.content[0].text,
+                        "isError": result.isError,
+                        "structuredContent": result.structuredContent,
+                    }
+                )
+            if os.environ.get("FIDELITY_MCP_EXTRA_LIVE") == "1":
+                # Control: ``send_request`` is below ``call_tool``, so nothing serves it.
+                call = types.CallToolRequestParams(name="echo", arguments={"text": "extra"})
+                await session.send_request(
+                    types.ClientRequest(types.CallToolRequest(params=call)),
+                    types.CallToolResult,
+                )
+            return answers
+
+    out["mcp_stdio"] = asyncio.run(run())
+
+
 def _draw_app_sources(out: dict) -> None:
     import random
     import time
@@ -343,6 +395,8 @@ def main() -> int:
             _file(out)
         elif step == "file_per_phase":
             _file(out, per_phase=True)
+        elif step == "mcp_stdio":
+            _mcp_stdio(out)
         elif step == "app_sources":
             _draw_app_sources(out)
         elif step == "ollama":
