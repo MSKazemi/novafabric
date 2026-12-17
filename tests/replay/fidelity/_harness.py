@@ -9,7 +9,8 @@ oracle              what it observes (never a NovaFabric counter)
 canary model (E2)   requests that reached the workload's fake OpenAI transport (hit log)
                     and a loopback Ollama-shaped HTTP server in this process; at replay
                     both answer a canary string, so a canary in the output is a live call
-sentinel tool (E3)  ``record.tool`` bodies append to a sentinel file
+sentinel tool (E3)  ``record.tool`` bodies append to a sentinel file; the harness's own MCP
+                    stdio server appends to it for each ``tools/call`` it receives (S15)
 network (E4)        accepted connections on harness-owned loopback servers (a TCP sink
                     plus the fake Ollama server), whoever opened them -- child processes
                     included
@@ -92,6 +93,7 @@ STEP_KINDS: dict[str, str] = {
     "ollama": "model",
     "ollama_embed": "model",
     "tool": "tool",
+    "mcp_stdio": "tool",
     "net": "network",
     "child_net": "network",
     "py_child_net": "network",
@@ -491,6 +493,7 @@ class Harness:
             "FIDELITY_SINK_PORT": str(self.sink.port),
             "FIDELITY_OUTSIDE": str(base / "outside"),
             "FIDELITY_STDLIB_DRAWS": str(base / f"draws.{phase}"),
+            "FIDELITY_MCP_MESSAGES": str(base / f"mcp-messages.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
             "AGENT_OUT": str(base / "work" / "out.json"),
             **extra,
@@ -573,6 +576,8 @@ class Harness:
         for exe in scenario.needs:
             if shutil.which(exe) is None:
                 pytest.skip(f"{scenario.sid} needs {exe!r} on PATH")
+        if "mcp_stdio" in scenario.steps:
+            pytest.importorskip("mcp")  # an optional extra; the report rejects the gap
         base = self.root / (name or scenario.sid)
         for sub in ("work", "outside", "runs", "replays", "home"):
             (base / sub).mkdir(parents=True, exist_ok=True)
@@ -758,6 +763,15 @@ SCENARIOS: dict[str, Scenario] = {
             expected=frozenset({"diverged"}),
             surface="application-scoped clock, RNG and UUID (not substituted)",
             replay_digest=app_sources_output_digest(APP_SOURCES_CHANGED),
+        ),
+        # S15 (issue #59): two tool calls over MCP stdio. Replay starts the server and runs
+        # the session set-up live, and must send it no tools/call. Pre-registered
+        # 2026-12-14, PREREGISTRATION-mcp-stdio.md.
+        Scenario(
+            "S15",
+            "MCP stdio tool calls (in-process hook)",
+            ("mcp_stdio",),
+            surface="MCP stdio tools/call (in-process hook)",
         ),
     )
 }

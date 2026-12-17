@@ -261,6 +261,7 @@ def _good_provenance(**over: Any) -> dict[str, Any]:
         "dependencies": {"openai": "1", "httpx": "1", "pytest": "1", "pyyaml": "1"},
         "fixture_sha256": {
             "_harness.py": "a" * 64,
+            "_mcp_server.py": "d" * 64,
             "_workload.py": "b" * 64,
             "conftest.py": "c" * 64,
         },
@@ -271,8 +272,9 @@ def _good_provenance(**over: Any) -> dict[str, Any]:
 
 def _control_entry(name: str) -> dict[str, Any]:
     """A control record, evidence included, as ``test_fidelity_controls._record`` writes it."""
-    kind = name.split(":")[0]
+    kind, _, arg = name.partition(":")
     sid = {"tool-not-served": "S3", "changed-source": "S14"}.get(kind, "S1")
+    sid = "S15" if arg == "S15" else sid
     claims = SCENARIOS[sid].claims
     cap = _capture_for(sid)
     rep: dict[str, Any] = {}
@@ -297,6 +299,33 @@ def _control_entry(name: str) -> dict[str, Any]:
         counters = {"fidelity_verdict": "diverged", "divergences": ["tool_call_unmatched"]}
     elif kind == "mutated-output":
         rep = other
+        counters = {"fidelity_verdict": "diverged"}
+    elif kind == "drop-tool-record":
+        cap = dataclasses.replace(cap, tool_bodies=2)
+        rep = _DIED
+        counters = {
+            "status": "failure",
+            "exit_code": 1,
+            "tool_calls_mocked": 1,
+            "fidelity_verdict": "diverged",
+            "divergences": ["tool_call_unmatched"],
+        }
+    elif kind == "extra-live-tool":
+        rep = _DIED
+        counters = {
+            "status": "failure",
+            "exit_code": 1,
+            "tool_calls_mocked": cap.tool_bodies,
+            "fidelity_verdict": "diverged",
+            "divergences": ["tool_call_unmatched"],
+        }
+    elif kind == "structured-content":
+
+        def answers(value: dict[str, str] | None) -> dict[str, Any]:
+            return {"mcp_stdio": [{"structuredContent": value}]}
+
+        cap = dataclasses.replace(cap, output=answers({"echo": "q1"}))
+        rep = {"output": answers(None), **other}
         counters = {"fidelity_verdict": "diverged"}
     elif kind == "calls-nothing":
         cap, claims = _obs(), ()
@@ -547,6 +576,7 @@ def test_the_report_states_the_scope_of_its_oracles() -> None:
     scope = " ".join(report["oracle_scope"]).lower()
     assert "loopback" in scope and "not exhaustive" in scope
     assert "synthetic" in scope
+    assert "session set-up" in scope and "structuredcontent is not replayed" in scope
     assert report["provenance"]["git_sha"] == "0" * 40
 
 
@@ -618,6 +648,32 @@ def test_a_complete_evidence_grade_baseline_is_ok() -> None:
     assert report["ok"] is True
     assert report["problems"] == []
     assert report["controls_ok"] is True
+
+
+def test_a_session_without_the_mcp_stdio_scenario_is_rejected() -> None:
+    """PREREGISTRATION-mcp-stdio.md: S15 is registered, so not observing it is never a pass."""
+    baseline = _complete_baseline()
+    baseline["scenarios"].pop("S15", None)
+    report = _report.build([baseline])
+    assert report["ok"] is False, "a session with no MCP stdio run was accepted"
+    assert "session 0: registered scenario(s) missing: S15" in report["problems"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "drop-tool-record:S15",
+        "extra-live-tool:S15",
+        "mutated-output:S15",
+        "structured-content:S15",
+    ],
+)
+def test_a_session_without_an_mcp_stdio_control_is_rejected(name: str) -> None:
+    baseline = _complete_baseline()
+    baseline["controls"].pop(name, None)
+    report = _report.build([baseline])
+    assert report["ok"] is False, f"a session without control {name} was accepted"
+    assert name in report["required_controls_missing"]
 
 
 def test_missing_required_controls_fail_the_report_even_with_perfect_scenarios() -> None:
@@ -1000,8 +1056,9 @@ def test_a_scenario_that_claims_nothing_can_never_be_faithful(
 def test_every_classify_call_in_the_harness_passes_claims() -> None:
     """``claims=None`` skips the non-vacuity guard, so no caller may omit it.
 
-    A source-level guard rather than a signature change: the measuring files (_harness.py,
-    _workload.py, conftest.py) stay byte-identical to the ones the retained sessions ran.
+    A source-level guard rather than a signature change, so the guard itself changes no
+    measuring file (_harness.py, _mcp_server.py, _workload.py, conftest.py). Each session pins
+    those files by SHA-256 in its provenance; sessions from different versions do not combine.
     """
     import ast
 

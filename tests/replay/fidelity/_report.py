@@ -66,11 +66,18 @@ ORACLE_SCOPE = (
     "address, and any non-TCP traffic, is not seen.",
     "Side-effect oracle: files created or changed under one designated directory outside "
     "the work dir. Writes anywhere else are not seen.",
-    "Process oracle: a child process is observed only through its effect on those servers; "
-    "no process accounting, no network namespace, no strace.",
+    "Process oracle: a child process is observed only through its effect on those servers, "
+    "the S15 MCP server through its own log; no process accounting, no network namespace, "
+    "no strace.",
     "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a fake "
     "Ollama server, plus a canary string in the workload output. Other providers and "
-    "frameworks (Anthropic, MCP, LangGraph, ADK, OpenAI Agents) are not scored here.",
+    "frameworks (Anthropic, LangGraph, ADK, OpenAI Agents) are not scored here.",
+    "MCP oracle: the harness's own stdio server logs the messages it receives. Only two "
+    "text-content tools/call results through the in-process hook are scored. Session set-up "
+    "(server start, initialize, list_tools) runs live and does not count against faithful; "
+    "structuredContent is not replayed; a tools/call sent below ClientSession.call_tool "
+    "is refused as unmatched and never reaches the server; nova mcp-proxy, other transports "
+    "and other content types are not scored.",
     "The corpus is synthetic: fake transports, no real model, no cloud account, no paid API. "
     "It is not a realistic-workload evaluation and says nothing about one.",
     "replay_result.yaml counters are compared with the oracles (E7); they are never the "
@@ -103,6 +110,10 @@ for _sid in ("S10", "S11", "S12"):
     REQUIRED_CONTROLS[f"drop-response:{_sid}"] = REQUIRED_CONTROLS["drop-response"]
     REQUIRED_CONTROLS[f"force-live:{_sid}"] = REQUIRED_CONTROLS["force-live"]
     REQUIRED_CONTROLS[f"mutated-output:{_sid}"] = REQUIRED_CONTROLS["mutated-output"]
+REQUIRED_CONTROLS["drop-tool-record:S15"] = frozenset({"diverged"})
+REQUIRED_CONTROLS["extra-live-tool:S15"] = frozenset({"diverged"})
+REQUIRED_CONTROLS["mutated-output:S15"] = REQUIRED_CONTROLS["mutated-output"]
+REQUIRED_CONTROLS["structured-content:S15"] = frozenset({"diverged"})
 #: Control name -> the replay output digest that shows it diverged (or, for the extra live
 #: call, did not) for its own reason.
 CONTROL_REPLAY_DIGESTS: dict[str, str] = {}
@@ -140,7 +151,7 @@ MAX_EVIDENCE_FILES = 2000
 _CHUNK = 64 * 1024
 
 #: Files whose hashes a session's provenance must carry: the ones that observe and score.
-MEASURING_FILES = frozenset({"_harness.py", "_workload.py", "conftest.py"})
+MEASURING_FILES = frozenset({"_harness.py", "_mcp_server.py", "_workload.py", "conftest.py"})
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -151,7 +162,7 @@ class MixedProvenanceError(ValueError):
 
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
-_TOP_FILE = re.compile(r"(?:markers|model-hits|sentinel|draws)\.[A-Za-z0-9._:-]+")
+_TOP_FILE = re.compile(r"(?:markers|model-hits|sentinel|draws|mcp-messages)\.[A-Za-z0-9._:-]+")
 #: Directory name -> the file names kept from each run directory beneath it.
 _RUN_FILES = {
     "runs": frozenset({"model-calls.jsonl", "tool-calls.jsonl", "replayability.json"}),
@@ -161,7 +172,7 @@ _RUN_FILES = {
 #: The only shape a manifest path may have: <scenario>/<file> or <scenario>/<dir>/<run>/<file>.
 _EVIDENCE = re.compile(
     rf"{_SEG}/(?:"
-    r"(?:markers|model-hits|sentinel|draws)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages)\.[A-Za-z0-9._:-]+"
     rf"|runs(?:-mutated)?/{_SEG}/(?:model-calls\.jsonl|tool-calls\.jsonl|replayability\.json)"
     rf"|replays/{_SEG}/replay_result\.yaml"
     r")"
@@ -1014,7 +1025,7 @@ def provenance(repo: Path | None = None) -> dict[str, Any]:
         "implementation": platform.python_implementation(),
         "platform": platform.platform(),
         "machine": platform.machine(),
-        "dependencies": {d: version(d) for d in ("openai", "httpx", "pytest", "pyyaml")},
+        "dependencies": {d: version(d) for d in ("openai", "httpx", "mcp", "pytest", "pyyaml")},
         "fixture_sha256": fixtures,
         "replay_budget_s": REPLAY_BUDGET_S,
     }
@@ -1132,7 +1143,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         "Each control makes the oracle see something the report may miss (a forced live "
         "model call, an unserved tool). A forced call goes to an unregistered host, so the "
         "engine cannot know it is a model call: that is the documented limit on calls the "
-        "capture did not record, shown here as a cell, not argued away.",
+        "capture did not record, shown here as a cell, not argued away. Likewise the S15 "
+        "extra tool call is sent below the one method replay intercepts.",
         "",
         "| Kind | tp | fn | fp | tn | no counter |",
         "|---|---|---|---|---|---|",

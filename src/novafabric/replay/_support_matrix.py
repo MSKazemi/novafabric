@@ -1011,7 +1011,11 @@ ROWS: tuple[SurfaceRow, ...] = (
         streaming="—",
         asynchronous="—",
         status="not controlled",
-        evidence=("e2e tests start a real in-memory MCP server during replay",),
+        evidence=(
+            "e2e tests start a real in-memory MCP server during replay",
+            "tests/replay/fidelity/test_fidelity_controls.py"
+            "::test_the_report_reads_the_extra_live_mcp_call_as_a_faithful_success",
+        ),
     ),
     SurfaceRow(
         surface=(

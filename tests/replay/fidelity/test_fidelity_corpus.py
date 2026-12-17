@@ -180,6 +180,38 @@ def test_s14_replay_does_not_substitute_the_standard_library_sources(corpus: Cor
         assert json.loads(recorded)[source] != json.loads(replayed)[source], source
 
 
+#: What the S15 server receives before any tool call; replay runs this part live.
+_MCP_SESSION_SETUP = ["initialize", "notifications/initialized", "tools/list"]
+
+
+def test_s15_replay_starts_the_mcp_server_but_sends_it_no_tool_call(corpus: Corpus) -> None:
+    """PREREGISTRATION-mcp-stdio.md, expected results 1 to 4.
+
+    The oracle is the server's own log of what it received. It must be exact in both phases:
+    an empty replay log would read as "zero tool calls" whether or not anything was looked at.
+    """
+    pytest.importorskip("mcp")
+    score = corpus.score("S15")
+    base: Path = corpus.captured("S15").base
+    received = (base / "mcp-messages.capture").read_text().splitlines()
+    assert received == [*_MCP_SESSION_SETUP, "tools/call", "tools/call"]
+    assert (base / "mcp-messages.replay").read_text().splitlines() == _MCP_SESSION_SETUP
+    assert (score.capture.tool_bodies, score.replay.tool_bodies) == (2, 0)
+    answers = [
+        {"text": f"capture-answer:{q}", "isError": False, "structuredContent": None}
+        for q in ("q1", "q2")
+    ]
+    assert score.capture.output == score.replay.output == {"mcp_stdio": answers}
+    assert score.replay.finished and score.replay.exit_code == 0
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "faithful", score.report
+    assert score.report["tool_calls_mocked"] == 2
+    assert score.report["tool_calls_live"] == score.report["network_connections_live"] == 0
+    assert score.report["divergences"] == []
+    assert score.verdict == "faithful"
+
+
 # ── E7 report truthfulness: the true behaviour, xfail until fixed ────────────
 
 

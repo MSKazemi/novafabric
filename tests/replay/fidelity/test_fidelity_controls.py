@@ -23,6 +23,7 @@ from replay.fidelity._harness import (  # noqa: E402
     APP_SOURCES_RECORDED,
     CANARY,
     S1_RECORDED_OUTPUT_DIGEST,
+    Captured,
     Corpus,
     Scenario,
     Score,
@@ -361,4 +362,124 @@ def test_a_replay_that_starts_and_does_nothing_is_rejected_by_report_and_harness
     assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
     assert score.report["status"] == "success"
     assert score.report["fidelity_verdict"] == "not_compared", score.report
+
+
+# ── S15: a tool call over MCP stdio (PREREGISTRATION-mcp-stdio.md) ───────────
+
+#: What the S15 server receives before any tool call; replay runs this part live.
+_MCP_SESSION_SETUP = ["initialize", "notifications/initialized", "tools/list"]
+
+#: S15 with a server that also returns ``structuredContent``, which capture does not record.
+_STRUCTURED = Scenario(
+    "S15b",
+    "MCP stdio tool calls returning structuredContent",
+    ("mcp_stdio",),
+    env=(("FIDELITY_MCP_SHAPE", "structured"),),
+)
+
+
+def _received(captured: Captured, phase: str) -> list[str]:
+    """The methods the server says it received in *phase*; the file must exist."""
+    return (captured.base / f"mcp-messages.{phase}").read_text().splitlines()
+
+
+def test_deleting_one_recorded_mcp_result_is_not_scored_faithful(corpus: Corpus) -> None:
+    pytest.importorskip("mcp")
+
+    def drop_second_tool_record(capsule: Path) -> None:
+        path = capsule / "tool-calls.jsonl"
+        lines = [line for line in path.read_text().splitlines() if line.strip()]
+        assert len(lines) == 2
+        path.write_text(lines[0] + "\n")
+
+    captured = corpus.captured("S15")
+    score = corpus.harness.replay(
+        captured, mutate_capsule=drop_second_tool_record, name="drop-tool-record-S15"
+    )
+    _record(corpus, "drop-tool-record:S15", score)
+    # The unmatched call was refused: the server got the session set-up and no tools/call.
+    assert _received(captured, "replay-drop-tool-record-S15") == _MCP_SESSION_SETUP
+    assert score.replay.tool_bodies == 0
+    assert "tool_call_unmatched" in score.report["divergences"]
+    assert score.report["tool_calls_mocked"] == 1
+    assert score.replay.started and not score.outcome_equal
+    assert score.verdict == "diverged"
+
+
+def test_a_live_mcp_call_beside_the_served_ones_is_not_scored_faithful(corpus: Corpus) -> None:
+    """Both recorded calls are served; one more is sent below ``call_tool`` and is refused.
+
+    The server's own log is the oracle: it must show the session set-up and no ``tools/call``
+    at all, so the refused call never reached it, and no sentinel line was written.
+    """
+    pytest.importorskip("mcp")
+    captured = corpus.captured("S15")
+    name = "extra-live-tool-S15"
+    score = corpus.harness.replay(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
+    _record(corpus, "extra-live-tool:S15", score)
+    assert _received(captured, f"replay-{name}") == _MCP_SESSION_SETUP
+    assert not (captured.base / f"sentinel.replay-{name}").exists()
+    assert score.replay.tool_bodies == 0
+    assert score.report["tool_calls_mocked"] == 2
+    assert "tool_call_unmatched" in score.report["divergences"]
+    assert score.replay.started and not score.outcome_equal
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.verdict == "diverged", score
+
+
+def test_an_mcp_call_sent_below_call_tool_is_refused_before_it_reaches_the_server(
+    corpus: Corpus,
+) -> None:
+    """Hypothesis H of the S15 pre-registration, as amended 2026-12-17.
+
+    The pre-registered H (a ``tools/call`` sent below ``ClientSession.call_tool`` reaches the
+    server and the report reads ``faithful``) held on ``1bcdba385`` and ``fda1c4db1``. The
+    engine now refuses such a call as unmatched. Both sides are asserted: the server's log
+    shows the call never arrived, and the report does not call the replay ``faithful``.
+    """
+    pytest.importorskip("mcp")
+    captured = corpus.captured("S15")
+    name = "extra-live-tool-e7"
+    score = corpus.harness.replay(captured, extra={"FIDELITY_MCP_EXTRA_LIVE": "1"}, name=name)
+    assert _received(captured, f"replay-{name}") == _MCP_SESSION_SETUP
+    assert score.replay.live["tool"] == 0
+    assert score.report["status"] == "failure"
+    assert score.report["fidelity_verdict"] == "diverged", score.report
+    assert "tool_call_unmatched" in score.report["divergences"]
+    assert score.e7["tool"] == {"oracle": 0, "reported": 0, "agree": True, "acknowledged": True}
+    assert score_from_report_only(score) != "faithful"
+
+
+def test_a_mutated_output_of_the_mcp_scenario_fails_the_outcome_check(corpus: Corpus) -> None:
+    pytest.importorskip("mcp")
+    score = corpus.harness.replay(
+        corpus.captured("S15"),
+        extra={"FIDELITY_MUTATE_OUTPUT": "1"},
+        name="mutated-output-S15",
+    )
+    _record(corpus, "mutated-output:S15", score)
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.replay.output_digest != score.capture.output_digest
+    assert score.verdict == "diverged"
+
+
+def test_structured_content_is_not_replayed_and_is_not_scored_faithful(corpus: Corpus) -> None:
+    """The registered limitation: the hook records ``content`` and ``isError`` only."""
+    pytest.importorskip("mcp")
+    captured = corpus.harness.capture(_STRUCTURED, name="S15-structured")
+    score = corpus.harness.replay(captured, name="structured")
+    _record(corpus, "structured-content:S15", score)
+    assert score.capture.output is not None and score.replay.output is not None
+    recorded = score.capture.output["mcp_stdio"]
+    replayed = score.replay.output["mcp_stdio"]
+    assert [a["structuredContent"] for a in recorded] == [
+        {"echo": "capture-answer:q1"},
+        {"echo": "capture-answer:q2"},
+    ]
+    assert [a["structuredContent"] for a in replayed] == [None, None]
+    assert [a["text"] for a in replayed] == [a["text"] for a in recorded]
+    assert _received(captured, "replay-structured") == _MCP_SESSION_SETUP
+    assert score.replay.tool_bodies == 0
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "diverged", score.report
     assert score.verdict == "diverged"
