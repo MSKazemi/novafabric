@@ -2,6 +2,7 @@
 
 The page sorts the exporters into three kinds: refused with nothing written, written with the
 verified labels demoted, and not checked. One sealed capsule, edited afterwards, goes to each.
+`export-evidence` is held to the same claim by tests/evidence/test_bundle_refuses_broken_seal.py (it needs a complete capsule).
 """
 
 from __future__ import annotations
@@ -9,11 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from compliance.export.test_seal_invalid_is_refused import _damage, _sealed_capsule
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
-
-from ..compliance.export.test_seal_invalid_is_refused import _damage, _sealed_capsule
 
 PAGE = Path(__file__).resolve().parents[2] / "docs" / "standards-conformance.md"
 runner = CliRunner()
@@ -36,7 +36,6 @@ def edited(tmp_path: Path) -> Path:
 @pytest.mark.parametrize(
     "command,option,code",
     [
-        (["export-evidence"], "--output", 2),
         (["export-nist-rmf"], "--output", 1),
         (["export-compliance", "genai-profile"], "--out", 1),
     ],
@@ -52,14 +51,27 @@ def test_refused_with_nothing_written(
 
 def _annex_iv(cap: Path, tmp_path: Path, name: str) -> str:
     out = tmp_path / name
-    result = runner.invoke(app, ["export-annex-iv", str(cap), "--output-dir", str(out), "--no-pdf"])
+    result = runner.invoke(
+        app,
+        [
+            "export-annex-iv",
+            str(cap),
+            "--output-dir",
+            str(out),
+            "--no-pdf",
+            "--deployment-id",
+            "dep-1",
+        ],
+    )
     assert result.exit_code == 0, result.output
-    return "".join(p.read_text() for p in sorted(out.rglob("*.json")))
+    return "".join(p.read_text() for p in sorted(out.rglob("*.json*")))
 
 
 def _nis2(cap: Path, tmp_path: Path, name: str) -> str:
     out = tmp_path / name
-    result = runner.invoke(app, ["export-nis2", str(cap), "--output", str(out)])
+    result = runner.invoke(
+        app, ["export-nis2", str(cap), "--output", str(out), "--incident-id", "INC-1"]
+    )
     assert result.exit_code == 0, result.output
     return out.read_text()
 
@@ -75,10 +87,13 @@ def test_written_with_the_verified_labels_demoted(tmp_path: Path, export) -> Non
 
 
 def test_not_checked(edited: Path, tmp_path: Path) -> None:
-    hipaa = runner.invoke(app, ["export-hipaa-proof", str(edited), "--output", str(tmp_path / "h.json")])
+    hipaa = runner.invoke(
+        app, ["export-hipaa-proof", str(edited), "--output", str(tmp_path / "h.json")]
+    )
     assert hipaa.exit_code == 0, hipaa.output
     act = runner.invoke(
-        app, ["euaiact", "export", "--capsules-dir", str(edited.parent), "-o", str(tmp_path / "a.json")]
+        app,
+        ["euaiact", "export", "--capsules-dir", str(edited.parent), "-o", str(tmp_path / "a.json")],
     )
     assert act.exit_code == 0, act.output
     assert (tmp_path / "h.json").is_file() and (tmp_path / "a.json").is_file()
@@ -89,5 +104,9 @@ def test_not_checked(edited: Path, tmp_path: Path) -> None:
     ["export-evidence", "export-nist-rmf", "genai-profile", "export-annex-iv", "export-nis2"],
 )
 def test_the_page_names_each_command(name: str) -> None:
-    section = PAGE.read_text().split("### Which exporters refuse a broken seal", 1)[1].split("\n### ", 1)[0]
+    section = (
+        PAGE.read_text()
+        .split("### Which exporters refuse a broken seal", 1)[1]
+        .split("\n### ", 1)[0]
+    )
     assert name in section
