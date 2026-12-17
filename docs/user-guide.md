@@ -1532,6 +1532,8 @@ nova export-evidence <capsule> \
   command exits 1 and prints the path `nova init` would use.
 - `--output PATH` / `-o` (required) — output ZIP path
 - `--allow-unsafe-skips` — export even if `redaction-proof.json` contains acknowledged false positives
+- `--require-seal` — refuse a capsule with no `.seal` (exit 2). Without it an unsealed capsule, or one
+  whose `.seal` was deleted, still exports; a seal that fails verification is always refused
 - `--timestamp` / `--timestamp-url URL` / `--timestamp-optional` — opt-in RFC 3161
   timestamp of the bundle (off by default; see `nova export-evidence --help`)
 - `--sigstore` — publish the run attestation's DSSE envelope to a Rekor transparency

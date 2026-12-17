@@ -505,6 +505,8 @@ class ExportEvidenceRequest(BaseModel):
     output_path: str | None = None
     key_path: str | None = None
     allow_unsafe_skips: bool = False
+    #: Refuse a capsule with no ``.seal`` (409). Default: it exports, visibly unsealed.
+    require_seal: bool = False
     confirmed: bool = False
 
 
@@ -3896,7 +3898,10 @@ def create_app(
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
-            from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+            from novafabric.compliance.export._seal_guard import (
+                CapsuleSealInvalidError,
+                CapsuleSealRequiredError,
+            )
             from novafabric.evidence.bundle import (
                 CapsuleValidationError,
                 EvidenceBundleBuilder,
@@ -3957,11 +3962,14 @@ def create_app(
                 signer=signer,
                 output_path=output_path,
                 allow_unsafe_skips=body.allow_unsafe_skips,
+                require_seal=body.require_seal,
             )
             out = builder.build()
         except CapsuleSealInvalidError as e:
             detail = (
-                f"capsule {e.capsule_dir.name}: seal verification failed "
+                e.client_text(tail="not exported")
+                if isinstance(e, CapsuleSealRequiredError)
+                else f"capsule {e.capsule_dir.name}: seal verification failed "
                 f"(reason: {e.reason}); not exported"
             )
             audit.append(

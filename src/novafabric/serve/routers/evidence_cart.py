@@ -125,6 +125,8 @@ class CartExportRequest(BaseModel):
     confirmed: bool = False
     #: Proceed when some references did not resolve, recording the omissions.
     accept_unresolved: bool = False
+    #: Refuse the export (409) when any capsule carries no ``.seal``. Default: it exports.
+    require_seal: bool = False
 
 
 class CartExportResponse(BaseModel):
@@ -278,7 +280,10 @@ def build_evidence_cart_router(
 
     def _export(body: CartExportRequest, actor_fp: str) -> dict[str, Any] | JSONResponse:
         from novafabric.audit import AuditEventType, AuditLog
-        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.compliance.export._seal_guard import (
+            CapsuleSealInvalidError,
+            CapsuleSealRequiredError,
+        )
         from novafabric.evidence.bundle import (
             CapsuleSetBundleBuilder,
             CapsuleValidationError,
@@ -484,6 +489,7 @@ def build_evidence_cart_router(
                 partial,
                 actor=actor_label,
                 curation=curation,
+                require_seal=body.require_seal,
             ).build()
         except PolicyDeniedError as exc:
             partial.unlink(missing_ok=True)
@@ -492,7 +498,9 @@ def build_evidence_cart_router(
         except CapsuleSealInvalidError as exc:
             partial.unlink(missing_ok=True)
             detail = (
-                f"capsule {exc.capsule_dir.name}: seal verification failed "
+                exc.client_text(tail="nothing was exported")
+                if isinstance(exc, CapsuleSealRequiredError)
+                else f"capsule {exc.capsule_dir.name}: seal verification failed "
                 f"(reason: {exc.reason}); nothing was exported"
             )
             _record_failure(detail)
