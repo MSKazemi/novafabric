@@ -196,6 +196,25 @@ class JobStore:
     def fail(self, job_id: str, worker_id: str, error: str) -> Job:
         return self._terminal(job_id, worker_id, JobState.FAILED, error=error)
 
+    def retry(self, job_id: str, worker_id: str, error: str) -> Job:
+        """Record a failed attempt and return the job to the queue.
+
+        One write, so ``failed`` — which every reader takes as final, and which
+        ``cancel`` leaves alone — is never visible while a retry is pending.
+        Refused unless *worker_id* still runs the job and an attempt is left.
+        """
+        with closing(self._connect()) as conn, conn:
+            cur = conn.execute(
+                "UPDATE jobs SET state='queued', worker_id=NULL, result=NULL,"
+                " error=?, finished_at=NULL, updated_at=?, lease_expires_at=NULL"
+                " WHERE job_id=? AND worker_id=? AND state='running'"
+                " AND attempt < max_attempts AND cancel_requested=0",
+                (error, _now_iso(), job_id, worker_id),
+            )
+        if cur.rowcount != 1:
+            raise self._stale(job_id, worker_id)
+        return self.get(job_id)
+
     def _terminal(
         self,
         job_id: str,
@@ -224,12 +243,15 @@ class JobStore:
         if cur.rowcount != 1:
             # Either unknown, already terminal (e.g. cancelled meanwhile — the
             # late result is deliberately dropped), or claimed by a newer worker.
-            job = self.get(job_id)
-            raise StaleWorkerError(
-                f"worker {worker_id!r} no longer holds job {job_id} "
-                f"(state={job.state.value}, holder={job.worker_id!r})"
-            )
+            raise self._stale(job_id, worker_id)
         return self.get(job_id)
+
+    def _stale(self, job_id: str, worker_id: str) -> StaleWorkerError:
+        job = self.get(job_id)
+        return StaleWorkerError(
+            f"worker {worker_id!r} no longer holds job {job_id} "
+            f"(state={job.state.value}, holder={job.worker_id!r})"
+        )
 
     def cancel(self, job_id: str) -> Job:
         """Cancel a job. Queued → cancelled; running → cancelled (cooperative:
