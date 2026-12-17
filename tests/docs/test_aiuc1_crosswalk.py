@@ -487,7 +487,7 @@ def test_the_page_tier_column_matches_the_source_records() -> None:
     ids = _sources()["ids"]
     for cid, cells in _crosswalk_rows().items():
         tier = ids[cid]["evidence_tier"]
-        assert cells[1].split(" (")[0] == (tier or "—"), cid
+        assert cells[1] == (tier or "—"), cid
 
 
 def test_the_page_names_the_edition_the_source_and_the_day_it_was_read() -> None:
