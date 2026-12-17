@@ -114,7 +114,7 @@ with `send_request` is refused as an unmatched call under the default policy.
 1. **Oracle logs.** With the stricter rule, the server's two logs counted as recorded file
    effects the replay did not repeat, and S15 read `not_compared`. They measure the run; they
    are not effects of the workload. The server now writes them through libc, as the
-   workload's own oracle logs do on this candidate, so no file comparison sees them; a failed
+   workload's own oracle logs do on the 0.113.0 engine, so no file comparison sees them; a failed
    write raises instead of losing a line. Expected results 1 to 4 and the S15 verdict
    `faithful` stand unchanged. New limit: S15 no longer exercises file observation of the MCP
    child process (its writes are now invisible to the observer by construction).

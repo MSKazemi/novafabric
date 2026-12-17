@@ -32,7 +32,8 @@ and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
 - **An Evidence Bundle is no longer built from a capsule whose seal fails verification.**
   `nova export-evidence` now exits `2` and writes no file, and the dashboard, cart and server
   export routes answer `409`, as the compliance exporters already do. Unsealed and validly
-  sealed capsules export as before. **Behaviour change:** an export that used to succeed now
+  sealed capsules export as before. A capsule whose `.seal` was deleted is treated as unsealed
+  and still exports, so this refusal does not detect a removed seal. **Behaviour change:** an export that used to succeed now
   fails. `nova verify` on a bundle still does not check the seal inside the capsule copy, so
   for a bundle built by an earlier release, unzip it and run `nova verify` on `run-capsule/`
   (each `run-capsule/<run_id>/` in a capsule set).
@@ -48,7 +49,8 @@ and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
   chart and release Compose bundle of 0.112.0 do not contain the hub config; the Compose stack's own
   NATS service is covered in the next entry.
 
-  **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2c):
+  **Breaking: a hub set up from the earlier config needs these steps** (`deploy/hpc/README.md` §2f; certificates and
+  variables: §2c):
 
   1. Use nats-server 2.14.10 or later (2.15.3 or later on the 2.15 line). In our tests 2.10.29
      and 2.11.15 delivered a leaf node's publish into another node's reply inbox although its
@@ -75,8 +77,9 @@ and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
   JetStream that accepted clients without credentials or TLS, in every release from 0.57.0 (the
   earliest checked) to 0.112.0. In 0.57.0 to 0.63.0 its ports 4222 (clients) and 8222 (monitoring)
   were published on every interface, so anything that could reach the host could use it. In 0.64.0 to
-  0.112.0 they are published on `127.0.0.1` only: local users and processes, and anything that can
-  reach the host's loopback, could use it, but the network could not. Whoever reached it could read,
+  0.112.0 they are published on `127.0.0.1` only: local users and processes, any container on the
+  Compose network `novafabric-net`, and anything that can reach the host's loopback could use it;
+  other hosts could not. Whoever reached it could read,
   write to and delete its streams. It now runs nats-server 2.14.10, above the floor named in the
   previous entry, and asks clients on port 4222 for the password `NOVA_NATS_PASSWORD` (see "Secure
   defaults for the bundled NATS services" under Fixed). Both ports are still published on `127.0.0.1`
@@ -676,7 +679,7 @@ and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
   `--help` text, the printed fidelity note, the recorded verification `note` and the dashboard's
   command hint now say so. Behaviour is unchanged.
 
-- **`ingest_otlp_json` returns a length-bounded agent name for model-call spans** (#73). For an
+- **`ingest_otlp_json` returns a length-bounded agent name for model-call spans**. For an
   agent named only on a model-call span, the returned `agent` field carried the name at full
   length. The capsule's `otlp.agent_name` was already bounded.
 
