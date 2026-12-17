@@ -553,7 +553,15 @@ class EvidenceBundleBuilder:
         # that window was copied *through* the link. copy_capsule_tree opens every
         # file with O_NOFOLLOW on each path component and re-checks the copy, so
         # a link that appeared after _validate_capsule is refused, never followed.
-        copy_capsule_tree(source, dest, operation=_OPERATION, error=CapsuleSymlinkError)
+        listing = copy_capsule_tree(
+            source, dest, operation=_OPERATION, error=CapsuleSymlinkError
+        )
+        # The copy skips a FIFO, socket or device, and everything after this reads
+        # the copy. NovaFabric writes none, so refuse rather than bundle the rest.
+        if listing.skipped:
+            raise CapsuleValidationError(
+                f"capsule {source.name}: {listing.skipped[0]} is not a regular file"
+            )
 
         # Check the seal again on the copy, which is what goes into the bundle: an
         # edit made after _validate_capsule would otherwise be bundled and signed.

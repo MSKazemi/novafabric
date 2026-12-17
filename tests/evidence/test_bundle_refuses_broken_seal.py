@@ -8,6 +8,7 @@ already do. An unsealed capsule, and a validly sealed one, export as before.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import zipfile
@@ -20,7 +21,11 @@ from typer.testing import CliRunner
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app as cli
 from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
-from novafabric.evidence.bundle import CapsuleSetBundleBuilder, EvidenceBundleBuilder
+from novafabric.evidence.bundle import (
+    CapsuleSetBundleBuilder,
+    CapsuleValidationError,
+    EvidenceBundleBuilder,
+)
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.trust.novaseal.capsule_verify import capsule_seal_status
 
@@ -171,6 +176,20 @@ def test_everything_signed_is_read_from_the_checked_copy(
     EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
     with zipfile.ZipFile(out) as zf:
         assert zf.read("lineage-subgraph/edges.jsonl") == zf.read("run-capsule/lineage.jsonl")
+
+
+@pytest.mark.parametrize("name", ["lineage.jsonl", "energy-receipts.jsonl", "extra.pipe"])
+def test_a_special_file_is_still_refused_in_an_unsealed_capsule(
+    home: Path, runs: Path, tmp_path: Path, name: str
+) -> None:
+    """The copy skips special files, so it must not be what decides they are fine."""
+    capsule = _capture(runs)
+    (capsule / name).unlink(missing_ok=True)
+    os.mkfifo(capsule / name)
+    out = tmp_path / "fifo.zip"
+    with pytest.raises(CapsuleValidationError, match="not a regular file"):
+        EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
+    assert not out.exists()
 
 
 def test_unsealed_and_validly_sealed_capsules_still_export(
