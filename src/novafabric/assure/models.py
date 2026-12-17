@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, computed_field
 
@@ -11,6 +11,18 @@ class CheckStatus(str, Enum):
     FAIL = "FAIL"
     WARN = "WARN"
     SKIP = "SKIP"
+
+
+#: ADR-0336 D3. A digest comparison, never a signature verification.
+IntegrityState = Literal[
+    "not_checked",  # the report was built without looking at a seal
+    "unsealed",  # no .seal: nothing to compare against
+    "digests_match",  # every file the seal names has its sealed digest
+    "no_digests",  # sealed before evidence digests: files were not compared
+    "digest_mismatch",  # the capsule differs from what was sealed
+    "unverifiable",  # a seal is present and its digests cannot be read
+]
+FAILING_INTEGRITY: frozenset[str] = frozenset({"digest_mismatch", "unverifiable"})
 
 
 class AssuranceResult(BaseModel):
@@ -25,6 +37,9 @@ class AssuranceReport(BaseModel):
     run_id: str
     capsule_path: str
     results: list[AssuranceResult] = []
+    integrity: IntegrityState = "not_checked"
+    #: One line per difference when ``integrity`` is failing.
+    integrity_detail: list[str] = []
     #: Check ids the caller demanded be PASS (``nova assure --require``, ADR-0336 D2).
     required: list[str] = []
 
@@ -64,7 +79,9 @@ class AssuranceReport(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def overall_status(self) -> CheckStatus:
-        if any(r.status == CheckStatus.FAIL for r in self.results):
+        if self.integrity in FAILING_INTEGRITY or any(
+            r.status == CheckStatus.FAIL for r in self.results
+        ):
             return CheckStatus.FAIL
         if any(r.status == CheckStatus.WARN for r in self.results):
             return CheckStatus.WARN

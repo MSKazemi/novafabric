@@ -593,6 +593,41 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
     )
 
 
+def capsule_digest_binding(capsule_dir: Path) -> CapsuleBinding | None:
+    """:func:`capsule_binding` of the capsule's own envelope; None when unsealed.
+
+    No signature, signer or log check: a match says the files are the ones the
+    envelope names, not that the envelope is genuine (use :func:`verify_capsule`).
+    Anything present at ``.seal`` that cannot be read is a failed binding, never
+    "unsealed". Never raises.
+    """
+    try:
+        mode = os.lstat(capsule_dir / ".seal").st_mode
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        return CapsuleBinding(errors=("the seal cannot be read",))
+    if not stat.S_ISDIR(mode):
+        return CapsuleBinding(errors=(".seal is not a directory",))
+    try:
+        dsse_bytes = read_capsule_file(
+            capsule_dir,
+            ".seal/manifest.dsse",
+            operation=_OPERATION,
+            max_bytes=_MAX_ENVELOPE_BYTES,
+        )
+    except FileNotFoundError:
+        return CapsuleBinding(errors=(".seal holds no manifest.dsse",))
+    except (CapsuleEntryError, OSError) as exc:
+        return CapsuleBinding(errors=(f"manifest.dsse not read: {exc}",))
+    if not dsse_bytes:
+        return CapsuleBinding(errors=("manifest.dsse is empty",))
+    try:
+        return capsule_binding(capsule_dir, dsse_bytes)
+    except Exception as exc:  # noqa: BLE001 — an unfinished comparison is not a match
+        return CapsuleBinding(errors=(f"the digests could not be compared: {exc}",))
+
+
 def _file_digest(capsule_dir: Path, rel: str) -> str:
     """``sha256:<hex>`` of capsule file *rel*, streamed, following no link."""
     digest = hashlib.sha256()

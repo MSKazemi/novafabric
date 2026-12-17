@@ -28,6 +28,24 @@ def _printable(text: str) -> str:
     return escape(text.encode("utf-8", "replace").decode("utf-8"))
 
 
+_INTEGRITY_LINES = {
+    "not_checked": "not checked",
+    "unsealed": "unsealed — there is no seal to compare the files with",
+    "digests_match": "sealed evidence digests match the files (signature not checked)",
+    "no_digests": "sealed without evidence digests — files were not compared",
+    "digest_mismatch": "[red bold]FAIL[/red bold] — the capsule differs from what was sealed",
+    "unverifiable": "[red bold]FAIL[/red bold] — a seal is present but its digests cannot be read",
+}
+
+
+def _print_integrity(report: AssuranceReport) -> None:
+    console.print(
+        f"Integrity: {_INTEGRITY_LINES[report.integrity]}", soft_wrap=True, highlight=False
+    )
+    for line in report.integrity_detail:
+        console.print(f"  {_printable(line)}", soft_wrap=True, highlight=False)
+
+
 def _headline(report: AssuranceReport, summary: str) -> str:
     """The ``Overall:`` line, naming every check that was not assessed."""
     status = report.overall_status.value
@@ -163,6 +181,7 @@ def assure_cmd(
 
     if report.not_assessed:
         console.print(f"Not assessed: {_printable(', '.join(report.not_assessed))}")
+    _print_integrity(report)
     if report.required_not_passed:
         statuses = {r.check_id: r.status.value for r in report.results}
         unmet = ", ".join(
