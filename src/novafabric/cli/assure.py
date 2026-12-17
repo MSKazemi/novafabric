@@ -42,6 +42,36 @@ def _headline(report: AssuranceReport, summary: str) -> str:
     )
 
 
+def _required_ids(values: list[str]) -> list[str]:
+    """The check ids of every ``--require``; an unknown or empty one exits 2."""
+    from novafabric.assure.checks import ALL_CHECKS
+
+    known = [check.check_id for check in ALL_CHECKS]
+    ids: list[str] = []
+    for value in values:
+        for token in value.split(","):
+            check_id = token.strip().upper()
+            if check_id not in known:
+                # A typo must never become a requirement that is quietly not checked.
+                err_console.print(
+                    f"error: nova assure: --require {token.strip()!r} is not a check id"
+                    f" ({known[0]} to {known[-1]})",
+                    markup=False,
+                    soft_wrap=True,
+                )
+                raise typer.Exit(2)
+            if check_id not in ids:
+                ids.append(check_id)
+    return ids
+
+
+def _exit_code(report: AssuranceReport) -> int:
+    from novafabric.assure.models import CheckStatus
+
+    failed = report.overall_status == CheckStatus.FAIL or report.required_not_passed
+    return 1 if failed else 0
+
+
 def assure_cmd(
     capsule_path: Annotated[
         Path,
@@ -51,6 +81,13 @@ def assure_cmd(
         AssureOutputFormat,
         typer.Option("--format", help="Output format."),
     ] = AssureOutputFormat.rich,
+    require: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--require",
+            help="Check ids that must be PASS, e.g. LLM02,LLM03. Repeatable; ids add up.",
+        ),
+    ] = None,
 ) -> None:
     """Run OWASP Top 10 for LLMs evidence checks against a capsule.
 
@@ -71,8 +108,8 @@ def assure_cmd(
       nova assure --format json path/to/my-capsule/
     """
     from novafabric.assure.checker import AssuranceChecker
-    from novafabric.assure.models import CheckStatus
 
+    required = _required_ids(require or [])
     if not capsule_path.exists():
         err_console.print(
             f"[red]Capsule directory not found:[/red] {escape(str(capsule_path))}", soft_wrap=True
@@ -81,11 +118,12 @@ def assure_cmd(
 
     checker = AssuranceChecker()
     report = checker.check_all(capsule_path)
+    report.required = required
 
     if format == "json":
         data = report.model_dump(mode="json")
         print(json.dumps(data, indent=2))
-        raise typer.Exit(0 if report.overall_status != CheckStatus.FAIL else 1)
+        raise typer.Exit(_exit_code(report))
 
     # Rich output
     status_colors = {
@@ -125,9 +163,15 @@ def assure_cmd(
 
     if report.not_assessed:
         console.print(f"Not assessed: {_printable(', '.join(report.not_assessed))}")
+    if report.required_not_passed:
+        statuses = {r.check_id: r.status.value for r in report.results}
+        unmet = ", ".join(
+            f"{i} ({statuses.get(i, 'absent')})" for i in report.required_not_passed
+        )
+        console.print(f"Required but not PASS: {_printable(unmet)}", soft_wrap=True)
     console.print(
         "nova assure does not verify the seal; run nova verify for integrity.", highlight=False
     )
 
-    if report.overall_status == CheckStatus.FAIL:
+    if _exit_code(report):
         raise typer.Exit(1)

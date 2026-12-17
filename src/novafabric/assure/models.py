@@ -25,6 +25,8 @@ class AssuranceReport(BaseModel):
     run_id: str
     capsule_path: str
     results: list[AssuranceResult] = []
+    #: Check ids the caller demanded be PASS (``nova assure --require``, ADR-0336 D2).
+    required: list[str] = []
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -51,6 +53,13 @@ class AssuranceReport(BaseModel):
     def not_assessed(self) -> list[str]:
         """The checks that returned SKIP: ``overall_status`` says nothing about them."""
         return [r.check_id for r in self.results if r.status == CheckStatus.SKIP]
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def required_not_passed(self) -> list[str]:
+        """Required ids that are not PASS, including any the report does not hold."""
+        passed = {r.check_id for r in self.results if r.status == CheckStatus.PASS}
+        return [check_id for check_id in self.required if check_id not in passed]
 
     @computed_field  # type: ignore[prop-decorator]
     @property
