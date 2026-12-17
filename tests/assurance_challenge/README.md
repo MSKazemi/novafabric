@@ -52,4 +52,9 @@ No network, service or database is used. `openssl` must be on `PATH`.
 
 ## Changes to expectations
 
-None.
+No registered expectation has been changed or removed.
+
+- 2026-12-17: cases I04, I05, C05 and C06 **added** after a review of the first version found that
+  its verifier accepted a file added after sealing, and ignored unreadable and repeated records.
+  They were written from that review and the source, and committed before the verifier was changed
+  and before the product was run on them.
