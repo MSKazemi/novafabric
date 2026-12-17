@@ -22,8 +22,9 @@ replay is `faithful` only when every required comparison was made, and an MCP `t
 `send_request` instead of `call_tool` is refused under the default policy. Overlapping captures in one process share one set of hooks and keep
 each run's records with that run. `nova server` limits request bodies, and OTLP ingest keeps span
 structure but not content unless the capture level asks for it. **Several entries change behaviour and
-need upgrade steps** (the HPC hub config, the Compose NATS password, `--require-faithful` gates, a run's
-own threads while another capture overlaps, request size limits, `nova assure` exit codes). Full notes
+need upgrade steps** (the HPC hub config, spool forwarders and leaf nodes, the Compose NATS password,
+`--require-faithful` gates, a run's own threads while another capture overlaps, request size and nesting
+limits, OTLP content at the default capture level, `nova assure` exit codes). Full notes
 and upgrade steps: [docs/releases/v0.113.0.md](docs/releases/v0.113.0.md).
 
 ### Security

@@ -107,7 +107,7 @@ non-Python server, or what session set-up does at replay on a server with side e
 ## Amendment 2026-12-17 (the text above is unchanged)
 
 The engine changed under this file, so three items are re-registered rather than edited to
-fit. Measured on the 0.113.0 release candidate, whose replay engine is stricter: a mocked
+fit. Measured on the 0.113.0 replay engine, which is stricter: a mocked
 replay is `faithful` only when every required comparison was made, and a `tools/call` sent
 with `send_request` is refused as an unmatched call under the default policy.
 
@@ -120,8 +120,8 @@ with `send_request` is refused as an unmatched call under the default policy.
    child process (its writes are now invisible to the observer by construction).
 2. **`extra-live-tool:S15`, new required result:** verdict `diverged`; the server's log is the
    session set-up only (item 2) and no sentinel line exists, so the extra call never reached
-   it; divergence `tool_call_unmatched`; both recorded calls served; the run starts and ends
-   with a different outcome. The old row's `live-*` verdicts no longer apply. Not covered: a
+   it; divergence `tool_call_unmatched`; both recorded calls served; the replay starts, its
+   outcome differs from the recording, and `status` is `failure`. The old row's `live-*` verdicts no longer apply. Not covered: a
    message written to the transport directly, and a call run under `--permissive` with
    `--allow-unknown-mutation`.
 3. **H** held before this change (measured 2026-12-14 on `1bcdba385` and 2026-12-17 on
