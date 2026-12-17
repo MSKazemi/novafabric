@@ -4003,6 +4003,12 @@ local ed25519 key; optionally publishes the DSSE envelope to a Rekor transparenc
 when `--sigstore` and `NOVA_REKOR_URL` are both set. The ZIP holds
 a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-toto DSSE attestations, and a `manifest.json` with a SHA-256 for every file plus the verification recipe ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
+A capsule whose `.seal/` is present and **fails verification** is refused: exit `2`, no file
+is written. An unsealed capsule, or one whose seal verifies, is exported. `nova verify` on a
+bundle checks the bundle's signatures, **not** the seal inside the capsule copy, so for a
+bundle you received, unzip it and also run `nova verify` on the directory under
+`run-capsule/` (bundles built by earlier releases were not refused at export).
+
 ```bash
 nova export-evidence <capsule> --key ~/.novafabric/keys/signing_key.pem --output evidence.zip   # the key `nova init` wrote
 nova export-evidence <capsule> --key key.pem --output e.zip --allow-unsafe-skips

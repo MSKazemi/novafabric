@@ -107,6 +107,7 @@ async def export_evidence(
 
     # Build synchronously (evidence bundle creation is fast, not async-safe)
     try:
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.evidence.bundle import (
             CapsuleValidationError,
             EvidenceBundleBuilder,
@@ -134,6 +135,12 @@ async def export_evidence(
     # A failed export answers with an error and never hands out its bundle_id,
     # so its registry entry could never be read again: drop it rather than keep
     # one unreachable entry per refused request for the life of the process.
+    except CapsuleSealInvalidError as exc:
+        _discard_bundle(bundle_id)
+        raise ConflictError(
+            f"capsule {exc.capsule_dir.name}: seal verification failed "
+            f"(reason: {exc.reason}); not exported"
+        )
     except UnsafeSkipsError as exc:
         _discard_bundle(bundle_id)
         raise ConflictError(str(exc))

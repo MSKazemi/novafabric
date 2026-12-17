@@ -415,6 +415,13 @@ class EvidenceBundleBuilder:
                 + ", ".join(missing)
             )
 
+        # A seal that is present and fails means the capsule is not what was sealed.
+        # `nova verify` on a bundle checks the bundle's own signatures, not the seal
+        # inside each copy, so such a capsule is stopped here. Unsealed is allowed.
+        from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
+
+        seal_is_valid_or_refuse(capsule_dir)
+
         proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
         skips = proof_data.get("unsafe_skips") or []
         self._unsafe_skip_count += len(skips)
@@ -539,6 +546,19 @@ class EvidenceBundleBuilder:
         # file with O_NOFOLLOW on each path component and re-checks the copy, so
         # a link that appeared after _validate_capsule is refused, never followed.
         copy_capsule_tree(source, dest, operation=_OPERATION, error=CapsuleSymlinkError)
+
+        # Check the seal again on the copy, which is what goes into the bundle: an
+        # edit made after _validate_capsule would otherwise be bundled and signed.
+        from novafabric.compliance.export._seal_guard import (
+            CapsuleSealInvalidError,
+            seal_is_valid_or_refuse,
+        )
+
+        try:
+            seal_is_valid_or_refuse(dest)
+        except CapsuleSealInvalidError as exc:
+            # Name the capsule the caller asked for, not the staging directory.
+            raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir, exc.reason) from exc
 
     def _stage_lineage_subgraph(
         self,

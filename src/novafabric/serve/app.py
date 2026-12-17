@@ -3890,6 +3890,7 @@ def create_app(
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
             from novafabric.evidence.bundle import (
                 CapsuleValidationError,
                 EvidenceBundleBuilder,
@@ -3952,6 +3953,20 @@ def create_app(
                 allow_unsafe_skips=body.allow_unsafe_skips,
             )
             out = builder.build()
+        except CapsuleSealInvalidError as e:
+            detail = (
+                f"capsule {e.capsule_dir.name}: seal verification failed "
+                f"(reason: {e.reason}); not exported"
+            )
+            audit.append(
+                action="export_evidence",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=detail,
+            )
+            raise HTTPException(status_code=409, detail=detail) from e
         except UnsafeSkipsError as e:
             audit.append(
                 action="export_evidence",

@@ -11,6 +11,15 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Security
+
+- **An Evidence Bundle is no longer built from a capsule whose seal fails verification.**
+  `nova export-evidence` now exits `2` and writes no file, and the dashboard, cart and server
+  export routes answer `409`, as the compliance exporters already do. Unsealed and validly
+  sealed capsules export as before. **Behaviour change:** an export that used to succeed now
+  fails. `nova verify` on a bundle still does not check the seal inside the capsule copy, so
+  for a bundle built by an earlier release, unzip it and run `nova verify` on `run-capsule/`.
+
 ### Fixed
 
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
