@@ -54,6 +54,7 @@ from novafabric.trust.novaseal import KeyConfig, NovaSeal
 _REPO = Path(__file__).resolve().parents[2]
 _DOC = _REPO / "docs" / "aiuc-1-evidence-crosswalk.md"
 _CATALOG = _REPO / "examples" / "catalogs" / "aiuc-1-ids-only.yaml"
+_SOURCES = _CATALOG.with_name("aiuc-1-id-sources.yaml")
 
 #: IDs the crosswalk must cover (issue #68).
 REQUIRED_ROWS: frozenset[str] = frozenset({
@@ -451,3 +452,58 @@ def test_e015_4_is_missing_for_an_unsealed_capsule(tmp_path: Path) -> None:
     status = _audit_status(tmp_path / "data", "plain-run")
     assert status["E015.4"] == "missing"
     assert status["E015.1"] == status["E015.2"] == status["D003.3"] == "covered"
+
+
+# ------------------------------------------- where each tier was read, and when (#68) --
+
+
+def _sources() -> dict[str, Any]:
+    data = yaml.safe_load(_SOURCES.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def test_every_crosswalk_id_has_a_source_record() -> None:
+    assert set(_sources()["ids"]) == set(_crosswalk_rows())
+
+
+def test_the_source_records_hold_ids_and_tier_words_only() -> None:
+    data = _sources()
+    assert set(data) == {"framework", "edition", "released", "accessed", "source", "ids"}
+    assert data["framework"] == "AIUC-1"
+    assert data["released"] <= data["accessed"] <= datetime.date.today()
+    assert str(data["source"]).startswith("https://standard.aiuc-1.com/")
+    for cid, record in data["ids"].items():
+        assert _ID.match(cid), cid
+        assert set(record) == {"requirement_tier", "evidence_tier"}, cid
+        assert record["requirement_tier"] in {"mandatory", "optional"}, cid
+        assert record["evidence_tier"] in {"mandatory", "supplemental", None}, cid
+        # Only a requirement ID (no suffix) has no evidence tier of its own.
+        assert (record["evidence_tier"] is None) == ("." not in cid), cid
+
+
+def test_the_page_tier_column_matches_the_source_records() -> None:
+    """Swapping one tier on the page, or in the records, fails here."""
+    ids = _sources()["ids"]
+    for cid, cells in _crosswalk_rows().items():
+        tier = ids[cid]["evidence_tier"]
+        assert cells[1].split(" (")[0] == (tier or "—"), cid
+
+
+def test_the_page_names_the_edition_the_source_and_the_day_it_was_read() -> None:
+    data = _sources()
+    text = _flat(_DOC)
+    released, accessed = data["released"], data["accessed"]
+    assert f"{data['edition']} release of AIUC-1 ({released.day} {released:%B %Y})" in text
+    assert f"<{data['source']}> on {accessed.day} {accessed:%B %Y}" in text
+    assert "aiuc-1-id-sources.yaml" in text
+    tiers = {record["requirement_tier"] for record in data["ids"].values()}
+    assert tiers == {"mandatory"}  # the page says so in one sentence, not per row
+    assert "Every requirement these IDs belong to is mandatory in that release." in text
+
+
+def test_the_source_records_carry_no_standard_text() -> None:
+    assert _digest_hits(_SOURCES.read_text(encoding="utf-8"), TITLE_PHRASE_DIGESTS) == set()
+    hits = _standard_digest_hits(_SOURCES.read_text(encoding="utf-8"))
+    assert hits == {"title": set(), "run": set()}
+    assert _CLAIM.findall(_NOT_AFFILIATED.sub("", _flat(_SOURCES))) == []

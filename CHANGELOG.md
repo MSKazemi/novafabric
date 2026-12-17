@@ -11,6 +11,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed
+
+- **The AIUC-1 crosswalk now says where each tier was read, and when.**
+  `examples/catalogs/aiuc-1-id-sources.yaml` records, per control ID, the edition, the source and
+  the date read, and a test holds the page's tier column to it. Tiers use the standard's words,
+  *mandatory* and *supplemental*, in place of *core*; A006.1, previously unconfirmed, is mandatory.
+  IDs and tier labels only, no standard text.
+
 ### Fixed
 
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
