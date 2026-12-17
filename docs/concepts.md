@@ -965,8 +965,9 @@ derived from each capsule's `lineage.jsonl`. It has two table types:
   (`lineage/_types.py::node_id_for`).
 - **`lineage_edges`** — typed, directional edges between nodes.
 
-Because the graph is derived from the capsules, it can always be rebuilt from
-them — the capsules remain the source of truth. The SQLite backend is the
+Because capture writes its edges from the capsules, those can always be rebuilt from
+them — the capsules remain the source of truth. Dependency edges declared at asset
+registration are in no capsule ([Lineage graph](architecture/lineage-graph.md)). The SQLite backend is the
 local-mode default and is crash-safe (WAL); it is well suited below roughly one
 million edges (a documented guideline, not a measured limit). Four **at-scale
 backends** exist for larger graphs, all **experimental** and library-level:

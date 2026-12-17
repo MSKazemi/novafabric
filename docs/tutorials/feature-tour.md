@@ -2361,8 +2361,8 @@ item runs.
 You have now exercised every shipped NovaFabric surface, from a bare capture to
 signed evidence, and previewed the experimental graph, policy, and dashboard tiers. The
 through-line is the **Capture → Seal → Replay → Diff → Audit** verb chain, with the
-**Run Capsule** as the source of truth and every index (registry, lineage, KG) a
-rebuildable derivation of it.
+**Run Capsule** as the source of truth and the lineage, runs and KG indexes derived
+from it. The asset registry is not derived from capsules: back up `registry.db`.
 
 Where to go next:
 

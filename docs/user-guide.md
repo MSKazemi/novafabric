@@ -1247,10 +1247,11 @@ Three edge types are inferred:
 | `replayed_from` | Replay metadata | This run is a replay of another |
 
 The edges are also indexed into a local SQLite graph at
-`~/.novafabric/registry.db` (same file as the asset registry). **The database
-is a rebuildable cache** — if you lose it, run `nova lineage import <runs-dir>`.
-The `lineage.jsonl` files inside the capsules are the source of truth; the graph
-is a derived index.
+`~/.novafabric/registry.db` (same file as the asset registry). **The lineage graph
+is a derived index** — if you lose it, run `nova lineage import <runs-dir>`; the
+`lineage.jsonl` files inside the capsules are the source of truth. The asset registry
+in that file, and the dependency edges declared at asset registration, are not in any
+capsule: back up `registry.db`.
 
 ---
 

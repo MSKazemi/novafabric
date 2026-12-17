@@ -500,8 +500,8 @@ If you ever lose the local SQLite index, rebuild it from the capsule contents:
 nova lineage import examples/lineage-chain/runs/
 ```
 
-The lineage graph is **fully derivable** from the `lineage.jsonl` files — the
-database is a rebuildable cache, never the source of truth. NovaFabric can also
+The lineage graph written by capture is **derivable** from the `lineage.jsonl` files.
+The database file also holds the asset registry, which is not: back up `registry.db`. NovaFabric can also
 emit these as OpenLineage 2.0.2 events (START / COMPLETE / FAIL) to Marquez,
 Atlan, or OpenMetadata; see [User guide: lineage](user-guide.md).
 
