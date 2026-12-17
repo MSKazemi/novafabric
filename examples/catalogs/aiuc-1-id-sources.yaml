@@ -1,0 +1,23 @@
+# Where the tiers in docs/aiuc-1-evidence-crosswalk.md were read, and when.
+# IDs and tier labels only: no AIUC-1 titles or requirement text belongs in this file.
+# The standard is revised quarterly. Re-read the source before relying on a row, and
+# change this file and the page together.
+# Not a `nova audit map` profile; that is aiuc-1-ids-only.yaml.
+framework: AIUC-1
+edition: Q4-2026
+released: 2026-10-15
+accessed: 2026-12-17
+source: https://standard.aiuc-1.com/evidence
+ids:
+  E015.1: {requirement_tier: mandatory, evidence_tier: mandatory}
+  E015.2: {requirement_tier: mandatory, evidence_tier: supplemental}
+  E015.3: {requirement_tier: mandatory, evidence_tier: mandatory}
+  E015.4: {requirement_tier: mandatory, evidence_tier: supplemental}
+  D003.3: {requirement_tier: mandatory, evidence_tier: mandatory}
+  D003.4: {requirement_tier: mandatory, evidence_tier: mandatory}
+  C002.1: {requirement_tier: mandatory, evidence_tier: mandatory}
+  C002.2: {requirement_tier: mandatory, evidence_tier: supplemental}
+  C002.4: {requirement_tier: mandatory, evidence_tier: supplemental}
+  A006.1: {requirement_tier: mandatory, evidence_tier: mandatory}
+  # A requirement ID: its evidence items carry their own tiers, it has none itself.
+  B001: {requirement_tier: mandatory, evidence_tier: null}
