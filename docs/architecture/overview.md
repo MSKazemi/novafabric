@@ -13,12 +13,13 @@ layer over capsules and bundles, not a sixth primitive.
 
 ## The invariant everything follows
 
-> **The Run Capsule on disk is the source of truth.** The lineage graph, the runs
-> index and the metadata database are derived from capsules, and can be rebuilt
-> from them.
+> **The Run Capsule on disk is the source of truth.** The lineage graph and the runs
+> index are derived from capsules, and can be rebuilt from them.
 
 The asset registry (assets, eval results, promotions, approvals) is **not**
-derived from capsules and cannot be rebuilt: back up `registry.db`.
+derived from capsules and cannot be rebuilt: back up `registry.db`. The server
+metadata database is only partly rebuildable (`nova rebuild-metadata-db` restores
+capsule records from the object store), so back it up too.
 
 Three consequences of this invariant are visible in the code:
 

@@ -326,9 +326,9 @@ exact chain of events entirely offline.
 ```
 
 The design invariant behind this picture: **the capsule is the source of truth**. The
-lineage graph, the runs index, and (in server mode) the metadata database are
-*derived, rebuildable indexes* — you can rebuild them from capsules. The Asset Registry
-(assets, eval results, promotions, approvals) is **not**: back up `registry.db`.
+lineage graph and the runs index are *derived, rebuildable indexes* — you can rebuild them
+from capsules. The Asset Registry (assets, eval results, promotions, approvals) is **not**,
+and the server metadata database is only partly rebuildable: back up both.
 
 ---
 

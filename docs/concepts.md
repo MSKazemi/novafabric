@@ -56,9 +56,9 @@ Evidence Bundle / trust layer, not a sixth primitive.
 | 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
 
 The design invariant behind all five: **the capsule is the source of truth.** The
-lineage graph, the runs index and the metadata database are derived from capsules
-and can be rebuilt. The asset registry (assets, eval results, promotions,
-approvals) is **not**: back up `registry.db`.
+lineage graph and the runs index are derived from capsules and can be rebuilt. The
+asset registry (assets, eval results, promotions, approvals) is **not**, and the
+server metadata database is only partly rebuildable: back up both.
 Only two top-level formats exist — Run Capsule and Evidence Bundle — and
 introducing a third requires an accepted ADR.
 

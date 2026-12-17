@@ -21,6 +21,9 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ### Fixed
 
+- **Docs and `nova --help` examples now match the code.** Export examples use the options the
+  commands require, `nova assure` no longer says it accepts a run ID, and the asset registry and
+  server metadata database are no longer described as fully rebuildable from capsules.
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
