@@ -377,7 +377,7 @@ def backfill_tombstones(*, db_path: Path | None = None) -> int:
     (the old event does not record the SCIM id) and its ``deleted_at`` is the event's time.
 
     A registry with no SCIM audit table is not changed and no file is created. A delete whose audit
-    event was never written, or was pruned, cannot be recovered here. Returns the number of
+    event is not in the audit table cannot be recovered here. Returns the number of
     tombstones written. Store errors propagate: the server does not start with the gap open.
     """
     from novafabric.registry.store import get_connection, get_db_path
