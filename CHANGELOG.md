@@ -45,6 +45,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   verification evidence, not a certification or an independent audit, and its README lists the
   cases `nova assure` does not run on or does not reject.
 
+### Security
+
+- **An Evidence Bundle is no longer built from a capsule whose seal fails verification.**
+  `nova export-evidence` now exits `2` and writes no file, and the dashboard, cart and server
+  export routes answer `409`, as the compliance exporters already do. Unsealed and validly
+  sealed capsules export as before. **Behaviour change:** an export that used to succeed now
+  fails. `nova verify` on a bundle still does not check the seal inside the capsule copy, so
+  for a bundle built by an earlier release, unzip it and run `nova verify` on `run-capsule/`
+  (each `run-capsule/<run_id>/` in a capsule set).
+
 ### Fixed
 
 - **Replay attestations claim a match or an equivalence only from a recorded comparison.** A

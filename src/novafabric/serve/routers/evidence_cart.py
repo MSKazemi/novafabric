@@ -278,6 +278,7 @@ def build_evidence_cart_router(
 
     def _export(body: CartExportRequest, actor_fp: str) -> dict[str, Any] | JSONResponse:
         from novafabric.audit import AuditEventType, AuditLog
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
         from novafabric.evidence.bundle import (
             CapsuleSetBundleBuilder,
             CapsuleValidationError,
@@ -488,6 +489,14 @@ def build_evidence_cart_router(
             partial.unlink(missing_ok=True)
             _record_failure(f"policy denied: {exc}")
             raise HTTPException(status_code=403, detail=f"policy denied export: {exc}") from exc
+        except CapsuleSealInvalidError as exc:
+            partial.unlink(missing_ok=True)
+            detail = (
+                f"capsule {exc.capsule_dir.name}: seal verification failed "
+                f"(reason: {exc.reason}); nothing was exported"
+            )
+            _record_failure(detail)
+            raise HTTPException(status_code=409, detail=detail) from exc
         except UnsafeSkipsError as exc:
             partial.unlink(missing_ok=True)
             _record_failure(str(exc))

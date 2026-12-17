@@ -453,8 +453,13 @@ def export_evidence_cmd(
         with_custody=with_custody,
         custodian=custody_arg,
     )
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+
     try:
         out_path = builder.build()
+    except CapsuleSealInvalidError as exc:
+        # As the compliance exporters do: exit 2, no file written.
+        raise typer.BadParameter(str(exc)) from exc
     except UnsafeSkipsError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=2) from exc
