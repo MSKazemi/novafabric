@@ -996,11 +996,20 @@ ROWS: tuple[SurfaceRow, ...] = (
         surface="MCP session set-up (server start, `initialize`, `list_tools`)",
         capture="not recorded as tool calls",
         replay="not intercepted",
-        replay_note="runs **live**",
+        replay_note=(
+            "runs **live**. So does a `tools/call` the workload sends below "
+            "`ClientSession.call_tool` (for example with `send_request`): it reaches the real "
+            "server and is not counted, so the result can read `faithful` with "
+            "`tool_calls_live: 0`"
+        ),
         streaming="—",
         asynchronous="—",
         status="not controlled",
-        evidence=("e2e tests start a real in-memory MCP server during replay",),
+        evidence=(
+            "e2e tests start a real in-memory MCP server during replay",
+            "tests/replay/fidelity/test_fidelity_controls.py"
+            "::test_the_report_reads_the_extra_live_mcp_call_as_a_faithful_success",
+        ),
     ),
     SurfaceRow(
         surface=(

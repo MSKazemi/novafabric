@@ -24,6 +24,11 @@ longer forwards the submitting shell's environment (ADR-0270).
 - **Docs and `nova --help` examples now match the code.** Export examples use the options the
   commands require, `nova assure` no longer says it accepts a run ID, and the asset registry and
   server metadata database are no longer described as fully rebuildable from capsules.
+- **`JobRunner` no longer shows a job being retried as `failed` between attempts.** It now
+  returns the job to `queued` in one write. Before, a reader could see `failed` for a job about to
+  run again, and a cancel arriving in that moment did nothing. This affects code that runs its own
+  `JobRunner`; replay jobs in `nova server` are single-attempt and were not affected.
+
 - **Report, CLI and dashboard wording no longer says more than the code does.** The ISO 42001
   package no longer says every run is captured, signed or deterministic, or that a signature is
   non-repudiation; it says it is unsigned and certifies no conformity. Safety-case statements,
