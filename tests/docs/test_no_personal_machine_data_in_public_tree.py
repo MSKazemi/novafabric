@@ -46,10 +46,14 @@ that had just been proven red-green went red at HEAD. Verifying a
 ``git ls-files``-scoped check *before* committing it does not verify the state
 that ships. This file is therefore skipped by name below.
 
-Two further exemptions, named rather than silent: ``docs/releases/`` holds dated
-release notes. ``v0.6.10.md`` cites a path on the maintainer's own machine and says so
-in the same sentence ("founder's machine"). Editing a shipped release note to
-tidy history is worse than the disclosure, which is deliberate and labelled.
+``docs/releases/`` is **not** exempt. It was until 2026-12-17, on the reasoning that
+a shipped release note should not be edited, and that exemption is how a path into a
+private project under the maintainer's home stayed published. Removing a machine
+path does not falsify what a release contained.
+
+The maintainer's workspace layout (``~/scratch/<anything>``) is matched as well as
+the absolute home path: written with ``~`` it names no user, so the home-directory
+pattern never saw it. A cluster's ``/lustre/scratch/…`` is not matched.
 """
 from __future__ import annotations
 
@@ -57,16 +61,18 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 
-# The home directory and the bare username as a shell/YAML value. The bare word
-# is too common to grep for on its own; these two forms are not.
-PERSONAL = re.compile(r"/home/mohsen\b|(?<=[=:] )mohsen$|(?<=[=:] )mohsen(?=\s)")
+# The home directory, the workspace under it, and the bare username as a
+# shell/YAML value. The bare word is too common to grep for on its own.
+PERSONAL = re.compile(
+    r"/home/mohsen\b|(?:~|\$HOME|\$\{HOME\})/scratch/|(?<=[=:] )mohsen$|(?<=[=:] )mohsen(?=\s)"
+)
 
 #: This file matches its own pattern; see the docstring.
 SELF = "tests/docs/test_no_personal_machine_data_in_public_tree.py"
-
-EXEMPT_PREFIXES = ("docs/releases/", SELF)
 
 # Binary and lockfile noise that cannot meaningfully contain prose.
 SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".woff2")
@@ -90,19 +96,44 @@ def test_the_sweep_is_not_vacuous() -> None:
     assert "README.md" in files
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "cd ~/scratch/some-project",
+        "`/home/mohsen/scratch/some-project/USAGE.md`",
+        'cd "$HOME/scratch/some-project"',
+        "ls ${HOME}/scratch/some-project",
+        "USER: mohsen",
+    ],
+)
+def test_the_pattern_matches_each_leak_form(text: str) -> None:
+    assert PERSONAL.search(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "export SHARED=/lustre/scratch/myproject",
+        "HOME: /home/demo",
+        "written to a scratch/ directory",
+        "~/.novafabric/capsules/",
+    ],
+)
+def test_the_pattern_leaves_neutral_paths_alone(text: str) -> None:
+    assert not PERSONAL.search(text)
+
+
 def test_no_publicly_tracked_file_carries_the_maintainers_machine_identity() -> None:
     offenders: list[str] = []
-    exempted: list[str] = []
 
     for rel in _public_files():
         path = REPO / rel
-        if not path.is_file():
+        if rel == SELF or not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for match in PERSONAL.finditer(text):
             line = text.count("\n", 0, match.start()) + 1
-            entry = f"{rel}:{line}  {match.group(0)}"
-            (exempted if rel.startswith(EXEMPT_PREFIXES) else offenders).append(entry)
+            offenders.append(f"{rel}:{line}  {match.group(0)}")
 
     assert not offenders, (
         "publicly tracked files carry the maintainer's home directory or username. "

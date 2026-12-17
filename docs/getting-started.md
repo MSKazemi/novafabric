@@ -399,6 +399,14 @@ a failure hypothesis rather than just rank it — see
 
 ## Step 7: Detect regressions with diff
 
+Steps 7 and 8 use scripts from the repository, which the PyPI package does not
+include. Clone it and run both steps from the checkout:
+
+```bash
+git clone https://github.com/MSKazemi/novafabric.git
+cd novafabric
+```
+
 Capture two runs of the same command with a controlled difference, then let
 NovaFabric show you what changed **structurally** — no reading log files:
 
@@ -492,8 +500,8 @@ If you ever lose the local SQLite index, rebuild it from the capsule contents:
 nova lineage import examples/lineage-chain/runs/
 ```
 
-The lineage graph is **fully derivable** from the `lineage.jsonl` files — the
-database is a rebuildable cache, never the source of truth. NovaFabric can also
+The lineage graph written by capture is **derivable** from the `lineage.jsonl` files.
+The database file also holds the asset registry, which is not: back up `registry.db`. NovaFabric can also
 emit these as OpenLineage 2.0.2 events (START / COMPLETE / FAIL) to Marquez,
 Atlan, or OpenMetadata; see [User guide: lineage](user-guide.md).
 

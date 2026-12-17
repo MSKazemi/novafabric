@@ -14,7 +14,8 @@ signed evidence is produced.
   the Run Capsule: **Capture → Replay → Diff** (developer) and
   **Capture → Seal → Verify → Audit** (trust; sealing is opt-in).
 - The exact on-disk anatomy of a **Run Capsule** and why it is the source of
-  truth (everything else is a rebuildable index).
+  truth (lineage and the other capsule indexes can be rebuilt from it; the asset
+  registry cannot).
 - How **zero-code-change capture** works via a `sitecustomize.py` loader and
   per-SDK plus wire-level hooks, and what each **capture level** stores — model
   prompts and responses are stored at every level.
@@ -54,8 +55,10 @@ Evidence Bundle / trust layer, not a sixth primitive.
 | 4 | **Lineage** | A directed provenance graph (SQLite cache) with mechanical edge types and OpenLineage emission | v0.4 |
 | 5 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.4 |
 
-The design invariant behind all five: **the capsule is the source of truth; the
-registry, metadata DB, and lineage graph are derived, rebuildable indexes.**
+The design invariant behind all five: **the capsule is the source of truth.** The
+lineage graph and the runs index are derived from capsules and can be rebuilt. The
+asset registry (assets, eval results, promotions, approvals) is **not**, and the
+server metadata database is only partly rebuildable: back up both.
 Only two top-level formats exist — Run Capsule and Evidence Bundle — and
 introducing a third requires an accepted ADR.
 
@@ -962,8 +965,9 @@ derived from each capsule's `lineage.jsonl`. It has two table types:
   (`lineage/_types.py::node_id_for`).
 - **`lineage_edges`** — typed, directional edges between nodes.
 
-Because the graph is derived from the capsules, it can always be rebuilt from
-them — the capsules remain the source of truth. The SQLite backend is the
+Because capture writes its edges from the capsules, those can always be rebuilt from
+them — the capsules remain the source of truth. Dependency edges declared at asset
+registration are in no capsule ([Lineage graph](architecture/lineage-graph.md)). The SQLite backend is the
 local-mode default and is crash-safe (WAL); it is well suited below roughly one
 million edges (a documented guideline, not a measured limit). Four **at-scale
 backends** exist for larger graphs, all **experimental** and library-level:

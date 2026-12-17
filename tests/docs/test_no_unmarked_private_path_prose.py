@@ -87,6 +87,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[2]
 
 #: A `design/...` path written in prose or backticks — including the bare tree,
@@ -276,7 +278,8 @@ def test_no_publicly_tracked_file_names_a_private_path_without_saying_it_is_priv
     )
 
 
-#: The other private trees and files a public reader cannot open. ``design/`` is
+#: The other private trees and files a public reader cannot open. ``site-config/``
+#: was added after the operator guide told readers to ``cp`` templates out of it. ``design/`` is
 #: covered above with its own regex; these were the gap that let ROADMAP.md point
 #: readers at six ``.claude/plans/…`` files and shipped source cite ``CLAUDE.md``
 #: as the authority for a rule. The look-behind skips a path segment that merely
@@ -287,12 +290,26 @@ def test_no_publicly_tracked_file_names_a_private_path_without_saying_it_is_priv
 #: too common in public paths (``src/novafabric/data/``, ``tests/fixtures/data/``)
 #: for a name match to mean anything.
 OTHER_PRIVATE_REF = re.compile(
-    r"(?<![A-Za-z0-9_./-])(?:\.claude/[A-Za-z0-9_./-]*|CLAUDE\.md|papers/[A-Za-z0-9_./-]*)"
+    r"(?<![A-Za-z0-9_./-])"
+    r"(?:\./)?"
+    r"(?:\.claude/[A-Za-z0-9_./-]*|CLAUDE\.md|papers/[A-Za-z0-9_./-]*|site-config/[A-Za-z0-9_./-]*)"
 )
 
 #: The Claude Code plugin is a product: its docs may tell a *user* about the
 #: ``CLAUDE.md`` in the user's own project, which is not ours and not private.
 OTHER_EXEMPT_PREFIXES = (*EXEMPT_PREFIXES, "integrations/claude-plugin/")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cp site-config/examples/a.env .",
+        "cp ./site-config/examples/a.env .",
+        "see `.claude/plans/x.md`",
+    ],
+)
+def test_the_other_private_tree_pattern_matches(line: str) -> None:
+    assert OTHER_PRIVATE_REF.search(line)
 
 
 def test_the_other_private_tree_sweep_is_not_vacuous() -> None:
@@ -306,7 +323,7 @@ def test_the_other_private_tree_sweep_is_not_vacuous() -> None:
 
 
 def test_no_publicly_tracked_file_names_another_private_tree_without_saying_so() -> None:
-    """``.claude/``, ``CLAUDE.md`` and ``papers/`` — the same rule as ``design/``.
+    """``.claude/``, ``CLAUDE.md``, ``papers/`` and ``site-config/`` — as ``design/``.
 
     Issue #5's definition of done: no public doc tells a reader to consult a
     document they cannot open. Naming one of these is allowed when the text says
@@ -328,7 +345,8 @@ def test_no_publicly_tracked_file_names_another_private_tree_without_saying_so()
             offenders.append(f"{rel}:{line}  {match.group(0)}")
 
     assert not offenders, (
-        "publicly tracked files name a private path (.claude/, CLAUDE.md, papers/) "
+        "publicly tracked files name a private path "
+        "(.claude/, CLAUDE.md, papers/, site-config/) "
         "without saying it is private — a dead end for every reader of the public "
         "repository. Inline what the reader needs, point at a public equivalent, "
         "or say plainly that it is private:\n  " + "\n  ".join(offenders)

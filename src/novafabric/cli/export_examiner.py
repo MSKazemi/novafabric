@@ -86,8 +86,8 @@ def export_bagit(
 
     \b
     Examples:
-      nova export-examiner bagit path/to/my-capsule/
-      nova export-examiner bagit path/to/my-capsule/ --output evidence.bag.zip
+      nova export-examiner bagit <run-id> \\
+        --data-dir ~/.novafabric/capsules/<run-id>/ --output-dir ./exports
     """
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
@@ -240,7 +240,8 @@ def export_iso42001(
 
     \b
     Examples:
-      nova export-examiner iso42001 path/to/my-capsule/
+      nova export-examiner iso42001 --data-dir ~/.novafabric/capsules \\
+        --period 2026-01-01/2026-06-30 --output iso42001.zip
     """
     try:
         from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError

@@ -27,14 +27,15 @@ your own workload before committing hardware.
 | **Lineage graph** (SQLite) | `registry.db` (`lineage_nodes`/`lineage_edges`) | edges per run (typically a handful) | Yes — derived from each capsule's `lineage.jsonl` |
 | **NovaSeal Merkle log** | `~/.novafabric/novaseal-merkle.db` | one entry per sealed capsule | No — append-only evidence |
 | **Server metadata DB** | Postgres (server mode) or SQLite (`~/.novafabric/metadata.db`) | runs, capsules, signatures, RBAC, audit | Partially — see `nova rebuild-metadata-db` |
-| **WORM object store** | S3/Azure/GCS/Ceph bucket (experimental, cluster tier) | capsule objects + manifest chain | Metadata is rebuildable *from* it, not vice versa |
+| **WORM object store** | S3/Azure/GCS/Ceph bucket (experimental, cluster tier) | capsule objects + manifest chain | Capsule records in the metadata DB are rebuildable *from* it, not vice versa |
 
 `~/.novafabric` is the default `$NOVAFABRIC_HOME`; every `~/.novafabric/…`
 path above moves with it (`src/novafabric/_paths.py`), and `NOVAFABRIC_CAPSULE_DIR` moves the
 capsule store on its own.
 
-The design invariant: **the capsule is the source of truth; the registry,
-metadata DB, and lineage graph are derived, rebuildable indexes**
+The design invariant: **the capsule is the source of truth.** The lineage graph
+and the runs index are derived from capsules and can be rebuilt; the asset registry
+cannot, and the server metadata database only partly, so back up both
 ([Concepts](../concepts.md)).
 
 ---
