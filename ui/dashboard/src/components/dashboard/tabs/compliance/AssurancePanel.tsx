@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
-import { assureVerdict } from '../../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureIntegrity, assureVerdict } from '../../../../lib/assureVerdict';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
@@ -46,6 +46,7 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
 
   const toneCls = { success: 'PASS', failure: 'FAIL', warning: 'WARN', muted: 'SKIP' } as const;
   const verdict = result?.overall_status ? assureVerdict(result) : null;
+  const integrity = result ? assureIntegrity(result) : null;
 
   const statusIcon = (s: string) => {
     switch (s) {
@@ -115,6 +116,11 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
               {result.pass_count}P / {result.warn_count}W / {result.fail_count}F / {result.skip_count}S
             </span>
           </div>
+          {integrity && (
+            <p data-testid="assure-integrity" className="text-[10px] font-mono break-words" style={{ color: ASSURE_TONE_COLOR[integrity.tone] }}>
+              {integrity.text}
+            </p>
+          )}
           {verdict.notAssessed.length > 0 && (
             <p data-testid="assure-not-assessed" className="text-[10px] font-mono text-[var(--color-status-warning)]">
               Not assessed: {verdict.notAssessed.join(', ')}

@@ -13,6 +13,25 @@ export interface AssureReportBody {
   skip_count?: number;
   not_assessed?: string[];
   results?: Array<{ check_id: string; status: string }>;
+  integrity?: string;
+  integrity_detail?: string[];
+}
+
+/** `nova assure` compares sealed digests only, so no line here claims a signature. */
+const INTEGRITY_TEXT: Record<string, string> = {
+  unsealed: 'unsealed — there is no seal to compare the files with',
+  digests_match: 'sealed evidence digests match the files (signature not checked)',
+  no_digests: 'sealed without evidence digests — files were not compared',
+  digest_mismatch: 'FAIL — the capsule differs from what was sealed',
+  unverifiable: 'FAIL — a seal is present but its digests cannot be read',
+};
+
+export function assureIntegrity(report: AssureReportBody): { text: string; tone: AssureTone } | null {
+  const state = report.integrity;
+  if (!state || state === 'not_checked') return null;
+  const failing = state === 'digest_mismatch' || state === 'unverifiable';
+  const detail = failing && report.integrity_detail?.length ? `: ${report.integrity_detail.join('; ')}` : '';
+  return { text: `Integrity: ${INTEGRITY_TEXT[state] ?? state}${detail}`, tone: failing ? 'failure' : 'muted' };
 }
 
 export interface AssureVerdict {

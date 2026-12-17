@@ -98,6 +98,25 @@ describe.each(SURFACES)('$name verdict', (surface) => {
     expect(chip.getAttribute('data-tone')).not.toBe('success');
   });
 
+  it('explains a FAIL that comes from changed sealed evidence', async () => {
+    await verdict(surface, {
+      ...ONE_GAP,
+      overall_status: 'FAIL',
+      integrity: 'digest_mismatch',
+      integrity_detail: ['evidence file modified after sealing: trace.jsonl'],
+    });
+    const line = screen.getByTestId('assure-integrity');
+    expect(line.textContent).toContain('differs from what was sealed');
+    expect(line.textContent).toContain('trace.jsonl');
+  });
+
+  it('never words a digest match as a verified signature', async () => {
+    await verdict(surface, { ...ONE_GAP, integrity: 'digests_match' });
+    const text = screen.getByTestId('assure-integrity').textContent ?? '';
+    expect(text).toContain('signature not checked');
+    expect(text.toLowerCase()).not.toContain('verified');
+  });
+
   it('shows the server error, not "Capsule not found", and no verdict', async () => {
     const error = 'nova assure: redaction-proof.json cannot be used: not valid JSON';
     assureRun.mockResolvedValue({ ok: false, error });

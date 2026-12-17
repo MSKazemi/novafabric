@@ -14,7 +14,7 @@ import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { ASSURE_TONE_COLOR, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -28,6 +28,7 @@ function StatusChip({ status }: { status: string }) {
 /** The assurance headline: a PASS with skipped checks is qualified and they are named. */
 function AssureHeadline({ report }: { report: AssureReportBody }) {
   const verdict = assureVerdict(report);
+  const integrity = assureIntegrity(report);
   return (
     <>
       <div className="flex items-center gap-3 mb-1">
@@ -43,6 +44,11 @@ function AssureHeadline({ report }: { report: AssureReportBody }) {
           {report.pass_count ?? 0} pass · {report.fail_count ?? 0} fail · {report.warn_count ?? 0} warn · {report.skip_count ?? 0} skip
         </span>
       </div>
+      {integrity && (
+        <p data-testid="assure-integrity" className="font-mono text-[10px] break-words" style={{ color: ASSURE_TONE_COLOR[integrity.tone] }}>
+          {integrity.text}
+        </p>
+      )}
       {verdict.notAssessed.length > 0 && (
         <p data-testid="assure-not-assessed" className="font-mono text-[10px] text-[var(--color-status-warning)]">
           Not assessed: {verdict.notAssessed.join(', ')}
