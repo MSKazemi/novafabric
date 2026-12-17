@@ -133,7 +133,7 @@ Press Ctrl+C to stop.
 
 ### Migrate existing SQLite data
 
-To carry existing local capsules into the new Postgres backend:
+To copy the local registry tables into the Postgres backend:
 
 ```bash
 # Dry run first — see what would be migrated
@@ -149,12 +149,20 @@ nova migrate-to-postgres \
 nova doctor --check-storage --backend postgres
 ```
 
-The migration is idempotent — safe to re-run after a partial failure. It uses
-upsert semantics so no rows are duplicated. The SQLite file is never modified or
-deleted. See [ADR-0016](../decisions.md) for the
-migration design.
+It copies five registry tables (`assets`, `eval_results`, `lineage_nodes`,
+`lineage_edges`, `asset_status_history`) and no capsules: capsules stay on the
+filesystem. MetadataStore rows (`metadata.db`) need
+`nova db migrate-to-postgres`.
 
-Exit codes: `0` = success, `1` = row-count mismatch, `2` = connection error.
+It is safe to re-run after a partial failure. It inserts with
+`ON CONFLICT DO NOTHING`, not an upsert, so a row already in Postgres is never
+updated. The SQLite file is never modified or deleted. See
+[ADR-0016](../decisions.md) for the migration design.
+
+Exit codes: `0` = success; `1` = a row-count mismatch, or a source table with
+rows that this migration does not carry (approvals, label protections and
+comments, for example); `2` = a connection or driver error, a missing source
+database, or no target DSN.
 
 ### Storage health check
 
@@ -310,6 +318,9 @@ that carries the token and nothing else from your shell:
 ```bash
 env -i PATH="$PATH" HOME="$HOME" NOVA_TOKEN="$TOKEN" sbatch job.sh
 ```
+
+`NOVA_TOKEN` is only a name for your job script: NovaFabric does not read it. The
+script must send it itself, for example as `Authorization: Bearer $NOVA_TOKEN`.
 
 `issue-token` also reads its key path from `NOVAFABRIC_OFFLINE_KEY_PATH` when
 `--key-path` is not given. The variable names **one keypair by either of its

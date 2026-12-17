@@ -1719,9 +1719,8 @@ If the dashboard opens but tabs are empty, check:
 1. **Runs tab empty** — no capsules in `~/novafabric-data/capsules/` on the host,
    or the `runs_cache` index is stale. Force a full re-index:
    ```bash
-   docker compose exec nova uv run nova ingest-capsule --all
-   # or from the host:
-   nova ingest-capsule --all --capsule-dir ~/novafabric-data/capsules
+   docker compose -f deploy/docker/docker-compose.yml exec nova \
+     nova ingest-capsule --all --capsule-dir /data/capsules
    ```
    `nova serve` also re-indexes on startup and every 2 s via `CapsuleWatcher`
    (`NOVA_WATCHER_BACKEND=auto`, `NOVA_WATCHER_INTERVAL=2.0`).

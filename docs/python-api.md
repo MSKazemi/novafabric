@@ -738,8 +738,9 @@ from novafabric.lineage import (
 )
 ```
 
-Lineage is a directed provenance graph in SQLite — a rebuildable cache derived
-from each capsule's `lineage.jsonl`. Use `LineageWriter` to infer edges,
+Lineage is a directed provenance graph in SQLite, derived from each capsule's
+`lineage.jsonl`. The edges capture wrote can be rebuilt from the capsules; `depends_on`
+edges declared at asset registration are in no capsule and cannot. Use `LineageWriter` to infer edges,
 `index_capsule_lineage` (one capsule) or `import_capsule_dir` (a directory of
 capsules) to index them, and `LineageStore` to query the graph.
 
@@ -1585,5 +1586,5 @@ no source supplies a level; `span_status` is an OTel span status (`ERROR` / `OK`
   `novafabric.capture.hooks._plugin` module docstring (RFC-0001).
 - **The five primitives** — Asset Registry, Run Capsule, Replay, Lineage, and
   Evidence Bundle. Each has a public JSON Schema; the capsule is the source of
-  truth and the lineage graph is a rebuildable index derived from it. The asset
-  registry is not rebuildable from capsules: back up `registry.db`.
+  truth; the run index and capture-written lineage edges are rebuildable from it. The
+  asset registry and its declared `depends_on` edges are not: back up `registry.db`.

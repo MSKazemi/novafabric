@@ -12,9 +12,9 @@
 > real workaround). Phase 0/0.5/1 (backup, schema migration, Postgres
 > MetadataStore via `nova migrate-to-postgres`) and `nova storage validate`
 > **work today**. Phase 5's NATS consumer now has a real CLI entrypoint
-> (`nova lineage consume`, shipped v0.94.0/ADR-0219) that writes live into
-> KuzuDB — the remaining hardware-gated piece is the Slurm-prolog/DaemonSet
-> deployment plumbing around it, not the consumer itself. The OCS
+> (`nova lineage consume`, shipped v0.94.0/ADR-0219) that writes into
+> KuzuDB, but nothing in NovaFabric publishes to its default subject (Phase 5).
+> The Slurm-prolog/DaemonSet deployment plumbing is still hardware-gated. The OCS
 > bulk-migration step (Phase 3) is still **future design**. Some CLI
 > invocations shown below do not exist yet and are labeled inline.
 > Hardware-specific steps (NATS-on-Lustre, dedicated Postgres cluster) are marked
@@ -39,24 +39,31 @@ independently testable and roll-backable.
 
 ## Phase 0 — Backup current state
 
-Before any migration step, create a full backup of your local data.
+Before any migration step, stop the writers (`nova serve`, `nova server` and any
+running capture), then make and verify a backup set (`nova backup` is
+**experimental**):
 
 ```bash
 export NOVA_HOME="${NOVAFABRIC_HOME:-$HOME/.novafabric}"
+BACKUP="nova-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
 
-# Snapshot the entire NOVA_HOME directory.
-tar -czf nova-backup-$(date +%Y%m%d-%H%M%S).tar.gz "$NOVA_HOME"
-
-# Verify the backup.
-tar -tzf nova-backup-*.tar.gz | head -20
+nova backup create --home "$NOVA_HOME" -o "$BACKUP"
+nova backup verify "$BACKUP"
 ```
+
+The set holds the local stores (`registry.db`, `metadata.db` and the others),
+the capsules (including `NOVAFABRIC_CAPSULE_DIR`), the audit log and a redacted
+config. It holds no signing keys: back those up separately
+([Backup & Restore Runbook](backup-restore.md) §1.4). It holds no Postgres data,
+so it cannot undo a Postgres change; Phase 6 takes its own dump.
 
 ---
 
-## Phase 0.5 — Migrate capsule schemas to v1.0.0
+## Phase 0.5 — Migrate v0-era capsules
 
-Before moving capsule data to any external store, ensure all local capsule
-directories are on schema v1.0.0.  This is a fast, in-place operation.
+`nova migrate-schema` acts only on v0-era capsules, the ones that carry a
+`manifest.json`. Current capsules (`capsule.yaml`) are reported as skipped. If
+you have no v0-era capsules, go to Phase 1.
 
 ```bash
 # Preview what would change (no files modified):
@@ -66,7 +73,7 @@ nova migrate-schema --capsule-dir "${NOVA_HOME}/capsules" --dry-run
 nova migrate-schema --capsule-dir "${NOVA_HOME}/capsules" --backup
 ```
 
-What this does per capsule:
+What this does per v0-era capsule:
 - Sets `schema_version: "1.0.0"` in `manifest.json` when absent or < 1.
 - Renames `event_log.jsonl` → `model-calls.jsonl` (legacy v0 file name).
 - Adds `format_version: "1"` to capsule metadata when absent.
@@ -84,29 +91,43 @@ changes have been made to any external system at this point.
 
 ## Phase 1 — Migrate the registry and MetadataStore to Postgres
 
-### 1.1 Start Postgres
+### 1.1 Start Postgres and create a restricted role
+
+Postgres never applies row-level security to a superuser, `FORCE` included. So
+the server must not connect as one. Keep the `postgres` superuser for migrations
+and administration, and create a login role that is neither superuser nor
+`BYPASSRLS` for the server:
 
 ```bash
 # Docker quick start (dev/test only — use a managed service in production):
 docker run -d \
-  --name nova-postgres \
-  -e POSTGRES_DB=novafabric \
-  -e POSTGRES_USER=novafabric_app \
-  -e POSTGRES_PASSWORD=changeme \
-  -p 5432:5432 \
+  --name novafabric-pg \
+  -e POSTGRES_PASSWORD=changeme-admin \
+  -p 127.0.0.1:5432:5432 \
   postgres:16-alpine
+until docker exec novafabric-pg pg_isready -q -h 127.0.0.1 -U postgres; do sleep 1; done
+
+docker exec -i novafabric-pg psql -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE novafabric_app NOLOGIN NOBYPASSRLS;
+CREATE ROLE novafabric_migrator NOLOGIN BYPASSRLS;
+CREATE ROLE nova_rt LOGIN PASSWORD 'changeme-rt' NOSUPERUSER NOBYPASSRLS;
+CREATE DATABASE novafabric;
+SQL
 ```
 
 ### 1.2 Run the migration
 
 Two separate SQLite databases move to Postgres, with two commands. Both are
-additive and idempotent — the SQLite files are never deleted.
+additive and idempotent — the SQLite files are never deleted. Run them, and every
+later `nova db upgrade`, with the admin role: the schema migrations copy every
+tenant's rows, which row-level security forbids `nova_rt`.
 
 ```bash
 # A plain libpq URL: psycopg rejects SQLAlchemy-style schemes such as
 # postgresql+asyncpg://, and the command then exits 2.
-export NOVAFABRIC_POSTGRES_DSN="postgresql://novafabric_app:changeme@localhost:5432/novafabric"
-export NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN"
+ADMIN_DSN="postgresql://postgres:changeme-admin@localhost:5432/novafabric"
+export NOVAFABRIC_POSTGRES_DSN="$ADMIN_DSN"
+export NOVAFABRIC_METADATA_DSN="$ADMIN_DSN"
 
 # Create both schemas first.
 nova db upgrade --track registry --backend postgres
@@ -116,7 +137,7 @@ nova db upgrade --backend postgres
 nova migrate-to-postgres --target "$NOVAFABRIC_POSTGRES_DSN" --log migration.jsonl
 
 # MetadataStore tables (runs and run metadata):
-nova db migrate-to-postgres --source ~/.novafabric/metadata.db \
+nova db migrate-to-postgres --source "${NOVA_HOME}/metadata.db" \
   --target "$NOVAFABRIC_METADATA_DSN"
 ```
 
@@ -132,6 +153,37 @@ also on `--dry-run`); `2` a connection or driver error, a missing source
 database, or no target DSN. `nova db migrate-to-postgres` exits `1` when a
 Postgres table ends with fewer rows than its SQLite source, and `2` on a
 missing source, a missing `psycopg` or a connection or schema-bootstrap error.
+
+Now hand the database to `nova_rt` and point the server at it. The server alters
+the tenant tables when it first uses the MetadataStore, so the role must own them.
+Run the same statements again after every `nova db upgrade`, which creates new
+tables owned by the admin role:
+
+```bash
+docker exec -i novafabric-pg psql -v ON_ERROR_STOP=1 -U postgres -d novafabric <<'SQL'
+ALTER DATABASE novafabric OWNER TO nova_rt;
+DO $$ DECLARE t record; BEGIN
+  FOR t IN SELECT schemaname, tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE %I.%I OWNER TO nova_rt', t.schemaname, t.tablename);
+  END LOOP;
+END $$;
+SQL
+
+export NOVAFABRIC_POSTGRES_DSN="postgresql://nova_rt:changeme-rt@localhost:5432/novafabric"
+export NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN"
+# Without this, `nova server` keeps run metadata in SQLite and no policy applies.
+export NOVAFABRIC_METADATA_BACKEND=postgres
+```
+
+**If you followed an earlier version of this guide,** your application connects
+as `novafabric_app`, which is a superuser, so row-level security is not enforced.
+Stop the writers, create `nova_rt` as above
+(`CREATE ROLE nova_rt LOGIN PASSWORD '…' NOSUPERUSER NOBYPASSRLS;`), run the
+statements above connected as `novafabric_app`, and use the `nova_rt` DSNs. Do not
+make `nova_rt` a member of that `novafabric_app`: a member can `SET ROLE` to it and
+become superuser. The superuser keeps the name `novafabric_app`, and the role check
+of `nova restore` reports it as bypassing row-level security. To clear that,
+restore into a new cluster set up as above.
 
 ### 1.3 Verify
 
@@ -155,9 +207,12 @@ URL, as in §1.2: NovaFabric passes these DSNs to psycopg, which rejects a
 SQLAlchemy-style scheme such as `postgresql+asyncpg://`.
 
 ```bash
-export NOVAFABRIC_POSTGRES_DSN="postgresql://novafabric_app:<pw>@pgbouncer:6432/novafabric"
+export NOVAFABRIC_POSTGRES_DSN="postgresql://nova_rt:<pw>@pgbouncer:6432/novafabric"
 export NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN"
 ```
+
+The `pgbouncer-userlist.txt` template has no `nova_rt` line: add one, with the
+role's SCRAM hash.
 
 ---
 
@@ -180,16 +235,18 @@ from capsule directories, use `nova lineage import`:
 
 ```bash
 # Dry-run (default) then commit; target is a SQLite store via --db.
-nova lineage-store migrate edges.parquet --db "$NOVA_HOME/novafabric.db"
-nova lineage-store migrate edges.parquet --db "$NOVA_HOME/novafabric.db" --commit
+# registry.db is the store `nova lineage` reads; the Phase 0 backup covers it.
+nova lineage-store migrate edges.parquet --db "$NOVA_HOME/registry.db"
+nova lineage-store migrate edges.parquet --db "$NOVA_HOME/registry.db" --commit
+# If registry.db already holds edges for the same runs, the divergence check
+# exits 2 after the edges are written; add --no-validate to skip it.
 # Re-index lineage from local capsules instead:
 nova lineage import "$NOVA_HOME/capsules/"
 ```
 
-**The actual production path into KuzuDB today is not this bulk-migrate command —
-it is the live NATS consumer** (Phase 5): `nova lineage consume` writes edges
-directly into a KuzuDB directory via bulk-COPY as they arrive, bypassing this
-SQLite-only batch tool entirely. If you need a one-shot bulk load into KuzuDB
+**This command cannot write KuzuDB.** The NATS consumer of Phase 5,
+`nova lineage consume`, writes edges into a KuzuDB directory via bulk-COPY as
+they arrive, but you must supply the publisher that feeds it. If you need a one-shot bulk load into KuzuDB
 today (rather than a live stream), the `KuzuLineageStore` class is usable
 directly from Python as the `target` argument to
 `novafabric.lineage.migration.kit.migrate()` / `migrate_from_ocs()` — those
@@ -336,7 +393,7 @@ project name).
 
 ## Phase 5 — Enable NATS JetStream collector *(consumer shipped v0.94.0; deployment plumbing hardware-gated)*
 
-> Requires NATS server ≥ 2.10 with JetStream enabled.
+> Requires NATS server 2.14.10 or later (2.15.3 or later on the 2.15 line) with JetStream enabled.
 > On Lustre: requires Lustre 2.15+ with `lustre_flock` kernel module.
 
 **Corrected 2026-07-30 — the `LineageConsumer` now has a real CLI entrypoint.**
@@ -348,6 +405,14 @@ directory. Before this command existed, that consumer logic was fully
 implemented and tested but reachable only from Python or tests, with no
 deployable entrypoint anywhere in the CLI.
 
+**Nothing in NovaFabric publishes to the consumer's default subject,
+`novafabric.lineage.>`, so you must supply the publisher.** The consumer makes
+edges only from `RunStarted` events that carry a `parent_run_id`, and from
+`ArtifactProduced` / `ArtifactConsumed` events, which no NovaFabric producer
+emits. The spool forwarder publishes to `nova.evidence.<run_id>` instead;
+pointing the consumer there with `--subject 'nova.evidence.>'` has not been
+tested end to end.
+
 ```bash
 # Install the scale extra (nats-py) and the KuzuDB extra (kuzu).
 pip install 'novafabric[scale,lineage-kuzu]'
@@ -357,7 +422,7 @@ pip install 'novafabric[scale,lineage-kuzu]'
 # exits 2 without it) and NOVAFABRIC_HUB_ADDRESS. The Python consumer below reads NOVA_NATS_URL.
 export NOVAFABRIC_CLUSTER_ID="my-cluster-01"
 
-# Run the live lineage consumer (works today, given a reachable NATS server —
+# Run the live lineage consumer (works today, given a NATS server and a publisher —
 # this part is not itself hardware-gated, only the HPC-specific deployment
 # wrapper around it is):
 # The consumer connects with a URL only: it has no option for an NKey or a client
@@ -378,14 +443,28 @@ nova lineage consume --subject "novafabric.lineage.>" \
 
 ## Phase 6 — Enable Postgres MetadataStore with RLS partitioning
 
-```bash
-# Apply the MetadataStore Postgres migrations (v002 partition DDL through v005).
-# Starting the server applies no migrations — `nova db upgrade` does.
-NOVAFABRIC_METADATA_DSN="$NOVAFABRIC_POSTGRES_DSN" nova db upgrade --backend postgres
-nova server start --backend postgres
+§1.2 already upgraded the MetadataStore schema to head (partition DDL and
+row-level security included), so `nova db upgrade` changes nothing here unless
+you have installed a newer release since. Take a Postgres dump first: it is what
+you roll back to. Dump with the admin role, because a role under row-level
+security cannot dump the tenant tables.
 
-# Verify RLS is active.
-uv run pytest tests/metadata_store/ -v -k "rls"
+```bash
+docker exec novafabric-pg pg_dump -U postgres --format=custom novafabric > pre-phase6.dump
+
+# Starting the server applies no migrations — `nova db upgrade` does, as the
+# admin role. Repeat the ownership statements of §1.2 after it.
+NOVAFABRIC_METADATA_DSN="$ADMIN_DSN" nova db upgrade --backend postgres
+export NOVAFABRIC_METADATA_BACKEND=postgres
+nova server start --backend postgres
+```
+
+Verify, in a second shell with the same DSN, that the server's role cannot skip
+row-level security. Both columns must be `f`:
+
+```bash
+psql "$NOVAFABRIC_METADATA_DSN" \
+  -c "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;"
 ```
 
 ---
@@ -394,12 +473,24 @@ uv run pytest tests/metadata_store/ -v -k "rls"
 
 | Phase | Rollback command |
 |---|---|
-| Phase 1 (Postgres) | Start the server with `--backend sqlite` (or unset `NOVAFABRIC_SERVER_BACKEND`); the SQLite files were never modified |
+| Phase 1 (Postgres) | Start the server with `--backend sqlite` (or unset `NOVAFABRIC_SERVER_BACKEND`) and unset `NOVAFABRIC_METADATA_BACKEND`; the SQLite files were never modified |
 | Phase 2 (KuzuDB) | Stop `nova lineage consume`. There is no backend switch to undo: the `nova lineage` CLI always reads the local SQLite lineage store |
 | Phase 3 (OCS) | Nothing to undo: capsules stay on the local filesystem (`NOVA_OCS_BACKEND` selects a backend for `nova backup`/`restore`/`rebuild-metadata-db` only) |
 | Phase 4 (JanusGraph) | Stop writing to JanusGraph; no switch exists (the CLI never reads it) |
 | Phase 5 (NATS) | Stop `nova lineage consume` and the hub binary; an automatic in-process-queue fallback is **planned**, not implemented |
-| Phase 6 (RLS DDL) | Restore from Phase 0 backup |
+| Phase 6 (RLS DDL) | Stop the server and restore the Phase 6 dump (below). Postgres writes made after the dump are lost |
+
+```bash
+# Restoring into a new database is the tested path. `pg_restore --clean --if-exists` into the
+# same, already migrated database failed on PostgreSQL 16.16 with "cannot drop inherited
+# constraint runs_rekeyed_…_pkey" (a `--format=custom` dump of a database migrated by
+# `nova db upgrade`; with or without `--single-transaction`).
+docker exec novafabric-pg psql -U postgres \
+  -c 'DROP DATABASE novafabric' -c 'CREATE DATABASE novafabric OWNER nova_rt'
+docker exec -i novafabric-pg pg_restore --single-transaction -U postgres -d novafabric < pre-phase6.dump
+```
+
+The Phase 0 set holds no Postgres data, so it cannot roll back Postgres.
 
 ---
 

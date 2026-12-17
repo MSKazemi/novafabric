@@ -262,8 +262,9 @@ nova diff capsules/01KR9Q2AD… capsules/01KRB4F7…
 
 **Primitive:** Lineage · **Maturity:** works today (v0.4)
 
-Lineage is a directed provenance graph — a rebuildable SQLite cache derived from each
-capsule's `lineage.jsonl`. Declare what data an agent consumed during capture:
+Lineage is a directed provenance graph in SQLite, derived from each capsule's
+`lineage.jsonl`. The edges capture wrote can be rebuilt from the capsules; `depends_on`
+edges declared at asset registration are in no capsule and cannot. Declare what data an agent consumed during capture:
 
 ```python
 # inside your agent, while it runs under `nova capture`

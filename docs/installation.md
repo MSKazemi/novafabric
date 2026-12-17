@@ -294,7 +294,7 @@ What the script does:
 - refuses to write through a symlink.
 
 A variable exported in your shell overrides the file, so a secrets manager can
-inject the three variables instead of the script. `docker compose config`
+inject the four variables instead of the script. `docker compose config`
 prints the resolved values, so treat its output as secret.
 
 ### Preflight before `docker compose up` (experimental)

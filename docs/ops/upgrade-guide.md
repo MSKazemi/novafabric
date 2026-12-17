@@ -39,9 +39,10 @@ What this buys you as an operator:
 
 1. The standard upgrade "**migrate the schema, then roll the writer**" is
    safe, with a bounded write-unavailability window.
-2. **Rolling the code back one minor version is safe without rolling back
-   the schema** — the previous minor's code runs correctly against the
-   upgraded schema.
+2. **Rolling the code back one minor version without rolling back the schema
+   is safe only if the release added no registry migration.** The previous
+   minor's queries run against the upgraded schema, but `nova server` refuses to
+   start on a registry revision it does not know (§4a, §7).
 3. Skipping minors (N → N+3 in one hop) is **outside** the stated window.
    It usually works because contraction is rare, but the contract only
    covers N/N+1 — for multi-minor jumps, step through minors or lean on the
@@ -100,11 +101,12 @@ pip install -U 'novafabric[server]'
 
 # 3. Apply migrations (expand-contract-safe per §1) while the OLD writer
 #    is still running — N code against N+1 schema is within the contract:
-alembic -c alembic-postgres.ini upgrade head
-# or, using the CLI wrapper (note --track registry: this migrates the
-# registry/server DB the server opens — a bare `nova db upgrade` migrates
-# the separate MetadataStore tier instead; ADR-0211 D5):
+# Note --track registry: this migrates the registry/server DB the server
+# opens — a bare `nova db upgrade` migrates the separate MetadataStore tier
+# instead (ADR-0211 D5):
 nova db upgrade --track registry --backend postgres    # experimental
+# From a source checkout only (the ini is not in the wheel), the raw form is
+#   alembic -c alembic-postgres.ini upgrade head
 # When NOVAFABRIC_METADATA_DSN names the same database (the Helm chart and
 # the compose stack), also migrate the MetadataStore track; each track keeps
 # its own version table. On a database an earlier build stamped, run this one
@@ -457,6 +459,45 @@ upgrade also runs that pod as the image's `postgres` user (uid 70) with no
 capabilities (experimental). Installs with
 `postgres.enabled: false` are not affected.
 
+### v0.113.0 — NATS credentials and other breaking changes
+
+Read the [release note](../releases/v0.113.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading. It adds no database migration.
+
+**Compose (every profile).** `docker compose` stops until `NOVA_NATS_PASSWORD` is
+set.
+
+1. If you run the `prod` profile, back up the `nats-data` volume **before** you
+   check out 0.113.0. The bundled nats-server 2.14.10 reads it in place and
+   cannot go back.
+
+   ```bash
+   docker compose -f deploy/docker/docker-compose.yml --profile prod stop nats
+   docker volume ls | grep nats-data     # full name, usually docker_nats-data
+   docker run --rm -v docker_nats-data:/data:ro -v "$PWD":/backup alpine \
+     tar czf /backup/nats-data.tar.gz -C /data .
+   ```
+
+2. Check out 0.113.0 and run `python3 scripts/compose_bootstrap.py`. On an
+   existing `deploy/docker/.env` it adds only the missing secret.
+3. Clients of the bundled NATS now connect as user `nova` with that password.
+
+**HPC hub, spool forwarders and leaf nodes.** These steps are in
+[`deploy/hpc/README.md`](../../deploy/hpc/README.md):
+
+- **Hub** set up from the earlier `cluster-hub.conf.tmpl`: nats-server 2.14.10 or
+  later (2.15.3 or later on the 2.15 line), a stream backup before the switch and
+  a restore after it (the stream moves to another NATS account), a CA with hub
+  and leaf certificates, and `NOVA_HUB_SERVER_NAME`,
+  `NOVA_HUB_EVIDENCE_SUBJECT` and `NOVA_HUB_ADMIN_NKEY`. Steps: §2c.
+- **Forwarders and leaf node configs** change together. Back up a node's own
+  stream before replacing its leaf config. Steps: §2d and §2e.
+- **Rollback:** §2f.
+
+**Behaviour.** Evidence export, `--require-faithful` and `nova assure` gates,
+server request limits and OTLP content capture also changed; see the release
+note.
+
 Always read the release note for the version you are moving to
 ([`docs/releases/`](../releases/)) — breaking changes are called out under
 "Upgrade notes".
@@ -467,14 +508,19 @@ Always read the release note for the version you are moving to
 
 Honesty section. Supported:
 
-- **Code rollback by one minor, schema left upgraded** — safe by the
-  expand-contract contract (§1), except across the v0.110.0 per-track version
+- **Code rollback by one minor, schema left upgraded** — safe only if the
+  release you are leaving added no registry migration. If it added one, the
+  older `nova server start` refuses to start (`E-SKEW-AHEAD`, §4a): restore the
+  pre-upgrade backup (`NOVAFABRIC_ALLOW_SCHEMA_SKEW=1` is unsupported
+  break-glass). Also excluded is the v0.110.0 per-track version
   table (last bullet): an older build that runs the MetadataStore track (the
   Docker image in every mode, `mode: dashboard`, a separate
   `NOVAFABRIC_METADATA_DSN` database) does not start on a schema v0.110.0
   migrated. Checked for a v0.109.0 Compose dashboard. Reinstall the previous minor
   (`pip install novafabric==<X.Y.Z>`) and keep running against the migrated
   schema. This is the intended "the new release broke us" escape hatch.
+  Rolling back the Compose stack from 0.113.0 also needs the `nats-data` backup
+  of §6 if you run the `prod` profile: that store does not go back.
 - **Restore from a pre-upgrade backup** — the general downgrade path for
   anything beyond one minor: restore the DB/home from backup and reinstall
   the matching version ([Backup & Restore Runbook](backup-restore.md);

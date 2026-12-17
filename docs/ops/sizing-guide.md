@@ -24,7 +24,7 @@ your own workload before committing hardware.
 | **Run Capsules** (source of truth) | `~/.novafabric/capsules/<ULID>/` (CLI) or `./.novafabric/runs/` (SDK/proxies) | every captured run, dominated by LLM payloads | No — this *is* the evidence |
 | **Registry** (SQLite) | `~/.novafabric/registry.db` | assets, promotions, `runs_cache` rows | `runs_cache` yes; asset/promotion history no |
 | **`runs_cache` index** | table inside `registry.db` | one row per run | Yes — always rebuildable from the capsule filesystem (`src/novafabric/registry/runs_cache.py`) |
-| **Lineage graph** (SQLite) | `registry.db` (`lineage_nodes`/`lineage_edges`) | edges per run (typically a handful) | Yes — derived from each capsule's `lineage.jsonl` |
+| **Lineage graph** (SQLite) | `registry.db` (`lineage_nodes`/`lineage_edges`) | edges per run (typically a handful) | Capture-written edges yes (from each capsule's `lineage.jsonl`); `depends_on` edges declared when an asset is registered are in no capsule, so no |
 | **NovaSeal Merkle log** | `~/.novafabric/novaseal-merkle.db` | one entry per sealed capsule | No — append-only evidence |
 | **Server metadata DB** | Postgres (server mode) or SQLite (`~/.novafabric/metadata.db`) | runs, capsules, signatures, RBAC, audit | Partially — see `nova rebuild-metadata-db` |
 | **WORM object store** | S3/Azure/GCS/Ceph bucket (experimental, cluster tier) | capsule objects + manifest chain | Capsule records in the metadata DB are rebuildable *from* it, not vice versa |
@@ -33,10 +33,11 @@ your own workload before committing hardware.
 path above moves with it (`src/novafabric/_paths.py`), and `NOVAFABRIC_CAPSULE_DIR` moves the
 capsule store on its own.
 
-The design invariant: **the capsule is the source of truth.** The lineage graph
-and the runs index are derived from capsules and can be rebuilt; the asset registry
-cannot, and the server metadata database only partly, so back up both
-([Concepts](../concepts.md)).
+The design invariant: **the capsule is the source of truth.** The run index and
+the lineage edges that capture wrote are derived and rebuildable ([Concepts](../concepts.md)).
+Registered assets and promotions, and the `depends_on` edges declared at asset
+registration, are in no capsule and are not rebuilt; the server metadata database
+is only partly rebuildable. Back up both.
 
 ---
 

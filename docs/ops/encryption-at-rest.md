@@ -163,7 +163,7 @@ they reset on restart.
 
 Optionally, each tenant's capsules can wrap their DEKs under that tenant's
 **own** KEK instead of the shared one — key compromise becomes tenant-scoped,
-and removing one tenant's KEK makes exactly that tenant's data
+and revoking one tenant's KEK makes exactly that tenant's data
 cryptographically unreadable (the offboarding/erasure semantic, enforced
 fail-closed with an error naming the tenant):
 
@@ -177,17 +177,26 @@ Tenants **without** a `<tenant>.kek` file keep using the default KEK — zero
 change for existing deployments — and every pre-existing envelope stays
 readable forever (the `tenant_key_id` field is additive).
 
-> **Removing a tenant's KEK does not stop new writes for that tenant.** The
-> fail-closed rule covers reads of envelopes that recorded the tenant's KEK.
-> After you delete `<tenant>.kek`, a process that had already used that
-> tenant's KEK fails its next write for the tenant, because the file is gone.
-> Otherwise (after any restart, and in the same process once a read of one of
-> the tenant's objects has hit the missing key) the tenant counts as one
-> without a KEK file: its new capsules are wrapped under the **default** KEK,
-> with no warning or log line, and anyone holding the default KEK can read
-> them. Stop the tenant's writes before you remove its KEK. The registry
-resolves tenants from the `capsules/{tenant}/…` key layout the store already
-uses. Customer-held cloud KMS keys (BYOK), rotation campaigns, and the
+**To offboard or erase a tenant, revoke it.** There is no CLI command yet; call
+the Python API where NovaFabric is installed:
+
+```bash
+python -c 'from pathlib import Path
+from novafabric.trust.tenant_keys import revoke_tenant_kek
+revoke_tenant_kek(Path("/secure/tenant-keks"), "acme")'
+```
+
+It records the tenant in `revoked-tenants.txt` in the KEK directory, then deletes
+`acme.kek`. Later writes for the tenant fail closed, and so do reads of objects
+wrapped under its KEK. Destroy any other copies of the key file too.
+
+> **Deleting `<tenant>.kek` by hand is not revocation.** A process that never
+> loaded that key treats the tenant as one without a KEK: its new capsules are
+> wrapped under the **default** KEK, with no warning or log line, and anyone
+> holding the default KEK can read them.
+
+The registry resolves tenants from the `capsules/{tenant}/…` key layout the store
+already uses. Customer-held cloud KMS keys (BYOK), rotation campaigns, and the
 maker-checker `tenant-keys shred` command are later ADR-0243 slices —
 **future design** (no ROADMAP target), not implemented.
 

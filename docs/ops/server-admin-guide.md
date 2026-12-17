@@ -136,9 +136,14 @@ database**, not in application code: `FORCE ROW LEVEL SECURITY` with a
 `novafabric_app` role (no `BYPASSRLS`) and `novafabric_migrator`
 ([ADR-0040](../decisions.md),
 [ADR-0052](../decisions.md)).
-The policy holds only when the server connects as `novafabric_app` (or another
-role without `BYPASSRLS`). A Postgres superuser bypasses row-level security even
-under `FORCE`, so never point `NOVAFABRIC_METADATA_DSN` at a superuser. The app
+The policy holds only when the server connects as a role that is neither a
+superuser nor `BYPASSRLS`. A Postgres superuser bypasses row-level security even
+under `FORCE`, so never point `NOVAFABRIC_METADATA_DSN` at a superuser. **The
+database user of the bundled Compose stack and Helm chart is a superuser, so
+row-level security is not enforced there.** `novafabric_app` is `NOLOGIN`, so you
+cannot connect as it directly. Create your own login role that owns the tables,
+as in the [Cluster-Scale Migration Guide §1.1–§1.2](cluster-scale-migration.md#11-start-postgres-and-create-a-restricted-role):
+the server alters the tenant tables when it first uses them. The app
 role is granted `SELECT, INSERT, UPDATE` on the tenant tables. Capsule deletion
 (`DELETE /v0/capsules/{run_id}`, `POST /v0/capsules/bulk-delete`) also needs `DELETE` on
 `runs`, `capsules` and `signatures`, which migration `v005` grants — run
