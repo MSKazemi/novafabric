@@ -52,6 +52,9 @@ async function verdict(surface: (typeof SURFACES)[number], result: unknown) {
   return waitFor(() => screen.getByTestId('assure-verdict'));
 }
 
+/** What actually colours the badge: a class in one view, an inline style in the other. */
+const colour = (chip: HTMLElement) => chip.style.color || chip.className;
+
 beforeEach(() => {
   assureRun.mockReset();
   window.history.replaceState(null, '', '/');
@@ -62,6 +65,8 @@ describe.each(SURFACES)('$name verdict', (surface) => {
     const chip = await verdict(surface, ONE_GAP);
     expect(chip.textContent).toBe('PASS · 9 of 10 assessed');
     expect(chip.getAttribute('data-tone')).toBe('warning');
+    expect(colour(chip)).toContain('status-warning');
+    expect(colour(chip)).not.toContain('status-success');
     expect(screen.getByTestId('assure-not-assessed').textContent).toBe('Not assessed: LLM01');
   });
 
@@ -69,6 +74,7 @@ describe.each(SURFACES)('$name verdict', (surface) => {
     const chip = await verdict(surface, ALL_GAPS);
     expect(chip.textContent).toBe('Nothing assessed');
     expect(chip.getAttribute('data-tone')).not.toBe('success');
+    expect(colour(chip)).not.toContain('status-success');
     expect(screen.getByTestId('assure-not-assessed').textContent).toContain('LLM10');
   });
 
@@ -76,6 +82,7 @@ describe.each(SURFACES)('$name verdict', (surface) => {
     const chip = await verdict(surface, NO_GAPS);
     expect(chip.textContent).toBe('PASS');
     expect(chip.getAttribute('data-tone')).toBe('success');
+    expect(colour(chip)).toContain('status-success');
     expect(screen.queryByTestId('assure-not-assessed')).toBeNull();
   });
 

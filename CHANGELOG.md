@@ -21,19 +21,21 @@ longer forwards the submitting shell's environment (ADR-0270).
   it exited `0` before. This is a digest comparison, not signature verification: keep running
   `nova verify`. Unsealed capsules behave as before.
 - **LLM01 now reports a recorded, allowed attempt.** It is FAIL for an allowed injection or an
-  allowed `confirmed` jailbreak in `facets.safety`, WARN for an allowed `suspected` one, and SKIP
-  otherwise. It never passes.
-- **A PASS with gaps names them.** The `Overall:` line and both dashboard assurance views read
-  `PASS for 7 of 10 checks; not assessed: ...` instead of a plain PASS.
+  allowed `confirmed` jailbreak in `facets.safety`, WARN for an allowed jailbreak that is
+  `suspected` or has no verdict, and SKIP otherwise. It never passes.
+- **A PASS with gaps names them.** The `Overall:` line reads `PASS for 7 of 10 checks; not
+  assessed: ...`, and both dashboard assurance views read `PASS · 7 of 10 assessed` above the list,
+  instead of a plain PASS.
 
 ### Added
 
 - `nova assure --require LLM02,LLM05` exits `1` unless every named check is PASS, and `2` for an
   unknown id. The JSON report gains `required`, `required_not_passed`, `integrity` and
   `integrity_detail`; existing fields are unchanged.
-- An independent assurance challenge kit under `tests/assurance_challenge/`: synthetic capsules and
-  bundles with results stated in advance, checked by a verifier that does not import NovaFabric. It
-  is verification evidence, not a certification.
+- An assurance challenge kit under `tests/assurance_challenge/`: synthetic capsules and bundles
+  with results stated in advance, checked by a verifier that shares no code with NovaFabric. It is
+  verification evidence, not a certification or an independent audit, and its README lists the
+  cases `nova assure` does not run on or does not reject.
 
 ### Fixed
 

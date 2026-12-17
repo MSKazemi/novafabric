@@ -72,11 +72,6 @@ def _edit_manifest(cap: Path) -> None:
     (cap / "capsule.yaml").write_text(yaml.safe_dump(written))
 
 
-def _link_in_place_of_a_file(cap: Path) -> None:
-    (cap / "env.lock").rename(cap.parent / "outside.lock")
-    os.symlink(cap.parent / "outside.lock", cap / "env.lock")
-
-
 @pytest.mark.parametrize(
     ("damage", "named"),
     [
@@ -95,10 +90,29 @@ def test_changed_evidence_fails_and_is_named(sealed: Path, damage: Any, named: s
     assert data["fail_count"] == 0  # no category is blamed for it
 
 
-def test_a_link_where_a_sealed_file_was_never_passes(sealed: Path) -> None:
-    _link_in_place_of_a_file(sealed)
-    result = CliRunner().invoke(app, ["assure", str(sealed), "--format", "json"])
-    assert result.exit_code != 0  # 2 (unusable evidence file) is also a refusal
+def test_a_link_where_a_sealed_file_was_is_a_mismatch(sealed: Path) -> None:
+    """``outputs/stdout.txt`` is read by no check, so only the digests can refuse it."""
+    target = sealed.parent / "outside.txt"
+    (sealed / "outputs" / "stdout.txt").rename(target)
+    os.symlink(target, sealed / "outputs" / "stdout.txt")
+    data = _assure(sealed, 1)
+    assert data["integrity"] == "digest_mismatch"
+    assert "outputs/stdout.txt" in " ".join(data["integrity_detail"])
+
+
+def test_a_proof_added_after_sealing_is_refused_when_the_manifest_names_it(
+    tmp_path: Path, home: Path
+) -> None:
+    """A captured capsule names its files with ``*_ref``, so a later one is caught."""
+    content = corpus.files()
+    proof = content.pop("redaction-proof.json")
+    cap = tmp_path / "noproof"
+    fields = corpus.manifest(redaction_proof_ref="redaction-proof.json")
+    corpus.seal(cap, corpus.write(cap, content, fields))
+    (cap / "redaction-proof.json").write_text(proof)
+    data = _assure(cap, 1)
+    assert data["integrity"] == "digest_mismatch"
+    assert "redaction-proof.json" in " ".join(data["integrity_detail"])
 
 
 def test_a_file_derived_after_sealing_does_not_fail(sealed: Path) -> None:

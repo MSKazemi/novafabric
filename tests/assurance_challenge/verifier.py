@@ -123,21 +123,44 @@ def capsule_seal(capsule: Path, pin: str | None) -> tuple[str, str]:
         written = None
     signed.pop("_novaseal", None)
     ok = ok and written == signed
-    return ("VALID" if ok else "INVALID"), trust_of(spki_fingerprint(public_pem), pin)
+
+    # Files the seal does not name. A second manifest that disagrees is a
+    # substitution; anything else is content nobody signed for, so not proven.
+    named = set(table or {}) | {"capsule.yaml"}
+    unnamed = set()
+    for member in capsule.rglob("*"):
+        rel = member.relative_to(capsule).as_posix()
+        if (member.is_symlink() or member.is_file()) and not rel.startswith(".seal/"):
+            unnamed |= {rel} - named
+    if "capsule.json" in unnamed:
+        try:
+            ok = ok and json.loads((capsule / "capsule.json").read_text()) == signed
+            unnamed.discard("capsule.json")
+        except (OSError, ValueError):
+            ok = False
+    integrity = "INVALID" if not ok else "UNKNOWN" if unnamed else "VALID"
+    return integrity, trust_of(spki_fingerprint(public_pem), pin)
 
 
-def _ids(path: Path, key: str) -> set[str]:
+def _ids(path: Path, key: str) -> tuple[set[str], bool]:
+    """``(ids, clean)``: unclean when a line is unreadable, has no id or repeats one."""
     found: set[str] = set()
+    clean = True
     if not path.is_file():
-        return found
+        return found, clean
     for line in path.read_text(errors="replace").split("\n"):
+        if not line.strip():
+            continue
         try:
             record = json.loads(line)
         except ValueError:
-            continue
-        if isinstance(record, dict) and isinstance(record.get(key), str):
-            found.add(record[key])
-    return found
+            record = None
+        ident = record.get(key) if isinstance(record, dict) else None
+        if not isinstance(ident, str) or ident in found:
+            clean = False
+        else:
+            found.add(ident)
+    return found, clean
 
 
 def completeness(capsule: Path, ledger: dict[str, Any] | None) -> str:
@@ -145,11 +168,14 @@ def completeness(capsule: Path, ledger: dict[str, Any] | None) -> str:
     if ledger is None or not ledger.get("events"):
         return "UNKNOWN"
     events = ledger["events"]
+    all_clean = True
     for surface, (name, key) in RECORDED_SURFACES.items():
         expected = {e["id"] for e in events if e["surface"] == surface}
-        if _ids(capsule / name, key) != expected:
+        found, clean = _ids(capsule / name, key)
+        if found != expected:
             return "INCOMPLETE"
-    if any(e["surface"] not in RECORDED_SURFACES for e in events):
+        all_clean = all_clean and clean
+    if not all_clean or any(e["surface"] not in RECORDED_SURFACES for e in events):
         return "UNKNOWN"
     return "COMPLETE"
 

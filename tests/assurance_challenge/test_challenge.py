@@ -94,6 +94,24 @@ def test_bundle_case(cid: str, kit: cases.Kit, intact_bundle: Path, tmp_path: Pa
     assert verify.exit_code == spec["product"]["verify_exit"], verify.output
 
 
+def test_every_registered_case_is_still_here() -> None:
+    """An emptied or shortened list would otherwise pass by running nothing."""
+    assert (len(CAPSULE_CASES), len(BUNDLE_CASES)) == (33, 7)
+
+
+def test_the_readme_names_what_the_product_does_not_cover() -> None:
+    """The kit's zero false acceptance is the verifier's, not ``nova assure``'s."""
+    readme = (HERE / "README.md").read_text()
+    never_run = [i for i, c in CAPSULE_CASES.items() if "product" not in c]
+    exit_zero = [
+        i
+        for i, c in CAPSULE_CASES.items()
+        if c["expected"]["disposition"] != "ACCEPT" and c.get("product", {}).get("assure_exit") == 0
+    ]
+    assert f"`nova assure` is not run on: {', '.join(never_run)}." in readme
+    assert f"`nova assure` exits 0 on these unaccepted cases: {', '.join(exit_zero)}." in readme
+
+
 def test_no_case_that_must_not_pass_expects_acceptance() -> None:
     """The preregistration itself never accepts a case with an unproven claimed axis."""
     positive = {"VALID", "PINNED", "COMPLETE", "NO_FINDING", "EQUIVALENT"}

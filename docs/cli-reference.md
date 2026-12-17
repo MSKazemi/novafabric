@@ -3748,11 +3748,13 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 |---|---|---|
 | `digests_match` | every file the seal names has its sealed digest, and `capsule.yaml` matches the signed payload's fields | none |
 | `unsealed` | there is no `.seal`; no seal is required | none |
-| `no_digests` | sealed by a release that recorded no evidence digests; files were not compared | none |
+| `no_digests` | the seal records no evidence digests (as older releases did); files were not compared | none |
 | `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
 | `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope | FAIL, exit `1` |
 
-A match is **not** proof that the capsule is authentic: whoever can edit the files can also rewrite the digests inside `.seal/manifest.dsse`, which only signature verification detects. Files derived after sealing (such as a C2PA manifest) do not count as a mismatch.
+A match is **not** proof that the capsule is authentic: whoever can edit the files can also rewrite the digests inside `.seal/manifest.dsse`, which only signature verification detects. Files derived after sealing (such as a C2PA manifest) do not count as a mismatch. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
+
+Removing `.seal` leaves an `unsealed` capsule, which can PASS: `nova assure` does not require a seal, and `--require` cannot demand one. A PASS on an unsealed capsule says nothing about whether it was edited.
 
 **Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
 

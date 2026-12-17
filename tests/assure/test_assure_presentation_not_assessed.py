@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 
 from novafabric.assure import checks
 from novafabric.assure.models import AssuranceReport, AssuranceResult, CheckStatus
+from novafabric.cli.assure import _headline
 from novafabric.cli.main import app
 
 from .test_assure_never_passes_without_evidence import _capsule, _manifest
@@ -92,3 +93,17 @@ def test_a_failing_headline_still_names_what_was_not_assessed(
     line = _overall_line(cap, monkeypatch)
     assert line.startswith("Overall: FAIL")
     assert "not assessed: LLM01" in line
+
+
+def test_a_report_that_assessed_nothing_is_not_worded_as_a_pass() -> None:
+    line = _headline(_report(["SKIP"] * 10), "(0 pass)")
+    assert "Nothing assessed" in line
+    assert "PASS" not in line
+
+
+def test_llm03_and_llm05_remain_proxy_passes_until_decided(tmp_path: Path) -> None:
+    """Presence and applicability proxies ADR-0336 D1 did not name; pinned on purpose."""
+    report = _capsule(tmp_path)
+    for check in checks.ALL_CHECKS:
+        if check.check_id in ("LLM03", "LLM05"):
+            assert check.run(report).status == CheckStatus.PASS

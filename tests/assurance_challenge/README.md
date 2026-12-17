@@ -1,8 +1,8 @@
 # Assurance challenge kit
 
 A synthetic, model-free corpus with expected results written down **before** the
-product was run on it (`expected.json`). A separate verifier (`verifier.py`) judges
-each case with the Python standard library, PyYAML and the `openssl` CLI. It imports
+product was run on it (`expected.json`). A separate verifier (`verifier.py`), sharing no
+code with the product, judges each case with the Python standard library, PyYAML and the `openssl` CLI. It imports
 nothing from NovaFabric.
 
 This is verification evidence for this repository's own claims. It is **not** an
@@ -14,10 +14,10 @@ Each is reported on its own. One never stands in for another.
 
 | Axis | Values | What it says |
 |---|---|---|
-| `integrity` | VALID, INVALID, UNSIGNED | signature and every sealed digest |
-| `signer_trust` | PINNED, UNTRUSTED, UNANCHORED, UNKNOWN | the signer against a pin supplied from outside the artifact |
-| `completeness` | COMPLETE, INCOMPLETE, UNKNOWN | persisted events against the expected-event ledger |
-| `policy` | NO_FINDING, FINDING, UNKNOWN, NOT_ASSESSED | recorded safety observations and approval binding |
+| `integrity` | VALID, INVALID, UNSIGNED, UNKNOWN | signature and every sealed digest; UNKNOWN when a file the seal does not name is present |
+| `signer_trust` | PINNED, UNTRUSTED, UNANCHORED, UNKNOWN | the certificate **presented** against a pin from outside the artifact; only `integrity` says that key signed these bytes |
+| `completeness` | COMPLETE, INCOMPLETE, UNKNOWN | persisted events against the expected-event ledger; UNKNOWN for unreadable or repeated records |
+| `policy` | NO_FINDING, FINDING, UNKNOWN, NOT_ASSESSED | recorded safety observations, and the requirements the reviewer's ledger declares |
 | `replay` | EQUIVALENT, DIVERGED, UNKNOWN, NOT_RUN | declared replay outputs against the ledger |
 | `applicability` | NOT_DETERMINED | no artifact decides regulatory applicability |
 
@@ -25,6 +25,10 @@ Each is reported on its own. One never stands in for another.
 means REJECT, whether or not the claim asked about that axis. Otherwise, an axis in
 the case's `claim_scope` without a positive value means INCONCLUSIVE. Only then
 ACCEPT, and only for the scope named.
+
+`policy` NO_FINDING means only that every requirement the ledger declares (here, one
+signed approval) is met. It is never derived from safety records, and it says nothing
+about an injection or jailbreak that no detector recorded.
 
 ## Trust anchors and ledger
 
@@ -46,8 +50,15 @@ No network, service or database is used. `openssl` must be on `PATH`.
 
 - The replay comparator compares files the kit declares. It is not a NovaFabric replay.
 - The verifier does not check the transparency-log proof, RFC 3161 time or revocation.
-- `nova assure` checks sealed digests, not signatures. Cases S01 and S02 record that it
-  accepts an envelope that `nova verify` rejects. Run `nova verify` for integrity.
+- **Zero false acceptance is a statement about this verifier, not about `nova assure`.**
+  `nova assure` is not run on: A01, A02, A03, A04, R01, R02, R03, X01.
+  Those cases test the kit's own builder and verifier.
+- `nova assure` exits 0 on these unaccepted cases: P02, T01, S01, S02, M02, U01, C01, C03, C04, O02, O03, O04, R04, I05, C05, C06.
+  It checks no signature, pin or ledger, and requires no seal. Run `nova verify` for
+  signatures; only an external ledger sees an event that was never written.
+- The verifier shares two design assumptions with the product, so agreement on them is
+  not independent confirmation: a capsule's files are what its digest table names, and
+  only a recorded disposition of `allow` is an allowed attempt.
 - A synthetic corpus measures no detector's sensitivity.
 
 ## Changes to expectations

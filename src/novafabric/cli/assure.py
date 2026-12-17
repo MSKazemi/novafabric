@@ -60,6 +60,8 @@ def _headline(report: AssuranceReport, summary: str) -> str:
     gaps = _printable(", ".join(report.not_assessed))
     if status != "PASS":
         return f"Overall: [bold]{status}[/bold]  {summary}; not assessed: {gaps}"
+    if not report.pass_count:
+        return f"Overall: [bold yellow]Nothing assessed[/bold yellow]: {gaps}  {summary}"
     return (
         f"Overall: [bold yellow]PASS for {report.pass_count} of {len(report.results)}"
         f" checks[/bold yellow]; not assessed: {gaps}  {summary}"

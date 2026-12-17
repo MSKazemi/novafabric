@@ -8668,8 +8668,8 @@ def create_app(
 
         try:
             from novafabric.assure.checker import AssuranceChecker
-            checker = AssuranceChecker()
-            report = checker.check_all(cap)
+            # Off the event loop: the integrity check hashes every evidence file.
+            report = await asyncio.to_thread(AssuranceChecker().check_all, cap)
             return report.model_dump(mode="json")
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="assurance check")}

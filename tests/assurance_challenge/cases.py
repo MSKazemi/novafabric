@@ -183,6 +183,17 @@ def build(kit: Kit, cid: str, claim_scope: list[str], case: Path) -> Path:
         written = yaml.safe_load((capsule / "capsule.yaml").read_text())
         written["duration_ms"] = 11
         (capsule / "capsule.yaml").write_text(yaml.safe_dump(written))
+    elif cid == "I04":
+        capsule = _capsule(kit, case)
+        written = yaml.safe_load((capsule / "capsule.yaml").read_text())
+        (capsule / "capsule.json").write_text(json.dumps({**written, "duration_ms": 11}))
+    elif cid == "I05":
+        (_capsule(kit, case) / "added-later.txt").write_text("not named by the seal\n")
+    elif cid in ("C05", "C06"):
+        content = corpus.files()
+        extra = "not a record\n" if cid == "C05" else corpus.jsonl({"tool_call_id": "t1"})
+        content["tool-calls.jsonl"] += extra
+        _capsule(kit, case, content=content)
     elif cid == "S01":
         _envelope(
             _capsule(kit, case),
