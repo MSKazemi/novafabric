@@ -23,9 +23,14 @@ class AssureOutputFormat(str, Enum):
     json = "json"
 
 
+def _encodable(text: str) -> str:
+    """Capsule text with no unencodable characters."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _printable(text: str) -> str:
     """Capsule text made safe for Rich: no markup, no unencodable characters."""
-    return escape(text.encode("utf-8", "replace").decode("utf-8"))
+    return escape(_encodable(text))
 
 
 _INTEGRITY_LINES = {
@@ -39,11 +44,12 @@ _INTEGRITY_LINES = {
 
 
 def _print_integrity(report: AssuranceReport) -> None:
+    # The labels are literal markup; nothing from the capsule is in this string.
     console.print(
-        f"Integrity: {_INTEGRITY_LINES[report.integrity]}", soft_wrap=True, highlight=False
+        "Integrity: " + _INTEGRITY_LINES[report.integrity], soft_wrap=True, highlight=False
     )
     for line in report.integrity_detail:
-        console.print(f"  {_printable(line)}", soft_wrap=True, highlight=False)
+        console.print("  " + _encodable(line), soft_wrap=True, highlight=False, markup=False)
 
 
 def _headline(report: AssuranceReport, summary: str) -> str:
@@ -192,7 +198,9 @@ def assure_cmd(
         unmet = ", ".join(
             f"{i} ({statuses.get(i, 'absent')})" for i in report.required_not_passed
         )
-        console.print(f"Required but not PASS: {_printable(unmet)}", soft_wrap=True)
+        console.print(
+            "Required but not PASS: " + _encodable(unmet), soft_wrap=True, markup=False
+        )
     console.print(
         "nova assure does not verify the seal; run nova verify for integrity.", highlight=False
     )
