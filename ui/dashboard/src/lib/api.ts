@@ -2264,10 +2264,14 @@ export const api = {
       fail_count?: number;
       warn_count?: number;
       skip_count?: number;
+      not_assessed?: string[];
+      integrity?: string;
+      integrity_detail?: string[];
       results?: Array<{ check_id: string; category: string; status: string; message: string }>;
       ok?: boolean;
       backend?: string;
       reason?: string;
+      error?: string;
     }>(
       `/api/assure/${encodeURIComponent(runId)}`,
       capsulePath ? { capsule_path: capsulePath } : {},

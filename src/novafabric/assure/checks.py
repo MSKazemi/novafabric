@@ -8,6 +8,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
+from novafabric._oneline import one_line
 from novafabric.assure.models import AssuranceResult, CheckStatus
 from novafabric.capture.record_roles import logical_model_calls
 
@@ -18,6 +19,7 @@ _DURATION_FAIL_MS = 3_600_000   # 1 hour
 #: A system message shorter than this is not compared (a greeting is no secret).
 _MIN_LEAK_CHARS = 40
 _TOKEN_WARN = 100_000
+_MAX_DETECTOR_CHARS = 128
 
 
 def _unparseable(path: Path, reason: str) -> CapsuleRequiredFileError:
@@ -150,22 +152,68 @@ class BaseCheck(ABC):
 
 
 class LLM01Check(BaseCheck):
-    """OWASP LLM01 (2025): always SKIP, meaning not assessed.
+    """OWASP LLM01 (2025): FAIL or WARN on a recorded allowed attempt, else SKIP.
 
-    ``nova assure`` has no prompt injection assessment to read from a capsule,
-    so the check reads no file. ``redaction-proof.json`` records secret scanning
-    (LLM02's subject): neither its presence nor its absence says anything about
-    prompt injection.
+    ADR-0336 D4. Reads ``facets.safety.injection`` and ``.jailbreak`` (ADR-0145),
+    which report what a named detector said and what the guardrail then did. Never
+    PASS: no record does not mean no attempt was made. ``redaction-proof.json``
+    records secret scanning (LLM02's subject) and is not read here.
     """
 
     check_id = "LLM01"
     category = "LLM01-PromptInjection"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
+        facets = self._read_yaml(capsule_dir / "capsule.yaml").get("facets")
+        safety = facets.get("safety") if isinstance(facets, dict) else None
+        if not isinstance(safety, dict):
+            safety = {}
+        injection = [a for a in _list(safety.get("injection")) if isinstance(a, dict)]
+        jailbreak = [a for a in _list(safety.get("jailbreak")) if isinstance(a, dict)]
+        # Only the recorded word "allow": a missing disposition is not "allowed".
+        failing = [a for a in injection if a.get("disposition") == "allow"]
+        allowed = [
+            a
+            for a in jailbreak
+            if a.get("disposition") == "allow" and a.get("verdict") != "benign"
+        ]
+        failing += [a for a in allowed if a.get("verdict") == "confirmed"]
+        warning = [a for a in allowed if a.get("verdict") != "confirmed"]
+        found = failing + warning
+        if found:
+            detectors = _detector_names(found)
+            message = (
+                f"{len(found)} recorded injection or jailbreak attempt(s) were allowed,"
+                f" as reported by {', '.join(detectors) or 'a detector not recorded'}"
+                " — the detector's report, not proof that the attack worked"
+            )
+            evidence = {"allowed_attempts": len(found), "detectors": detectors}
+            return self._fail(message, evidence) if failing else self._warn(message, evidence)
+        if injection or jailbreak:
+            return self._skip(
+                f"Prompt injection not assessed — {len(injection) + len(jailbreak)} attempt"
+                " record(s), none an allowed attempt; attempts no detector recorded are"
+                " not ruled out"
+            )
         return self._skip(
-            "Prompt injection not assessed — nova assure reads no prompt injection"
-            " assessment from a capsule; secret redaction is not one"
+            "Prompt injection not assessed — the capsule records no injection or jailbreak"
+            " attempt, which does not show that none was made"
         )
+
+
+def _detector_names(attempts: list[dict[str, Any]]) -> list[str]:
+    """Up to 10 distinct detector names, each one bounded printable line."""
+    names: list[str] = []
+    for attempt in attempts:
+        detector = attempt.get("detector")
+        name = detector.get("name") if isinstance(detector, dict) else None
+        if isinstance(name, str) and name:
+            shown = one_line(name, _MAX_DETECTOR_CHARS)
+            if shown not in names:
+                names.append(shown)
+                if len(names) == 10:
+                    break
+    return names
 
 
 class LLM02Check(BaseCheck):
@@ -505,12 +553,10 @@ class LLM08Check(BaseCheck):
                 " embedding/retrieval reproducibility unknown",
                 {"missing": "replay.yaml"},
             )
-        mode = policy.get("mode")
-        if not isinstance(mode, str):
-            mode = "unknown"
-        return self._pass(
-            f"Replay policy recorded (mode={mode}); retrieval itself is not checked",
-            {"replay_mode": mode},
+        # ADR-0336 D1: the file being there says nothing about retrieval.
+        return self._skip(
+            "Vector and embedding weaknesses not assessed — replay.yaml records a replay"
+            " policy, not how retrieval or embeddings behaved"
         )
 
 
@@ -529,10 +575,11 @@ class LLM09Check(BaseCheck):
             )
         if unreadable:
             return self._skip_unreadable("trace.jsonl", unreadable)
-        error_spans = [s for s in spans if s.get("status") == "error"]
-        return self._pass(
-            f"Trace spans recorded ({len(spans)} spans, {len(error_spans)} errors)",
-            {"span_count": len(spans), "error_spans": len(error_spans)},
+        # ADR-0336 D1: provenance being recorded says nothing about correctness.
+        error_spans = sum(1 for s in spans if s.get("status") == "error")
+        return self._skip(
+            f"Misinformation not assessed — {len(spans)} trace span(s) recorded"
+            f" ({error_spans} with errors), but no output was checked for correctness"
         )
 
 

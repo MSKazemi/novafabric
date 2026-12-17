@@ -721,6 +721,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Output format.",
         "flag": "--format",
         "defaultValue": "rich"
+      },
+      {
+        "key": "require",
+        "label": "--require",
+        "type": "text",
+        "hint": "Check ids that must be PASS, e.g. LLM02,LLM03. Repeatable; ids add up. (repeatable — add more in your terminal)",
+        "flag": "--require"
       }
     ],
     "docsPath": "/docs/cli-reference/",

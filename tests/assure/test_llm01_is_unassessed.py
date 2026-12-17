@@ -1,8 +1,10 @@
-"""``nova assure`` LLM01 (prompt injection) is unassessed, whatever the capsule holds.
+"""``nova assure`` LLM01 (prompt injection) is unassessed by anything but a record.
 
 The check used to PASS because ``redaction-proof.json`` existed, without reading
 it, and to FAIL without it. Secret redaction is not a prompt injection
-assessment, so neither says anything about LLM01: the check reports SKIP.
+assessment, so neither says anything about LLM01: the check reports SKIP. Only a
+recorded allowed attempt changes that (ADR-0336 D4, see
+``test_llm01_recorded_attempts``).
 """
 from __future__ import annotations
 
@@ -128,14 +130,18 @@ def test_unusable_proof_gives_llm01_no_assurance(tmp_path: Path, shape: str) -> 
     _assert_unassessed(cap)
 
 
-def test_llm01_opens_no_capsule_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nothing is read, so nothing planted in the capsule can block or mislead it."""
+def test_llm01_reads_only_the_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only ``capsule.yaml`` (recorded attempts, ADR-0336 D4), never the redaction proof."""
+    real = checks.read_required_capsule_member
+    opened: list[str] = []
 
-    def _refuse(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("LLM01 read a capsule file")
+    def _record(path: Path, **kwargs: str) -> str | None:
+        opened.append(path.name)
+        return real(path, **kwargs)
 
-    monkeypatch.setattr(checks, "read_required_capsule_member", _refuse)
+    monkeypatch.setattr(checks, "read_required_capsule_member", _record)
     _assert_unassessed(_capsule(tmp_path))
+    assert opened == ["capsule.yaml"]
 
 
 @pytest.mark.parametrize("disposition", ["allow", "block", "rewrite", None])

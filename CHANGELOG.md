@@ -11,6 +11,22 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Changed — `nova assure` verdicts (read before upgrading a gate)
+
+- **LLM08 and LLM09 no longer report PASS.** They passed because `replay.yaml` or a trace record
+  existed, which says nothing about retrieval, embeddings or correctness. They are now SKIP, and
+  still FAIL when the file is missing. A gate that counted ten passes will count at most seven.
+- **A sealed capsule that differs from what was sealed now fails.** `nova assure` compares the
+  sealed evidence digests with the files and exits `1` on a mismatch or an unreadable seal, where
+  it exited `0` before. This is a digest comparison, not signature verification: keep running
+  `nova verify`. Unsealed capsules behave as before.
+- **LLM01 now reports a recorded, allowed attempt.** It is FAIL for an allowed injection or an
+  allowed `confirmed` jailbreak in `facets.safety`, WARN for an allowed jailbreak that is
+  `suspected` or has no verdict, and SKIP otherwise. It never passes.
+- **A PASS with gaps names them.** The `Overall:` line reads `PASS for 7 of 10 checks; not
+  assessed: ...`, and both dashboard assurance views read `PASS · 7 of 10 assessed` above the list,
+  instead of a plain PASS.
+
 ### Changed
 
 - **The AIUC-1 crosswalk now says where each tier was read, and when.**
@@ -18,6 +34,16 @@ longer forwards the submitting shell's environment (ADR-0270).
   the date read, and a test holds the page's tier column to it. Tiers use the standard's words,
   *mandatory* and *supplemental*, in place of *core*; A006.1, previously unconfirmed, is mandatory.
   IDs and tier labels only, no standard text.
+
+### Added
+
+- `nova assure --require LLM02,LLM05` exits `1` unless every named check is PASS, and `2` for an
+  unknown id. The JSON report gains `required`, `required_not_passed`, `integrity` and
+  `integrity_detail`; existing fields are unchanged.
+- An assurance challenge kit under `tests/assurance_challenge/`: synthetic capsules and bundles
+  with results stated in advance, checked by a verifier that shares no code with NovaFabric. It is
+  verification evidence, not a certification or an independent audit, and its README lists the
+  cases `nova assure` does not run on or does not reject.
 
 ### Fixed
 
