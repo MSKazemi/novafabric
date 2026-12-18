@@ -456,6 +456,8 @@ def _report_unsealed_on_purpose(capsule_dir: Path, *, json_out: bool) -> None:
             }
         )
     else:
+        kept = event.evidence_digests_kept_in
+        digests_line = f"  Removed evidence_digests kept in: {kept}\n" if kept else ""
         console.print(
             f"⊘ UNSEALED: the NovaSeal seal of {capsule_dir.name} was removed on "
             "purpose; this capsule is not verified.\n"
@@ -464,6 +466,7 @@ def _report_unsealed_on_purpose(capsule_dir: Path, *, json_out: bool) -> None:
             f"  Reason: {event.reason}\n"
             "  Seal before removal: verified\n"
             f"  Old seal kept at: {event.seal_moved_to}/ (not checked)\n"
+            f"{digests_line}"
             "  unseal-record.json is not signed: it says what was done and proves nothing.",
             markup=False,
             highlight=False,

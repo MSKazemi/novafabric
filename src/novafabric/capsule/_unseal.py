@@ -6,8 +6,9 @@ make the capsule look edited by someone else. So the seal is removed first:
 
 * ``.seal/`` is **renamed**, never deleted, to ``.seal.unsealed-<UTC time>/``;
 * ``unseal-record.json`` gets who, when, why and where the old seal went;
-* ``evidence_digests`` leaves ``capsule.yaml``: it describes the sealed bytes, which
-  the old signed payload still holds.
+* ``evidence_digests`` leaves ``capsule.yaml``, since it describes the sealed bytes.
+  The removed block is kept, byte for byte, as
+  ``.seal.unsealed-<UTC time>/evidence_digests.removed.yaml``.
 
 A seal that already fails verification is **not** removed: that would turn evidence
 of an edit into a plain "unsealed". The record is not signed, so it says what was
@@ -27,6 +28,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    read_capsule_file,
     read_capsule_text,
     replace_capsule_file,
 )
@@ -38,8 +40,12 @@ from novafabric.capsule._manifest_write import (
 )
 
 UNSEAL_RECORD_NAME = "unseal-record.json"
+#: The block taken out of ``capsule.yaml``, kept beside the old seal.
+REMOVED_DIGESTS_NAME = "evidence_digests.removed.yaml"
+_DIGESTS_KEY = "evidence_digests"
 #: The only directory names a record may point at (never ``outputs`` or ``..``).
 _KEPT_NAME = r"^\.seal\.unsealed-\d{8}T\d{6}Z(-\d+)?$"
+_KEPT_DIGESTS = _KEPT_NAME[:-1] + r"/evidence_digests\.removed\.yaml$"
 _MAX_RECORD_BYTES = 1024 * 1024
 
 
@@ -56,6 +62,7 @@ class UnsealEvent(BaseModel):
     command: str
     seal_moved_to: str = Field(pattern=_KEPT_NAME)
     seal_verified_before_removal: Literal[True]
+    evidence_digests_kept_in: str | None = Field(default=None, pattern=_KEPT_DIGESTS)
 
     @field_validator("unsealed_at", "unsealed_by", "reason", "command")
     @classmethod
@@ -109,20 +116,51 @@ def _free_name(capsule_dir: Path, stamp: str) -> str:
     return name
 
 
-def _manifest_without_digests(capsule_dir: Path) -> str | None:
-    """New ``capsule.yaml`` text, or None when there is nothing to take out."""
+def _cut_digests(capsule_dir: Path) -> tuple[str, str] | None:
+    """``(capsule.yaml without the digests, the removed block)``, or None for none.
+
+    The block is cut out as text, so what is kept is exactly what left the file and
+    every other byte of the manifest stays as it was.
+
+    Raises:
+        UnsealError: the manifest cannot be read, or the block cannot be cut out
+            without changing anything else (flow style, a repeated key, an alias).
+    """
     if not os.path.lexists(capsule_dir / MANIFEST_NAME):
         return None
     try:
-        manifest = yaml.safe_load(
-            read_capsule_text(capsule_dir, MANIFEST_NAME, operation="unseal")
+        text = read_capsule_file(capsule_dir, MANIFEST_NAME, operation="unseal").decode(
+            "utf-8"
         )
-    except (CapsuleEntryError, OSError, yaml.YAMLError) as exc:
+        manifest = yaml.safe_load(text)
+        if not isinstance(manifest, dict) or _DIGESTS_KEY not in manifest:
+            return None
+        root = yaml.compose(text, Loader=yaml.SafeLoader)
+    except (CapsuleEntryError, OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise UnsealError(f"{MANIFEST_NAME} cannot be read ({type(exc).__name__})") from exc
-    if not isinstance(manifest, dict) or "evidence_digests" not in manifest:
-        return None
-    del manifest["evidence_digests"]
-    return yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True)
+
+    cut_error = (
+        f"{_DIGESTS_KEY} cannot be cut out of {MANIFEST_NAME} without changing the "
+        "rest of it"
+    )
+    if not isinstance(root, yaml.MappingNode) or root.flow_style:
+        raise UnsealError(cut_error)
+    starts = [key.start_mark.index for key, _ in root.value]
+    names = [key.value for key, _ in root.value]
+    if _DIGESTS_KEY not in names:
+        raise UnsealError(cut_error)
+    at = names.index(_DIGESTS_KEY)
+    start = starts[at]
+    end = starts[at + 1] if at + 1 < len(starts) else len(text)
+    rest = text[:start] + text[end:]
+    del manifest[_DIGESTS_KEY]
+    try:
+        unchanged = yaml.safe_load(rest) == manifest
+    except yaml.YAMLError as exc:
+        raise UnsealError(cut_error) from exc
+    if not unchanged:
+        raise UnsealError(cut_error)
+    return rest, text[start:end]
 
 
 def unseal_capsule(
@@ -150,16 +188,19 @@ def unseal_capsule(
             "would hide that. Run `nova verify` to see what failed"
         )
     previous = read_unseal_record(capsule_dir)
-    manifest_text = _manifest_without_digests(capsule_dir)
+    cut = _cut_digests(capsule_dir)
 
     moment = now or datetime.now(timezone.utc)
+    moved_to = _free_name(capsule_dir, moment.strftime("%Y%m%dT%H%M%SZ"))
+    digests_to = None if cut is None else f"{moved_to}/{REMOVED_DIGESTS_NAME}"
     event = UnsealEvent(
         unsealed_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         unsealed_by=_actor(),
         reason=redact_secrets_in_text(reason),
         command=command,
-        seal_moved_to=_free_name(capsule_dir, moment.strftime("%Y%m%dT%H%M%SZ")),
+        seal_moved_to=moved_to,
         seal_verified_before_removal=True,
+        evidence_digests_kept_in=digests_to,
     )
     record = UnsealRecord(events=[*(previous.events if previous else []), event])
     # Record first: a crash before the rename leaves a sealed, verifying capsule.
@@ -170,6 +211,9 @@ def unseal_capsule(
         operation=command,
     )
     os.rename(capsule_dir / SEAL_DIR_NAME, capsule_dir / event.seal_moved_to)
-    if manifest_text is not None:
-        write_capsule_manifest(capsule_dir, manifest_text)
+    if cut is not None and digests_to is not None:
+        rest, block = cut
+        # Kept before it is removed: a failure here leaves capsule.yaml whole.
+        replace_capsule_file(capsule_dir, digests_to, block.encode("utf-8"), operation=command)
+        write_capsule_manifest(capsule_dir, rest)
     return event

@@ -130,7 +130,11 @@ def test_force_unseal_keeps_the_old_seal_and_records_why(cap: Path) -> None:
     assert _SECRET not in (cap / "outputs" / "stderr.txt").read_text()
     assert not (cap / ".seal").exists()
     [kept] = _kept_dirs(cap)
-    assert {p.name: p.read_bytes() for p in kept.iterdir()} == old_seal
+    assert {
+        p.name: p.read_bytes()
+        for p in kept.iterdir()
+        if p.name != "evidence_digests.removed.yaml"
+    } == old_seal
     [event] = json.loads((cap / "unseal-record.json").read_text())["events"]
     assert event["reason"] == "leaked key"
     assert event["seal_moved_to"] == kept.name
@@ -140,6 +144,40 @@ def test_force_unseal_keeps_the_old_seal_and_records_why(cap: Path) -> None:
     assert event["seal_verified_before_removal"] is True
     # The digests described the sealed bytes; keeping them would read as an edit.
     assert "evidence_digests" not in yaml.safe_load((cap / "capsule.yaml").read_text())
+
+
+def test_the_removed_digests_are_kept_byte_for_byte(cap: Path) -> None:
+    before = (cap / "capsule.yaml").read_bytes()
+    assert b"evidence_digests:" in before
+    assert _force(cap).exit_code == 0
+    [event] = json.loads((cap / "unseal-record.json").read_text())["events"]
+    [kept] = _kept_dirs(cap)
+    assert event["evidence_digests_kept_in"] == f"{kept.name}/evidence_digests.removed.yaml"
+    removed = (cap / event["evidence_digests_kept_in"]).read_bytes()
+    assert removed.startswith(b"evidence_digests:")
+    after = (cap / "capsule.yaml").read_bytes()
+    # What is kept is exactly what left the manifest; every other byte is unchanged.
+    assert removed in before
+    assert before.replace(removed, b"", 1) == after
+    assert yaml.safe_load(removed)["evidence_digests"] == yaml.safe_load(before)[
+        "evidence_digests"
+    ]
+
+
+def test_a_manifest_the_digests_cannot_be_cut_out_of_is_left_alone(
+    tmp_path: Path, home: Path
+) -> None:
+    """Flow style (JSON in capsule.yaml): refuse rather than rewrite the manifest."""
+    capsule = tmp_path / "flow"
+    written = corpus.write(capsule, corpus.files(), corpus.manifest())
+    (capsule / "capsule.yaml").write_text(json.dumps(written))
+    corpus.seal(capsule, written)
+    assert _verify(capsule)[0] == 0
+    before = _snapshot(capsule)
+    result = _force(capsule)
+    assert result.exit_code == 2, result.output
+    assert "evidence_digests" in result.output
+    assert _snapshot(capsule) == before
 
 
 def test_verify_says_unsealed_after_a_forced_redaction(cap: Path) -> None:
@@ -155,6 +193,7 @@ def test_verify_says_unsealed_after_a_forced_redaction(cap: Path) -> None:
         "  Reason: leaked key\n"
         "  Seal before removal: verified\n"
         f"  Old seal kept at: {event['seal_moved_to']}/ (not checked)\n"
+        f"  Removed evidence_digests kept in: {event['evidence_digests_kept_in']}\n"
         "  unseal-record.json is not signed: it says what was done and proves nothing.\n"
     )
 

@@ -3833,7 +3833,9 @@ This removes the seal and then redacts:
 
 - `.seal/` is renamed to `.seal.unsealed-<UTC time>/`; nothing is deleted.
 - `unseal-record.json` records who, when, why and where the old seal is. It is not signed.
-- `evidence_digests` is removed from `capsule.yaml`.
+- `evidence_digests` is removed from `capsule.yaml`; the removed block is kept byte for byte as
+  `.seal.unsealed-<UTC time>/evidence_digests.removed.yaml`, named in the record and by
+  `nova verify`. A manifest it cannot be cut out of cleanly is refused (exit `2`).
 - `nova verify` then exits `1` and reports the capsule as `UNSEALED`, with the record
   (`--json`: `"sealed": false, "unsealed": true`).
 - Deleting or purging the capsule still needs the sealed-capsule override.
