@@ -10708,18 +10708,31 @@ def create_app(
             )
             raise HTTPException(status_code=422, detail=f"invalid status {to_status!r}")
         args = {"incident_id": incident_id, "to_status": target.value}
+        expected: IncidentStatus | None = None
+        if body.get("from_status") is not None:
+            try:
+                expected = IncidentStatus(str(body["from_status"]).lower())
+            except ValueError:
+                _audit_incident(
+                    action="incident_transition", args=args, actor_fp=actor_fp,
+                    incident_id=incident_id, error="invalid from_status",
+                )
+                raise HTTPException(status_code=422, detail="invalid from_status")
         try:
             with IncidentStore() as store:
-                inc = store.get(incident_id)
-                from_status = inc.status.value
-                updated = store.save(inc.transitioned(target))
+                updated = store.transition(
+                    incident_id, target, expected=expected, actor=actor_fp
+                )
         except (IncidentNotFoundError, IncidentTransitionError) as exc:
-            # NovaFabric's own messages: an unknown id or a refused transition.
+            # A refusal, in NovaFabric's own words: an unknown id (404), or a move the
+            # incident's current state does not allow (409).
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
                 incident_id=incident_id, error=str(exc),
             )
-            return {"ok": False, "error": str(exc)}
+            if isinstance(exc, IncidentNotFoundError):
+                raise HTTPException(status_code=404, detail="no such incident")
+            raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:  # noqa: BLE001
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
@@ -10734,7 +10747,7 @@ def create_app(
             args=args,
             actor_fp=actor_fp,
             incident_id=incident_id,
-            prior={"status": from_status},
+            prior={"status": updated.history[-1].from_value},
             current={"status": updated.status.value},
         )
         return {"ok": True, "incident": _incident_view(updated)}

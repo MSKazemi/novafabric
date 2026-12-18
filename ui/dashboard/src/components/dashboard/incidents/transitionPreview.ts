@@ -24,7 +24,7 @@ export function transitionPreview(incident: IncidentView, to: IncidentTarget): T
   const path = `/api/incidents/${encodeURIComponent(incident.id)}/transition`;
   const shared = {
     change: `${incident.status} → ${to}`,
-    request: `POST ${path} {"to_status":"${to}"}`,
+    request: `POST ${path} {"to_status":"${to}","from_status":"${incident.status}"}`,
   };
   if (to === 'reported') {
     return {

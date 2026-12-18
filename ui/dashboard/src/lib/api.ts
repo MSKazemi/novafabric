@@ -1350,6 +1350,8 @@ export interface IncidentTransition {
   from_value: string | null;
   to_value: string;
   at: string;
+  /** Token fingerprint or `cli`; absent on older entries. */
+  actor?: string | null;
 }
 
 export interface IncidentView {
@@ -2597,8 +2599,9 @@ export const api = {
     postJson<{ ok: boolean; incident?: IncidentView; error?: string }>('/api/incidents', args),
   incidentGet: (id: string) =>
     request<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}`),
-  incidentTransition: (id: string, to_status: string) =>
-    postJson<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/transition`, { to_status }),
+  // from_status is the status on screen: the server refuses (409) if it has moved.
+  incidentTransition: (id: string, to_status: string, from_status: string) =>
+    postJson<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/transition`, { to_status, from_status }),
   incidentExport: (id: string, fmt: 'aim' | 'nis2' = 'aim') =>
     request<{ ok: boolean; format: string; report: Record<string, unknown>; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/export`, { fmt }),
 
