@@ -16,6 +16,7 @@ import {
   type StreamKey,
   type Verdict,
 } from './alignedComparison';
+import { REVEAL_CHUNK, collapseUnchanged } from './collapseRows';
 import PairDetail, { type StreamRecords } from './PairDetail';
 
 /**
@@ -28,6 +29,8 @@ import PairDetail, { type StreamRecords } from './PairDetail';
  * a field-by-field comparison of its two records beneath its row, with each
  * record as readable JSON on request (`PairDetail`); the first divergence is
  * announced when a comparison loads.
+ * Fourth slice: a long run of unchanged pairs collapses into one row with a button
+ * that reveals a bounded chunk (`collapseRows.ts`); differing pairs are never hidden.
  *
  * Read-only. The table is content-free: record ids, the engine's verdict flags
  * and tool names. Record content appears only in a pair's detail, and only
@@ -66,7 +69,7 @@ function RecordCell({ id, placeholder, status }: { id: string | null; placeholde
 }
 
 function StreamTable({
-  stream, rows, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail,
+  stream, rows, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, revealed, onReveal,
 }: {
   stream: StreamKey;
   rows: AlignedRow[];
@@ -82,8 +85,18 @@ function StreamTable({
   /** The row whose field detail is open beneath it, if any. */
   expandedKey: string | null;
   renderDetail: (row: AlignedRow) => ReactNode;
+  /** Per gap id, how many of its leading unchanged pairs are opened (long traces). */
+  revealed: Record<string, number>;
+  onReveal: (gapId: string) => void;
 }) {
-  const shown = onlyDifferences ? rows.filter(r => r.verdict !== 'unchanged') : rows;
+  // A long run of unchanged pairs is one gap row; changed, added and removed pairs
+  // are always rows. "Show only differences" lists no unchanged pair, so no gaps.
+  const shown = useMemo(
+    () => (onlyDifferences
+      ? rows.filter(r => r.verdict !== 'unchanged').map(row => ({ kind: 'row' as const, row }))
+      : collapseUnchanged(rows, revealed)),
+    [rows, onlyDifferences, revealed],
+  );
   const counts = { changed: 0, added: 0, removed: 0, unchanged: 0 } as Record<Verdict, number>;
   for (const r of rows) counts[r.verdict] += 1;
   return (
@@ -114,7 +127,25 @@ function StreamTable({
               </td>
             </tr>
           )}
-          {shown.map(row => {
+          {shown.map(item => {
+            if (item.kind === 'gap') {
+              const next = Math.min(REVEAL_CHUNK, item.count);
+              return (
+                <tr key={item.id} data-gap={item.id}>
+                  <td colSpan={stream === 'tool_calls' ? 6 : 5} className="border-t border-[var(--color-border)] py-1.5 text-[var(--color-text-muted)]">
+                    <button
+                      type="button"
+                      onClick={() => onReveal(item.id)}
+                      className="rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
+                    >
+                      {`Show ${next} of ${item.count} hidden unchanged pairs (#${item.from} to #${item.to})`}
+                    </button>
+                    <span className="ml-2 text-[11px]">Unchanged pairs the server found equal; hidden to keep a long trace fast.</span>
+                  </td>
+                </tr>
+              );
+            }
+            const row = item.row;
             const differs = row.verdict !== 'unchanged';
             const expanded = differs && canExpand && expandedKey === row.key;
             const detail = expanded ? renderDetail(row) : null;
@@ -255,12 +286,18 @@ export default function AlignedDiffView({
     [comparison],
   );
   const [cursor, setCursor] = useState(-1);
+  // Opened parts of long unchanged runs, per stream-scoped gap id; a new comparison starts closed.
+  const [revealed, setRevealed] = useState<Record<string, number>>({});
+  const onReveal = useCallback((gapId: string) => {
+    setRevealed(r => ({ ...r, [gapId]: (r[gapId] ?? 0) + REVEAL_CHUNK }));
+  }, []);
   const [announcement, setAnnouncement] = useState('');
   // The differing row whose field detail is open: the first divergence on load.
   const [expandedKey, setExpandedKey] = useState<string | null>(targetKey);
   const detailEnabled = recordsA !== undefined || recordsB !== undefined;
   useEffect(() => {
     setCursor(-1);
+    setRevealed({});
     setExpandedKey(targetKey);
     // Say where the runs first diverge as soon as a comparison loads.
     setAnnouncement(fd.kind === 'found' ? announceDivergence(fd.detail) : '');
@@ -441,8 +478,8 @@ export default function AlignedDiffView({
         )}
       </div>
 
-      <StreamTable stream="model_calls" rows={comparison.rows.model_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} />
-      <StreamTable stream="tool_calls" rows={comparison.rows.tool_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} />
+      <StreamTable stream="model_calls" rows={comparison.rows.model_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} revealed={revealed} onReveal={onReveal} />
+      <StreamTable stream="tool_calls" rows={comparison.rows.tool_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} revealed={revealed} onReveal={onReveal} />
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />
     </section>

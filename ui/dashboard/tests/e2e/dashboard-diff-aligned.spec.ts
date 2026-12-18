@@ -75,3 +75,42 @@ test('an older server without first_divergence shows "not derivable", never iden
   await expect(view.getByText('The runs differ.')).toBeVisible();
   await expect(view.getByText(/No differences/)).toHaveCount(0);
 });
+
+test('a 5,000-pair trace mounts a few rows, hides unchanged runs openly and keeps every difference reachable', async ({ page }) => {
+  const total = 5000;
+  const pairs = Array.from({ length: total }, (_, i) => {
+    const id = `MC-${i}`;
+    if (i === 2) return { changed: true, response_changed: true, model_call_id_a: id, model_call_id_b: id };
+    if (i === 2500) return { added: true, model_call_id_b: id };
+    if (i === total - 1) return { removed: true, model_call_id_a: id };
+    return { changed: false, model_call_id_a: id, model_call_id_b: id };
+  });
+  const body = {
+    ...DIFF,
+    report: { ...DIFF.report, model_call_pairs: pairs, tool_call_pairs: [] },
+    summary: { changed: 1, added: 1, removed: 1 },
+  };
+  await mockApi(page, { '/api/diff': { body } });
+  await gotoDashboard(page, 'run_a=run-001&run_b=run-002');
+
+  const view = page.getByTestId('aligned-diff');
+  const models = view.getByRole('table', { name: /Model calls/ });
+  // The caption counts every pair; only a handful of rows are mounted.
+  await expect(models.getByText(/5000 aligned pairs: 1 changed, 1 added, 1 removed, 4997 unchanged/)).toBeVisible();
+  expect(await models.locator('tbody tr[data-verdict]').count()).toBeLessThan(20);
+  await expect(models.locator('tr[aria-current="step"]')).toContainText('MC-2');
+
+  // The hidden runs say what they hide, and a click opens a bounded chunk.
+  const gap = models.getByRole('button', { name: /hidden unchanged pairs \(#3 to #2499\)/ });
+  await expect(gap).toBeVisible();
+  const before = await models.locator('tbody tr[data-verdict]').count();
+  await gap.click();
+  expect(await models.locator('tbody tr[data-verdict]').count()).toBe(before + 200);
+
+  // Next difference still reaches all three, including the one after a hidden run.
+  const next = view.getByRole('button', { name: 'Next difference' });
+  await next.click();
+  await next.click();
+  await next.click();
+  await expect(models.locator('tr[data-verdict="removed"]')).toBeFocused();
+});
