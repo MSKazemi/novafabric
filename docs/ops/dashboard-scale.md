@@ -143,8 +143,16 @@ pair changed. It fails on mounted elements and on keyboard reach, never on timin
   growth over tab switches; the explorer draws at most 240 nodes and states the 10,000 total.
   Its element and heap budgets are about 25% above one measured run (3,860 elements, 9.3 MB heap). INP, frame rate
   and a 100,000-node store stay NOT_RUN.
+- **No request outside the app's origin** *(experimental, in the Chromium gate; written, not yet
+  run in CI at the time of writing)* — `tests/e2e/network-requests.spec.ts` records every request the
+  page makes while it boots, opens each of the 30 tabs, and pages a 100,000-run Runs list (mocked
+  server), and fails on any request that is not same-origin or `data:`/`blob:`. A control request to
+  another origin must be counted and is blocked, so the check cannot pass by counting nothing.
+  Request and API-call counts are attached to each test, with no budget until a baseline exists.
+  This checks the browser side only; it does not measure a real server.
 - **Interaction timing** *(NOT_RUN, not gated)* — INP, long tasks, frame rate, network
-  bytes and graph rendering at 1,000 or more nodes are not measured.
+  bytes (the sizes of responses; request counts are reported, not budgeted) and graph rendering at
+  1,000 or more nodes are not measured.
 - **Postgres tier** — the `/v0` API's keyset path is exercised by the existing
   `postgres-scale` nightly job; this gate is deliberately SQLite-only to prove
   the *local-first* tier holds at 100K rows.
