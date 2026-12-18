@@ -39,7 +39,11 @@ from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, attach_stream_info
-from novafabric.capture.hooks._stream_body import STREAM_BODY_EXT, BodySignature
+from novafabric.capture.hooks._stream_body import (
+    PADDING_FIELD,
+    STREAM_BODY_EXT,
+    BodySignature,
+)
 from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     parse_tool_arguments,
@@ -100,7 +104,6 @@ _STOP_TO_CANONICAL: dict[str, str] = {
 _REQUEST_EXTRAS = ("system", "toolConfig", "additionalModelRequestFields")
 #: Bedrock's anti-side-channel padding field on stream event payloads: random
 #: characters, never recorded.
-_PADDING = "p"
 
 
 def _path(url: str) -> str:
@@ -189,7 +192,7 @@ def canonical_stop(raw: Any) -> str | None:
 
 def _without_padding(payload: Any) -> Any:
     if isinstance(payload, dict):
-        return {k: v for k, v in payload.items() if k != _PADDING}
+        return {k: v for k, v in payload.items() if k != PADDING_FIELD}
     return payload
 
 

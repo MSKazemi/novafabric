@@ -1192,9 +1192,14 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
     if other_bytes:
         notes.append(
             f"{other_bytes} served Ollama or Bedrock stream(s) could not be rebuilt byte for "
-            "byte from what was recorded (for example a field replay does not serve, or "
-            "Bedrock's random padding), so re-recording may not help"
+            "byte from what was recorded (for example a field replay does not serve), so "
+            "re-recording may not help"
         )
+    scope = "checks where each stream was cut and how it was laid out, not the values in it"
+    if any(str(ev.get("queue")).startswith("aws.bedrock")
+           for ev in events if ev.get("event") == "stream_served"):
+        scope += " (Bedrock's random padding field is ignored)"
+    notes.append(scope)
     uncompared = unrecorded or too_long or other_chunks or other_bytes
     equal = False if differing else None if uncompared else True
     return FidelityCheck(

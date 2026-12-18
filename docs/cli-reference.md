@@ -1695,8 +1695,9 @@ Anthropic Messages): a difference makes the verdict `diverged`. A chunk or block
 replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
 an extra delta field) makes it `not_compared`. Not checked: the values of other fields
 of a chunk (ids, timestamps, usage counts). Ollama and Bedrock streams are compared as
-bytes: one replay cannot rebuild byte for byte is `not_compared`, which is the case for
-AWS's own `ConverseStream` answers (random padding in every event).
+bytes, apart from the random padding field of Bedrock events: one replay cannot rebuild is
+`not_compared`. The check covers where a stream was cut and how it was laid out, not the
+values in it.
 A capsule captured by an earlier version did not record the pieces, so replaying a
 streamed call from it reads `not_compared` (`--require-faithful` exits `4`); capture the
 run again to compare it. A stream of more than 20000 fragments (one fragment is one

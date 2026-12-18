@@ -12,5 +12,8 @@ section: Fixed
   replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
   an extra delta field such as `refusal`) reads `not_compared`, never `faithful`.
   Ollama and Bedrock streams are compared as bytes, through a digest that holds no content:
-  one replay cannot rebuild byte for byte reads `not_compared`. That includes AWS's own
-  `ConverseStream` answers, whose events carry random padding capture does not keep.
+  one replay cannot rebuild byte for byte reads `not_compared`. Bedrock's random padding
+  field is ignored on both sides. **Capsules recorded before this change hold no such
+  digest or chunk kinds: their streamed calls now read `not_compared`; record them again to
+  compare.** The check covers where a stream was cut and how it was laid out, not the
+  values in it, and its note says so.

@@ -18,7 +18,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from novafabric.capture.hooks._aws_eventstream import encode_message
+from novafabric.capture.hooks._aws_eventstream import Decoder, encode_message
 from novafabric.cli.main import app
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
@@ -110,8 +110,10 @@ def _bedrock_body(written: str) -> bytes:
     ]
     frames = []
     for event_type, payload in events:
-        if written == "padded":
+        if written.startswith("padded"):
             payload = {**payload, "p": "abcdefgh"}
+        if written == "padded-extra" and event_type == "contentBlockDelta":
+            payload = {**payload, "q": 1}  # replay rebuilds deltas, without it
         separators = (", ", ": ") if written == "spaced" else (",", ":")
         frames.append(encode_message(
             [(":event-type", event_type), (":content-type", "application/json"),
@@ -196,6 +198,14 @@ def _record(capsule: Path) -> dict[str, Any]:
     return record
 
 
+#: The note says what the check covers, whatever its result.
+SCOPE = "not the values in it"
+
+
+def _payloads(body: bytes) -> list[dict[str, Any]]:
+    return [json.loads(message.payload) for message in Decoder().feed(body)]
+
+
 # ── Ollama ───────────────────────────────────────────────────────────────────
 
 
@@ -214,6 +224,8 @@ def test_an_ollama_stream_is_served_byte_for_byte(
     assert server.hits == 1, "the replay reached the server"
     assert paths["body"].read_bytes() == server.body
     assert check["equal"] is True, check
+    assert SCOPE in check["note"], check
+    assert "padding" not in check["note"], check
     assert fidelity["verdict"] == "faithful", fidelity
 
 
@@ -228,6 +240,7 @@ def test_an_ollama_line_replay_cannot_rebuild_is_not_compared(
     assert server.hits == 1, "the replay reached the server"
     assert check["equal"] is None, check
     assert "byte for byte" in check["note"]
+    assert SCOPE in check["note"], check
     assert fidelity["verdict"] == "not_compared", fidelity
 
 
@@ -263,9 +276,10 @@ def test_the_body_signature_holds_no_content(
 
 
 @pytest.mark.parametrize(
-    ("written", "equal"), [("compact", True), ("spaced", True), ("padded", None)]
+    ("written", "equal"),
+    [("compact", True), ("spaced", True), ("padded", True), ("padded-extra", None)],
 )
-def test_a_bedrock_stream_is_the_recorded_bytes_or_not_compared(
+def test_a_bedrock_stream_is_compared_apart_from_its_padding(
     paths: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _BytesServer,
     written: str, equal: bool | None,
 ) -> None:
@@ -278,10 +292,19 @@ def test_a_bedrock_stream_is_the_recorded_bytes_or_not_compared(
     server.content_type = "application/vnd.amazon.eventstream"
     capsule = _capture(paths, BEDROCK_AGENT)
     served = served_response("aws.bedrock.converse_stream", _record(capsule))
-    assert (served.body == server.body) is (equal is True)
+    if written in ("compact", "spaced"):
+        assert served.body == server.body
+    elif written == "padded":
+        assert served.body != server.body
+        assert _payloads(served.body) == [
+            {k: v for k, v in payload.items() if k != "p"}
+            for payload in _payloads(server.body)
+        ]
 
     fidelity, check = _replay(paths, capsule)
 
     assert server.hits == 1, "the replay reached the server"
     assert check["equal"] is equal, check
+    assert SCOPE in check["note"], check
+    assert "padding" in check["note"], check
     assert fidelity["verdict"] == ("faithful" if equal else "not_compared"), fidelity

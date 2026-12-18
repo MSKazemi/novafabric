@@ -24,6 +24,8 @@ from typing import Any
 from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 
 STREAM_BODY_EXT = "io.novafabric.stream_body"
+#: The random padding field of a Bedrock event payload: noise, neither kept nor signed.
+PADDING_FIELD = "p"
 
 #: Style name to ``json.dumps`` separators, ``ensure_ascii`` and whether ``<``,
 #: ``>``, ``&`` and the two Unicode line separators are escaped, as Go writes them.
@@ -79,13 +81,16 @@ class BodySignature:
         self._failed = False
         self._line = bytearray()
 
-    def frame(self, head: str, payload: bytes) -> None:
-        """One NDJSON line (*head*: its terminator) or event frame (its headers)."""
+    def frame(self, head: str, payload: bytes, *, padding: str | None = None) -> None:
+        """One NDJSON line (*head*: its terminator) or event frame (its headers); the
+        *padding* field takes part in the style check but not in the digest."""
         if self._failed:
             return
         try:
             value = json.loads(payload)
             self._styles = [s for s in self._styles if encode_json(value, s) == payload]
+            if padding is not None and isinstance(value, dict):
+                value = {k: v for k, v in value.items() if k != padding}
             signed = json.dumps([head, _skeleton(value)]).encode("utf-8")
         except (ValueError, RecursionError):
             self._failed = True
@@ -109,7 +114,7 @@ class BodySignature:
         """One decoded event-stream frame."""
         headers = [[name, value if isinstance(value, str) else repr(value)]
                    for name, value in message.headers.items()]
-        self.frame(json.dumps(headers), message.payload)
+        self.frame(json.dumps(headers), message.payload, padding=PADDING_FIELD)
 
     def value(self) -> dict[str, str] | None:
         """The signature, or ``None`` when some frame cannot be rebuilt. Ends the body."""

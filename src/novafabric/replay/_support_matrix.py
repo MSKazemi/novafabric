@@ -552,7 +552,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         streaming=(
             "`ConverseStream`: the recorded events re-encoded as an AWS event stream; an "
             "abandoned stream is flagged `stream_complete: false` and served as delivered; "
-            "`stream_bytes` says whether byte for byte (not for AWS's padded events)"
+            "`stream_bytes` says whether byte for byte, apart from AWS's random padding"
         ),
         asynchronous="— (boto3 is sync; aiobotocore over aiohttp is not served)",
         status="experimental",
