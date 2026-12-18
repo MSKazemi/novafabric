@@ -56,6 +56,61 @@ nova serve --experimental --db-path /tmp/scale-registry.db
 For correctness at volume rather than latency (real capsules written through the SDK, then
 checked against a seeded plan), see [Synthetic workload and verification oracle](synthetic-workload.md).
 
+## Diff of two long runs (measured, not a latency gate)
+
+**Status:** works today; the numbers are one measurement each, not a promise.
+
+How to repeat it:
+
+```bash
+# Engine, GET /api/diff and GET /api/runs/{id}, in a temporary directory
+python scripts/bench_diff_scale.py --calls 100000 --shape sparse   # or loop, churn
+# The Diff tab in Chromium against a mocked server (from ui/dashboard, after `npm run build`)
+NOVA_DIFF_SCALE_CALLS=100000 npx playwright test -c playwright.gates.config.ts diff-scale.spec.ts
+```
+
+Machine for the numbers below: a laptop (AMD Ryzen 5 PRO 4650U, 12 threads, 30 GB, Linux
+x86-64) that was running other work at the time (load 3 to 9), CPython 3.12, Node 24, Playwright
+headless Chromium, 2026-12-18. "Calls" means model calls **and** tool calls per run; records are
+small, so these show growth with the number of calls, not with the size of their content.
+
+**Server** (in-process, so without network time):
+
+| Calls per run | Shape | Diff engine | `GET /api/diff` | Response | `GET /api/runs/{id}` | Peak memory |
+|---|---|---|---|---|---|---|
+| 10,000 | sparse | 0.9 s | 1.1 s | 9 MB | 0.3 s (4 MB) | 186 MB |
+| 100,000 | sparse | 10.0 s | 10.2 s | 95 MB | 2.6 s (36 MB) | 1.0 GB |
+| 100,000 | loop | 9.7 s | 10.7 s | 94 MB | 2.6 s (36 MB) | 1.1 GB |
+| 100,000 | churn | 11.6 s | 13.1 s | 95 MB | 2.8 s (37 MB) | 1.0 GB |
+
+`churn` (no tool call has the same arguments in both runs) used to cost the square of the number
+of calls when both runs called the same tools in the same order: 5.1 s at 10,000, 19 s at 20,000,
+97 s at 40,000 (100,000 was not run; about 10 minutes by that growth). The engine now takes the
+equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
+tool sequences differ by even one call.
+
+**Browser** (the Diff tab, responses mocked; one pair in 100 changed unless said):
+
+| Calls per run | Mounted elements | JS heap | Render after the responses | Longest task | One "Next difference" |
+|---|---|---|---|---|---|
+| 10,000, before | 95,549 | 77 MB | 0.44 s | 292 ms | 87 ms |
+| 10,000, now | 6,451 | 17 MB | 0.25 s | 86 ms | 53 ms |
+| 100,000, before | 941,549 | 752 MB | 3.0 s | 2.3 s | 1,016 ms |
+| 100,000, now | 36,153 | 130 MB | 1.4 s | 843 ms | 207 ms |
+| 10,000, every pair changed | 234,024 | 240 MB | 0.87 s | 702 ms | 1,257 ms |
+
+The Console programme's candidate target is an interaction within 200 ms. It is met at 10,000
+calls with few changes, **missed slightly at 100,000** (207 ms) and **missed by far when nearly every
+pair changed**, because the aligned table mounts every differing pair. Interaction to Next Paint
+(INP) itself, frame rate and a 100,000-call trace with every pair changed are NOT_RUN.
+
+**Choosing runs on a 100,000-run store:** the Diff tab loads one page (the newest 100 runs), mounts
+about 300 elements and answers a keystroke in the run field in 14 ms. An older run is not offered by
+the picker; type or paste its id.
+
+`tests/e2e/diff-scale.spec.ts` runs in the Chromium gate at 10,000 calls and fails on mounted
+elements only; timings are printed, never asserted.
+
 ## What the gate does NOT cover (honest limits)
 
 - **Network + browser rendering** — TestClient is in-process; wire latency and

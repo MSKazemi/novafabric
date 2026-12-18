@@ -298,6 +298,48 @@ function InterventionPane() {
   );
 }
 
+/** A pair list longer than this names its differing pairs only, this many at a time (#270). */
+const DIFF_LIST_CHUNK = 200;
+
+/**
+ * One stream's pairs, bounded so a long run does not mount one element tree per
+ * call. A short list is shown in full. A long one lists the differing pairs in
+ * order, a chunk at a time, and says how many unchanged pairs it leaves out.
+ */
+function BoundedPairList<T>({ pairs, differs, className, renderPair }: {
+  pairs: T[];
+  differs: (pair: T) => boolean;
+  className: string;
+  renderPair: (pair: T, i: number) => React.ReactNode;
+}) {
+  const [limit, setLimit] = useState(DIFF_LIST_CHUNK);
+  const listed = pairs.length > DIFF_LIST_CHUNK ? pairs.filter(differs) : pairs;
+  const shown = listed.slice(0, limit);
+  const omitted = pairs.length - listed.length;
+  const left = listed.length - shown.length;
+  return (
+    <>
+      {omitted > 0 && (
+        <p className="text-xs text-[var(--color-text-muted)] mb-2">
+          {omitted === 1
+            ? '1 unchanged pair is not listed here; the counts above include it.'
+            : `${omitted} unchanged pairs are not listed here; the counts above include them.`}
+        </p>
+      )}
+      <ul className={className}>{shown.map(renderPair)}</ul>
+      {left > 0 && (
+        <button
+          type="button"
+          onClick={() => setLimit(n => n + DIFF_LIST_CHUNK)}
+          className="mt-2 rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-sunken)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
+        >
+          {`Show ${Math.min(DIFF_LIST_CHUNK, left)} more (${shown.length} of ${listed.length} differing pairs shown)`}
+        </button>
+      )}
+    </>
+  );
+}
+
 export function DiffSection({ report }: { report?: DiffReport } = {}) {
   const d = report ?? fixtureDiffReport;
   return (
@@ -353,8 +395,12 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
           <p className="text-xs text-[var(--color-text-muted)] mb-3">
             {d.sections.model_calls.aligned} aligned / {d.sections.model_calls.changed} changed / {d.sections.model_calls.added} added / {d.sections.model_calls.removed} removed
           </p>
-          <ul className="space-y-3">
-            {d.sections.model_calls.pairs.map((pair) => (
+          <BoundedPairList
+            key={`${d.run_a_id}:${d.run_b_id}`}
+            pairs={d.sections.model_calls.pairs}
+            differs={pair => pair.changes.length > 0}
+            className="space-y-3"
+            renderPair={(pair) => (
               <li key={pair.index} className="rounded border border-[var(--color-border)] p-3 bg-[var(--color-bg-raised)]">
                 <header className="flex items-center justify-between text-xs mb-2">
                   <code className="text-[var(--color-text)] font-mono">model_call[{pair.index}]</code>
@@ -393,8 +439,8 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
                   </ul>
                 )}
               </li>
-            ))}
-          </ul>
+            )}
+          />
         </DiffPanel>
 
         <DiffPanel title="Tool calls" change_count={(d.sections.tool_calls.changed ?? 0) + (d.sections.tool_calls.added ?? 0) + (d.sections.tool_calls.removed ?? 0)}>
@@ -405,8 +451,12 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
               <p className="text-xs text-[var(--color-text-muted)] mb-3">
                 {d.sections.tool_calls.aligned} aligned / {d.sections.tool_calls.changed ?? 0} changed / {d.sections.tool_calls.added ?? 0} added / {d.sections.tool_calls.removed ?? 0} removed
               </p>
-              <ul className="space-y-1.5">
-                {d.sections.tool_calls.pairs.map((p, i) => {
+              <BoundedPairList
+                key={`${d.run_a_id}:${d.run_b_id}`}
+                pairs={d.sections.tool_calls.pairs}
+                differs={p => Boolean(p.changed || p.added || p.removed || p.result_changed)}
+                className="space-y-1.5"
+                renderPair={(p, i) => {
                   // `changed` also covers a change of arguments or status alone.
                   const changed = p.changed || p.result_changed;
                   const tone = p.added ? 'success' : p.removed ? 'failure' : changed ? 'pending' : 'muted';
@@ -442,8 +492,8 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
                       {p.tool_call_id_a && <code className="text-[var(--color-text-faint)] text-[10px] shrink-0 hidden sm:block">{p.tool_call_id_a.slice(0, 10)}</code>}
                     </li>
                   );
-                })}
-              </ul>
+                }}
+              />
             </>
           )}
         </DiffPanel>
