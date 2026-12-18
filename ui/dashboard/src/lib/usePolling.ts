@@ -19,15 +19,15 @@ export function pollDeadlineMs(intervalMs: number): number {
 }
 
 /**
- * Visibility- and network-aware polling.
+ * Visibility-aware polling.
  *
  * Calls `fn` every `intervalMs`, but:
  *
  * - PAUSES while the browser tab is hidden (Page Visibility API) and fires `fn`
  *   immediately when the tab becomes visible again, so background tabs do not
  *   hammer the server with full-table queries;
- * - PAUSES while the browser reports no network (`navigator.onLine === false`)
- *   and fires immediately on its `online` event;
+ * - ignores `navigator.onLine`, which is false on a machine with only loopback
+ *   while the server is reachable; the `online` event refreshes at once;
  * - when `fn` returns a promise, waits for it before scheduling the next call
  *   (never two calls in flight), and after a REJECTED promise backs off with
  *   capped, jittered exponential delays (`nextPollDelay`), resetting to the
@@ -58,8 +58,7 @@ export function usePolling(
     let disposed = false;
 
     const hidden = () => typeof document !== 'undefined' && document.hidden;
-    const offline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
-    const canRun = () => !hidden() && !offline();
+    const canRun = () => !hidden();
 
     const clear = () => {
       if (timer != null) {
@@ -70,7 +69,7 @@ export function usePolling(
 
     const schedule = () => {
       clear();
-      if (disposed || !canRun()) return; // resumed by visibilitychange / online
+      if (disposed || !canRun()) return; // resumed by visibilitychange
       timer = setTimeout(tick, nextPollDelay(failures, intervalMs, randomRef.current));
     };
 
@@ -119,7 +118,6 @@ export function usePolling(
       if (hidden()) clear();
       else resumeNow();
     };
-    const onOffline = () => clear();
 
     schedule();
     if (typeof document !== 'undefined') {
@@ -127,7 +125,6 @@ export function usePolling(
     }
     if (typeof window !== 'undefined') {
       window.addEventListener('online', resumeNow);
-      window.addEventListener('offline', onOffline);
     }
 
     return () => {
@@ -138,7 +135,6 @@ export function usePolling(
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', resumeNow);
-        window.removeEventListener('offline', onOffline);
       }
     };
   }, [intervalMs, enabled]);

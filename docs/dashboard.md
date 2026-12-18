@@ -2032,7 +2032,7 @@ grow only when you press **Load more**, and both stop at a display limit (below)
 | `live` | The stream is open and the list has been loaded since the last gap. New runs appear automatically. |
 | `reconnecting…` · `last updated 2 min ago` | The stream dropped. The dashboard is retrying; the list is not updating meanwhile. |
 | `reconnected — refreshing…` | The stream is back and the list is reloading (see below). Not yet current. |
-| `offline — showing data from HH:MM` | The browser reports no network, or the stream has been down for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
+| `offline — showing data from HH:MM` | The server has not answered the stream for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
 | `update failed — showing data from HH:MM` | Reloading the list failed while the stream was open. Press **↻ refresh** to retry. |
 | `Access refused (…)` in place of the list | The server refused a reload, a **Load more** page or the live stream's handshake with HTTP 403. The runs listed so far are **cleared**: the list and this header are replaced by the refusal, the server's reason and a **Retry** button. The stream keeps reconnecting with backoff; its next open reloads the list, and any successful load restores it. |
 | `Loading runs failed (…)` above the list | A reload or a **Load more** page failed (not a refusal). The runs already listed stay; the line goes away when a reload or a retried page answers. |
@@ -2062,8 +2062,9 @@ Reconnects use capped exponential backoff with jitter: 1 s, 2 s, 4 s, … up to
 reconnect at the same moment. The backoff resets only after a connection has
 stayed up for 10 s or delivered a run, so a server that accepts and drops at once
 cannot cause a reconnect loop, and at most one connection is open per list.
-While the browser reports it is offline no attempt is made; the next one follows
-its `online` event. While the browser tab is hidden no reconnect attempt is made
+The browser's own offline flag is not used: it is set on a machine with only
+loopback, where `nova serve` is reachable. Only failed requests to the server
+count; a returning network merely brings the next retry forward. While the browser tab is hidden no reconnect attempt is made
 either (an open connection stays open); the next attempt follows within about a
 second of the tab becoming visible again. The server holds at most 64 undelivered
 runs per connection. A client that falls further behind (a burst of captures, a
@@ -2083,8 +2084,8 @@ or reload, and until a load succeeds, runs that stream still pushes are dropped
 rather than shown under the refusal.
 
 **Polled panels.** Polling (shared `usePolling` hook) pauses while the browser
-tab is hidden or the browser reports it is offline, and refreshes at once when
-the tab is visible or the network is back. A refresh that returns a promise is
+tab is hidden, and refreshes at once when the tab is visible or the network is
+back. It does not pause when the browser reports no network. A refresh that returns a promise is
 awaited before the next one is scheduled, so a slow server never has two
 requests from the same panel in flight; a refresh still unanswered after the
 poll interval (at least 30 s) counts as failed, so a request that never answers
@@ -2106,7 +2107,6 @@ button (it refreshes every 15 s):
 | `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
 | `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
-| `offline — showing data from HH:MM` | The browser reports no network. Refreshing resumes when it is back. |
 | `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 instead ends the session and returns to the connect screen. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 

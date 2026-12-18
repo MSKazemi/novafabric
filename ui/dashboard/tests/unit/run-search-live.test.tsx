@@ -38,7 +38,7 @@ const page = (ids: string[], cursor: string | null = null, total = ids.length) =
 const ids = (n: number, p: string) => Array.from({ length: n }, (_, i) => `${p}${i}`);
 const props = { search: '', statusFilter: 'all' as const, since: '', until: '', refreshTick: 0 };
 const status = (connected: boolean, reconnected = false): RunStreamStatus => ({
-  connected, reconnected, attempt: 0, retryInMs: null, waitingForNetwork: false,
+  connected, reconnected, attempt: 0, retryInMs: null,
 });
 
 describe('useRunSearch live list', () => {

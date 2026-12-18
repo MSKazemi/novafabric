@@ -3,13 +3,13 @@
  * (which covers the pushed `/api/runs/stream` list).
  *
  * A polled panel is only current while its last refresh succeeded recently.
- * When a refresh fails, the browser goes offline, the user pauses
- * auto-refresh, or the tab was in the background (polling pauses there), the
- * panel keeps showing the last good data — and this module makes it say so:
+ * When a refresh fails, the user pauses auto-refresh, or the tab was in the
+ * background (polling pauses there), the panel keeps showing the last good
+ * data — and this module makes it say so:
  *
  *   live · loading… · refreshing… · paused — showing data from HH:MM ·
- *   update failed — showing data from HH:MM · offline — showing data from HH:MM ·
- *   not updated since HH:MM · access refused — nothing shown
+ *   update failed — showing data from HH:MM · not updated since HH:MM ·
+ *   access refused — nothing shown
  *
  * The one exception to "keep the last good data" is a refusal (HTTP 403): the
  * token may no longer read this panel, so what it showed is dropped, not kept.
@@ -41,8 +41,6 @@ export interface PollTracker {
   inFlight: boolean;
   /** Auto-refresh is switched off by the user. */
   paused: boolean;
-  /** The browser reports no network (`navigator.onLine === false`). */
-  browserOffline: boolean;
   /**
    * The last refresh was refused (HTTP 403): the data held before was dropped.
    * Cleared by the next attempt that ends any other way (success or another
@@ -57,9 +55,7 @@ export type PollEvent =
   | { type: 'poll-failed'; at: number }
   | { type: 'poll-refused'; at: number }
   | { type: 'paused' }
-  | { type: 'resumed' }
-  | { type: 'browser-offline' }
-  | { type: 'browser-online' };
+  | { type: 'resumed' };
 
 export type PollPhase =
   | 'connecting'
@@ -67,7 +63,6 @@ export type PollPhase =
   | 'refreshing'
   | 'paused'
   | 'retrying'
-  | 'offline'
   | 'stale'
   | 'refused';
 
@@ -76,7 +71,6 @@ export const INITIAL_POLL_TRACKER: PollTracker = {
   failures: 0,
   inFlight: false,
   paused: false,
-  browserOffline: false,
   refused: false,
 };
 
@@ -97,10 +91,6 @@ export function reducePoll(s: PollTracker, e: PollEvent): PollTracker {
       return s.paused ? s : { ...s, paused: true };
     case 'resumed':
       return s.paused ? { ...s, paused: false } : s;
-    case 'browser-offline':
-      return s.browserOffline ? s : { ...s, browserOffline: true };
-    case 'browser-online':
-      return s.browserOffline ? { ...s, browserOffline: false } : s;
     default:
       return s;
   }
@@ -112,7 +102,6 @@ export function staleAfterMs(intervalMs: number): number {
 }
 
 export function pollPhase(s: PollTracker, now: number, intervalMs: number): PollPhase {
-  if (s.browserOffline) return 'offline';
   if (s.refused) return 'refused';
   if (s.paused) return s.lastSuccessAt === null && s.inFlight ? 'connecting' : 'paused';
   if (s.failures > 0) return 'retrying';
@@ -191,13 +180,6 @@ export function describePollFreshness(
         detail: updated,
         tone: 'bad',
         title: 'The last refresh failed. Retrying with growing delays; the data shown is not current.',
-      };
-    case 'offline':
-      return {
-        label: `offline — ${from}`,
-        detail: updated,
-        tone: 'bad',
-        title: 'The browser reports no network. Refreshing resumes when it is back; the data shown is not current.',
       };
     case 'stale':
       return {
