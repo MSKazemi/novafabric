@@ -8,6 +8,6 @@ section: Fixed
   was cut and how argument strings were written (no content), and the new `stream_bytes`
   fidelity check compares content and tool-call argument strings, piece by piece, for OpenAI
   Chat Completions, the Responses API and Anthropic Messages (a difference reads `diverged`).
-  Not checked: chunks without such a string (a role-only first chunk, for example) and their
-  other fields; Anthropic `thinking`, signature and citation content; and Ollama and Bedrock
-  streams (boundaries are kept where recorded, the bytes are encoded again).
+  A chunk or block without such a string is compared too, by field and type name: one that
+  replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
+  an extra delta field such as `refusal`) reads `not_compared`, never `faithful`.

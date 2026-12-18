@@ -135,6 +135,12 @@ def _sse_responses(arguments: list[str]) -> list[dict[str, Any]]:
          "content_index": 0, "delta": piece, "logprobs": []}
         for piece in TEXT
     ]
+    events += [
+        {"type": "response.output_text.done", "item_id": "msg_1", "output_index": 0,
+         "content_index": 0, "text": text, "logprobs": []},
+        {"type": "response.content_part.done", "item_id": "msg_1", "output_index": 0,
+         "content_index": 0, "part": {"type": "output_text", "text": text, "annotations": []}},
+    ]
     events.append({"type": "response.output_item.done", "output_index": 0, "item": message})
     events.append({"type": "response.output_item.added", "output_index": 1,
                    "item": {**call, "arguments": ""}})
@@ -143,6 +149,8 @@ def _sse_responses(arguments: list[str]) -> list[dict[str, Any]]:
          "output_index": 1, "delta": piece}
         for piece in arguments
     ]
+    events.append({"type": "response.function_call_arguments.done", "item_id": "fc_1",
+                   "output_index": 1, "name": "get_weather", "arguments": args})
     events.append({"type": "response.output_item.done", "output_index": 1, "item": call})
     events.append({"type": "response.completed", "response": response})
     return [{**e, "sequence_number": i} for i, e in enumerate(events)]
@@ -348,16 +356,21 @@ def test_past_the_fragment_limit_the_record_says_the_cuts_were_dropped(monkeypat
 def _anthropic_record(partials: list[str], texts: list[str]) -> dict[str, Any]:
     """The record capture writes for a Messages stream of one text and one tool block."""
     accumulator = AnthropicStreamAccumulator()
+    accumulator.add({"type": "message_start", "message": {"id": "m1", "model": "m"}})
     accumulator.add({"type": "content_block_start", "index": 0,
                      "content_block": {"type": "text", "text": ""}})
     for text in texts:
         accumulator.add({"type": "content_block_delta", "index": 0,
                          "delta": {"type": "text_delta", "text": text}})
+    accumulator.add({"type": "content_block_stop", "index": 0})
     accumulator.add({"type": "content_block_start", "index": 1, "content_block": {
         "type": "tool_use", "id": "t1", "name": "f", "input": {}}})
     for partial in partials:
         accumulator.add({"type": "content_block_delta", "index": 1,
                          "delta": {"type": "input_json_delta", "partial_json": partial}})
+    accumulator.add({"type": "content_block_stop", "index": 1})
+    accumulator.add({"type": "message_delta", "delta": {"stop_reason": "tool_use"}})
+    accumulator.add({"type": "message_stop"})
     record: dict[str, Any] = {
         "nova.streaming": {"streamed": True, "chunk_count": 9},
         "gen_ai.response.choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
@@ -415,7 +428,8 @@ def test_two_identical_responses_tool_calls_are_each_cut_as_recorded() -> None:
 
     deltas = [e.delta for e in events if e.type == "response.function_call_arguments.delta"]
     assert deltas == ['{"a', '":1}', '{"a":1}']
-    assert plan.outcome() == "exact"
+    # Written by hand without the chunk kinds: the strings match, the chunks were not compared.
+    assert plan.outcome() == "unrecorded"
 
 
 def test_a_stream_too_long_to_keep_says_so_and_offers_no_false_remedy() -> None:

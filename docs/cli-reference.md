@@ -1691,10 +1691,11 @@ stdout, the content of a file written again or a served call was compared (`outc
 check; stderr does not count). A zero count of live calls is never enough by itself.
 **A streamed call's content and tool-call argument strings are compared, piece by
 piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses API and
-Anthropic Messages): a difference makes the verdict `diverged`. Not checked: chunks
-that carry no such string (a role-only first chunk, for example) and every other field
-of a chunk; Anthropic `thinking`, signature and citation content; and Ollama and Bedrock
-streams (boundaries are kept where capture recorded them, the bytes are encoded again).
+Anthropic Messages): a difference makes the verdict `diverged`. A chunk or block that
+replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
+an extra delta field) makes it `not_compared`. Not checked: the values of other fields
+of a chunk (ids, timestamps, usage counts); and Ollama and Bedrock streams (boundaries
+are kept where capture recorded them, the bytes are encoded again).
 A capsule captured by an earlier version did not record the pieces, so replaying a
 streamed call from it reads `not_compared` (`--require-faithful` exits `4`); capture the
 run again to compare it. A stream of more than 20000 fragments (one fragment is one

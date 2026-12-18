@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
+    ChunkKinds,
     arguments_text,
 )
 
@@ -15,6 +17,8 @@ BYTES_DIFFER = "differs"
 BYTES_UNRECORDED = "unrecorded"
 #: The stream had more fragments than capture keeps.
 BYTES_TOO_LONG = "too_long"
+#: The strings match, but some chunk or block was not served as it arrived.
+BYTES_OTHER_CHUNKS = "other_chunks"
 
 _Key = tuple[int, "int | None"]
 
@@ -29,9 +33,10 @@ class StreamPlan:
     """One served stream: how to cut it, and what was served.
 
     A builder asks :meth:`arguments` for each tool call's argument string and
-    :meth:`pieces` for each string it sends; :meth:`outcome` then compares what
-    was sent with what was recorded. A capsule without the recorded fragments is
-    served as before: each string whole, tool arguments as ``json.dumps`` writes them.
+    :meth:`pieces` for each string it sends, and reports the chunks it built to
+    :meth:`served_chunks`; :meth:`outcome` then compares what was sent with what
+    was recorded. A capsule without the recorded fragments is served as before:
+    each string whole, tool arguments as ``json.dumps`` writes them.
     """
 
     def __init__(self, record: dict[str, Any]) -> None:
@@ -44,6 +49,11 @@ class StreamPlan:
         self._served: list[tuple[int, int | None, int]] = []
         self._differs = False
         self._truncated = False
+        self._kinds: str | None = None
+        self._served_kinds: str | None = None
+        self._role_chunks: dict[int, str] = {}
+        #: A ``response.in_progress`` event arrived at capture.
+        self.in_progress = False
         ext = extensions.get(STREAM_FRAGMENTS_EXT)
         if not isinstance(ext, dict):
             return
@@ -54,9 +64,13 @@ class StreamPlan:
             recorded = [(int(i), None if t is None else int(t), int(n))
                         for i, t, n in ext["fragments"]]
             self._styles = {(int(i), int(t)): s for i, t, s in ext["argument_styles"]}
+            self._role_chunks = {int(i): str(s) for i, s in ext.get("role_chunks") or []}
         except (KeyError, TypeError, ValueError):
             return  # not a shape capture writes: as good as absent
         self._recorded = recorded
+        kinds = ext.get("chunk_kinds_sha256")
+        self._kinds = kinds if isinstance(kinds, str) else None
+        self.in_progress = ext.get("in_progress") is True
         self._differs = bool(ext.get("regrouped"))
         for item, tool, length in recorded:
             self._lengths.setdefault((item, tool), []).append(length)
@@ -86,13 +100,26 @@ class StreamPlan:
         self._served.extend((item, tool, len(piece)) for piece in pieces)
         return pieces
 
+    def role_chunk(self, item: int) -> str | None:
+        """``"alone"`` / ``"tool"``: the chunk the role of choice *item* arrived in,
+        when it was not the first content chunk."""
+        return self._role_chunks.get(item)
+
+    def served_chunks(self, kind_of: Callable[[Any], str], chunks: list[Any]) -> None:
+        """What the built *chunks* hold, to compare with what arrived at capture."""
+        kinds = ChunkKinds()
+        for chunk in chunks:
+            kinds.add(kind_of(chunk))
+        self._served_kinds = kinds.digest()
+
     def outcome(self) -> str | None:
         """``BYTES_*`` for what was served; ``None`` for a call that was not streamed."""
         if self._recorded is not None:
-            same = not self._differs and self._served == self._recorded
-            return BYTES_EXACT if same else BYTES_DIFFER
+            if self._differs or self._served != self._recorded:
+                return BYTES_DIFFER
+            if self._kinds is None:
+                return BYTES_UNRECORDED
+            return BYTES_EXACT if self._served_kinds == self._kinds else BYTES_OTHER_CHUNKS
         if not self._streamed:
             return None
-        if not any(n for _, _, n in self._served):
-            return BYTES_EXACT  # no string was served, so none can differ
         return BYTES_TOO_LONG if self._truncated else BYTES_UNRECORDED

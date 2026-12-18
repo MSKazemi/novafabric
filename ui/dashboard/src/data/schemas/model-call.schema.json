@@ -540,13 +540,16 @@
         },
         "io.novafabric.stream_fragments": {
           "type": "object",
-          "description": "Additive, optional. On a streamed SDK record: where the stream was cut, with no content. fragments: [item, tool, length] per delivered content or argument string, in arrival order (item: chat choice index, else 0; tool: position in tool_calls, null for content). argument_styles: [item, tool, style], how the argument string was written (spaced, compact, spaced-utf8, compact-utf8, empty, verbatim), null when none rebuilds it. regrouped: true when the record does not keep the stream's grouping. Mocked replay cuts the served stream the same way and reports in the fidelity check stream_bytes whether it could. truncated: true when more than 20000 fragments arrived; both lists are then empty. Absent on records captured before this key existed.",
+          "description": "Additive, optional. On a streamed SDK record: where the stream was cut, with no content. fragments: [item, tool, length] per delivered content or argument string, in arrival order (item: chat choice index, else 0; tool: position in tool_calls, null for content). argument_styles: [item, tool, style], how the argument string was written (spaced, compact, spaced-utf8, compact-utf8, empty, verbatim), null when none rebuilds it. regrouped: true when the record does not keep the stream's grouping. Mocked replay cuts the served stream the same way and reports in the fidelity check stream_bytes whether it could. truncated: true when more than 20000 fragments arrived; both lists are then empty. chunk_kinds_sha256: a digest, by field and type names only, of what every chunk or event held, in order; stream_bytes is not equal unless replay served the same. role_chunks: [choice index, \"alone\" | \"tool\"] when the role did not arrive with the first content. in_progress: true when a response.in_progress event arrived. Absent on records captured before this key existed.",
           "required": ["fragments", "argument_styles"],
           "properties": {
             "fragments": {"type": "array"},
             "argument_styles": {"type": "array"},
             "regrouped": {"type": "boolean"},
-            "truncated": {"type": "boolean"}
+            "truncated": {"type": "boolean"},
+            "chunk_kinds_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "role_chunks": {"type": "array"},
+            "in_progress": {"type": "boolean"}
           }
         },
         "io.novafabric.stream_error_event": {

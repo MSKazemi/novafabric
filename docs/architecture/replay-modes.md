@@ -277,12 +277,17 @@ Not reproduced, and reported as a difference: any other argument formatting, mor
 one content or argument string in one chunk, several text blocks or messages in one
 reply, and interleaved choices or tool calls.
 
+Capture also keeps a digest of what every chunk or event held, by field and type name
+only. Where replay does not serve the same (Anthropic `thinking`, `redacted_thinking`
+and citation blocks, a `refusal` or another extra delta field, a chunk replay has no
+record of), `stream_bytes` is `null` and the verdict `not_compared`, never `faithful`.
+A role that arrived alone or with the first tool call, and a Responses API
+`response.in_progress` event, are served as they arrived.
+
 **Not checked**, so `stream_bytes` can be equal while these differ:
 
-- chunks and events that carry no content or argument string (a role-only first chunk,
-  for example), an empty string sent beside another, and every other field of a chunk
-  or event (ids, timestamps, usage);
-- Anthropic `thinking`, signature and citation content;
+- the values of fields that are not content or argument strings (ids, timestamps,
+  usage counts, log probabilities), and an empty string sent beside another;
 - Ollama and Bedrock streams: they are served as described below, with boundaries kept
   where capture recorded them and the bytes encoded again.
 

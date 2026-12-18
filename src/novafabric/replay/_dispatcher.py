@@ -59,6 +59,11 @@ from novafabric.capture.hooks._sdk_streams import (
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
+from novafabric.capture.hooks._stream_fragments import (
+    chat_chunk_kind,
+    messages_event_kind,
+    responses_event_kind,
+)
 from novafabric.capture.hooks._tool_call_refs import CONTENT_BLOCKS_NOT_RECORDED_EXT
 from novafabric.replay._bedrock_serve import (
     BEDROCK_QUEUES,
@@ -395,26 +400,29 @@ def _openai_chat_chunks(
         assert isinstance(message, dict)
         delta: dict[str, Any] = {"role": message.get("role", "assistant")}
         content = message.get("content")
-        rest: list[str] = []
-        if isinstance(content, str):
-            pieces = plan.pieces(index, None, content)
-            if pieces:
-                delta["content"], rest = pieces[0], pieces[1:]
-        emit(index, delta)
-        for piece in rest:
-            emit(index, {"content": piece})
         refs = [r for r in message.get("tool_calls") or [] if _well_formed_ref(r)]
+        pieces = plan.pieces(index, None, content) if isinstance(content, str) else []
+        arrived = plan.role_chunk(index)
+        #: The role goes out with the first tool call chunk, as it arrived.
+        joined = arrived == "tool" and not pieces and bool(refs)
+        if pieces and arrived is None:
+            delta["content"], pieces = pieces[0], pieces[1:]
+        if not joined:
+            emit(index, delta)
+        for piece in pieces:
+            emit(index, {"content": piece})
         for position, ref in enumerate(refs):
             arguments = plan.arguments(index, position, ref.get("arguments"))
             if arguments is None:
                 arguments = _arguments_json(ref.get("arguments"))
             pieces = plan.pieces(index, position, arguments) or [""]
-            emit(index, {"tool_calls": [{
+            head: dict[str, Any] = {"tool_calls": [{
                 "index": position,
                 "id": ref.get("id", ""),
                 "type": "function",
                 "function": {"name": ref["name"], "arguments": pieces[0]},
-            }]})
+            }]}
+            emit(index, {**delta, **head} if joined and position == 0 else head)
             for piece in pieces[1:]:
                 emit(index, {"tool_calls": [
                     {"index": position, "function": {"arguments": piece}}
@@ -431,10 +439,12 @@ def _openai_chat_chunks(
             "prompt_tokens": prompt, "completion_tokens": completion,
             "total_tokens": prompt + completion,
         }})
-    return [
+    built = [
         _construct("openai", "openai.types.chat", "ChatCompletionChunk", chunk)
         for chunk in chunks
     ]
+    plan.served_chunks(chat_chunk_kind, built)
+    return built
 
 
 def _responses_payload(stored: dict[str, Any]) -> dict[str, Any]:
@@ -561,6 +571,9 @@ def _responses_events(
         "response": {**payload, "status": "in_progress", "output": [],
                      "incomplete_details": None},
     }]
+    if plan.in_progress:
+        events.append({**events[0], "type": "response.in_progress",
+                       "sequence_number": next(seq)})
     for index, item in enumerate(payload["output"]):
         if item["type"] == "message":
             text = item["content"][0]["text"]
@@ -623,10 +636,12 @@ def _responses_events(
     if not partial:
         final = _RESPONSES_TERMINAL_EVENT.get(payload["status"], "response.completed")
         events.append({"type": final, "sequence_number": next(seq), "response": payload})
-    return [
+    built = [
         _construct("openai", "openai.types.responses", "ResponseStreamEvent", event)
         for event in events
     ]
+    plan.served_chunks(responses_event_kind, built)
+    return built
 
 
 def _recorded_error_event(stored: dict[str, Any]) -> dict[str, Any] | None:
@@ -773,10 +788,12 @@ def _anthropic_events(
              "usage": {"output_tokens": message.usage.output_tokens}},
             {"type": "message_stop"},
         ]
-    return [
+    built = [
         _construct("anthropic", "anthropic.types", "RawMessageStreamEvent", event)
         for event in events
     ]
+    plan.served_chunks(messages_event_kind, built)
+    return built
 
 
 class _NoHTTPResponse:
@@ -903,6 +920,8 @@ def build_served_response(
     streaming = stored.get("nova.streaming")
     if partial and isinstance(streaming, dict) and not streaming.get("chunk_count"):
         items: list[Any] = []
+        if plan is not None:
+            plan.served_chunks(str, items)
     elif queue == "openai.responses":
         items = _responses_events(stored, partial=partial or _unfinished(stored), plan=plan)
     elif queue == "anthropic":
