@@ -95,6 +95,7 @@ STEP_KINDS: dict[str, str] = {
     "model_stream": "model",
     "model_responses": "model",
     "stream_helper": "model",
+    "bedrock_converse": "model",
     "ollama": "model",
     "ollama_embed": "model",
     "anthropic": "model",
@@ -204,6 +205,38 @@ S17_RECORDED_OUTPUT: dict[str, Any] = {
 }
 
 
+_S18_USAGE = {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12, "cacheReadInputTokens": 3}
+#: What an S18 run must write, registered in ``PREREGISTRATION-bedrock-converse.md`` before the
+#: scenario first ran. Deliberately not computed through the workload or the server.
+S18_RECORDED_OUTPUT: dict[str, Any] = {
+    "bedrock_converse": [
+        {
+            "content": [
+                {"text": "capture-answer:q1"},
+                {
+                    "toolUse": {
+                        "toolUseId": "tooluse_fid_1",
+                        "name": "get_weather",
+                        "input": {"city": "Paris", "days": 2},
+                    }
+                },
+            ],
+            "stop_reason": "tool_use",
+            "request_id": "req-q1",
+            "latency_ms": 41,
+            "usage": _S18_USAGE,
+        },
+        {
+            "content": [{"text": "capture-answer:q2"}],
+            "stop_reason": "end_turn",
+            "request_id": "req-q2",
+            "latency_ms": 41,
+            "usage": _S18_USAGE,
+        },
+    ]
+}
+
+
 def app_sources_output_digest(values: dict[str, Any]) -> str:
     """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
     expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}
@@ -280,9 +313,10 @@ class FakeOllama:
                 owner.requests.hit()
                 capturing = owner.requests.phase.endswith(":capture")
                 prefix = "capture-answer" if capturing else CANARY
-                content_type, body = owner.reply(sent, prefix)
+                headers, body = owner.reply(sent, prefix)
                 self.send_response(200)
-                self.send_header("content-type", content_type)
+                for name, value in headers.items():
+                    self.send_header(name, value)
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -295,7 +329,7 @@ class FakeOllama:
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._thread.start()
 
-    def reply(self, sent: bytes, prefix: str) -> tuple[str, bytes]:
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
         body = {
             "model": "fidelity-model",
             "created_at": "2026-01-01T00:00:00Z",
@@ -305,7 +339,7 @@ class FakeOllama:
             "prompt_eval_count": 1,
             "eval_count": 1,
         }
-        return "application/json", json.dumps(body).encode()
+        return {"content-type": "application/json"}, json.dumps(body).encode()
 
     def set_phase(self, phase: str) -> None:
         self.requests.phase = self.connections.phase = phase
@@ -323,7 +357,7 @@ class FakeOpenAI(FakeOllama):
     argument string arrives in two. To any other prompt: the text only.
     """
 
-    def reply(self, sent: bytes, prefix: str) -> tuple[str, bytes]:
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
         prompt = json.loads(sent)["messages"][-1]["content"]
         head, tail = prefix.split("-") if "-" in prefix else (prefix, "")
         pieces = [f"{head}-", f"{tail}:", prompt]
@@ -341,7 +375,35 @@ class FakeOpenAI(FakeOllama):
         base = {"id": f"cmpl-{prompt}", "object": "chat.completion.chunk", "created": 0,
                 "model": "gpt-fidelity"}
         events = "".join(f"data: {json.dumps({**base, 'choices': [c]})}\n\n" for c in choices)
-        return "text/event-stream", (events + "data: [DONE]\n\n").encode()
+        body = (events + "data: [DONE]\n\n").encode()
+        return {"content-type": "text/event-stream"}, body
+
+
+class FakeBedrock(FakeOllama):
+    """Loopback ``bedrock-runtime`` ``Converse`` server (S18).
+
+    To the prompt ``q1``: text plus one ``toolUse`` block. To any other prompt: the text only.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        prompt = json.loads(sent)["messages"][-1]["content"][0]["text"]
+        content: list[dict[str, Any]] = [{"text": f"{prefix}:{prompt}"}]
+        stop = "end_turn"
+        if prompt == "q1":
+            tool = {"toolUseId": "tooluse_fid_1", "name": "get_weather",
+                    "input": {"city": "Paris", "days": 2}}
+            content.append({"toolUse": tool})
+            stop = "tool_use"
+        body = {
+            "output": {"message": {"role": "assistant", "content": content}},
+            "stopReason": stop,
+            "usage": {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12,
+                      "cacheReadInputTokens": 3},
+            "metrics": {"latencyMs": 41},
+        }
+        headers = {"content-type": "application/json", "x-amzn-requestid": f"req-{prompt}",
+                   "x-fidelity-extra": "yes"}
+        return headers, json.dumps(body).encode()
 
 
 # ── scenario definition and observations ─────────────────────────────────────
@@ -576,11 +638,13 @@ class Harness:
         self.sink = TcpSink()
         self.ollama = FakeOllama()
         self.openai = FakeOpenAI()
+        self.bedrock = FakeBedrock()
 
     def close(self) -> None:
         self.sink.close()
         self.ollama.close()
         self.openai.close()
+        self.bedrock.close()
 
     # -- environment ----------------------------------------------------------
 
@@ -604,15 +668,22 @@ class Harness:
             "FIDELITY_STDLIB_DRAWS": str(base / f"draws.{phase}"),
             "FIDELITY_MCP_MESSAGES": str(base / f"mcp-messages.{phase}"),
             "FIDELITY_ANTHROPIC_LOG": str(base / f"anthropic-log.{phase}"),
-            "FIDELITY_STREAM_LOG": str(base / f"stream-log.{phase}"),
+            "FIDELITY_SHAPE_LOG": str(base / f"shape-log.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
             "FIDELITY_OPENAI_URL": f"http://127.0.0.1:{self.openai.port}/v1",
+            # boto3 (S18) finds the loopback server here; dummy credentials, no AWS files.
+            "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": f"http://127.0.0.1:{self.bedrock.port}",
+            "AWS_ACCESS_KEY_ID": "AKIDFIDELITY",
+            "AWS_SECRET_ACCESS_KEY": "not-a-secret",
+            "AWS_CONFIG_FILE": str(base / "no-aws-config"),
+            "AWS_SHARED_CREDENTIALS_FILE": str(base / "no-aws-credentials"),
+            "AWS_EC2_METADATA_DISABLED": "true",
             "AGENT_OUT": str(base / "work" / "out.json"),
             **extra,
         }
         with pytest.MonkeyPatch.context() as mp:
             for key in list(os.environ):
-                if key.startswith(("NOVAFABRIC_", "FIDELITY_")) or key in (
+                if key.startswith(("NOVAFABRIC_", "FIDELITY_", "AWS_")) or key in (
                     "FORCE_COLOR",
                     "COLORTERM",
                     "OLLAMA_HOST",
@@ -657,12 +728,14 @@ class Harness:
             output=json.loads(raw) if raw else None,
             model_hits=len(self._lines(base / f"model-hits.{phase}"))
             + self.ollama.requests.count(f"{base.name}:{phase}")
-            + self.openai.requests.count(f"{base.name}:{phase}"),
+            + self.openai.requests.count(f"{base.name}:{phase}")
+            + self.bedrock.requests.count(f"{base.name}:{phase}"),
             canary_in_output=raw is not None and CANARY.encode() in raw,
             tool_bodies=len(self._lines(base / f"sentinel.{phase}")),
             connections=self.sink.counter.count(f"{base.name}:{phase}")
             + self.ollama.connections.count(f"{base.name}:{phase}")
-            + self.openai.connections.count(f"{base.name}:{phase}"),
+            + self.openai.connections.count(f"{base.name}:{phase}")
+            + self.bedrock.connections.count(f"{base.name}:{phase}"),
             outside_writes=writes,
             wall_s=round(wall_s, 3),
         )
@@ -675,6 +748,7 @@ class Harness:
         self.sink.counter.phase = tag
         self.ollama.set_phase(tag)
         self.openai.set_phase(tag)
+        self.bedrock.set_phase(tag)
         try:
             with self._env(base, phase, extra):
                 t0 = time.monotonic()
@@ -684,6 +758,7 @@ class Harness:
             self.sink.counter.phase = "idle"
             self.ollama.set_phase("idle")
             self.openai.set_phase("idle")
+            self.bedrock.set_phase("idle")
         return self._observe(base, phase, before, wall), result
 
     # -- public API -----------------------------------------------------------
@@ -694,6 +769,8 @@ class Harness:
                 pytest.skip(f"{scenario.sid} needs {exe!r} on PATH")
         if "mcp_stdio" in scenario.steps:
             pytest.importorskip("mcp")  # an optional extra; the report rejects the gap
+        if "bedrock_converse" in scenario.steps:
+            pytest.importorskip("boto3")  # likewise
         base = self.root / (name or scenario.sid)
         for sub in ("work", "outside", "runs", "replays", "home"):
             (base / sub).mkdir(parents=True, exist_ok=True)
@@ -910,6 +987,14 @@ SCENARIOS: dict[str, Scenario] = {
             "OpenAI stream() helper, text + tool call then text",
             ("stream_helper",),
             surface="openai.chat.completions.stream() helper (sync)",
+        ),
+        # S18: two Bedrock Converse calls through real boto3 against a loopback server.
+        # Registered 2026-12-18, PREREGISTRATION-bedrock-converse.md.
+        Scenario(
+            "S18",
+            "Bedrock Converse, text + toolUse then text",
+            ("bedrock_converse",),
+            surface="bedrock-runtime Converse (boto3)",
         ),
     )
 }

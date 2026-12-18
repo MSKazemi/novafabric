@@ -410,7 +410,7 @@ jobs:
           uv venv --python 3.12 "$RUNNER_TEMP/golden-venv"
           uv pip install --python "$RUNNER_TEMP/golden-venv/bin/python" \
             -c "$RUNNER_TEMP/constraints.txt" "$RUNNER_TEMP"/dist/novafabric-*.whl \
-            openai pytest pytest-timeout pyyaml mcp
+            openai pytest pytest-timeout pyyaml mcp boto3
           "$RUNNER_TEMP/golden-venv/bin/python" -c \
             "import novafabric; assert 'site-packages' in novafabric.__file__, novafabric.__file__"
           # The walkthrough still exits 0 without some packaged data, so check every

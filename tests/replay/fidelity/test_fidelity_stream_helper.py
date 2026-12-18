@@ -22,8 +22,8 @@ pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity
 _NONE_LIVE = {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
 
 
-def _stream_log(base: Path, phase: str) -> list[dict]:
-    return [json.loads(line) for line in (base / f"stream-log.{phase}").read_text().splitlines()]
+def _shape_log(base: Path, phase: str) -> list[dict]:
+    return [json.loads(line) for line in (base / f"shape-log.{phase}").read_text().splitlines()]
 
 
 def test_s17_capture_and_replay_write_the_registered_output(corpus: Corpus) -> None:
@@ -40,11 +40,11 @@ def test_s17_replay_keeps_neither_chunk_boundaries_nor_argument_bytes(corpus: Co
     """A limitation, not a goal: if replay starts keeping either, update this and S17's record."""
     base = corpus.captured("S17").base
     corpus.score("S17")
-    assert _stream_log(base, "capture") == [
+    assert _shape_log(base, "capture") == [
         {"deltas": 3, "arguments": ['{"city":"Paris","days":2}']},
         {"deltas": 3, "arguments": []},
     ]
-    assert _stream_log(base, "replay") == [
+    assert _shape_log(base, "replay") == [
         {"deltas": 1, "arguments": ['{"city": "Paris", "days": 2}']},
         {"deltas": 1, "arguments": []},
     ]

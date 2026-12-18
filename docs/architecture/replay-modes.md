@@ -411,7 +411,10 @@ capsule recorded a Bedrock call to, is answered from that API's queue, in
 recorded order, and never reaches the network; botocore parses the served bytes
 with its own parser (an event stream for `ConverseStream`, re-encoded from the
 recorded events). Serving is positional, so a request signed with other
-credentials or at another time is served the same. A recorded HTTP error is
+credentials or at another time is served the same. Of the response headers only
+`date`, `content-type`, `content-length`, `connection`, `x-amzn-requestid` and
+`x-amzn-errortype` are recorded and served, so any other header in
+`ResponseMetadata.HTTPHeaders` is absent on replay. A recorded HTTP error is
 served back with its status and body: botocore raises the same `ClientError`, and
 a throttle botocore retried at capture is retried the same way at replay,
 reaching the recorded success. An exhausted queue, a `ConverseStream` call where

@@ -101,7 +101,8 @@ ORACLE_SCOPE = (
 #: Control name -> the verdicts that prove the control did its job. ``faithful`` is in none of
 #: them: a negative control that comes back faithful means the harness cannot fail.
 #: ``test_required_controls_are_exactly_the_ones_the_controls_module_records`` keeps this in
-#: step with ``test_fidelity_controls.py`` and ``test_fidelity_stream_helper.py`` (S17).
+#: step with ``test_fidelity_controls.py``, ``test_fidelity_stream_helper.py`` (S17) and
+#: ``test_fidelity_bedrock_converse.py`` (S18).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -135,7 +136,8 @@ REQUIRED_CONTROLS["extra-live-call:S16"] = _NOT_FAITHFUL_LIVE
 CONTROL_REPLAY_DIGESTS["extra-live-call:S16"] = S16_RECORDED_OUTPUT_DIGEST
 CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
 for _control in ("drop-response", "force-live", "mutated-output"):
-    REQUIRED_CONTROLS[f"{_control}:S17"] = REQUIRED_CONTROLS[_control]
+    for _sid in ("S17", "S18"):
+        REQUIRED_CONTROLS[f"{_control}:{_sid}"] = REQUIRED_CONTROLS[_control]
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
     CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
@@ -177,7 +179,7 @@ class MixedProvenanceError(ValueError):
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _TOP_FILE = re.compile(
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|stream-log)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|shape-log)\.[A-Za-z0-9._:-]+"
 )
 #: Directory name -> the file names kept from each run directory beneath it.
 _RUN_FILES = {
@@ -188,7 +190,7 @@ _RUN_FILES = {
 #: The only shape a manifest path may have: <scenario>/<file> or <scenario>/<dir>/<run>/<file>.
 _EVIDENCE = re.compile(
     rf"{_SEG}/(?:"
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|stream-log)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|shape-log)\.[A-Za-z0-9._:-]+"
     rf"|runs(?:-mutated)?/{_SEG}/(?:model-calls\.jsonl|tool-calls\.jsonl|replayability\.json)"
     rf"|replays/{_SEG}/replay_result\.yaml"
     r")"

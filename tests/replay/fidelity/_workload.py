@@ -377,7 +377,7 @@ def _stream_helper(out: dict) -> None:
                     deltas.append(event.delta)
             choice = stream.get_final_completion().choices[0]
         refs = choice.message.tool_calls or []
-        _append("FIDELITY_STREAM_LOG", json.dumps(
+        _append("FIDELITY_SHAPE_LOG", json.dumps(
             {"deltas": len(deltas), "arguments": [r.function.arguments for r in refs]}
         ))
         calls.append(
@@ -411,6 +411,52 @@ def _force_live_stream(base_url: str, prompt: str) -> str:
     conn.close()
     events = [e for e in text.split("\n\n") if e.startswith("data: {")]
     return "".join(json.loads(e[6:])["choices"][0]["delta"].get("content", "") for e in events)
+
+
+def _bedrock_converse(out: dict) -> None:
+    """Two ``Converse`` calls through boto3 to the harness's loopback server."""
+    import boto3
+    from botocore.config import Config
+
+    client = boto3.client(
+        "bedrock-runtime", region_name="eu-central-1",
+        config=Config(retries={"total_max_attempts": 1}),
+    )
+    calls = []
+    for i, prompt in enumerate(("q1", "q2")):
+        if _live_requested(i):
+            calls.append({"content": _force_live_converse(prompt)})
+            continue
+        reply = client.converse(
+            modelId="fidelity.model-v1",
+            messages=[{"role": "user", "content": [{"text": prompt}]}],
+        )
+        meta = reply["ResponseMetadata"]
+        _append("FIDELITY_SHAPE_LOG", json.dumps({"headers": sorted(meta["HTTPHeaders"])}))
+        calls.append(
+            {
+                "content": reply["output"]["message"]["content"],
+                "stop_reason": reply["stopReason"],
+                "request_id": meta.get("RequestId"),
+                "latency_ms": reply["metrics"]["latencyMs"],
+                "usage": reply["usage"],
+            }
+        )
+    out["bedrock_converse"] = calls
+
+
+def _force_live_converse(prompt: str) -> list:
+    """One request to the server around boto3, on a socket replay does not serve."""
+    import http.client
+    from urllib.parse import urlsplit
+
+    url = urlsplit(os.environ["AWS_ENDPOINT_URL_BEDROCK_RUNTIME"])
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+    body = json.dumps({"messages": [{"role": "user", "content": [{"text": prompt}]}]})
+    conn.request("POST", "/model/fidelity.model-v1/converse", body)
+    reply = json.loads(conn.getresponse().read())
+    conn.close()
+    return reply["output"]["message"]["content"]
 
 
 def _model_responses(out: dict) -> None:
@@ -562,6 +608,8 @@ def main() -> int:
             _model_responses(out)
         elif step == "stream_helper":
             _stream_helper(out)
+        elif step == "bedrock_converse":
+            _bedrock_converse(out)
         elif step == "tool":
             out["tool"] = lookup(21)
         elif step == "net":
