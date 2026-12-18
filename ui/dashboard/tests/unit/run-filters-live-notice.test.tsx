@@ -37,10 +37,10 @@ describe('RunFilters live notice', () => {
     expect(indicator(container)?.getAttribute('data-freshness')).toBe('reconnecting');
   });
 
-  it('still says when the browser is offline', () => {
+  it('still says a refusal', () => {
     const { container } = show({
-      liveNotice: LIVE_UPDATES_UNSUPPORTED, liveTracker: { ...down, browserOffline: true },
+      liveNotice: LIVE_UPDATES_UNSUPPORTED, liveTracker: { ...down, refused: true },
     });
-    expect(indicator(container)?.getAttribute('data-freshness')).toBe('offline');
+    expect(indicator(container)?.getAttribute('data-freshness')).toBe('refused');
   });
 });

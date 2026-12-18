@@ -82,14 +82,14 @@ describe('usePolling', () => {
     expect(fn).toHaveBeenCalledTimes(2);
   });
 
-  it('pauses while the browser is offline and fires at once on `online`', () => {
+  it('keeps polling when the browser reports no network, and fires at once on `online`', () => {
     const fn = vi.fn();
     renderHook(() => usePolling(fn, 1000));
     act(() => { setOnline(false); });
-    act(() => { vi.advanceTimersByTime(60_000); });
-    expect(fn).not.toHaveBeenCalled();
+    act(() => { vi.advanceTimersByTime(3000); });
+    expect(fn).toHaveBeenCalledTimes(3);
     act(() => { setOnline(true); });
-    expect(fn).toHaveBeenCalledTimes(1);
+    expect(fn).toHaveBeenCalledTimes(4);
   });
 
   it('backs off exponentially after failures, capped, and resets on success', async () => {

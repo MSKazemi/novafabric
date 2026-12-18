@@ -1,9 +1,9 @@
 /**
  * A polled read with honest freshness: loads `fetcher` on mount, re-polls it
- * every `intervalMs` through `usePolling` (paused while the tab is hidden or the
- * browser is offline, backing off after failures), and tracks a `PollTracker`
+ * every `intervalMs` through `usePolling` (paused while the tab is hidden,
+ * backing off after failures), and tracks a `PollTracker`
  * so `PollFreshnessIndicator` can say "live", "update failed — showing data
- * from 14:05", "paused — …", "offline — …" or "not updated since …".
+ * from 14:05", "paused — …" or "not updated since …".
  *
  * The last good `data` stays visible after a failed refresh (a transient error
  * must not blank a table), and the tracker labels it as not current. The one
@@ -54,8 +54,7 @@ export interface LivePollState<T> {
 }
 
 function initialTracker(paused: boolean): PollTracker {
-  const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-  return { ...INITIAL_POLL_TRACKER, browserOffline: offline, paused };
+  return { ...INITIAL_POLL_TRACKER, paused };
 }
 
 export function useLivePoll<T>(
@@ -164,18 +163,6 @@ export function useLivePoll<T>(
     if (enabled && !wasEnabled.current) void join();
     wasEnabled.current = enabled;
   }, [enabled, join]);
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const onOffline = () => dispatch({ type: 'browser-offline' });
-    const onOnline = () => dispatch({ type: 'browser-online' });
-    window.addEventListener('offline', onOffline);
-    window.addEventListener('online', onOnline);
-    return () => {
-      window.removeEventListener('offline', onOffline);
-      window.removeEventListener('online', onOnline);
-    };
-  }, []);
 
   usePolling(run, intervalMs, enabled, opts);
 

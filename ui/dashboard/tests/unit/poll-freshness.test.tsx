@@ -85,19 +85,15 @@ describe('reducePoll + pollPhase', () => {
     expect(pollPhase(reducePoll(s, { type: 'poll-started' }), late, I)).toBe('refreshing');
   });
 
-  it('offline wins over every other state; paused wins over retrying', () => {
+  it('paused wins over retrying', () => {
     const failing = run([{ type: 'poll-ok', at: T0 }, { type: 'poll-failed', at: T0 }]);
-    expect(pollPhase(reducePoll(failing, { type: 'browser-offline' }), T0, I)).toBe('offline');
     expect(pollPhase(reducePoll(failing, { type: 'paused' }), T0, I)).toBe('paused');
-    const back = run([{ type: 'browser-offline' }, { type: 'browser-online' }], failing);
-    expect(pollPhase(back, T0, I)).toBe('retrying');
     expect(pollPhase(run([{ type: 'paused' }, { type: 'resumed' }], failing), T0, I)).toBe('retrying');
   });
 
   it('returns the same object for no-op events (no extra renders)', () => {
     const s = run([{ type: 'paused' }]);
     expect(reducePoll(s, { type: 'paused' })).toBe(s);
-    expect(reducePoll(INITIAL_POLL_TRACKER, { type: 'browser-online' })).toBe(INITIAL_POLL_TRACKER);
   });
 });
 
@@ -106,7 +102,6 @@ describe('describePollFreshness', () => {
 
   it('labels every non-current phase with when the data is from', () => {
     expect(describePollFreshness('retrying', T0, now, I, clock).label).toBe('update failed — showing data from @0');
-    expect(describePollFreshness('offline', T0, now, I, clock).label).toBe('offline — showing data from @0');
     expect(describePollFreshness('paused', T0, now, I, clock).label).toBe('paused — showing data from @0');
     expect(describePollFreshness('stale', T0, now, I, clock).label).toBe('not updated since @0');
     expect(describePollFreshness('retrying', null, now, I, clock).label).toBe('update failed — no data loaded yet');
@@ -114,7 +109,7 @@ describe('describePollFreshness', () => {
 
   it('only the live phase has the ok tone; failures are bad', () => {
     expect(describePollFreshness('live', T0, now, I, clock).tone).toBe('ok');
-    for (const p of ['retrying', 'offline', 'stale'] as const) {
+    for (const p of ['retrying', 'stale'] as const) {
       expect(describePollFreshness(p, T0, now, I, clock).tone).toBe('bad');
     }
     expect(describePollFreshness('paused', T0, now, I, clock).tone).toBe('pending');

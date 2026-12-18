@@ -19,9 +19,8 @@ const freshness = (page: Page) => page.locator('[data-freshness]').filter({ hasT
 
 test('a stream that cannot reconnect never reads live, and a reconnect reloads the missed runs', async ({
   page,
-  context,
 }) => {
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const items = [run(1, 'before_gap')];
   let serverUp = false;
   let streamCalls = 0;
@@ -64,8 +63,8 @@ test('a stream that cannot reconnect never reads live, and a reconnect reloads t
   await expect(freshness(page)).toHaveAttribute('data-freshness', 'reconnecting');
   await expect(freshness(page)).toContainText('reconnecting');
 
-  await context.setOffline(true);
-  await expect(freshness(page)).toHaveAttribute('data-freshness', 'offline');
+  // Down for half a minute: the server is unreachable, whatever the browser says.
+  await expect(freshness(page)).toHaveAttribute('data-freshness', 'offline', { timeout: 45_000 });
   await expect(freshness(page)).toContainText('offline — showing data from');
   // The rows loaded before the gap stay, under that label.
   await expect(page.getByText('python before_gap.py')).toBeVisible();
@@ -73,10 +72,40 @@ test('a stream that cannot reconnect never reads live, and a reconnect reloads t
   items.unshift(run(2, 'during_gap'));
   await expect(page.getByText('python during_gap.py')).toHaveCount(0);
   serverUp = true;
-  await context.setOffline(false);
 
   await expect(page.getByText('python during_gap.py')).toBeVisible({ timeout: 40_000 });
   expect(reopened).toBeGreaterThanOrEqual(1);
+});
+
+test('a browser that reports no network still loads from its server and reads live', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'onLine', { configurable: true, get: () => false });
+  });
+  await mockApi(page);
+  let streamCalls = 0;
+  await page.route(
+    (url) => url.pathname === '/api/runs/search',
+    (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(runSearchPage({ items: [run(1, 'on_loopback')] })),
+      }),
+  );
+  await page.route(
+    (url) => url.pathname === '/api/runs/stream',
+    (route) => {
+      streamCalls += 1;
+      return route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': ok\n\n' });
+    },
+  );
+  await gotoDashboard(page, 'tab=runs');
+
+  await expect(page.getByText('python on_loopback.py')).toBeVisible();
+  await expect.poll(() => streamCalls).toBeGreaterThanOrEqual(1);
+  await expect(freshness(page)).not.toHaveAttribute('data-freshness', 'offline');
 });
 
 test('a late answer for an older search does not replace the newer rows or total', async ({ page }) => {
