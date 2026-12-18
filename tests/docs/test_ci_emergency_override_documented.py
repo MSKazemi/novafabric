@@ -16,7 +16,10 @@ PAGE = Path(__file__).resolve().parents[2] / "docs" / "ci.md"
 
 OVERRIDE = "Emergency override of the main ruleset"
 RELEASES = "Where releases are built and published"
-PUBLISHING_SENTENCE = "No other repository holds publishing credentials or runs release workflows"
+PUBLISHING_SENTENCE = (
+    "Releases are built and published only by this repository's workflows, and mirrors do not run release "
+    "workflows"
+)
 
 
 def _flat(text: str) -> str:
@@ -53,7 +56,6 @@ def test_override_section_covers_who_record_and_restore(text: str) -> None:
 def test_release_section_states_where_releases_are_published(text: str) -> None:
     body = _flat(_section(text, RELEASES))
     assert PUBLISHING_SENTENCE in body
-    assert "mirrors are source-only" in body
 
 
 def test_the_page_names_the_three_load_bearing_terms(text: str) -> None:

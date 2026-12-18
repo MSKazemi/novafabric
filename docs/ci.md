@@ -431,14 +431,14 @@ Release and publish workflows were audited separately; findings are tracked priv
 
 ## Where releases are built and published
 
-Releases are built and published only by this repository's CI (works today): `release.yml`,
+Releases are built and published only by this repository's workflows, and mirrors do not run release
+workflows (works today). `release.yml`,
 `publish-pypi.yml`, `release-image.yml` and `publish-chart.yml` start on a `v*` tag, first wait for a
 green `ci.yml` run on that commit, and run their jobs only when `github.repository` is
 `MSKazemi/novafabric`. The PyPI upload uses trusted publishing: the `pypi` environment mints a
 short-lived OIDC token, and no PyPI token is stored. Images and the chart go to GHCR with the
 workflow's own token; the optional Docker Hub copy uses a secret of this repository and is skipped
-when it is not set. No other repository holds publishing credentials or runs release workflows, and
-mirrors are source-only: a mirror that carries the same workflow files skips every job, which
+when it is not set. A mirror that carries the same workflow files skips every job, which
 `tests/docs/test_publishing_jobs_are_repo_guarded.py` enforces for every job that publishes.
 
 ## Guards that keep this true
