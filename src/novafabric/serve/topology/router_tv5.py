@@ -22,6 +22,7 @@ from fastapi.responses import Response
 from novafabric.serve.allowed_hosts import is_allowed_host
 from novafabric.serve.auth import extract_bearer, token_matches
 from novafabric.serve.authz import Scope, resolve_scope, satisfies
+from novafabric.serve.stream_auth import StreamAuth, StreamRefusedError
 
 if TYPE_CHECKING:
     from novafabric.serve.topology.layout_pipeline_3d import LayoutPipeline3D
@@ -135,13 +136,26 @@ def make_tv5_router(
         """TV-5 WebSocket: server pushes {type: snapshot, windowId} on new layouts."""
         # WebSocket scope bypasses the app's host_header_guard middleware, so the
         # DNS-rebinding check must be replicated here; browsers cannot set headers
-        # on WS connects, so the token arrives as a query parameter.
+        # on WS connects, so a stream ticket (or the token) is a query parameter.
         allowed: frozenset[str] = getattr(websocket.app.state, "allowed_hosts", frozenset())
         if not is_allowed_host(websocket.headers.getlist("host"), allowed):
             await websocket.close(code=4403)
             return
+        # The app's StreamAuth also takes a single-use ticket; a router mounted
+        # on an app without one accepts the token only.
+        stream_auth: StreamAuth | None = getattr(websocket.app.state, "stream_auth", None)
         ws_token = websocket.query_params.get("token")
-        if not ws_token or not token_matches(ws_token, token):
+        if stream_auth is not None:
+            try:
+                stream_auth.open(
+                    "/api/tv5/ws",
+                    token=ws_token,
+                    ticket=websocket.query_params.get("ticket"),
+                )
+            except StreamRefusedError:
+                await websocket.close(code=4401)
+                return
+        elif not ws_token or not token_matches(ws_token, token):
             await websocket.close(code=4401)
             return
         await websocket.accept()
