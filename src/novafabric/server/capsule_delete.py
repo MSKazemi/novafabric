@@ -53,6 +53,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from novafabric._safe_path import fsync_dir, is_safe_path_segment
+from novafabric.capsule._manifest_write import UNSEALED_SEAL_PREFIX
 from novafabric.server import capsule_index
 
 if TYPE_CHECKING:
@@ -127,14 +128,24 @@ def sealed_capsule(capsule_dir: Path, run_id: str) -> bool:
     broken or substituted seal cannot make a sealed capsule deletable. This matches
     ``capsule_seal_verdict``, which reports such a ``.seal`` as invalid, not absent.
     Shared by both delete gates (this module and ``metadata_store.run_delete``).
+
+    A capsule unsealed on purpose still holds its old seal
+    (``.seal.unsealed-*``) and stays protected: deleting it would delete that.
     """
     try:
         os.lstat(capsule_dir / run_id / SEAL_DIR_NAME)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        pass
+    except OSError:
+        return True
+    try:
+        with os.scandir(capsule_dir / run_id) as entries:
+            return any(e.name.startswith(UNSEALED_SEAL_PREFIX) for e in entries)
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError:
         return True
-    return True
 
 
 def sealed_delete_allowed() -> bool:

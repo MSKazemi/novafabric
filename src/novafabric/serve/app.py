@@ -87,6 +87,7 @@ from novafabric.serve.capsule_loader import (
     load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
+    mark_sealed,
 )
 from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
@@ -1693,6 +1694,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_sealed(page)
                 else:
                     summaries = list_run_summaries(capsule_dir)
                     if since:
@@ -2092,7 +2094,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": mark_capture_incomplete(page),
+                        "items": mark_sealed(mark_capture_incomplete(page)),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -2409,10 +2411,44 @@ def create_app(
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
         if not seal_dir.exists():
+            from novafabric.capsule._unseal import UnsealError, unseal_state
+
+            try:
+                state = unseal_state(cdir)
+            except UnsealError as exc:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": str(exc),
+                    "not_covered_by_seal": None,
+                }
+            if state is None:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                    "not_covered_by_seal": None,
+                }
+            if state.unexplained or state.event is None:
+                return {
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "configured": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "message": f"{state.unexplained_message}. This capsule is not verified.",
+                    "not_covered_by_seal": None,
+                }
             return {
                 "sealed": False,
+                "unsealed": True,
                 "configured": None,
-                "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                "unseal": state.event.model_dump(),
+                "message": (
+                    "The seal was removed on purpose; this capsule is not verified. "
+                    "See unseal-record.json."
+                ),
                 "not_covered_by_seal": None,
             }
 
@@ -4644,10 +4680,29 @@ def create_app(
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.capsule._manifest_write import is_sealed
             from novafabric.capture.secrets import SecretScannerV0
-            from novafabric.cli.redact import _read_proof, _run_id_for_capsule, _write_proof
+            from novafabric.cli.redact import (
+                SEALED_REFUSAL,
+                _read_proof,
+                _run_id_for_capsule,
+                _write_proof,
+            )
         except ImportError as e:
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+
+        # A rescan replaces redaction-proof.json (and any file it redacts), which
+        # the seal binds. No override here: unsealing is a deliberate CLI step.
+        if is_sealed(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: capsule is sealed",
+            )
+            raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
