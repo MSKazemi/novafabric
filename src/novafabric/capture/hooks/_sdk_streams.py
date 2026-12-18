@@ -51,6 +51,7 @@ from novafabric.capture._locks import CaptureLock, run_unblocked
 from novafabric.capture.event_recorder import current_scope
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._lifecycle import begin_call
+from novafabric.capture.hooks._stream_fragments import STREAM_FRAGMENTS_EXT, StreamFragments
 
 _log = logging.getLogger(__name__)
 
@@ -150,8 +151,10 @@ class OpenAIChatStreamAccumulator:
         self.model: str | None = None
         self.usage: Any = None
         self._choices: dict[int, dict[str, Any]] = {}
+        self._fragments = StreamFragments()
 
     def add(self, chunk: Any) -> None:
+        strings: list[tuple[int, int | None, str]] = []
         self.id = self.id or _get(chunk, "id")
         self.model = self.model or _get(chunk, "model")
         if _get(chunk, "usage") is not None:
@@ -167,6 +170,7 @@ class OpenAIChatStreamAccumulator:
                 state["role"] = _get(delta, "role")
             if isinstance(_get(delta, "content"), str):
                 state["content"].append(_get(delta, "content"))
+                strings.append((index, None, _get(delta, "content")))
             for call in _get(delta, "tool_calls") or []:
                 slot = state["tool_calls"].setdefault(
                     int(_get(call, "index") or 0), {"id": "", "name": "", "arguments": []}
@@ -178,8 +182,20 @@ class OpenAIChatStreamAccumulator:
                     slot["name"] = _get(function, "name")
                 if isinstance(_get(function, "arguments"), str):
                     slot["arguments"].append(_get(function, "arguments"))
+                    strings.append(
+                        (index, int(_get(call, "index") or 0), _get(function, "arguments"))
+                    )
             if _get(choice, "finish_reason"):
                 state["finish_reason"] = _get(choice, "finish_reason")
+        self._fragments.add(strings)
+
+    def fragments_extension(self) -> dict[str, Any]:
+        return self._fragments.extension([
+            (index, key, "".join(slot["arguments"]))
+            for index, state in sorted(self._choices.items())
+            for key, slot in sorted(state["tool_calls"].items())
+            if slot["name"]
+        ])
 
     def response(self) -> Any:
         choices = []
@@ -219,6 +235,7 @@ class AnthropicStreamAccumulator:
         #: ``message_start``'s counts, updated by each ``message_delta``.
         self.usage: dict[str, int] = {}
         self._blocks: dict[int, dict[str, Any]] = {}
+        self._fragments = StreamFragments()
 
     def add(self, event: Any) -> None:
         kind = _get(event, "type")
@@ -246,13 +263,26 @@ class AnthropicStreamAccumulator:
             delta = _get(event, "delta")
             if _get(delta, "type") == "text_delta":
                 slot["text"].append(_get(delta, "text") or "")
+                self._fragments.add([(0, None, _get(delta, "text") or "")])
             elif _get(delta, "type") == "input_json_delta":
                 slot["partial_json"].append(_get(delta, "partial_json") or "")
+                self._fragments.add(
+                    [(0, int(_get(event, "index") or 0), _get(delta, "partial_json") or "")]
+                )
         elif kind == "message_delta":
             delta = _get(event, "delta")
             if _get(delta, "stop_reason"):
                 self.stop_reason = _get(delta, "stop_reason")
             self.usage.update(_token_counts(_get(event, "usage")))
+
+    def fragments_extension(self) -> dict[str, Any]:
+        blocks = sorted(self._blocks.items())
+        return self._fragments.extension(
+            [(0, index, "".join(slot["partial_json"]))
+             for index, slot in blocks if slot["type"] == "tool_use" and slot["name"]],
+            # The record joins every text block into one string.
+            regrouped=sum(1 for _, slot in blocks if slot["type"] == "text") > 1,
+        )
 
     @staticmethod
     def _tool_input(slot: dict[str, Any]) -> Any:
@@ -307,6 +337,9 @@ class OpenAIResponsesStreamAccumulator:
         self._seed: Any = None
         self._text: list[str] = []
         self._items: list[Any] = []
+        self._item_indexes: list[int] = []
+        self._text_indexes: set[int] = set()
+        self._fragments = StreamFragments()
 
     def add(self, event: Any) -> None:
         kind = _get(event, "type")
@@ -319,10 +352,32 @@ class OpenAIResponsesStreamAccumulator:
             self._seed = _get(event, "response")
         elif kind == "response.output_text.delta":
             self._text.append(_get(event, "delta") or "")
+            index = int(_get(event, "output_index") or 0)
+            self._text_indexes.add(index)
+            self._fragments.add([(0, None, _get(event, "delta") or "")])
+        elif kind == "response.function_call_arguments.delta":
+            index = int(_get(event, "output_index") or 0)
+            self._fragments.add([(0, index, _get(event, "delta") or "")])
         elif kind == "response.output_item.done":
             item = _get(event, "item")
             if _get(item, "type") == "function_call":
                 self._items.append(item)
+                self._item_indexes.append(int(_get(event, "output_index") or 0))
+
+    def fragments_extension(self) -> dict[str, Any]:
+        if self.final is not None:
+            calls = [
+                (index, item) for index, item in enumerate(_get(self.final, "output") or [])
+                if _get(item, "type") == "function_call"
+            ]
+        else:
+            calls = list(zip(self._item_indexes, self._items, strict=True))
+        return self._fragments.extension(
+            [(0, index, _get(item, "arguments") or "")
+             for index, item in calls if _get(item, "name")],
+            # The record joins every message's text into one string.
+            regrouped=len(self._text_indexes) > 1,
+        )
 
     def response(self) -> Any:
         if self.final is not None:
@@ -709,6 +764,19 @@ def is_async_stream(obj: Any) -> bool:
 def streaming_block(chunk_count: int, first_token_ms: int | None) -> dict[str, Any]:
     """The ``nova.streaming`` block of a model-call record."""
     return {"streamed": True, "chunk_count": chunk_count, "first_token_ms": first_token_ms}
+
+
+def attach_stream_fragments(record: dict[str, Any], accumulator: Any) -> None:
+    """Record where the stream *accumulator* folded was cut. Never raises."""
+    build = getattr(accumulator, "fragments_extension", None)
+    if build is None:
+        return
+    try:
+        value = build()
+    except Exception:  # noqa: BLE001 -- capture must never fail the workload
+        _log.debug("novafabric: could not record stream fragments", exc_info=True)
+        return
+    record.setdefault("extensions", {})[STREAM_FRAGMENTS_EXT] = value
 
 
 def attach_stream_info(

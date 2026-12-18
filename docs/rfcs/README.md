@@ -28,7 +28,7 @@ answer within a week.
 | RFC | Title | Status | Window |
 |---|---|---|---|
 | [0001](RFC-0001-runs-partition-key-vs-tenant-idempotency.md) | `runs` partition key vs. tenant idempotency | **Accepted** (option C) | closed 2026-08-06 |
-| [0002](RFC-0002-required-checks-and-review.md) | Required checks, review rules and emergency override on `main` | **Draft** | not started |
+| [0002](RFC-0002-required-checks-and-review.md) | Required checks, review rules and emergency override on `main` | **Accepted** (D1, D2, D4, D6) | none run |
 | [0003](RFC-0003-server-storage-236.md) | Optional durable object storage for the server's finalized capsules | **Draft** (future design) | not started |
 | [0004](RFC-0004-mcp-remote-http-246.md) | Opt-in remote Streamable HTTP transport for the MCP evidence server | **Draft** (blocked on tenant-partitioned capsule storage) | not started |
 

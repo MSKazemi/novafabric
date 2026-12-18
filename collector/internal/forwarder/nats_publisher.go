@@ -2,12 +2,15 @@ package forwarder
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -50,13 +53,40 @@ type NATSConfig struct {
 // leaf node to the hub's stream; the forwarder creates nothing on the node, so
 // an unreachable hub is a publish error and the event stays in the spool.
 //
+// Each publish waits for its acknowledgement on a reply subject of its own,
+// "<inbox>.<token>" with a fresh 128-bit token from crypto/rand, and counts only
+// a message on exactly that subject. The connection subscribes once, to
+// "<inbox>.*", and the server tells other clients (and, through the hub, other
+// leaf nodes) only that wildcard, never a token. The nats.go request path is
+// not used: its per-request token comes from math/rand, and a subscription per
+// publish would announce the whole reply subject before the publish is sent.
+//
+// Publish calls are serialised: the one inbox subscription serves every
+// publish, and a waiting publish skips what is not its own reply, so two at
+// once could each skip the other's acknowledgement.
+//
 // Edge-keyless: this publisher holds no NovaSeal keystore.
 type NATSPublisher struct {
-	nc     *nats.Conn
-	js     jetstream.JetStream
-	stream string
-	domain string
+	mu      sync.Mutex // held for a whole Publish
+	nc      *nats.Conn
+	acks    *nats.Subscription
+	inbox   string
+	stream  string
+	domain  string
+	timeout time.Duration
 }
+
+const (
+	// replyTokenBytes is the size of the random part of each reply subject.
+	replyTokenBytes = 16
+	// publishTimeout bounds one Publish, retries included.
+	publishTimeout = 5 * time.Second
+	// The inbox holds at most this many unread messages, or bytes. Past either,
+	// nats.go drops what arrives: a dropped acknowledgement is a publish that
+	// times out, and the event stays in the spool.
+	inboxPendingMsgs  = 4096
+	inboxPendingBytes = 4 << 20
+)
 
 // NewNATSPublisher connects to cfg.URL and, only when cfg.CreateStream is set,
 // ensures a JetStream stream named cfg.Stream covering "<SubjectPrefix>.>"
@@ -83,7 +113,17 @@ func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
 			return nil, fmt.Errorf("forwarder: ensure stream %q: %w", cfg.Stream, err)
 		}
 	}
-	return &NATSPublisher{nc: nc, js: js, stream: cfg.Stream, domain: cfg.Domain}, nil
+	inbox := nc.NewInbox()
+	acks, err := nc.SubscribeSync(inbox + ".*")
+	if err == nil {
+		err = acks.SetPendingLimits(inboxPendingMsgs, inboxPendingBytes)
+	}
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("forwarder: subscribe to the reply inbox: %w", err)
+	}
+	return &NATSPublisher{nc: nc, acks: acks, inbox: inbox, stream: cfg.Stream, domain: cfg.Domain,
+		timeout: publishTimeout}, nil
 }
 
 // ensureStream makes the stream named name cover subject without resetting it.
@@ -180,12 +220,16 @@ func connectError(rawURL string, err error) error {
 // collapsed, even if they share an event_id. A redelivery after the window is
 // stored again; a reader tells the copies apart by event_id.
 func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
 	digest := sha256.Sum256(eventJSON)
-	ack, err := p.js.Publish(ctx, subject, eventJSON,
-		jetstream.WithMsgID(hex.EncodeToString(digest[:])),
-		jetstream.WithExpectStream(p.stream))
+	msg := nats.NewMsg(subject)
+	msg.Data = eventJSON
+	msg.Header.Set(jetstream.MsgIDHeader, hex.EncodeToString(digest[:]))
+	msg.Header.Set(jetstream.ExpectedStreamHeader, p.stream)
+	ack, err := p.publish(ctx, msg)
 	if err != nil {
 		return fmt.Errorf("forwarder: jetstream publish %q: %w (no acknowledgement from stream %q: "+
 			"is the destination reachable, does the stream exist and have room, and is the subject allowed?)",
@@ -201,8 +245,91 @@ func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
 	return nil
 }
 
-// Close drains and closes the NATS connection.
+// publish sends msg and returns the acknowledgement that arrives on the reply
+// subject of this send. A "no responders" answer is retried as jetstream.Publish
+// does (a stream leader may be changing), each time with a new reply subject.
+func (p *NATSPublisher) publish(ctx context.Context, msg *nats.Msg) (*jetstream.PubAck, error) {
+	for attempt := 0; ; attempt++ {
+		reply, err := p.newReplySubject()
+		if err != nil {
+			return nil, err
+		}
+		msg.Reply = reply
+		if err := p.nc.PublishMsg(msg); err != nil {
+			return nil, err
+		}
+		resp, err := p.awaitReply(ctx, reply)
+		if err != nil {
+			return nil, err
+		}
+		if len(resp.Data) > 0 || resp.Header.Get("Status") != "503" {
+			return decodePubAck(resp.Data)
+		}
+		if attempt >= jetstream.DefaultPubRetryAttempts {
+			return nil, jetstream.ErrNoStreamResponse
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(jetstream.DefaultPubRetryWait):
+		}
+	}
+}
+
+// newReplySubject is "<inbox>.<32 hex digits from crypto/rand>". If crypto/rand
+// fails, so does the publish: there is no weaker fallback.
+func (p *NATSPublisher) newReplySubject() (string, error) {
+	var token [replyTokenBytes]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", fmt.Errorf("forwarder: reply token: %w", err)
+	}
+	return p.inbox + "." + hex.EncodeToString(token[:]), nil
+}
+
+// awaitReply returns the first message on reply. Any other message on the
+// inbox is skipped: a late answer to an earlier send, or one that another
+// client addressed to this inbox. Messages the inbox dropped for being over its
+// limits do not end the wait; the deadline does.
+func (p *NATSPublisher) awaitReply(ctx context.Context, reply string) (*nats.Msg, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		m, err := p.acks.NextMsgWithContext(ctx)
+		if errors.Is(err, nats.ErrSlowConsumer) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if m.Subject == reply {
+			return m, nil
+		}
+	}
+}
+
+// decodePubAck reads a JetStream publish acknowledgement, or the error the
+// server answered with instead.
+func decodePubAck(data []byte) (*jetstream.PubAck, error) {
+	var resp struct {
+		Error *jetstream.APIError `json:"error,omitempty"`
+		*jetstream.PubAck
+	}
+	if err := json.Unmarshal(data, &resp); err != nil {
+		return nil, jetstream.ErrInvalidJSAck
+	}
+	if resp.Error != nil {
+		return nil, fmt.Errorf("nats: %w", resp.Error)
+	}
+	if resp.PubAck == nil || resp.Stream == "" {
+		return nil, jetstream.ErrInvalidJSAck
+	}
+	return resp.PubAck, nil
+}
+
+// Close removes the inbox subscription and closes the NATS connection.
 func (p *NATSPublisher) Close() error {
+	_ = p.acks.Unsubscribe()
 	p.nc.Close()
 	return nil
 }

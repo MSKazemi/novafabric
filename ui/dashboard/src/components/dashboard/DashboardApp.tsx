@@ -80,6 +80,16 @@ function writeTabParam(t: Tab): void {
   } catch { /* ignore */ }
 }
 
+/** The tab the address bar names: a comparison's run ids mean Diff, else `?tab=`, else Home. */
+function tabFromUrl(): Tab {
+  if (typeof window === 'undefined') return 'home';
+  const p = new URLSearchParams(window.location.search);
+  if (p.get('run_ids') || (p.get('run_a') && p.get('run_b'))) return 'diff';
+  const t = p.get('tab');
+  if (t && (ALL_TABS as string[]).includes(t)) return t as Tab;
+  return 'home';
+}
+
 function consumeTokenFromUrl(): boolean {
   if (typeof window === 'undefined') return false;
   const params = new URLSearchParams(window.location.search);
@@ -115,14 +125,13 @@ function DashboardInner() {
   const serverReachable = useServerReachable(serverInfo?.base ?? null);
 
   // Layout
-  const [tab, setTab] = useState<Tab>(() => {
-    if (typeof window === 'undefined') return 'home';
-    const p = new URLSearchParams(window.location.search);
-    if (p.get('run_ids') || (p.get('run_a') && p.get('run_b'))) return 'diff';
-    const t = p.get('tab');
-    if (t && (ALL_TABS as string[]).includes(t)) return t as Tab;
-    return 'home';
-  });
+  const [tab, setTab] = useState<Tab>(tabFromUrl);
+  // #276: Back and Forward move between history entries of different tabs.
+  useEffect(() => {
+    const onPop = () => setTab(tabFromUrl());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
   const [diffIds, setDiffIds] = useState<string[]>(() => {
     if (typeof window === 'undefined') return [];
     const p = new URLSearchParams(window.location.search);
@@ -332,11 +341,16 @@ function DashboardInner() {
 
   // #255 — open a view of the shared investigation context (selected run + event).
   // Run search must select the exact entity, not only navigate to the Runs tab.
-  // Keep the existing replaceState semantics of run selection (ADR-0232 D2).
-  const handleOpenInvestigation = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
+  // Keep the existing replaceState semantics of run selection (ADR-0232 D2), unless
+  // the caller asks for a history entry so that Back returns to where it was (#276).
+  const handleOpenInvestigation = useCallback((
+    target: InvestigationTarget, ctx: InvestigationLinkContext, opts?: { newEntry?: boolean },
+  ) => {
     try {
       // Validate before touching the tab or the URL: an unusable ID changes nothing.
       applyInvestigation(new URLSearchParams(), target, ctx);
+      // A copy of the current entry: the writes below replace it, the original stays.
+      if (opts?.newEntry) window.history.pushState({}, '', window.location.href);
       // The tab switch strips the state of the tab being left (ADR-0232 D2); the
       // investigation keys are then written onto what remains.
       handleTabChange(INVESTIGATION_TARGET_TAB[target]);
@@ -352,6 +366,12 @@ function DashboardInner() {
     (runId: string) => handleOpenInvestigation('run', { runId }),
     [handleOpenInvestigation],
   );
+  // #276: an evidence link in an alert's triage panel is a journey the operator returns
+  // from. The panel closes with the Alerts view, so focus moves to the main region (#280).
+  const handleOpenFromAlert = useCallback((target: InvestigationTarget, ctx: InvestigationLinkContext) => {
+    handleOpenInvestigation(target, ctx, { newEntry: true });
+    document.getElementById('main-content')?.focus({ preventScroll: true });
+  }, [handleOpenInvestigation]);
 
   // Stable per-section callbacks — created once, never recreated, so tabs don't
   // loop when onCountChange is in their useCallback deps.
@@ -578,7 +598,7 @@ function DashboardInner() {
           {tab === 'incidents' && <IncidentsTab onCountChange={handleCountChange('incidents')} />}
           {tab === 'spine' && <SpineTab onNavigate={handleTabChange} />}
           {tab === 'ops' && <OpsTab />}
-          {tab === 'alerts' && <AlertsTab onInvestigate={handleOpenInvestigation} />}
+          {tab === 'alerts' && <AlertsTab onInvestigate={handleOpenFromAlert} />}
             </TabCapabilityGate>
             </Suspense>
           </ErrorBoundary>

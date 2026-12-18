@@ -1689,6 +1689,17 @@ whose `#!` line names one, not started with `-I`, `-E` or `-S` (a shell, `env` o
 not recognised); that process reported its observers installed (`observation` check); and recorded
 stdout, the content of a file written again or a served call was compared (`outcome_evidence`
 check; stderr does not count). A zero count of live calls is never enough by itself.
+**A streamed call's content and tool-call argument strings are compared, piece by
+piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses API and
+Anthropic Messages): a difference makes the verdict `diverged`. Not checked: chunks
+that carry no such string (a role-only first chunk, for example) and every other field
+of a chunk; Anthropic `thinking`, signature and citation content; and Ollama and Bedrock
+streams (boundaries are kept where capture recorded them, the bytes are encoded again).
+A capsule captured by an earlier version did not record the pieces, so replaying a
+streamed call from it reads `not_compared` (`--require-faithful` exits `4`); capture the
+run again to compare it. A stream of more than 20000 fragments (one fragment is one
+content or argument string in one chunk) also reads `not_compared`, and capturing it
+again does not change that.
 **An unchecked required comparison never passes:** every file the recorded run wrote, renamed or
 removed must be compared (or the complete record must list none). The verdict is `not_compared`
 when the capsule has no usable file-effects record (captured by an older release or an SDK adapter,
@@ -4580,7 +4591,7 @@ file cannot be written (missing parent directory, a directory at that path, no p
 
 Notes:
 - Deadlines anchor at `--aware-at` (fallback `--occurred-at`): 15 days standard (Art. 73(2)), 10 days death (Art. 73(4)), 2 days widespread infringement / critical infrastructure (Art. 73(3)). Classification keywords `death`, `widespread`, `critical_infrastructure` select the stricter clocks; an empty classification emits all candidates (fail-informative).
-- Lifecycle is forward-only `open → reported → closed`; `export` transitions an open incident to `reported`. A wrongly-opened incident is closed, never deleted.
+- Lifecycle is forward-only `open → reported → closed`; `export` transitions an open incident to `reported` (history actor `cli`); if someone else changed it meanwhile, the report is still written and the status is left as they set it. A wrongly-opened incident is closed, never deleted.
 - `attestation_ref` can reference an ADR-0087 re-performance attestation (post-incident replay evidence).
 - The export computes deadlines against the current UTC time. From Python, `build_aim_report`, `build_dora_report` and `build_nis2_report_from_incident` refuse a naive `now` with `ValueError`, like `DeadlineClock.compute`: a naive value is never read as the host's local time.
 
@@ -5082,8 +5093,8 @@ predicate's own digests, and every attested receipt against the capsule. Exit `0
 invalid (bad signature or structure, a receipt edited since attestation, a withdrawal removed
 or moved, a consent dropped, or a statement that covers no receipt or names no `run_id`,
 which `attest` never writes); `3` stale (not tampered, but a consent was withdrawn or recorded
-or the capsule root changed after attestation — re-attest). Not yet included in `nova
-evidence export` bundles: store the sidecar next to the bundle. The signing key's trust
+or the capsule root changed after attestation — re-attest). Not yet included in
+`nova export-evidence` bundles: store the sidecar next to the bundle. The signing key's trust
 (who holds it) is outside this check.
 
 Every output carries the notice that NovaFabric records the receipt and does not assert the
@@ -10985,8 +10996,12 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--capsule-dir` | `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/` | Where to look for capsules (the store `nova capture` writes to). A capsule whose `capsule.yaml` is not valid UTF-8 YAML holding a mapping is left out of the run list rather than failing it. |
 | `--db-path` | `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db` | Registry/lineage SQLite path; the startup panel prints the resolved path. |
 | `--no-browser` | off | Don't auto-open a browser tab. |
+| `--max-diff-calls N` | none on a local server, `100000` on a shared one (env `NOVA_SERVE_MAX_DIFF_CALLS`) | Largest comparison `GET /api/diff` answers, in model-call and tool-call records of both runs together; a larger one is a 413 ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
+| `--max-diff-bytes N` | none on a local server, `60000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_BYTES`) | The same, in bytes of both runs' `model-calls.jsonl` and `tool-calls.jsonl`; either limit refuses. [What makes a server shared](api-reference.md#long-runs-paging-and-the-comparison-limits). To compare long runs on a shared server, raise the byte limit and size its memory for it. |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |
+
+**Behind a reverse proxy.** If the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
 
 **Authentication.** The server binds `127.0.0.1`, validates the `Host` header, and requires a
 session token on every `/api/*` request (the probes `GET /api/health`, `/livez`, and

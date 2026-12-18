@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import resource
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -107,8 +108,10 @@ def measure(root: Path, calls: int, shape: str, *, api: bool = True) -> dict[str
 
         from novafabric.serve.app import create_app  # noqa: PLC0415
 
+        # Measuring the cost of a comparison: the server's limits are out of the way.
         app = create_app(
-            token=_TOKEN, capsule_dir=runs, db_path=root / "registry.db", static_dir=None
+            token=_TOKEN, capsule_dir=runs, db_path=root / "registry.db", static_dir=None,
+            max_diff_calls=sys.maxsize, max_diff_bytes=sys.maxsize,
         )
         headers = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {_TOKEN}"}
         with TestClient(app) as client:

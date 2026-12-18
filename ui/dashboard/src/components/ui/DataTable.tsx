@@ -178,7 +178,7 @@ export default function DataTable<T>({
           </div>
         ))}
         {rowActions && (
-          <div role="columnheader" className="w-px">
+          <div role="columnheader" className="relative w-px">
             <span className="sr-only">Actions</span>
           </div>
         )}

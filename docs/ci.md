@@ -97,8 +97,8 @@ themselves are not stored in the repository: the settings to restore are the one
   settings and the repository audit log. In addition, whoever overrides adds a dated line to the
   override log below, or, when the fix goes through a pull request, states in that pull request what
   was disabled, why, and when it was enabled again. Nothing enforces this; reviewing it is manual.
-  An RFC to record each override in an issue is a draft ([RFC-0002](rfcs/RFC-0002-required-checks-and-review.md),
-  **planned**, not accepted).
+  A proposal to record each override in an issue is D5 of
+  [RFC-0002](rfcs/RFC-0002-required-checks-and-review.md), which is not accepted.
 - **How to restore it.** Set the ruleset's enforcement back to active, then verify three things:
   the rule list from `repos/MSKazemi/novafabric/rules/branches/main` again contains the required
   check `ci-ok` from GitHub Actions and the `non_fast_forward` and `deletion` rules; `bypass_actors`
@@ -218,7 +218,7 @@ missing. The upload itself still runs after a failure, so a red run keeps whatev
 
 To reproduce the job's checks on your own machine, build the wheel and install it into a clean
 virtual environment (`uv build --wheel`, then `uv pip install` it with the versions from
-`uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp`), then run
+`uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp boto3 ollama`), then run
 `python examples/evidence_lab/run.py --scenario service-incident-v1 --profile signed-offline
 --require-verified --output-dir <dir>` and
 `pytest -o pythonpath=tests -o addopts="" tests/replay/fidelity tests/test_golden_capsule_compat.py`

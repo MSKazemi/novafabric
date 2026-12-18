@@ -12,3 +12,15 @@
     name: "{{ novafabric_service_name }}"
     state: restarted
   when: novafabric_service_enabled | bool
+
+# Reload nginx only if it runs: `state: reloaded` alone would start a stopped one.
+- name: Read which services run
+  ansible.builtin.service_facts:
+  listen: Reload nginx
+
+- name: Reload the running nginx
+  ansible.builtin.systemd_service:
+    name: nginx.service
+    state: reloaded
+  listen: Reload nginx
+  when: (ansible_facts.services['nginx.service'] | default({})).state | default('') == 'running'

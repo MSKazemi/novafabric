@@ -355,8 +355,8 @@ def _stream_helper(out: dict) -> None:
     """Two calls through ``chat.completions.stream()`` to the harness's loopback server.
 
     The output holds what a consumer folds each stream into. How the stream looked on the
-    way (delta count, raw argument string) goes to a side log: replay is not expected to
-    keep it, and it must not be part of the outcome.
+    way (each content and argument delta string, each final argument string) goes to a
+    side log, so that the outcome and the bytes are asserted separately.
     """
     import openai
 
@@ -369,16 +369,23 @@ def _stream_helper(out: dict) -> None:
             calls.append({"deltas": answer, "content": answer})
             continue
         deltas: list[str] = []
+        argument_deltas: list[str] = []
         with client.chat.completions.stream(
             model="gpt-fidelity", messages=[{"role": "user", "content": prompt}]
         ) as stream:
             for event in stream:
                 if event.type == "content.delta":
                     deltas.append(event.delta)
+                elif event.type == "tool_calls.function.arguments.delta":
+                    argument_deltas.append(event.arguments_delta)
             choice = stream.get_final_completion().choices[0]
         refs = choice.message.tool_calls or []
         _append("FIDELITY_SHAPE_LOG", json.dumps(
-            {"deltas": len(deltas), "arguments": [r.function.arguments for r in refs]}
+            {
+                "content_deltas": deltas,
+                "argument_deltas": argument_deltas,
+                "arguments": [r.function.arguments for r in refs],
+            }
         ))
         calls.append(
             {
@@ -549,6 +556,56 @@ def _ollama(out: dict, path: str = "/api/chat") -> None:
     out["ollama"] = resp.json()["message"]["content"]
 
 
+def _ollama_sdk(out: dict) -> None:
+    """Two ``chat`` calls through the ``ollama`` SDK, the host taken from ``OLLAMA_HOST``.
+
+    The second is streamed. Each chunk's ``created_at`` goes to a side log: replay is not
+    expected to keep it, so it is not part of the outcome.
+    """
+    import ollama
+
+    client = ollama.Client()
+    model = "fidelity-sdk-model"
+    calls: list = []
+    if _live_requested(0):
+        calls.append(_force_live_ollama(model, "q1"))
+    else:
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            },
+        }
+        reply = client.chat(
+            model=model, messages=[{"role": "user", "content": "q1"}], tools=[tool], stream=False
+        )
+        calls.append(reply.model_dump(exclude_none=True))
+    chunks = [
+        chunk.model_dump(exclude_none=True)
+        for chunk in client.chat(
+            model=model, messages=[{"role": "user", "content": "q2"}], stream=True
+        )
+    ]
+    _append("FIDELITY_SHAPE_LOG", json.dumps({"created_at": [c.pop("created_at") for c in chunks]}))
+    calls.append(chunks)
+    out["ollama_sdk"] = calls
+
+
+def _force_live_ollama(model: str, prompt: str) -> dict:
+    """One request to the server around the SDK, on a socket replay does not serve."""
+    import http.client
+    from urllib.parse import urlsplit
+
+    url = urlsplit(os.environ["OLLAMA_HOST"])
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": False}
+    conn.request("POST", "/api/chat", json.dumps(body))
+    reply = json.loads(conn.getresponse().read())
+    conn.close()
+    return reply["message"]
+
+
 def _mcp_stdio(out: dict) -> None:
     import asyncio
 
@@ -628,6 +685,8 @@ def main() -> int:
             _model_responses(out)
         elif step == "stream_helper":
             _stream_helper(out)
+        elif step == "ollama_sdk":
+            _ollama_sdk(out)
         elif step == "bedrock_converse":
             _bedrock_converse(out)
         elif step == "bedrock_converse_stream":

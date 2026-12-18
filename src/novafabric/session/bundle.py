@@ -17,8 +17,8 @@ like the Evidence Bundle's (sorted-key compact JSON minus the field), and a
 per-member ``capsule_hash`` that is the same RFC 6962 Merkle root an Evidence
 Bundle ``subject`` records (:func:`novafabric.evidence.merkle.capsule_merkle_root`).
 It is a transport packaging of two existing records (a session manifest and
-Run Capsules), not a signed artifact: for signed evidence over the members,
-export them with ``nova evidence export``.
+Run Capsules), not a signed artifact: for signed evidence, run
+``nova export-evidence`` on each member capsule.
 
 Guarantees:
 

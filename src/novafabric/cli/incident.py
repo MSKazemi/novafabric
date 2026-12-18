@@ -37,6 +37,7 @@ from novafabric.compliance.incident.models import (
     IncidentNotFoundError,
     IncidentSeverity,
     IncidentStatus,
+    IncidentTransitionError,
 )
 from novafabric.compliance.incident.store import IncidentStore
 
@@ -245,7 +246,14 @@ def incident_export_cmd(
             raise typer.Exit(1) from exc
         # DORA is a non-transmitted DRAFT — never transition the incident on it.
         if format_ is not ExportFormat.DORA and incident.status is IncidentStatus.OPEN:
-            store.transition(incident.id, IncidentStatus.REPORTED)
-            typer.echo(f"Incident {incident.id}: open -> reported")
+            try:
+                store.transition(
+                    incident.id, IncidentStatus.REPORTED,
+                    expected=IncidentStatus.OPEN, actor="cli",
+                )
+            except IncidentTransitionError as exc:
+                typer.echo(f"Status not changed: {exc}", err=True)
+            else:
+                typer.echo(f"Incident {incident.id}: open -> reported")
     typer.echo(f"Wrote {format_.value} report to {path}")
     typer.echo(_DISCLAIMER)
