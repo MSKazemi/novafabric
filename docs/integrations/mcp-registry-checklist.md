@@ -154,7 +154,7 @@ All of these must name the same version on the day of submission. Read on 2026-1
 - [x] `README.md` ("Beta: v0.113.0." and the software citation), `llms.txt`, `CITATION.cff` and
   `publiccode.yml`: all `0.113.0`, and tests keep them equal to `pyproject.toml`;
 - [x] the website: the <https://novafabric.ai> front page and getting-started page state
-  `softwareVersion` `0.113.0`, and <https://novafabric.ai/llms.txt> says `v0.113.0`. The website is
+  `softwareVersion` `0.113.0`, and `novafabric.ai/llms.txt` says `v0.113.0`. The website is
   not built from this repository, so no test here covers it: read it again on submission day;
 - [x] the install line. It is `uvx novafabric mcp serve --scope DIR` in
   [the client guide](mcp-client-setup.md), in the [server reference](mcp-evidence-server.md), in
