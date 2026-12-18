@@ -47,6 +47,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _changelog import changelog_sections
 
 from novafabric.otel.content_gate import DIGESTS_RECORD_KEY, ContentMode
 from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule
@@ -519,10 +520,11 @@ def _changelog_section_with(phrase: str) -> str:
     """The CHANGELOG section (``## [...]`` to the next one) that contains ``phrase``.
 
     Not just ``[Unreleased]``: a release moves its entries under the version heading,
-    and the claim must still be found there. Fails when no section contains it.
+    and the claim must still be found there. A pending ``changelog.d`` fragment counts as
+    a section too, so the claim holds before the fold and after it. Fails when no section
+    contains it.
     """
-    changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-    sections = [_flat(part) for part in changelog.split("\n## [")[1:]]
+    sections = [_flat(part) for part in changelog_sections(REPO_ROOT)]
     found = [section for section in sections if phrase in section]
     assert found, f"no CHANGELOG section says {phrase!r}"
     return found[0]

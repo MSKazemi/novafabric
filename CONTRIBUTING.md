@@ -242,7 +242,8 @@ correct.
 ### Pull request expectations
 
 - Keep PRs focused — one feature or fix per PR
-- Update `CHANGELOG.md` under `## Unreleased` for user-facing changes
+- For a user-facing change, add a fragment `changelog.d/<slug>.md` (not an edit to `CHANGELOG.md`):
+  see [`changelog.d/README.md`](changelog.d/README.md)
 - Rebuild the dashboard bundle (`make bundle`) if `ui/dashboard/src/` changed
 - Never delete a `/v0` server endpoint outright: breaking changes go through the
   deprecation register in `docs/api-reference.md` (ADR-0188); the removal gate

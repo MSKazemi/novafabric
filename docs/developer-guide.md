@@ -2435,6 +2435,46 @@ Every default policy-store location — `nova policy sign` / `list`, `nova seal 
 
 ---
 
+## Changelog fragments
+
+*Status: works today.*
+
+Do not edit `CHANGELOG.md` in a pull request. Every change used to edit the same lines of its
+`## [Unreleased]` section, so one merge made the open pull requests conflict. A change now adds one
+file, `changelog.d/<slug>.md`, that no other change touches:
+
+```markdown
+---
+section: Fixed
+---
+
+- **What changed, in one sentence.** The effect on a user, and the upgrade step if there is one.
+```
+
+- `section` is one of `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security` (exact spelling).
+- The entry is written as it will read in the changelog: a `- ` bullet, a bold lead sentence, continuation
+  lines indented two spaces. No headings. Links are relative to the repository root, as in `CHANGELOG.md`
+  (`make check-links` reads fragments that way).
+- The slug is the file name: lower case letters, digits, `.`, `_`, `-`. Pick one that names the change, since
+  entries inside a section are ordered by slug.
+- Never put a private issue number or private path in a fragment: it becomes public text.
+
+At release time a maintainer folds the fragments, before the version bump is committed:
+
+```bash
+uv run python scripts/fold-changelog.py --check    # validate only; non-zero on a malformed fragment
+uv run python scripts/fold-changelog.py            # append to [Unreleased], delete the fragments
+uv run python scripts/fold-changelog.py --version X.Y.Z --date YYYY-MM-DD   # also cut the release heading
+```
+
+The fold keeps entries already in `[Unreleased]`, appends the fragments after them (sections in Keep a
+Changelog order, fragments by slug), never drops or repeats a line, and leaves a tree with no fragments
+untouched. The summary paragraph under the version heading is still written by hand. Guards that read the
+changelog (`tests/_changelog.py`) look in `CHANGELOG.md` and in pending fragments, so a claim holds
+before and after the fold. Format and exit codes: `changelog.d/README.md`.
+
+---
+
 ## Docs-honesty and maturity labels
 
 When you touch any documentation surface, apply NovaFabric's four-label rule. Every

@@ -358,7 +358,20 @@ Required: all commands exit 0.
 
 ## 5. Update CHANGELOG.md
 
-Add a `## [x.y.z] — YYYY-MM-DD` section with Added, Improved, and Fixed entries.
+Pull requests do not edit `CHANGELOG.md`: each adds a fragment under `changelog.d/`
+([format](../changelog.d/README.md)). **Fold the fragments before tagging**, with the release date (the UTC
+day of the tag push):
+
+```bash
+uv run python scripts/fold-changelog.py --check
+uv run python scripts/fold-changelog.py --version x.y.z --date YYYY-MM-DD
+```
+
+The first command validates the fragments and writes nothing. The second appends them to
+`## [Unreleased]`, renames that heading to `## [x.y.z] - YYYY-MM-DD`, leaves an empty `## [Unreleased]`
+above it and deletes the fragments. Entries written straight into `[Unreleased]` are kept. Then write the
+summary paragraph under the new version heading by hand, and read the section once: the fold orders
+entries, it does not edit them.
 
 ## 6. Bump version
 
@@ -401,7 +414,7 @@ older release line first takes that workflow onto the branch (cherry-pick it), t
 Check before tagging: `git cat-file -e HEAD:.github/workflows/release-image.yml`.
 
 ```bash
-git add CHANGELOG.md pyproject.toml deploy/helm/novafabric/Chart.yaml \
+git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yaml \
     integrations/mcp-registry/server.json
 git commit -m "chore: release vx.y.z"
 git tag vx.y.z

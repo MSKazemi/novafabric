@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _changelog import changelog_text
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -429,7 +430,7 @@ class TestHighRiskDateIsStatedFromTheAmendedRegulation:
             assert not tied, f"Art. 12 tied to the superseded date: {line}"
 
     def test_the_changelog_claims_no_eur_lex_check(self) -> None:
-        text = " ".join((_ROOT / "CHANGELOG.md").read_text(encoding="utf-8").split())
+        text = " ".join(changelog_text(_ROOT).split())  # CHANGELOG.md and pending fragments
         # A bool, not `assert ... not in text`: pytest's failure diff of a 1 MB string hangs.
         claims_a_check = "Checked against the EUR-Lex text" in text
         assert not claims_a_check

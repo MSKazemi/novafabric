@@ -12,6 +12,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from _changelog import changelog_text, changelog_texts
+
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "novafabric"
 GATE_MODULE = SRC / "evidence" / "replay_gate.py"
@@ -49,8 +51,13 @@ def test_no_product_code_builds_the_replay_gate_input() -> None:
 
 
 def test_the_docs_say_the_gate_is_library_only() -> None:
-    for rel in ("CHANGELOG.md", "docs/cli-reference.md"):
-        text = " ".join((ROOT / rel).read_text().split())
+    # The changelog's entry may still be a pending ``changelog.d`` fragment before the fold.
+    surfaces = {
+        "CHANGELOG.md": changelog_text(ROOT),
+        "docs/cli-reference.md": (ROOT / "docs/cli-reference.md").read_text(),
+    }
+    for rel, raw in surfaces.items():
+        text = " ".join(raw.split())
         assert "no CLI" in text and "build_replay_gate_input" in text, rel
     for rel in (
         "src/novafabric/evidence/replay_gate.py",
@@ -62,13 +69,18 @@ def test_the_docs_say_the_gate_is_library_only() -> None:
 
 def test_no_doc_calls_the_replay_gate_a_default_or_automatic_gate() -> None:
     offenders: list[str] = []
-    for path in [ROOT / "CHANGELOG.md", *sorted((ROOT / "docs").rglob("*.md"))]:
-        if "releases" in path.parts:
-            continue  # release notes are history
-        for paragraph in re.split(r"\n\s*\n", path.read_text()):
+    pages = {
+        path.relative_to(ROOT).as_posix(): path.read_text()
+        for path in sorted((ROOT / "docs").rglob("*.md"))
+        if "releases" not in path.parts  # release notes are history
+    }
+    for n, text in enumerate(changelog_texts(ROOT)):
+        pages["CHANGELOG.md" if n == 0 else f"changelog.d fragment {n}"] = text
+    for name, text in pages.items():
+        for paragraph in re.split(r"\n\s*\n", text):
             flat = " ".join(paragraph.lower().split())
             if ("replay_attestation" in flat or "replay-attestation" in flat) and (
                 "default gate" in flat or "automatically enforced" in flat
             ):
-                offenders.append(path.relative_to(ROOT).as_posix())
+                offenders.append(name)
     assert offenders == [], offenders
