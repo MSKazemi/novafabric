@@ -318,15 +318,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if result != original:
         _write_atomically(changelog_path, result)
-    removed = 0
-    for path in sorted((args.root / FRAGMENT_DIR).glob("*.md")) if fragments else []:
-        if path.name not in NOT_FRAGMENTS:
-            path.unlink()
-            removed += 1
-    if result == original and not removed:
+    for fragment in fragments:  # exactly what was folded, never a file that appeared since
+        (args.root / FRAGMENT_DIR / f"{fragment.slug}.md").unlink()
+    if result == original and not fragments:
         print("nothing to fold: CHANGELOG.md unchanged")
     else:
-        print(f"folded {len(fragments)} fragment(s) into CHANGELOG.md; removed {removed} file(s)")
+        print(f"folded {len(fragments)} fragment(s) into CHANGELOG.md and removed them")
     return 0
 
 
