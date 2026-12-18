@@ -196,6 +196,7 @@ _CI_JOBS = (
     "web",
     "browser-gates",
     "integration",
+    "sdk-ts",
     "ci-ok",
 )
 _AUDIT_EVENTS = ("push", "schedule", "workflow_dispatch")
@@ -286,7 +287,6 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
     CheckSpec("scorecard", f"{_WF}scorecard.yml", level="informational", events=_AUDIT_EVENTS),
     CheckSpec("release-toolchain", f"{_WF}release-toolchain.yml", level="informational"),
     CheckSpec("docs", f"{_WF}docs.yml", level="informational"),
-    CheckSpec("sdk-ts", f"{_WF}sdk-ts.yml", level="informational"),
     CheckSpec("capture-action", f"{_WF}capture-action.yml", level="informational"),
 )
 

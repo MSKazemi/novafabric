@@ -88,6 +88,9 @@ locally as below:
   against a real `nova serve` (`npm run test:live`).
 - **`integration`** — the testcontainers tier (`uv run pytest tests/integration` with
   Docker available; CI installs with `--all-extras`).
+- **`sdk-ts`** — the TypeScript SDK in `packages/nova-sdk-ts`: type check, vitest, the check that
+  `src/types.gen.ts` still matches `api/openapi.yaml` (`npm run check:drift`), and ESM and CommonJS
+  consumption of the built package.
 - **`ci-ok`** — runs after all of the above, even when one of them failed, and fails unless every
   one of them concluded `success` or `skipped`. It checks out nothing and runs no tests of its own:
   it is the single, stable check name that `main` requires: since 2026-12-06 a ruleset refuses a

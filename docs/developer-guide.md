@@ -468,9 +468,9 @@ evaluation, deployment). To add an eighth:
 6. Regenerate the server API spec and the TypeScript SDK types. `AssetType` is part of the
    server's schema, so the new value changes `api/openapi.yaml`
    (`uv run python scripts/gen_openapi.py`) and then `packages/nova-sdk-ts/src/types.gen.ts`
-   (`npm run generate:types` in `packages/nova-sdk-ts`). The SDK's CI workflow
-   (`.github/workflows/sdk-ts.yml`, `npm run check:drift`) fails when the spec moves without
-   the types.
+   (`npm run generate:types` in `packages/nova-sdk-ts`). The `sdk-ts` job of
+   `.github/workflows/ci.yml` (`npm run check:drift`) fails when the spec moves without
+   the types, and `ci-ok` with it.
 
 ## Adding a new CLI command
 
