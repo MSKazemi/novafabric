@@ -11,12 +11,531 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.114.0] - 2026-12-18
+
+A safety and correctness release. A PostgreSQL restore with `--force` works over a database that has tables,
+the spool forwarder keeps an existing stream's limits, air-gap bundle verification is stricter, a mocked replay
+with an unrecorded model call is no longer faithful, `nova redact` no longer rewrites a sealed capsule, YAML
+expansion is limited, a shared `nova serve` limits comparisons, and users deleted over SCIM by an older server
+are blocked. Some of these change behaviour: see the
+[release notes](docs/releases/v0.114.0.md#behaviour-changes-and-upgrade-notes) before upgrading.
+
 ### Added
 
 - **`nova verify --json` names the files the seal does not cover** (experimental). The additive field
   `not_covered_by_seal` lists them by relative path, as the text report already did; it is `[]` when
   every file is covered and `null` when that was not checked (for example an unsealed capsule). Such
   files still do not fail verification.
+
+- **`nova export-evidence --require-seal`** refuses a capsule that carries no `.seal` (exit `2`, no file
+  written). The dashboard export, the evidence cart export and `POST /v0/evidence` take
+  `"require_seal": true` and answer `409`. **Off by default:** an unsealed capsule, or one whose `.seal`
+  was deleted, still exports as before. A `.seal` that fails verification is refused with or without it.
+  The flag does not make `nova verify` check the seal inside a bundle.
+
+- **The single-host Ansible role can put a TLS reverse proxy in front of the server
+  (experimental, off by default).** With `novafabric_proxy_enabled: true` it installs nginx,
+  terminates TLS 1.2 and 1.3 with your certificate and forwards to the loopback listener.
+  It refuses settings that would expose anonymous access through the proxy
+  (`insecure_no_auth`, `demo_device_grant`, `metrics_exempt`) and a private key that is not
+  root-only. HSTS is off by default. Turned off or uninstalled, it removes its own site and
+  stops an nginx it installed. It has not yet been run against a real nginx. See
+  [the role README](deploy/ansible/README.md#tls-reverse-proxy-opt-in).
+
+- `scripts/bench_diff_scale.py` and `ui/dashboard/tests/e2e/diff-scale.spec.ts` measure the diff of long runs (#270).
+
+- **Dashboard: the Alerts tab says what its counts cover (experimental).** A line under the tiles
+  names the request behind them and the UTC time range of the returned rows. It says these are all
+  the alerts only when the server's answer shows that it read everything; otherwise it says that
+  others may exist (#276).
+
+- **`GET /api/diff` and `GET /api/runs/{run_id}` accept `limit` and `offset`.** Counts and verdicts stay
+  those of the whole run or comparison. Without them the responses are unchanged (#270).
+
+- **A static Evidence Explorer page, as source (experimental, not published).**
+  `examples/hf-static-space/` holds one self-contained HTML page for looking inside two synthetic
+  recorded runs: step timelines, a structural diff with the first divergence, an evidence glossary, a
+  SHA-256 checksum lab and the verbatim output of the real `nova verify` (exit 0 and, after a one-byte
+  edit, exit 1) and `nova diff`. It needs no server, login or network (`default-src 'none'`). It is
+  **not** a signature verifier and says so; no Hugging Face Space has been created or uploaded. A
+  builder regenerates the fixtures with the real CLI in an isolated sandbox, and
+  `tests/test_example_hf_static_space.py` pins the claims.
+
+- **Tests and documentation for the fidelity verdict of a replayed LangGraph agent** (experimental).
+  No behaviour change. A LangGraph agent captured with `nova capture` can read `faithful`; a capsule
+  written by the LangGraph `wrap()` adapter is never `faithful` (`not_compared` when nothing differs).
+  A served tool body does not run, and what capture cannot observe it doing (directory creation and
+  removal, writes by native code such as `ctypes`, requests it sent) is not compared. Details:
+  [replay modes](docs/architecture/replay-modes.md).
+
+- **Release process:** the GitHub Release attaches the offline browser verifier,
+  `bundle-verifier.html`, built from the tagged commit, with `bundle-verifier.html.sha256`
+  (`<hex>  bundle-verifier.html`, `sha256sum -c` compatible), so users can check the page they run.
+  The hash file is not signed.
+
+- **The replay-fidelity corpus covers the OpenAI `chat.completions.stream()` helper** (S17), against
+  a loopback server. It asserts that replay serves the recorded content and tool-call argument
+  delta strings byte for byte.
+
+- **The replay-fidelity corpus covers AWS Bedrock `Converse`** (S18), through boto3 against a
+  loopback server. It also records what replay does not keep: response headers outside the
+  recorded allowlist.
+
+- **The replay-fidelity corpus covers AWS Bedrock `ConverseStream`** (S19), through boto3
+  against a loopback server: replay must yield the recorded events, delta for delta.
+
+- **The replay-fidelity corpus covers the Ollama Python SDK** (S20): one non-streamed chat with a
+  tool call and one streamed chat through `ollama.Client`, against a loopback server. Mocked replay
+  reproduces the text, thinking, tool call, counts and chunk boundaries with no live call. One
+  measured limitation: every streamed chunk is served with the final chunk's `created_at`, so
+  per-chunk timestamps are not reproduced (works today for this scope; `AsyncClient`, `generate`,
+  `embed` and interrupted streams are not scored).
+
+- **The replay-fidelity corpus covers the OpenAI Agents SDK** (S21): one `Runner.run_sync` with a
+  function tool passed through `wrap_tools`, over the Responses API against a loopback server, at
+  the `forensic` level. Mocked replay reproduces the messages, tool call, tool result, response ids
+  and token totals with no live call, and the tool body does not run. Three measured limitations:
+  message and function-call item ids are rebuilt, the function call's argument string is written
+  again (`{"x":21}` comes back as `{"x": 21}`), and cached and reasoning token counts read zero
+  (works today for this scope; streamed runs and the other Agents SDK features are not scored).
+
+- `nova serve`: `--allowed-host` (repeatable) and `NOVAFABRIC_SERVE_ALLOWED_HOSTS` list host names or IP
+  addresses the dashboard answers under besides the loopback names (**experimental**). Exact match, any port,
+  no wildcards; none by default. It applies to HTTP routes, static files, event streams and WebSockets;
+  `X-Forwarded-Host` is not read. The Compose files pass the variable through. A request with more than one
+  `Host` header is now refused.
+
+### Changed
+
+- **The `golden-capsule` CI job now uploads the oracle verdict as its own artifact (works today).** A new
+  artifact, `golden-capsule-oracle-verdict` (7 days), holds `oracle-verdict.txt`: pytest's count line
+  and one `FAILED`/`ERROR`/`SKIPPED`/`XFAIL`/`XPASS` line per test of the replay-fidelity and
+  golden-compatibility tests that did not pass, each cut to 300 characters, at most 200 lines. It is
+  written even when the job fails; if pytest never ran, the file says so. Tracebacks and captured
+  output stay in the job log. The `golden-capsule` artifact keeps its exact member list, which the release
+  receipt check reads. `docs/ci.md` also lists the local reproduction of the job's checks. Default
+  prompt and response privacy (acceptance criterion 2 of #225) is still untested here. Refs #225.
+- **Dashboard: a browser gate for requests outside the app's own origin (#261, experimental).**
+  New `tests/e2e/network-requests.spec.ts` (Chromium, mocked server) checks that booting the
+  dashboard, opening each of the 30 tabs, and paging a 100,000-run Runs list make no request to
+  another origin, and that a deliberate request to another origin is counted and blocked, so the
+  check cannot pass by counting nothing. The classifier (`tests/e2e/fixtures/network.ts`) fails
+  closed on an unparseable URL or unknown scheme and is unit-tested in vitest. Request and API-call
+  counts are attached to each test but have no budget yet (no baseline). Test-only.
+
+- **The MCP client guide and the registry checklist match the server's current tools.** The guide
+  records a 2026-12-18 client check (a plain JSON-RPC client through `nova mcp serve`, and the MCP
+  Python SDK 1.30.0) that lists and calls all five tools, including `diff_capsules` and
+  `get_capsule_lineage`, which the older rows predate. Its SDK script now calls all five, and the
+  module usage line shows `--call-timeout`. Claude Code was verified to connect in that check; a later
+  headless run against the released 0.113.0 package, in which it called all five tools, is recorded in
+  the guide. The checklist's version-parity and install-line boxes are
+  checked, backed by new tests: the guides' tool tables, tool names, usage line, client script and
+  JSON configs are compared with the server's code, and the `uvx` install line with the registry
+  draft. Nothing was submitted to any registry.
+- **Docs and test: the Claude Code plugin README now describes the audit and debug skills (#247, experimental).** It still said the plugin served only the instrument and deploy skills and that the skills only ran the `nova` CLI. It now lists all five read-only evidence-server tools, the three-part answer form (recorded evidence, derived inference, unknown or unsupported), the tamper-negative and zero-call examples, what the skills never run, and what is not yet checked (the published PyPI package; a live Claude Code conversation). A guard in `tests/docs/test_claude_plugin_audit_skills.py` fails when the README omits a skill directory or a server tool, names a tool the server lacks, or drops the read-only, experimental or unsupported statements. Plugin version 0.3.1 so installs pick up the text. No code change.
+
+- **The dashboard API contract is now 1.1.** A refused incident transition answers with a `4xx`
+  status instead of a `200` body; success responses are unchanged.
+
+- **The CLI reference says that `nova assure` is a static assessment.** It reads the files of one
+  finished run; it runs no detector and prevents nothing. A runtime OWASP LLM Top 10 crosswalk
+  (NF-135, ADR-0145) is **future design** and is not implemented.
+
+- **NovaFabric limits how far a YAML file may expand.** Anchors, aliases and merge keys keep
+  working. They may add at most 250,000 values and characters to a file (or as much as the file
+  itself holds, if that is more), collections may nest at most 100 levels, and an alias may not
+  refer to a node that contains it. A capsule, bundle or configuration file over a limit is refused
+  with `YAML document refused: ...`: commands exit with an error, `nova serve` and `nova server`
+  answer with a 4xx status, and `nova verify` does not accept a sealed capsule whose
+  `capsule.yaml` is refused. The limits are not configurable; write a refused file out without the
+  aliases.
+- `nova assure` exits 2, with no report, when a file it reads is refused.
+- `nova embodied ... --json` reports a refused `capsule.yaml` with `error: "YamlLimitError"`.
+- `nova import` still imports a hash-verified capsule whose `capsule.yaml` is refused; the import receipt records the refusal and no parent link is set.
+- The MCP evidence server reports a capsule with a refused `capsule.yaml` as `capsule_unreadable`.
+
+- **Internal:** capture records pass through a per-run content policy resolved once at start; no
+  behaviour change at any existing capture level.
+
+- **A change no longer edits `CHANGELOG.md`; it adds a fragment under `changelog.d/`.** Every pull
+  request used to edit the same lines of `## [Unreleased]`, so one merge made the open ones conflict.
+  `scripts/fold-changelog.py` folds the fragments into `[Unreleased]` when a release is prepared (and,
+  with `--version` and `--date`, cuts the release heading), and `--check` validates them without
+  writing. This affects contributors and maintainers only, not users of `nova`. Format:
+  [`changelog.d/README.md`](changelog.d/README.md).
+
+- **CI:** The TypeScript SDK job, including its generated-types drift check, now runs on every pull
+  request and gates merging.
+
+- **The content search index now takes a limited amount of one run** (experimental): 32 MiB of text
+  from its record files, records of up to 16 MiB and 1,000,000 values, and a `capsule.yaml` of up to
+  4 MiB and 125,000 values. Model calls, tool calls and trace share the room. Record files are now
+  read a line at a time, which lowers the memory indexing uses.
+- **The runs list reads a `capsule.yaml` of up to 4 MiB** (`NOVA_INDEX_MAX_MANIFEST_KB`). A larger
+  run is listed with status `unreadable`, under its directory name. A `capsule.yaml` close to 4 MiB
+  is slow to index: about 12 seconds and 193 MB of peak memory, measured once on a laptop.
+- **A content search says when its results are incomplete** (experimental): if a run it covers is only
+  partly indexed, or holds a record searchable only up to the 64 KiB document limit, `nova search`
+  and `GET /api/runs/search?scope=content|all` say so and name the run.
+  `nova search --reindex` names these runs as well. To index more, raise
+  `NOVA_CONTENT_INDEX_MAX_RUN_KB`, `NOVA_CONTENT_INDEX_MAX_LINE_KB`,
+  `NOVA_CONTENT_INDEX_MAX_LINE_VALUES` or `NOVA_INDEX_MAX_MANIFEST_KB`, then run
+  `nova search --reindex --all`.
+
+  **Upgrade:** run `nova search --reindex --all` once. Runs indexed by an earlier version are not read
+  again on their own, so until then a search does not report the records cut in them.
+
+- **Dashboard: the aligned comparison folds long runs of unchanged pairs (experimental).** 50 or
+  more unchanged pairs in a row are shown as one line with a button that opens the next 200. Changed,
+  added and removed pairs are never folded away, and the counts and the verdict do not change (#270).
+
+- **The dependency audits report on every pull request to `main` and run daily.** `pip-audit` and
+  `npm audit` audit a pull request when it changes a dependency manifest or lockfile, or the audit
+  itself; otherwise the job succeeds without auditing and says why. `npm audit` gains one
+  aggregate check, `npm-audit-ok`. Pushes, scheduled runs and manual runs always audit. Neither
+  check is required to merge yet ([RFC-0002](docs/rfcs/RFC-0002-required-checks-and-review.md)).
+
+- **`nova diff` no longer takes quadratic time on two long runs that differ.** Aligning runs whose
+  calls repeat a few names or requests, and differ by as little as one call, took about 7 s at 10,000
+  tool calls and grew with the square of the count. The alignment now has a fixed work limit. Under it
+  the pairing is the same as before. Over it, a single forward pass pairs the calls in about linear time,
+  and the result is marked as approximate: which calls are paired, and the changed, added and removed
+  counts, may differ from an exact alignment. The JSON report and `GET /api/diff` then carry
+  `approximate_alignment` (the streams affected), the text and annotation output, a warning on stderr
+  and the dashboard say so. An approximate comparison that lists a difference still makes
+  `--assert-no-regressions` exit 1; one that lists none is reported as incomplete and exits 2.
+  The JSON report and `GET /api/diff` gain `complete`, always present: `false` exactly when the
+  comparison establishes no verdict, so that `has_changes: false` is not read as proof that the runs
+  agree. The dashboard shows such a comparison as incomplete. Some long comparisons that
+  were exact before are now approximate, for example 100,000 distinct model calls of which 1 in 100
+  differ.
+
+- **A shared `nova serve` now limits the size of a run comparison.** `GET /api/diff` answers **413** when
+  the two runs together hold more than 100,000 model-call and tool-call records, **or** more than
+  60,000,000 bytes of those record files. A server is shared when it binds anything but loopback, has OIDC
+  configured (`NOVA_OIDC_ISSUER`, `NOVA_OIDC_CLIENT_ID`), or the request carries a reverse-proxy header.
+  **This is a change of default behaviour there:** such comparisons were answered before. A local loopback
+  server has no default limit, like `nova diff`. `--max-diff-calls`, `--max-diff-bytes`,
+  `NOVA_SERVE_MAX_DIFF_CALLS` and `NOVA_SERVE_MAX_DIFF_BYTES` are honoured in both. To compare long agent
+  runs on a shared server, raise the byte limit and size server memory for it (#270).
+- **The dashboard Diff tab shows that message.** It asks for each run's records only after the comparison
+  is answered, one at a time and once per run, and reuses them on Swap (#270).
+- **`GET /api/diff` and `GET /api/runs/{run_id}` are sent in chunks**, with the same body and headers, to
+  use less server memory on long runs (#270).
+
+- **A shared `nova serve` answers at most 2 comparisons at once.** A further `GET /api/diff` is
+  answered **503** with `Retry-After: 5`, before either run is read; send it again. A request counts
+  while its comparison is being built, not while the response is sent. **This is a
+  change of default behaviour there.** A local loopback server has no default limit, and `nova diff`
+  has none. The new option `--max-diff-concurrency` and the variable
+  `NOVA_SERVE_MAX_DIFF_CONCURRENCY` are honoured in both. The dashboard's comparison of several runs
+  now sends one request at a time and asks again when the server is busy (#270).
+
+- **A shared `nova serve` also limits what a comparison parses.** `GET /api/diff` answers **413** when the
+  two runs' model-call and tool-call files, `capsule.yaml` and `env.lock` would parse into more than
+  2,400,000 values (counted before parsing), nest more than 100 levels, or include a `capsule.yaml` or
+  `env.lock` larger than 4,000,000 bytes. `GET /api/runs/{run_id}` can answer 413 under the same
+  limits. **This is a change of default behaviour there:** such content was read
+  before. A local loopback server has no default limit, and `nova diff` has none. New options
+  `--max-diff-values`, `--max-diff-depth` and `--max-diff-manifest-bytes`, and the variables
+  `NOVA_SERVE_MAX_DIFF_VALUES`, `NOVA_SERVE_MAX_DIFF_DEPTH` and `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`,
+  are honoured in both (#270).
+
+- **More precise documentation for evidence you may hand to someone else.** The AIUC-1 crosswalk
+  names the evidence category of each ID and states that it does not say a signature is required; its
+  source file records, per ID, the gaps and the assumptions about your deployment. The OTLP import
+  section of the user guide says which manifest fields were not observed: an imported capsule with
+  `status: success` does not show that the run succeeded. The dashboard guide adds what each support
+  and health surface reads, and how the Trust Center's four statuses map to other wording.
+- **Documentation corrected:** `nova doctor` with no flag runs no check and prints only a hint,
+  including no serve-token report.
+
+- **CI:** golden-capsule checks now run with loopback-only networking.
+
+- **The Hugging Face guide says what an evaluation receipt is not.** It is unsigned and held in
+  memory only: NovaFabric does not save it or attach it to anything.
+
+- **A refused incident transition is now an HTTP error, and concurrent transitions no longer
+  overwrite each other.** `POST /api/incidents/{id}/transition` writes only over the record it
+  read, and history entries record the actor. Clients that read `ok: false` from an incident
+  transition now get 409 (stale or disallowed move) or 404 (unknown incident); send
+  `from_status` to be protected against stale updates.
+
+- **Dashboard: an incident status change is previewed and confirmed (#276, experimental).**
+  **→ reported** and **→ closed** used to take effect on one click, and cannot be undone. A dialog
+  now shows the incident, the change, the request it sends and the nearest terminal command, with
+  focus on **Cancel**. A refusal from the server stays on screen and the list is read again, and
+  keyboard focus stays on the row. The server's `operate` scope check is unchanged.
+
+- **MCP Registry metadata draft reviewed against v0.113.0** (#248; nothing was submitted). The draft
+  now says in its description that the server is experimental, and uses `placeholder` for the
+  `--scope` argument: it had `valueHint`, which the `server.json` schema declares only for positional
+  arguments. A test validates the draft offline against a vendored copy of the schema, and tests keep
+  the versions stated in `README.md` and `llms.txt` equal to the package version. The client guide
+  now says its Python script needs MCP SDK 1.x (`mcp>=1.30,<2`); with 2.x it fails.
+
+- **Release manifest format versions 1 and 2 are now documented as stable.** A field is added or
+  changes meaning only with a new `format_version`, `verify` reads every earlier version, and an
+  older verifier refuses a newer one (exit 3). Tests pin this against the published manifests. The
+  scripts and the release check remain experimental.
+
+- **CI now times the replay fidelity tests.** The `golden-capsule` job adds up their own
+  durations from the serial run: it warns at five minutes and fails at seven and a half. The
+  other tests in the same step do not count, and a report without those durations fails.
+
+- **Listing a host turns the comparison limits on.** A `nova serve` with `--allowed-host` or
+  `NOVAFABRIC_SERVE_ALLOWED_HOSTS` set is treated as a shared server, so `GET /api/diff` and
+  `GET /api/runs/{run_id}` apply their default limits there, also on a loopback bind (#270).
+
+- **Capsules recorded before this release that hold streamed calls now replay as
+  `not_compared`, and `--require-faithful` exits `4` for them; record them again to compare.**
+
+- **Live streams of `nova serve`: single-use tickets and token re-checks** (experimental). The
+  dashboard and the topology viewer open the event streams and WebSockets with a ticket from
+  `POST /api/stream-ticket` (valid once, 30 s, one stream), so the token is not part of those URLs.
+  An open event stream re-checks its issued token every 15 s
+  (`NOVA_SERVE_STREAM_RECHECK_SECONDS`, at most 30) and ends when the token is revoked. See the
+  [API reference](docs/api-reference.md#live-streams-tickets-and-token-re-checks).
+  A newer dashboard connected to an older server says on the Runs list that live updates need
+  server >= 0.114.0.
+
+### Deprecated
+
+- **`?token=` on the four stream routes of `nova serve`** (`/api/runs/stream`, `/metrics/stream`,
+  `/topology/stream`, `/api/tv5/ws`). It is accepted for one more release and logs a warning; use a
+  stream ticket, or the `Authorization` header where the client can set one.
+
+### Fixed
+
+- `nova restore --force` of a `pg-dump` set over a database that has tables, such as
+  the migrated database it was taken from, now works. `pg_restore --clean` failed on
+  the inherited constraints of the partitioned `runs` table, so a rollback to a backup
+  was impossible. The restore now drops the schemas the dump's objects live in and
+  replays the dump, all in one `psql --single-transaction` script that rolls back on
+  any error; `public` gets back its owner, grants and comment. It needs `psql` on
+  `PATH` at PostgreSQL 17.6, 16.10, 15.14, 14.19, 13.22 or later, whose script output
+  opens with `\restrict` so psql runs no backslash command a crafted dump might carry;
+  a script without it, or with any other backslash command outside `COPY` data, is
+  refused. These checks, and the refusal of a schema that holds an extension, run in
+  the pre-flight, before the home or the database is touched. A restore into an empty
+  database is unchanged.
+- `novafabric-spool-forwarder --create-stream` no longer resets an existing stream. Each start
+  replaced the stream's whole configuration with the stream name and subject, so limits an
+  operator had set (`max_age`, `max_msgs`, `max_bytes`, retention) went back to the JetStream
+  defaults, and a subject the forwarder does not use was removed. It now creates a missing
+  stream as before and, for an existing one, only adds `<subject-prefix>.>` when no subject
+  already covers it.
+- **Docs: the format-freeze wording and the "local-first" lead-ins.** The README's "Look elsewhere"
+  list said the capsule and bundle formats "are frozen at v1.0", which read as already frozen; it now
+  says they are pre-1.0 and that the v1.0 freeze is a planned roadmap gate. The getting-started, user
+  guide, concepts, why-NovaFabric, sizing and air-gapped pages now open with "self-hosted" instead of
+  "local-first". The in-tree documentation-site pages no longer carry a hard-coded old version badge, a
+  tagline-only title, "every model call" capture wording, or a statement that no browser dashboard
+  exists; `scripts/verify_differentiation_table.py` checks all five `nova replay --mode` values.
+- **Dashboard: a guard keeps components on the colour and type tokens; the cache badge follows the
+  theme** (#267, second slice; works today). A new unit test,
+  `ui/dashboard/tests/unit/design-token-adoption.test.ts`, reads `src/styles/tokens.css` and the
+  component sources and fails when a hex literal equal to a colour-token value is not a listed,
+  reasoned exception, when any other hardcoded hex colour or any font size below the `--text-2xs`
+  floor (10 px) is added to a file, and when the Appearance panel's accent swatches drift from the
+  accent presets. The existing hardcoded colours and sub-floor sizes are recorded per file and can
+  only shrink. The *cached* badge on a model call in the Thread view and the call inspector used a
+  fixed `#10b981`, which no token defines, and was not contrast-checked in the light theme; it now
+  uses `--color-status-success` on `--color-success-tint`, and its 9 px text is `text-2xs`. The
+  badge text (`cached` / `no cache`) is unchanged. Not done: spacing and radius tokens, the 97
+  sub-10 px classes already in the tree, the component gallery and screenshot matrix (planned).
+  Docs: `docs/dashboard.md`, *Token adoption guard*. Refs #267.
+- **The dashboard licence gate (`npm run check:licenses`) passes again, and CI now runs it.** It failed
+  on two packages, neither in the shipped bundle. `sentry` (FSL-1.1, source-available, ADR-0024 Tier C)
+  came only through the dev-only Lighthouse CI tool; upgrading `@lhci/cli` to 0.18 (Lighthouse 13.9)
+  removes that path, so no Tier C exception was made. `argparse` (PSF-2.0, a port of the Python standard
+  library module) is reached only through `js-yaml`, which the unit tests import; it is now a reviewed
+  entry in the gate's allowlist under the ADR's rule for stdlib-derived code. No job ran the gate before,
+  which is why it failed unseen; the `web` job now does.
+
+- **The alert digest no longer reads as "nothing happened" when alerting is off (#276).** With no
+  `NOVA_ALERTS_*` endpoint the built-in sources record no alert. The digest's JSON now carries an
+  additive `notes` list saying so, and the HTML/PDF export and the Reports tab show it. CSV output
+  is unchanged and carries no note.
+
+- **Dashboard: the Alerts tab no longer shows zero as an all-clear when alerting is off (#276,
+  experimental).** With no `NOVA_ALERTS_*` endpoint the built-in sources record no alert, yet the tab
+  showed `0` critical and said events were "recorded locally but not delivered". A zero now reads
+  *unknown*, other counts read *at least N*, and the text says an empty feed does not mean nothing
+  failed. To have failures recorded, set an endpoint for the server and for the commands that raise
+  alerts.
+- **Dashboard: Back returns to Alerts after following an alert's evidence link (#276).** The link
+  replaced the Alerts history entry, so Back left the dashboard, and keyboard focus was lost. The jump
+  is now a history entry, Back and Forward switch tabs, and focus moves to the main region. A
+  keyboard-only journey against a real `nova serve`, at desktop and phone width, covers it.
+
+- **The Claude Code plugin's audit and debug skills (0.3.2) now forbid `nova validate --write`.**
+  With `--schemas` that option stores verdicts in the `tool-calls.jsonl` of an unsealed
+  capsule, so it changes evidence. Run `claude plugin update novafabric@novafabric` to get
+  the new skills.
+
+- `nova diff` and `GET /api/diff`: aligning two long runs that made the same tool calls in the same order
+  with different arguments no longer takes time proportional to the square of the number of calls (#270).
+- Dashboard Diff tab: the structural diff no longer mounts a row for every pair of a long run; it lists the
+  differing pairs 200 at a time and counts the unchanged ones it leaves out (#270).
+- Dashboard Diff tab: the aligned comparison draws at most 300 rows per table, so a long run where nearly
+  every call changed stays responsive; every differing pair is still reachable from the keyboard (#270).
+
+- **CI:** a test container that loses the race for its host port is now started again, instead of
+  failing the run with "address already in use".
+
+- **The dashboard no longer shows a collector as "Detected" from an old health file.** A file whose
+  write time or `last_heartbeat` is more than 120 seconds old is shown as stale, with the age of the
+  last update; one whose age cannot be told (unreadable heartbeat, or a time in the future) is shown
+  as unknown. The Storage tab no longer cites a `nova collector status` command, which does not
+  exist. `GET /api/infra/collector` adds `stale` and `age_seconds`. A tool that writes the
+  health file less often than every 120 seconds will be shown as stale between writes.
+
+- **The collector status no longer invents a spool lag of 0 or shows a running total as a rate.**
+  `GET /api/infra/collector` returns `null` for a `spool_lag` the health file does not report, and
+  returns the metrics counter as `events_processed_total` instead of `events_per_sec`.
+
+- **The aligned diff does not say "identical" or "no differences" about runs that changed.** An
+  incomplete comparison that found changes now says the runs differ and that more differences may be
+  unlisted. A stream whose calls are all unchanged, in runs that differ elsewhere, says so in those
+  words.
+
+- **The dashboard works on a machine with only loopback.** It no longer reads the browser's
+  offline flag, which is set there: data loads, panels poll and the live stream opens against its
+  own `nova serve`. It says a server is unreachable only when requests to it fail.
+  Two labels change with this: a failing refresh of a polled panel now reads "update failed", and
+  "offline" appears only on the Runs list, after its live stream has been down for 30 s.
+
+- Dashboard: in a short window, such as a laptop window at 200 % zoom, the Runs filter controls
+  could fill the whole pane and no run was listed. The list now keeps a minimum height and the pane
+  scrolls (#280).
+
+- **The Diff tab's trace comparison no longer says two traces are "structurally identical" when the
+  runs differ.** It now states what it compared (span names, nesting and duration) and points to the
+  comparison above when that found differences. A repeated span that only one run has, and a span
+  whose parent is not in the trace, are no longer left out; spans that cannot be placed in the tree
+  are counted.
+
+- Dashboard Diff tab: a tool call whose arguments or status changed, with the same result, was shown as
+  "unchanged" in the structural diff. It is now shown as changed. `nova diff` and `GET /api/diff`
+  already reported it correctly.
+
+- **The dashboard said "no differences" for two runs whose content could not be compared.** When
+  nothing was listed but the content of some calls could not be compared (keyed digests from another
+  installation, or no digest), the aligned comparison and the N-run cards reported no differences,
+  although `nova diff --assert-no-regressions` exits 2 for the same runs. They now say the comparison
+  is incomplete.
+
+- **One unreadable record line no longer fails a whole comparison.** In `nova diff` and `GET /api/diff`, a
+  line nested too deeply to parse, or holding a number too long to convert, is counted as a skipped line
+  (#270).
+
+- Dashboard: the diff and trace views always reload runs from the server (#270).
+
+- **Docs and help text: statements that no longer matched the code.** `docs/dashboard.md` said several
+  features reach the bundled dashboard only at its next rebuild, or were unreleased, after they had
+  shipped; it also said the aligned diff still drew every differing pair and that no browser check
+  covered a long diff. The API reference now names `require_seal` on the evidence export and cart
+  export routes. `nova session export --help` named a `nova evidence export` command that does not
+  exist, `nova db upgrade --help` a `nova backup --profile` form without `create`, and
+  `nova eval import-inspect --help` did not say that free-text fields are named, not copied. The
+  dashboard's generated command list gains `export-evidence --require-seal` (bundled at its next
+  rebuild).
+
+- **Spool forwarder: a spooled event is deleted only on the acknowledgement of its own publish.**
+  Up to v0.113.0 the forwarder took the reply subject from the NATS Go client, and it accepted any
+  acknowledgement that named the expected stream and JetStream domain. Each publish now waits on a
+  reply subject of its own: the forwarder's inbox followed by 128 bits from a cryptographic
+  generator. Only a message on exactly that subject counts. The forwarder subscribes once, to a
+  wildcard on its inbox, so the server does not advertise single reply subjects. Delivery is
+  unchanged: at least once, the same message IDs (duplicate window), the same stream and domain
+  checks, the same 5 s wait, and the same retry when no responder answers
+  ([`deploy/hpc/README.md`](deploy/hpc/README.md) §1). Upgrade the forwarder on every node: from
+  v0.114.0 on, it no longer accepts an acknowledgement meant for another publish.
+
+- **Inspect `.eval` import no longer reports a start journal as mapped when a header exists.**
+  `_journal/start.json` beside `header.json` is now listed `not-mapped` in the import ledger, since
+  only the header is read. New tests pin the ledger's mapping and log versions, per-member digests,
+  incomplete runs, errored and unscored samples, superseded members, secret masking in header
+  values, archive tampering, size understatement and compression-bomb refusal. The importer is
+  still experimental (`docs/inspect-eval-logs.md`).
+
+- **`nova eval import-inspect` passes imported Inspect values through the secret scanner.**
+  Every copied string, scorer name and header value is masked with the capsule secret scanner's rule
+  pack. Free-text blocks (run configuration such as `task_args` and `model_args`, a sample's `error`,
+  `files` and `setup`) are named in `omitted` and not copied; a sample with an `error` is kept visible as
+  `errored`; a categorical score value over 64 characters becomes `omitted` instead of a score. A short
+  allow-list of structured fields (`revision`, `packages`, `config`, `model_usage`, `role_usage`, `limit`)
+  is still copied. Experimental; see `docs/cli-reference.md`. Tests:
+  `tests/eval/test_inspect_interop_content.py`.
+
+- **An OTLP trace import no longer records a failed or unfinished span as `success`.** A call
+  whose span has no end time is `partial` (model) or `error` (tool) with
+  `error.type: OTLPOutcomeUnknown`, and a span with an `error.type` attribute is `error`. The run
+  is `partial`, with `metadata.otlp.status_reasons`, when any span in the export failed or has no
+  end time, including agent spans and spans that are not recorded. Capsules imported earlier are
+  not rewritten.
+
+- **`nova redact` no longer rewrites a sealed capsule.** `nova redact` and
+  `POST /api/runs/{run_id}/redact` replaced `redaction-proof.json` (and any file they redacted) in
+  place, so `nova verify` then failed. A capsule with a `.seal/` directory is now refused (exit `2`,
+  HTTP `409`), and the dashboard disables its redact buttons for it. To redact one anyway, run
+  `nova redact <capsule> --force-unseal --rationale <why>`: the seal is renamed, never deleted,
+  `unseal-record.json` records who, when and why, the removed `evidence_digests` are kept beside the
+  old seal, and `nova verify` reports the capsule as unsealed.
+  `nova verify` also reports a kept old seal that no record names as `UNSEALED (inconsistent)`.
+  Run summaries gain optional `sealed` and `unsealed` fields, and the dashboard badges unsealed
+  runs. `--mark-unsafe-skip` with `--strategy-override` or `--review` is now refused before
+  anything is written: a re-scan issues new `finding_id`s, so it could not succeed.
+
+- **A mocked replay no longer calls a run faithful when it made a model call the capture never
+  recorded** (experimental). A workload that made every recorded call and then one more `POST` below
+  the SDK to the same model host (through an `httpx.MockTransport`, a delegating transport or a
+  loopback server, so no socket past loopback was opened and the outcome did not change) replayed as
+  `status: success`, `model_calls_live: 0` and `fidelity.verdict: faithful`. Such a request, if no seam
+  served it from the capsule and it is not a metadata request, is now counted in
+  `replay_contract.model_calls_live`, so the verdict is not `faithful` and
+  `nova replay --require-faithful` exits `4`. A strict replay also records the new divergence
+  `unrecorded_model_call` and fails (exit `1`); `--permissive` counts it only. The request is not
+  refused, so the workload runs as before. Hosts are compared exactly (`host:port`, case, a trailing
+  dot and punycode normalised), never as a substring of the URL; the rule is per host, so any `POST` to
+  such a host counts (an Ollama `/api/pull` too) except metadata and control-plane requests. Limits:
+  counted are requests to a host named by a recorded call, or to a host of a provider the capsule
+  recorded; not counted are an Anthropic client with a custom `base_url` or a loopback host the
+  capsule did not record, clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET`
+  requests, and a redirect from an unrecorded first hop; an in-process stand-in cannot be seen. See
+  [replay modes](docs/architecture/replay-modes.md).
+- **A replay whose event log lost a line is no longer read as complete** (experimental). The replayed
+  process writes what replay did to an event log and swallowed a failed write, so a lost `model_live`
+  line read as no live call and the replay could still be `faithful`. Each line now carries its writer
+  and a sequence number, and each writer keeps a ledger beside the log, rewritten in place after each
+  line with the numbers it tried to write, so a lost line, the last one too, is seen with the log never
+  writable again. A lost line, numbered lines with no ledger, or a ledger that does not read (empty,
+  torn) is the new divergence `event_log_incomplete` under every policy, so the verdict is not
+  `faithful` and a strict replay fails; an event log from before the numbering is judged as before.
+  Limit: the ledger follows the line, so a process killed between a failed line and its ledger update
+  hides that line. See [replay modes](docs/architecture/replay-modes.md).
+
+- Docs: the installation guide's Caddy example for the dashboard now works. Caddy passes the public `Host`
+  header on, which `nova serve` refused with 403; the guide, and the single-host infrastructure notes, list
+  that host.
+
+- **A mocked replay of a streamed call no longer reads `faithful` when a content or tool-call
+  argument string it serves differs from the recorded one.** Replay merged the content deltas
+  into one and re-serialised tool-call argument strings. Capture now records where each string
+  was cut and how argument strings were written (no content), and the new `stream_bytes`
+  fidelity check compares content and tool-call argument strings, piece by piece, for OpenAI
+  Chat Completions, the Responses API and Anthropic Messages (a difference reads `diverged`).
+  Not checked: chunks without such a string (a role-only first chunk, for example) and their
+  other fields; Anthropic `thinking`, signature and citation content; and Ollama and Bedrock
+  streams (boundaries are kept where recorded, the bytes are encoded again).
+
+- **An interrupted `nova redact --force-unseal` can be finished.** Running `nova redact` again moves
+  the left-over `evidence_digests` out of `capsule.yaml` and records where it went. The command says
+  what to do when it cannot, and warns where the filesystem cannot lock the capsule directory. A
+  dangling `.seal` link is reported as a failed verification. Until an interrupted unseal is
+  finished, the dashboard redact route answers `409`.
 
 ### Security
 
@@ -27,6 +546,8 @@ longer forwards the submitting shell's environment (ADR-0270).
   logged as a warning with the count). A user created again after the delete, a user that still exists,
   and group events are not touched. This cannot recover a delete whose audit event is not in the registry:
   revoke those subjects' API keys and offline tokens by hand.
+
+- Air-gap bundle verification refuses data after the archive end, damaged headers and keys inside larger members; the install guide verifies with an independently obtained verifier.
 
 ## [0.113.0] - 2026-12-18
 

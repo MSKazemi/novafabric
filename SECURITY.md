@@ -89,6 +89,18 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.114.0
+
+- **Users an older server deleted over SCIM are now blocked.** `nova server` of 0.114.0 writes the
+  missing tombstones from the `user.delete` audit events each time it starts. Where a delete's audit
+  event is not in the registry, revoke that user's API keys and offline tokens yourself.
+- **Air-gap bundle verification** refuses data after the archive end, damaged headers and keys inside
+  larger members. Verify with a verifier you obtained independently of the bundle.
+- **Further security-relevant fixes** are listed in the CHANGELOG `[0.114.0]` section and the
+  [release note](docs/releases/v0.114.0.md). Their advisories are published under
+  [GitHub security advisories](https://github.com/MSKazemi/novafabric/security/advisories) after the
+  packages are available.
+
 ### 0.113.0
 
 - **The HPC NATS hub reference config had no authentication.** A hub started
@@ -135,7 +147,8 @@ rather than as advisories. All three affect 0.110.0 and earlier; upgrade to
 0.111.0 or later.
 
 Three of the seven were partial fixes. Users removed with SCIM `DELETE` by a server
-running 0.110.0 or earlier are **not** blocked by any release, 0.113.0 included:
+running 0.110.0 or earlier are **not** blocked by 0.111.0 to 0.113.0; 0.114.0 blocks
+them at server start where the delete's audit event is in the registry. Otherwise
 revoke their API keys and offline tokens yourself, as the advisory describes. The
 secret scanner of 0.111.0 and 0.112.0 reads JSON escapes and colour codes only;
 0.113.0 also reads most other terminal control sequences. `nova serve` of 0.111.0
