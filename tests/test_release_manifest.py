@@ -702,7 +702,7 @@ def _mutations() -> dict[str, bytes]:
         "duplicate key": b'{"kind":"a","kind":"b"}\n',
         "nan": rm.canonical_bytes(base).replace(b'"size":3', b'"size":NaN'),
         "wrong kind": canon({"kind": "something-else"}),
-        "future format": canon({"format_version": 2}),
+        "future format": canon({"format_version": max(rm.SUPPORTED_FORMAT_VERSIONS) + 1}),
         "bool format": canon({"format_version": True}),
         "unknown key": canon({"signature": "x"}),
         "bad version": canon({"version": "latest"}),
@@ -979,3 +979,60 @@ def test_a_defective_v2_manifest_is_malformed(mutate: Any, message: str) -> None
     mutate(manifest)
     with pytest.raises(rm.ManifestError, match=re.escape(message)):
         rm.parse_manifest(rm.canonical_bytes(manifest))
+
+
+# --------------------------------------------------------------------------- format stability
+#
+# docs/release-manifest.md states that the format is stable. These tests are that statement.
+
+#: One manifest per format version ever written, as the bytes a release really carried.
+#: Never regenerate or edit them. A new format version adds a row; no row is ever removed.
+PUBLISHED_BY_VERSION = {
+    1: PUBLISHED_V1,
+    2: PUBLISHED_V1.with_name("v0.112.0-release-manifest.json"),
+}
+
+
+def test_the_reader_supports_every_format_version_from_the_first() -> None:
+    every = tuple(range(1, max(rm.SUPPORTED_FORMAT_VERSIONS) + 1))
+    assert rm.SUPPORTED_FORMAT_VERSIONS == every
+    assert tuple(sorted(PUBLISHED_BY_VERSION)) == every
+
+
+@pytest.mark.parametrize("fmt", sorted(PUBLISHED_BY_VERSION))
+def test_verify_reads_a_published_manifest_of_every_format_version(
+    tmp_path: Path, fmt: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    manifest = PUBLISHED_BY_VERSION[fmt]
+    data = rm.parse_manifest(manifest.read_bytes())
+    assert data["format_version"] == fmt
+    # The release files are not here, so a manifest that was read lists them as missing;
+    # one that was not read is exit 3.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    report = _verify_json(manifest, empty, capsys)
+    assert report["exit_code"] == rm.EXIT_MISSING
+    assert sorted(report["missing"]) == sorted(a["name"] for a in data["artifacts"])
+
+
+@pytest.mark.parametrize("fmt", sorted(PUBLISHED_BY_VERSION))
+def test_a_newer_format_version_is_refused_with_exit_3(
+    tmp_path: Path, fmt: int, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # Only the number changes: the refusal must not depend on a new field being there.
+    newer = max(rm.SUPPORTED_FORMAT_VERSIONS) + 1
+    data = json.loads(PUBLISHED_BY_VERSION[fmt].read_bytes())
+    data["format_version"] = newer
+    manifest = _write_manifest(tmp_path / "m.json", data)
+    capsys.readouterr()
+    assert _verify(manifest, tmp_path) == rm.EXIT_MALFORMED
+    captured = capsys.readouterr()
+    assert f"format_version {newer} is not supported" in captured.out + captured.err
+
+
+@pytest.mark.parametrize("fmt", sorted(PUBLISHED_BY_VERSION))
+def test_a_field_added_without_a_new_format_version_is_refused(tmp_path: Path, fmt: int) -> None:
+    data = json.loads(PUBLISHED_BY_VERSION[fmt].read_bytes())
+    data["added_later"] = "x"
+    manifest = _write_manifest(tmp_path / "m.json", data)
+    assert _verify(manifest, tmp_path) == rm.EXIT_MALFORMED
