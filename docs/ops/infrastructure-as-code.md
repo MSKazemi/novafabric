@@ -299,7 +299,7 @@ recreate the service.
 That dashboard runs in a container and binds `0.0.0.0` inside it, so its
 [comparison limits](../api-reference.md#long-runs-paging-and-the-comparison-limits) are on
 whatever the proxy sends. For a `nova serve` run on loopback without a container:
-if the proxy runs on the same host and does not add a forwarding header, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
+if the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
 
 **Replacing the VM** with this stack on the data disk is not covered. The new
 VM's first boot starts the host-installed server again, and systemd changes the

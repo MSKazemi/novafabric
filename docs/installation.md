@@ -497,7 +497,7 @@ In this stack the dashboard binds `0.0.0.0` inside its container, so the
 on whatever the proxy sends. To raise them, add `NOVA_SERVE_MAX_DIFF_BYTES`
 (and the other `NOVA_SERVE_MAX_DIFF_*` variables you need) to the `nova` service's `environment:`.
 For a `nova serve` you run on loopback outside a container:
-if the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
+if the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
 
 ### Upgrading a stack created before this change
 

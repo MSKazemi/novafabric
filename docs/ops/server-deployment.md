@@ -388,7 +388,7 @@ issuance and rotation stay with your PKI (rotation = replace files, restart);
 NovaFabric never operates a CA. The reverse-proxy posture remains fully
 supported — pick one termination point, not both.
 
-For `nova serve` behind a proxy: if the proxy runs on the same host and does not add a forwarding header, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
+For `nova serve` behind a proxy: if the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
 (`nova server` has no diff route.)
 
 ---

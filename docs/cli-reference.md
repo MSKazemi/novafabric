@@ -10994,7 +10994,8 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |
 
-**Behind a reverse proxy.** If the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
+**Behind a reverse proxy.** If the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
+
 #### Allowed hosts
 
 **Experimental.** `nova serve` answers requests whose `Host` header is `127.0.0.1`, `localhost` or
@@ -11013,8 +11014,10 @@ NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org,10.0.0.7 nova serve --experiment
 - `--allowed-host`, when given, replaces the environment variable. Loopback names stay answered.
 - It applies to every route, the static dashboard, the event streams and the WebSockets alike.
   `X-Forwarded-Host` and `Forwarded` are never read, and a request with two `Host` headers is refused.
-- Listing a host changes no other check: the token is still required, no cross-origin access is
-  added, and a non-loopback `--host` still needs `--insecure`.
+- Listing a host makes the server a shared one, so the
+  [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits) are on by default.
+  It changes no other check: the token is still required, no cross-origin access is added, and a
+  non-loopback `--host` still needs `--insecure`.
 - The connect screen suggests `http://127.0.0.1:4321`; open `/dashboard/?token=<token>` on the
   public name, or enter that URL as the server there.
 

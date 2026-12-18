@@ -413,18 +413,21 @@ each `{` and `[` outside a string counts two and each `,` and `:` one. In `capsu
 
 `GET /api/runs/{run_id}` can answer 413 under the same limits.
 
-A server is **local** when it binds `127.0.0.1`, `localhost` or `::1` and OIDC is not configured:
-like `nova diff`, it then has only the limits you set, and each applies on its own. It is
+A server is **local** when it binds `127.0.0.1`, `localhost` or `::1`, OIDC is not configured and
+no host is listed: like `nova diff`, it then has only the limits you set, and each applies on its own. It is
 **shared** when any of these holds, and then every limit is on:
 
 - it binds any other address (`--host … --insecure`, which the container images use);
 - `NOVA_OIDC_ISSUER` or `NOVA_OIDC_CLIENT_ID` is set;
+- a host is listed ([`--allowed-host`](cli-reference.md#allowed-hosts) or
+  `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, **experimental**);
 - the request carries a header a reverse proxy adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP` or
   `Via`), decided request by request.
 
 The token plays no part: `nova serve` requires one either way. A reverse proxy on the same host
 that adds none of those headers (nginx `proxy_pass` with its defaults) is **not detected**. If the
-proxy runs on the same host and does not add a forwarding header, set the diff caps explicitly
+proxy runs on the same host, does not add a forwarding header and no host is listed, set the diff
+caps explicitly
 (the options or variables in the table), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
 
 The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`

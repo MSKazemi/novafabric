@@ -1174,7 +1174,9 @@ def create_app(
         resolve_max_diff_depth(max_diff_depth, shared=False),
         resolve_max_diff_manifest_bytes(max_diff_manifest_bytes, shared=False),
     )
-    diff_shared = is_shared_server(loopback_bind=loopback_bind)
+    diff_shared = is_shared_server(
+        loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+    )
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 

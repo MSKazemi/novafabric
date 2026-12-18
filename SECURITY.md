@@ -188,7 +188,8 @@ STRIDE analysis in the project's internal threat model:
     and a request with two `Host` headers is refused. Listing a name lets
     browsers reach the server under it, so list only names whose DNS you
     control. A reverse proxy that keeps the public `Host` needs that name
-    listed. If a proxy on the same host adds no forwarding header, set the
+    listed. If a proxy on the same host adds no forwarding header and no host is
+    listed, set the
     [diff caps](docs/api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly
     (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` /
     `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as
