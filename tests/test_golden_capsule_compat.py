@@ -18,6 +18,7 @@ rewritten; a format change gets a new directory beside the old ones.
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import sys
@@ -296,6 +297,86 @@ def _removed_seal(c: Path) -> None:
     shutil.rmtree(c / ".seal")
 
 
+def _edit_json(path: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    doc = json.loads(path.read_text())
+    edit(doc)
+    path.write_text(json.dumps(doc))
+
+
+def _change_char(text: str) -> str:
+    """*text* with its middle character replaced by a different base64 character."""
+    i = len(text) // 2
+    return text[:i] + ("B" if text[i] != "B" else "C") + text[i + 1 :]
+
+
+def _edit_envelope(c: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    _edit_json(c / ".seal" / "manifest.dsse", edit)
+
+
+def _edit_log_entry(c: Path, edit: Callable[[dict[str, Any]], None]) -> None:
+    _edit_json(c / ".seal" / "log-entry.json", edit)
+
+
+def _payload_byte(c: Path) -> None:
+    """One character of the signed payload (base64) changes; the signature is untouched."""
+    _edit_envelope(c, lambda e: e.__setitem__("payload", _change_char(e["payload"])))
+
+
+def _payload_value(c: Path) -> None:
+    """A well-formed payload that claims a different exit code, re-encoded, signature untouched."""
+
+    def edit(envelope: dict[str, Any]) -> None:
+        payload = json.loads(base64.urlsafe_b64decode(envelope["payload"] + "=="))
+        assert payload["exit_code"] == 0
+        payload["exit_code"] = 1
+        raw = json.dumps(payload).encode()
+        envelope["payload"] = base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    _edit_envelope(c, edit)
+
+
+def _payload_type(c: Path) -> None:
+    _edit_envelope(c, lambda e: e.__setitem__("payloadType", "application/x-other"))
+
+
+def _signer_certificate(c: Path) -> None:
+    def edit(envelope: dict[str, Any]) -> None:
+        sig = envelope["signatures"][0]
+        sig["cert"] = _change_char(sig["cert"])
+
+    _edit_envelope(c, edit)
+
+
+def _timestamp_token(c: Path) -> None:
+    """The fixture was sealed with no timestamp (an empty ``.tsr``), so there is no byte to flip.
+
+    Planting a malformed token must be reported as a failed timestamp, never ignored.
+    """
+    tsr = c / ".seal" / "manifest.dsse.tsr"
+    assert tsr.stat().st_size == 0, "fixture now carries a timestamp: flip a byte of it instead"
+    tsr.write_bytes(b"\x30\x03\x02\x01\x00")
+
+
+def _log_leaf_hash(c: Path) -> None:
+    def edit(entry: dict[str, Any]) -> None:
+        leaf = entry["leaf_hash"]
+        entry["leaf_hash"] = ("0" if leaf[0] != "0" else "1") + leaf[1:]
+
+    _edit_log_entry(c, edit)
+
+
+def _log_inclusion_proof(c: Path) -> None:
+    _edit_log_entry(c, lambda e: e.__setitem__("inclusion_proof", ["00" * 32]))
+
+
+def _removed_log_entry(c: Path) -> None:
+    (c / ".seal" / "log-entry.json").unlink()
+
+
+def _removed_envelope(c: Path) -> None:
+    (c / ".seal" / "manifest.dsse").unlink()
+
+
 Case = tuple[str, Callable[[Path], None], str, dict[str, Any]]
 _INTACT = {
     "signature_ok": True,
@@ -318,6 +399,47 @@ TAMPER: list[Case] = [
     ("log-root", _log_root, CA, {**_INTACT, "log_integrity_ok": False}),
     ("removed-seal", _removed_seal, CA, {"sealed": False}),
     ("wrong-ca", lambda c: None, OTHER_CA, {**_INTACT, "ca_chain_ok": False}),
+    # Seal bytes. A changed signed payload breaks the signature and the binding to capsule.yaml.
+    (
+        "payload-byte",
+        _payload_byte,
+        CA,
+        {"signature_ok": False, "capsule_binding_ok": False, "log_integrity_ok": True},
+    ),
+    (
+        "payload-value",
+        _payload_value,
+        CA,
+        {"signature_ok": False, "capsule_binding_ok": False, "log_integrity_ok": True},
+    ),
+    (
+        "payload-type",
+        _payload_type,
+        CA,
+        {"signature_ok": False, "capsule_binding_ok": True, "log_integrity_ok": True},
+    ),
+    # The signature stays true to the key; the certificate that vouches for it no longer chains.
+    (
+        "signer-certificate",
+        _signer_certificate,
+        CA,
+        {"capsule_binding_ok": True, "ca_chain_ok": False, "log_integrity_ok": True},
+    ),
+    (
+        "timestamp-token",
+        _timestamp_token,
+        CA,
+        {**_INTACT, "timestamp_present": True, "timestamp_ok": False},
+    ),
+    ("log-leaf-hash", _log_leaf_hash, CA, {**_INTACT, "log_integrity_ok": False}),
+    ("log-inclusion-proof", _log_inclusion_proof, CA, {**_INTACT, "log_integrity_ok": False}),
+    ("removed-log-entry", _removed_log_entry, CA, {**_INTACT, "log_integrity_ok": False}),
+    (
+        "removed-envelope",
+        _removed_envelope,
+        CA,
+        {"signature_ok": False, "capsule_binding_ok": True, "log_integrity_ok": True},
+    ),
 ]
 
 
@@ -341,6 +463,68 @@ def test_an_altered_copy_is_refused_for_its_own_reason(
     assert report["valid"] is False
     got = {k: report.get(k) for k in want}
     assert got == want, f"{name}: refused, but not for its own reason: {got}"
+
+
+def _sealed_members(fixture: Path, run: str = "unsafe") -> list[str]:
+    """Every member the seal covers, read from the SIGNED payload of *run* at collection time.
+
+    The list is never typed out here: a member a later fixture seals is mutated automatically,
+    and :func:`test_every_file_of_a_golden_capsule_is_sealed` fails for a file that is not listed.
+    """
+    envelope = _load(fixture / run / ".seal" / "manifest.dsse")
+    payload = json.loads(base64.urlsafe_b64decode(envelope["payload"] + "=="))
+    return sorted(payload["evidence_digests"])
+
+
+MEMBER_CASES = [(f, m) for f in FIXTURES for m in _sealed_members(f)]
+MEMBER_IDS = [f"{f.name}-{m}" for f, m in MEMBER_CASES]
+
+
+@pytest.mark.parametrize("fixture", FIXTURES, ids=_ids(FIXTURES))
+@pytest.mark.parametrize("run", RUNS)
+def test_every_file_of_a_golden_capsule_is_sealed(fixture: Path, run: str) -> None:
+    """The per-member cases below cover the whole capsule, not a hand-picked part of it."""
+    members = _sealed_members(fixture, run)
+    assert members, f"{fixture.name}/{run}: the signed payload lists no evidence_digests"
+    capsule = fixture / run
+    on_disk = {
+        p.relative_to(capsule).as_posix()
+        for p in capsule.rglob("*")
+        if p.is_file() and p.relative_to(capsule).parts[0] != ".seal"
+    }
+    # capsule.yaml is the signed manifest itself: bound by comparison with the payload, not listed.
+    assert on_disk - {"capsule.yaml"} == set(members)
+
+
+@needs_nova
+@pytest.mark.parametrize(("fixture", "member"), MEMBER_CASES, ids=MEMBER_IDS)
+def test_a_changed_sealed_member_is_refused(fixture: Path, member: str, tmp_path: Path) -> None:
+    """One bit of any sealed member changes: only the binding to the signed digests breaks."""
+    golden = _golden(fixture, tmp_path)
+    copy = tmp_path / "capsule"
+    shutil.copytree(golden / "unsafe", copy, symlinks=True)
+    _flip_byte(copy / member)
+    code, report = verify(NOVA, copy, tmp_path / "home", golden / CA)
+    assert code != 0, f"{member}: altered copy verified (exit 0): {report}"
+    assert report["valid"] is False
+    got = {k: report.get(k) for k in _INTACT}
+    assert got == {**_INTACT, "capsule_binding_ok": False}, f"{member}: wrong reason: {got}"
+    assert any(member in str(e) for e in report["binding_errors"]), report["binding_errors"]
+
+
+@needs_nova
+@pytest.mark.parametrize(("fixture", "member"), MEMBER_CASES, ids=MEMBER_IDS)
+def test_a_deleted_sealed_member_is_refused(fixture: Path, member: str, tmp_path: Path) -> None:
+    golden = _golden(fixture, tmp_path)
+    copy = tmp_path / "capsule"
+    shutil.copytree(golden / "unsafe", copy, symlinks=True)
+    (copy / member).unlink()
+    code, report = verify(NOVA, copy, tmp_path / "home", golden / CA)
+    assert code != 0, f"{member}: copy without it verified (exit 0): {report}"
+    assert report["valid"] is False
+    got = {k: report.get(k) for k in _INTACT}
+    assert got == {**_INTACT, "capsule_binding_ok": False}, f"{member}: wrong reason: {got}"
+    assert any(member in str(e) for e in report["binding_errors"]), report["binding_errors"]
 
 
 @needs_nova
