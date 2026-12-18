@@ -409,8 +409,10 @@ Registry metadata draft. `tests/docs/test_mcp_registry_draft.py` fails until it 
 ([checklist](integrations/mcp-registry-checklist.md)).
 
 If the dashboard API changed since the last release, check its contract version too:
-`uv run python scripts/check_api_contract.py` must pass. Anything added needs a MINOR bump of
-`API_CONTRACT_VERSION`, anything removed or changed in meaning a MAJOR one; the steps are in
+`uv run python scripts/check_api_contract.py` must pass. It sees additions and removals only.
+A changed success shape or a removed field is a MAJOR bump of `API_CONTRACT_VERSION`; an addition,
+or a refusal moving from a `200` body to a `4xx` status with a changelog migration note, is a MINOR
+one. Check the second case by reading the release's changelog. The steps are in
 [API reference, "Dashboard API contract version"](api-reference.md#dashboard-api-contract-version).
 The tag you push becomes the baseline the next release is compared with.
 

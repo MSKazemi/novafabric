@@ -881,7 +881,8 @@ contract it was built for (`DASHBOARD_API_CONTRACT` in
 | Change since the last release | Bump |
 |---|---|
 | An operation, a response field or a capability is **added** | **MINOR** (`1.0` → `1.1`) |
-| Anything the dashboard reads is **removed** or changes meaning (an operation, a response field, a capability, or the route a capability stands for) | **MAJOR** (`1.4` → `2.0`) |
+| A refusal moves from a `200` body to a `4xx` status, with a migration note in the changelog | **MINOR** |
+| Anything the dashboard reads is **removed** (an operation, a response field, a capability, or the route a capability stands for), or a success response changes shape or meaning | **MAJOR** (`1.4` → `2.0`) |
 | Nothing the dashboard reads changed | none |
 
 `/api/version` keeps the `read` scope and keeps reporting `build_sha`; the capability list is
