@@ -250,7 +250,7 @@ def test_a_multi_step_run_records_each_step_and_tool_call_in_order(sm: Any, tmp_
     assert [t["tool_name"] for t in tools] == ["lookup", "final_answer"]
     assert [s["attributes"]["step_number"] for s in _steps(trace)] == [1, 2]
     assert {t["parent_span_id"] for t in tools} <= {s["span_id"] for s in _steps(trace)}
-    assert manifest["tool_call_count"] == 2
+    assert manifest["tool_call_count"] == 2, f"tool records: {[t['tool_name'] for t in tools]}"
 
 
 def test_each_run_of_a_reused_agent_is_its_own_capsule(sm: Any, tmp_path: Path) -> None:
@@ -855,8 +855,15 @@ def test_a_real_agent_driving_a_real_hf_client_records_each_model_call_once_and_
         ("final_answer", {"answer": "none left"}),
     ]
     sent: list[str] = []
+    other: list[str] = []
 
     def handler(request: Any) -> Any:
+        if not request.url.path.endswith("/chat/completions"):
+            # The hub client sends requests of its own over the same transport: its agent-harness
+            # list, once a day per HF_HOME. Answering one with a model reply used up the first
+            # reply, so the test failed only where that list was not yet cached.
+            other.append(request.url.path)
+            return httpx2.Response(404)
         sent.append(request.url.path)
         name, args = replies[len(sent) - 1]
         call = {"id": f"call_{len(sent)}", "type": "function",
@@ -886,10 +893,13 @@ def test_a_real_agent_driving_a_real_hf_client_records_each_model_call_once_and_
         hub.set_client_factory(default_client_factory)
         hub.close_session()
 
-    assert len(sent) == 2  # exactly two model round-trips happened
+    assert len(sent) == 2, f"model requests: {sent}; other requests: {other}"
     manifest, trace, tools = _sole(out_dir)
     assert manifest["status"] == "success"
-    assert manifest["model_call_count"] == 2  # one logical call per round-trip: not 4, not 0
+    assert manifest["model_call_count"] == 2, (  # one logical call per round-trip: not 4, not 0
+        f"model requests: {sent}; other requests: {other}; wire_capture: "
+        f"{manifest['metadata'].get('wire_capture')}"
+    )
     calls = _jsonl(_capsules(out_dir)[0] / "model-calls.jsonl")
     assert [c["gen_ai.system"] for c in calls] == ["huggingface", "huggingface"]
     assert all(c["extensions"]["io.novafabric.record_role"] == "logical" for c in calls)
