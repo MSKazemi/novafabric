@@ -107,3 +107,30 @@ def test_the_outcome_attribute_only_lowers_a_status(value: str, reason: str) -> 
     span["status"] = {"code": 2}
     result = ingest_otlp_json({"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]})
     assert result.model_calls[0]["status"] == "error"
+
+
+def test_no_span_of_a_successful_run_carries_the_outcome_attribute(tmp_path: Path) -> None:
+    spans = emit_spans(_capsule(tmp_path / "native"))
+    assert len(spans) == 3  # the run, the model call and the tool call
+    assert [s for s in spans if "novafabric.outcome" in s["attributes"]] == []
+
+
+def test_a_partial_span_carries_exactly_these_attributes(tmp_path: Path) -> None:
+    spans = emit_spans(_capsule(tmp_path / "native", model="partial", run="partial"))
+    root, model, tool = spans
+
+    common = {"novafabric.outcome", "novafabric.semconv_maturity", "novafabric.mapping_version"}
+    assert set(root["attributes"]) == common | {
+        "gen_ai.system",
+        "gen_ai.operation.name",
+        "gen_ai.agent.id",
+        "gen_ai.agent.name",
+    }
+    assert set(model["attributes"]) == common | {
+        "gen_ai.operation.name",
+        "gen_ai.request.model",
+    }
+    assert root["attributes"]["novafabric.outcome"] == "partial"
+    assert model["attributes"]["novafabric.outcome"] == "partial"
+    assert "novafabric.outcome" not in tool["attributes"]  # that call succeeded
+    assert "status" not in root and "status" not in model  # OTel has no partial status
