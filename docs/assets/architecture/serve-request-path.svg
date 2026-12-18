@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 676" width="980" height="676" role="img" aria-labelledby="t d">
 <title id="t">nova serve: from request to handler</title>
-<desc id="d">How nova serve decides whether a request may run. Start-up refuses multi-tenant mode while any read-path store is tenant-unsafe. Each request passes a Host guard, then one app-level dependency that maps the credential to a scope and the route to its required scope. Unclassified routes and insufficient scopes get 403 and an audit record. Step 1: Start-up: NOVAFABRIC_SERVE_TENANCY=multi exits with code 2 while any read-path store is unsafe. The default is single-tenant. Step 2: Every HTTP request first meets the Host guard: a Host header that is not localhost gets 403 host_not_localhost. Step 3: One app-level dependency, enforce_scope, maps the credential: the server token holds admin, an issued token its minted scope. Step 4: required_scope looks up (method, route template). A public route, or an unknown credential on a classified route, goes on (401). Step 5: If the held scope does not satisfy the route, or the route is unclassified, the answer is 403 and one authz.denied record is appended. Step 6: Scope satisfied: the route's own verify_token checks the credential again and the endpoint runs.</desc>
+<desc id="d">How nova serve decides whether a request may run. Start-up refuses multi-tenant mode while any read-path store is tenant-unsafe. Each request passes a Host guard, then one app-level dependency that maps the credential to a scope and the route to its required scope. Unclassified routes and insufficient scopes get 403 and an audit record. Step 1: Start-up: NOVAFABRIC_SERVE_TENANCY=multi exits with code 2 while any read-path store is unsafe. The default is single-tenant. Step 2: Every HTTP request first meets the Host guard: a Host neither loopback nor listed gets 403 host_not_localhost. Step 3: One app-level dependency, enforce_scope, maps the credential: the server token holds admin, an issued token its minted scope. Step 4: required_scope looks up (method, route template). A public route, or an unknown credential on a classified route, goes on (401). Step 5: If the held scope does not satisfy the route, or the route is unclassified, the answer is 403 and one authz.denied record is appended. Step 6: Scope satisfied: the route's own verify_token checks the credential again and the endpoint runs.</desc>
 <style>
 svg{--bg:#111114;--card:#1c1c22;--card2:#24242c;--stroke:#3a3a44;--fg:#ececf1;--muted:#a8a8b3;--line:#6b6b78;--cap:#7dd3fc;--seal:#c4b5fd;--rep:#5eead4;--ver:#c4f0a8;--amb:#fcd34d;--warn:#fda4af}
 @media (prefers-color-scheme:light){svg{--bg:#fafaf9;--card:#ffffff;--card2:#f1f1f3;--stroke:#d4d4d8;--fg:#18181b;--muted:#52525b;--line:#a1a1aa;--cap:#0369a1;--seal:#6d28d9;--rep:#0f766e;--ver:#3f6212;--amb:#a16207;--warn:#be123c}}
@@ -76,8 +76,8 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="f-rep" x="182" y="230" width="140" height="4" rx="2"/>
 <text class="h" x="194" y="254" text-anchor="start">Host guard</text>
 <text class="t" x="194" y="276" text-anchor="start">middleware</text>
-<text class="t" x="194" y="293" text-anchor="start">Host must be</text>
-<text class="t" x="194" y="310" text-anchor="start">localhost</text>
+<text class="t" x="194" y="293" text-anchor="start">Host: loopback</text>
+<text class="t" x="194" y="310" text-anchor="start">or listed</text>
 <rect class="card" x="352" y="230" width="176" height="104" rx="10"/>
 <rect class="f-seal" x="352" y="230" width="176" height="4" rx="2"/>
 <text class="h" x="364" y="254" text-anchor="start">resolve_scope</text>
@@ -171,7 +171,7 @@ text{font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,'Helvet
 <rect class="k lit f-rep" x="30" y="545" width="920" height="20" rx="5" style="animation-delay:3.4s"/>
 <circle class="f-rep" cx="48" cy="555" r="8"/>
 <text class="num" x="48" y="559" style="fill:var(--bg)">2</text>
-<text class="t" x="64" y="559" text-anchor="start">Every HTTP request first meets the Host guard: a Host header that is not localhost gets 403 host_not_localhost.</text>
+<text class="t" x="64" y="559" text-anchor="start">Every HTTP request first meets the Host guard: a Host neither loopback nor listed gets 403 host_not_localhost.</text>
 <rect class="k lit f-seal" x="30" y="566" width="920" height="20" rx="5" style="animation-delay:6.8s"/>
 <circle class="f-seal" cx="48" cy="576" r="8"/>
 <text class="num" x="48" y="580" style="fill:var(--bg)">3</text>

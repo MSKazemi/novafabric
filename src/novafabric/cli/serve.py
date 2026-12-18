@@ -204,6 +204,16 @@ def serve_cmd(
             "on a loopback bind, 4000000 on a shared server.",
         ),
     ] = None,
+    allowed_host: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allowed-host",
+            help="Also answer requests whose Host header is this name or IP address "
+            "(repeatable; exact match, any port, no wildcards). A reverse proxy that "
+            "keeps the public Host needs it. Only loopback names are answered by "
+            "default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated).",
+        ),
+    ] = None,
 ) -> None:
     """Start the local dashboard.
 
@@ -273,6 +283,14 @@ def serve_cmd(
             border_style="red",
         ))
         raise typer.Exit(code=2)
+
+    from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
+
+    try:
+        allowed_hosts = sorted(resolve_allowed_hosts(allowed_host))
+    except AllowedHostError as exc:
+        console.print(f"[red]error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
 
     # Lazy import: FastAPI/uvicorn live in the [serve] extra. If they aren't
     # installed, give a clear instruction rather than a stack trace.
@@ -382,6 +400,7 @@ def serve_cmd(
             max_diff_values=max_diff_values,
             max_diff_depth=max_diff_depth,
             max_diff_manifest_bytes=max_diff_manifest_bytes,
+            allowed_hosts=allowed_hosts,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
@@ -434,7 +453,12 @@ def serve_cmd(
     console.print(Panel(
         _EXPERIMENTAL_BANNER + "\n"
         f"[bold]Listening:[/bold] {escape(base_url)}\n"
-        f"[bold]Capsules:[/bold]  {safe(resolved_capsule_dir)}\n"
+        + (
+            f"[bold]Also answers:[/bold] {safe(', '.join(allowed_hosts))}\n"
+            if allowed_hosts
+            else ""
+        )
+        + f"[bold]Capsules:[/bold]  {safe(resolved_capsule_dir)}\n"
         f"[bold]Registry:[/bold]  {safe(db_path or _registry_db_path())}\n\n"
         + f"[bold]Dashboard:[/bold] {safe(printed_url)}\n"
         f"[bold]API docs:[/bold]  {safe(api_docs)}\n"

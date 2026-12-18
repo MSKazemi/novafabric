@@ -979,7 +979,8 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   and `GET /readyz`, the interactive docs (`GET /api/docs`, `GET /api/openapi.json`,
   `GET /docs/oauth2-redirect`) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects
-  non-localhost `Host` headers.
+  a `Host` header that is neither a loopback name nor a
+  [listed host](cli-reference.md#allowed-hosts).
 - Most endpoint tables are **generated** — after any route change a maintainer
   re-runs the generator so this file stays truthful. The generator is a
   maintainer script and is not published, so a contributor

@@ -472,6 +472,20 @@ nova.example.org {
 }
 ```
 
+Caddy passes the public `Host` header on, and the dashboard answers only
+loopback names until you [list that host](cli-reference.md#allowed-hosts)
+(**experimental**); without this step every request is a 403
+`host_not_localhost`. For the Compose stack, add the line to
+`deploy/docker/.env` (in the release bundle, the `.env` next to `compose.yaml`)
+and recreate the service:
+
+```bash
+NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org
+```
+
+For a `nova serve` you start yourself, pass `--allowed-host nova.example.org`.
+Then open `https://nova.example.org/dashboard/?token=<token>`.
+
 The dashboard still requires its session token on every `/api/*` request; the
 proxy adds encryption, not identity. To restrict who can reach it at all, add
 an authenticating layer (`basic_auth`, `forward_auth` to your identity

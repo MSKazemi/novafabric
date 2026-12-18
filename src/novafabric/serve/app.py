@@ -68,9 +68,9 @@ from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import aibom_state
+from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
 from novafabric.serve.auth import (
     extract_bearer,
-    is_localhost_host,
     oidc_configured,
     token_fingerprint,
     token_matches,
@@ -891,6 +891,7 @@ def create_app(
     max_diff_values: int | None = None,
     max_diff_depth: int | None = None,
     max_diff_manifest_bytes: int | None = None,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -908,6 +909,10 @@ def create_app(
     registration order — that route permanently shadows the real landing page
     the caller is about to mount. Callers that mount static themselves must
     pass ``True`` so the placeholder is never registered.
+
+    ``allowed_hosts`` are the ``Host`` names answered beside the loopback ones
+    (ADR-0340); ``None`` reads ``NOVAFABRIC_SERVE_ALLOWED_HOSTS``. A value that is
+    not one host name or IP address raises ``AllowedHostError``.
 
     ``csp_static_dir`` is the directory whose inline-script hashes the
     Content-Security-Policy allows (issue #278). It defaults to ``static_dir``; a
@@ -1066,6 +1071,8 @@ def create_app(
         # is unchanged (D4): the .serve-token holds `admin`.
         dependencies=[Depends(build_authz_dependency(token))],
     )
+    # Read by the HTTP guard below and by every WebSocket route (TV-5 included).
+    app.state.allowed_hosts = resolve_allowed_hosts(allowed_hosts)
 
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
@@ -1120,8 +1127,8 @@ def create_app(
 
     @app.middleware("http")
     async def host_header_guard(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # DNS-rebinding defence: only allow localhost hosts.
-        if not is_localhost_host(request.headers.get("host")):
+        # DNS-rebinding defence: only loopback names and listed hosts (ADR-0340).
+        if not is_allowed_host(request.headers.getlist("host"), app.state.allowed_hosts):
             return JSONResponse(
                 status_code=403,
                 content={"error": "host_not_localhost", "host": request.headers.get("host")},
@@ -10299,7 +10306,7 @@ def create_app(
             # WebSocket scope bypasses the HTTP host-guard middleware and the
             # verify_token HTTP dependency, so enforce both inline before accept:
             # token auth + the DNS-rebinding localhost host check.
-            if not is_localhost_host(websocket.headers.get("host")):
+            if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
                 await websocket.close(code=4403)
                 return
             ws_token = websocket.query_params.get("token")
