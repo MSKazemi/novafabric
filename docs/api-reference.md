@@ -472,9 +472,11 @@ parameter (default `meta`):
 Both content scopes also return `incomplete` and
 `partly_indexed: {"total", "run_ids"}` (at most 20 ids). `incomplete` is `true`
 when a run within the `since`, `until` and `status` filters is only partly in the
-index, over a [limit on one run](user-guide.md#environment-variables) or with a
-record that could not be read: an empty `items` then does not mean the text is
-absent.
+index, over a [limit on one run](user-guide.md#environment-variables), with a
+record cut at the document limit or with one that could not be read: an empty
+`items` then does not mean the text is absent. A run whose `capsule.yaml` is over
+the byte limit has `status: "unreadable"` in the run lists and is reported under
+any filter.
 
 If the host SQLite lacks FTS5, content scopes return a `501` error envelope
 (`{"error": {"code": "fts5_unavailable", …}}`); `scope=meta` is unaffected.

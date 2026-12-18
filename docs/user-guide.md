@@ -963,13 +963,20 @@ takes at most 32 MiB of text from one run's record files, reads records of up to
 16 MiB and 1,000,000 values, and reads a `capsule.yaml` of up to 4 MiB and
 125,000 values. The model calls, tool calls and trace of a run share the room, so
 a large one does not leave the others out. A run over a limit is **indexed in
-part**: what fits is searchable and the rest is not. The log names the run.
+part**: what fits is searchable and the rest is not. A record longer than the
+64 KiB document limit is searchable up to the cut and counts the same way. The
+log names the run.
+
+The runs list applies the same 4 MiB to `capsule.yaml`. A run over it is listed
+with status `unreadable`, under its directory name and without call counts, and
+every content search reports it, whatever the filters.
 
 A search that covers a partly indexed run **says its results are incomplete** and
 names the run, so an empty answer is not proof that the text is absent.
 `nova search --reindex` names these runs too. It does not read an indexed run
-again: after raising a limit, run `nova search --reindex --all`. The settings are
-in [Environment variables](#environment-variables).
+again: after raising a limit, run `nova search --reindex --all`. A run indexed by
+an earlier version is judged by the same command. The settings are in
+[Environment variables](#environment-variables).
 
 ---
 
@@ -2297,7 +2304,7 @@ may change between minor versions.
 | `NOVA_CONTENT_INDEX_MAX_DOC_KB` | `64` | Per-doc text cap for the content index (operator tuning) |
 | `NOVA_CONTENT_INDEX_MAX_DOCS` | `10000` | Per-capsule doc cap for the content index (operator tuning) |
 | `NOVA_CONTENT_INDEX_MAX_RUN_KB` | `32768` | Text indexed from one run's record files (experimental); `capsule.yaml` is not counted |
-| `NOVA_CONTENT_INDEX_MAX_MANIFEST_KB` | `4096` | Largest `capsule.yaml` the content index reads (experimental); its value limit is an eighth of the record's |
+| `NOVA_INDEX_MAX_MANIFEST_KB` | `4096` | Largest `capsule.yaml` the runs list and the content index read (experimental) |
 | `NOVA_CONTENT_INDEX_MAX_LINE_KB` | `16384` | Largest record (one JSONL line) the content index reads (experimental) |
 | `NOVA_CONTENT_INDEX_MAX_LINE_VALUES` | `1000000` | Most values in one record, counted as its `{`, `[` and `,` characters (experimental) |
 

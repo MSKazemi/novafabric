@@ -50,7 +50,6 @@ DEFAULT_MAX_DOCS_PER_CAPSULE = 10_000
 MAX_SOURCE_FILE_BYTES = 256 * 1024 * 1024
 DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024  # one JSONL record
 DEFAULT_MAX_RUN_BYTES = 32 * 1024 * 1024  # text indexed from one run's records
-DEFAULT_MAX_MANIFEST_BYTES = 4 * 1024 * 1024  # capsule.yaml
 # A YAML value costs more to hold than a JSON one, so capsule.yaml gets this
 # fraction of the record value limit.
 _MANIFEST_VALUE_DIVISOR = 8
@@ -206,12 +205,6 @@ def _max_line_bytes() -> int:
 
 def _max_run_bytes() -> int:
     return _env_count("NOVA_CONTENT_INDEX_MAX_RUN_KB", DEFAULT_MAX_RUN_BYTES, 1024)
-
-
-def _max_manifest_bytes() -> int:
-    return _env_count(
-        "NOVA_CONTENT_INDEX_MAX_MANIFEST_KB", DEFAULT_MAX_MANIFEST_BYTES, 1024
-    )
 
 
 def _max_line_values() -> int:
@@ -401,11 +394,15 @@ class _Left:
     over_run: int = 0
     over_docs: int = 0
     over_manifest: int = 0
+    cut: int = 0  # indexed, but only up to the document limit
     unusable: int = 0  # malformed, a link, a special file, over the file cap
 
     @property
     def over_limits(self) -> int:
-        return self.over_record + self.over_run + self.over_docs + self.over_manifest
+        return (
+            self.over_record + self.over_run + self.over_docs
+            + self.over_manifest + self.cut
+        )
 
 
 def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Doc]:
@@ -413,12 +410,15 @@ def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Do
     import yaml  # noqa: PLC0415 — heavy import kept off module load
 
     from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric.serve.capsule_loader import (  # noqa: PLC0415
+        index_max_manifest_bytes,
+    )
 
     handle = open_capsule_member_or_none(path, operation="the content index")
     if handle is None:  # a link or special file: never followed
         left.unusable += 1
         return []
-    max_bytes = _max_manifest_bytes()
+    max_bytes = index_max_manifest_bytes()
     try:
         with handle:
             raw = handle.read(max_bytes + 1)
@@ -440,10 +440,10 @@ def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Do
     text = _extract_capsule_yaml(manifest)
     if not text:
         return []
-    return [Doc(
-        run_id=run_id, stream=stream, ref=path.name,
-        line_no=None, text=_truncate_utf8(text, _max_doc_bytes()),
-    )]
+    kept = _truncate_utf8(text, _max_doc_bytes())
+    if kept != text:
+        left.cut += 1
+    return [Doc(run_id=run_id, stream=stream, ref=path.name, line_no=None, text=kept)]
 
 
 def _record_docs(
@@ -494,16 +494,18 @@ def _record_docs(
             if len(docs) >= doc_share:
                 left.over_docs += 1
                 continue
-            text = _truncate_utf8(text, max_doc_bytes)
-            size = len(text.encode("utf-8"))
+            kept = _truncate_utf8(text, max_doc_bytes)
+            size = len(kept.encode("utf-8"))
             if used + size > byte_share:
                 full = True
                 left.over_run += 1
                 continue
             used += size
+            if kept != text:
+                left.cut += 1
             docs.append(Doc(
                 run_id=run_id, stream=stream, ref=path.name,
-                line_no=line_no, text=text,
+                line_no=line_no, text=kept,
             ))
     return docs, used
 
@@ -515,9 +517,10 @@ def extract_docs(
     """Extract the indexable docs of one capsule.
 
     Returns ``(docs, skipped)`` where ``skipped`` counts fully-dropped
-    docs/files (malformed lines, over-limit records, oversized source files) —
-    truncated docs are *not* counted as skipped. Tolerant by design: a
-    malformed line never raises out of this function.
+    what is not wholly searchable (malformed lines, over-limit records,
+    oversized source files, and records cut at the document limit, which are
+    indexed up to the cut). Tolerant by design: a malformed line never raises
+    out of this function.
 
     ``capsule.yaml`` is read first, outside the run limit, so the run stays
     findable by its command and tags. The record files are then served
@@ -564,9 +567,12 @@ def extract_docs(
             " NOVA_CONTENT_INDEX_MAX_LINE_VALUES),"
             " %d over the run limit (NOVA_CONTENT_INDEX_MAX_RUN_KB),"
             " %d over the document count (NOVA_CONTENT_INDEX_MAX_DOCS),"
-            " %d capsule.yaml over its limit (NOVA_CONTENT_INDEX_MAX_MANIFEST_KB);"
+            " %d capsule.yaml over its limit (NOVA_INDEX_MAX_MANIFEST_KB),"
+            " %d searchable only up to the document limit"
+            " (NOVA_CONTENT_INDEX_MAX_DOC_KB);"
             " after raising a limit run `nova search --reindex --all`",
             run_id, left.over_record, left.over_run, left.over_docs, left.over_manifest,
+            left.cut,
         )
     docs = [d for filename, _ in _CORPUS for d in found.get(filename, [])]
     return docs, left.over_limits + left.unusable
@@ -726,7 +732,7 @@ def reindex(
 
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
         discover_capsule_dirs,
-        load_capsule_manifest,
+        load_manifest_for_index,
     )
 
     ensure_content_index(conn)
@@ -737,7 +743,7 @@ def reindex(
     present: set[str] = set()
     for d in discover_capsule_dirs(capsule_dir):
         try:
-            m = load_capsule_manifest(d)
+            m = load_manifest_for_index(d)
         except (FileNotFoundError, yaml.YAMLError):
             continue
         run_id = str(m.get("run_id", d.name))
@@ -856,10 +862,18 @@ def partly_indexed_runs(
 
     ensure_content_index(conn)
     ensure_runs_cache(conn)
+    from novafabric.serve.capsule_loader import UNREADABLE_STATUS  # noqa: PLC0415
+
     where, params = _run_filters(since, until, status)
+    covered = ""
+    if where:
+        # The status and date of an unreadable run were never read, so no
+        # filter may leave it out of the notice.
+        covered = f" AND (({' AND '.join(where)}) OR r.status = ?)"
+        params.append(UNREADABLE_STATUS)
     source = (
         " FROM capsule_index_state s LEFT JOIN runs_cache r ON r.run_id = s.run_id"
-        f" WHERE {' AND '.join(['s.skipped > 0', *where])}"
+        f" WHERE s.skipped > 0{covered}"
     )
     total = conn.execute(f"SELECT COUNT(*){source}", params).fetchone()[0]
     rows = conn.execute(

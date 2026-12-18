@@ -24,8 +24,9 @@ requires_fts5 = pytest.mark.skipif(not ci.fts5_available(), reason="sqlite build
 LINE_KB = "NOVA_CONTENT_INDEX_MAX_LINE_KB"
 RUN_KB = "NOVA_CONTENT_INDEX_MAX_RUN_KB"
 LINE_VALUES = "NOVA_CONTENT_INDEX_MAX_LINE_VALUES"
-MANIFEST_KB = "NOVA_CONTENT_INDEX_MAX_MANIFEST_KB"
+MANIFEST_KB = "NOVA_INDEX_MAX_MANIFEST_KB"
 DOCS = "NOVA_CONTENT_INDEX_MAX_DOCS"
+DOC_KB = "NOVA_CONTENT_INDEX_MAX_DOC_KB"
 runner = CliRunner()
 
 
@@ -434,3 +435,153 @@ class TestPartlyIndexedRuns:
         assert over["incomplete"] is True
         assert over["partly_indexed"] == {"total": 1, "run_ids": ["r1"]}
         assert get(q="lostword", status="success")["incomplete"] is False
+
+
+def _oversize_and_normal(base: Path) -> None:
+    """``big``: a capsule.yaml of about 3 KiB; ``r2``: a small one."""
+    for run_id, note in (("big", "n" * 3000), ("r2", "n")):
+        cap = base / run_id
+        cap.mkdir(parents=True)
+        (cap / "capsule.yaml").write_text(yaml.dump({
+            "run_id": "claimed-" + run_id if run_id == "big" else run_id,
+            "status": "success",
+            "created_at": "2026-02-01T00:00:00Z",
+            "metadata": {"note": note},
+        }))
+        (cap / "model-calls.jsonl").write_text(_model_line(f"{run_id}word"))
+
+
+class TestRunsIndexManifestCap:
+    @pytest.fixture()
+    def conn(self, tmp_path: Path):  # type: ignore[no-untyped-def]
+        from novafabric.registry.runs_cache import ensure_runs_cache
+        from novafabric.registry.store import get_connection, init_schema
+
+        conn = get_connection(tmp_path / "registry.db")
+        init_schema(conn)
+        ensure_runs_cache(conn)
+        yield conn
+        conn.close()
+
+    def test_default_cap_is_four_mebibytes(self) -> None:
+        from novafabric.serve import capsule_loader
+
+        assert capsule_loader.index_max_manifest_bytes() == 4 * 1024 * 1024
+
+    def test_oversize_manifest_is_listed_unreadable_and_not_parsed(
+        self,
+        tmp_path: Path,
+        conn: sqlite3.Connection,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from novafabric import _bounded_yaml
+        from novafabric.registry.runs_cache import build_runs_index, query_runs
+
+        monkeypatch.setenv(MANIFEST_KB, "1")
+        _oversize_and_normal(tmp_path / "capsules")
+        parsed: list[int] = []
+        real = _bounded_yaml.safe_load
+        monkeypatch.setattr(
+            _bounded_yaml, "safe_load", lambda text: parsed.append(len(text)) or real(text)
+        )
+
+        with caplog.at_level(logging.WARNING):
+            assert build_runs_index(tmp_path / "capsules", conn) == 2
+
+        assert max(parsed) <= 1024
+        rows = {r["run_id"]: r for r in query_runs(conn)[0]}
+        assert set(rows) == {"big", "r2"}  # the directory name, not the unread claim
+        assert rows["big"]["status"] == "unreadable"
+        assert rows["big"]["model_call_count"] is None
+        assert rows["r2"]["status"] == "success"
+        assert any("unreadable" in r.getMessage() for r in caplog.records)
+
+    @requires_fts5
+    def test_records_of_an_unreadable_run_stay_searchable_and_reported(
+        self, tmp_path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.registry.runs_cache import build_runs_index
+
+        monkeypatch.setenv(MANIFEST_KB, "1")
+        _oversize_and_normal(tmp_path / "capsules")
+        build_runs_index(tmp_path / "capsules", conn)
+
+        assert [h.run_id for h in ci.search_content(conn, "bigword")] == ["big"]
+        # Its status and date were never read, so no filter may hide the notice.
+        for filters in ({}, {"status": "success"}, {"since": "2030-01-01"}):
+            assert ci.partly_indexed_runs(conn, **filters).run_ids == ["big"], filters
+
+    @requires_fts5
+    def test_reindex_keeps_an_unreadable_run(
+        self, tmp_path: Path, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(MANIFEST_KB, "1")
+        _oversize_and_normal(tmp_path / "capsules")
+
+        stats = ci.reindex(conn, tmp_path / "capsules")
+
+        assert (stats.indexed, stats.removed) == (2, 0)
+        assert [h.run_id for h in ci.search_content(conn, "bigword")] == ["big"]
+
+    @pytest.mark.parametrize("path", ["ingest_one", "poll"])
+    def test_watcher_lists_it_the_same_way(
+        self,
+        tmp_path: Path,
+        conn: sqlite3.Connection,
+        monkeypatch: pytest.MonkeyPatch,
+        path: str,
+    ) -> None:
+        from novafabric.registry.runs_cache import query_runs
+        from novafabric.serve.capsule_watcher import CapsuleWatcher, WatchdogBackend
+
+        monkeypatch.setenv(MANIFEST_KB, "1")
+        base = tmp_path / "capsules"
+        _oversize_and_normal(base)
+
+        if path == "ingest_one":
+            watcher = CapsuleWatcher(base, db_path=tmp_path / "registry.db")
+            assert watcher.ingest_one("big")[0] is True
+        else:
+            pytest.importorskip("watchdog")
+            backend = WatchdogBackend(base)
+            try:
+                backend._queue.put_nowait(base / "big")
+                backend.poll_once(base, conn)
+                conn.commit()
+            finally:
+                backend.close()
+
+        rows = {r["run_id"]: r for r in query_runs(conn)[0]}
+        assert rows["big"]["status"] == "unreadable"
+
+
+class TestTruncatedRecord:
+    def test_cut_record_is_counted_and_logged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        monkeypatch.setenv(DOC_KB, "1")
+        cap = _capsule(tmp_path, _model_line("w " * 2000 + "pastthecut"))
+
+        with caplog.at_level(logging.WARNING, logger=ci.__name__):
+            docs, skipped = ci.extract_docs(cap, "r1")
+
+        assert skipped == 1
+        assert "pastthecut" not in _texts(docs)
+        assert any(DOC_KB in r.getMessage() for r in caplog.records)
+
+    @requires_fts5
+    def test_a_term_past_the_cut_is_not_a_bare_no_match(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv(DOC_KB, "1")
+        base = tmp_path / "capsules"
+        base.mkdir()
+        _capsule(base, _model_line("w " * 2000 + "pastthecut"))
+        args = ["--db-path", str(tmp_path / "registry.db")]
+        runner.invoke(app, ["search", "--reindex", "--capsule-dir", str(base), *args])
+
+        result = runner.invoke(app, ["search", "pastthecut", *args])
+
+        assert result.output.startswith("No matches in the indexed text.")
+        assert "Results are incomplete: 1 run(s) are only partly indexed: r1" in result.output
