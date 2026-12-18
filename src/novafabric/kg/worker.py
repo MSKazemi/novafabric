@@ -1,0 +1,218 @@
+"""The knowledge-graph worker process: ``python -P -m novafabric.kg.worker``.
+
+One request per process. It opens the store once, runs one operation, closes the
+connection and then the database, and only then answers, so a crash while closing
+is never reported as success. Kuzu is a native library; running it here means a
+segmentation fault ends this process and not ``nova serve``.
+
+Protocol (JSON lines). The parent writes one request to stdin and keeps it open;
+closing it asks a long ingest to stop between capsules. The child writes ``log``,
+``progress`` and ``closing`` messages, then one ``result`` or ``error``.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+import threading
+import time
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+from typing import IO, Any
+
+from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
+from novafabric.kg.pipeline import KGIngestionPipeline
+from novafabric.kg.store import KGStore
+from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
+
+#: How long a worker whose parent closed stdin may take to finish before it exits
+#: on its own, so a server that died abruptly leaves no process behind.
+_ORPHAN_GRACE_S = 30.0
+
+#: In Kuzu's message when another process holds the store: transient, not damage.
+_LOCKED = "Could not set lock"
+
+
+def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
+    """Ingest one capsule directory, with verification read from its own seal."""
+    # The seal, not a flag — and a seal that does not name the streams about to be
+    # read cannot vouch for them (a stream added after sealing, or a seal made
+    # before evidence digests), so it is not "valid" for this ingest.
+    verdict = capsule_seal_verdict(target, must_cover=capsule_event_files(target))
+    seal = seal_status_of(verdict)
+    result = ingest_capsule_dir(
+        pipeline, target,
+        novaseal_valid=seal == "valid",
+        seal_status=seal,
+        operation="nova serve",
+    )
+    return {
+        "ingested": result.ingested,
+        "skipped": result.skipped + len(result.unreadable),
+        "written": result.written,
+        "tampered": int(result.tampered),
+        "seal_reason": verdict.reason,
+    }
+
+
+def run_op(
+    store: KGStore,
+    op: str,
+    args: dict[str, Any],
+    *,
+    progress: Callable[[str], None],
+    should_stop: Callable[[], bool],
+) -> Any:
+    """Run one named operation on an open *store* and return its JSON-able result."""
+    if op == "init":
+        store.init_schema()
+        return None
+    if op == "status":
+        return store.get_status()
+    if op == "audit":
+        return store.get_audit()
+    if op == "topology":
+        return store.get_topology_graph(
+            max_nodes=args["max_nodes"], max_edges=args["max_edges"]
+        )
+    if op == "agent_edges":
+        agent_id = args["agent_id"]
+        return {
+            "models": store.query_agent_models(agent_id),
+            "tools": store.query_agent_tools(agent_id),
+            "mcp_servers": store.query_agent_mcp_servers(agent_id),
+        }
+    if op == "ingest":
+        store.init_schema()
+        pipeline = KGIngestionPipeline(store)
+        items: list[dict[str, Any]] = []
+        for target in args["dirs"]:
+            if should_stop():
+                return {"items": items, "stopped": True}
+            progress(Path(target).name)
+            try:
+                items.append({"dir": target, "result": _ingest_dir(pipeline, Path(target))})
+            except Exception as exc:  # noqa: BLE001 — one bad capsule, not the batch
+                items.append({"dir": target, "error": str(exc)})
+        return {"items": items, "stopped": False}
+    if op == "ingest_capsule":
+        store.init_schema()
+        pipeline = KGIngestionPipeline(store)
+        target_dir = Path(args["dir"])
+        if not capsule_event_files(target_dir):
+            return {"no_events": True}
+        result = ingest_capsule_dir(
+            pipeline, target_dir,
+            novaseal_valid=args["novaseal_valid"],
+            seal_status=args["seal_status"],
+            operation="nova serve",
+        )
+        return {
+            "no_events": False,
+            "ingested": result.ingested,
+            "skipped": result.skipped,
+            "written": result.written,
+            "files": list(result.files),
+            "unreadable": list(result.unreadable),
+            "tampered": result.tampered,
+        }
+    raise ValueError(f"unknown knowledge-graph operation {op!r}")
+
+
+def _json_default(value: object) -> str:
+    return value.isoformat() if isinstance(value, date) else str(value)
+
+
+class _Channel:
+    """The parent's end of the protocol."""
+
+    def __init__(self, stream: IO[str]) -> None:
+        self._stream = stream
+        self._lock = threading.Lock()
+
+    def send(self, message: dict[str, Any]) -> None:
+        line = json.dumps(message, default=_json_default)
+        with self._lock:
+            try:
+                self._stream.write(line + "\n")
+                self._stream.flush()
+            except OSError:  # the parent is gone; finish and close the store anyway
+                pass
+
+
+class _ForwardLogs(logging.Handler):
+    """Send log records to the parent, which logs them under the same logger."""
+
+    def __init__(self, channel: _Channel) -> None:
+        super().__init__(logging.INFO)
+        self._channel = channel
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self._channel.send({
+            "type": "log",
+            "logger": record.name,
+            "level": record.levelno,
+            "message": record.getMessage(),
+        })
+
+
+def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) -> None:
+    try:
+        store = KGStore(request["path"])
+    except ImportError as exc:
+        channel.send({"type": "error", "kind": "import", "message": str(exc)})
+        return
+    except Exception as exc:  # noqa: BLE001 — any open failure is reported to the parent
+        kind = "busy" if _LOCKED in str(exc) else "open"
+        channel.send({"type": "error", "kind": kind, "message": str(exc)})
+        return
+    try:
+        try:
+            value = run_op(
+                store,
+                request["op"],
+                request["args"],
+                progress=lambda name: channel.send({"type": "progress", "item": name}),
+                should_stop=stop.is_set,
+            )
+        finally:
+            # A crash from here on is the store's, not the last capsule's.
+            channel.send({"type": "closing"})
+            store.close()
+    except Exception as exc:  # noqa: BLE001 — reported, never a silent exit
+        channel.send({"type": "error", "kind": "op", "message": str(exc)})
+        return
+    channel.send({"type": "result", "value": value})
+
+
+def _watch_parent(stop: threading.Event) -> None:
+    """Set *stop* when the parent closes stdin (shutting down, or gone)."""
+    # os.read, not sys.stdin: a daemon thread blocked in a buffered reader
+    # aborts the interpreter at exit.
+    while os.read(0, 4096):
+        pass
+    stop.set()
+    time.sleep(_ORPHAN_GRACE_S)  # normally the process has exited by now
+    os._exit(1)
+
+
+def main() -> None:
+    # Keep the protocol on its own descriptor: anything a library prints to
+    # stdout goes to stderr instead of corrupting a reply.
+    protocol = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)
+    channel = _Channel(protocol)
+    root = logging.getLogger()
+    root.addHandler(_ForwardLogs(channel))
+    root.setLevel(logging.INFO)
+
+    request = json.loads(sys.stdin.buffer.readline())
+    stop = threading.Event()
+    threading.Thread(target=_watch_parent, args=(stop,), daemon=True).start()
+    _serve(request, channel, stop)
+
+
+if __name__ == "__main__":
+    main()

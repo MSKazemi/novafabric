@@ -12545,6 +12545,40 @@ Supported event types (read from `model-calls.jsonl`, `tool-calls.jsonl`, or `ev
 for the next auto-ingest tick.  Already-ingested directories are tracked in a
 SQLite sidecar (`ingest_tracker.db`) that persists across server restarts.
 
+#### The graph in `nova serve`: isolation and recovery
+
+`nova serve` never opens the KuzuDB store itself. Every operation on it, including
+auto-ingest and the dashboard's KG views, runs in a short-lived worker process, one
+at a time, because a damaged store can end the process that opens it. A request
+takes about as long as starting that process, plus the query.
+
+If a worker dies, stops responding for five minutes, or cannot open the store, the
+server logs one `Knowledge graph disabled` error and keeps serving. The KG routes
+answer `503` with `KG unavailable: <reason>` until `nova serve` is restarted. A
+store that another process holds (for example a running `nova kg ingest`) also
+answers `503`, but is not disabled and is tried again. Shutting the server down
+ends the worker too.
+
+**On 0.114.0, moving the store aside does not fix the crash.** That release opens
+the store twice in one process, so a new store can crash the server too. Until you
+upgrade, only the `NOVA_KG_PATH` setting at the end of this section avoids it.
+
+To recover from a damaged store without losing data:
+
+1. Stop `nova serve`.
+2. Move, do not delete, `nova_kg.kuzu`, `nova_kg.kuzu.wal`, `nova_kg.kuzu.shadow`
+   and `ingest_tracker.db*` into a backup folder. The tracker has to move too,
+   or the new graph stays empty because every capsule looks already ingested.
+3. Run `nova kg init --path <store path>`, start `nova serve`, and let auto-ingest
+   (or `nova kg ingest --all`) rebuild the graph from your capsules.
+
+The rebuilt graph holds what the capsules still on disk record. Keep the moved
+files: they may hold edges from capsules that no longer exist.
+
+To run the dashboard without the graph and leave the store untouched, point
+`NOVA_KG_PATH` at a path that cannot exist:
+`NOVA_KG_PATH=/dev/null/kg.kuzu nova serve --experimental`.
+
 ### nova kg build-provenance
 
 **Experimental** (SPKG, [ADR-0111](./decisions.md); requires
