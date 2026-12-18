@@ -404,12 +404,13 @@ def test_a_redacted_record_is_not_served_as_exact() -> None:
     assert plan.outcome() == "differs"
 
 
-def test_a_call_that_was_not_streamed_has_no_outcome() -> None:
+def test_a_stream_served_from_a_record_that_kept_none_is_not_compared() -> None:
+    """A plan exists only for a call served as a stream."""
     record = _anthropic_record(['{"a":1}'], ["x"])
     del record["nova.streaming"], record["extensions"]
     plan = StreamPlan(record)
     _anthropic_events(record, plan=plan)
-    assert plan.outcome() is None
+    assert plan.outcome() == "unrecorded"
 
 
 def test_two_identical_responses_tool_calls_are_each_cut_as_recorded() -> None:

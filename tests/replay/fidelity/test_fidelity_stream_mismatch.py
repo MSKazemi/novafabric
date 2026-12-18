@@ -129,6 +129,8 @@ def test_a_stream_the_record_does_not_match_is_a_divergence(
     replay = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
     kinds = [d["kind"] for d in replay["replay_contract"]["divergences"]]
     assert server.hits == 1, "the replay reached the server"
+    refused = captured != replayed and not permissive
+    assert replay["model_calls_unmatched"] == int(refused)
     if captured == replayed:
         assert kinds == []
         assert replay["fidelity"]["verdict"] == "faithful", replay["fidelity"]
@@ -137,3 +139,44 @@ def test_a_stream_the_record_does_not_match_is_a_divergence(
         unconsumed = [] if permissive else ["model_calls_unconsumed"]
         assert kinds == ["stream_mismatch", *unconsumed], replay["replay_contract"]
         assert replay["fidelity"]["verdict"] == "diverged", replay["fidelity"]
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["says-not-streamed", "does-not-say"])
+def test_only_a_record_that_says_it_was_not_streamed_diverges(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, server: _Server, marked: bool
+) -> None:
+    agent = tmp_path / "agent.py"
+    agent.write_text(AGENT)
+    monkeypatch.setenv("AGENT_OUT", str(tmp_path / "out.json"))
+    monkeypatch.setenv("AGENT_URL", server.url)
+    monkeypatch.setenv("AGENT_STREAM", "0")
+    for var in ("FORCE_COLOR", "COLORTERM"):
+        monkeypatch.delenv(var, raising=False)
+    runs, replays = tmp_path / "runs", tmp_path / "replays"
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(runs), sys.executable, str(agent)]
+    )
+    assert result.exit_code == 0, result.output
+    (capsule,) = [p for p in runs.iterdir() if (p / "capsule.yaml").exists()]
+    path = capsule / "model-calls.jsonl"
+    (record,) = [json.loads(line) for line in path.read_text().splitlines()]
+    assert record["extensions"]["io.novafabric.streamed"] is False
+    if not marked:  # as capture wrote it before it said so
+        del record["extensions"]["io.novafabric.streamed"]
+        path.write_text(json.dumps(record) + "\n")
+    monkeypatch.setenv("AGENT_STREAM", "1")
+
+    runner.invoke(app, ["replay", str(capsule), "-o", str(replays)])
+
+    (replay_dir,) = list(replays.iterdir())
+    replay = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
+    kinds = [d["kind"] for d in replay["replay_contract"]["divergences"]]
+    checks = {c["name"]: c for c in replay["fidelity"]["checks"]}
+    assert server.hits == 1, "the replay reached the server"
+    if marked:
+        assert kinds == ["stream_mismatch", "model_calls_unconsumed"]
+        assert replay["fidelity"]["verdict"] == "diverged", replay["fidelity"]
+    else:
+        assert kinds == [], replay["replay_contract"]
+        assert checks["stream_bytes"]["equal"] is None, checks["stream_bytes"]
+        assert replay["fidelity"]["verdict"] == "not_compared", replay["fidelity"]

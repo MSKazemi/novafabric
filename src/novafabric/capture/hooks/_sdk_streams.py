@@ -105,6 +105,8 @@ MAX_RESPONSE_STATUS_CHARS = 16 * 1024
 #: saw it and the stream then ended without a terminal event. Mocked replay serves
 #: it back after the delivered events. Over :data:`MAX_RESPONSE_STATUS_CHARS` it
 #: is replaced by ``{"type": "error", "omitted": <reason>}``.
+#: ``False`` on a record whose response was not a stream.
+STREAMED_EXT = "io.novafabric.streamed"
 STREAM_ERROR_EVENT_EXT = "io.novafabric.stream_error_event"
 
 #: Header the SDKs set on ``with_raw_response`` / ``with_streaming_response``
@@ -799,6 +801,16 @@ def attach_stream_fragments(record: dict[str, Any], accumulator: Any) -> None:
         _log.debug("novafabric: could not record stream fragments", exc_info=True)
         return
     record.setdefault("extensions", {})[STREAM_FRAGMENTS_EXT] = value
+
+
+def note_not_streamed(record: dict[str, Any], request: dict[str, Any]) -> None:
+    """Say that a recorded response was not a stream (``STREAMED_EXT``: false).
+
+    A record with neither this nor ``nova.streaming`` was made before capture said
+    so: replay treats it as unknown, never as "not streamed"."""
+    if ("nova.streaming" not in record and not request.get("stream")
+            and record.get("gen_ai.response.choices")):
+        record.setdefault("extensions", {})[STREAMED_EXT] = False
 
 
 def attach_stream_info(

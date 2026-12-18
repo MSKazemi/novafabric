@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from novafabric.capture.hooks._sdk_streams import STREAMED_EXT
 from novafabric.capture.hooks._stream_body import STREAM_BODY_EXT
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
@@ -26,12 +27,17 @@ BYTES_OTHER_BYTES = "other_bytes"
 _Key = tuple[int, "int | None"]
 
 
-def streamed_at_capture(record: dict[str, Any]) -> bool:
-    """Whether the recorded call returned a stream."""
+def stream_state(record: dict[str, Any]) -> bool | None:
+    """Whether the recorded call returned a stream; ``None`` when the record does
+    not say (made before capture wrote ``STREAMED_EXT``)."""
+    block = record.get("nova.streaming")
+    if isinstance(block, dict):
+        return block.get("streamed") is not False
     extensions = record.get("extensions")
-    return isinstance(record.get("nova.streaming"), dict) or bool(
-        isinstance(extensions, dict) and extensions.get("io.novafabric.streaming")
-    )
+    extensions = extensions if isinstance(extensions, dict) else {}
+    if extensions.get("io.novafabric.streaming"):
+        return True
+    return False if extensions.get(STREAMED_EXT) is False else None
 
 
 def body_outcome(record: dict[str, Any], served: dict[str, str] | None) -> str:
@@ -59,7 +65,6 @@ class StreamPlan:
     def __init__(self, record: dict[str, Any]) -> None:
         extensions = record.get("extensions")
         extensions = extensions if isinstance(extensions, dict) else {}
-        self._streamed = streamed_at_capture(record)
         self._lengths: dict[_Key, list[int]] = {}
         self._styles: dict[_Key, str | None] = {}
         self._recorded: list[tuple[int, int | None, int]] | None = None
@@ -129,14 +134,12 @@ class StreamPlan:
             kinds.add(kind_of(chunk))
         self._served_kinds = kinds.digest()
 
-    def outcome(self) -> str | None:
-        """``BYTES_*`` for what was served; ``None`` for a call that was not streamed."""
+    def outcome(self) -> str:
+        """``BYTES_*`` for what was served as a stream."""
         if self._recorded is not None:
             if self._differs or self._served != self._recorded:
                 return BYTES_DIFFER
             if self._kinds is None:
                 return BYTES_UNRECORDED
             return BYTES_EXACT if self._served_kinds == self._kinds else BYTES_OTHER_CHUNKS
-        if not self._streamed:
-            return None
         return BYTES_TOO_LONG if self._truncated else BYTES_UNRECORDED

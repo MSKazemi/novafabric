@@ -1659,8 +1659,11 @@ def summarize(
                 "unsupported_surface",
                 "malformed_recorded_response",
                 "recorded_error_unreconstructable",
+                "stream_mismatch",
             }:
-                if entry.get("kind") != "unsupported_surface" or divergence_policy == "fail":
+                # These two are served, not refused, under the permissive policy.
+                served_anyway = entry.get("kind") in {"unsupported_surface", "stream_mismatch"}
+                if not served_anyway or divergence_policy == "fail":
                     report.model_calls_unmatched += 1
             elif entry.get("kind") in _TOOL_DIVERGENCE_KINDS:
                 report.tool_calls_unmatched += 1

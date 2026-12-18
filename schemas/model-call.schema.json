@@ -537,6 +537,10 @@
             "in_progress": {"type": "boolean"}
           }
         },
+        "io.novafabric.streamed": {
+          "type": "boolean",
+          "description": "Additive, optional. false: the recorded response was not a stream. A record with neither this nor nova.streaming was made before capture said so, and whether it was streamed is unknown."
+        },
         "io.novafabric.stream_body": {
           "type": "object",
           "description": "Additive, optional. On a streamed Ollama or Bedrock record: what the response body's bytes were, with no content. style: how every JSON line or event payload was written; sha256: a digest over each line or frame with every content string replaced by its length. Both absent when the body cannot be rebuilt from parsed values. keys and created_at (Ollama): the field order and each chunk's timestamp. The fidelity check stream_bytes is not equal unless the served body has the same signature.",

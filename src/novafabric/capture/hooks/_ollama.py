@@ -32,7 +32,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
-from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, attach_stream_info
+from novafabric.capture.hooks._sdk_streams import (
+    API_SURFACE_EXT,
+    STREAMED_EXT,
+    attach_stream_info,
+)
 from novafabric.capture.hooks._stream_body import STREAM_BODY_EXT, BodySignature
 from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
@@ -385,6 +389,8 @@ def apply_response(
         extensions[STREAM_BODY_EXT] = _body_layout(acc)
         if acc.chunks:
             extensions[OLLAMA_CHUNKS_EXT] = acc.chunks
+    elif record.get("gen_ai.response.choices"):
+        extensions[STREAMED_EXT] = False
     if acc.error is not None:
         record["status"] = "error"
         record["error"] = {
