@@ -10,6 +10,7 @@ from typing import Any
 
 import _cli_command_cache
 import _live_audit_guard
+import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
 from _setup_traceback import pytest_runtest_makereport  # noqa: F401 -- a hook
 from _shard import ShardPlugin, ShardSpec, ShardSpecError
