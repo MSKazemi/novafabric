@@ -13,6 +13,7 @@ from typing import Any, BinaryIO, Literal
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
@@ -406,7 +407,9 @@ def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
     try:
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError as exc:
+        raise CapsuleFileError(path, str(exc)) from exc
     except RecursionError as exc:
         raise CapsuleFileError(path, "nests too deeply to parse") from exc
     except yaml.YAMLError as exc:
@@ -492,17 +495,76 @@ NOT_COMPARABLE_UNAVAILABLE = "digest unavailable"
 NOT_COMPARABLE_ONE_SIDE = "content digests on one side only"
 
 
+#: Extension of a natively captured record projected by its run's content policy
+#: (``capture/_content_projection.py``; internal, experimental).
+_NATIVE_CONTENT_EXT = "io.novafabric.content"
+
+
+def _native_withheld_block(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The projection block of a native record whose content was not stored, else ``None``.
+
+    The block is trusted only when the record really holds no messages and no
+    choices; a record that says "not stored" over stored content is compared by
+    that content, like any other record.
+    """
+    block = _extension(record, _NATIVE_CONTENT_EXT)
+    if (
+        isinstance(block, dict)
+        and block.get("content_stored") is False
+        and record.get("gen_ai.request.messages") == []
+        and record.get("gen_ai.response.choices") == []
+    ):
+        return block
+    return None
+
+
 def _withholds_content(record: dict[str, Any]) -> bool:
-    """True when OTLP ingest withheld some of *record*'s content (kept only its digest)."""
+    """True when *record*'s content was withheld (only its digests, if any, were kept)."""
     withheld = record.get(_CONTENT_WITHHELD)
-    return isinstance(withheld, dict) and bool(withheld)
+    if isinstance(withheld, dict) and bool(withheld):
+        return True
+    return _native_withheld_block(record) is not None
+
+
+def _native_digests(block: dict[str, Any]) -> dict[str, object]:
+    """Field -> digest block of a native projection block.
+
+    The block's version is part of the key id, so commitments of two versions are
+    never compared. A block without commitments yields one unusable entry, and
+    so does a block without the commitment to its other withheld fields (stop
+    sequences, error detail, extensions, ...), which the record no longer holds.
+    """
+    key_id = block.get("key_id")
+    if "omitted" in block or not isinstance(key_id, str) or not key_id:
+        return {"native.content": None}
+    scoped = f"{key_id}/v{block.get('version')}"
+
+    def entry(digest: object) -> dict[str, object]:
+        return {"key_id": scoped, "digest": digest}
+
+    found: dict[str, object] = {"native.withheld": entry(block.get("withheld_digest"))}
+    for kind in ("messages", "choices"):
+        items = block.get(kind)
+        for i, item in enumerate(items if isinstance(items, list) else []):
+            item = item if isinstance(item, dict) else {}
+            found[f"native.{kind}.{i}"] = entry(item.get("digest"))
+            calls = item.get("tool_calls")
+            for j, call in enumerate(calls if isinstance(calls, list) else []):
+                digest = call.get("arguments_digest") if isinstance(call, dict) else None
+                found[f"native.{kind}.{i}.tool_calls.{j}"] = entry(digest)
+        total = block.get(f"{kind}_total")
+        if isinstance(total, int):
+            # Items past the described ones cannot be compared.
+            found[f"native.{kind}.total"] = None
+    return found
 
 
 def _content_digests(record: dict[str, Any]) -> dict[str, object] | None:
-    """Field -> digest block of an OTLP-ingested record; ``None`` when it has none."""
+    """Field -> digest block of a record whose content was withheld; ``None`` when it has none."""
     withheld = record.get(_CONTENT_WITHHELD)
     stored = record.get(_CONTENT_DIGESTS)
-    if not isinstance(withheld, dict) and not isinstance(stored, dict):
+    native = _native_withheld_block(record)
+    if not isinstance(withheld, dict) and not isinstance(stored, dict) and native is None:
         return None
     found: dict[str, object] = {}
     if isinstance(withheld, dict):
@@ -510,6 +572,8 @@ def _content_digests(record: dict[str, Any]) -> dict[str, object] | None:
             found[name] = shape.get("digest") if isinstance(shape, dict) else None
     if isinstance(stored, dict):
         found.update(stored)
+    if native is not None:
+        found.update(_native_digests(native))
     return found
 
 

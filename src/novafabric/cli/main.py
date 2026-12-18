@@ -7,6 +7,7 @@ from typing import Annotated, Any
 import typer
 from typer.core import TyperGroup
 
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
@@ -205,12 +206,14 @@ class _NovaGroup(TyperGroup):
     :class:`~novafabric._capsule_fs.CapsuleEntryError`. A command that does not
     catch one ends here: one ``error:`` line on stderr and exit code
     :data:`EXIT_CAPSULE_FILE_UNUSABLE`, never a traceback and never exit 0.
+    A YAML file over the loader's limits
+    (:class:`~novafabric._bounded_yaml.YamlLimitError`) ends the same way.
     """
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
         try:
             return super().invoke(ctx)
-        except CapsuleEntryError as exc:
+        except (CapsuleEntryError, YamlLimitError) as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
 

@@ -39,6 +39,7 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 
 app = typer.Typer(
@@ -108,7 +109,7 @@ def _write_manifest(capsule_dir: Path, updated: dict[str, Any], *, force_unseal:
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     path = capsule_dir / _MANIFEST_NAME
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {exc}")
         raise typer.Exit(2) from exc

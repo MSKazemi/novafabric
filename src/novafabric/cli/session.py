@@ -302,7 +302,7 @@ def export_cmd(
     Deterministic (sorted entries, pinned timestamps): the same session and
     capsules give byte-identical bundles. Refuses an empty session, a missing
     or tampered member, or a capsule containing a symlink. Unsigned — for
-    signed evidence over the members use `nova evidence export`.
+    signed evidence, run `nova export-evidence` on each member capsule.
     """
     if capsule_dir is None:
         from novafabric._paths import default_capsule_dir

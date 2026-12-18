@@ -66,6 +66,8 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
+
 SPEC_PATH = "api/openapi-dashboard.yaml"
 VERSION_SOURCE = "src/novafabric/serve/routers/version_contract.py"
 DASHBOARD_SOURCE = "ui/dashboard/src/lib/versionContract.ts"
@@ -392,13 +394,16 @@ def spec_at(repo: Path, ref: str) -> Mapping[str, Any] | None:
         if _git(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
             raise ContractCheckError(f"baseline {ref!r} is not a commit in {repo}")
         return None
-    loaded = yaml.safe_load(shown.stdout)
+    try:
+        loaded = _bounded_yaml.safe_load(shown.stdout)
+    except yaml.YAMLError as exc:
+        raise ContractCheckError(f"cannot read {SPEC_PATH} at {ref}: {exc}") from exc
     return loaded if isinstance(loaded, Mapping) else None
 
 
 def _load_head(path: Path) -> Mapping[str, Any]:
     try:
-        loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
+        loaded = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as exc:
         raise ContractCheckError(f"cannot read {path}: {exc}") from exc
     if not isinstance(loaded, Mapping):

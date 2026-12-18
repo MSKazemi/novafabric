@@ -38,6 +38,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.replay._capsule_seal import read_capsule_seal
 
@@ -106,7 +107,7 @@ def _manifest(capsule_dir: Path, role: str) -> dict[str, Any]:
     except FileNotFoundError as exc:
         raise UnsupportedEquivalenceError(f"the {role} capsule has no capsule.yaml") from exc
     try:
-        data = yaml.safe_load(raw)
+        data = _bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise UnsupportedEquivalenceError(f"the {role} capsule.yaml is not valid YAML") from exc
     if not isinstance(data, dict):

@@ -144,6 +144,8 @@ def build_capsule_ref(
     """
     import yaml  # local import: yaml is only needed on the capsule-verified path
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     manifest_path = capsule_dir / "capsule.yaml"
     if not os.path.lexists(manifest_path):
         return None
@@ -160,7 +162,7 @@ def build_capsule_ref(
         read_required_capsule_member(manifest_path, operation="compliance export") or ""
     )
     try:
-        manifest = yaml.safe_load(capsule_text) or {}
+        manifest = _bounded_yaml.safe_load(capsule_text) or {}
     except yaml.YAMLError as exc:
         raise CapsuleManifestError(f"{manifest_path} is not valid YAML") from exc
     if not isinstance(manifest, dict):

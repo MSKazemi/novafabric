@@ -43,6 +43,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.preservation.anchor import PreservationError, PreservationFacet
@@ -119,7 +120,7 @@ def _load_from_capsule(ref: str) -> tuple[PreservationFacet, str | None]:
         manifest_text = read_required_capsule_member(
             capsule_dir / "capsule.yaml", operation="nova migrate-format"
         )
-        manifest = yaml.safe_load(manifest_text or "") or {}
+        manifest = _bounded_yaml.safe_load(manifest_text or "") or {}
     except (OSError, yaml.YAMLError, CapsuleRequiredFileError) as exc:
         raise _InputError(f"cannot read capsule.yaml in {capsule_dir}: {exc}") from exc
     if not isinstance(manifest, dict):

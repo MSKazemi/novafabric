@@ -52,8 +52,9 @@ def import_inspect_cmd(
 
     Maps each sample scorer result to an evidence-grade Score in the capsule's
     scores.jsonl (source stamped inspect-ai). Fields with no Score target are
-    preserved — never silently dropped — in extensions/org.inspect/import.json,
-    and a conformance summary is printed.
+    preserved in extensions/org.inspect/import.json, or named there in
+    "omitted" and not copied when they can hold prompts, outputs or other free
+    text. None is silently dropped. A conformance summary is printed.
 
     \b
     Examples:

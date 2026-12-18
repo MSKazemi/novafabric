@@ -24,6 +24,7 @@ from replay.fidelity._harness import (
     S1_RECORDED_OUTPUT_DIGEST,
     S16_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
+    Harness,
     PhaseObservation,
     Scenario,
     Score,
@@ -276,7 +277,7 @@ def _control_entry(name: str) -> dict[str, Any]:
     """A control record, evidence included, as ``test_fidelity_controls._record`` writes it."""
     kind, _, arg = name.partition(":")
     sid = {"tool-not-served": "S3", "changed-source": "S14"}.get(kind, "S1")
-    sid = arg if arg in ("S15", "S16", "S17", "S18", "S19") else sid
+    sid = arg if arg in ("S15", "S16", "S17", "S18", "S19", "S20", "S21") else sid
     claims = SCENARIOS[sid].claims
     cap = _capture_for(sid)
     rep: dict[str, Any] = {}
@@ -593,6 +594,21 @@ def test_the_report_states_the_scope_of_its_oracles() -> None:
     assert report["provenance"]["git_sha"] == "0" * 40
 
 
+def test_the_oracle_scope_names_every_loopback_server_the_harness_starts(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    try:
+        started = set(vars(harness)) - {"root"}
+    finally:
+        harness.close()
+    sink_attribute, sink_name = _report.SINK_SERVER
+    assert started == {sink_attribute, *_report.MODEL_SERVERS}
+    network = next(s for s in _report.ORACLE_SCOPE if s.startswith("Network oracle"))
+    model = next(s for s in _report.ORACLE_SCOPE if s.startswith("Model oracle"))
+    assert sink_name in network
+    for name in _report.MODEL_SERVERS.values():
+        assert name in network and name in model
+
+
 def test_a_baseline_without_provenance_is_reported_as_such() -> None:
     base = _baseline(_summary("S1"))
     del base["provenance"]
@@ -797,6 +813,8 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
         "test_fidelity_stream_helper.py",
         "test_fidelity_bedrock_converse.py",
         "test_fidelity_bedrock_conversestream.py",
+        "test_fidelity_ollama_sdk.py",
+        "test_fidelity_openai_agents.py",
     )
     source = "".join((here / name).read_text() for name in modules)
     recorded = set(re.findall(r'_record\(corpus, "([^"{]+)"', source))

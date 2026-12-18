@@ -39,6 +39,7 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
     CapsuleRecordError,
@@ -77,7 +78,7 @@ def _load_schema(path: Path) -> Any:
 
 def _load_spec(path: Path) -> dict[str, Any]:
     try:
-        spec_obj = yaml.safe_load(path.read_text(encoding="utf-8"))
+        spec_obj = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise typer.BadParameter(f"{path}: {exc}", param_hint="--spec") from exc
     if not isinstance(spec_obj, dict):

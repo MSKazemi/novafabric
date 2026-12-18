@@ -492,6 +492,9 @@ function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict
   const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
   const failed = count('failed');
   const open = count('not_established');
+  if (r.sealed === false && r.unsealed) {
+    return { tone: 'neutral', headline: 'Unsealed: nothing about this capsule is verified.', detail: r.message ?? NOT_SEALED };
+  }
   if (r.sealed === false) {
     return { tone: 'neutral', headline: 'Not sealed: nothing about this capsule is verified.', detail: r.message ?? NOT_SEALED };
   }

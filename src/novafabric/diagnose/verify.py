@@ -48,6 +48,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._paths import default_replays_dir
 from novafabric.capture.record_roles import logical_model_calls
@@ -325,7 +326,7 @@ def verify_hypothesis(
     manifest_text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="nova diagnose"
     )
-    manifest = yaml.safe_load(manifest_text or "") or {}
+    manifest = _bounded_yaml.safe_load(manifest_text or "") or {}
     model_calls = _load_model_calls(capsule_dir, manifest)
     return _verify_step(
         capsule_dir, attribution.responsible, model_calls, original_outcome, base_dir
@@ -447,7 +448,7 @@ def search_root_cause(
     manifest_text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="nova diagnose"
     )
-    manifest = yaml.safe_load(manifest_text or "") or {}
+    manifest = _bounded_yaml.safe_load(manifest_text or "") or {}
     model_calls = _load_model_calls(capsule_dir, manifest)
     base_dir = replays_base_dir or default_replays_dir()
     original_outcome = {"status": causal.status}

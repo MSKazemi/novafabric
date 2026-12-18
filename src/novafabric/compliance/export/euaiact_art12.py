@@ -45,9 +45,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from pydantic import BaseModel, Field
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
 
 from ._seal_guard import seal_for_log_claims
@@ -307,7 +307,7 @@ def build_art12_report(
     )
     if capsule_text is None:
         raise FileNotFoundError(f"capsule.yaml not found in {capsule_dir}")
-    manifest: dict[str, Any] = yaml.safe_load(capsule_text) or {}
+    manifest: dict[str, Any] = _bounded_yaml.safe_load(capsule_text) or {}
     # Tri-state, not capsule_seal_verifies: a seal that exists but does not verify is
     # evidence of tampering, so no report is built from the edited bytes.
     seal_state = seal_for_log_claims(capsule_dir)

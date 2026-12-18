@@ -43,6 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, FailFast
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleLinkError,
@@ -87,6 +88,7 @@ from novafabric.serve.capsule_loader import (
     load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
+    mark_sealed,
 )
 from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
@@ -1131,6 +1133,10 @@ def create_app(
             detail = "a capsule file is not a regular file (a FIFO, socket or device); refused"
         return JSONResponse(status_code=422, content={"detail": detail})
 
+    @app.exception_handler(YamlLimitError)
+    async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
     # ---------- middleware ----------
 
     @app.middleware("http")
@@ -1701,6 +1707,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_sealed(page)
                 else:
                     summaries = list_run_summaries(capsule_dir)
                     if since:
@@ -2100,7 +2107,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": mark_capture_incomplete(page),
+                        "items": mark_sealed(mark_capture_incomplete(page)),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -2421,11 +2428,45 @@ def create_app(
 
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
-        if not seal_dir.exists():
+        if not os.path.lexists(seal_dir):
+            from novafabric.capsule._unseal import UnsealError, unseal_state
+
+            try:
+                state = unseal_state(cdir)
+            except UnsealError as exc:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": str(exc),
+                    "not_covered_by_seal": None,
+                }
+            if state is None:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                    "not_covered_by_seal": None,
+                }
+            if state.unexplained or state.event is None:
+                return {
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "configured": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "message": f"{state.unexplained_message}. This capsule is not verified.",
+                    "not_covered_by_seal": None,
+                }
             return {
                 "sealed": False,
+                "unsealed": True,
                 "configured": None,
-                "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                "unseal": state.event.model_dump(),
+                "message": (
+                    "The seal was removed on purpose; this capsule is not verified. "
+                    "See unseal-record.json."
+                ),
                 "not_covered_by_seal": None,
             }
 
@@ -4694,10 +4735,49 @@ def create_app(
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.capsule._manifest_write import is_sealed
+            from novafabric.capsule._unseal import has_unfinished_unseal
             from novafabric.capture.secrets import SecretScannerV0
-            from novafabric.cli.redact import _read_proof, _run_id_for_capsule, _write_proof
+            from novafabric.cli.redact import (
+                SEALED_REFUSAL,
+                _read_proof,
+                _run_id_for_capsule,
+                _write_proof,
+            )
         except ImportError as e:
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+
+        # A rescan replaces redaction-proof.json (and any file it redacts), which
+        # the seal binds. No override here: unsealing is a deliberate CLI step.
+        if is_sealed(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: capsule is sealed",
+            )
+            raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
+
+        # Digests of the sealed bytes are still in capsule.yaml; only the CLI
+        # finishes that, so nothing is redacted over them here.
+        if has_unfinished_unseal(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: an earlier unseal did not finish",
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "an earlier unseal did not finish; run `nova redact` on this "
+                    "capsule to finish it"
+                ),
+            )
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
@@ -4776,7 +4856,8 @@ def create_app(
         import json as _json
 
         import jsonschema  # type: ignore[import-untyped]
-        import yaml as _yaml
+
+        from novafabric import _bounded_yaml  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
 
@@ -4805,7 +4886,7 @@ def create_app(
                 if filename.endswith(".json"):
                     data = _json.loads(text)
                 else:
-                    data = _yaml.safe_load(text)
+                    data = _bounded_yaml.safe_load(text)
                 jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
             except jsonschema.ValidationError as exc:
                 errors.append(f"{filename}: {exc.message}")
@@ -5590,8 +5671,12 @@ def create_app(
         )
         import yaml as _yaml
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
         try:
-            manifest: Any = _yaml.safe_load(manifest_text or "")
+            manifest: Any = _bounded_yaml.safe_load(manifest_text or "")
+        except _bounded_yaml.YamlLimitError:
+            raise
         except (_yaml.YAMLError, ValueError, RecursionError):  # ValueError: bad date
             manifest = None
         if not isinstance(manifest, dict):
@@ -9793,8 +9878,8 @@ def create_app(
     @app.get("/api/governance/vocabularies", dependencies=[Depends(verify_token)])
     async def governance_vocabularies_endpoint() -> dict[str, Any]:
         """List vocabulary versions — nova classify list-vocabularies."""
-        import yaml as _yaml  # noqa: PLC0415
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
         from novafabric.governance.classifier import (  # noqa: PLC0415
             _DEFAULT_VOCAB_DIR,
         )
@@ -9806,7 +9891,7 @@ def create_app(
                     continue
                 for vocab_file in sorted(framework_dir.glob("*.yaml")):
                     try:
-                        meta = _yaml.safe_load(vocab_file.read_text())
+                        meta = _bounded_yaml.safe_load(vocab_file.read_text())
                         version = meta.get("version", "?")
                         reference = meta.get("reference", meta.get("regulation", ""))
                     except Exception:  # noqa: BLE001
@@ -10209,9 +10294,10 @@ def create_app(
                     continue
                 run_id = cap_dir.name
                 try:
-                    import yaml as _yaml
 
-                    manifest = _yaml.safe_load(
+                    from novafabric import _bounded_yaml  # noqa: PLC0415
+
+                    manifest = _bounded_yaml.safe_load(
                         read_capsule_text(cap_dir, "capsule.yaml", operation="nova serve")
                     )
                     status = "success" if manifest.get("exit_code", 1) == 0 else "failed"
@@ -10866,7 +10952,13 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="reading an incident")}
 
-    @app.post("/api/incidents/{incident_id}/transition")
+    @app.post(
+        "/api/incidents/{incident_id}/transition",
+        responses={
+            404: {"description": "No incident has this id."},
+            409: {"description": "The incident moved, or the move is not allowed from its state."},
+        },
+    )
     async def api_incidents_transition(
         incident_id: str,
         body: dict[str, Any] = Body(...),
@@ -10890,18 +10982,31 @@ def create_app(
             )
             raise HTTPException(status_code=422, detail=f"invalid status {to_status!r}")
         args = {"incident_id": incident_id, "to_status": target.value}
+        expected: IncidentStatus | None = None
+        if body.get("from_status") is not None:
+            try:
+                expected = IncidentStatus(str(body["from_status"]).lower())
+            except ValueError:
+                _audit_incident(
+                    action="incident_transition", args=args, actor_fp=actor_fp,
+                    incident_id=incident_id, error="invalid from_status",
+                )
+                raise HTTPException(status_code=422, detail="invalid from_status")
         try:
             with IncidentStore() as store:
-                inc = store.get(incident_id)
-                from_status = inc.status.value
-                updated = store.save(inc.transitioned(target))
+                updated = store.transition(
+                    incident_id, target, expected=expected, actor=actor_fp
+                )
         except (IncidentNotFoundError, IncidentTransitionError) as exc:
-            # NovaFabric's own messages: an unknown id or a refused transition.
+            # A refusal, in NovaFabric's own words: an unknown id (404), or a move the
+            # incident's current state does not allow (409).
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
                 incident_id=incident_id, error=str(exc),
             )
-            return {"ok": False, "error": str(exc)}
+            if isinstance(exc, IncidentNotFoundError):
+                raise HTTPException(status_code=404, detail="no such incident")
+            raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:  # noqa: BLE001
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
@@ -10916,7 +11021,7 @@ def create_app(
             args=args,
             actor_fp=actor_fp,
             incident_id=incident_id,
-            prior={"status": from_status},
+            prior={"status": updated.history[-1].from_value},
             current={"status": updated.status.value},
         )
         return {"ok": True, "incident": _incident_view(updated)}

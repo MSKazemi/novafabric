@@ -38,6 +38,7 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.hitl._records import RecordDefect, dangling_refs, duplicate_turn_ids
@@ -154,7 +155,7 @@ def read_manifest(ref: str) -> Manifest:
             raw = handle.read(MAX_MANIFEST_BYTES + 1)
         if len(raw) > MAX_MANIFEST_BYTES:
             raise CapsuleLoadError(f"capsule.yaml exceeds the {MAX_MANIFEST_BYTES}-byte limit")
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = _bounded_yaml.safe_load(raw.decode("utf-8"))
     except CapsuleEntryError as exc:
         raise CapsuleLoadError(
             f"capsule.yaml in {capsule_dir} is a symlink or not a regular file; "

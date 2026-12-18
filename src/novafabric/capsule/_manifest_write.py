@@ -36,6 +36,8 @@ from novafabric.capsule._atomic import atomic_replace
 MANIFEST_NAME = "capsule.yaml"
 #: Seal directory ``nova verify`` and the capture orchestrator use.
 SEAL_DIR_NAME = ".seal"
+#: ``.seal/`` renamed by a deliberate unseal (``capsule/_unseal.py``).
+UNSEALED_SEAL_PREFIX = ".seal.unsealed-"
 #: The CLI flag every manifest-rewriting command exposes to override the seal refusal.
 FORCE_UNSEAL_FLAG = "--force-unseal"
 #: Help text shared by every command that exposes :data:`FORCE_UNSEAL_FLAG`.

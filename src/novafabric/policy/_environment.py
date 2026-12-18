@@ -22,6 +22,7 @@ from pathlib import Path
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric.capture.deployment_env import ENVIRONMENT_VALUE_PATTERN
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,7 @@ def deployment_environment_from_capsule(capsule_dir: str | Path) -> str | None:
     """
     manifest_path = Path(capsule_dir) / CAPSULE_MANIFEST_FILE
     try:
-        manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        manifest = _bounded_yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     # PyYAML raises more than YAMLError on a malformed document: an impossible
     # date (``2026-02-30``) escapes its timestamp constructor as ValueError, and
     # deeply nested flow collections exhaust the recursive composer.

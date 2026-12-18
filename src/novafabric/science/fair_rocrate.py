@@ -64,6 +64,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._hashutil import sha256_prefixed
 from novafabric._safe_path import (
@@ -578,7 +579,7 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     if text is None:
         raise ScienceMaterialMissingError(f"capsule.yaml not found in {capsule_dir}")
     try:
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise CrateCarrierError(f"could not read capsule.yaml: {exc}") from exc
     if not isinstance(data, dict):
