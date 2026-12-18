@@ -1386,7 +1386,7 @@ Art.17 erasure), CycloneDX AI-SBOM, and more. Every exporter is a **pure
 projection over already-captured evidence** — it renders facts, never
 adjudicates compliance — and each is marked with an `evidence_source`
 provenance tag (`operator_asserted` / `capsule_verified` / `unverifiable`,
-specified in the maintainers' private `design/` tree)
+specified in the maintainers' internal design notes, which are not published)
 so a reader can tell what was actually observed from what an operator merely
 declared.
 

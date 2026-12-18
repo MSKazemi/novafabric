@@ -543,4 +543,4 @@ nova lineage blast-radius <any-run-id> --depth 3
          (KuzuDB → JanusGraph)  (DuckDB accumulator)
 ```
 
-See `design/architecture/cluster-scale.md` (private) for the full architecture.
+The full cluster-scale architecture is documented in the maintainers' internal design notes, which are not published.

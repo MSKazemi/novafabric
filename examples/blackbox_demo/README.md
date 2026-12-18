@@ -185,6 +185,5 @@ nova lineage provenance <run_id>
 
 ## Related
 
-- Demo design: `design/publications/demos/black-box-recorder-5-minute-demo.md` (private — maintainers only)
 - CLI reference: `docs/cli-reference.md`
-- Architecture: `design/architecture/README.md` (private; the published map is [docs/architecture.md](../../docs/architecture.md))
+- Architecture: [docs/architecture.md](../../docs/architecture.md)

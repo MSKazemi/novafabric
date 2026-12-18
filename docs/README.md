@@ -255,5 +255,6 @@ Not sure where to start? Follow the path that matches your goal.
 - Ready to build on it? Head to the [Developer guide](developer-guide.md).
 
 This `docs/` tree is the **user-facing** documentation. Internal design notes,
-ADRs, strategy, and research live in the private `design/` tree and are not part
-of the public documentation set.
+ADRs, strategy, and research are maintained internally by the maintainers and are
+not part of the public documentation set; [Decisions](decisions.md) is the public
+index of ADRs.

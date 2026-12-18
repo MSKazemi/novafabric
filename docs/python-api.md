@@ -1425,7 +1425,7 @@ with NovaFabricClient(
     })
 ```
 
-Contract points (normative spec: `design/spec/python-client-v0.md` (private)):
+Contract points (the normative spec is in the maintainers' internal design notes and is not published):
 
 - **Config resolution** — constructor argument → environment variable
   (`NOVAFABRIC_SERVER_URL`, `NOVAFABRIC_API_KEY`, `NOVAFABRIC_TOKEN`) → error.
@@ -1522,7 +1522,7 @@ directly for a non-verified source that carries a `ref`.
 `operator_asserted` and `unverifiable` must **not** carry a ref (a reference
 would misrepresent them as a re-performed verification). The marker is additive
 and optional on the wire — a pre-ADR-0197 document deserializes with
-`evidence_source is None`. See `design/spec/evidence-source-provenance-marker.md` (private).
+`evidence_source is None`. The marker's normative spec is in the maintainers' internal design notes and is not published.
 
 ---
 
