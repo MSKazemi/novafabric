@@ -99,13 +99,19 @@ def case(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[Path, Path, bool, bool, bool]:
     """``(capsule_a, capsule_b, approximate, has_changes, complete)``."""
-    lines_a, lines_b, over_the_limit, has_changes, complete = CASES[request.param]
+    return _case(request.param, tmp_path, monkeypatch)
+
+
+def _case(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Path, Path, bool, bool, bool]:
+    lines_a, lines_b, over_the_limit, has_changes, complete = CASES[name]
     if over_the_limit:
         monkeypatch.setattr(_align, "MAX_MATCH_WORK", 0)
-    for name, lines in (("run-a", lines_a), ("run-b", lines_b)):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "capsule.yaml").write_text(yaml.safe_dump({"run_id": name}))
-        (tmp_path / name / "model-calls.jsonl").write_text(lines)
+    for run_id, lines in (("run-a", lines_a), ("run-b", lines_b)):
+        (tmp_path / run_id).mkdir()
+        (tmp_path / run_id / "capsule.yaml").write_text(yaml.safe_dump({"run_id": run_id}))
+        (tmp_path / run_id / "model-calls.jsonl").write_text(lines)
     return tmp_path / "run-a", tmp_path / "run-b", over_the_limit, has_changes, complete
 
 
@@ -139,6 +145,34 @@ def test_the_report_and_cli_json_say_whether_the_verdict_is_conclusive(
     assert ("cannot compare" in gate.stderr) is not complete
     for schema in SCHEMAS:
         Draft202012Validator(json.loads((ROOT / schema).read_text())).validate(document)
+
+
+@pytest.mark.parametrize(
+    ("name", "complete", "exit_code"),
+    [
+        ("same", True, 0),  # the control
+        ("malformed-nothing-listed", False, 2),
+        ("approximate-nothing-listed", False, 2),
+        ("not-comparable-nothing-listed", False, 2),
+    ],
+    ids=["control", "skipped-record-lines", "approximate", "content-not-comparable"],
+)
+def test_every_reason_for_no_verdict_is_not_complete_and_exits_2(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    complete: bool,
+    exit_code: int,
+) -> None:
+    """``complete`` and the gate agree, for each reason a comparison has no verdict."""
+    cap_a, cap_b, *_ = _case(name, tmp_path, monkeypatch)
+    result = CliRunner().invoke(
+        app, ["diff", str(cap_a), str(cap_b), "--assert-no-regressions", "--json"]
+    )
+    document = json.loads(result.stdout)
+    assert document["has_changes"] is False
+    assert document["complete"] is complete
+    assert result.exit_code == exit_code
 
 
 def test_the_api_says_whether_the_verdict_is_conclusive(
