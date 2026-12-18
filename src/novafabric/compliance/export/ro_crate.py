@@ -25,12 +25,18 @@ from __future__ import annotations
 
 import json
 import zipfile
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import read_capsule_file, read_required_capsule_member
+from novafabric.compliance.export._seal_guard import (
+    ExcludedFile,
+    files_outside_seal,
+    sealed_view,
+)
 
 _OPERATION = "an RO-Crate export"
 
@@ -155,7 +161,16 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
             planted during the export. No archive is written.
         RoCrateReservedNameError: The capsule holds a top-level
             ``ro-crate-metadata.json``. No archive is written.
+        CapsuleSealInvalidError: a sealed file was edited after sealing.
     """
+    # Files the seal does not cover are listed in the metadata, never packed.
+    with sealed_view(capsule_dir) as view:
+        return _write_crate(view, output_path, files_outside_seal(capsule_dir))
+
+
+def _write_crate(
+    capsule_dir: Path, output_path: Path, outside: Sequence[ExcludedFile]
+) -> Path:
     if not capsule_dir.exists():
         raise FileNotFoundError(
             f"Capsule directory not found: {capsule_dir}"
@@ -229,6 +244,9 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
 
     # Build metadata
     metadata = _build_metadata(capsule_dir, file_entities, run_id)
+    if outside:
+        root = next(e for e in metadata["@graph"] if e["@id"] == "./")
+        root["novafabric:notCoveredBySeal"] = [f.as_record() for f in outside]
     metadata_bytes = json.dumps(metadata, indent=2, ensure_ascii=False).encode("utf-8")
 
     # Write ZIP

@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -661,11 +661,29 @@ def files_not_covered(binding: CapsuleBinding) -> frozenset[str]:
 
 #: What an export records about a seal made before per-file digests: it is still
 #: accepted, and no record of it may read as fully sealed.
-PRE_DIGEST_SEAL_NOTE = "seal predates per-file digests; files not individually covered"
+PRE_DIGEST_SEAL_NOTE = (
+    "files not individually covered by the seal (seal predates per-file digests)"
+)
 #: What an export records when the operator waived an uncovered redaction proof: the
 #: check is skipped, and nothing is attested about the proof.
 PROOF_NOT_COVERED_REASON = "redaction proof is not covered by the seal"
 SKIPPED_UNSAFE = "skipped (unsafe)"
+
+
+def uncovered_files(capsule_dir: Path) -> tuple[str, ...]:
+    """The files of *capsule_dir* its seal does not cover, sorted.
+
+    Empty for an unsealed capsule, and for a seal that names no file (made before
+    per-file digests, or broken): those are reported as such, not as a list.
+    """
+    binding = capsule_digest_binding(capsule_dir)
+    return () if binding is None else tuple(sorted(files_not_covered(binding)))
+
+
+def named_files(files: Sequence[str], limit: int = 10) -> str:
+    """``(N): a, b, c (+K more)`` for a message about files."""
+    more = f" (+{len(files) - limit} more)" if len(files) > limit else ""
+    return f"({len(files)}): {', '.join(files[:limit])}{more}"
 
 
 def seal_is_broken(binding: CapsuleBinding) -> bool:
@@ -1081,7 +1099,12 @@ def _failure_reason(result: CapsuleVerification) -> str:
     return "seal_failed"
 
 
-def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -> SealVerdict:
+def capsule_seal_verdict(
+    capsule_dir: Path,
+    *,
+    must_cover: Sequence[str] = (),
+    profile_loader: Callable[[], Any] | None = None,
+) -> SealVerdict:
     """:func:`capsule_seal_coverage` with a machine-readable reason. Never raises.
 
     ``reason`` is one of :data:`SEAL_REASONS`; ``detail`` is the first human-readable
@@ -1089,6 +1112,10 @@ def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -
     caller that refuses a capsule, or reports it, names the reason so a reader (or a
     script) can tell an edited evidence file from a broken signature or a substituted
     ``.seal`` without re-running ``nova verify``.
+
+    With *profile_loader*, the capsule is verified against the profile it returns
+    (the signer's CA pin included). A profile that cannot be loaded leaves the seal
+    unverified, never verified without the pin.
     """
     try:
         mode = os.lstat(capsule_dir / ".seal").st_mode
@@ -1102,7 +1129,7 @@ def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -
     if not stat.S_ISDIR(mode):
         return SealVerdict("invalid", "seal_not_a_directory")
     try:
-        result = verify_capsule(capsule_dir)
+        result = verify_capsule(capsule_dir, profile_loader() if profile_loader else None)
         if not result.valid:
             errors = result.all_errors()
             return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")

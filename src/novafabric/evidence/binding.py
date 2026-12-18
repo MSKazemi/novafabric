@@ -25,6 +25,7 @@ from novafabric._capsule_fs import (
 from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_verdict_of_evidence
 from novafabric.compliance.audit.loader import load_profile
 from novafabric.compliance.audit.models import BLOCKING_FINDING_CODES, ControlProfile
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 
 BINDING_PREDICATE_TYPE = "https://novafabric.io/criterion-binding/v0"
@@ -139,6 +140,7 @@ def _ref_for(capsule_dir: Path, rel_path: str) -> EvidenceRef | None:
     return None if digest is None else EvidenceRef(path=rel_path, sha256=digest)
 
 
+@sealed_export()
 def build_bindings(
     capsule_dir: Path, profile: ControlProfile | str
 ) -> list[CriterionBinding]:

@@ -115,6 +115,16 @@ def export_blob_cmd(
             help="Retention window in days for --worm (default: 365).",
         ),
     ] = 365,
+    strict: Annotated[
+        bool,
+        typer.Option(
+            "--strict",
+            help=(
+                "Refuse a member whose seal predates per-file digests (exit 2); without "
+                "it the export records that its files are not individually covered."
+            ),
+        ),
+    ] = False,
     allow_unsafe_skips: Annotated[
         bool,
         typer.Option(
@@ -230,6 +240,7 @@ def export_blob_cmd(
             signer,
             worm=worm_intent,
             allow_unsafe_skips=allow_unsafe_skips,
+            strict=strict,
         )
     except (
         UnsafeSkipsExportError,

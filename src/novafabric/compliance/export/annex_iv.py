@@ -27,7 +27,7 @@ from typing import Any
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
 
-from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse
+from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse, sealed_export
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -205,6 +205,7 @@ class AnnexIVExporter:
             with open(mapping_path) as f:
                 self._mapping = _bounded_yaml.safe_load(f)["elements"]
 
+    @sealed_export()
     def build_annex_iv_document(
         self,
         deployment_id: str,

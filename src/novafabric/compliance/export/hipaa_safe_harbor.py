@@ -43,6 +43,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     read_required_capsule_text,
 )
+from novafabric.compliance.export._seal_guard import sealed_export
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -320,6 +321,7 @@ class HIPAASafeHarborExporter:
         )
         self._assessment_datetime = assessment_datetime
 
+    @sealed_export()
     def build_proof(self, capsule_dir: Path) -> HIPAASafeHarborProof:
         """Build a :class:`HIPAASafeHarborProof` from *capsule_dir*.
 

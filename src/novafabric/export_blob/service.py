@@ -26,7 +26,9 @@ import base64
 import json
 import logging
 import os
+import tarfile
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -37,7 +39,7 @@ from typing import Any
 import yaml
 from cryptography.hazmat.primitives import serialization
 
-from novafabric import _bounded_yaml
+from novafabric import _bounded_yaml, _capsule_fs
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.intoto import dsse_pae, dsse_sign_payload
@@ -66,8 +68,12 @@ from novafabric.export_blob.models import (
     WormIntent,
 )
 from novafabric.export_blob.packing import (
+    NOT_COVERED_HEADER,
+    SEAL_COVERAGE_HEADER,
+    CapsulePackLinkError,
     DuplicateCapsuleIdError,
     capsule_identifier,
+    member_statement,
     pack_capsule,
 )
 from novafabric.object_capsule_store.cas import compute_sha256
@@ -367,8 +373,13 @@ def _check_unsafe_skips(capsule_dir: Path) -> int:
     return len(skips)
 
 
-def _seal_coverage_record(capsule_dir: Path) -> dict[str, str] | None:
-    """What the manifest must say about a member the seal does not fully cover."""
+def _seal_coverage_record(
+    capsule_dir: Path, excluded: Sequence[dict[str, str]]
+) -> dict[str, Any] | None:
+    """What must be said about a member the seal does not fully cover.
+
+    *excluded* are the files left out of the member as not covered by the seal.
+    """
     from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
         PRE_DIGEST_SEAL_NOTE,
         PROOF_NOT_COVERED_REASON,
@@ -383,12 +394,17 @@ def _seal_coverage_record(capsule_dir: Path) -> dict[str, str] | None:
     binding = capsule_digest_binding(capsule_dir)
     if binding is not None and seal_is_broken(binding):
         return {"note": "the seal is broken; nothing it names is covered"}
+    record: dict[str, Any] = {}
+    if excluded:
+        record["not_covered_by_seal"] = list(excluded)
     # At export, only reached uncovered when the operator passed allow_unsafe_skips.
-    if redaction_proof_not_covered(capsule_dir):
-        return {"check": "LLM02", "result": SKIPPED_UNSAFE, "reason": PROOF_NOT_COVERED_REASON}
-    if seal_predates_file_digests(capsule_dir):
-        return {"note": PRE_DIGEST_SEAL_NOTE}
-    return None
+    if any(item.get("path") == "redaction-proof.json" for item in excluded) or (
+        redaction_proof_not_covered(capsule_dir)
+    ):
+        record |= {"check": "LLM02", "result": SKIPPED_UNSAFE, "reason": PROOF_NOT_COVERED_REASON}
+    elif seal_predates_file_digests(capsule_dir):
+        record["note"] = PRE_DIGEST_SEAL_NOTE
+    return record or None
 
 
 def seal_coverage_notes(extensions: dict[str, Any] | None) -> list[str]:
@@ -398,32 +414,48 @@ def seal_coverage_notes(extensions: dict[str, Any] | None) -> list[str]:
     for record in records if isinstance(records, list) else []:
         if not isinstance(record, dict):
             continue
-        said = record.get("note") or (
-            f"{record.get('check')} {record.get('result')}: {record.get('reason')}"
-        )
-        notes.append(f"{record.get('content_hash')}: {said}")
+        said: list[str] = []
+        files = record.get("not_covered_by_seal")
+        if isinstance(files, list) and files:
+            from novafabric.trust.novaseal.capsule_verify import named_files  # noqa: PLC0415
+
+            paths = [str(f.get("path")) for f in files if isinstance(f, dict)]
+            said.append(f"not exported, not covered by the seal {named_files(paths)}")
+        if record.get("check"):
+            said.append(f"{record.get('check')} {record.get('result')}: {record.get('reason')}")
+        if record.get("note"):
+            said.append(str(record["note"]))
+        notes.extend(f"{record.get('content_hash')}: {line}" for line in said)
     return notes
 
 
 def _member_coverage_note(content_hash: str, data: bytes) -> str | None:
     """What the seal inside a verified member does not cover, read from the member.
 
-    Derived from the sealed bytes the signed manifest pins, never from the manifest's
-    unsigned ``extensions``: removing or adding a note there changes nothing here.
+    Derived from the bytes the signed manifest pins (the member's own seal, and the
+    global headers naming what was left out), never from the manifest's unsigned
+    ``extensions``: removing or adding a note there changes nothing here.
     """
+    from novafabric.compliance.export._seal_guard import files_outside_seal  # noqa: PLC0415
     from novafabric.import_blob.unpack import UnpackError, safe_extract_tar  # noqa: PLC0415
 
     with tempfile.TemporaryDirectory() as raw:
         capsule_dir = Path(raw) / "member"
         try:
             safe_extract_tar(data, capsule_dir)
-            record = _seal_coverage_record(capsule_dir)
-        except (UnpackError, OSError) as exc:
+            stated = json.loads(member_statement(data).get(NOT_COVERED_HEADER, "[]"))
+            excluded = [item for item in stated if isinstance(item, dict)]
+            # A batch from an earlier release packed such files instead.
+            excluded += [f.as_record() for f in files_outside_seal(capsule_dir)]
+            record = _seal_coverage_record(capsule_dir, excluded)
+        except (UnpackError, OSError, ValueError, TypeError, tarfile.TarError) as exc:
             return f"{content_hash}: seal coverage could not be read ({exc})"
     if record is None:
         return None
     entry = {"content_hash": content_hash, **record}
-    return seal_coverage_notes({SEAL_COVERAGE_EXTENSION: [entry]})[0]
+    lines = seal_coverage_notes({SEAL_COVERAGE_EXTENSION: [entry]})
+    said = "; ".join(line.removeprefix(f"{content_hash}: ") for line in lines)
+    return f"{content_hash}: {said}"
 
 
 def export_batch(
@@ -433,6 +465,7 @@ def export_batch(
     *,
     worm: WormIntent | None = None,
     allow_unsafe_skips: bool = False,
+    strict: bool = False,
 ) -> ExportResult:
     """Write the frozen member set content-addressed, then the signed manifest last.
 
@@ -454,8 +487,11 @@ def export_batch(
     members: list[ExportMember] = []
     seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
     payloads: dict[str, bytes] = {}
-    coverage: dict[str, dict[str, str]] = {}  # content_hash -> seal coverage record
+    coverage: dict[str, dict[str, Any]] = {}  # content_hash -> seal coverage record
     from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        files_outside_seal,
+        note_seal_limits,
+        refuse_pre_digest,
         seal_is_valid_or_refuse,
     )
 
@@ -463,6 +499,8 @@ def export_batch(
         # As the Evidence Bundle does: a seal that is present and fails is refused,
         # waived or not. Unsealed is allowed.
         seal_is_valid_or_refuse(capsule_dir)
+        if strict:
+            refuse_pre_digest(capsule_dir)
         try:
             skips = _check_unsafe_skips(capsule_dir)
         except RedactionProofError as exc:
@@ -476,7 +514,25 @@ def export_batch(
                 f"capsule {capsule_dir.name} has {skips} unsafe_skips entries in "
                 "redaction-proof.json; pass --allow-unsafe-skips to export anyway"
             )
-        data = pack_capsule(capsule_dir)
+        # Listed before the seal is compared: a file added after that is not packed.
+        listed = _capsule_fs.list_capsule(
+            capsule_dir, operation="a blob export", error=CapsulePackLinkError
+        ).files
+        outside = files_outside_seal(capsule_dir)
+        excluded = [item.as_record() for item in outside]
+        record = _seal_coverage_record(capsule_dir, excluded)
+        headers: dict[str, str] = {}
+        if excluded:
+            headers[NOT_COVERED_HEADER] = json.dumps(excluded, sort_keys=True)
+        if record and record.get("note"):
+            headers[SEAL_COVERAGE_HEADER] = str(record["note"])
+        note_seal_limits(capsule_dir, outside, run=capsule_dir.resolve().name)
+        data = pack_capsule(
+            capsule_dir,
+            excluded={item.path for item in outside},
+            among=set(listed),
+            headers=headers,
+        )
         content_hash = "sha256:" + compute_sha256(data)
         capsule_id = capsule_identifier(capsule_dir)
         first_hash, first_dir = seen.setdefault(capsule_id, (content_hash, capsule_dir))
@@ -490,7 +546,6 @@ def export_batch(
             ExportMember(capsule_id=capsule_id, content_hash=content_hash, size=len(data))
         )
         payloads[content_hash] = data
-        record = _seal_coverage_record(capsule_dir)
         if record is not None:
             coverage[content_hash] = {"content_hash": content_hash, **record}
     members = sort_members(members)

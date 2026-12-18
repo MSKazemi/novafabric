@@ -31,6 +31,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.compliance.export.prov_json import export_prov_json
 
 # xsd:dateTime-ish guard: PROV-N writes dateTime literals bare, so we only emit a
@@ -38,6 +39,7 @@ from novafabric.compliance.export.prov_json import export_prov_json
 _DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}")
 
 
+@sealed_export()
 def export_prov_n(capsule_dir: Path) -> str:
     """Generate a W3C PROV-N document (as text) from a capsule's lineage graph.
 

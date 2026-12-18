@@ -10206,7 +10206,16 @@ def create_app(
             )
         except (json.JSONDecodeError, CapsuleEntryError) as exc:
             raise HTTPException(status_code=500, detail=f"corrupt proof: {exc}") from exc
-        findings = proof.get("findings", [])
+        from novafabric.capture.seal_scan import scan_outside_seal  # noqa: PLC0415
+
+        outside = await asyncio.to_thread(scan_outside_seal, cdir)
+        findings = [*proof.get("findings", []), *outside.findings]
+        counts = proof.get("findings_count", {})
+        if outside.findings:
+            by_severity = dict(counts.get("by_severity", {}))
+            for finding in outside.findings:
+                by_severity[finding["severity"]] = by_severity.get(finding["severity"], 0) + 1
+            counts = counts | {"total": len(findings), "by_severity": by_severity}
         triggered_count = 0
         if fail_on is not None:
             threshold_idx = severity_order.index(fail_on)
@@ -10225,15 +10234,19 @@ def create_app(
         )
 
         uncovered = await asyncio.to_thread(redaction_proof_not_covered, cdir)
+        unsound = bool(uncovered or outside.tampered or outside.not_scanned)
         return {
             "ok": True,
             "run_id": run_id,
             # A proof the seal does not cover is not evidence, so a gate trips.
             "proof_not_covered_by_seal": uncovered,
-            "findings_count": proof.get("findings_count", {}),
+            "outside_seal_files": list(outside.added),
+            "tampered_files": list(outside.tampered),
+            "not_scanned": list(outside.not_scanned),
+            "findings_count": counts,
             "findings": findings,
             "fail_on": fail_on,
-            "triggered": triggered_count > 0 or (uncovered and fail_on is not None),
+            "triggered": triggered_count > 0 or (fail_on is not None and unsound),
             "triggered_count": triggered_count,
         }
 

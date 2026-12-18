@@ -89,10 +89,14 @@ def scan_secrets_cmd(
     if problem is not None:
         _fail_malformed(capsule_dir, problem)
 
+    from novafabric.capture.seal_scan import scan_outside_seal  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        named_files,
         redaction_proof_not_covered,
     )
 
+    # The proof says nothing about a file added or edited after it was sealed.
+    outside = scan_outside_seal(capsule_dir)
     uncovered = redaction_proof_not_covered(capsule_dir)
     if uncovered:
         # stderr: under --json, stdout carries only the proof.
@@ -103,10 +107,43 @@ def scan_secrets_cmd(
         )
 
     if json_output:
-        typer.echo(json.dumps(proof, indent=2))
+        shown = proof
+        if outside.added or outside.tampered:
+            shown = proof | {
+                "outside_seal": {
+                    "added": list(outside.added),
+                    "tampered": list(outside.tampered),
+                    "findings": outside.findings,
+                    "not_scanned": list(outside.not_scanned),
+                }
+            }
+        typer.echo(json.dumps(shown, indent=2))
         # When --json is set, --fail-on still gates exit code.
     else:
         _render_human(proof, capsule_dir)
+    if outside.tampered:
+        err_console.print(
+            "[red]✗[/red] tampered: changed since sealing "
+            f"{escape(named_files(outside.tampered))}",
+            soft_wrap=True,
+        )
+    if outside.added:
+        err_console.print(
+            "[yellow]⚠[/yellow] added after sealing, outside the seal "
+            f"{escape(named_files(outside.added))}: scanned now",
+            soft_wrap=True,
+        )
+    if outside.not_scanned:
+        err_console.print(
+            f"[yellow]⚠[/yellow] not scanned {escape(named_files(outside.not_scanned))}",
+            soft_wrap=True,
+        )
+    for finding in outside.findings:
+        err_console.print(
+            f"  [yellow]![/yellow] outside the seal: {escape(finding['severity'])} "
+            f"{escape(finding['rule_id'])} in {escape(finding['target_ref'])}",
+            soft_wrap=True,
+        )
 
     if fail_on is not None:
         threshold = fail_on.lower()
@@ -117,7 +154,7 @@ def scan_secrets_cmd(
             )
             raise typer.Exit(code=1)
         triggers = [
-            f for f in proof["findings"]
+            f for f in [*proof["findings"], *outside.findings]
             if _severity_at_or_above(threshold, f["severity"])
         ]
         if triggers:
@@ -127,8 +164,9 @@ def scan_secrets_cmd(
                     f"severity={threshold}"
                 )
             raise typer.Exit(code=2)
-        if uncovered:
-            # A gate must not turn green on a proof that was never sealed.
+        if uncovered or outside.tampered or outside.not_scanned:
+            # A gate must not turn green on a proof that was never sealed, on
+            # tampered files, or over files nothing scanned.
             raise typer.Exit(code=1)
 
 

@@ -211,11 +211,26 @@ class _NovaGroup(TyperGroup):
     """
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
-        try:
-            return super().invoke(ctx)
-        except (CapsuleEntryError, YamlLimitError) as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+        # Lazy: the gate imports the seal verifier, which `nova --help` does not need.
+        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+            CapsuleSealInvalidError,
+            collect_export_notes,
+        )
+
+        with collect_export_notes() as notes:
+            try:
+                return super().invoke(ctx)
+            except (CapsuleEntryError, YamlLimitError) as exc:
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+            except CapsuleSealInvalidError as exc:
+                # Every export refuses a seal that does not verify.
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
+            finally:
+                # stderr: stdout may carry the exported document.
+                for note in notes:
+                    typer.echo(f"note: {note}", err=True)
 
     def list_commands(self, ctx: Any) -> list[str]:
         """Top-level commands in help-panel order (``cli/help_panels.py``)."""

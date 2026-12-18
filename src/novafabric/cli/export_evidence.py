@@ -321,6 +321,14 @@ def export_evidence_cmd(
         "--allow-unsafe-skips",
         help="Permit export when redaction-proof.json contains unsafe_skips entries.",
     ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help=(
+            "Refuse a capsule whose seal predates per-file digests (exit 2); without "
+            "it the bundle records that its files are not individually covered."
+        ),
+    ),
     require_seal: bool = typer.Option(
         False,
         "--require-seal",
@@ -465,9 +473,14 @@ def export_evidence_cmd(
         with_custody=with_custody,
         custodian=custody_arg,
     )
-    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+    from novafabric.compliance.export._seal_guard import (
+        CapsuleSealInvalidError,
+        refuse_pre_digest,
+    )
 
     try:
+        if strict:
+            refuse_pre_digest(capsule_dir)
         out_path = builder.build()
     except CapsuleSealInvalidError as exc:
         # As the compliance exporters do: exit 2, no file written.

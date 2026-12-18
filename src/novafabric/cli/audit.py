@@ -431,6 +431,15 @@ def audit_bundle(
     # symlink refuses the whole bundle and nothing is written. rglob + zf.write
     # used to follow a planted link and archive its target (ADR-0011 Am. 2).
     from novafabric._capsule_fs import CapsuleEntryError, list_capsule, read_capsule_file
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        all_seals_valid_or_refuse,
+        files_outside_seal,
+        note_seal_limits,
+    )
+
+    # The report reads every capsule, so one edited sealed file refuses the bundle.
+    if capsules_root.is_dir():
+        all_seals_valid_or_refuse(sorted(d for d in capsules_root.iterdir() if d.is_dir()))
 
     evidence: list[tuple[str, bytes]] = []
     try:
@@ -438,8 +447,11 @@ def audit_bundle(
             for capsule_dir in sorted(capsules_root.iterdir()):
                 if capsule_dir.name not in contributing_ids or not capsule_dir.is_dir():
                     continue
+                outside = files_outside_seal(capsule_dir)
+                note_seal_limits(capsule_dir, outside, run=capsule_dir.name)
                 listing = list_capsule(capsule_dir, operation="an audit bundle")
-                for rel in listing.files:
+                left_out = {f.path for f in outside}
+                for rel in (r for r in listing.files if r not in left_out):
                     data = read_capsule_file(listing.root, rel, operation="an audit bundle")
                     evidence.append((f"capsules/{capsule_dir.name}/{rel}", data))
     except CapsuleEntryError as exc:

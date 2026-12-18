@@ -46,7 +46,12 @@ from novafabric._capsule_fs import (
 )
 from novafabric._hashutil import sha256_file_hex, sha256_hex
 
-from ._seal_guard import all_seals_valid_or_refuse, seal_is_valid_or_refuse
+from ._seal_guard import (
+    all_seals_valid_or_refuse,
+    files_outside_seal,
+    note_seal_limits,
+    seal_is_valid_or_refuse,
+)
 
 _OPERATION = "an examiner BagIt export"
 
@@ -225,6 +230,8 @@ class BagItExporter:
         # streams, inputs/, outputs/ or .seal/ — while manifest-sha256.txt verified
         # clean. Files are streamed, hashed first and copied second, never held
         # whole in memory.
+        outside = {f.path: f for f in files_outside_seal(self.data_dir)}
+        note_seal_limits(self.data_dir, list(outside.values()), run=self.capsule_id)
         listing = list_capsule(self.data_dir, operation=_OPERATION)
         output_resolved = output_path.resolve()
         payload: dict[str, tuple[str, int]] = {}  # rel -> (sha256, size)
@@ -232,6 +239,8 @@ class BagItExporter:
             if (self.data_dir / rel).resolve() == output_resolved:
                 continue  # a bag written into its own capsule never contains itself
             if rel == "audit-report.json" and not include_audit_report:
+                continue
+            if rel in outside:
                 continue
             hasher = hashlib.sha256()
             size = 0
@@ -261,6 +270,10 @@ class BagItExporter:
             bag_info_lines.append(f"Contact-Email: {contact_email}")
         for rel in listing.skipped:  # FIFOs, sockets, devices: named, never bagged
             bag_info_lines.append(f"Payload-Omitted: {rel} (not a regular file)")
+        for rel, item in sorted(outside.items()):
+            bag_info_lines.append(
+                f"Payload-Omitted: {rel} (not covered by the seal; {item.sha256})"
+            )
         bag_info_content = "\n".join(bag_info_lines) + "\n"
 
         # Tag manifests (checksums of the tag files themselves)

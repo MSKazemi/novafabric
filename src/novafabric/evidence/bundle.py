@@ -82,6 +82,8 @@ VERIFIER_INSTRUCTIONS = (
     "       sha256 of run-capsule/energy-receipts.jsonl.\n"
     "     In a capsule-set bundle `subject` is a list, and each run's files sit\n"
     "     under run-capsule/<run_id>/ and lineage-subgraph/<run_id>/.\n"
+    "     Files the capsule's seal does not cover are not in the bundle; the run\n"
+    "     statement lists them under `not_covered_by_seal`.\n"
     "  5. Recompute the capsule root from the files under `run-capsule/`\n"
     "     (manifest.json is not signed). Order files by path components; leaf = sha256(0x02 ||\n"
     "     len(path) as 4-byte big-endian || path || sha256(content)); node =\n"
@@ -109,6 +111,14 @@ def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
     if isinstance(check, dict):
         notes.append(
             f"run {run_id}: {check.get('check')} {check.get('result')}: {check.get('reason')}"
+        )
+    excluded = run_predicate.get("not_covered_by_seal")
+    if isinstance(excluded, list) and excluded:
+        from novafabric.trust.novaseal.capsule_verify import named_files  # noqa: PLC0415
+
+        paths = [str(item.get("path")) for item in excluded if isinstance(item, dict)]
+        notes.append(
+            f"run {run_id}: not exported, not covered by the seal {named_files(paths)}"
         )
     coverage = run_predicate.get("seal_coverage")
     if isinstance(coverage, str):
@@ -412,6 +422,8 @@ class EvidenceBundleBuilder:
         #: What the exported capsules' seals do not cover, one line each, for the caller
         #: to print. The same facts are signed into each run statement's predicate.
         self.seal_notes: list[str] = []
+        #: Staged capsule copy -> the files left out of it as not covered by the seal.
+        self._excluded: dict[Path, list[dict[str, str]]] = {}
         #: Resolved capsules that carried a valid seal when validated.
         self._sealed: set[Path] = set()
         self._actor = actor
@@ -615,7 +627,25 @@ class EvidenceBundleBuilder:
         if source in self._sealed and not sealed:
             # The seal was removed after validation: not the same as never sealed.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir)
+        self._exclude_uncovered(dest, run=(capsule_dir or self._capsule_dir).resolve().name)
         return dest
+
+    def _exclude_uncovered(self, copy: Path, *, run: str) -> None:
+        """Drop from the capsule copy what the seal does not cover, and remember it.
+
+        The run statement signs the capsule copy, so these files are not in the
+        bundle at all; it lists each with its digest instead.
+        """
+        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+            files_outside_seal,
+            note_seal_limits,
+        )
+
+        excluded = files_outside_seal(copy)
+        note_seal_limits(copy, excluded, run=run)
+        for item in excluded:
+            (copy / item.path).unlink()
+        self._excluded[copy] = [item.as_record() for item in excluded]
 
     def _stage_lineage_subgraph(
         self,
@@ -668,7 +698,10 @@ class EvidenceBundleBuilder:
             seal_predates_file_digests,
         )
 
-        uncovered_proof = redaction_proof_not_covered(capsule_dir)
+        excluded = self._excluded.get(capsule_dir, [])
+        uncovered_proof = any(
+            item["path"] == "redaction-proof.json" for item in excluded
+        ) or redaction_proof_not_covered(capsule_dir)
         if uncovered_proof and not self._allow_unsafe_skips:
             raise _uncovered_proof(capsule_dir)
 
@@ -690,6 +723,8 @@ class EvidenceBundleBuilder:
                 "result": SKIPPED_UNSAFE,
                 "reason": PROOF_NOT_COVERED_REASON,
             }
+        if excluded:
+            run_predicate["not_covered_by_seal"] = excluded
         if seal_predates_file_digests(capsule_dir):
             run_predicate["seal_coverage"] = PRE_DIGEST_SEAL_NOTE
         self.seal_notes.extend(seal_notes_of(run_predicate))

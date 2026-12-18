@@ -36,7 +36,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
-from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse
+from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse, sealed_export
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -325,6 +325,7 @@ class NIS2Exporter:
         """
         self._cap006_available = cap006_available
 
+    @sealed_export()
     def build_nis2_report(
         self,
         incident_id: str,

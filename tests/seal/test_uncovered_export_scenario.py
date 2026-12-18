@@ -1,0 +1,222 @@
+"""Two files added after sealing, through every command that reads or ships the capsule.
+
+A sealed capsule gets ``outputs/planted-after-seal.txt`` (holding a key-shaped
+string) and ``planted-after-seal.txt``. No command may carry them as sealed
+evidence, or report a result that reads as if it had covered them.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tarfile
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from novafabric.cli.main import app
+
+from ._x509_pki import make_pki
+from .test_uncovered_evidence import (  # noqa: F401 — _isolated is an autouse fixture
+    _bundle,
+    _captured,
+    _export_blob,
+    _export_cli,
+    _isolated,
+    _key,
+    _other,
+    _seal,
+    _served,
+    _verify_batch,
+    runner,
+)
+
+ADDED = ("outputs/planted-after-seal.txt", "planted-after-seal.txt")
+REASON = "added after sealing; not exported"
+
+
+def _planted(tmp_path: Path) -> Path:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    (capsule / ADDED[0]).write_text("key = " + "AKIA" + "IOSFODNN7EXAMPLE" + "\n")
+    (capsule / ADDED[1]).write_text("added after sealing\n")
+    return capsule
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _digest(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_the_evidence_bundle_leaves_added_files_out_and_signs_the_list(tmp_path: Path) -> None:
+    capsule = _planted(tmp_path)
+    out, output = _export_cli(capsule, tmp_path)
+    with zipfile.ZipFile(out) as zf:
+        names = set(zf.namelist())
+    assert not [n for n in names if "planted" in n or n.startswith("not-covered")]
+    assert "note:" in output and all(name in output for name in ADDED)
+    _, statements = _bundle(out)
+    predicate = statements["attestations/run.intoto.json"]["predicate"]
+    assert predicate["not_covered_by_seal"] == [
+        {"path": name, "sha256": _digest(capsule / name), "reason": REASON}
+        for name in sorted(ADDED)
+    ]
+
+    verified = runner.invoke(app, ["verify", str(out)])
+    assert verified.exit_code == 0, verified.output
+    assert all(name in _flat(verified.output) for name in ADDED)
+
+
+def test_a_set_bundle_leaves_added_files_out_too(tmp_path: Path) -> None:
+    from novafabric.evidence.bundle import CapsuleSetBundleBuilder
+    from novafabric.evidence.signing import LocalSigner
+
+    planted, covered = _planted(tmp_path), _other(tmp_path, "covered")
+    out = CapsuleSetBundleBuilder(
+        [planted, covered], LocalSigner(_key(tmp_path)), tmp_path / "set.zip"
+    ).build()
+    with zipfile.ZipFile(out) as zf:
+        assert not [n for n in zf.namelist() if "planted" in n]
+    _, statements = _bundle(out)
+    listed = statements[f"attestations/{planted.name}/run.intoto.json"]["predicate"]
+    assert [item["path"] for item in listed["not_covered_by_seal"]] == sorted(ADDED)
+    assert runner.invoke(app, ["verify", str(out)]).exit_code == 0
+
+
+def test_a_blob_member_holds_no_added_file_and_names_them_itself(tmp_path: Path) -> None:
+    from novafabric.export_blob.packing import NOT_COVERED_HEADER, member_statement
+
+    manifest = _export_blob(_planted(tmp_path), tmp_path)
+    digest = manifest.members[0].content_hash.removeprefix("sha256:")
+    blob = next(p for p in (tmp_path / "blobs").rglob("*") if p.is_file() and digest in str(p))
+    with tarfile.open(blob) as tf:
+        assert not [n for n in tf.getnames() if "planted" in n]
+    stated = json.loads(member_statement(blob.read_bytes())[NOT_COVERED_HEADER])
+    assert [item["path"] for item in stated] == sorted(ADDED)
+
+
+def test_the_recipient_of_a_blob_export_is_told_and_strict_fails(tmp_path: Path) -> None:
+    _export_blob(_planted(tmp_path), tmp_path)
+    output = _verify_batch(tmp_path)
+    assert all(name in output for name in ADDED)
+    assert output.index(ADDED[1]) < output.rindex("VALID")
+
+    path = tmp_path / "blobs" / "export-manifest.json"
+    argv = ["verify", str(path), "--public-key", str(tmp_path / "signing.pub"), "--strict"]
+    strict = runner.invoke(app, argv)
+    assert strict.exit_code == 1, strict.output
+
+
+def test_strict_passes_on_a_blob_export_with_every_file_covered(tmp_path: Path) -> None:
+    _export_blob(_other(tmp_path, "covered"), tmp_path)
+    _verify_batch(tmp_path)
+    path = tmp_path / "blobs" / "export-manifest.json"
+    argv = ["verify", str(path), "--public-key", str(tmp_path / "signing.pub"), "--strict"]
+    strict = runner.invoke(app, argv)
+    assert strict.exit_code == 0, strict.output
+
+
+def test_the_trust_radar_names_added_files_and_is_not_attested(tmp_path: Path) -> None:
+    covered, planted = _other(tmp_path, "covered"), _planted(tmp_path)
+    control = runner.invoke(app, ["trust-radar", "--capsule", str(covered), "--json"])
+    assert json.loads(control.output)["verdict"] == "attested"
+
+    result = runner.invoke(app, ["trust-radar", "--capsule", str(planted), "--json"])
+    radar = json.loads(result.output)
+    assert radar["verdict"] == "partial"
+    assert radar["not_covered_by_seal"] == list(ADDED)
+    human = runner.invoke(app, ["trust-radar", "--capsule", str(planted)])
+    assert all(name in _flat(human.output) for name in ADDED)
+    assert _served(planted, "GET", "trust-radar")["not_covered_by_seal"] == list(ADDED)
+
+
+def test_scan_secrets_scans_added_files_and_says_they_are_outside(tmp_path: Path) -> None:
+    planted = _planted(tmp_path)
+    plain = runner.invoke(app, ["scan-secrets", str(planted)])
+    assert plain.exit_code == 0, plain.output
+    text = _flat(plain.output)
+    assert "outside the seal" in text and all(name in text for name in ADDED)
+    assert f"aws-access-key-id in {ADDED[0]}" in text
+
+    gated = runner.invoke(app, ["scan-secrets", str(planted), "--fail-on", "info"])
+    assert gated.exit_code == 2, gated.output
+
+    served = _served(planted, "GET", "scan-secrets?fail_on=info")
+    assert served["outside_seal_files"] == sorted(ADDED)
+    assert served["triggered"] is True and served["findings_count"]["total"] == 1
+
+    covered = _other(tmp_path, "covered")
+    assert "outside the seal" not in runner.invoke(app, ["scan-secrets", str(covered)]).output
+    assert _served(covered, "GET", "scan-secrets")["outside_seal_files"] == []
+
+
+def test_scan_secrets_reports_an_edited_sealed_file_as_tampered(tmp_path: Path) -> None:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    proof = capsule / "redaction-proof.json"
+    proof.write_text(json.dumps(json.loads(proof.read_text()) | {"findings": []}, indent=1))
+
+    result = runner.invoke(app, ["scan-secrets", str(capsule), "--fail-on", "critical"])
+
+    assert result.exit_code == 1, result.output
+    assert "tampered" in result.output and "redaction-proof.json" in result.output
+    radar = json.loads(
+        runner.invoke(app, ["trust-radar", "--capsule", str(capsule), "--json"]).output
+    )
+    axes = {axis["key"]: axis["state"] for axis in radar["axes"]}
+    assert radar["verdict"] == "critical"
+    assert (axes["secret_scan"], axes["redaction_coverage"]) == ("fail", "fail")
+
+
+@pytest.mark.parametrize("command", ["export-evidence", "export-blob"])
+def test_a_strict_export_refuses_a_seal_without_digests(command: str, tmp_path: Path) -> None:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path, with_digests=False)
+    out = tmp_path / "out"
+    argv = {
+        "export-evidence": [command, str(capsule), "--key", str(_key(tmp_path)),
+                            "-o", str(out / "b.zip")],
+        "export-blob": [command, "--dest", str(out), "-c", str(capsule)],
+    }[command]
+
+    refused = runner.invoke(app, [*argv, "--strict"])
+    assert refused.exit_code == 2, refused.output
+    assert "predates per-file digests" in _flat(refused.output)
+    assert not [p for p in out.rglob("*") if p.is_file()]
+
+    accepted = runner.invoke(app, argv)
+    assert accepted.exit_code == 0, accepted.output
+    assert "predates per-file digests" in _flat(accepted.output)
+
+
+def test_a_pinned_signer_ca_applies_to_every_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)  # writes a profile pinning the signer's own CA
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "novaseal.yaml"))
+    argv = ["export-aibom", str(capsule), "-o", str(tmp_path / "ok.json")]
+    assert runner.invoke(app, argv).exit_code == 0
+    (tmp_path / "ca.pem").write_bytes(make_pki("someone-else").root.cert_pem)
+
+    result = runner.invoke(app, ["export-aibom", str(capsule), "-o", str(tmp_path / "a.json")])
+
+    assert result.exit_code != 0, result.output
+    assert not (tmp_path / "a.json").exists()
+
+
+def test_an_unreadable_profile_refuses_a_sealed_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "missing.yaml"))
+
+    result = runner.invoke(app, ["export-aibom", str(capsule), "-o", str(tmp_path / "a.json")])
+
+    assert result.exit_code != 0, result.output
+    assert not (tmp_path / "a.json").exists()

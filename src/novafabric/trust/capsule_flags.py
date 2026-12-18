@@ -182,6 +182,23 @@ def _redaction_flags(capsule_dir: Path) -> dict[str, Any]:
     return flags
 
 
+def _coverage_flags(capsule_dir: Path) -> dict[str, Any]:
+    """What the seal does not cover: a radar over such a capsule is never attested."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        PRE_DIGEST_SEAL_NOTE,
+        seal_predates_file_digests,
+        uncovered_files,
+    )
+
+    flags: dict[str, Any] = {}
+    uncovered = uncovered_files(capsule_dir)
+    if uncovered:
+        flags["not_covered_by_seal"] = list(uncovered)
+    if seal_predates_file_digests(capsule_dir):
+        flags["seal_coverage"] = PRE_DIGEST_SEAL_NOTE
+    return flags
+
+
 def flags_from_capsule(capsule_dir: Path) -> dict[str, Any]:
     """Collect every trust guarantee a capsule can evidence.
 
@@ -192,4 +209,5 @@ def flags_from_capsule(capsule_dir: Path) -> dict[str, Any]:
     flags: dict[str, Any] = {}
     flags.update(_seal_flags(capsule_dir))
     flags.update(_redaction_flags(capsule_dir))
+    flags.update(_coverage_flags(capsule_dir))
     return flags

@@ -190,6 +190,7 @@ class CapsuleFacts(BaseModel):
     total_inputs: int = 0
     attribution: AttributionFacts | None = None
     seal_ref: str | None = None
+    not_covered_by_seal: list[str] = []
 
 
 # ---------------------------------------------------------------------------
@@ -225,6 +226,8 @@ class AdverseActionPack(BaseModel):
     principal_reasons: list[ReasonFacts]  # recorded order, recorded rank — never re-ranked
     seal_hint: str
     summary: dict[str, int]
+    #: Files the seal does not cover: left out of this pack.
+    not_covered_by_seal: list[str] = []
 
 
 def _row(key: str, status: RowStatus, refs: list[str], reasons: list[str]) -> PackRow:

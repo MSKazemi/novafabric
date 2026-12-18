@@ -62,6 +62,7 @@ from typing import Any, BinaryIO
 from pydantic import BaseModel, Field
 
 from novafabric._safe_path import fsync_dir, fsync_file, fsync_tree
+from novafabric.compliance.export._seal_guard import files_outside_seal, sealed_view
 from novafabric.session.manifest import (
     SESSION_MANIFEST_FILENAME,
     SessionError,
@@ -124,6 +125,8 @@ class BundleMember(BaseModel):
     capsule_ref: str
     path: str
     capsule_hash: str
+    #: Files of the member its seal does not cover: listed, not bundled.
+    not_covered_by_seal: list[dict[str, str]] = []
 
 
 class SessionBundleExport(BaseModel):
@@ -253,8 +256,14 @@ def _plan_entries(
         assert r.capsule_dir is not None  # status == "ok" implies located
         capsule_dir = Path(r.capsule_dir)
         prefix = f"{BUNDLED_CAPSULES_DIRNAME}/{run_id}"
+        # A member whose seal fails refuses the session; what it omits stays out.
+        outside = files_outside_seal(capsule_dir)
+        with sealed_view(capsule_dir) as view:
+            capsule_hash = _merkle_root(view)
+        left_out = {f.path for f in outside}
         for rel, path in _capsule_files(capsule_dir):
-            entries.append((f"{prefix}/{rel}", path))
+            if rel not in left_out:
+                entries.append((f"{prefix}/{rel}", path))
         members.append(
             (
                 BundleMember(
@@ -262,7 +271,8 @@ def _plan_entries(
                     sequence=r.member.sequence,
                     capsule_ref=r.member.capsule_ref,
                     path=f"{prefix}/",
-                    capsule_hash=_merkle_root(capsule_dir),
+                    capsule_hash=capsule_hash,
+                    not_covered_by_seal=[f.as_record() for f in outside],
                 ),
                 capsule_dir,
             )

@@ -49,6 +49,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse, sealed_view
 
 #: Log-retention floor: Art. 19(1) (providers) and Art. 26(6) (deployers) — logs
 #: under the party's control are kept "of at least six months".
@@ -248,6 +249,8 @@ class EuAiActExporter:
             manifest_path = capsule_dir / "capsule.yaml"
             if not os.path.lexists(manifest_path):
                 continue
+            # A sealed file edited after sealing refuses the whole log.
+            seal_is_valid_or_refuse(capsule_dir)
 
             # Present but unusable (a link, FIFO, directory) raises
             # CapsuleRequiredFileError: the Art.12 log never silently omits a run.
@@ -274,7 +277,10 @@ class EuAiActExporter:
                 if created_at > to_dt:
                     continue
 
-            logging_event_types = infer_logging_event_types(meta, capsule_dir)
+            # What the seal does not cover is not evidence of what was logged.
+            with sealed_view(capsule_dir) as view:
+                logging_event_types = infer_logging_event_types(meta, view)
+                pii_manifest = _presence(view, "redaction_manifest.json")
 
             records.append({
                 "run_id": meta.get("run_id", capsule_dir.name),
@@ -291,7 +297,7 @@ class EuAiActExporter:
                 "euaiact_compliance": {
                     "logging_event_types": logging_event_types,
                     "secret_redaction_proof": _proof_presence(capsule_dir),
-                    "pii_redaction_manifest": _presence(capsule_dir, "redaction_manifest.json"),
+                    "pii_redaction_manifest": pii_manifest,
                 },
             })
 

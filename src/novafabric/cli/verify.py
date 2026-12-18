@@ -184,7 +184,9 @@ def verify_cmd(
                 "anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown "
                 "only by the proof the capsule carries or not checked, or "
                 "sealer_log=unverifiable-other-version; and exit 1 when the capsule "
-                "holds a file the seal does not cover. Listed as unanchored_claims."
+                "holds a file the seal does not cover. Listed as unanchored_claims. "
+                "On an export-manifest.json: exit 1 when a member holds anything "
+                "its seal does not cover."
             ),
         ),
     ] = False,
@@ -277,8 +279,10 @@ def verify_cmd(
       # ... and pin the key every attestation must be signed with
       nova verify --public-key signer.pub.pem path/to/evidence-bundle.zip
     """
+    export_manifest = capsule_dir.is_file() and _is_export_manifest(capsule_dir)
     for flag, given in (("--json", json_out), ("--strict", strict)):
-        if given and (
+        # --strict also reads an export manifest: it fails on what a member's seal omits.
+        if given and not (flag == "--strict" and export_manifest) and (
             check_redaction is not None
             or backend != "local"
             or capsule_dir.suffix == ".zip"
@@ -317,7 +321,7 @@ def verify_cmd(
 
     # Batch export manifest (ADR-0141): a JSON file, not a capsule directory.
     if capsule_dir.is_file() and _is_export_manifest(capsule_dir):
-        _verify_export_manifest_cli(capsule_dir, public_key=public_key, dest=dest)
+        _verify_export_manifest_cli(capsule_dir, public_key=public_key, dest=dest, strict=strict)
         return
 
     # Handle Sigstore backend path
@@ -975,7 +979,7 @@ def _is_export_manifest(path: Path) -> bool:
 
 
 def _verify_export_manifest_cli(
-    manifest_path: Path, *, public_key: Path | None, dest: str | None
+    manifest_path: Path, *, public_key: Path | None, dest: str | None, strict: bool = False
 ) -> None:
     """Verify an export manifest offline: signature, batch digest, every member."""
     from novafabric.export_blob.service import VerifyStatus, verify_export_manifest
@@ -1013,6 +1017,13 @@ def _verify_export_manifest_cli(
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
     console.print(f"\n[{color}]{report.status.value}[/{color}]")
     if report.status is not VerifyStatus.VALID:
+        raise typer.Exit(code=1)
+    if strict and report.notes:
+        console.print(
+            "[red]✗[/red] --strict: a member holds what its seal does not cover "
+            "(files-not-covered)",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1)
 
 

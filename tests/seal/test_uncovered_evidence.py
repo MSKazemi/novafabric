@@ -430,7 +430,7 @@ def test_a_waived_export_says_skipped_and_attests_nothing_about_the_proof(
         "reason": "redaction proof is not covered by the seal",
     }
     covered_by = {a["path"]: a.get("covered_by") for a in manifest["artifacts"]}
-    assert covered_by[f"run-capsule/{PROOF}"] == ["attestations/run.intoto.json"]
+    assert not [path for path in covered_by if path.endswith(PROOF)]
 
     verified = runner.invoke(app, ["verify", str(out)])
     assert verified.exit_code == 0, verified.output
@@ -452,9 +452,7 @@ def test_a_waived_set_export_attests_only_the_covered_proof(tmp_path: Path) -> N
     assert f"attestations/{covered.name}/redaction.intoto.json" in statements
     assert f"attestations/{unnamed.name}/redaction.intoto.json" not in statements
     covered_by = {a["path"]: a.get("covered_by") for a in manifest["artifacts"]}
-    assert covered_by[f"run-capsule/{unnamed.name}/{PROOF}"] == [
-        f"attestations/{unnamed.name}/run.intoto.json"
-    ]
+    assert not [path for path in covered_by if path.endswith(f"{unnamed.name}/{PROOF}")]
     assert runner.invoke(app, ["verify", str(out)]).exit_code == 0
 
 
@@ -485,19 +483,19 @@ def test_a_waived_export_still_counts_as_a_skip_for_the_policy(tmp_path: Path) -
 def test_a_waived_export_blob_records_the_skip(tmp_path: Path) -> None:
     manifest = _export_blob(_capsule(tmp_path, "unnamed"), tmp_path, allow_unsafe_skips=True)
     assert manifest.extensions is not None
-    assert manifest.extensions["dev.novafabric.seal_coverage"] == [
-        {
-            "content_hash": manifest.members[0].content_hash,
-            "check": "LLM02",
-            "result": "skipped (unsafe)",
-            "reason": "redaction proof is not covered by the seal",
-        }
-    ]
+    [record] = manifest.extensions["dev.novafabric.seal_coverage"]
+    assert record["content_hash"] == manifest.members[0].content_hash
+    assert [item["path"] for item in record["not_covered_by_seal"]] == [PROOF]
+    assert (record["check"], record["result"], record["reason"]) == (
+        "LLM02",
+        "skipped (unsafe)",
+        "redaction proof is not covered by the seal",
+    )
 
 
 # -- a seal from before per-file digests: accepted, and said --------------------
 
-PRE_DIGEST = "seal predates per-file digests; files not individually covered"
+PRE_DIGEST = "files not individually covered by the seal (seal predates per-file digests)"
 
 
 def _pre_digest(tmp_path: Path) -> Path:
