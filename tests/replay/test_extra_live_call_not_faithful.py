@@ -595,9 +595,10 @@ def test_an_extra_anthropic_request_below_the_sdk_over_httpx_is_not_faithful(
 def test_an_extra_anthropic_request_straight_into_the_standin_is_not_faithful(
     anthropic_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The fidelity S16 path: both replies served, one more request goes below the replaced
-    ``Messages.create`` into the stand-in, which answers in-process. The oracle sees it; the
-    engine has no seam there. The precondition failures below are not ``AssertionError``,
+    """Both replies served, one more request goes below the replaced ``Messages.create`` into
+    the stand-in, which answers in-process with no I/O at all (the fidelity S16 control adds a
+    loopback exchange, which the network observer does see). The oracle sees it; the engine has
+    no seam there. The precondition failures below are not ``AssertionError``,
     so a broken set-up fails this test instead of passing as the expected failure."""
     capsule = _anthropic_capture(anthropic_env, monkeypatch)
     monkeypatch.setenv("XA_EXTRA", "standin")
