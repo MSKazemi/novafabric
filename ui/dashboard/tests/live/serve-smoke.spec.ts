@@ -81,6 +81,23 @@ test.describe('live nova serve', () => {
     await expect(page.getByTestId('alert-source')).toContainText('not a confirmed zero');
   });
 
+  test('incidents: a status change is confirmed in the dashboard and reaches the store', async ({ page, request }) => {
+    const headers = { Authorization: `Bearer ${server.token}` };
+    const opened = await request.post(`${server.base}/api/incidents`, {
+      headers,
+      data: { title: 'Live e2e incident', classification: 'privacy', severity: 'high' },
+    });
+    const { incident } = await opened.json();
+    await open(page, 'incidents');
+    await page.getByRole('button', { name: '→ reported' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Mark incident reported?' });
+    await expect(dialog).toContainText(`nova incident export ${incident.id} --format aim`);
+    await dialog.getByRole('button', { name: 'Mark reported' }).click();
+    await expect(page.getByRole('button', { name: '→ closed' })).toBeVisible();
+    const after = await request.get(`${server.base}/api/incidents/${incident.id}`, { headers });
+    expect((await after.json()).incident.status).toBe('reported');
+  });
+
   test('dashboards: empty state names where widgets live', async ({ page }) => {
     await open(page, 'dashboards');
     await expect(page.getByText('No dashboards or widgets installed yet.')).toBeVisible();

@@ -758,7 +758,20 @@ is selected.
 Read-only: this uses `GET /api/runs/{id}` and `GET /api/lineage/edges`, which the views already
 call, and adds no backend route, schema or CLI change. Not in this slice: links from Diff,
 Registry, Risk, Storage or Spine, which still use their own `run_id` keys; a compare-run
-context; and browser Back/Forward across tabs. A tab switch still replaces the URL, as before.
+context. A tab switch still replaces the URL, as before, so it adds no history entry; the one
+exception is a jump from an alert's triage panel (below), which Back undoes.
+
+### Incident status changes are previewed and confirmed *(experimental — issue #276)*
+**→ reported** and **→ closed** in the Incidents tab open a dialog before anything is sent. It
+names the incident, the change (from the status in the last list read), what it does, that it
+cannot be undone, the request the confirm button sends, and the nearest terminal command
+(`nova incident export <id> --format aim` also marks an open incident reported, and writes a
+report file; no `nova` command closes an incident). Focus starts on **Cancel**, and **Esc**
+cancels. The dialog is not a permission check: the server requires the `operate` scope for the
+change and audits it, and a refusal is shown with the server's words while the list is read
+again. The server also accepts `open → closed` directly, which the dashboard does not offer.
+Covered by `tests/unit/incident-transition-confirm.test.tsx`,
+`tests/e2e/dashboard-triage.spec.ts` and `tests/live/serve-smoke.spec.ts`.
 
 ### Alert and incident triage panel *(experimental — issue #276)*
 From a row in **Alerts** or **Incidents**, the **Triage** button opens a side panel — read-only
@@ -915,7 +928,7 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Seal | Provenance & Trust | v0.13.0 | NovaSeal verify, Sigstore sign/verify, linked-envelope proposals, bypass; **v0.98.0:** trust-surface views — **Trust Radar** SVG glyph (ADR-0173) and **Redaction X-Ray** heat overlay + coverage meter (ADR-0174), reading `/api/runs/{run_id}/{trust-radar,redaction-xray}`. An unverifiable guarantee renders `n/a` (hollow tick, excluded from the claim polygon), never `fail`; the X-Ray shows paths and states only — never a field value |
 | Spine | Provenance & Trust | v0.56.0 | Accountability Spine: per-run energy receipts + conservation check (ADR-0093), append-only ledger verify (ADR-0094), structured safety case (ADR-0095) — read-only (`/api/runs/{id}/{energy,ledger,safety-case}`). Each card names the run it was loaded for and is hidden while the Run ID field names another run; the first 20 energy receipts are listed and the card says how many more there are |
 | Compliance | Compliance | v0.15.2 | GDPR RoPA, AI-SBOM, NIST RMF, CRA coverage, erasure, audit bundle/verify (8+ panels). The C2PA, RoPA, tool-permission and NIS2 panels name the run each result is for and show it only while the run field names that run |
-| Incidents | Compliance | v0.55.0 | EU AI Act Art. 73 incident records with a live reporting-deadline clock; open/list/transition/export (AIM, NIS2); per-row **Triage** panel (experimental). A failed incident-store read is shown as an error, never as "No incidents recorded"; a list capped by the server says how many incidents exist |
+| Incidents | Compliance | v0.55.0 | EU AI Act Art. 73 incident records with a live reporting-deadline clock; open/list/transition (previewed and confirmed)/export (AIM, NIS2); per-row **Triage** panel (experimental). A failed incident-store read is shown as an error, never as "No incidents recorded"; a list capped by the server says how many incidents exist |
 | Capture | Runs & Debug | v0.7 | Capture matrix (4 runners + distributed + MCP/API proxies), adapters, recent capsules (a failed read of them is shown as a failure, not hidden) |
 | Infra | Platform | v0.12.6 | Phase 0–6 component status cards (NovaSeal, Collector, OCS, MetaDB, Lineage, …); **v0.64.0:** **Backups** card (`/api/infra/backups`, P7 — read-only manifest listing) + **Maintenance** card of idempotent confirm-gated safe mutations (reindex-runs / topology re-seed / KG rebuild, P8-P10). **Storage Operations** names the bucket and endpoint an Object Lock result is for, and the run an inspection is for; each result shows only while its fields still hold those values |
 | Storage | Platform | v0.55.0 | WORM object-store stats/validate/inspect, manifest chain, collector status, gated DB upgrade + rebuild-metadata-db, system-card export |

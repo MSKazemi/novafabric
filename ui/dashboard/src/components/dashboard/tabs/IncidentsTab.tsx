@@ -1,22 +1,24 @@
 /**
  * Incidents — EU AI Act Art. 73 deadline clock (nova incident).
  *   open / list / status / export, with a live countdown to the nearest
- *   reporting obligation. Deadline outputs are operational aids, not legal
+ *   reporting obligation. A status change is previewed and confirmed first (#276). Deadline outputs are operational aids, not legal
  *   advice (ADR-0088).
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type IncidentView } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import TabShell from './TabShell';
 import DataTable, { type Column } from '../../ui/DataTable';
 import ActionButton from '../../ui/ActionButton';
 import Button from '../../ui/primitives/Button';
+import ConfirmDialog from '../../ui/ConfirmDialog';
 import EmptyState from '../../ui/EmptyState';
 import TriagePanel from '../triage/TriagePanel';
 import { incidentTriage } from '../triage/triageModel';
 import IncidentOpenForm from '../incidents/IncidentOpenForm';
+import { transitionPreview, type IncidentTarget } from '../incidents/transitionPreview';
 
-const NEXT_STATUS: Record<string, string | null> = { open: 'reported', reported: 'closed', closed: null };
+const NEXT_STATUS: Record<string, IncidentTarget | null> = { open: 'reported', reported: 'closed', closed: null };
 
 /** Human countdown from now to an ISO deadline. */
 function countdown(deadlineIso: string, nowMs: number): { text: string; overdue: boolean } {
@@ -77,10 +79,33 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
     return () => clearInterval(t);
   }, []);
 
+  // The list is read again after a refusal too: the row must show what the server holds.
   const transition = useMutation(
     (id: string, to: string) => api.incidentTransition(id, to),
-    { successMessage: 'Incident advanced', onSuccess: load },
+    { successMessage: 'Incident advanced', onSuccess: load, onError: load },
   );
+  // #276: the change awaiting confirmation. The dialog is rendered outside the table, whose
+  // transformed rows would clip it.
+  const [confirming, setConfirming] = useState<{ incident: IncidentView; to: IncidentTarget } | null>(null);
+  const preview = confirming && transitionPreview(confirming.incident, confirming.to);
+  // #280: the pressed button is disabled while the change runs (and is gone once closed), which
+  // drops keyboard focus to <body>; put it back on the same row.
+  const refocusRow = useRef<string | null>(null);
+  useEffect(() => {
+    if (loading || transition.pending || refocusRow.current === null) return;
+    const id = refocusRow.current;
+    refocusRow.current = null;
+    if (document.activeElement && document.activeElement !== document.body) return;
+    Array.from(document.querySelectorAll<HTMLElement>('[data-incident-triage]'))
+      .find((el) => el.dataset.incidentTriage === id)
+      ?.focus();
+  }, [loading, transition.pending]);
+  const confirmTransition = () => {
+    if (!confirming) return;
+    refocusRow.current = confirming.incident.id;
+    void transition.run(confirming.incident.id, confirming.to);
+    setConfirming(null);
+  };
   const exportInc = useMutation(
     (id: string, fmt: 'aim' | 'nis2') => api.incidentExport(id, fmt),
     { silentSuccess: true },
@@ -127,7 +152,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       title="Incidents"
       subtitle="EU AI Act Art. 73 serious-incident records with a live reporting-deadline clock."
       cli={['nova incident open', 'nova incident list', 'nova incident status', 'nova incident export']}
-      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
+      help="The clock anchors to awareness (or occurrence). Deadlines: 15 days standard (Art.73(2)), 10 days for death (73(4)), 2 days for widespread/critical-infra (73(3)). Operational aid, not legal advice. A status change (→ reported, → closed) is previewed and confirmed first, and cannot be undone. Triage (per row, experimental) opens a read-only panel: linked runs, a timeline, and copyable next commands; it runs nothing."
       actions={
         <>
           <ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>
@@ -148,11 +173,18 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
         </p>
       )}
 
+      {transition.error && (
+        <p role="alert" data-testid="transition-error" className="text-xs text-[var(--color-status-failure)]">
+          Status not changed: {transition.error}
+        </p>
+      )}
+
       <DataTable
         columns={columns}
         rows={incidents}
         rowKey={(r) => r.id}
-        loading={loading}
+        // Rows stay while the list is read again, so keyboard focus is not thrown away.
+        loading={loading && incidents.length === 0}
         error={error}
         onRetry={load}
         empty={<EmptyState message="No incidents recorded." cliCommand="nova incident open --title …" />}
@@ -160,9 +192,14 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           const next = NEXT_STATUS[r.status];
           return (
             <>
-              <Button onClick={() => setTriage(r)} size="sm" variant="ghost" aria-label={`Triage incident ${r.title}`}>Triage</Button>
+              <Button onClick={() => setTriage(r)} size="sm" variant="ghost" aria-label={`Triage incident ${r.title}`} data-incident-triage={r.id}>Triage</Button>
               {next && (
-                <ActionButton onClick={() => transition.run(r.id, next)} pending={transition.pending} size="sm">→ {next}</ActionButton>
+                <Button
+                  onClick={() => setConfirming({ incident: r, to: next })}
+                  pending={transition.pending}
+                  size="sm"
+                  aria-haspopup="dialog"
+                >→ {next}</Button>
               )}
               <ActionButton onClick={() => exportInc.run(r.id, 'aim')} pending={exportInc.pending} size="sm" variant="ghost">AIM</ActionButton>
               <ActionButton onClick={() => exportInc.run(r.id, 'nis2')} pending={exportInc.pending} size="sm" variant="ghost">NIS2</ActionButton>
@@ -176,6 +213,40 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
           <div className="text-[10px] uppercase tracking-wider text-[var(--color-text-faint)] mb-1">Exported report ({exportInc.result.format})</div>
           <pre className="whitespace-pre-wrap font-mono text-[10px] text-[var(--color-text-muted)] max-h-72 overflow-auto">{JSON.stringify(exportInc.result.report, null, 2)}</pre>
         </section>
+      )}
+      {preview && confirming && (
+        <ConfirmDialog
+          title={preview.title}
+          confirmLabel={preview.confirmLabel}
+          tone={confirming.to === 'closed' ? 'danger' : 'default'}
+          onConfirm={confirmTransition}
+          onCancel={() => setConfirming(null)}
+          body={
+            <>
+              <p>
+                <span className="text-[var(--color-text)]">{confirming.incident.title}</span>{' '}
+                <code className="font-mono break-all">{confirming.incident.id}</code>:{' '}
+                <strong className="font-mono">{preview.change}</strong>
+              </p>
+              <p>{preview.effect}</p>
+              <p>
+                This cannot be undone: the status only moves forward. The server requires the operate
+                scope, refuses otherwise, and records the attempt in the dashboard audit log.
+              </p>
+              <p>
+                Request: <code className="font-mono break-all">{preview.request}</code>
+              </p>
+              <p>
+                {preview.command && (
+                  <>
+                    Terminal: <code className="font-mono break-all">{preview.command}</code>.{' '}
+                  </>
+                )}
+                {preview.commandNote}
+              </p>
+            </>
+          }
+        />
       )}
       {triage && <TriagePanel model={incidentTriage(triage, now)} onClose={closeTriage} />}
     </TabShell>

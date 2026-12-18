@@ -108,3 +108,51 @@ test('incident triage opens from the row, and Open run lands on that run with Ba
   await page.goBack();
   await expect.poll(() => new URL(page.url()).searchParams.get('tab')).toBe('incidents');
 });
+
+test('keyboard only: an incident status change is previewed, confirmed once, and keeps focus', async ({ page }) => {
+  const posts: string[] = [];
+  let status = 'open';
+  await mockApi(page);
+  // Stateful: the list reflects the transition, as the store does.
+  await page.route('**/api/incidents**', (route) => {
+    const request = route.request();
+    if (request.method() === 'POST') {
+      posts.push(`${new URL(request.url()).pathname} ${request.postData()}`);
+      status = 'reported';
+      return route.fulfill({ json: { ok: true, incident: { ...INCIDENTS.incidents[0], status } } });
+    }
+    return route.fulfill({ json: { ...INCIDENTS, incidents: [{ ...INCIDENTS.incidents[0], status }] } });
+  });
+  for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    status = 'open';
+    posts.length = 0;
+    await page.setViewportSize(viewport);
+    await gotoDashboard(page, 'tab=incidents');
+    const next = page.getByRole('button', { name: '→ reported' });
+    const triage = page.getByRole('button', { name: 'Triage incident Fixture incident' });
+    await next.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Mark incident reported?' });
+    // The dialog is whole and on screen, not clipped by the table row it was opened from.
+    const confirm = dialog.getByRole('button', { name: 'Mark reported' });
+    await expect(confirm).toBeInViewport({ ratio: 1 });
+    // Focus starts on Cancel: pressing Enter twice changes nothing.
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(next).toBeFocused();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Escape');
+    await expect(next).toBeFocused();
+    expect(posts).toEqual([]);
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: '→ closed' })).toBeVisible();
+    expect(posts).toEqual(['/api/incidents/inc-001/transition {"to_status":"reported"}']);
+    await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
+    await expect(triage.or(page.getByRole('button', { name: '→ closed' })).and(page.locator(':focus'))).toHaveCount(1);
+  }
+});
