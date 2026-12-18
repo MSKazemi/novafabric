@@ -4479,3 +4479,5 @@ export interface operations {
         };
     };
 }
+
+// deliberate drift: this line is not produced by the generator
