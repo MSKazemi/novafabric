@@ -71,6 +71,7 @@ from novafabric.serve.aibom_check import aibom_state
 from novafabric.serve.auth import (
     extract_bearer,
     is_localhost_host,
+    oidc_configured,
     token_fingerprint,
     token_matches,
 )
@@ -87,9 +88,9 @@ from novafabric.serve.capsule_loader import (
     load_full_capsule,
     mark_capture_incomplete,
 )
+from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
-from novafabric.serve.diff_limits import too_large_detail
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -881,6 +882,7 @@ def create_app(
     extra_routers: Sequence[APIRouter] = (),
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
+    loopback_bind: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1148,7 +1150,13 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
-    diff_caps = (resolve_max_diff_calls(max_diff_calls), resolve_max_diff_bytes(max_diff_bytes))
+    # What was set explicitly; the defaults are added per request (ADR-0339). The
+    # caller says whether it binds loopback only; unsaid means shared.
+    diff_configured = (
+        resolve_max_diff_calls(max_diff_calls, shared=False),
+        resolve_max_diff_bytes(max_diff_bytes, shared=False),
+    )
+    diff_shared = is_shared_server(loopback_bind=loopback_bind)
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -3486,6 +3494,7 @@ def create_app(
 
     @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
     async def diff_runs(
+        request: Request,
         run_a: str = Query(...),
         run_b: str = Query(...),
         limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
@@ -3506,10 +3515,12 @@ def create_app(
         engine = DiffEngine()
         # Capsule reads + structural diff off the event loop (B4).
         try:
-            limits = ReadLimits(*diff_caps)
+            bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+            limits = None if bounds is None else ReadLimits(*bounds)
             # Refuses an oversize pair before anything is loaded; the engine then
             # holds the same limits on what it reads, so growth does not pass them.
-            await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
+            if limits is not None:
+                await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
             report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
         except ComparisonTooLargeError as exc:
             detail = too_large_detail(exc.measure, exc.limit, exc.found, run_a, run_b)
@@ -5166,19 +5177,17 @@ def create_app(
         """
         from novafabric.server import rbac_store
 
-        oidc_configured = bool(
-            os.environ.get("NOVA_OIDC_ISSUER") or os.environ.get("NOVA_OIDC_CLIENT_ID")
-        )
+        oidc = oidc_configured()
         assignments = rbac_store.list_assignments()
         enriched = [
-            {**row, "effective_now": not oidc_configured} for row in assignments
+            {**row, "effective_now": not oidc} for row in assignments
         ]
         return {
-            "server_mode": oidc_configured,
+            "server_mode": oidc,
             "roles": enriched,
             "message": (
                 ""
-                if oidc_configured
+                if oidc
                 else (
                     "Role management requires server mode with OIDC configured"
                     " (NOVA_OIDC_ISSUER, NOVA_OIDC_CLIENT_ID) for assignments to"

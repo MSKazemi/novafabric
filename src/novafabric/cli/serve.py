@@ -159,7 +159,8 @@ def serve_cmd(
             min=1,
             help="Largest comparison GET /api/diff answers, in model-call and tool-call "
             "records of both runs together; a larger one is refused with 413. "
-            "Default 100000 (or NOVA_SERVE_MAX_DIFF_CALLS). `nova diff` has no limit.",
+            "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a loopback bind, 100000 on a "
+            "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
         ),
     ] = None,
     max_diff_bytes: Annotated[
@@ -169,7 +170,8 @@ def serve_cmd(
             min=1,
             help="Largest comparison GET /api/diff answers, in bytes of both runs' "
             "model-call and tool-call files; a larger one is refused with 413. "
-            "Default 60000000 (or NOVA_SERVE_MAX_DIFF_BYTES). `nova diff` has no limit.",
+            "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a loopback bind, 60000000 on a "
+            "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
         ),
     ] = None,
 ) -> None:
@@ -346,6 +348,7 @@ def serve_cmd(
             extra_routers=[tv5_router] if tv5_router is not None else [],
             max_diff_calls=max_diff_calls,
             max_diff_bytes=max_diff_bytes,
+            loopback_bind=host in LOOPBACK_HOSTS,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`

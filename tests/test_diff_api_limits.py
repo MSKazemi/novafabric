@@ -24,6 +24,7 @@ from novafabric.diff._engine import (
     call_record_bytes,
     count_call_records,
 )
+from novafabric.serve import diff_limits
 from novafabric.serve.app import create_app
 from novafabric.serve.diff_limits import (
     DEFAULT_MAX_DIFF_BYTES,
@@ -43,6 +44,8 @@ URL = "/api/diff?run_a=run-a&run_b=run-b"
 def _no_cap_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_MAX_DIFF_CALLS, raising=False)
     monkeypatch.delenv(ENV_MAX_DIFF_BYTES, raising=False)
+    monkeypatch.delenv("NOVA_OIDC_ISSUER", raising=False)
+    monkeypatch.delenv("NOVA_OIDC_CLIENT_ID", raising=False)
 
 
 def _lines(records: list[dict[str, Any]]) -> str:
@@ -266,6 +269,94 @@ def test_the_default_caps() -> None:
     assert (DEFAULT_MAX_DIFF_BYTES, max_diff_bytes()) == (60_000_000, 60_000_000)
 
 
+def test_a_local_server_has_no_default_cap() -> None:
+    assert max_diff_calls(shared=False) is None
+    assert max_diff_bytes(shared=False) is None
+    assert (max_diff_calls(7, shared=False), max_diff_bytes(8, shared=False)) == (7, 8)
+
+
+# ---------- which servers get the default caps ----------
+
+#: Ten records in the pair, so one below it is over the (patched) default.
+_SMALL_DEFAULT = 9
+
+
+@pytest.fixture
+def small_default(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(diff_limits, "DEFAULT_MAX_DIFF_CALLS", _SMALL_DEFAULT)
+    _pair(tmp_path / "runs")
+
+
+@pytest.mark.usefixtures("small_default")
+@pytest.mark.parametrize("kwargs", [{}, {"loopback_bind": False}])
+def test_default_caps_are_on_unless_the_bind_is_known_to_be_loopback(
+    tmp_path: Path, kwargs: dict[str, bool]
+) -> None:
+    with _client(tmp_path, **kwargs) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 413
+
+
+@pytest.mark.usefixtures("small_default")
+def test_default_caps_are_off_on_a_loopback_bind(tmp_path: Path) -> None:
+    with _client(tmp_path, loopback_bind=True) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 200
+
+
+@pytest.mark.usefixtures("small_default")
+@pytest.mark.parametrize("variable", ["NOVA_OIDC_ISSUER", "NOVA_OIDC_CLIENT_ID"])
+def test_default_caps_are_on_when_oidc_server_mode_is_configured(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    monkeypatch.setenv(variable, "configured")
+    with _client(tmp_path, loopback_bind=True) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 413
+
+
+@pytest.mark.usefixtures("small_default")
+@pytest.mark.parametrize("header", ["x-forwarded-for", "x-forwarded-proto", "forwarded", "via"])
+def test_default_caps_are_on_for_a_request_that_came_through_a_proxy(
+    tmp_path: Path, header: str
+) -> None:
+    with _client(tmp_path, loopback_bind=True) as client:
+        assert client.get(URL, headers={**HEADERS, header: "x"}).status_code == 413
+        # Decided per request: a direct one is still unlimited.
+        assert client.get(URL, headers=HEADERS).status_code == 200
+
+
+@pytest.mark.parametrize("loopback_bind", [True, False])
+@pytest.mark.parametrize(("option", "measure"), [
+    ("max_diff_calls", "records"), ("max_diff_bytes", "bytes"),
+])
+def test_an_explicit_cap_is_honoured_in_both_modes(
+    tmp_path: Path, loopback_bind: bool, option: str, measure: str
+) -> None:
+    _pair(tmp_path / "runs")
+    exact = 10 if measure == "records" else _record_bytes(tmp_path / "runs")
+    with _client(tmp_path, loopback_bind=loopback_bind, **{option: exact}) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 200
+    with _client(tmp_path, loopback_bind=loopback_bind, **{option: exact - 1}) as client:
+        response = client.get(URL, headers=HEADERS)
+    assert response.status_code == 413
+    assert measure in response.json()["detail"]
+
+
+@pytest.mark.parametrize("loopback_bind", [True, False])
+def test_an_environment_cap_is_honoured_in_both_modes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loopback_bind: bool
+) -> None:
+    _pair(tmp_path / "runs")
+    monkeypatch.setenv(ENV_MAX_DIFF_CALLS, "9")
+    with _client(tmp_path, loopback_bind=loopback_bind) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 413
+
+
+@pytest.mark.usefixtures("small_default")
+def test_one_explicit_cap_on_a_local_server_does_not_turn_the_other_on(tmp_path: Path) -> None:
+    size = _record_bytes(tmp_path / "runs")
+    with _client(tmp_path, loopback_bind=True, max_diff_bytes=size) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 200
+
+
 def test_the_environment_sets_the_byte_cap_and_an_argument_overrides_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -304,11 +395,18 @@ def test_an_unusable_environment_value_is_said_and_the_default_used(
     monkeypatch.setenv(env, raw)
     with caplog.at_level(logging.WARNING):
         assert read() == default
+        # Somebody meant to set a cap, so a local server does not drop to none.
+        assert read(shared=False) == default
     assert env in caplog.text
 
 
-def test_nova_serve_passes_the_options_to_the_app(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(("bind", "loopback"), [
+    ([], True),
+    (["--host", "localhost"], True),
+    (["--host", "0.0.0.0", "--insecure"], False),
+])
+def test_nova_serve_passes_the_options_and_the_bind_to_the_app(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bind: list[str], loopback: bool
 ) -> None:
     import uvicorn
 
@@ -329,11 +427,12 @@ def test_nova_serve_passes_the_options_to_the_app(
     monkeypatch.setattr(serve_app, "create_app", spy)
     args = [
         "serve", "--experimental", "--no-browser", "--port", "4399",
-        "--max-diff-calls", "7", "--max-diff-bytes", "8000",
+        "--max-diff-calls", "7", "--max-diff-bytes", "8000", *bind,
     ]
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     assert (seen["max_diff_calls"], seen["max_diff_bytes"]) == (7, 8000)
+    assert seen["loopback_bind"] is loopback
 
 
 # ---------- paging the diff ----------

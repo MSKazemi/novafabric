@@ -91,7 +91,7 @@ of calls when both runs called the same tools in the same order: 5.1 s at 10,000
 equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
 tool sequences differ by even one call.
 
-**Server memory for one comparison, inside the default limits** (one request in its own process,
+**Server memory for one comparison, inside the shared-server default limits** (one request in its own process,
 the client keeping no body; both runs together; "emoji" means every text holds one, which makes
 Python keep it at four bytes a character):
 
@@ -107,11 +107,14 @@ Python keep it at four bytes a character):
 | 1,960 | 30 KB | 59 MB | ASCII | 165 MB | 241 MB |
 | 1,960 | 30 KB | 59 MB | emoji | 333 MB | 430 MB |
 
-The API refuses above 100,000 records or 60,000,000 bytes (413); a refused request peaked at
-87 MB.
+A [shared server](../api-reference.md#long-runs-paging-and-the-comparison-limits) refuses above
+100,000 records or 60,000,000 bytes (413) by default; a refused request peaked at 87 MB. A local
+server has no limit unless one is set. To compare long agent runs on a shared server, raise the
+byte limit and size its memory from this table.
 
-**The 100,000-calls-per-run case needs raised limits.** It is 400,000 records and 78 MB with these
-small records, so the default refuses it and `nova diff` compares it. With
+**The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records
+and 78 MB with these small records, so the shared-server default refuses it and `nova diff`
+compares it. With
 `--max-diff-calls 400000 --max-diff-bytes 80000000` the diff and both run details peaked at
 825 MB. The 100,000-call figures on this page were taken with the limits out of the way.
 
