@@ -2231,6 +2231,14 @@ result on any runner.
     that an aggregate the server refused is shown as refused, without the totals
     sent with it.
 
+  - `tests/e2e/network-requests.spec.ts` *(experimental)* checks that the page makes no request
+    outside its own origin while it boots, opens each of the 30 tabs (one page load per tab), and
+    pages a 100,000-run Runs list; `data:` and `blob:` URLs do not count. Any other origin fails
+    the test, and a control request to another origin must be counted and is blocked, so the test
+    cannot pass by counting nothing. The number of requests and API calls per scenario is attached
+    to the test but has **no budget** yet (*planned*: it needs a baseline measured on the CI
+    runner). The server is mocked, so this says nothing about a real server's traffic.
+
   The budgets live in `ui/dashboard/browser-budget.json`. A failure names the
   metric, the measured value and the budget. The budgets are about 25% above one
   measured baseline (recorded in the same file: for example 25 mounted run rows and
@@ -2247,8 +2255,10 @@ result on any runner.
   `src/novafabric/serve/static/`), then `npm run test:live`.
 
 Not covered yet *(future design)*: interaction latency (INP), long tasks, frame
-rate and network bytes (all wall-clock or load dependent, so not stable enough for
-a CI gate yet), graph rendering at 1,000+ nodes, and the 768 px and 1024 px widths.
+rate and the size of network responses (all wall-clock or load dependent, so not stable
+enough for a CI gate yet), request-count budgets, graph rendering at 1,000+ nodes, and measured
+budget numbers for the 768 px and 1024 px widths (the Runs list is checked at those widths against
+the 1440 px and 390 px budgets).
 The real `nova serve` smoke checks that views render without errors, not budgets.
 
 ### Storage backends — three separate systems
