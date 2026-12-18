@@ -21,21 +21,6 @@ longer forwards the submitting shell's environment (ADR-0270).
   and group events are not touched. This cannot recover a delete whose audit event is not in the registry:
   revoke those subjects' API keys and offline tokens by hand.
 
-### Fixed
-
-- `nova restore --force` of a `pg-dump` set over a database that has tables, such as
-  the migrated database it was taken from, now works. `pg_restore --clean` failed on
-  the inherited constraints of the partitioned `runs` table, so a rollback to a backup
-  was impossible. The restore now drops the schemas the dump's objects live in and
-  replays the dump, all in one `psql --single-transaction` script that rolls back on
-  any error; `public` gets back its owner, grants and comment. It needs `psql` on
-  `PATH` at PostgreSQL 17.6, 16.10, 15.14, 14.19, 13.22 or later, whose script output
-  opens with `\restrict` so psql runs no backslash command a crafted dump might carry;
-  a script without it, or with any other backslash command outside `COPY` data, is
-  refused. These checks, and the refusal of a schema that holds an extension, run in
-  the pre-flight, before the home or the database is touched. A restore into an empty
-  database is unchanged.
-
 ## [0.113.0] - 2026-12-18
 
 **Check before you trust it.** A security and correctness release. An Evidence Bundle is no longer
