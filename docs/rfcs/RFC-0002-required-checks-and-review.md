@@ -1,7 +1,9 @@
 # RFC-0002 — Required checks, review rules and emergency override on `main`
 
-**Status:** Accepted on 2026-12-18 for D1, D2, D4 and D6 (see the decision log). The audit
-requirement is **planned**: not implemented.
+**Status:** Accepted on 2026-12-18 for D1, D2, D4 and D6 (see the decision log). The workflow
+changes of D1 are implemented (they **work today**; the path rule also counts the audit's own
+files, see [CI workflows](../ci.md#dependency-audits-works-today)). Requiring the two contexts
+in the ruleset is **planned**: not done.
 **Authors:** @MSKazemi
 **Reviewers:** @MSKazemi (maintainer); sponsor: none yet (see Unresolved questions)
 **Comment window:** none was run
@@ -13,8 +15,7 @@ Keep `ci-ok` as the required check. Require the two dependency vulnerability aud
 `npm audit`, on every pull request that changes a dependency manifest or lockfile, and run both daily
 for everything else. A known finding that cannot be fixed goes into the waiver file with an expiry.
 Add no license check, because `ci-ok` already carries that gate. Require no human approval.
-Nothing about the audits is implemented yet, and accepting this RFC changes no repository setting by
-itself.
+Accepting this RFC changes no repository setting by itself.
 
 ## Motivation
 

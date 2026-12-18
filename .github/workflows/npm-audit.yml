@@ -12,6 +12,11 @@ name: npm-audit
 #   - Exceptions go through .npm-audit-waivers.toml (id, justification,
 #     expiry); an EXPIRED waiver fails the job by construction.
 #
+# Every pull request to main reports these jobs and their aggregate,
+# `npm-audit-ok`, so that the aggregate can be required. They audit only when the
+# pull request changes a dependency manifest or lockfile (or the audit itself);
+# see scripts/audit_scope.py. Every other run always audits.
+#
 # No `npm ci` and no install scripts run here: `npm audit` reads the
 # lockfile and asks the registry, which is all a scan of what we consume
 # needs. This extends — does not replace — Scorecard and CodeQL.
@@ -26,20 +31,14 @@ on:
       - ".npm-audit-waivers.toml"
       - "scripts/npm_audit_gate.py"
       - ".github/workflows/npm-audit.yml"
+  # No `paths:` filter here: a filtered run never reports, which would leave a
+  # required check pending. The job decides instead (RFC-0002 D2).
   pull_request:
     branches: [main]
-    paths:
-      - "ui/dashboard/package-lock.json"
-      - "packages/nova-dashboard/package-lock.json"
-      - "packages/nova-sdk-ts/package-lock.json"
-      - ".github/tools/mcp-inspector/package-lock.json"
-      - ".npm-audit-waivers.toml"
-      - "scripts/npm_audit_gate.py"
-      - ".github/workflows/npm-audit.yml"
   schedule:
-    # Weekly re-audit — newly published advisories must surface even when
-    # no lockfile changed. Tuesdays 06:45 UTC, beside pip-audit's 06:30.
-    - cron: "45 6 * * 2"
+    # Daily re-audit — newly published advisories must surface even when
+    # no lockfile changed. 06:45 UTC, beside pip-audit's 06:30.
+    - cron: "45 6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -74,15 +73,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 2  # the pull request's merge commit and both of its parents
           persist-credentials: false
 
+      - name: Decide whether this change needs an audit
+        # On a pull request, only a change to a dependency manifest, a lockfile or the audit
+        # itself is audited; every other event always is. Fails when the changed files cannot
+        # be listed. Every later step runs unless this says `false` (RFC-0002 D1).
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/audit_scope.py --ecosystem npm --event "$EVENT_NAME"
+
       - name: Set up Node
+        if: steps.scope.outputs.audit != 'false'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
       - name: Run npm audit against the lockfile
+        if: steps.scope.outputs.audit != 'false'
         # npm audit exits non-zero when it finds anything; the severity +
         # waiver gate below decides what actually blocks, so findings are
         # not a failure of THIS step — a missing/empty report is.
@@ -93,6 +103,7 @@ jobs:
           test -s npm-audit-report.json
 
       - name: Severity + waiver gate
+        if: steps.scope.outputs.audit != 'false'
         run: |
           python3 scripts/npm_audit_gate.py \
             --report "${{ matrix.tree }}/npm-audit-report.json" \
@@ -100,8 +111,27 @@ jobs:
             --label "${{ matrix.tree }}"
 
       - name: Upload audit report
-        if: always()
+        if: ${{ always() && steps.scope.outputs.audit != 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: npm-audit-${{ strategy.job-index }}-${{ github.sha }}
           path: ${{ matrix.tree }}/npm-audit-report.json
+
+  # One name for the whole matrix, for the ruleset: it survives adding or removing
+  # a package tree. A matrix that did not conclude `success` fails it.
+  npm-audit-ok:
+    name: npm-audit-ok
+    needs: [audit]
+    if: always() && github.repository == 'MSKazemi/novafabric'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every npm audit to have succeeded
+        env:
+          RESULT: ${{ needs.audit.result }}
+        run: |
+          if [ "$RESULT" != "success" ]; then
+            echo "npm-audit-ok: the npm-audit matrix concluded '$RESULT', not 'success'"
+            exit 1
+          fi
+          echo "npm-audit-ok: every npm-audit job succeeded"

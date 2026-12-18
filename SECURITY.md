@@ -33,12 +33,16 @@ when a complete fix needs longer than the window.
 
 - CI runs [pip-audit](https://pypi.org/project/pip-audit/) against every
   tracked Python lockfile (the root `uv.lock` and
-  `examples/plugin-hook-reference/uv.lock`) on every pull request and weekly;
-  HIGH/CRITICAL findings fail the job.
+  `examples/plugin-hook-reference/uv.lock`, plus the hash-locked CI tool list in
+  `.github/tools/mcp-client/`) daily; HIGH/CRITICAL findings fail the job.
 - CI runs `npm audit` against every tracked npm lockfile (`ui/dashboard/`,
   `packages/nova-dashboard/`, `packages/nova-sdk-ts/` and
-  `.github/tools/mcp-inspector/`) on lockfile changes
-  and weekly, behind the same severity gate; HIGH/CRITICAL advisories fail the job.
+  `.github/tools/mcp-inspector/`) daily, behind the same severity gate;
+  HIGH/CRITICAL advisories fail the job.
+- Both audits report on every pull request to `main`. They audit it when it changes a
+  dependency manifest or lockfile, or the audit itself; otherwise the job succeeds without
+  auditing and says so. Pushes to `main` are audited too (`npm audit` only when the push
+  changes an npm lockfile, a waiver or the audit).
 - Release container images are built into a throw-away local registry and scanned with
   trivy on each platform (linux/amd64 and linux/arm64) before any tag is pushed to GHCR
   or Docker Hub; CRITICAL findings with an available fix block **container image
