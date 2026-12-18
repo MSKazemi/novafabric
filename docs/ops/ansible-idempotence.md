@@ -61,5 +61,5 @@ image, start the job by hand and pick it in the `image` input.
 ## Still open (public issue #235)
 
 Not part of this check, and not done: wrapping the Compose release bundle (the role installs
-from PyPI into a virtualenv), reverse-proxy provisioning, running the job on pull requests,
+from PyPI into a virtualenv), running the job on pull requests,
 and a Molecule job. These are **planned**, not available today.

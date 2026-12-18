@@ -18,3 +18,6 @@
 
 - name: Install the backup timer
   ansible.builtin.import_tasks: backup.yml
+
+- name: Configure the TLS reverse proxy
+  ansible.builtin.import_tasks: proxy.yml
