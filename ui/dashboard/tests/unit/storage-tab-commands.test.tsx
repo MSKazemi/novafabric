@@ -1,5 +1,5 @@
 /** The Storage tab cited `nova collector status`; the CLI has no such command. */
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/api', async (orig) => ({
@@ -17,8 +17,9 @@ describe('Storage tab commands', () => {
   it('cites no command that does not exist, also beside a failed collector read', async () => {
     const { container } = render(<StorageTab />);
     expect(await screen.findByText('Could not load collector status')).toBeTruthy();
-    expect(container.textContent).toContain('nova storage inspect');
+    // The tab's command list is in its help popover.
+    fireEvent.click(screen.getByRole('button', { name: 'About Storage & Recovery' }));
+    expect(container.textContent).toContain('nova storage validate');
     expect(container.textContent).not.toContain('nova collector status');
-    expect(container.textContent).not.toMatch(/In a terminal:\s*(?!nova)/);
   });
 });

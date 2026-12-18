@@ -26,6 +26,10 @@ class DiffReport:
     #: (``diff._first_divergence.first_divergence``), or None when the two
     #: runs' calls agree. Environment and output changes are not events.
     first_divergence: dict[str, Any] | None = None
+    #: Streams (``model_calls``, ``tool_calls``) too long to align exactly: which
+    #: calls are paired there, and so the counts, may differ from an exact
+    #: alignment (``diff._align.MAX_MATCH_WORK``). Empty when exact.
+    approximate_alignment: list[str] = field(default_factory=list)
 
     @property
     def changed_count(self) -> int:
@@ -80,19 +84,38 @@ class DiffReport:
         )
 
     @property
-    def is_complete(self) -> bool:
-        """False when any record line was skipped as malformed.
+    def approximate_without_changes(self) -> bool:
+        """True when the alignment is approximate and nothing is listed as different.
 
-        ``has_changes`` is computed over the records that parsed. When this is
-        False, "no changes" is not established — a skipped line can be the very
-        record that pairs with an "added" or "removed" entry on the other side —
-        so ``--assert-no-regressions`` exits 2, "cannot compare" (ADR-0303
-        Amendment 1), rather than 0 or 1.
+        A pairing that may not be the exact one cannot establish that two runs
+        agree: another pairing could list an added or removed call.
         """
-        return self.malformed_line_count == 0
+        return bool(self.approximate_alignment) and not self.has_changes
+
+    @property
+    def is_complete(self) -> bool:
+        """False exactly when the comparison establishes no verdict.
+
+        ``--assert-no-regressions`` then exits 2, "cannot compare" (ADR-0303),
+        and the report carries ``complete: false``. This is the one place the
+        rule is held:
+
+        * a record line was skipped as malformed, whatever else is listed: the
+          skipped line can be the very record that pairs with an "added" or
+          "removed" entry on the other side (Amendment 1);
+        * nothing is listed, and either the alignment is approximate
+          (:attr:`approximate_without_changes`) or some paired content could not
+          be compared, so "no change found" does not mean "no change".
+
+        With a change listed and no line skipped, the verdict "the runs differ"
+        stands.
+        """
+        if self.malformed_line_count or self.approximate_without_changes:
+            return False
+        return self.has_changes or not self.content_not_comparable_count
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        document: dict[str, Any] = {
             "run_a_id": self.run_a_id,
             "run_b_id": self.run_b_id,
             "summary": {
@@ -103,6 +126,8 @@ class DiffReport:
             # The gate's own verdict (ADR-0303): a consumer of the JSON reads the
             # property --assert-no-regressions uses instead of re-deriving it.
             "has_changes": self.has_changes,
+            # Additive: whether that verdict is conclusive (is_complete).
+            "complete": self.is_complete,
             # Additive (issue #74): where the call streams first diverge; null
             # when they do not (other sections may still differ).
             "first_divergence": self.first_divergence,
@@ -139,6 +164,11 @@ class DiffReport:
                 "outputs": {"changes": self.output_changes},
             },
         }
+        # Additive, and only when it applies: an older nova never approximated,
+        # so an absent key means the alignment is exact.
+        if self.approximate_alignment:
+            document["approximate_alignment"] = list(self.approximate_alignment)
+        return document
 
     def write(self, output_path: Path) -> None:
         output_path.write_text(json.dumps(self.as_dict(), indent=2))

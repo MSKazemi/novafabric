@@ -3656,12 +3656,17 @@ def create_app(
             response["summary"] = canonical["summary"]
             response["sections"] = canonical["sections"]
             response["has_changes"] = report.has_changes
+            # False when ``has_changes`` is not conclusive (see DiffReport.is_complete).
+            response["complete"] = canonical["complete"]
             # Record lines the engine could not read, per side (ADR-0303 Am. 1):
             # non-zero means the comparison above is incomplete.
             response["skipped_malformed_lines"] = canonical["skipped_malformed_lines"]
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
+            # Streams too long to align exactly; absent when the alignment is exact.
+            if "approximate_alignment" in canonical:
+                response["approximate_alignment"] = canonical["approximate_alignment"]
             if limit is not None or offset:
                 # Slices what is sent; every count above is of the whole comparison.
                 sliced = replace(

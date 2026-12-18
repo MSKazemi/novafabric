@@ -1875,7 +1875,7 @@ Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 |---|---|
 | `0` | The comparison was made and found no difference — or found one, but no gate flag was given (the diff only reports) |
 | `1` | The comparison was made and found a difference: `--assert-no-regressions` saw a changed, added or removed entry in any section (checked first), or `--assert-same-shape` saw a shape change. `1` means nothing else |
-| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared |
+| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment |
 | `3` | `--significance` only: a significant regression (SPRT `accept_h1`) |
 
 A gate that only needs "pass or fail" can test for non-zero; one that must tell "the runs
@@ -1885,11 +1885,31 @@ same table is printed by `nova diff --help`. `--graph-shape`/`--assert-same-shap
 a block; without them, no graph-shape output appears.
 
 The `json` report carries the gate's verdict as a top-level boolean `has_changes`, so a CI step
-that keeps `diff.json` reaches the same answer as `--assert-no-regressions` without re-deriving
-it from the counts. Each model-call pair also carries `provider_changed`, `params_changed` and
+that keeps `diff.json` does not re-derive it from the counts. `has_changes: false` only means that
+no change was found. The top-level boolean `complete`, always present, says whether that is
+conclusive: it is `false` exactly when `--assert-no-regressions` would exit `2` because the
+comparison establishes no verdict (record lines were skipped as malformed, or nothing is listed and
+the alignment is approximate or some content cannot be compared), so a CI step need not know the
+reasons. Each model-call pair also carries `provider_changed`, `params_changed` and
 `changed_params` (the sorted `gen_ai.request.*` parameter names that differ), and `status_changed`
 with `status_a`/`status_b`: a model call that failed on one side only, or failed with another
 error type, is a change even when its request and recorded choices are the same.
+
+**Long runs: approximate alignment** *(works today)*. Calls are paired by a longest-common-subsequence
+match, which costs the square of the call count when a few tool names or requests repeat and the runs
+differ. That match has a fixed work limit, reached for example at about 4,400 calls of one repeated
+tool or 6,300 calls of three tools ([measurements](ops/dashboard-scale.md)). Under it the pairing is
+exact. Over it a single forward pass pairs the calls, and every output says so: the `json` report adds
+`approximate_alignment`, a list of the affected streams (`model_calls`, `tool_calls`), and its
+`first_divergence` adds `"approximate_alignment": true`; the text output has an
+`Alignment approximate` line; `github-annotation` adds a `::warning`; and stderr carries a warning in
+every format. The keys are absent when the alignment is exact. Which calls are paired, and the
+changed, added and removed counts, may then differ from an exact alignment. An approximate comparison
+that lists no difference does not establish that the runs agree, so it is treated as incomplete: the
+verdict reads `No differences found in the records that parsed; the comparison is incomplete.` and
+`--assert-no-regressions` exits `2`. With a difference listed it exits `1`. In the `json` report
+and `GET /api/diff`, `has_changes` stays `false` there and `complete` is `false`, so a CI step that
+reads the file must check both.
 
 **Generic-wire calls (ADR-0324).** A call recorded at the HTTP level for a registry model host
 (raw `httpx`/`requests`, no SDK) has no parsed messages or choices. Its request is compared by

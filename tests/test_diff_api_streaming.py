@@ -108,6 +108,7 @@ def _whole_body(runs: Path) -> bytes:
         "run_a_id": "run-a", "run_b_id": "run-b", "report": report,
         "summary": canonical["summary"], "sections": canonical["sections"],
         "has_changes": report.has_changes,
+        "complete": canonical["complete"],
         "skipped_malformed_lines": canonical["skipped_malformed_lines"],
         "content_not_comparable": canonical["content_not_comparable"],
     }
