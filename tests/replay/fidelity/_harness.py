@@ -44,6 +44,7 @@ import socket
 import sys
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -96,6 +97,7 @@ STEP_KINDS: dict[str, str] = {
     "model_responses": "model",
     "stream_helper": "model",
     "bedrock_converse": "model",
+    "bedrock_converse_stream": "model",
     "ollama": "model",
     "ollama_embed": "model",
     "anthropic": "model",
@@ -237,10 +239,97 @@ S18_RECORDED_OUTPUT: dict[str, Any] = {
 }
 
 
+def _s19_text(prompt: str) -> list[dict[str, Any]]:
+    return [
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": piece}}}
+        for piece in ("capture-", "answer:", prompt)
+    ]
+
+
+def _s19_tool_delta(piece: str) -> dict[str, Any]:
+    return {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"toolUse": {"input": piece}}}}
+
+
+_S19_METADATA = {
+    "metadata": {
+        "usage": {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12},
+        "metrics": {"latencyMs": 41},
+    }
+}
+#: What an S19 run must write, registered in ``PREREGISTRATION-bedrock-conversestream.md``
+#: before the scenario first ran. Deliberately not computed through the workload or the server.
+S19_RECORDED_OUTPUT: dict[str, Any] = {
+    "bedrock_converse_stream": [
+        [
+            {"messageStart": {"role": "assistant"}},
+            *_s19_text("q1"),
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            {
+                "contentBlockStart": {
+                    "contentBlockIndex": 1,
+                    "start": {"toolUse": {"toolUseId": "tooluse_fid_1", "name": "get_weather"}},
+                }
+            },
+            _s19_tool_delta('{"city":"Paris",'),
+            _s19_tool_delta('"days":2}'),
+            {"contentBlockStop": {"contentBlockIndex": 1}},
+            {"messageStop": {"stopReason": "tool_use"}},
+            _S19_METADATA,
+        ],
+        [
+            {"messageStart": {"role": "assistant"}},
+            *_s19_text("q2"),
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            {"messageStop": {"stopReason": "end_turn"}},
+            _S19_METADATA,
+        ],
+    ]
+}
+
+
 def app_sources_output_digest(values: dict[str, Any]) -> str:
     """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
     expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}
     return hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+
+
+def _s19_events(prefix: str, prompt: str) -> list[tuple[str, dict[str, Any]]]:
+    """The events the loopback server streams for one S19 call."""
+    events: list[tuple[str, dict[str, Any]]] = [("messageStart", {"role": "assistant"})]
+    for piece in (f"{prefix.split('-')[0]}-", f"{prefix.split('-', 1)[-1]}:", prompt):
+        events.append(
+            ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": piece}})
+        )
+    events.append(("contentBlockStop", {"contentBlockIndex": 0}))
+    stop = "end_turn"
+    if prompt == "q1":
+        start = {"toolUse": {"toolUseId": "tooluse_fid_1", "name": "get_weather"}}
+        events.append(("contentBlockStart", {"contentBlockIndex": 1, "start": start}))
+        for piece in ('{"city":"Paris",', '"days":2}'):
+            delta = {"toolUse": {"input": piece}}
+            events.append(("contentBlockDelta", {"contentBlockIndex": 1, "delta": delta}))
+        events.append(("contentBlockStop", {"contentBlockIndex": 1}))
+        stop = "tool_use"
+    events.append(("messageStop", {"stopReason": stop}))
+    usage = {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12}
+    events.append(("metadata", {"usage": usage, "metrics": {"latencyMs": 41}}))
+    return events
+
+
+def _event_frame(event_type: str, payload: dict[str, Any]) -> bytes:
+    """One ``application/vnd.amazon.eventstream`` message, encoded by the harness itself."""
+    headers = b""
+    for name, value in (
+        (":event-type", event_type),
+        (":content-type", "application/json"),
+        (":message-type", "event"),
+    ):
+        key, text = name.encode(), value.encode()
+        headers += bytes([len(key)]) + key + b"\x07" + len(text).to_bytes(2, "big") + text
+    body = json.dumps(payload).encode()
+    prelude = (16 + len(headers) + len(body)).to_bytes(4, "big") + len(headers).to_bytes(4, "big")
+    message = prelude + zlib.crc32(prelude).to_bytes(4, "big") + headers + body
+    return message + zlib.crc32(message).to_bytes(4, "big")
 
 
 # ── harness-owned loopback servers ───────────────────────────────────────────
@@ -313,7 +402,7 @@ class FakeOllama:
                 owner.requests.hit()
                 capturing = owner.requests.phase.endswith(":capture")
                 prefix = "capture-answer" if capturing else CANARY
-                headers, body = owner.reply(sent, prefix)
+                headers, body = owner.route(self.path, sent, prefix)
                 self.send_response(200)
                 for name, value in headers.items():
                     self.send_header(name, value)
@@ -328,6 +417,9 @@ class FakeOllama:
         self.port: int = self._srv.server_address[1]
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._thread.start()
+
+    def route(self, path: str, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        return self.reply(sent, prefix)
 
     def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
         body = {
@@ -380,10 +472,23 @@ class FakeOpenAI(FakeOllama):
 
 
 class FakeBedrock(FakeOllama):
-    """Loopback ``bedrock-runtime`` ``Converse`` server (S18).
+    """Loopback ``bedrock-runtime`` ``Converse`` (S18) and ``ConverseStream`` (S19).
 
     To the prompt ``q1``: text plus one ``toolUse`` block. To any other prompt: the text only.
+    The stream has the text in three deltas and the tool input in two.
     """
+
+    def route(self, path: str, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        if not path.endswith("/converse-stream"):
+            return self.reply(sent, prefix)
+        prompt = json.loads(sent)["messages"][-1]["content"][0]["text"]
+        headers = {
+            "content-type": "application/vnd.amazon.eventstream",
+            "x-amzn-requestid": f"req-{prompt}",
+        }
+        return headers, b"".join(
+            _event_frame(name, payload) for name, payload in _s19_events(prefix, prompt)
+        )
 
     def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
         prompt = json.loads(sent)["messages"][-1]["content"][0]["text"]
@@ -769,7 +874,7 @@ class Harness:
                 pytest.skip(f"{scenario.sid} needs {exe!r} on PATH")
         if "mcp_stdio" in scenario.steps:
             pytest.importorskip("mcp")  # an optional extra; the report rejects the gap
-        if "bedrock_converse" in scenario.steps:
+        if any(step.startswith("bedrock_") for step in scenario.steps):
             pytest.importorskip("boto3")  # likewise
         base = self.root / (name or scenario.sid)
         for sub in ("work", "outside", "runs", "replays", "home"):
@@ -995,6 +1100,14 @@ SCENARIOS: dict[str, Scenario] = {
             "Bedrock Converse, text + toolUse then text",
             ("bedrock_converse",),
             surface="bedrock-runtime Converse (boto3)",
+        ),
+        # S19: two ConverseStream calls, every event written out. Registered 2026-12-18,
+        # PREREGISTRATION-bedrock-conversestream.md.
+        Scenario(
+            "S19",
+            "Bedrock ConverseStream, text + toolUse deltas then text",
+            ("bedrock_converse_stream",),
+            surface="bedrock-runtime ConverseStream (boto3)",
         ),
     )
 }

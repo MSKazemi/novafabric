@@ -413,15 +413,35 @@ def _force_live_stream(base_url: str, prompt: str) -> str:
     return "".join(json.loads(e[6:])["choices"][0]["delta"].get("content", "") for e in events)
 
 
-def _bedrock_converse(out: dict) -> None:
-    """Two ``Converse`` calls through boto3 to the harness's loopback server."""
+def _bedrock_client():  # type: ignore[no-untyped-def]
     import boto3
     from botocore.config import Config
 
-    client = boto3.client(
+    return boto3.client(
         "bedrock-runtime", region_name="eu-central-1",
         config=Config(retries={"total_max_attempts": 1}),
     )
+
+
+def _bedrock_converse_stream(out: dict) -> None:
+    """Two ``ConverseStream`` calls, every event written as botocore yields it."""
+    client = _bedrock_client()
+    calls = []
+    for i, prompt in enumerate(("q1", "q2")):
+        if _live_requested(i):
+            calls.append(_force_live_converse(prompt))
+            continue
+        reply = client.converse_stream(
+            modelId="fidelity.model-v1",
+            messages=[{"role": "user", "content": [{"text": prompt}]}],
+        )
+        calls.append(list(reply["stream"]))
+    out["bedrock_converse_stream"] = calls
+
+
+def _bedrock_converse(out: dict) -> None:
+    """Two ``Converse`` calls through boto3 to the harness's loopback server."""
+    client = _bedrock_client()
     calls = []
     for i, prompt in enumerate(("q1", "q2")):
         if _live_requested(i):
@@ -610,6 +630,8 @@ def main() -> int:
             _stream_helper(out)
         elif step == "bedrock_converse":
             _bedrock_converse(out)
+        elif step == "bedrock_converse_stream":
+            _bedrock_converse_stream(out)
         elif step == "tool":
             out["tool"] = lookup(21)
         elif step == "net":
