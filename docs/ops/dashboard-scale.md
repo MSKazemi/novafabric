@@ -89,7 +89,8 @@ client's copy of each body):
 of calls when both runs called the same tools in the same order: 5.1 s at 10,000, 19 s at 20,000,
 97 s at 40,000 (100,000 was not run; about 10 minutes by that growth). The engine now takes the
 equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
-tool sequences differ by even one call.
+tool sequences differ by even one call. On a shared server the comparison limits bound how large that case can
+be.
 
 **Server memory for one comparison, inside the shared-server default limits** (one request in its own process,
 the client keeping no body; both runs together; "emoji" means every text holds one, which makes
