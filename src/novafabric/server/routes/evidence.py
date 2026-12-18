@@ -22,6 +22,7 @@ from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
     require_path_segment,
+    resolve_inside,
     safe_child,
 )
 from novafabric.server.auth import AuthContext
@@ -255,7 +256,10 @@ def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, P
         raise BadRequestError("run_id is required")
     try:
         run_id = require_path_segment(raw, "run_id")
-        capsule_path = safe_child(capsule_dir, run_id, field="run_id")
+        # Resolved once here, so the builder and the seal check get a confined real path.
+        capsule_path = resolve_inside(
+            capsule_dir, safe_child(capsule_dir, run_id, field="run_id"), field="run_id"
+        )
         out_path = safe_child(_evidence_dir(), run_id, field="run_id", suffix=".zip")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
         raise BadRequestError(str(exc)) from exc

@@ -18,6 +18,10 @@ This module is the one place that turns such an id into a path:
   followed), and its real path must sit directly inside the real path of
   *base*. It raises :class:`PathEscapeError` otherwise. *base* itself is the
   caller's own directory and may be reached through a link.
+* :func:`resolve_inside` resolves a path once (every link and ``..`` followed)
+  and returns that real path only if it lies strictly inside the real path of
+  *base*. A route resolves an untrusted path with it before handing it on, so
+  everything downstream receives a path already confined to its root.
 
 The writers never write *through* a link or a hard link planted at the target
 name, because they write a fresh ``O_CREAT | O_EXCL | O_NOFOLLOW`` temporary
@@ -70,6 +74,7 @@ __all__ = [
     "fsync_tree",
     "is_safe_path_segment",
     "require_path_segment",
+    "resolve_inside",
     "safe_child",
     "write_private_file",
 ]
@@ -163,6 +168,25 @@ def safe_child(base: Path, name: object, *, field: str = "name", suffix: str = "
     if os.path.dirname(real_child) != real_base:
         raise PathEscapeError(f"{field} {segment!r} does not resolve inside {base}")
     return child
+
+
+def resolve_inside(base: Path, path: Path, *, field: str = "path") -> Path:
+    """The real path of *path*, only if it lies strictly inside the real path of *base*.
+
+    Every link and ``..`` in *path* is followed before the check, so a path that
+    leaves *base* through either is refused, as is *base* itself. *path* need not
+    exist. The returned path is the resolved one, so a caller that uses it reads
+    exactly what was checked.
+
+    Raises:
+        PathEscapeError: the real path of *path* is not inside the real path of *base*.
+    """
+    real_base = os.path.realpath(base)
+    prefix = real_base if real_base.endswith(os.sep) else real_base + os.sep
+    real = os.path.realpath(path)
+    if not real.startswith(prefix):
+        raise PathEscapeError(f"{field} does not resolve inside {base}")
+    return Path(real)
 
 
 def fsync_dir(directory: Path) -> None:

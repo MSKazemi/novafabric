@@ -20,6 +20,7 @@ from novafabric._safe_path import (
     atomic_write_bytes,
     is_safe_path_segment,
     require_path_segment,
+    resolve_inside,
     safe_child,
     write_private_file,
 )
@@ -116,6 +117,38 @@ def test_safe_child_allows_a_base_reached_through_a_link(tmp_path: Path) -> None
     link = tmp_path / "link"
     link.symlink_to(real, target_is_directory=True)
     assert safe_child(link, "run-a") == link / "run-a"
+
+
+def test_resolve_inside_returns_the_real_path_of_a_child(tmp_path: Path) -> None:
+    (tmp_path / "run-a").mkdir()
+    assert resolve_inside(tmp_path, tmp_path / "run-a") == (tmp_path / "run-a").resolve()
+    # The child need not exist; a base reached through a link resolves to its target.
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+    assert resolve_inside(link, link / "run-b") == real.resolve() / "run-b"
+
+
+def test_resolve_inside_refuses_every_path_that_leaves_the_base(tmp_path: Path) -> None:
+    base = tmp_path / "store"
+    base.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sibling = tmp_path / "store2"  # shares the base's name as a string prefix
+    sibling.mkdir()
+    (base / "escape").symlink_to(outside, target_is_directory=True)
+    for path in (
+        base / ".." / "outside",
+        base / "run" / ".." / ".." / "outside",
+        outside,
+        Path("/etc/passwd"),
+        sibling / "run",
+        base / "escape",
+        base,  # the base itself is not a child of it
+    ):
+        with pytest.raises(PathEscapeError):
+            resolve_inside(base, path)
 
 
 def _mode(path: Path) -> int:
