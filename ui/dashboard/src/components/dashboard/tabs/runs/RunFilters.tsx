@@ -16,6 +16,8 @@ export interface RunFiltersProps {
   visibleCount: number;
   totalApprox: number;
   liveConnected: boolean;
+  /** Why there are no live updates at all, shown in words; null when there are. */
+  liveNotice?: string | null;
   /**
    * Freshness of the streamed list ("live", "reconnecting…", "offline — showing
    * data from HH:MM"). When given it replaces the bare "live" dot.
@@ -49,6 +51,7 @@ export default function RunFilters({
   visibleCount,
   totalApprox,
   liveConnected,
+  liveNotice,
   liveTracker,
   listCap,
   onNavigate,
@@ -103,6 +106,9 @@ export default function RunFilters({
           <button onClick={refresh} className="text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)]">↻ refresh</button>
         </div>
       </div>
+      {liveNotice && (
+        <p className="text-2xs text-[var(--color-text)]" role="note">{liveNotice}</p>
+      )}
       {listCap?.capped && !filterActive && (
         <p className="text-2xs text-[var(--color-text-muted)]" role="note">
           Showing the latest {listCap.max.toLocaleString()} runs (display limit); older ones drop off as new runs arrive.

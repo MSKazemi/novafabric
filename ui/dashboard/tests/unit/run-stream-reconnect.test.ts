@@ -252,6 +252,26 @@ describe('openManagedRunStream stream tickets', () => {
     h.close();
   });
 
+  it.each([404, 405])(
+    'says live updates need a newer server when it has no ticket route (%i), until it has',
+    async (code) => {
+      let answer = code;
+      vi.stubGlobal('fetch', vi.fn(async () =>
+        new Response(JSON.stringify({ ticket: 't-1' }), { status: answer })));
+      const statuses: RunStreamStatus[] = [];
+      const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1 });
+      await flush();
+      expect(statuses.at(-1)).toMatchObject({ connected: false, unsupported: true, retryInMs: 1000 });
+      expect(FakeEventSource.instances).toHaveLength(0);
+
+      answer = 200; // the server was upgraded
+      await vi.advanceTimersByTimeAsync(RUN_STREAM_BACKOFF.baseMs);
+      last().open();
+      expect(statuses.at(-1)).toMatchObject({ connected: true, unsupported: false });
+      h.close();
+    },
+  );
+
   it('opens nothing for a ticket that arrives after close()', async () => {
     stubTickets();
     const h = openManagedRunStream(() => {});

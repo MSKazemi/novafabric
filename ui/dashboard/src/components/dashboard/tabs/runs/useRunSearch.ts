@@ -28,7 +28,7 @@
  * `LIVE_QUERY_SYNC_MS`, so the server alone decides what matches.
  */
 import { useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
-import { api, getConnection, openManagedRunStream, type RunStreamHandle } from '../../../../lib/api';
+import { api, getConnection, openManagedRunStream, LIVE_UPDATES_UNSUPPORTED, type RunStreamHandle } from '../../../../lib/api';
 import type { RunSummary } from '../../../../lib/api';
 import { withBearer } from '../../../../lib/bearer';
 import type { RunCostEntry, StatusFilter } from './types';
@@ -79,6 +79,8 @@ export interface RunSearchState {
   hasMore: boolean;
   loadingMore: boolean;
   liveConnected: boolean;
+  /** Why there are no live updates at all (an older server), else null. */
+  liveNotice: string | null;
   /** How current the list is (stream + reload state), for `FreshnessIndicator`. */
   liveTracker: LiveTracker;
   /** The list holds `listMax` runs: no further page is loaded, the oldest are dropped. */
@@ -122,6 +124,7 @@ export function useRunSearch({
   const [loadingMore, setLoadingMore] = useState(false);
   // SSE live indicator (B-3)
   const [liveConnected, setLiveConnected] = useState(false);
+  const [liveNotice, setLiveNotice] = useState<string | null>(null);
   const sseRef = useRef<RunStreamHandle | null>(null);
   const [liveTracker, dispatchLive] = useLiveTracker();
   const selectedRef = useRef(selectedRunId);
@@ -292,6 +295,7 @@ export function useRunSearch({
       },
       (connected, status) => {
         setLiveConnected(connected);
+        setLiveNotice(status?.unsupported ? LIVE_UPDATES_UNSUPPORTED : null);
         const reason = status?.refused ?? null;
         const refusedNow = reason !== null && reason !== streamRefused;
         streamRefused = reason;
@@ -353,7 +357,7 @@ export function useRunSearch({
     runs, setRuns, error, refusal, totalApprox,
     // At the cap there is no further page to load: the UI says "showing the latest N".
     hasMore: hasMore && !capped,
-    loadingMore, liveConnected, liveTracker, capped, listMax: LIVE_RUNS_MAX,
+    loadingMore, liveConnected, liveNotice, liveTracker, capped, listMax: LIVE_RUNS_MAX,
     costMap, refresh, loadMore,
   };
 }

@@ -65,3 +65,15 @@ test('a 503 on the stream handshake keeps the Runs list', async ({ page }) => {
   await expect(page.getByText('python job_1.py')).toBeVisible();
   await expect(page.getByText(/Access refused/)).toHaveCount(0);
 });
+
+test('a server without stream tickets is named, and the list stays', async ({ page }) => {
+  await seedToken(page);
+  await mockApi(page, {
+    '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
+    '/api/stream-ticket': { status: 405, body: { detail: 'Method Not Allowed' } },
+  });
+  await page.goto('/dashboard?tab=runs');
+
+  await expect(page.getByText('Live updates need server >= 0.114.0')).toBeVisible();
+  await expect(page.getByText('python job_1.py')).toBeVisible();
+});

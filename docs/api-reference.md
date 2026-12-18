@@ -98,6 +98,9 @@ stream when the token is no longer active. A revocation through
 `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0, at most 30). The server token has no record in
 the token store and lasts as long as the server does.
 
+A dashboard connected to a server without `POST /api/stream-ticket` (older than 0.114.0) shows
+"Live updates need server >= 0.114.0" on the Runs list; the list then changes only when reloaded.
+
 **Deprecated:** `?token=` on the four stream routes. It is accepted for one more release, and the
 server logs a warning the first time each route receives it.
 

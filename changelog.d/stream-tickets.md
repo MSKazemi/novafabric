@@ -8,3 +8,5 @@ section: Changed
   An open event stream re-checks its issued token every 15 s
   (`NOVA_SERVE_STREAM_RECHECK_SECONDS`, at most 30) and ends when the token is revoked. See the
   [API reference](docs/api-reference.md#live-streams-tickets-and-token-re-checks).
+  A newer dashboard connected to an older server says on the Runs list that live updates need
+  server >= 0.114.0.

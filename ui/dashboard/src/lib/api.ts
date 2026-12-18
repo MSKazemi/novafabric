@@ -1049,7 +1049,16 @@ export interface RunStreamStatus {
    * server refuses is one more audited denial). Optional: absent means not refused.
    */
   refused?: string | null;
+  /**
+   * The server has no stream-ticket route (HTTP 404 or 405), so it is older
+   * than this console and sends it no live updates. Retrying goes on, and a
+   * ticket or an open clears it. Optional: absent means false.
+   */
+  unsupported?: boolean;
 }
+
+/** What the run list shows while `unsupported`. */
+export const LIVE_UPDATES_UNSUPPORTED = 'Live updates need server >= 0.114.0';
 
 /** How long the refusal probe of a failed handshake may take (ms). */
 export const RUN_STREAM_PROBE_TIMEOUT_MS = 10_000;
@@ -1186,6 +1195,8 @@ export function openManagedRunStream(
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** The reason the last handshake was refused (HTTP 403); null otherwise. */
   let refused: string | null = null;
+  /** True while the server has no ticket route. */
+  let unsupported = false;
   /** The last reported state, so a late probe result can be re-reported as is. */
   let lastConnected = false;
   let lastRetryInMs: number | null = null;
@@ -1208,6 +1219,7 @@ export function openManagedRunStream(
     lastRetryInMs = retryInMs;
     onStatus?.(connected, {
       connected, reconnected, attempt, retryInMs, waitingForNetwork, waitingForVisible, refused,
+      unsupported,
     });
   };
 
@@ -1288,13 +1300,17 @@ export function openManagedRunStream(
         if (!settle()) return;
         hadFailure = true;
         attempt += 1;
-        if (err instanceof ServeApiError && err.status === 403) refused = err.message;
+        if (err instanceof ServeApiError) {
+          if (err.status === 403) refused = err.message;
+          if (err.status === 404 || err.status === 405) unsupported = true;
+        }
         scheduleRetry();
       },
     );
   }
 
   function openSource(id: number, ticket: string): void {
+    unsupported = false;
     const current = new EventSource(`${base}/api/runs/stream?ticket=${encodeURIComponent(ticket)}`);
     es = current;
     current.onopen = () => {
