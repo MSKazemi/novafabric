@@ -27,6 +27,7 @@ from _adverse_action_capsule import FIXTURES, PROMPT, SECRET, make_capsule, vali
 from _adverse_action_capsule import call as _call
 from _adverse_action_capsule import sha as _sha
 
+from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 from novafabric.compliance.export.finance import _sealed_read
 from novafabric.compliance.export.finance import adverse_action_collect as collect
 from novafabric.compliance.export.finance.adverse_action import (
@@ -450,10 +451,12 @@ def test_symlinks_are_never_followed(tmp_path: Path) -> None:
     cap = make_capsule(tmp_path, facet=valid_facet(), seal=False, bind=False)
     (cap / "inputs" / "link.txt").symlink_to(outside / "secret.txt")
     (cap / "inputs" / "linkdir").symlink_to(outside, target_is_directory=True)
-    (cap / ".seal").mkdir()
-    (cap / ".seal" / "manifest.dsse").symlink_to(outside / "secret.txt")
     facts = collect_capsule_facts(cap)
     assert facts.inputs == [] and facts.model_calls == [] and facts.seal_ref is None
+    (cap / ".seal").mkdir()
+    (cap / ".seal" / "manifest.dsse").symlink_to(outside / "secret.txt")
+    with pytest.raises(CapsuleSealInvalidError):  # a linked seal is a broken seal
+        collect_capsule_facts(cap)
 
 
 # ----------------------------------------------------------- sealed evidence that vanished (exit 2)
@@ -549,7 +552,7 @@ def test_oversize_model_calls_is_corrupt(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 def test_unsealed_fifo_or_absent_model_calls_stays_absent(tmp_path: Path) -> None:
-    cap = make_capsule(tmp_path, facet=valid_facet(), bind=False)
+    cap = make_capsule(tmp_path, facet=valid_facet(), seal=False, bind=False)
     assert collect_capsule_facts(cap).model_calls == []
     os.mkfifo(cap / "model-calls.jsonl")
     facts = collect_capsule_facts(cap)

@@ -380,18 +380,20 @@ class TestNIS2BrokenSeal:
     def test_the_seal_reason_is_named(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from novafabric.compliance.export import nis2
-        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.compliance.export import _seal_guard
+        from novafabric.trust.novaseal.capsule_verify import SealVerdict
 
         cap = self._capsule(tmp_path)
+        (cap / ".seal").mkdir()
 
-        def _broken(capsule_dir: Path) -> bool:
-            raise CapsuleSealInvalidError(capsule_dir, "evidence_edited")
+        def _broken(capsule_dir: Path, must_cover: object = ()) -> SealVerdict:
+            return SealVerdict("invalid", "evidence_edited")
 
-        monkeypatch.setattr(nis2, "seal_is_valid_or_refuse", _broken)
+        monkeypatch.setattr(_seal_guard, "_verdict", _broken)
         report = NIS2Exporter().build_nis2_report("INC-S4", cap, phase=2)
         by_field = {e.field_name: e for e in report.completeness_summary}
         assert "reason: evidence_edited" in by_field["actions_taken"].reason
+        assert (report.seal_status, report.seal_reason) == ("invalid", "evidence_edited")
 
 
 class TestNIS2LegacyEventFile:

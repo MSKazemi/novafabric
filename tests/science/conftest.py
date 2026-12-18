@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _seal_capsule import seal_in_place
 
 from novafabric.science import (
     ScienceNode,
@@ -70,9 +71,8 @@ def make_capsule(
         manifest.update(extra)
     (capsule_dir / "capsule.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False))
     (capsule_dir / "lineage.jsonl").write_text('{"event": "x"}\n')
-    seal = capsule_dir / ".seal"
-    seal.mkdir()
-    (seal / "root.json").write_text('{"root": "x"}\n')
+    # A genuine seal: a ``.seal`` that fails verification refuses every export.
+    seal_in_place(capsule_dir, root / ".seal-work")
     return capsule_dir
 
 

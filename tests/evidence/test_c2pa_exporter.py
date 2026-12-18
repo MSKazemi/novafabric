@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _seal_capsule import seal_in_place
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -99,10 +100,10 @@ class TestC2PAManifestExporterLibrary:
         manifest = next(iter(doc["manifests"].values()))
         assert "NovaFabric" in manifest["claim_generator"]
 
-    def test_seal_ref_added_when_seal_dir_present(self, capsule_dir: Path) -> None:
-        seal_dir = capsule_dir / ".seal"
-        seal_dir.mkdir()
-        (seal_dir / "merkle.json").write_text("{}")
+    def test_seal_ref_added_when_seal_dir_present(
+        self, capsule_dir: Path, tmp_path: Path
+    ) -> None:
+        seal_in_place(capsule_dir, tmp_path / "seal-work")
         doc = C2PAManifestExporter().build_manifest(capsule_dir)
         manifest = next(iter(doc["manifests"].values()))
         labels = [a["label"] for a in manifest["assertions"]]

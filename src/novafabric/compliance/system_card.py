@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 
 SYSTEM_CARD_PREDICATE_TYPE = "https://novafabric.io/system-card/v0"
@@ -55,6 +56,7 @@ class SystemCardError(ValueError):
 class SystemCardGenerator:
     """Assemble and seal a system/audit card from capsule + eval + lineage facts."""
 
+    @sealed_export()
     def build_card(self, capsule_dir: Path) -> dict[str, Any]:
         """Build the card dict from on-disk facts under *capsule_dir*.
 

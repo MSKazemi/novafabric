@@ -183,7 +183,10 @@ def verify_cmd(
                 "self-asserted signer (no --ca-bundle), a timestamp whose TSA is not "
                 "anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown "
                 "only by the proof the capsule carries or not checked, or "
-                "sealer_log=unverifiable-other-version. Listed as unanchored_claims."
+                "sealer_log=unverifiable-other-version; and exit 1 when the capsule "
+                "holds a file the seal does not cover. Listed as unanchored_claims. "
+                "On an export-manifest.json: exit 1 when a member holds anything "
+                "its seal does not cover."
             ),
         ),
     ] = False,
@@ -222,9 +225,14 @@ def verify_cmd(
     the retired v1 log is listed in previous_merkle_dbs
     (sealer_log=unverifiable-other-version; --strict fails on it).
 
+    Files the seal does not cover (added after sealing, including anything under
+    .seal/ that is not part of the seal) are listed and do not change the exit
+    code, unless --strict.
+
     --strict exits 1 unless every passing claim is anchored (see unanchored_claims
     in --json): signer CA-validated, timestamp absent or anchored, entry found in
-    the sealer's log.
+    the sealer's log. It also exits 1 on files-not-covered: a file the seal does
+    not cover, or a seal that names no files (made before evidence_digests).
 
     A capsule whose capture stopped part way (nova capture killed, or a write that
     failed with the disk full) prints "incomplete capsule" and exits 1: it has no
@@ -271,8 +279,10 @@ def verify_cmd(
       # ... and pin the key every attestation must be signed with
       nova verify --public-key signer.pub.pem path/to/evidence-bundle.zip
     """
+    export_manifest = capsule_dir.is_file() and _is_export_manifest(capsule_dir)
     for flag, given in (("--json", json_out), ("--strict", strict)):
-        if given and (
+        # --strict also reads an export manifest: it fails on what a member's seal omits.
+        if given and not (flag == "--strict" and export_manifest) and (
             check_redaction is not None
             or backend != "local"
             or capsule_dir.suffix == ".zip"
@@ -311,7 +321,7 @@ def verify_cmd(
 
     # Batch export manifest (ADR-0141): a JSON file, not a capsule directory.
     if capsule_dir.is_file() and _is_export_manifest(capsule_dir):
-        _verify_export_manifest_cli(capsule_dir, public_key=public_key, dest=dest)
+        _verify_export_manifest_cli(capsule_dir, public_key=public_key, dest=dest, strict=strict)
         return
 
     # Handle Sigstore backend path
@@ -570,7 +580,6 @@ def _verify_capsule_dir(
     # One verification path (audit H1): the trust radar, the dashboard Seal tab
     # and POST /api/runs/{id}/verify call the same function, so they can never
     # call a capsule valid that this command rejects.
-    from novafabric.trust.novaseal import unanchored_claims  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
     from novafabric.trust.novaseal.identity_trust import (  # noqa: PLC0415
         IDENTITY_TRUST_STATEMENTS,
@@ -681,7 +690,7 @@ def _verify_capsule_dir(
     console.print(str(result))
 
     overall_ok = report.valid
-    claims = unanchored_claims(result)
+    claims = report.strict_claims()
     if strict:
         _print_strict(claims)
     if json_out:
@@ -970,7 +979,7 @@ def _is_export_manifest(path: Path) -> bool:
 
 
 def _verify_export_manifest_cli(
-    manifest_path: Path, *, public_key: Path | None, dest: str | None
+    manifest_path: Path, *, public_key: Path | None, dest: str | None, strict: bool = False
 ) -> None:
     """Verify an export manifest offline: signature, batch digest, every member."""
     from novafabric.export_blob.service import VerifyStatus, verify_export_manifest
@@ -1003,9 +1012,18 @@ def _verify_export_manifest_cli(
     )
     for problem in report.problems:
         console.print(f"  [red]✗[/red] {escape(problem)}")
+    for note in report.notes:
+        console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
     console.print(f"\n[{color}]{report.status.value}[/{color}]")
     if report.status is not VerifyStatus.VALID:
+        raise typer.Exit(code=1)
+    if strict and report.notes:
+        console.print(
+            "[red]✗[/red] --strict: a member holds what its seal does not cover "
+            "(files-not-covered)",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1)
 
 
@@ -1061,14 +1079,27 @@ def _print_sealer_log(sealer_log: str) -> None:
 
 
 def _print_strict(claims: list[str]) -> None:
-    """Report the --strict verdict: the unanchored claims a pass would rest on."""
+    """Report the --strict verdict: the unanchored claims a pass would rest on,
+    and whether the capsule holds files the seal does not cover."""
+    from novafabric.trust.novaseal.capsule_verify import FILES_NOT_COVERED  # noqa: PLC0415
+
     if not claims:
-        console.print("  [green]✓[/green] Strict: every passing claim is anchored")
+        console.print(
+            "  [green]✓[/green] Strict: every passing claim is anchored and every file "
+            "is covered by the seal"
+        )
         return
-    console.print(
-        "  [red]✗[/red] Strict: [red]FAIL[/red] — passing checks rest on unanchored "
-        f"claims: {', '.join(claims)}"
-    )
+    unanchored = [c for c in claims if c != FILES_NOT_COVERED]
+    if unanchored:
+        console.print(
+            "  [red]✗[/red] Strict: [red]FAIL[/red] — passing checks rest on unanchored "
+            f"claims: {', '.join(unanchored)}"
+        )
+    if FILES_NOT_COVERED in claims:
+        console.print(
+            "  [red]✗[/red] Strict: [red]FAIL[/red] — the capsule holds files the seal "
+            f"does not cover ({FILES_NOT_COVERED})"
+        )
 
 
 def _print_log_inclusion(status: str, notes: list[str]) -> None:
@@ -1299,6 +1330,8 @@ def _verify_evidence_bundle(
     for err in signed.errors:
         console.print(f"    [red]✗[/red] {err}")
     _print_members(outcome)
+    for note in signed.seal_notes:
+        console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if public_key is not None:
         _print_check("Signer is the --public-key", not signed.signer_not_trusted)
     elif signed.signer_fingerprints:

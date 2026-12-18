@@ -23,6 +23,7 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.cli._markup import safe
+from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
 from novafabric.evidence.admissibility import (
     Custodian,
     admissibility_block,
@@ -132,6 +133,7 @@ def evidence_completeness_cmd(
         else:
             typer.echo(payload)
         return
+    seal_is_valid_or_refuse(capsule_dir)
     try:
         envelope = attest_completeness(capsule_dir, assertion, _load_signer(key))
     except CapsuleManifestMissingError as exc:
@@ -168,6 +170,9 @@ def evidence_bind_cmd(
       nova evidence bind 01HX... --profile gdpr --key ed25519.pem
     """
     capsule_dir = _resolve_capsule(capsule)
+    if key is not None:
+        # A signed statement is an export; the unsigned report carries the finding.
+        seal_is_valid_or_refuse(capsule_dir)
     try:
         bindings = build_bindings(capsule_dir, profile)
     except CapsuleEntryError as exc:
@@ -508,6 +513,7 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody path/to/capsule -o custody.json
     """
     capsule_dir = _resolve_capsule(capsule)
+    seal_is_valid_or_refuse(capsule_dir)
     custodian = None
     if custodian_id:
         custodian = Custodian(

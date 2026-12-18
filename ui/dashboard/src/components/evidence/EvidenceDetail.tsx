@@ -65,6 +65,7 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
     try {
       const r = await api.verifyEvidence(bundleId);
       const unsigned = r.unsigned_members ?? [];
+      const notes = r.seal_notes ?? [];
       if (!r.valid) {
         setVerify({
           status: 'fail',
@@ -76,6 +77,14 @@ export default function EvidenceDetailPanel({ bundleId, onBack }: Props) {
           status: 'warn',
           message: `Signed content verifies, but ${unsigned.length} member(s) are not covered by any signature (legacy bundle).`,
           details: unsigned,
+        });
+      } else if (notes.length > 0) {
+        setVerify({
+          status: 'warn',
+          message:
+            'Signed content verifies, but the capsule seal did not cover every file of the run.' +
+            (r.signer_trust === 'anchored' ? '' : ' The signer is not pinned.'),
+          details: notes,
         });
       } else if (r.signer_trust === 'anchored') {
         setVerify({

@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { useLocalMru } from './useLocalMru';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 
 // ---------- NIS2 export panel ----------
 
@@ -124,6 +125,7 @@ export default function NIS2Panel({ runIds }: { runIds: string[] }) {
 
       {result && current && madeFor && (
         <div className="space-y-2">
+          <SealStatusNotice source={result.report} />
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {madeFor.run}</p>
           <div className="flex items-center justify-between">
             <span className="text-[10px] text-[var(--color-text-faint)]">

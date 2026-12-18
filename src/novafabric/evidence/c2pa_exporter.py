@@ -45,6 +45,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric.compliance.export._seal_guard import sealed_export
 
 _CLAIM_GENERATOR = "NovaFabric"
 
@@ -153,6 +154,7 @@ class C2PAManifestExporter:
         """
         self._include_training_mining = include_training_mining
 
+    @sealed_export()
     def build_manifest(self, capsule_dir: Path) -> dict[str, Any]:
         """Build a C2PA manifest document from the capsule at *capsule_dir*.
 

@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Any
+
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 from .provenance import EvidenceSource, EvidenceSourceRef
 
@@ -55,6 +57,46 @@ POPULATION_NA = "not_applicable"
 VALID_POPULATION = frozenset({POPULATION_CAPSULE, POPULATION_OPERATOR, POPULATION_NA})
 
 
+class SealStatusFields(BaseModel):
+    """What a regulatory report says when its capsule's seal does not support it.
+
+    Both fields are absent from the serialized report for a sound or never-sealed
+    capsule. They are first, so they sit at the top of the document.
+    """
+
+    seal_status: str | None = Field(
+        default=None,
+        description="invalid | digest_mismatch | not_covered; absent when the seal is sound",
+    )
+    seal_reason: str | None = Field(default=None, description="Why, when seal_status is set")
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_seal_fields(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        for key in ("seal_status", "seal_reason"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
+
+class UnverifiedMarker(BaseModel):
+    """Marks one value of a report as unverifiable; absent otherwise."""
+
+    evidence_source: str | None = Field(
+        default=None,
+        description="'unverifiable' when the capsule's seal is broken; otherwise absent.",
+    )
+    reason: str | None = Field(default=None, description="Why, when evidence_source is set.")
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_marker(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        for key in ("evidence_source", "reason"):
+            if data.get(key) is None:
+                data.pop(key, None)
+        return data
+
+
 class AnnexIVElement(BaseModel):
     """A single EU AI Act Annex IV element.
 
@@ -92,7 +134,7 @@ class AnnexIVElement(BaseModel):
     )
 
 
-class AnnexIVDocument(BaseModel):
+class AnnexIVDocument(SealStatusFields):
     """A complete EU AI Act Annex IV technical documentation package.
 
     Covers all 15 mandatory elements per EU AI Act 2024/1689 Annex IV.
@@ -171,7 +213,7 @@ class CompletenessSummaryEntry(BaseModel):
     )
 
 
-class NIS2IncidentReport(BaseModel):
+class NIS2IncidentReport(SealStatusFields):
     """NIS2 incident report (cap-005), Phases 1-3.
 
     Fields requiring cap-006 (cross-session lineage) are marked ``missing``

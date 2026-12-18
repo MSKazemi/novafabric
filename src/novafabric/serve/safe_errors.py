@@ -48,13 +48,36 @@ def redacted_exception_text(exc: BaseException) -> str:
     return _redact(formatted.rstrip("\n"))
 
 
+def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        CapsuleSealInvalidError,
+    )
+
+    if not isinstance(exc, CapsuleSealInvalidError):
+        return
+    from fastapi import HTTPException  # noqa: PLC0415 — serve only
+
+    raise HTTPException(
+        status_code=409,
+        detail=(
+            f"{where} refused: capsule {exc.capsule_dir.name} carries a .seal that "
+            f"does not verify (reason: {exc.reason}). Run `nova verify` on the capsule to "
+            "list the problem; its files stay readable in the capsule directory."
+        ),
+    ) from exc
+
+
 def client_error_text(exc: BaseException, *, where: str) -> str:
     """Log *exc* under a fresh reference and return text that is safe for a caller.
 
     The exception's type, message and traceback are logged at ERROR, redacted.
     The returned text says *where* the failure happened and gives the reference;
     it never contains anything taken from *exc*.
+
+    A capsule whose seal does not verify is not a server failure: every export
+    refuses it, so this raises ``409`` with a fixed text naming the capsule only.
     """
+    _refuse_broken_seal(exc, where=where)
     ref = _reference()
     logger.error(
         "nova serve: %s failed [error ref %s]\n%s", where, ref, redacted_exception_text(exc)

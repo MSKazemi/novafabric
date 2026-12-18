@@ -71,6 +71,19 @@ describe('EvidenceDetail verify', () => {
     expect(screen.getByText('README.md')).toBeTruthy();
   });
 
+  it('is not a check mark when a signed run statement says its seal left files out', async () => {
+    const note = 'run r1: seal predates per-file digests; files not individually covered';
+    await verifyWith({ ...OK, seal_notes: [note] });
+    expect(await screen.findByText(/did not cover every file/)).toBeTruthy();
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(screen.queryByText(/operator-trusted key/)).toBeNull();
+  });
+
+  it('keeps the unpinned-signer warning next to a seal note', async () => {
+    await verifyWith({ ...OK, signer_trust: 'unanchored', seal_notes: ['run r1: note'] });
+    expect(await screen.findByText(/did not cover every file.*not pinned/)).toBeTruthy();
+  });
+
   it('fails with the server errors for an invalid bundle', async () => {
     await verifyWith({ ...OK, valid: false, errors: ['README.md: digest mismatch'] });
     expect(await screen.findByText(/Verification FAILED/)).toBeTruthy();

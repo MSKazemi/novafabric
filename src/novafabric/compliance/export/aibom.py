@@ -43,6 +43,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.compliance.export._seal_guard import sealed_export
 
 # ---------------------------------------------------------------------------
 # Models
@@ -97,6 +98,7 @@ class AIBOMExporter:
     No external SDK required — output is plain CycloneDX 1.7 JSON.
     """
 
+    @sealed_export()
     def build_aibom(
         self,
         capsule_dir: Path,

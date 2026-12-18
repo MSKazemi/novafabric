@@ -25,7 +25,9 @@ from novafabric._capsule_fs import (
 from novafabric.compliance.audit.engine import SEAL_UNBOUND_MESSAGE, seal_verdict_of_evidence
 from novafabric.compliance.audit.loader import load_profile
 from novafabric.compliance.audit.models import BLOCKING_FINDING_CODES, ControlProfile
+from novafabric.compliance.export._seal_guard import add_export_note
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
+from novafabric.trust.novaseal.capsule_verify import named_files, uncovered_files
 
 BINDING_PREDICATE_TYPE = "https://novafabric.io/criterion-binding/v0"
 
@@ -147,7 +149,17 @@ def build_bindings(
     Status mirrors ``ControlCoverage`` semantics: all evidence present →
     ``satisfied``; some → ``partial``; none → ``unsatisfied`` (with an empty
     ref list — the absence itself is the auditable claim).
+
+    A broken seal is reported as a ``seal_invalid`` finding, not refused: this is
+    an assessment. A file the seal does not cover (added or changed after sealing)
+    is never cited. Signing the result goes through the export seal gate.
     """
+    uncovered = uncovered_files(capsule_dir)
+    if uncovered:
+        add_export_note(
+            f"run {capsule_dir.resolve().name}: not cited, not covered by the seal "
+            f"{named_files(uncovered)}"
+        )
     resolved = (
         load_profile(profile) if isinstance(profile, str) else profile
     )
@@ -179,7 +191,7 @@ def build_bindings(
             if req.evidence_type == "pii_scan" and not _pii_manifest_parses(capsule_dir):
                 continue  # compliance-privacy-04: the PII manifest, parsed
             ref = _ref_for(capsule_dir, rel)
-            if ref is not None:
+            if ref is not None and rel not in uncovered:
                 refs.append(ref)
         if wanted and len(refs) == wanted:
             status: Literal["satisfied", "partial", "unsatisfied"] = "satisfied"

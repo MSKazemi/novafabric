@@ -9,16 +9,15 @@ today's labels. Operator-asserted elements are untouched either way.
 
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
 import pytest
 
-from novafabric.compliance.export import annex_iv
-from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+from novafabric.compliance.export import _seal_guard
 from novafabric.compliance.export.annex_iv import AnnexIVExporter
 from novafabric.compliance.export.models import AnnexIVDocument
 from novafabric.compliance.export.provenance import EvidenceSource, validate_marked
+from novafabric.trust.novaseal.capsule_verify import SealVerdict
 
 
 def _sources(doc: AnnexIVDocument) -> list[EvidenceSource | None]:
@@ -30,9 +29,7 @@ def test_an_unsealed_capsule_keeps_capsule_verified(minimal_capsule_dir: Path) -
     assert EvidenceSource.capsule_verified in _sources(doc)
 
 
-def test_a_broken_seal_leaves_no_element_capsule_verified(
-    minimal_capsule_dir: Path, caplog: pytest.LogCaptureFixture
-) -> None:
+def test_a_broken_seal_leaves_no_element_capsule_verified(minimal_capsule_dir: Path) -> None:
     baseline = AnnexIVExporter().build_annex_iv_document("DEP-1", minimal_capsule_dir)
     verified_ids = {
         e.element_id
@@ -42,16 +39,14 @@ def test_a_broken_seal_leaves_no_element_capsule_verified(
     assert verified_ids  # the fixture must exercise the demotion
 
     (minimal_capsule_dir / ".seal").write_text("not a seal directory")  # present, fails
-    with caplog.at_level(logging.WARNING, logger=annex_iv.__name__):
-        doc = AnnexIVExporter().build_annex_iv_document("DEP-1", minimal_capsule_dir)
+    doc = AnnexIVExporter().build_annex_iv_document("DEP-1", minimal_capsule_dir)
 
     by_id = {e.element_id: e for e in doc.elements}
     for elem_id in verified_ids:
         assert by_id[elem_id].evidence_source is EvidenceSource.unverifiable, elem_id
         assert by_id[elem_id].evidence_ref is None, elem_id
     assert EvidenceSource.capsule_verified not in _sources(doc)
-    assert "seal_not_a_directory" in caplog.text
-    assert str(minimal_capsule_dir.parent) not in caplog.text  # no absolute path logged
+    assert (doc.seal_status, doc.seal_reason) == ("invalid", "seal_not_a_directory")
     validate_marked(doc.completeness_summary())
 
 
@@ -67,15 +62,13 @@ def test_operator_elements_keep_their_label_under_a_broken_seal(
 
 
 def test_the_seal_guard_reason_is_what_is_reported(
-    minimal_capsule_dir: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+    minimal_capsule_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _broken(capsule_dir: Path) -> bool:
-        raise CapsuleSealInvalidError(capsule_dir, "evidence_edited")
+    def _broken(capsule_dir: Path, must_cover: object = ()) -> SealVerdict:
+        return SealVerdict("invalid", "evidence_edited")
 
-    monkeypatch.setattr(annex_iv, "seal_is_valid_or_refuse", _broken)
-    with caplog.at_level(logging.WARNING, logger=annex_iv.__name__):
-        doc = AnnexIVExporter().build_annex_iv_document("DEP-1", minimal_capsule_dir)
+    (minimal_capsule_dir / ".seal").mkdir()
+    monkeypatch.setattr(_seal_guard, "_verdict", _broken)
+    doc = AnnexIVExporter().build_annex_iv_document("DEP-1", minimal_capsule_dir)
     assert EvidenceSource.capsule_verified not in _sources(doc)
-    assert "reason=evidence_edited" in caplog.text
+    assert (doc.seal_status, doc.seal_reason) == ("invalid", "evidence_edited")
