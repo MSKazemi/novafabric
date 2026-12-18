@@ -346,20 +346,28 @@ def test_the_guard_catches_other_ways_to_skip(old_pattern: str) -> None:
 
 
 @pytest.mark.container
-def test_a_reaper_left_behind_by_a_failed_start_is_removed() -> None:
-    """Its fixed name would turn the retry into a name conflict."""
+def test_a_reaper_left_behind_by_a_failed_start_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its fixed name would turn the retry into a name conflict.
+
+    The test makes its own precondition, a process whose reaper never started, so it
+    runs in any order: an earlier container test leaves the real reaper on the class.
+    A session id of its own keeps the stale name, and the removal, away from that one.
+    """
     docker = pytest.importorskip("docker")
     pytest.importorskip("testcontainers")
     if not _docker_image.docker_daemon_answers():
         pytest.skip("docker daemon not reachable")
+    from testcontainers.core import labels
     from testcontainers.core.config import testcontainers_config
     from testcontainers.core.container import Reaper
-    from testcontainers.core.labels import SESSION_ID
 
-    if Reaper._instance is not None:
-        pytest.skip("opt-in only: a live reaper must not be removed")
+    for attribute in ("_instance", "_container", "_socket"):
+        monkeypatch.setattr(Reaper, attribute, None)
+    monkeypatch.setattr(labels, "SESSION_ID", str(uuid.uuid4()))
     client = docker.from_env()
-    name = f"testcontainers-ryuk-{SESSION_ID}"
+    name = f"testcontainers-ryuk-{labels.SESSION_ID}"
     client.images.pull(testcontainers_config.ryuk_image)
     stale = client.containers.create(testcontainers_config.ryuk_image, name=name,
                                      labels={"nf-test": uuid.uuid4().hex})
@@ -369,6 +377,20 @@ def test_a_reaper_left_behind_by_a_failed_start_is_removed() -> None:
     finally:
         with __import__("contextlib").suppress(Exception):
             stale.remove(force=True)
+
+
+def test_a_reaper_that_started_is_left_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Removing a live reaper would leave the session's containers unwatched."""
+    docker = pytest.importorskip("docker")
+    pytest.importorskip("testcontainers")
+    from testcontainers.core.container import Reaper
+
+    live, daemon_calls = object(), []
+    monkeypatch.setattr(Reaper, "_instance", live)
+    monkeypatch.setattr(docker, "from_env", lambda **_: daemon_calls.append(1))
+    _docker_image.drop_failed_reaper()
+    assert Reaper._instance is live
+    assert daemon_calls == []
 
 
 @pytest.mark.parametrize(("required", "code"), [("1", 4), ("", 0)])
