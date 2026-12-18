@@ -6377,6 +6377,10 @@ paths:
                 title: Response Api Incidents Transition Api Incidents  Incident Id  Transition Post
                 type: object
           description: Successful Response
+        '404':
+          description: No incident has this id.
+        '409':
+          description: The incident moved, or the move is not allowed from its state.
         '422':
           content:
             application/json:

@@ -151,7 +151,7 @@ test('keyboard only: an incident status change is previewed, confirmed once, and
     await expect(confirm).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('button', { name: '→ closed' })).toBeVisible();
-    expect(posts).toEqual(['/api/incidents/inc-001/transition {"to_status":"reported"}']);
+    expect(posts).toEqual(['/api/incidents/inc-001/transition {"to_status":"reported","from_status":"open"}']);
     await expect.poll(() => page.evaluate(() => document.activeElement !== document.body)).toBe(true);
     await expect(triage.or(page.getByRole('button', { name: '→ closed' })).and(page.locator(':focus'))).toHaveCount(1);
   }

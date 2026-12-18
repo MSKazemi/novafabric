@@ -43,7 +43,9 @@ describe('transitionPreview (pure)', () => {
     const p = transitionPreview(incident(), 'reported');
     expect(p.title).toBe('Mark incident reported?');
     expect(p.change).toBe('open → reported');
-    expect(p.request).toBe('POST /api/incidents/inc-1/transition {"to_status":"reported"}');
+    expect(p.request).toBe(
+      'POST /api/incidents/inc-1/transition {"to_status":"reported","from_status":"open"}',
+    );
     expect(p.command).toBe('nova incident export inc-1 --format aim');
     expect(p.commandNote).toMatch(/writes the report file/);
     expect(p.effect).toMatch(/nothing is sent/i);
@@ -96,7 +98,7 @@ describe('IncidentsTab transition confirm', () => {
   it('sends exactly one request on confirm', async () => {
     render(<IncidentsTab />);
     fireEvent.click(within(await openDialog()).getByRole('button', { name: 'Mark reported' }));
-    await waitFor(() => expect(incidentTransition).toHaveBeenCalledWith('inc-1', 'reported'));
+    await waitFor(() => expect(incidentTransition).toHaveBeenCalledWith('inc-1', 'reported', 'open'));
     expect(incidentTransition).toHaveBeenCalledTimes(1);
   });
 

@@ -81,7 +81,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
 
   // The list is read again after a refusal too: the row must show what the server holds.
   const transition = useMutation(
-    (id: string, to: string) => api.incidentTransition(id, to),
+    (id: string, to: string, from: string) => api.incidentTransition(id, to, from),
     { successMessage: 'Incident advanced', onSuccess: load, onError: load },
   );
   // #276: the change awaiting confirmation. The dialog is rendered outside the table, whose
@@ -103,7 +103,7 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   const confirmTransition = () => {
     if (!confirming) return;
     refocusRow.current = confirming.incident.id;
-    void transition.run(confirming.incident.id, confirming.to);
+    void transition.run(confirming.incident.id, confirming.to, confirming.incident.status);
     setConfirming(null);
   };
   const exportInc = useMutation(
