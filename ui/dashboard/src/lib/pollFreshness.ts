@@ -3,13 +3,13 @@
  * (which covers the pushed `/api/runs/stream` list).
  *
  * A polled panel is only current while its last refresh succeeded recently.
- * When a refresh fails, the browser goes offline, the user pauses
- * auto-refresh, or the tab was in the background (polling pauses there), the
- * panel keeps showing the last good data — and this module makes it say so:
+ * When a refresh fails, the user pauses auto-refresh, or the tab was in the
+ * background (polling pauses there), the panel keeps showing the last good
+ * data — and this module makes it say so:
  *
  *   live · loading… · refreshing… · paused — showing data from HH:MM ·
- *   update failed — showing data from HH:MM · offline — showing data from HH:MM ·
- *   not updated since HH:MM · access refused — nothing shown
+ *   update failed — showing data from HH:MM · not updated since HH:MM ·
+ *   access refused — nothing shown
  *
  * The one exception to "keep the last good data" is a refusal (HTTP 403): the
  * token may no longer read this panel, so what it showed is dropped, not kept.
