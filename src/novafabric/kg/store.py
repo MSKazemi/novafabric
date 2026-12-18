@@ -248,6 +248,16 @@ class KGStore:
         self._initialized = False
         self._metrics = metrics if metrics is not None else KGMetrics.process_default()
 
+    def close(self) -> None:
+        """Close the connection, then the database. Safe to call twice.
+
+        Never hold two open stores on one file in one process: Kuzu does not
+        support it and can end the process with a segmentation fault.
+        """
+        with self._write_lock:
+            self._conn.close()
+            self._db.close()
+
     # ------------------------------------------------------------------
     # Schema
     # ------------------------------------------------------------------

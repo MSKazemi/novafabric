@@ -1059,6 +1059,7 @@ def create_app(
 
         # Start KG auto-ingest background task.  The loop itself is a no-op
         # until the KG store is initialised, so it is always safe to launch.
+        _kg.start()
         _kg_task = asyncio.create_task(
             _kg_auto_ingest_loop(), name="nova-serve-kg-auto-ingest"
         )
@@ -1102,6 +1103,8 @@ def create_app(
                         _close()
                     except Exception:  # noqa: BLE001
                         pass
+            # A running KG worker finishes its capsule and closes the store.
+            await asyncio.to_thread(_kg.stop)
             _bg_tasks = [_kg_task, _cost_task]
             if _topo_task is not None:
                 _bg_tasks.append(_topo_task)
@@ -6774,51 +6777,61 @@ def create_app(
     _topology_cache_at: float | None = None
     _TOPOLOGY_CACHE_TTL = 30.0  # seconds
 
-    def _ingest_one_capsule_dir(
-        target: Path,
-        *,
-        store: Any,
-        pipeline: Any,
-    ) -> dict[str, int]:
-        """Ingest one capsule directory into *store* via *pipeline*.
+    # Kuzu is a native library: a damaged store ends the process that opens it.
+    # The server never does; every operation runs in a worker process.
+    from novafabric.kg.isolated import (  # noqa: PLC0415
+        IsolatedKG,
+        KGBusyError,
+        KGUnavailableError,
+    )
 
-        Returns a dict with keys ``ingested``, ``skipped``, ``written``. A
-        present but unreadable event file (a link, FIFO or directory) counts as
-        skipped, never as an empty stream that ingested cleanly. Re-ingesting a
-        capsule replaces its contribution (:mod:`novafabric.kg.capsule_ingest`).
+    _kg = IsolatedKG()
+    app.state.kg_worker = _kg
+    #: Capsules per worker process, so requests get a turn during a long ingest.
+    _KG_INGEST_BATCH = 200
+
+    async def _kg_call(op: str, args: dict[str, Any] | None = None) -> Any:
+        return await asyncio.to_thread(_kg.call, _kg_db_path(), op, args)
+
+    async def _kg_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+        # Both texts are written by the gateway; neither quotes an exception.
+        return JSONResponse(status_code=503, content={"detail": f"KG unavailable: {exc}"})
+
+    app.add_exception_handler(KGUnavailableError, _kg_unavailable)
+    app.add_exception_handler(KGBusyError, _kg_unavailable)
+
+    async def _kg_ingest_dirs(
+        dirs: list[Path],
+        tracker: Any,
+        outcomes: list[tuple[Path, dict[str, Any]]],
+    ) -> None:
+        """Ingest *dirs* in batches, appending one ``(dir, item)`` to *outcomes* each.
+
+        A batch is marked in *tracker* only after its worker closed the store
+        cleanly. A failed batch raises with the earlier outcomes kept.
         """
-        from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
-        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
-
-        del store  # the pipeline writes to it
-        # The seal, not a flag — and a seal that does not name the streams about to be
-        # read cannot vouch for them (a stream added after sealing, or a seal made
-        # before evidence digests), so it is not "valid" for this ingest.
-        verdict = capsule_seal_verdict(target, must_cover=capsule_event_files(target))
-        seal = seal_status_of(verdict)
-        result = ingest_capsule_dir(
-            pipeline, target,
-            novaseal_valid=seal == "valid",
-            seal_status=seal,
-            operation="nova serve",
-        )
-        if result.tampered:
-            # Ingested as unverified (like an unsealed capsule) but not silently: the
-            # seal exists and fails, which is evidence the capsule was edited.
-            logger.warning(
-                "KG ingest: %s carries a .seal that failed seal verification or does not "
-                "cover its event streams (a stream edited or added after sealing, a seal "
-                "made before evidence digests, or a damaged seal; reason: %s); ingested as "
-                "unverified",
-                target.name,
-                verdict.reason,
-            )
-        return {
-            "ingested": result.ingested,
-            "skipped": result.skipped + len(result.unreadable),
-            "written": result.written,
-            "tampered": int(result.tampered),
-        }
+        for start in range(0, max(len(dirs), 1), _KG_INGEST_BATCH):
+            batch = {str(d): d for d in dirs[start:start + _KG_INGEST_BATCH]}
+            reply = await _kg_call("ingest", {"dirs": list(batch)})
+            for item in reply["items"]:
+                cdir = batch[item["dir"]]
+                if "error" not in item:
+                    tracker.mark(str(cdir.resolve()))
+                    if item["result"]["tampered"]:
+                        # Ingested as unverified (like an unsealed capsule) but not
+                        # silently: the seal exists and fails, which is evidence the
+                        # capsule was edited.
+                        logger.warning(
+                            "KG ingest: %s carries a .seal that failed seal verification "
+                            "or does not cover its event streams (a stream edited or added "
+                            "after sealing, a seal made before evidence digests, or a "
+                            "damaged seal; reason: %s); ingested as unverified",
+                            cdir.name,
+                            item["result"]["seal_reason"],
+                        )
+                outcomes.append((cdir, item))
+            if reply["stopped"]:
+                break
 
     async def _kg_auto_ingest_loop() -> None:
         """Background asyncio task: auto-ingest new capsules into the KG.
@@ -6831,75 +6844,51 @@ def create_app(
           across serve restarts — see IngestTracker in kg/ingest_tracker.py).
         - Each failed ingest is logged as a warning; it does not stop other
           capsules from being processed.
+        - Ingests in a worker process. If that dies, or the store cannot be
+          opened, the knowledge graph is disabled and the server keeps serving.
         - Poll interval controlled by NOVA_KG_INGEST_INTERVAL env var (default 60s).
         - Uses asyncio.sleep so the event loop is never blocked.
         """
         while True:
             interval_seconds = float(os.environ.get("NOVA_KG_INGEST_INTERVAL", "60"))
             await asyncio.sleep(interval_seconds)
-            kg_path = _kg_db_path()
-            if not kg_path.exists():
-                # KG not yet initialised — nothing to do.
+            if _kg.disabled_reason is not None or not _kg_db_path().exists():
+                # Disabled (already logged) or not yet initialised.
                 continue
-            try:
-                from novafabric.kg.pipeline import KGIngestionPipeline  # noqa: PLC0415
-                from novafabric.kg.store import KGStore  # noqa: PLC0415
-            except ImportError:
-                # kuzu not installed — task becomes a quiet no-op.
-                continue
+            outcomes: list[tuple[Path, dict[str, Any]]] = []
             try:
                 tracker = _get_kg_ingest_tracker()
-                store = KGStore(str(kg_path))
-                store.init_schema()
-                pipeline = KGIngestionPipeline(store)
-                capsule_dirs = discover_capsule_dirs(capsule_dir)
-                newly_ingested: list[str] = []
-                for cdir in capsule_dirs:
-                    key = str(cdir.resolve())
-                    if tracker.contains(key):
-                        continue
-                    try:
-                        _fn = lambda d=cdir: _ingest_one_capsule_dir(  # noqa: E731
-                            d, store=store, pipeline=pipeline
-                        )
-                        result = await asyncio.get_event_loop().run_in_executor(
-                            None, _fn
-                        )
-                        tracker.mark(key)
-                        newly_ingested.append(cdir.name)
-                        if result["ingested"] > 0 or result["written"] > 0:
-                            logger.info(
-                                "KG auto-ingest: %s — ingested=%d skipped=%d written=%d",
-                                cdir.name,
-                                result["ingested"],
-                                result["skipped"],
-                                result["written"],
-                            )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(
-                            "KG auto-ingest: failed to ingest %s — %s", cdir.name, exc
-                        )
-                if newly_ingested:
-                    logger.debug(
-                        "KG auto-ingest tick complete: %d new capsule(s) processed",
-                        len(newly_ingested),
-                    )
+                pending = [
+                    cdir for cdir in discover_capsule_dirs(capsule_dir)
+                    if not tracker.contains(str(cdir.resolve()))
+                ]
+                if pending:
+                    await _kg_ingest_dirs(pending, tracker, outcomes)
+            except ImportError:
+                continue  # kuzu not installed — task becomes a quiet no-op
+            except KGUnavailableError:
+                pass  # logged once by the worker gateway
+            except KGBusyError as exc:
+                logger.debug("KG auto-ingest: skipped this tick: %s", exc)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("KG auto-ingest tick error: %s", exc)
+            for cdir, item in outcomes:
+                if "error" in item:
+                    logger.warning(
+                        "KG auto-ingest: failed to ingest %s — %s", cdir.name, item["error"]
+                    )
+                elif item["result"]["ingested"] > 0 or item["result"]["written"] > 0:
+                    logger.info(
+                        "KG auto-ingest: %s — ingested=%d skipped=%d written=%d",
+                        cdir.name,
+                        item["result"]["ingested"],
+                        item["result"]["skipped"],
+                        item["result"]["written"],
+                    )
 
     @app.get("/api/kg/status", dependencies=[Depends(verify_token)])
     async def kg_status_endpoint() -> dict[str, Any]:
         """Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067)."""
-        try:
-            from novafabric.kg.store import KGStore
-        except ImportError as exc:
-            raise HTTPException(
-                status_code=501,
-                detail=(
-                    "Capsule KG not available: install with `pip install "
-                    f"'novafabric[scale-kg]'` ({exc})"
-                ),
-            ) from exc
         path = _kg_db_path()
         if not path.exists():
             return {
@@ -6909,25 +6898,27 @@ def create_app(
                 "edge_count": 0,
                 "note": f"Run `nova kg init --path {path}` to create the store.",
             }
-        return _kg_status_public(KGStore(path).get_status())
+        try:
+            return _kg_status_public(await _kg_call("status"))
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=501,
+                detail=(
+                    "Capsule KG not available: install with `pip install "
+                    f"'novafabric[scale-kg]'` ({exc})"
+                ),
+            ) from exc
 
     @app.get("/api/kg/agents/{agent_id}/edges", dependencies=[Depends(verify_token)])
     async def kg_agent_edges_endpoint(agent_id: str) -> dict[str, Any]:
         """Return models, tools, and MCP servers called by an agent (DB-KG-1)."""
+        if not _kg_db_path().exists():
+            return {"agent_id": agent_id, "models": [], "tools": [], "mcp_servers": []}
         try:
-            from novafabric.kg.store import KGStore
+            edges = await _kg_call("agent_edges", {"agent_id": agent_id})
         except ImportError as exc:
             raise HTTPException(status_code=501, detail=str(exc)) from exc
-        path = _kg_db_path()
-        if not path.exists():
-            return {"agent_id": agent_id, "models": [], "tools": [], "mcp_servers": []}
-        store = KGStore(path)
-        return {
-            "agent_id": agent_id,
-            "models": store.query_agent_models(agent_id),
-            "tools": store.query_agent_tools(agent_id),
-            "mcp_servers": store.query_agent_mcp_servers(agent_id),
-        }
+        return {"agent_id": agent_id, **edges}
 
     # ---------- DB-CAP-1: Capture-level policy routes (v0.18.0) ----------
 
@@ -7682,26 +7673,24 @@ def create_app(
         """Initialise the KG schema (idempotent) — mirrors `nova kg init`."""
         kg_path = _kg_db_path()
         try:
-            from novafabric.kg.store import KGStore
+            await _kg_call("init")
         except ImportError as exc:
             return {
                 "ok": False, "db_path": str(kg_path),
                 "error": client_error_text(exc, where="KG init"),
                 "note": "Install novafabric[scale-kg] to enable KG.",
             }
-        try:
-            kg_path.parent.mkdir(parents=True, exist_ok=True)
-            store = KGStore(str(kg_path))
-            store.init_schema()
-            return {
-                "ok": True, "db_path": str(kg_path),
-                "note": "KG schema initialised (idempotent — safe to run again).",
-            }
+        except (KGUnavailableError, KGBusyError):
+            raise
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "db_path": str(kg_path),
                 "error": client_error_text(exc, where="KG init"), "note": "",
             }
+        return {
+            "ok": True, "db_path": str(kg_path),
+            "note": "KG schema initialised (idempotent — safe to run again).",
+        }
 
     @app.post("/api/kg/ingest", dependencies=[Depends(verify_token)])
     async def kg_ingest_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
@@ -7731,62 +7720,55 @@ def create_app(
         )
         kg_path = str(_kg_db_path())
         try:
-            from novafabric.kg.pipeline import KGIngestionPipeline
-            from novafabric.kg.store import KGStore
-        except ImportError as exc:
-            return {
-                "ok": False, "error": client_error_text(exc, where="KG ingest"),
-                "note": "Install novafabric[scale-kg] to enable KG.",
-            }
-        try:
-            from novafabric.kg.capsule_ingest import (
-                capsule_event_files,
-                ingest_capsule_dir,
-            )
-
-            store = KGStore(kg_path)
-            store.init_schema()
-            pipeline = KGIngestionPipeline(store)
-            if not capsule_event_files(target):
+            result = await _kg_call("ingest_capsule", {
+                "dir": str(target),
+                "novaseal_valid": novaseal_verified,
+                "seal_status": seal_status,
+            })
+            if result["no_events"]:
                 return {
                     "ok": False, "ingested": 0, "written": 0,
                     "error": "No events file found (expected model-calls.jsonl, "
                     "tool-calls.jsonl or events.jsonl)",
                     "note": "",
                 }
-            result = ingest_capsule_dir(
-                pipeline, target, novaseal_valid=novaseal_verified,
-                seal_status=seal_status, operation="nova serve",
-            )
-            if result.unreadable and len(result.unreadable) == len(result.files):
+            unreadable = result["unreadable"]
+            if unreadable and len(unreadable) == len(result["files"]):
                 # Present but every one a link, FIFO or directory: an error, never
                 # an empty stream that ingested cleanly.
                 return {
                     "ok": False, "ingested": 0, "written": 0,
-                    "error": f"{', '.join(result.unreadable)} unreadable (a link, FIFO "
+                    "error": f"{', '.join(unreadable)} unreadable (a link, FIFO "
                     "or directory); nothing was ingested",
                     "note": "",
                 }
             notes = [flag_note] if flag_note else []
-            if result.tampered:
+            if result["tampered"]:
                 notes.append(
                     "the capsule carries a .seal that failed seal verification or does "
                     "not cover its event streams (a stream edited or added after sealing, "
                     "a seal made before evidence digests, or a damaged seal): ingested as "
                     "unverified, which is not the same as a capsule that was never sealed"
                 )
-            if result.unreadable:
-                notes.append(f"not read: {', '.join(result.unreadable)}")
+            if unreadable:
+                notes.append(f"not read: {', '.join(unreadable)}")
             return {
-                "ok": True, "ingested": result.ingested,
-                "skipped": result.skipped + len(result.unreadable),
-                "written": result.written,
+                "ok": True, "ingested": result["ingested"],
+                "skipped": result["skipped"] + len(unreadable),
+                "written": result["written"],
                 "novaseal_verified": novaseal_verified,
-                "seal_status": seal_status, "tampered": result.tampered,
+                "seal_status": seal_status, "tampered": result["tampered"],
                 "seal_reason": seal_verdict.reason,
                 "capsule_path": capsule_path_str, "kg_path": kg_path,
                 "note": "; ".join(notes),
             }
+        except ImportError as exc:
+            return {
+                "ok": False, "error": client_error_text(exc, where="KG ingest"),
+                "note": "Install novafabric[scale-kg] to enable KG.",
+            }
+        except (KGUnavailableError, KGBusyError):
+            raise
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "ingested": 0, "written": 0,
@@ -7948,51 +7930,44 @@ def create_app(
         # by ingestable event files — a strict superset of the manifest scan.
         dirs = discover_ingestable_dirs(base)
 
+        tracker = _get_kg_ingest_tracker()
+        pending = [d for d in dirs if not tracker.contains(str(d.resolve()))]
+        outcomes: list[tuple[Path, dict[str, Any]]] = []
+        failure: dict[str, str] = {}
         try:
-            from novafabric.kg.pipeline import KGIngestionPipeline  # noqa: PLC0415
-            from novafabric.kg.store import KGStore  # noqa: PLC0415
-
-            tracker = _get_kg_ingest_tracker()
-            store = KGStore(kg_path)
-            store.init_schema()
-            pipeline = KGIngestionPipeline(store)
+            await _kg_ingest_dirs(pending, tracker, outcomes)
         except ImportError as exc:
-            return {
-                "ok": False,
+            failure = {
                 "error": client_error_text(exc, where="KG ingest-all"),
                 "note": "Install novafabric[scale-kg] to enable KG.",
-                "total": len(dirs),
-                "newly_ingested": 0,
-                "skipped": len(dirs),
-                "failed": 0,
             }
+        except (KGUnavailableError, KGBusyError):
+            raise
+        except Exception as exc:  # noqa: BLE001
+            failure = {"error": client_error_text(exc, where="KG ingest-all")}
 
+        newly_ingested, skipped, failed = 0, len(dirs) - len(pending), 0
         tampered: list[str] = []
-
-        def _ingest_dirs() -> tuple[int, int, int]:
-            newly, skip, fail = 0, 0, 0
-            for cdir in dirs:
-                key = str(cdir.resolve())
-                if tracker.contains(key):
-                    skip += 1
-                    continue
-                try:
-                    result = _ingest_one_capsule_dir(cdir, store=store, pipeline=pipeline)
-                    tracker.mark(key)
-                    if result.get("tampered"):
-                        tampered.append(cdir.name)
-                    if result["ingested"] > 0 or result["written"] > 0:
-                        newly += 1
-                    else:
-                        skip += 1
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("kg ingest-all: failed %s — %s", cdir.name, exc)
-                    fail += 1
-            return newly, skip, fail
-
-        # Off the event loop: reading and writing every capsule blocked every other
-        # request for the whole run (review serve-09).
-        newly_ingested, skipped, failed = await asyncio.to_thread(_ingest_dirs)
+        for cdir, item in outcomes:
+            if "error" in item:
+                logger.warning("kg ingest-all: failed %s — %s", cdir.name, item["error"])
+                failed += 1
+                continue
+            if item["result"]["tampered"]:
+                tampered.append(cdir.name)
+            if item["result"]["ingested"] > 0 or item["result"]["written"] > 0:
+                newly_ingested += 1
+            else:
+                skipped += 1
+        if failure:
+            return {
+                "ok": False,
+                **failure,
+                "total": len(dirs),
+                "newly_ingested": newly_ingested,
+                "skipped": len(dirs) - newly_ingested - failed,
+                "failed": failed,
+            }
 
         return {
             "ok": True,
@@ -8012,14 +7987,6 @@ def create_app(
     @app.get("/v1/kg/status", dependencies=[Depends(verify_token)])
     async def v1_kg_status_endpoint() -> dict[str, Any]:
         """KG store health check (Tier 2+ aware).  Alias of /api/kg/status."""
-        try:
-            from novafabric.kg.store import KGStore  # noqa: PLC0415
-        except ImportError as exc:
-            return {
-                "ok": False,
-                "error": client_error_text(exc, where="KG status"),
-                "note": "Install `novafabric[scale-kg]` to enable KG.",
-            }
         path = _kg_db_path()
         if not path.exists():
             return {
@@ -8028,9 +7995,9 @@ def create_app(
                 "note": f"Run `nova kg init --path {path}` to create the store.",
             }
         try:
-            store = KGStore(db_path=path)
-            status = store.get_status()
-            return {"ok": True, **_kg_status_public(status)}
+            return {"ok": True, **_kg_status_public(await _kg_call("status"))}
+        except (KGUnavailableError, KGBusyError):
+            raise
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="KG status")}
 
@@ -8039,23 +8006,22 @@ def create_app(
         agent_id: str,
     ) -> dict[str, Any]:
         """Query models and tools for an agent.  Mirrors `nova kg query`."""
-        try:
-            from novafabric.kg.store import KGStore  # noqa: PLC0415
-        except ImportError as exc:
-            return {"ok": False, "error": client_error_text(exc, where="KG query")}
         path = _kg_db_path()
         if not path.exists():
             return {"ok": False, "agent_id": agent_id, "models": [], "tools": []}
         try:
-            store = KGStore(db_path=path)
-            models = store.query_agent_models(agent_id)
-            tools = store.query_agent_tools(agent_id)
-            return {"ok": True, "agent_id": agent_id, "models": models, "tools": tools}
+            edges = await _kg_call("agent_edges", {"agent_id": agent_id})
+        except (KGUnavailableError, KGBusyError):
+            raise
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "agent_id": agent_id,
                 "error": client_error_text(exc, where="KG query"),
             }
+        return {
+            "ok": True, "agent_id": agent_id,
+            "models": edges["models"], "tools": edges["tools"],
+        }
 
     @app.get("/api/kg/topology", dependencies=[Depends(verify_token)])
     async def kg_topology_endpoint(
@@ -8082,38 +8048,33 @@ def create_app(
         ):
             return conditional_json(request, _topology_cache_data, max_age=30)
         payload: dict[str, Any]
-        try:
-            from novafabric.kg.store import KGStore  # noqa: PLC0415
-
-            path = _kg_db_path()
-            if not path.exists():
-                payload = {
-                    "ok": False,
-                    "note": f"KG not initialised — run `nova kg init` (expected at {path})",
-                    "nodes": [],
-                    "edges": [],
-                    "node_counts": {},
-                    "edge_counts": {},
-                }
-            else:
-                def _load_graph() -> dict[str, Any]:
-                    # KuzuDB graph serialisation off the event loop (B4).
-                    store = KGStore(db_path=path)
-                    return store.get_topology_graph(
-                        max_nodes=max_nodes, max_edges=max_edges
-                    )
-
-                graph = await asyncio.to_thread(_load_graph)
+        path = _kg_db_path()
+        if not path.exists():
+            payload = {
+                "ok": False,
+                "note": f"KG not initialised — run `nova kg init` (expected at {path})",
+                "nodes": [],
+                "edges": [],
+                "node_counts": {},
+                "edge_counts": {},
+            }
+        else:
+            try:
+                graph = await _kg_call(
+                    "topology", {"max_nodes": max_nodes, "max_edges": max_edges}
+                )
                 payload = {"ok": True, **graph}
                 _topology_cache_data = payload
                 _topology_cache_at = time.monotonic()
-        except ImportError as exc:
-            payload = {"ok": False, "error": client_error_text(exc, where="KG topology")}
-        except Exception as exc:  # noqa: BLE001
-            payload = {
-                "ok": False, "error": client_error_text(exc, where="KG topology"),
-                "nodes": [], "edges": [], "node_counts": {}, "edge_counts": {},
-            }
+            except ImportError as exc:
+                payload = {"ok": False, "error": client_error_text(exc, where="KG topology")}
+            except (KGUnavailableError, KGBusyError):
+                raise
+            except Exception as exc:  # noqa: BLE001
+                payload = {
+                    "ok": False, "error": client_error_text(exc, where="KG topology"),
+                    "nodes": [], "edges": [], "node_counts": {}, "edge_counts": {},
+                }
         return conditional_json(request, payload, max_age=30)
 
     @app.get("/v1/kg/audit", dependencies=[Depends(verify_token)])
@@ -8123,10 +8084,6 @@ def create_app(
         Mirrors `nova kg audit`.  Returns 200 regardless of issue count —
         callers should check the ``issues`` field in the response body.
         """
-        try:
-            from novafabric.kg.store import KGStore  # noqa: PLC0415
-        except ImportError as exc:
-            return {"ok": False, "error": client_error_text(exc, where="KG audit")}
         path = _kg_db_path()
         if not path.exists():
             return {
@@ -8135,9 +8092,9 @@ def create_app(
                 "note": f"Run `nova kg init --path {path}` to create the store.",
             }
         try:
-            store = KGStore(db_path=path)
-            audit = store.get_audit()
-            return {"ok": True, **audit}
+            return {"ok": True, **await _kg_call("audit")}
+        except (KGUnavailableError, KGBusyError):
+            raise
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="KG audit")}
 
@@ -8596,9 +8553,7 @@ def create_app(
             })
         else:
             try:
-                from novafabric.kg.store import KGStore
-                kg = KGStore(db_path=kg_path)
-                status = kg.get_status()
+                status = await _kg_call("status")
                 store_health = status.get("store_health", "unknown")
                 edge_count_kg = status.get("edge_count", 0)
                 checks.append({
