@@ -207,11 +207,13 @@ class Node:
             conn.close()
 
     def start_hub(self) -> None:
+        connected = "Leafnode connection created"
+        # Counted before the start: the leaf may reconnect before the hub says it is
+        # ready, and the log keeps the lines of the earlier runs.
+        before = self.docker.logs(self.hub).count(connected)
         _docker("start", self.hub)
         self.docker.wait_for(self.hub, "Server is ready")
         deadline = time.monotonic() + 30
-        connected = "Leafnode connection created"
-        before = self.docker.logs(self.hub).count(connected)
         while time.monotonic() < deadline:
             if self.docker.logs(self.hub).count(connected) > before:
                 time.sleep(0.5)  # the stream's interest follows the connection
