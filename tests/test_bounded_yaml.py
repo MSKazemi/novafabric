@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,9 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import MAX_DEPTH, YamlLimitError, safe_load
+
+SRC = Path(__file__).resolve().parents[1] / "src" / "novafabric"
+
 
 def _aliased(levels: int, width: int = 10) -> str:
     """A short document whose aliases stand for ``width ** levels`` scalars."""
@@ -113,3 +117,27 @@ def test_a_refusal_is_logged(caplog: pytest.LogCaptureFixture) -> None:
     with pytest.raises(YamlLimitError):
         safe_load("a: &a [*a]\n")
     assert [r.getMessage() for r in caplog.records] == ["yaml_document_refused"]
+
+
+# ── every reader uses it ─────────────────────────────────────────────────────
+
+
+def test_no_module_calls_pyyaml_loading_directly() -> None:
+    banned = {"safe_load", "safe_load_all", "load", "load_all", "full_load", "unsafe_load"}
+    found = []
+    for path in SRC.rglob("*.py"):
+        if path.name == "_bounded_yaml.py":
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if (
+                isinstance(node, ast.Attribute)
+                and isinstance(node.value, ast.Name)
+                and node.value.id in {"yaml", "_yaml", "_y"}
+                and node.attr in banned
+                # spec/validator.py passes its BoundedSafeLoader subclass
+                and not (path.name == "validator.py" and node.attr == "load")
+            ):
+                found.append(f"{path.relative_to(SRC)}:{node.lineno} yaml.{node.attr}")
+            if isinstance(node, ast.ImportFrom) and node.module == "yaml":
+                found.append(f"{path.relative_to(SRC)}:{node.lineno} from yaml import")
+    assert found == []
