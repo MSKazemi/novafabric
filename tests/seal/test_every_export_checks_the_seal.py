@@ -13,9 +13,15 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient
+
 from novafabric.cli.main import app
+from novafabric.serve.app import create_app
 
 from .test_uncovered_evidence import (  # noqa: F401 — _isolated is an autouse fixture
+    TOKEN,
     _captured,
     _isolated,
     _key,
@@ -135,3 +141,42 @@ def test_the_same_command_exports_an_unchanged_capsule(name: str, tmp_path: Path
         assert "science_provenance" in output and "seal" not in output.lower(), output[-600:]
     else:
         assert code == 0, output[-600:]
+
+
+#: (method, path, body) of each HTTP route that exports from a capsule; "{id}" is the run.
+ROUTES: tuple[tuple[str, str, dict[str, object] | None], ...] = (
+    ("GET", "/api/compliance/annex-iv?run_id={id}&deployment_id=d1", None),
+    ("GET", "/api/compliance/nis2?run_id={id}&incident_id=i1", None),
+    ("POST", "/api/compliance/euaiact/export", {}),
+    ("POST", "/api/compliance/export/rocrate", {"run_id": "{id}"}),
+    ("POST", "/api/lineage/export-prov", {"run_id": "{id}"}),
+    ("POST", "/api/compliance/export/c2pa", {"run_id": "{id}"}),
+    ("POST", "/api/compliance/export/aibom", {"run_id": "{id}"}),
+    ("POST", "/api/compliance/export/hipaa-proof", {"run_id": "{id}"}),
+    ("POST", "/api/aibom/generate", {"run_id": "{id}"}),
+    ("POST", "/api/evidence/{id}/bind", {}),
+    ("POST", "/api/runs/{id}/export-system-card", None),
+)
+
+
+@pytest.mark.parametrize(("method", "path", "body"), ROUTES, ids=[r[1].split("?")[0] for r in ROUTES])
+def test_no_route_exports_from_an_edited_capsule(
+    method: str, path: str, body: dict[str, object] | None, tmp_path: Path
+) -> None:
+    capsule = _sealed(tmp_path)
+    proof = capsule / "redaction-proof.json"
+    proof.write_text(json.dumps(json.loads(proof.read_text()) | {"edited_after_seal": True}))
+    app_ = create_app(token=TOKEN, capsule_dir=capsule.parent, db_path=tmp_path / "r.db")
+    client = TestClient(app_, raise_server_exceptions=False)
+    sent = None if body is None else {k: str(v).replace("{id}", capsule.name) for k, v in body.items()}
+
+    response = client.request(
+        method,
+        path.replace("{id}", capsule.name),
+        json=sent,
+        headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"},
+    )
+
+    assert response.status_code == 409, f"{response.status_code} {response.text[:300]}"
+    assert "seal" in response.json()["detail"]
+    assert str(tmp_path) not in response.text
