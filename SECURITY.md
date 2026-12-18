@@ -94,8 +94,9 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 - **Users an older server deleted over SCIM are now blocked.** `nova server` of 0.114.0 writes the
   missing tombstones from the `user.delete` audit events each time it starts. Where a delete's audit
   event is not in the registry, revoke that user's API keys and offline tokens yourself.
-- **Air-gap bundle verification** refuses data after the archive end, damaged headers and keys inside
-  larger members. Verify with a verifier you obtained independently of the bundle.
+- **Air-gap bundle verification** refuses data after the archive end and damaged headers. Verify with a
+  verifier you obtained independently of the bundle. The bundle builder refuses a member that carries the
+  signing key, also inside a larger file; verification does not search an existing bundle for keys.
 - **Further security-relevant fixes** are listed in the CHANGELOG `[0.114.0]` section and the
   [release note](docs/releases/v0.114.0.md). Their advisories are published under
   [GitHub security advisories](https://github.com/MSKazemi/novafabric/security/advisories) after the

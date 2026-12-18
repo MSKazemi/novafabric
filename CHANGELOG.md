@@ -313,8 +313,8 @@ are blocked. Some of these change behaviour: see the
   the inherited constraints of the partitioned `runs` table, so a rollback to a backup
   was impossible. The restore now drops the schemas the dump's objects live in and
   replays the dump, all in one `psql --single-transaction` script that rolls back on
-  any error; `public` gets back its owner, grants and comment. It needs `psql` on
-  `PATH` at PostgreSQL 17.6, 16.10, 15.14, 14.19, 13.22 or later, whose script output
+  any error; `public` gets back its owner, grants and comment. It needs `psql` and
+  `pg_restore` on `PATH` at PostgreSQL 17.6, 16.10, 15.14, 14.19, 13.22 or later, whose script output
   opens with `\restrict` so psql runs no backslash command a crafted dump might carry;
   a script without it, or with any other backslash command outside `COPY` data, is
   refused. These checks, and the refusal of a schema that holds an extension, run in
@@ -440,8 +440,7 @@ are blocked. Some of these change behaviour: see the
   export routes. `nova session export --help` named a `nova evidence export` command that does not
   exist, `nova db upgrade --help` a `nova backup --profile` form without `create`, and
   `nova eval import-inspect --help` did not say that free-text fields are named, not copied. The
-  dashboard's generated command list gains `export-evidence --require-seal` (bundled at its next
-  rebuild).
+  dashboard's generated command list gains `export-evidence --require-seal`.
 
 - **Spool forwarder: a spooled event is deleted only on the acknowledgement of its own publish.**
   Up to v0.113.0 the forwarder took the reply subject from the NATS Go client, and it accepted any
@@ -547,7 +546,7 @@ are blocked. Some of these change behaviour: see the
   and group events are not touched. This cannot recover a delete whose audit event is not in the registry:
   revoke those subjects' API keys and offline tokens by hand.
 
-- Air-gap bundle verification refuses data after the archive end, damaged headers and keys inside larger members; the install guide verifies with an independently obtained verifier.
+- Air-gap bundle verification refuses data after the archive end and damaged headers; the bundle builder refuses a member that carries the signing key, also inside a larger file; the install guide verifies with an independently obtained verifier.
 
 ## [0.113.0] - 2026-12-18
 
