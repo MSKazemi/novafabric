@@ -106,3 +106,15 @@ def test_verify_reports_a_removed_seal_with_no_record(tmp_path: Path) -> None:
     assert data["kept_seals"] == [".seal.unsealed-20261218T050000Z"]
     assert data["unseal"] is None
     assert "does not explain" in data["message"]
+
+
+def test_verify_never_calls_a_dangling_seal_link_unsealed(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, sealed=False)
+    (cap / ".seal").symlink_to("nowhere")
+    app = create_app(
+        token=TOKEN, capsule_dir=cap.parent, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with TestClient(app) as client:
+        response = client.post("/api/runs/run-1/verify", headers=HEADERS)
+    assert response.status_code == 403, response.text
+    assert "symlink" in response.json()["detail"]

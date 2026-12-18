@@ -9,6 +9,7 @@ unsealed.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import os
@@ -493,3 +494,154 @@ def test_an_evidence_bundle_carries_the_record_and_the_old_seal(
     assert not any("/.seal/" in n for n in names), names
     result = runner.invoke(app, ["verify", str(bundle)])
     assert result.exit_code == 0, result.output
+
+
+def _fail_after_the_rename(monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    """Make one step that follows the rename of ``.seal/`` fail."""
+    real_write = _unseal._write_record
+    real_replace = _unseal.replace_capsule_file
+    records = []
+
+    def on_record(*args: object) -> None:
+        records.append(args)
+        if len(records) == 2:
+            raise OSError(28, "No space left on device")
+        real_write(*args)  # type: ignore[arg-type]
+
+    def on_block(root: Path, rel: str, data: bytes, **kwargs: object) -> None:
+        if rel.endswith("evidence_digests.removed.yaml"):
+            raise OSError(28, "No space left on device")
+        real_replace(root, rel, data, **kwargs)  # type: ignore[arg-type]
+
+    def on_manifest(*_args: object, **_kwargs: object) -> None:
+        raise ManifestWriteError("cannot write capsule.yaml: OSError")
+
+    if step == "keep-the-block":
+        monkeypatch.setattr(_unseal, "replace_capsule_file", on_block)
+    elif step == "rewrite-the-manifest":
+        monkeypatch.setattr(_unseal, "write_capsule_manifest", on_manifest)
+    else:
+        monkeypatch.setattr(_unseal, "_write_record", on_record)
+
+
+@pytest.mark.parametrize(
+    "args", [[], ["--clear-unsafe-skips"]], ids=["rescan", "metadata-only"]
+)
+@pytest.mark.parametrize("step", ["keep-the-block", "rewrite-the-manifest", "record"])
+def test_running_redact_again_finishes_a_partial_unseal(
+    cap: Path, monkeypatch: pytest.MonkeyPatch, step: str, args: list[str]
+) -> None:
+    sealed_manifest = (cap / "capsule.yaml").read_bytes()
+    with monkeypatch.context() as broken:
+        _fail_after_the_rename(broken, step)
+        first = _force(cap)
+    assert first.exit_code == 2, first.output
+    assert "Run `nova redact` again" in " ".join(first.output.split())
+
+    result = runner.invoke(app, ["redact", str(cap), *args])
+
+    assert result.exit_code == 0, result.output
+    assert "evidence_digests" not in yaml.safe_load((cap / "capsule.yaml").read_text())
+    [kept] = _kept_dirs(cap)
+    [event] = json.loads((cap / "unseal-record.json").read_text())["events"]
+    pointer = f"{kept.name}/evidence_digests.removed.yaml"
+    assert event["evidence_digests_kept_in"] == pointer
+    assert pointer in " ".join(result.output.split())
+    removed = (cap / pointer).read_bytes()
+    now = (cap / "capsule.yaml").read_bytes()
+    assert sealed_manifest.replace(removed, b"", 1) == now
+    offset = event["evidence_digests_offset"]
+    if step == "record":  # the block had already left the manifest: offset unknown
+        assert offset is None
+    else:
+        assert now[:offset] + removed + now[offset:] == sealed_manifest
+
+
+def test_a_seal_that_cannot_be_put_back_names_the_directory_to_rename(
+    cap: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a record there is nothing for a second run to finish."""
+    real_rename = os.rename
+    renames = []
+
+    def rename_once(src: object, dst: object) -> None:
+        renames.append(src)
+        if len(renames) > 1:
+            raise PermissionError(13, "Permission denied")
+        real_rename(src, dst)  # type: ignore[arg-type]
+
+    def fail(*_args: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(_unseal.os, "rename", rename_once)
+        broken.setattr(_unseal, "_write_record", fail)
+        result = _force(cap)
+
+    flat = " ".join(result.output.split())
+    [kept] = _kept_dirs(cap)
+    assert result.exit_code == 2, result.output
+    assert f"Rename {kept.name}/ back to .seal/" in flat
+    assert "Run `nova redact` again" not in flat
+    (cap / kept.name).rename(cap / ".seal")
+    assert _verify(cap)[0] == 0  # the advice restores the sealed capsule
+
+
+def test_an_unsupported_lock_is_said_to_the_user(
+    cap: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def no_locks(*_args: object) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(
+        _unseal, "fcntl", SimpleNamespace(flock=no_locks, LOCK_EX=2, LOCK_NB=4)
+    )
+    result = _force(cap)
+    assert result.exit_code == 0, result.output
+    flat = " ".join(result.output.split())
+    assert "warning" in flat
+    assert "could not lock the capsule directory" in flat
+
+
+def test_the_lock_is_released_after_a_failure(
+    cap: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fcntl = pytest.importorskip("fcntl")
+
+    def fail(*_args: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(_unseal.os, "rename", fail)
+        with pytest.raises(PermissionError):
+            _unseal.unseal_capsule(cap, reason="r", command="nova redact")
+
+    fd = os.open(cap, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises if still held
+    finally:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("record", [True, False], ids=["unsealed", "never-sealed"])
+def test_a_dangling_seal_link_is_a_failed_verification(
+    cap: Path, record: bool
+) -> None:
+    """Something sits at ``.seal``: that is not "removed on purpose" or "never sealed"."""
+    assert _force(cap).exit_code == 0
+    if not record:
+        (cap / "unseal-record.json").unlink()
+        shutil.rmtree(_kept_dirs(cap)[0])
+    (cap / ".seal").symlink_to("nowhere")
+
+    code, output = _verify(cap)
+    assert code == 1
+    assert "UNSEALED" not in output
+    assert "not sealed with NovaSeal" not in " ".join(output.split())
+
+    code, output = _verify(cap, "--json")
+    data = json.loads(output)
+    assert code == 1
+    assert data["valid"] is False
+    assert not data.get("unsealed")
+    assert data["sealed"] is not False

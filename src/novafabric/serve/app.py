@@ -2329,7 +2329,7 @@ def create_app(
 
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
-        if not seal_dir.exists():
+        if not os.path.lexists(seal_dir):
             from novafabric.capsule._unseal import UnsealError, unseal_state
 
             try:

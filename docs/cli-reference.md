@@ -3841,8 +3841,12 @@ This removes the seal and then redacts:
 - `nova verify` then exits `1` and reports the capsule as `UNSEALED`, with the record
   (`--json`: `"sealed": false, "unsealed": true`).
 - Deleting or purging the capsule still needs the sealed-capsule override.
-- If a step fails after the rename, the command says `UNSEALED, nothing redacted` and exits `2`.
+- If a step fails after the rename, the command says `UNSEALED, nothing redacted`, exits `2` and
+  says what to do. Usually that is to run `nova redact` again (no flag needed): it first moves the
+  left-over `evidence_digests` out of `capsule.yaml`. If the seal could not be recorded or put
+  back, it names the directory to rename to `.seal/`.
 - Only one command at a time can remove a capsule's seal; a second one is refused (exit `2`).
+  Where the filesystem cannot lock a directory, the command warns and goes on.
 
 **The record is not tamper-evident by itself.** It is unsigned, and anyone who can write the
 capsule can edit or delete it. `nova verify` reports a `.seal.unsealed-*` directory that no record

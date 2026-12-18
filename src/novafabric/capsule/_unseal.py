@@ -21,7 +21,7 @@ from __future__ import annotations
 import getpass
 import logging
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -69,9 +69,11 @@ class UnsealError(Exception):
 class PartlyUnsealedError(UnsealError):
     """The seal is gone from ``.seal/`` but a later step failed."""
 
-    def __init__(self, message: str, seal_moved_to: str) -> None:
+    def __init__(self, message: str, seal_moved_to: str, advice: str) -> None:
         super().__init__(message)
         self.seal_moved_to = seal_moved_to
+        #: What the operator does next.
+        self.advice = advice
 
 
 def _clean(value: str) -> str:
@@ -180,7 +182,9 @@ def unseal_state(capsule_dir: Path) -> UnsealState | None:
 
 
 @contextmanager
-def _capsule_lock(capsule_dir: Path) -> Iterator[None]:
+def _capsule_lock(
+    capsule_dir: Path, warn: Callable[[str], None] | None = None
+) -> Iterator[None]:
     """One command at a time changes a capsule's seal. Never waits.
 
     The lock is on the capsule directory itself, so no file is added to it.
@@ -200,7 +204,13 @@ def _capsule_lock(capsule_dir: Path) -> Iterator[None]:
                 "another command is changing the seal of this capsule; try again"
             ) from exc
         except OSError as exc:  # no directory locks here; the rename is still atomic
+            message = (
+                f"could not lock the capsule directory ({type(exc).__name__}); do not "
+                "run another command that unseals it at the same time"
+            )
             log.warning("unseal lock unavailable: %s", type(exc).__name__)
+            if warn is not None:
+                warn(message)
         yield
     finally:
         os.close(fd)
@@ -281,7 +291,12 @@ def _write_record(capsule_dir: Path, events: list[UnsealEvent], command: str) ->
 
 
 def unseal_capsule(
-    capsule_dir: Path, *, reason: str, command: str, now: datetime | None = None
+    capsule_dir: Path,
+    *,
+    reason: str,
+    command: str,
+    now: datetime | None = None,
+    warn: Callable[[str], None] | None = None,
 ) -> UnsealEvent:
     """Rename ``.seal/`` away and record it. The seal must verify first.
 
@@ -290,13 +305,14 @@ def unseal_capsule(
         reason: Why, as typed by the operator. Secrets in it are masked.
         command: The command that removes the seal.
         now: Time of removal (UTC); for tests.
+        warn: Told, in words for the operator, when the directory cannot be locked.
 
     Raises:
         PartlyUnsealedError: ``.seal/`` was renamed and a later step failed.
         UnsealError: the seal does not verify, another command holds the capsule,
             or it cannot be changed safely. Nothing was changed.
     """
-    with _capsule_lock(capsule_dir):
+    with _capsule_lock(capsule_dir, warn):
         return _unseal_locked(capsule_dir, reason=reason, command=command, now=now)
 
 
@@ -337,14 +353,31 @@ def _unseal_locked(
             os.rename(capsule_dir / moved_to, capsule_dir / SEAL_DIR_NAME)
         except OSError:
             raise PartlyUnsealedError(
-                f"{failed} and {SEAL_DIR_NAME}/ could not be put back", moved_to
+                f"{failed} and {SEAL_DIR_NAME}/ could not be put back",
+                moved_to,
+                f"Rename {moved_to}/ back to {SEAL_DIR_NAME}/ to restore the sealed "
+                "capsule.",
             ) from exc
         raise UnsealError(failed) from exc
     if cut is None:
         return event
+    return _move_digests(capsule_dir, events, event, cut, command)
 
+
+def _move_digests(
+    capsule_dir: Path,
+    earlier: list[UnsealEvent],
+    event: UnsealEvent,
+    cut: tuple[str, str, int],
+    command: str,
+) -> UnsealEvent:
+    """Take ``evidence_digests`` out of ``capsule.yaml`` and record where it went.
+
+    Raises:
+        PartlyUnsealedError: a step failed; running the command again finishes it.
+    """
     rest, block, offset = cut
-    digests_to = f"{moved_to}/{REMOVED_DIGESTS_NAME}"
+    digests_to = f"{event.seal_moved_to}/{REMOVED_DIGESTS_NAME}"
     try:
         # Kept before it is removed: a failure here leaves capsule.yaml whole.
         replace_capsule_file(
@@ -357,11 +390,65 @@ def _unseal_locked(
                 "evidence_digests_offset": offset,
             }
         )
-        _write_record(capsule_dir, [*events, event], command)
+        _write_record(capsule_dir, [*earlier, event], command)
     except (OSError, CapsuleEntryError, ManifestWriteError) as exc:
         raise PartlyUnsealedError(
-            f"moving {_DIGESTS_KEY} out of {MANIFEST_NAME} failed "
+            f"moving {_DIGESTS_KEY} out of {MANIFEST_NAME} did not finish "
             f"({type(exc).__name__})",
-            moved_to,
+            event.seal_moved_to,
+            "Fix the cause. Run `nova redact` again: it finishes this first.",
         ) from exc
     return event
+
+
+def _unfinished(capsule_dir: Path) -> UnsealRecord | None:
+    """The record, when its latest removal does not say where the digests went."""
+    if os.path.lexists(capsule_dir / SEAL_DIR_NAME):
+        return None
+    try:
+        record = read_unseal_record(capsule_dir)
+    except UnsealError:
+        return None  # nothing to go by; `nova verify` reports the unusable record
+    if record is None or record.events[-1].evidence_digests_kept_in is not None:
+        return None
+    kept = capsule_dir / record.events[-1].seal_moved_to
+    return record if kept.is_dir() and not kept.is_symlink() else None
+
+
+def finish_unseal(
+    capsule_dir: Path, *, command: str, warn: Callable[[str], None] | None = None
+) -> str | None:
+    """Finish a removal that stopped before ``evidence_digests`` was dealt with.
+
+    Returns:
+        Where the block is now kept, or None when there was nothing to finish.
+
+    Raises:
+        PartlyUnsealedError: a step failed again.
+        UnsealError: the capsule cannot be changed safely, or another command
+            holds it.
+    """
+    if _unfinished(capsule_dir) is None:
+        return None
+    with _capsule_lock(capsule_dir, warn):
+        record = _unfinished(capsule_dir)
+        if record is None:
+            return None
+        *earlier, event = record.events
+        digests_to = f"{event.seal_moved_to}/{REMOVED_DIGESTS_NAME}"
+        cut = _cut_digests(capsule_dir)
+        if cut is not None:
+            _move_digests(capsule_dir, earlier, event, cut, command)
+            return digests_to
+        kept = capsule_dir / digests_to
+        if not kept.is_file() or kept.is_symlink():
+            return None
+        # The block left capsule.yaml and only the record is behind: offset unknown.
+        event = event.model_copy(update={"evidence_digests_kept_in": digests_to})
+        try:
+            _write_record(capsule_dir, [*earlier, event], command)
+        except (OSError, CapsuleEntryError) as exc:
+            raise UnsealError(
+                f"{UNSEAL_RECORD_NAME} cannot be written ({type(exc).__name__})"
+            ) from exc
+        return digests_to
