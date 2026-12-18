@@ -24,6 +24,7 @@ from replay.fidelity._harness import (
     S1_RECORDED_OUTPUT_DIGEST,
     S16_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
+    Harness,
     PhaseObservation,
     Scenario,
     Score,
@@ -591,6 +592,21 @@ def test_the_report_states_the_scope_of_its_oracles() -> None:
     assert "synthetic" in scope
     assert "session set-up" in scope and "structuredcontent is not replayed" in scope
     assert report["provenance"]["git_sha"] == "0" * 40
+
+
+def test_the_oracle_scope_names_every_loopback_server_the_harness_starts(tmp_path: Path) -> None:
+    harness = Harness(tmp_path)
+    try:
+        started = set(vars(harness)) - {"root"}
+    finally:
+        harness.close()
+    sink_attribute, sink_name = _report.SINK_SERVER
+    assert started == {sink_attribute, *_report.MODEL_SERVERS}
+    network = next(s for s in _report.ORACLE_SCOPE if s.startswith("Network oracle"))
+    model = next(s for s in _report.ORACLE_SCOPE if s.startswith("Model oracle"))
+    assert sink_name in network
+    for name in _report.MODEL_SERVERS.values():
+        assert name in network and name in model
 
 
 def test_a_baseline_without_provenance_is_reported_as_such() -> None:

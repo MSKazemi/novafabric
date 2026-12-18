@@ -7,15 +7,16 @@ One scenario = capture once with ``nova capture``, replay once with mocked
 oracle              what it observes (never a NovaFabric counter)
 ==================  =====================================================================
 canary model (E2)   requests that reached the workload's fake OpenAI transport (hit log)
-                    and a loopback Ollama-shaped HTTP server in this process; at replay
-                    both answer a canary string, so a canary in the output is a live call
+                    and the loopback model servers in this process (two Ollama-shaped, one
+                    OpenAI-shaped, one Bedrock-shaped); at replay
+                    all answer a canary string, so a canary in the output is a live call
 sentinel tool (E3)  ``record.tool`` bodies append to a sentinel file; the harness's own MCP
                     stdio server appends to it for each ``tools/call`` it receives (S15)
 Anthropic stand-in  a wrapper below the capture hook / replay dispatcher logs each request that
                     reaches the stand-in ``Messages.create`` into the same hit log as the fake
                     OpenAI transport, beside a ``loaded`` witness of its own (S16)
 network (E4)        accepted connections on harness-owned loopback servers (a TCP sink
-                    plus the fake Ollama server), whoever opened them -- child processes
+                    plus the loopback model servers), whoever opened them -- child processes
                     included
 side effect (E4)    files created or changed under a directory outside the work dir
 standard library    one ``time_ns`` / ``random`` / ``uuid4`` reading per phase, kept in
@@ -631,10 +632,10 @@ class PhaseObservation:
     exit_code: int | None  # as returned by the workload (its end marker)
     output_digest: str | None
     output: dict[str, Any] | None
-    model_hits: int  # fake OpenAI transport + fake Ollama server requests
+    model_hits: int  # fake OpenAI transport + loopback model server requests
     canary_in_output: bool
     tool_bodies: int
-    connections: int  # TCP sink + fake Ollama server accepts
+    connections: int  # TCP sink + loopback model server accepts
     outside_writes: list[str]
     wall_s: float
 

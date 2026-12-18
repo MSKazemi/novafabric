@@ -61,17 +61,31 @@ from replay.fidelity._harness import (
 
 Z95 = 1.959963984540054
 
+#: The harness's loopback model servers, keyed by the ``Harness`` attribute that holds each.
+#: The network and model sentences of ``ORACLE_SCOPE`` are built from this, and a test compares
+#: it with what ``Harness`` starts, so a new server cannot go unnamed.
+MODEL_SERVERS: dict[str, str] = {
+    "ollama": "a fake Ollama for plain httpx",
+    "ollama_sdk": "a fake Ollama for the ollama SDK",
+    "openai": "a fake OpenAI Chat Completions server",
+    "bedrock": "a fake Bedrock Runtime server",
+}
+#: The ``Harness`` attribute and name of the loopback server that only counts connections.
+SINK_SERVER: tuple[str, str] = ("sink", "a TCP sink")
+_MODEL_SERVER_LIST = ", ".join(MODEL_SERVERS.values())
+
 ORACLE_SCOPE = (
-    "Network oracle: TCP connections accepted by two harness-owned loopback servers (a sink "
-    "and a fake Ollama). It is not exhaustive network observation: traffic to any other "
-    "address, and any non-TCP traffic, is not seen.",
+    "Network oracle: TCP connections accepted by the harness-owned loopback servers "
+    f"({SINK_SERVER[1]}, {_MODEL_SERVER_LIST}). It is not exhaustive network observation: "
+    "traffic to any other address, and any non-TCP traffic, is not seen.",
     "Side-effect oracle: files created or changed under one designated directory outside "
     "the work dir. Writes anywhere else are not seen.",
     "Process oracle: a child process is observed only through its effect on those servers, "
     "the S15 MCP server through its own log; no process accounting, no network namespace, "
     "no strace.",
-    "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a fake "
-    "Ollama server, plus a canary string in the workload output. Other providers and "
+    "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a "
+    f"loopback model server ({_MODEL_SERVER_LIST}), plus a canary string in the workload "
+    "output. Other providers and "
     "frameworks (LangGraph, ADK, OpenAI Agents) are not scored here. Anthropic is scored only "
     "through a stand-in SDK package, by a wrapper on its Messages.create below the replay "
     "dispatcher, for sync non-streamed calls: not the real SDK, not async, not streamed.",
