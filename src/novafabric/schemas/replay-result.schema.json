@@ -651,7 +651,7 @@
         },
         "reason": {
           "type": "string",
-          "description": "Why the verdict is failed."
+          "description": "Why the verdict is failed, or, when not_compared, why a served stream could not be compared and what to do."
         },
         "unchecked": {
           "type": "array",

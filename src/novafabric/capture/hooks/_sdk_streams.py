@@ -189,7 +189,7 @@ class OpenAIChatStreamAccumulator:
                 state["finish_reason"] = _get(choice, "finish_reason")
         self._fragments.add(strings)
 
-    def fragments_extension(self) -> dict[str, Any] | None:
+    def fragments_extension(self) -> dict[str, Any]:
         return self._fragments.extension([
             (index, key, "".join(slot["arguments"]))
             for index, state in sorted(self._choices.items())
@@ -275,7 +275,7 @@ class AnthropicStreamAccumulator:
                 self.stop_reason = _get(delta, "stop_reason")
             self.usage.update(_token_counts(_get(event, "usage")))
 
-    def fragments_extension(self) -> dict[str, Any] | None:
+    def fragments_extension(self) -> dict[str, Any]:
         blocks = sorted(self._blocks.items())
         return self._fragments.extension(
             [(0, index, "".join(slot["partial_json"]))
@@ -364,7 +364,7 @@ class OpenAIResponsesStreamAccumulator:
                 self._items.append(item)
                 self._item_indexes.append(int(_get(event, "output_index") or 0))
 
-    def fragments_extension(self) -> dict[str, Any] | None:
+    def fragments_extension(self) -> dict[str, Any]:
         if self.final is not None:
             calls = [
                 (index, item) for index, item in enumerate(_get(self.final, "output") or [])
@@ -776,8 +776,7 @@ def attach_stream_fragments(record: dict[str, Any], accumulator: Any) -> None:
     except Exception:  # noqa: BLE001 -- capture must never fail the workload
         _log.debug("novafabric: could not record stream fragments", exc_info=True)
         return
-    if value is not None:
-        record.setdefault("extensions", {})[STREAM_FRAGMENTS_EXT] = value
+    record.setdefault("extensions", {})[STREAM_FRAGMENTS_EXT] = value
 
 
 def attach_stream_info(

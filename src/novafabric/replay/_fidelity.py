@@ -92,6 +92,7 @@ from novafabric.capture.file_effects import (
     resolve_recorded_path,
     scope_rule,
 )
+from novafabric.capture.hooks._stream_fragments import MAX_FRAGMENTS
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._contract import (
     MODEL_SURFACES,
@@ -105,7 +106,12 @@ from novafabric.replay._contract import (
     tool_surface,
 )
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
-from novafabric.replay._stream_bytes import BYTES_DIFFER, BYTES_EXACT, BYTES_UNRECORDED
+from novafabric.replay._stream_bytes import (
+    BYTES_DIFFER,
+    BYTES_EXACT,
+    BYTES_TOO_LONG,
+    BYTES_UNRECORDED,
+)
 from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
 
 VERDICT_FAITHFUL = "faithful"
@@ -1155,6 +1161,7 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
         return None
     differing = outcomes.count(BYTES_DIFFER)
     unrecorded = outcomes.count(BYTES_UNRECORDED)
+    too_long = outcomes.count(BYTES_TOO_LONG)
     notes = []
     if differing:
         notes.append(
@@ -1163,10 +1170,15 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
         )
     if unrecorded:
         notes.append(
-            f"{unrecorded} served stream(s) could not be compared: the capsule did not "
-            "record their chunk boundaries"
+            f"{unrecorded} served stream(s) could not be compared: recorded before stream "
+            "chunks were kept, or by a recorder that does not keep them; re-record to compare"
         )
-    equal = False if differing else None if unrecorded else True
+    if too_long:
+        notes.append(
+            f"{too_long} served stream(s) could not be compared: more than {MAX_FRAGMENTS} "
+            "chunks, which capture does not keep, so re-recording does not help"
+        )
+    equal = False if differing else None if unrecorded or too_long else True
     return FidelityCheck(
         "stream_bytes", equal, len(outcomes), outcomes.count(BYTES_EXACT),
         "; ".join(notes) or None,
@@ -1312,4 +1324,6 @@ def compute_fidelity(
         fidelity.verdict = VERDICT_DIVERGED
     elif fidelity.uncompared_checks:
         fidelity.verdict = VERDICT_NOT_COMPARED
+        if stream_bytes is not None and stream_bytes.equal is None:
+            fidelity.reason = stream_bytes.note
     return fidelity

@@ -34,6 +34,7 @@ from novafabric.capture.hooks._stream_fragments import (
 from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
 from novafabric.cli.main import app
 from novafabric.replay._dispatcher import _anthropic_events, _responses_events
+from novafabric.replay._fidelity import stream_bytes_check
 from novafabric.replay._stream_bytes import StreamPlan
 
 pytest.importorskip("openai")
@@ -335,12 +336,13 @@ def test_two_strings_in_one_chunk_are_recorded_as_regrouped() -> None:
     assert value is not None and value["regrouped"] is True
 
 
-def test_past_the_fragment_limit_nothing_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_past_the_fragment_limit_the_record_says_the_cuts_were_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_stream_fragments, "MAX_FRAGMENTS", 2)
     fragments = StreamFragments()
     for _ in range(3):
         fragments.add([(0, None, "a")])
-    assert fragments.extension([]) is None
+    value = fragments.extension([])
+    assert value == {"fragments": [], "argument_styles": [], "truncated": True}
 
 
 def _anthropic_record(partials: list[str], texts: list[str]) -> dict[str, Any]:
@@ -414,3 +416,81 @@ def test_two_identical_responses_tool_calls_are_each_cut_as_recorded() -> None:
     deltas = [e.delta for e in events if e.type == "response.function_call_arguments.delta"]
     assert deltas == ['{"a', '":1}', '{"a":1}']
     assert plan.outcome() == "exact"
+
+
+def test_a_stream_too_long_to_keep_says_so_and_offers_no_false_remedy() -> None:
+    record = _anthropic_record(['{"a":1}'], ["x"])
+    record["extensions"][_stream_fragments.STREAM_FRAGMENTS_EXT] = {
+        "fragments": [], "argument_styles": [], "truncated": True,
+    }
+    plan = StreamPlan(record)
+    _anthropic_events(record, plan=plan)
+    check = stream_bytes_check([{"event": "stream_served", "bytes": plan.outcome()}])
+    assert check is not None and check.equal is None
+    assert check.note is not None
+    assert "more than 20000 chunks" in check.note
+    assert "re-recording does not help" in check.note
+
+
+# ── golden records: written by an earlier recorder, and by this one ──────────
+
+#: ``agent.py`` and one streamed call's ``model-calls.jsonl`` as written before the
+#: stream cuts were recorded (``before-``) and since (``with-``). The server answer
+#: that produced them is ``_chat_events(GOLDEN_ARGUMENTS)``.
+GOLDEN = REPO / "tests" / "fixtures" / "streamed-replay"
+GOLDEN_ARGUMENTS = ['{"city":"Paris",', '"days":2}']
+OLD_REASON = (
+    "recorded before stream chunks were kept, or by a recorder that does not keep them; "
+    "re-record to compare"
+)
+
+
+def _replay_golden(
+    env: dict[str, Path], server: _Server, records: str
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """Replay a capsule holding the golden *records*, with ``--require-faithful``."""
+    env["agent"].write_text((GOLDEN / "agent.py").read_text())
+    server.events = _chat_events(GOLDEN_ARGUMENTS)
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(env["runs"]), sys.executable, str(env["agent"])]
+    )
+    assert result.exit_code == 0, result.output
+    (capsule,) = [p for p in env["runs"].iterdir() if (p / "capsule.yaml").exists()]
+    (current,) = _records(capsule)
+    (capsule / "model-calls.jsonl").write_text((GOLDEN / records).read_text())
+
+    result = runner.invoke(
+        app, ["replay", str(capsule), "-o", str(env["replays"]), "--require-faithful"]
+    )
+
+    (replay_dir,) = list(env["replays"].iterdir())
+    replay = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
+    jsonschema.validate(replay, _RESULT_SCHEMA)
+    assert server.hits == 1, "the replay reached the server"
+    return result, replay["fidelity"], current
+
+
+def test_an_old_capsule_reads_not_compared_and_says_why_and_what_to_do(
+    env: dict[str, Path], server: _Server
+) -> None:
+    result, fidelity, _ = _replay_golden(env, server, "before-stream-fragments.model-calls.jsonl")
+
+    assert result.exit_code == 4, result.output
+    assert fidelity["verdict"] == "not_compared", fidelity
+    assert OLD_REASON in fidelity["reason"]
+    (check,) = [c for c in fidelity["checks"] if c["name"] == "stream_bytes"]
+    assert OLD_REASON in check["note"]
+    assert OLD_REASON in " ".join(result.output.split())
+    assert [c["name"] for c in fidelity["checks"]
+            if c["equal"] is False and not c.get("advisory")] == []
+
+
+def test_a_capsule_recorded_now_reads_faithful(env: dict[str, Path], server: _Server) -> None:
+    result, fidelity, current = _replay_golden(
+        env, server, "with-stream-fragments.model-calls.jsonl"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert fidelity["verdict"] == "faithful", fidelity
+    golden = json.loads((GOLDEN / "with-stream-fragments.model-calls.jsonl").read_text())
+    assert current["extensions"][EXT] == golden["extensions"][EXT]

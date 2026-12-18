@@ -13,6 +13,8 @@ from novafabric.capture.hooks._stream_fragments import (
 BYTES_EXACT = "exact"
 BYTES_DIFFER = "differs"
 BYTES_UNRECORDED = "unrecorded"
+#: The stream had more fragments than capture keeps.
+BYTES_TOO_LONG = "too_long"
 
 _Key = tuple[int, "int | None"]
 
@@ -41,8 +43,12 @@ class StreamPlan:
         self._recorded: list[tuple[int, int | None, int]] | None = None
         self._served: list[tuple[int, int | None, int]] = []
         self._differs = False
+        self._truncated = False
         ext = extensions.get(STREAM_FRAGMENTS_EXT)
         if not isinstance(ext, dict):
+            return
+        if ext.get("truncated"):
+            self._truncated = True
             return
         try:
             recorded = [(int(i), None if t is None else int(t), int(n))
@@ -87,4 +93,6 @@ class StreamPlan:
             return BYTES_EXACT if same else BYTES_DIFFER
         if not self._streamed:
             return None
-        return BYTES_UNRECORDED if any(n for _, _, n in self._served) else BYTES_EXACT
+        if not any(n for _, _, n in self._served):
+            return BYTES_EXACT  # no string was served, so none can differ
+        return BYTES_TOO_LONG if self._truncated else BYTES_UNRECORDED

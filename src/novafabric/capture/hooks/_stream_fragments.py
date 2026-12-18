@@ -11,7 +11,9 @@ argument strings, so mocked replay also needs, under
 * ``argument_styles``: ``[item, tool, style]``, how that argument string was written
   (:data:`ARGUMENT_STYLES`), ``null`` when no style rebuilds it from the parsed value;
 * ``regrouped`` (present only when true): the stream carried the text or the
-  fragments in a grouping the record does not keep.
+  fragments in a grouping the record does not keep;
+* ``truncated`` (present only when true): more than :data:`MAX_FRAGMENTS`
+  fragments arrived, so none was kept and both lists are empty.
 
 Lengths and names only: no prompt, answer or argument text is copied here.
 """
@@ -25,7 +27,7 @@ from novafabric.capture.hooks._tool_call_refs import parse_tool_arguments
 
 STREAM_FRAGMENTS_EXT = "io.novafabric.stream_fragments"
 
-#: Most fragments recorded for one call; a longer stream records none.
+#: Most fragments recorded for one call; a longer stream records that it was longer.
 MAX_FRAGMENTS = 20_000
 
 #: Style name to ``json.dumps`` separators and ``ensure_ascii``.
@@ -87,14 +89,14 @@ class StreamFragments:
 
     def extension(
         self, tools: list[tuple[int, int, str]], *, regrouped: bool = False
-    ) -> dict[str, Any] | None:
-        """The :data:`STREAM_FRAGMENTS_EXT` value; ``None`` past :data:`MAX_FRAGMENTS`.
+    ) -> dict[str, Any]:
+        """The :data:`STREAM_FRAGMENTS_EXT` value.
 
         *tools*: ``(item, provider's tool key, argument string)`` of every recorded
         tool call, in recorded order.
         """
         if self._overflow:
-            return None
+            return {"fragments": [], "argument_styles": [], "truncated": True}
         positions: dict[tuple[int, int], int] = {}
         styles: list[list[Any]] = []
         for item, key, raw in tools:

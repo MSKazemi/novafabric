@@ -280,6 +280,13 @@ and timestamps, chunks that carry no content or argument string, an empty string
 sent beside another, usage) is rebuilt. Ollama and Bedrock streams are served as
 described below and are not part of this check.
 
+A capsule recorded before stream cuts were kept, and that holds a streamed call,
+now reads `not_compared`, so `--require-faithful` exits `4` for it; record it
+again to compare. The reason is printed and written to `replay_result.yaml`
+(`fidelity.reason` and the `stream_bytes` note). There is no option to restore the
+earlier verdict. A stream of more than 20000 chunks also reads `not_compared`:
+capture does not keep its cuts, so recording it again does not change that.
+
 (Every SDK call is also recorded by the `httpx` wire
 hook, once per HTTP attempt, with no choices; since ADR-0305 those records are
 marked `transport`, and they are never served or counted. See
