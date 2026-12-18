@@ -518,3 +518,36 @@ def test_a_named_pipe_is_refused_without_blocking(
     os.mkfifo(pipe)
     with pytest.raises(ScittError, match="not a regular file"):
         sign_evidence_bundle(pipe, built[1], issuer=_ISSUER)
+
+
+# Built from the accepted spellings, so that each differs from one by exactly one thing.
+@pytest.mark.parametrize(
+    "payload_type",
+    [
+        _EARLIER_PAYLOAD_TYPE + "/",
+        _EARLIER_PAYLOAD_TYPE.upper(),
+        _EARLIER_PAYLOAD_TYPE.removesuffix("v0") + "v1",
+        _PAYLOAD_TYPE + "/",
+    ],
+    ids=["earlier-slash", "earlier-upper-case", "earlier-version", "current-slash"],
+)
+def test_a_lookalike_payload_type_is_refused(
+    built: tuple[Path, LocalSigner], payload_type: str
+) -> None:
+    statement = _with_payload_type(built, payload_type)
+    with pytest.raises(ScittError, match="not an Evidence Bundle reference"):
+        verify_signed_statement(statement, public_pem=built[1].public_pem)
+
+
+@pytest.mark.parametrize("name", ["bundle\x00.zip", "bundle\ud800.zip"], ids=["nul", "surrogate"])
+def test_a_path_the_system_cannot_express_is_a_scitt_error(
+    built: tuple[Path, LocalSigner], tmp_path: Path, name: str
+) -> None:
+    bundle, signer = built
+    with pytest.raises(ScittError, match="cannot open"):
+        sign_evidence_bundle(tmp_path / name, signer, issuer=_ISSUER)
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    with pytest.raises(ScittError, match="cannot open"):
+        verify_signed_statement(
+            statement, public_pem=signer.public_pem, bundle_path=tmp_path / name
+        )
