@@ -150,6 +150,12 @@ from novafabric.replay._process_observer import ProcessObserver
 from novafabric.replay._request_compare import compare_request
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
+from novafabric.replay._unrecorded_model_call import (
+    UNRECORDED_MODEL_SURFACE,
+    model_host,
+    recorded_model_hosts,
+    unrecorded_model_call_divergence,
+)
 from novafabric.replay._wire_serve import (
     GENERIC_WIRE_QUEUE,
     WireResponse,
@@ -1061,6 +1067,12 @@ class MockModelDispatcher:
         self._unserved_systems = frozenset(
             not_servable_by_system(model_calls if isinstance(model_calls, list) else [])
         ) - {UNKNOWN_SYSTEM}
+        #: ``{host:port: gen_ai.system}`` of every endpoint the capsule recorded a
+        #: model call to: a POST to one that no seam serves is a model call the
+        #: capture never saw (:meth:`_count_unrecorded_live`).
+        self._recorded_model_hosts = recorded_model_hosts(
+            model_calls if isinstance(model_calls, list) else []
+        )
         #: The patched transport request methods (``HTTPTransport.handle_request``
         #: and friends): a client transport that resolves to one needs no wrapper.
         self._seam_functions: tuple[Any, ...] = ()
@@ -1170,7 +1182,8 @@ class MockModelDispatcher:
         url = str(request.url)
         if self._wire_claims(url):
             return GENERIC_WIRE_QUEUE
-        self._count_unserved_live(url)
+        if not self._count_unserved_live(url):
+            self._count_unrecorded_live(str(getattr(request, "method", "") or ""), url)
         return None
 
     def transport_answer(
@@ -1329,7 +1342,7 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not claimed
             return False
 
-    def _count_unserved_live(self, url: str) -> None:
+    def _count_unserved_live(self, url: str) -> bool:
         """Count a request no seam serves as a live model call when it goes to a
         ``gen_ai.system`` whose recorded calls replay cannot serve (ADR-0319): a
         generic-wire record captured without its response, an Ollama ``/api/embed``.
@@ -1338,21 +1351,53 @@ class MockModelDispatcher:
         (c09, ``model_calls_live_undercount``). Every request is counted, retries
         included; a metadata request (Ollama ``/api/tags``, the Bedrock control
         plane) runs no model and is not. A request already counted above this seam
-        (``handled_upstream``) is never counted again. Never raises."""
+        (``handled_upstream``) is never counted again. Whether it was counted.
+        Never raises."""
         if not self._unserved_systems or is_handled_upstream():
-            return
+            return False
         try:
             system = str(self._registry.gen_ai_system(url))
             if system not in self._unserved_systems or is_metadata_call(
                 {"gen_ai.system": system, "endpoint": url}
             ):
-                return
+                return False
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not counted
-            return
+            return False
         self._events.emit(
             "model_live", provider=QUEUE_PROVIDER[GENERIC_WIRE_QUEUE],
             surface=MODEL_SURFACES[GENERIC_WIRE_QUEUE], system=system,
         )
+        return True
+
+    def _count_unrecorded_live(self, method: str, url: str) -> None:
+        """Count a POST no seam served, to a host the capsule recorded a model call
+        to, as a live model call -- one the capture never recorded
+        (``_unrecorded_model_call``). Under the strict policy it is also the
+        divergence ``unrecorded_model_call``; the request still runs, so the check
+        never changes the workload. A metadata request is not counted, nor one
+        already counted above this seam. Never raises."""
+        if not self._recorded_model_hosts or is_handled_upstream():
+            return
+        try:
+            if method.upper() != "POST":
+                return
+            host = model_host(url)
+            if host is None or host not in self._recorded_model_hosts:
+                return
+            system = self._recorded_model_hosts[host]
+            if is_metadata_call({"gen_ai.system": system, "endpoint": url}):
+                return
+        except Exception:  # noqa: BLE001 -- an unclassifiable request is not counted
+            return
+        self._events.emit(
+            "model_live", provider=system, surface=UNRECORDED_MODEL_SURFACE,
+            system=system, host=host, unrecorded=True,
+        )
+        divergence = unrecorded_model_call_divergence(
+            divergence_policy=self._policy, host=host, method=method
+        )
+        if divergence is not None:
+            self._events.emit("divergence", policy=self._policy, **divergence)
 
     def _wire_urllib3_url(self, pool: Any, url: Any) -> str | None:
         if not self._wire_active:

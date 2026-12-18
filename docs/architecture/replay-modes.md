@@ -380,6 +380,22 @@ at the SDK method and is never claimed again by the generic wire engine on its w
 Before this, such a call bypassed serving: its record stayed unconsumed (a strict replay
 failed with `model_calls_unconsumed`) and `--permissive` reported `model_calls_live: 0`.
 
+**A model call the capture never recorded** (**experimental**). A request no seam claims
+reaches the workload's transport unchanged. When it is a `POST` to a `host:port` the
+capsule recorded a model call to (the records' `endpoint`), not a metadata request and not
+already counted above the seam, replay counts it in `model_calls_live` (named in the replay
+capsule with the surface `HTTP request to a recorded model host`), so the `live_calls` check
+fails and the verdict is never `faithful`. A strict replay also records the divergence
+`unrecorded_model_call` and fails; `--permissive` counts it only. The request is not
+refused, as an `unserved_network` attempt is not, so the workload runs as it would. This
+closes a gap where a workload made every recorded call, then one more to the same host
+through an `httpx.MockTransport` or a loopback server — no socket past loopback, outcome
+unchanged — and the replay read `success` and `faithful`. A missing call is unchanged:
+`model_calls_unconsumed`. An extra call through the SDK method was already refused
+(`model_queue_exhausted`). Not seen: a request to a host the capsule never named, and
+clients that never reach an `httpx`/`httpx2` transport (`requests`, `urllib3`, `aiohttp`,
+an in-process stand-in).
+
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it
 (`gen_ai.system: aws.bedrock`), and it now records the response too: the text
