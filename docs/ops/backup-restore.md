@@ -87,8 +87,8 @@ One command runs the whole drill with per-step receipts — the profile is
 auto-detected from the verified manifest: verify the set (no skip flag) →
 pre-flight (target reachable; **non-empty target refused** without `--force`,
 which first takes a `db.pre-restore.pgdump` safety dump) →
-`pg_restore --clean --if-exists --single-transaction` (failure rolls back —
-target unchanged) → `alembic upgrade head` on both the MetadataStore and the registry
+`pg_restore --clean --if-exists --single-transaction` into an empty target, or with
+`--force` the schema replacement below (failure rolls back — target unchanged) → `alembic upgrade head` on both the MetadataStore and the registry
 track (the `pg-migrations` step names each and fails if either fails) → verification (row counts vs the
 manifest, RLS re-applied and proven, schema-skew
 comparator `ok`, storage check). Exit codes: `0` success · `1` any failure (an
@@ -100,6 +100,26 @@ secret throughout — never logged, scrubbed from any surfaced stderr.
 Home members in the set (registry snapshot, capsules) are restored only when
 you pass `--home PATH` — a pg restore never writes the local
 `~/.novafabric` implicitly.
+
+**`--force` over a database that has tables (works today).** `--force` overwrites
+the same database. `pg_restore --clean` cannot drop the inherited constraints of the
+partitioned `runs` table, so the restore instead replaces whole schemas: in one
+`psql --single-transaction` script it drops each schema the dump's objects live in
+(`public`, plus any schema the dump itself creates), recreates `public` with the
+owner and grants it had, and replays the dump. Any error rolls the whole script back
+and leaves the target unchanged. Other schemas are not touched, but `DROP SCHEMA …
+CASCADE` also drops an object elsewhere that depends on one in a dropped schema (a
+view in another schema over a NovaFabric table, say). This path needs `psql` on
+`PATH` as well as `pg_restore` (the same `postgresql-client` package), at PostgreSQL
+17.6, 16.10, 15.14, 14.19, 13.22 or later: those versions open the script with
+`\restrict`, which stops psql from running any backslash command a crafted dump might
+carry, and the restore refuses a script without it or with any other backslash
+command outside `COPY` data. A pre-flight runs all of these checks before the home is
+touched, the safety dump is taken or anything is extracted. A dropped schema that
+holds an extension (for example the `age` lineage backend's) is refused there too:
+dropping the schema would drop the extension, which the dump may not recreate. Restore
+such a set into a new, empty database instead. `public` gets back its owner, grants
+and comment.
 
 **Client and server versions (works today).** Restore with a `pg_restore` whose major
 version matches the target server. A newer `pg_restore` can send settings an older
@@ -427,7 +447,8 @@ published.
 - `nova restore <set.tar.gz> --dsn <target> [--force] [--home PATH]` —
   **pg-dump profile (experimental, ADR-0217)**: the automated §1.2 restore,
   auto-detected from the manifest — verified set, pre-flight + safety dump,
-  single-transaction `pg_restore`, alembic-to-head, row-count + RLS + storage
+  single-transaction `pg_restore` (with `--force` over tables, a single-transaction
+  `psql` schema replacement; needs `psql`), alembic-to-head, row-count + RLS + storage
   verification, per-step receipts. Home members in the set restore alongside
   (with crypto-shred replay, same as the local path).
 
@@ -489,7 +510,9 @@ commands print custody warnings; see `docs/novaseal-key-management.md`.
 restores `pg-dump` sets: a non-empty target DB is refused without `--force`
 (which first writes `db.pre-restore.pgdump` into the `.pre-restore-…/`
 directory), then `pg_restore --clean --if-exists --single-transaction
---no-owner --no-privileges` (failure rolls back — target unchanged), `alembic
+--no-owner --no-privileges` into an empty target, or with `--force` over tables the
+dump's schemas replaced and the dump replayed in one `psql --single-transaction`
+script (failure rolls back — target unchanged), `alembic
 upgrade head` on the MetadataStore and registry tracks, manifest-anchored row-count verification, and RLS
 re-application + proof. The manual §1.2 procedure remains the fallback for
 very large dumps (`--jobs` parallel restore is incompatible with

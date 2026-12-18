@@ -10024,9 +10024,12 @@ hard-link tar entry) is refused before the home is touched, and no member is eve
 through a link at its destination.
 
 `pg`-dump sets restore automatically (ADR-0217): a non-empty target DB is
-refused without `--force` (which first takes a safety dump into the
-`.pre-restore-…/` directory), `pg_restore` runs in a single transaction
-(failure leaves the DB unchanged), then alembic migrations, manifest-anchored
+refused without `--force`. With `--force`, a pre-flight first refuses a schema
+that holds an extension or a dump script psql could run a command from, a safety
+dump is taken into the `.pre-restore-…/` directory, and the dump's schemas are
+replaced and the dump replayed in one `psql` transaction (needs `psql`); an empty
+target is restored with `pg_restore` in one transaction. Failure leaves the DB
+unchanged. Then alembic migrations, manifest-anchored
 row counts, and RLS enforcement are verified. `manifest`-only sets verify
 every pinned chain head against the live bucket and rebuild the metadata DB
 from the chain.
@@ -10041,7 +10044,7 @@ nova restore manifest-set.tar.gz --backend s3 --sample 10
 Options:
 - `<set-path>` (positional, required) — backup-set archive (`.tar.gz`) to restore from
 - `--home PATH` — target NovaFabric home (default: `NOVAFABRIC_HOME` or `~/.novafabric`)
-- `--force` — restore into a non-empty home: existing data is moved aside into a timestamped `.pre-restore-…/` directory (never deleted)
+- `--force` — restore into a non-empty home: existing data is moved aside into a timestamped `.pre-restore-…/` directory (never deleted). For a pg-dump set, also overwrite a target database that has tables: after a safety dump, its schemas are replaced in one transaction (needs `psql`)
 - `--restore-keys` — restore `key_material` members from a set created with `--include-keys` (ADR-0216 D4); default off — the opt-in is required on both sides
 - `--dsn TEXT` — target Postgres DSN when restoring a pg-dump set (default: `NOVA_DSN` or `NOVAFABRIC_POSTGRES_DSN`). Never logged
 - `--backend TEXT` — object-store backend when restoring a manifest-only set (env: `NOVA_OCS_BACKEND`)
