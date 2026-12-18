@@ -61,7 +61,8 @@ def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:
         status_code=409,
         detail=(
             f"{where} refused: capsule {exc.capsule_dir.name} carries a .seal that "
-            f"does not verify (reason: {exc.reason})"
+            f"does not verify (reason: {exc.reason}). Run `nova verify` on the capsule to "
+            "list the problem; its files stay readable in the capsule directory."
         ),
     ) from exc
 

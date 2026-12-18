@@ -30,15 +30,21 @@ without ``evidence_digests`` signs the manifest only, and a stream added after s
 is not named by the seal, so neither can detect a change to the evidence streams.
 :func:`seal_for_log_claims` separates that ``unbound`` case from the others.
 
-Every export reads a capsule through this module, and no flag waives it:
+Every export reads a capsule through this module. A **transport or attestation**
+format (bundle, blob, crate, manifest, pack) refuses, and no flag waives it:
 
 * a sealed file that no longer matches its digest refuses the export;
 * a file the seal does not cover (added after sealing) is left out
   (:func:`sealed_view`, :func:`files_outside_seal`), never exported as sealed;
 * a seal made before per-file digests is accepted and said to be one.
 
-The seal is verified against the same ``novaseal.yaml`` profile ``nova assure``
-loads, so a pinned signer CA applies to every export.
+A **regulatory report** (annex IV, NIS2, HIPAA proof, EU AI Act log) is still
+written, because a filing deadline does not wait: :func:`report_view` gives it a
+``seal_status`` to carry and the reader labels what it affects unverifiable.
+
+The seal is verified against the same ``novaseal.yaml`` profile ``nova verify``
+loads, so a pinned signer CA applies to every export. An absent profile pins
+nothing.
 """
 
 from __future__ import annotations
@@ -54,10 +60,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
-from novafabric._capsule_fs import copy_capsule_tree, read_capsule_file
+from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, read_capsule_file
 from novafabric.trust.novaseal.capsule_verify import (
     PRE_DIGEST_SEAL_NOTE,
     SealVerdict,
+    capsule_digest_binding,
     capsule_seal_verdict,
     named_files,
     seal_predates_file_digests,
@@ -77,7 +84,8 @@ class CapsuleSealInvalidError(ValueError):
         super().__init__(
             f"{capsule_dir}: the capsule carries a .seal that failed seal verification "
             f"(reason: {reason}); refusing to export evidence from it — "
-            f"run `nova verify {capsule_dir}` for the details"
+            f"run `nova verify {capsule_dir}` to list the problem. The capsule's files "
+            "stay readable in that directory."
         )
 
 
@@ -228,16 +236,93 @@ def sealed_view(capsule_dir: Path) -> Iterator[Path]:
     seal_is_valid_or_refuse(capsule_dir)
     excluded = files_outside_seal(capsule_dir)
     note_seal_limits(capsule_dir, excluded, run=capsule_dir.resolve().name)
-    if not excluded or capsule_dir.is_symlink():
+    with _without(capsule_dir, [item.path for item in excluded]) as view:
+        yield view
+
+
+@contextmanager
+def _without(capsule_dir: Path, names: Sequence[str]) -> Iterator[Path]:
+    """*capsule_dir*, or a temporary copy of it without the files *names*."""
+    if not names or capsule_dir.is_symlink():
         yield capsule_dir
         return
     with tempfile.TemporaryDirectory(prefix="nova-sealed-") as raw:
         source = capsule_dir.resolve()
         view = Path(raw) / source.name
         copy_capsule_tree(source, view, operation=_OPERATION)
-        for item in excluded:
-            (view / item.path).unlink(missing_ok=True)
+        for name in names:
+            (view / name).unlink(missing_ok=True)
         yield view
+
+
+@dataclass(frozen=True)
+class ReportSeal:
+    """What a regulatory report says about the seal of the capsule it was read from."""
+
+    status: Literal["invalid", "digest_mismatch", "not_covered"] | None = None
+    reason: str | None = None
+
+    @property
+    def broken(self) -> bool:
+        """Nothing read from the capsule is capsule_verified."""
+        return self.status in ("invalid", "digest_mismatch")
+
+    def fields(self) -> dict[str, str]:
+        if self.status is None:
+            return {}
+        return {"seal_status": self.status, "seal_reason": self.reason or ""}
+
+    def marker(self) -> dict[str, str]:
+        """What marks one value read over a broken seal (:class:`UnverifiedMarker`)."""
+        return {
+            "evidence_source": "unverifiable",
+            "reason": f"the capsule's .seal failed verification (reason: {self.reason})",
+        }
+
+
+@contextmanager
+def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
+    """The capsule a regulatory report reads, and what it must say about its seal.
+
+    Never refuses (ADR-0197 I-2). A file added after sealing is not read, as in
+    every export. A changed file is read, and the report says it is unverifiable.
+    """
+    if not capsule_dir.is_dir():
+        yield capsule_dir, ReportSeal()
+        return
+    verdict = _verdict(capsule_dir)
+    binding = None if verdict.coverage == "absent" else capsule_digest_binding(capsule_dir)
+    added = sorted((*binding.unlisted, *binding.unsealed_refs)) if binding else []
+    seal = ReportSeal()
+    if verdict.coverage == "invalid":
+        changed = binding is not None and binding.digests_present and (
+            binding.mismatched or binding.missing
+        )
+        seal = ReportSeal("digest_mismatch" if changed else "invalid", verdict.reason)
+    elif added:
+        # A count, never the names: seal_reason carries nothing read from the capsule.
+        seal = ReportSeal("not_covered", f"{len(added)} file(s) added after sealing were not read")
+    elif binding is not None and seal_predates_file_digests(capsule_dir):
+        seal = ReportSeal("not_covered", PRE_DIGEST_SEAL_NOTE)
+    if seal.status is not None:
+        unverified = "; values read from this capsule are unverifiable" if seal.broken else ""
+        names = f" {named_files(added)}" if seal.status == "not_covered" and added else ""
+        add_export_note(
+            f"{capsule_dir.resolve().name}: seal_status {seal.status} ({seal.reason})"
+            f"{names}{unverified}"
+        )
+    view = _without(capsule_dir, [name for name in added if (capsule_dir / name).is_file()])
+    try:
+        path = view.__enter__()
+    except (CapsuleEntryError, OSError):
+        # A capsule that cannot be copied (a link in it) is read in place; the
+        # readers refuse what they never follow.
+        view, path = _without(capsule_dir, []), capsule_dir
+        view.__enter__()
+    try:
+        yield path, seal
+    finally:
+        view.__exit__(None, None, None)
 
 
 _F = TypeVar("_F", bound=Callable[..., Any])

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tarfile
 import zipfile
 from pathlib import Path
@@ -45,7 +46,8 @@ def _planted(tmp_path: Path) -> Path:
 
 
 def _flat(text: str) -> str:
-    return " ".join(text.split())
+    """Rich boxes a refusal and wraps it: drop the borders before joining the lines."""
+    return " ".join(re.sub(r"[│╭╮╰╯─]", " ", text).split())
 
 
 def _digest(path: Path) -> str:
@@ -321,3 +323,14 @@ def test_the_radar_shows_no_clean_secret_axis_over_an_edited_sealed_file(
     axes = {a["key"]: a["state"] for a in radar["axes"]}
     assert radar["verdict"] == "critical"
     assert "ok" not in (axes["secret_scan"], axes["redaction_coverage"]), axes
+
+
+def test_an_absent_novaseal_yaml_pins_nothing(tmp_path: Path) -> None:
+    from _seal_capsule import seal_in_place
+
+    from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
+
+    capsule = _captured(tmp_path)
+    seal_in_place(capsule, tmp_path / "ephemeral")  # self-signed key, no profile anywhere
+
+    assert seal_is_valid_or_refuse(capsule) is True

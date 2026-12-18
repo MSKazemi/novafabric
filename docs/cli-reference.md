@@ -4181,10 +4181,13 @@ a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-to
 A capsule whose `.seal/` is present and **fails verification** is refused: exit `2`, no file
 is written.
 
-**Every export applies the same seal rule** (works today, 0.114.1): `export-evidence`,
-`export-blob`, the other `export-*` commands, `export` (HTML), `euaiact export`, `lineage
-export-prov`, `eval export-inspect`, `session export`, `audit bundle`, the signed `evidence`
-statements and their HTTP routes (`409`).
+**Every export that carries capsule files or signs a statement applies the same seal rule** (works
+today, 0.114.1): `export-evidence`, `export-blob`, `export-rocrate`, `export-c2pa`, the finance
+packs, `export` (HTML), `lineage export-prov`, `eval export-inspect`, `session export`,
+`audit bundle`, the signed `evidence` statements and their HTTP routes (`409`). The regulatory
+reports (`export-annex-iv`, `export-nis2`, `export-hipaa-proof`, `euaiact export`) are written and
+carry a `seal_status` instead: see
+[which exporters refuse a broken seal](standards-conformance.md#which-exporters-refuse-a-broken-seal).
 
 - A sealed file edited after sealing refuses the export. No flag waives it.
 - A file added after sealing is left out of what is exported, and the command says so on stderr.
@@ -5478,7 +5481,7 @@ Options:
 - `--deployment-id TEXT` (required) — operator-assigned deployment identifier
 - `--pdf / --no-pdf` — also render a PDF (requires `weasyprint`, included in `novafabric[compliance]`). Every value is HTML-escaped before rendering, so the PDF shows capsule and operator text literally.
 
-Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. A `.seal` that is present and fails verification refuses the export (exit `1`, nothing written; 0.114.1).
+Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why (0.114.1). `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken before 0.114.1 allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -5512,8 +5515,9 @@ a denial may be missing. Events read from the legacy file make `actions_taken` `
 because the capsule reference does not digest that file.
 
 A field read from the capsule is `capsule_verified` only if the capsule is unsealed or its seal
-verifies. A `.seal` that is present and fails verification refuses the export (exit `1`, nothing
-written; 0.114.1).
+verifies. If a `.seal` is present and fails verification, the report is still written (exit `0`,
+with a warning): those fields are `unverifiable`, the reason names the seal failure, and
+`seal_status` and `seal_reason` sit at the top of the report (0.114.1).
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -6557,6 +6561,10 @@ proof's `unreadable_files` and sets `evidence_status` to `incomplete`; with ever
 is `complete`. `evidence_status` says whether the evidence was read, never whether Safe Harbor
 is met.
 
+The proof is written over a capsule whose `.seal` fails verification too (exit `0`, with a
+warning; 0.114.1): `seal_status` and `seal_reason` sit at its top, and every identifier carries
+`evidence_source: unverifiable` and a `reason`.
+
 **DISCLAIMER:** This is a technical evidence artifact only. It is NOT legal
 advice, NOT a compliance certification, and does NOT guarantee Safe Harbor
 legal sufficiency.
@@ -6970,6 +6978,9 @@ Options:
   it is written as an empty list, replacing an earlier export at that path
 - `--pretty` — Rich table output instead of JSON on stdout; with `--output` the JSON file is
   still written
+
+A run whose `.seal` fails verification is still listed (exit `0`, with a warning; 0.114.1): its
+record starts with `seal_status`, `seal_reason` and `evidence_source: unverifiable`.
 
 A record lists `interaction_timestamp` only when `capsule.yaml` has a `created_at` that reads
 as a date or datetime. A record that holds none of the event types has an empty list.

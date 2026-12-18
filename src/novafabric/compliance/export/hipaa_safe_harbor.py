@@ -36,14 +36,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
     read_required_capsule_text,
 )
-from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.compliance.export._seal_guard import ReportSeal, report_view
+from novafabric.compliance.export.models import SealStatusFields, UnverifiedMarker
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -188,7 +189,7 @@ _NOT_ASSESSABLE_DEFAULT: frozenset[str] = frozenset(
 # ---------------------------------------------------------------------------
 
 
-class HIPAASafeHarborIdentifierAssessment(BaseModel):
+class HIPAASafeHarborIdentifierAssessment(UnverifiedMarker):
     """Assessment of one Safe Harbor identifier category."""
 
     identifier: str = Field(..., description="Safe Harbor identifier key (snake_case).")
@@ -213,7 +214,7 @@ class HIPAASafeHarborIdentifierAssessment(BaseModel):
     )
 
 
-class HIPAASafeHarborProof(BaseModel):
+class HIPAASafeHarborProof(SealStatusFields):
     """HIPAA Safe Harbor de-identification proof artifact.
 
     This is a technical evidence record only.  See ``legal_disclaimer`` field.
@@ -321,7 +322,6 @@ class HIPAASafeHarborExporter:
         )
         self._assessment_datetime = assessment_datetime
 
-    @sealed_export()
     def build_proof(self, capsule_dir: Path) -> HIPAASafeHarborProof:
         """Build a :class:`HIPAASafeHarborProof` from *capsule_dir*.
 
@@ -330,8 +330,14 @@ class HIPAASafeHarborExporter:
 
         Returns:
             A fully populated :class:`HIPAASafeHarborProof` including all 18
-            identifier categories and a ``proof_digest``.
+            identifier categories and a ``proof_digest``. Over a broken seal it is
+            still built, with ``seal_status`` set and every assessment marked
+            ``unverifiable``.
         """
+        with report_view(capsule_dir) as (view, seal):
+            return self._build_proof(view, seal)
+
+    def _build_proof(self, capsule_dir: Path, seal: ReportSeal) -> HIPAASafeHarborProof:
         manifest = self._load_manifest(capsule_dir)
         run_id: str = manifest.get("run_id", "unknown") or "unknown"
         capsule_id: str = capsule_dir.name
@@ -388,7 +394,12 @@ class HIPAASafeHarborExporter:
                 )
             identifiers.append(assessment)
 
+        if seal.broken:
+            identifiers = [a.model_copy(update=seal.marker()) for a in identifiers]
+
         proof = HIPAASafeHarborProof(
+            seal_status=seal.status,
+            seal_reason=seal.reason,
             capsule_id=capsule_id,
             run_id=run_id,
             assessment_date=assessment_date,

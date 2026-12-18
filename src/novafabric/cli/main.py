@@ -224,7 +224,7 @@ class _NovaGroup(TyperGroup):
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
             except CapsuleSealInvalidError as exc:
-                # Every export refuses a seal that does not verify.
+                # An export that carries files or signs refuses a broken seal.
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=2) from exc
             finally:

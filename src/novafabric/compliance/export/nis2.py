@@ -36,7 +36,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
-from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse, sealed_export
+from ._seal_guard import ReportSeal, report_view
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -144,35 +144,31 @@ def _entry(
 
 
 def _demote_on_broken_seal(
-    entries: list[CompletenessSummaryEntry], capsule_dir: Path
+    entries: list[CompletenessSummaryEntry], seal: ReportSeal
 ) -> list[CompletenessSummaryEntry]:
-    """``capsule_verified`` only when the seal guard passes (owner decision A52).
+    """``capsule_verified`` only when the seal holds (owner decision A52).
 
-    A capsule whose ``.seal`` fails verification turns every ``capsule_verified``
-    entry into ``unverifiable`` (no ref) and names the seal reason: the value was
-    read from bytes the seal contradicts. A never-sealed capsule keeps its labels.
-    The export gate refuses a broken seal before this runs; this covers a seal that
-    stops verifying in between.
+    A broken seal turns every ``capsule_verified`` entry into ``unverifiable``
+    (no ref) and names the reason: the value was read from bytes the seal
+    contradicts. A never-sealed capsule keeps its labels.
     """
-    try:
-        seal_is_valid_or_refuse(capsule_dir)
-    except CapsuleSealInvalidError as exc:
-        demoted: list[CompletenessSummaryEntry] = []
-        for entry in entries:
-            if entry.evidence_source is EvidenceSource.capsule_verified:
-                entry = entry.model_copy(
-                    update={
-                        "evidence_source": EvidenceSource.unverifiable,
-                        "evidence_ref": None,
-                        "reason": (
-                            f"{entry.reason}; the capsule's .seal failed verification "
-                            f"(reason: {exc.reason}), so this value is not capsule_verified"
-                        ),
-                    }
-                )
-            demoted.append(entry)
-        return demoted
-    return entries
+    if not seal.broken:
+        return entries
+    demoted: list[CompletenessSummaryEntry] = []
+    for entry in entries:
+        if entry.evidence_source is EvidenceSource.capsule_verified:
+            entry = entry.model_copy(
+                update={
+                    "evidence_source": EvidenceSource.unverifiable,
+                    "evidence_ref": None,
+                    "reason": (
+                        f"{entry.reason}; the capsule's .seal failed verification "
+                        f"(reason: {seal.reason}), so this value is not capsule_verified"
+                    ),
+                }
+            )
+        demoted.append(entry)
+    return demoted
 
 
 def _build_completeness(
@@ -326,7 +322,6 @@ class NIS2Exporter:
         """
         self._cap006_available = cap006_available
 
-    @sealed_export()
     def build_nis2_report(
         self,
         incident_id: str,
@@ -349,6 +344,17 @@ class NIS2Exporter:
         if phase not in (1, 2, 3):
             raise ValueError(f"phase must be 1, 2, or 3 — got {phase}")
 
+        with report_view(capsule_dir) as (view, seal):
+            return self._build(incident_id, view, phase, operator_inputs, seal)
+
+    def _build(
+        self,
+        incident_id: str,
+        capsule_dir: Path,
+        phase: int,
+        operator_inputs: dict[str, Any] | None,
+        seal: ReportSeal,
+    ) -> NIS2IncidentReport:
         manifest = self._load_manifest(capsule_dir)
         events, unreadable_events, legacy_events = _read_tool_permission_events(capsule_dir)
         op = operator_inputs or {}
@@ -421,9 +427,11 @@ class NIS2Exporter:
             unreadable_events,
             legacy_events,
         )
-        completeness = _demote_on_broken_seal(completeness, capsule_dir)
+        completeness = _demote_on_broken_seal(completeness, seal)
 
         return NIS2IncidentReport(
+            seal_status=seal.status,
+            seal_reason=seal.reason,
             incident_id=incident_id,
             first_detection_timestamp=first_detection,
             preliminary_classification=classification,

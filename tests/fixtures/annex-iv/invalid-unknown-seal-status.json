@@ -1,0 +1,161 @@
+{
+  "@context": "https://schema.org/",
+  "@type": "AnnexIVDocument",
+  "seal_status": "fine",
+  "seal_reason": "evidence_modified",
+  "deployment_id": "dep-example",
+  "generated_at": "2026-01-01T00:00:00+00:00",
+  "elements": [
+    {
+      "element_id": 1,
+      "element_title": "Element 1",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 2,
+      "element_title": "Element 2",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 3,
+      "element_title": "Element 3",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 4,
+      "element_title": "Element 4",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 5,
+      "element_title": "Element 5",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 6,
+      "element_title": "Element 6",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 7,
+      "element_title": "Element 7",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 8,
+      "element_title": "Element 8",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 9,
+      "element_title": "Element 9",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 10,
+      "element_title": "Element 10",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 11,
+      "element_title": "Element 11",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 12,
+      "element_title": "Element 12",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 13,
+      "element_title": "Element 13",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 14,
+      "element_title": "Element 14",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    },
+    {
+      "element_id": 15,
+      "element_title": "Element 15",
+      "content": "Example content",
+      "evidence_refs": [],
+      "population_method": "operator_declared",
+      "completeness_flag": "complete",
+      "evidence_source": "operator_asserted",
+      "evidence_ref": null
+    }
+  ],
+  "schema_ref": "novafabric/schemas/annex-iv-document.schema.json"
+}

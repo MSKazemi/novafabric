@@ -9747,12 +9747,20 @@ def create_app(
                 "disclaimer": proof.legal_disclaimer,
                 "assessed_at": proof.assessment_date,
                 "identifier_count": len(proof.identifiers),
+                **{
+                    key: value
+                    for key, value in (
+                        ("seal_status", proof.seal_status), ("seal_reason", proof.seal_reason)
+                    )
+                    if value is not None
+                },
                 "categories": [
                     {
                         "id": a.identifier,
                         "name": a.label,
                         "status": a.status,
                         "evidence_source": a.redaction_method,
+                        **({"provenance": a.evidence_source} if a.evidence_source else {}),
                     }
                     for a in proof.identifiers
                 ],

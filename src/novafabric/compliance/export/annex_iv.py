@@ -27,7 +27,7 @@ from typing import Any
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
 
-from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse, sealed_export
+from ._seal_guard import ReportSeal, report_view
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -66,7 +66,7 @@ def _mark_element(
     * ``capsule_derived`` and present, with a re-performable ref → the value was
       resolved and re-templated from the capsule manifest (``capsule_verified``,
       I-3). The ref lets a third party re-perform the derivation; the caller
-      demotes this to ``unverifiable`` when a present ``.seal`` fails (A52);
+      demotes this to ``unverifiable`` when the seal is broken (A52);
     * ``capsule_derived`` but ``missing`` → ``unverifiable`` (I-2: the value was
       expected from the capsule and could not be resolved);
     * anything else (e.g. ``not_applicable``) → ``operator_asserted``.
@@ -78,27 +78,6 @@ def _mark_element(
             return mark(EvidenceSource.unverifiable)
         return mark(EvidenceSource.capsule_verified, ref=capsule_ref)
     return mark(EvidenceSource.operator_asserted)
-
-
-def _seal_failure(capsule_dir: Path) -> str | None:
-    """The seal-guard reason when a present ``.seal`` fails, else ``None`` (A52).
-
-    ``capsule_verified`` needs the seal guard to pass: a broken seal demotes those
-    elements to ``unverifiable`` with this reason. A never-sealed capsule returns
-    ``None`` and keeps its labels. The element schema has no reason field
-    (``additionalProperties: false``), so the reason is logged.
-    """
-    try:
-        seal_is_valid_or_refuse(capsule_dir)
-    except CapsuleSealInvalidError as exc:
-        logger.warning(
-            "annex_iv_seal_invalid capsule=%s reason=%s: capsule-derived elements "
-            "are marked unverifiable",
-            capsule_dir.name,
-            exc.reason,
-        )
-        return exc.reason
-    return None
 
 
 def _load_mapping() -> list[dict[str, Any]]:
@@ -205,7 +184,6 @@ class AnnexIVExporter:
             with open(mapping_path) as f:
                 self._mapping = _bounded_yaml.safe_load(f)["elements"]
 
-    @sealed_export()
     def build_annex_iv_document(
         self,
         deployment_id: str,
@@ -221,14 +199,25 @@ class AnnexIVExporter:
                                  for operator-declared elements.
 
         Returns:
-            A complete :class:`AnnexIVDocument` with all 15 elements.
+            A complete :class:`AnnexIVDocument` with all 15 elements. A capsule
+            whose seal is broken or does not cover it still yields one, with
+            ``seal_status`` set and nothing ``capsule_verified`` on a broken seal.
         """
+        with report_view(capsule_dir) as (view, seal):
+            return self._build(deployment_id, view, operator_overrides, seal)
+
+    def _build(
+        self,
+        deployment_id: str,
+        capsule_dir: Path,
+        operator_overrides: dict[int, str] | None,
+        seal: ReportSeal,
+    ) -> AnnexIVDocument:
         manifest = self._load_manifest(capsule_dir)
         overrides = operator_overrides or {}
         elements: list[AnnexIVElement] = []
         generated_at = datetime.now(timezone.utc).isoformat()
         capsule_ref = _capsule_ref(capsule_dir, generated_at)
-        seal_failure = _seal_failure(capsule_dir)
 
         for spec in self._mapping:
             elem_id = spec["element_id"]
@@ -262,7 +251,7 @@ class AnnexIVExporter:
                 operator_overridden=operator_overridden,
                 capsule_ref=capsule_ref,
             )
-            if seal_failure is not None and source is EvidenceSource.capsule_verified:
+            if seal.broken and source is EvidenceSource.capsule_verified:
                 source, ref = mark(EvidenceSource.unverifiable)
 
             elements.append(
@@ -279,6 +268,8 @@ class AnnexIVExporter:
             )
 
         return AnnexIVDocument(
+            seal_status=seal.status,
+            seal_reason=seal.reason,
             deployment_id=deployment_id,
             generated_at=generated_at,
             elements=elements,

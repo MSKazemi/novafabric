@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 from novafabric.compliance.export.models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -329,19 +328,47 @@ class TestNIS2UnreadableEventLines:
 
 
 class TestNIS2BrokenSeal:
-    """capsule_verified only when the seal guard passes; a broken seal refuses."""
+    """A52: capsule_verified only when the seal guard passes."""
 
     _DENIED = TestNIS2UnreadableEventLines._DENIED
 
     def _capsule(self, tmp_path: Path) -> Path:
         return TestNIS2UnreadableEventLines._capsule(tmp_path, self._DENIED + "\n")
 
-    def test_a_broken_seal_refuses_the_export(self, tmp_path: Path) -> None:
+    def test_a_broken_seal_turns_capsule_verified_into_unverifiable(
+        self, tmp_path: Path
+    ) -> None:
         cap = self._capsule(tmp_path)
         (cap / ".seal").write_text("not a seal directory")  # present, fails verification
 
-        with pytest.raises(CapsuleSealInvalidError, match="seal_not_a_directory"):
-            NIS2Exporter().build_nis2_report("INC-S1", cap, phase=2)
+        report = NIS2Exporter().build_nis2_report("INC-S1", cap, phase=2)
+
+        by_field = {e.field_name: e for e in report.completeness_summary}
+        for name in ("first_detection_timestamp", "actions_taken"):
+            entry = by_field[name]
+            assert entry.evidence_source is EvidenceSource.unverifiable, name
+            assert entry.evidence_ref is None, name
+            assert "seal_not_a_directory" in entry.reason, name
+            assert entry.status == COMPLETENESS_COMPLETE, name  # the value is still there
+        assert not any(
+            e.evidence_source is EvidenceSource.capsule_verified
+            for e in report.completeness_summary
+        )
+        validate_marked(report.completeness_summary)
+
+    def test_operator_and_missing_entries_keep_their_labels_under_a_broken_seal(
+        self, tmp_path: Path
+    ) -> None:
+        cap = self._capsule(tmp_path)
+        (cap / ".seal").write_text("x")
+        report = NIS2Exporter().build_nis2_report(
+            "INC-S2", cap, phase=1,
+            operator_inputs={"preliminary_classification": "unauthorized_tool_use"},
+        )
+        by_field = {e.field_name: e for e in report.completeness_summary}
+        entry = by_field["preliminary_classification"]
+        assert entry.evidence_source is EvidenceSource.operator_asserted
+        assert "seal" not in entry.reason
 
     def test_a_never_sealed_capsule_keeps_capsule_verified(self, tmp_path: Path) -> None:
         cap = self._capsule(tmp_path)
@@ -353,18 +380,20 @@ class TestNIS2BrokenSeal:
     def test_the_seal_reason_is_named(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from novafabric.compliance.export import nis2
-        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.compliance.export import _seal_guard
+        from novafabric.trust.novaseal.capsule_verify import SealVerdict
 
         cap = self._capsule(tmp_path)
+        (cap / ".seal").mkdir()
 
-        def _broken(capsule_dir: Path) -> bool:
-            raise CapsuleSealInvalidError(capsule_dir, "evidence_edited")
+        def _broken(capsule_dir: Path, must_cover: object = ()) -> SealVerdict:
+            return SealVerdict("invalid", "evidence_edited")
 
-        monkeypatch.setattr(nis2, "seal_is_valid_or_refuse", _broken)
+        monkeypatch.setattr(_seal_guard, "_verdict", _broken)
         report = NIS2Exporter().build_nis2_report("INC-S4", cap, phase=2)
         by_field = {e.field_name: e for e in report.completeness_summary}
         assert "reason: evidence_edited" in by_field["actions_taken"].reason
+        assert (report.seal_status, report.seal_reason) == ("invalid", "evidence_edited")
 
 
 class TestNIS2LegacyEventFile:

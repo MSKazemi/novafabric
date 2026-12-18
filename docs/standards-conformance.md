@@ -84,22 +84,31 @@ these instruments.
 
 ### Which exporters refuse a broken seal
 
-All of them (works today, 0.114.1). A capsule whose `.seal` exists but fails verification (edited
-after sealing, or a damaged or substituted seal) is refused with nothing written, and no flag
-waives it. A capsule with no `.seal` still exports, visibly unsigned.
+A capsule whose `.seal` exists but fails verification (edited after sealing, or a damaged or
+substituted seal) is treated in one of two ways (works today, 0.114.1). A capsule with no `.seal`
+still exports, visibly unsigned.
 
-- `nova export-evidence`, `export-blob`, `export-ropa`, `export-examiner`, `nova euaiact export`
-  and the other export commands: exit 2.
-- `nova export-annex-iv`, `export-nis2`, `export-hipaa-proof`, `export-nist-rmf`, `export-aibom`,
-  `export-c2pa`, `export-system-card`, `nova export-compliance genai-profile` and
-  `nova evidence attest-replay`: exit 1.
-- The export routes of the dashboard, the evidence cart and `nova server`: HTTP 409.
-- `build_art12_report` and the other library exporters raise `CapsuleSealInvalidError`.
-- `nova export-compliance iso42001` also refuses a seal made before evidence digests, which signs
-  the manifest only. `--strict` on `export-evidence` and `export-blob` refuses one too.
+**Refused, with nothing written.** No flag waives it, and `nova verify <capsule>` lists the problem;
+the capsule's files stay readable in its directory.
 
-Releases before 0.114.1 wrote `export-annex-iv` and `export-nis2` reports over a broken seal with
-the verified labels removed, and did not check `export-hipaa-proof` or `euaiact export`.
+- `nova export-evidence` and capsule sets, `export-blob`, `export-rocrate`,
+  `export-rocrate-science`, `export-adverse-action`, `export-cat`, `export --html`,
+  `lineage export-prov`, `eval export-inspect`, `session export`, `audit bundle`,
+  `evidence bind --key`, `evidence bind-custody`, `evidence completeness --key`,
+  `evidence attest-replay`.
+- `nova export-c2pa`, `export-system-card`, `export-aibom` and `aibom generate`.
+- `nova export-nist-rmf`, `export-compliance genai-profile` and `iso42001`, `export-ropa`,
+  `export-examiner bagit`, `export-examiner pccp`,
+  `export-examiner iso42001`, and `build_art12_report`.
+- Their HTTP routes (409). The library exporters raise `CapsuleSealInvalidError`.
+
+**Written, and marked** — the regulatory reports, because a filing deadline does not wait:
+`nova export-annex-iv`, `export-nis2`, `export-hipaa-proof` and `euaiact export`, with their HTTP
+routes. They exit 0, print a warning, and carry `seal_status` (`invalid`, `digest_mismatch` or
+`not_covered`) and `seal_reason` at the top (of each record for the EU AI Act log). On `invalid`
+and `digest_mismatch` nothing read from that capsule is `capsule_verified`: it reads
+`unverifiable`. `not_covered` means a file added after sealing was not read, or the seal predates
+per-file digests. `--strict` is an option of `export-evidence` and `export-blob` only.
 
 `nova audit map` and `nova audit coverage` report a `seal_invalid` finding and exit 1. A valid
 seal means the bytes it names are unchanged since sealing; it does not identify the signer unless

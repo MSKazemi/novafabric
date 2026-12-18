@@ -1,0 +1,26 @@
+import { render, screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+
+import SealStatusNotice from '../../src/components/ui/SealStatusNotice';
+
+describe('SealStatusNotice', () => {
+  it('renders nothing for a response without a seal status', () => {
+    const { container } = render(<SealStatusNotice source={{ ok: true }} />);
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('says that the seal failed, and why', () => {
+    render(<SealStatusNotice source={{ seal_status: 'digest_mismatch', seal_reason: 'evidence_modified' }} />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('changed after it was sealed');
+    expect(alert.textContent).toContain('Do not rely on values read from the run.');
+    expect(alert.textContent).toContain('evidence_modified');
+  });
+
+  it('does not call an uncovered file a failed seal', () => {
+    render(<SealStatusNotice source={{ seal_status: 'not_covered' }} />);
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toContain('does not cover every file');
+    expect(alert.textContent).not.toContain('failed');
+  });
+});
