@@ -27,6 +27,7 @@ from typing import Any, Literal
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     is_capsule_regular_file,
     read_capsule_member_or_none,
@@ -90,7 +91,9 @@ def capsule_identity(capsule_dir: Path) -> str:
         text = read_capsule_member_or_none(
             capsule_dir / "capsule.yaml", operation="knowledge-graph ingest"
         )
-        manifest = yaml.safe_load(text) if text else None
+        manifest = _bounded_yaml.safe_load(text) if text else None
+    except _bounded_yaml.YamlLimitError:
+        raise
     except (OSError, ValueError, yaml.YAMLError):
         manifest = None
     if isinstance(manifest, dict) and isinstance(manifest.get("run_id"), str):

@@ -8,8 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 
 _log = logging.getLogger(__name__)
@@ -213,7 +212,9 @@ def build_events_from_capsule(
     if capsule_text is None:
         return []
     try:
-        manifest: dict[str, Any] = yaml.safe_load(capsule_text) or {}
+        manifest: dict[str, Any] = _bounded_yaml.safe_load(capsule_text) or {}
+    except _bounded_yaml.YamlLimitError:
+        raise
     except Exception as exc:
         _log.warning("Failed to parse capsule.yaml in %s: %s", capsule_dir, exc)
         return []

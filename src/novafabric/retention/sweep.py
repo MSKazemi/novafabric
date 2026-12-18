@@ -37,6 +37,7 @@ from typing import Literal, Mapping
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     read_capsule_file,
@@ -92,7 +93,7 @@ def load_bindings(policy_path: Path) -> list[RetentionBinding]:
     """
     if not policy_path.exists():
         return []
-    data = yaml.safe_load(_read_policy_text(policy_path))
+    data = _bounded_yaml.safe_load(_read_policy_text(policy_path))
     if not isinstance(data, dict):
         return []
     raw = data.get("bindings") or []
@@ -120,7 +121,7 @@ def load_sweep_options(policy_path: Path) -> SweepOptions:
     """
     if not policy_path.exists():
         return SweepOptions()
-    data = yaml.safe_load(_read_policy_text(policy_path))
+    data = _bounded_yaml.safe_load(_read_policy_text(policy_path))
     if not isinstance(data, dict):
         return SweepOptions()
     try:
@@ -148,7 +149,8 @@ def _read_manifest(manifest_path: Path) -> dict[str, object]:
         operation="a retention sweep",
         max_bytes=MAX_SWEEP_FILE_BYTES,
     )
-    data = json.loads(text) if manifest_path.name == MANIFEST_JSON else yaml.safe_load(text)
+    load = json.loads if manifest_path.name == MANIFEST_JSON else _bounded_yaml.safe_load
+    data = load(text)
     if not isinstance(data, dict):
         raise TypeError("manifest is not a mapping")
     return data
