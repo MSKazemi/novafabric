@@ -639,7 +639,7 @@ can `nova diff` against the original run. Capsule checks write none.
 | Mode | Spawns subprocess? | Network? | Best for |
 |---|---|---|---|
 | **`forensic`** | No | No | Audit / post-incident inspection |
-| **`mocked`** | Yes | OpenAI/Anthropic model replies (sync or async, streamed or not), MCP `call_tool` results and (experimental) `record.tool` function results served from the capsule; **other tools run live**; fails closed on divergence | CI / regression |
+| **`mocked`** | Yes | OpenAI/Anthropic model replies (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK), MCP `call_tool` results and (experimental) `record.tool` function results served from the capsule; **other tools run live**; fails closed on divergence | CI / regression |
 | **`semantic`** | No | No | Consistency score over the capsule's *recorded* model responses — does **not** re-execute |
 | **`exact`** | No | No | Eligibility check for a byte-exact re-run — does **not** re-execute |
 | **`intervention`** (experimental, ADR-0086) | Yes, under mocked semantics | Model replies served from the capsule (with the one substitution); **tools run live**, so a substituted tool result is not delivered to the workload | Counterfactual root-cause: substitute one captured event per an `InterventionSpec`, re-execute downstream, and record whether the outcome flips |

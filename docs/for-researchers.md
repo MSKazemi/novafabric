@@ -47,7 +47,7 @@ $ nova diff    <run-a> <run-b>                # what actually differed between t
 `mocked` replay is the one that matters most for review: it re-runs the pipeline against
 the recorded model responses from the capsule, and a served call is not sent to the provider
 or billed. Since v0.105.0 that covers
-OpenAI chat completions and Responses API calls and Anthropic messages, sync or async,
+OpenAI chat completions and Responses API calls and Anthropic messages (Anthropic: experimental, tested mostly against a stand-in SDK), sync or async,
 streamed or not, and recorded MCP tool results; every other tool runs live (v0.104.0
 served only synchronous, non-streaming chat calls). A model call that replay does not
 intercept, such as one to a server on an unlisted host, also goes out live. So a mocked replay
