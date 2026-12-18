@@ -397,17 +397,25 @@ optional: absent when every line parsed).
 Paging only changes what is sent.
 
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
-the two runs together exceed either of two limits on their `model-calls.jsonl` and
-`tool-calls.jsonl` files:
+the two runs exceed any of these limits:
 
 | Limit | Counts | Default on a shared server | Default on a local server | Set with |
 |---|---|---|---|---|
-| Records | non-blank lines | 100,000 | none | `nova serve --max-diff-calls`, `NOVA_SERVE_MAX_DIFF_CALLS` |
-| Bytes | file bytes | 60,000,000 | none | `nova serve --max-diff-bytes`, `NOVA_SERVE_MAX_DIFF_BYTES` |
+| Records | non-blank lines of `model-calls.jsonl` and `tool-calls.jsonl`, both runs | 100,000 | none | `nova serve --max-diff-calls`, `NOVA_SERVE_MAX_DIFF_CALLS` |
+| Bytes | bytes of those files, both runs | 60,000,000 | none | `nova serve --max-diff-bytes`, `NOVA_SERVE_MAX_DIFF_BYTES` |
+| Values | what is parsed: those files, `capsule.yaml` and `env.lock`, both runs | 2,400,000 | none | `nova serve --max-diff-values`, `NOVA_SERVE_MAX_DIFF_VALUES` |
+| Depth | levels of nesting in any of those files | 100 | none | `nova serve --max-diff-depth`, `NOVA_SERVE_MAX_DIFF_DEPTH` |
+| Manifest bytes | each `capsule.yaml` and `env.lock` | 4,000,000 | none | `nova serve --max-diff-manifest-bytes`, `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES` |
+
+**How values are counted.** They are counted in the text, before it is parsed. In the `.jsonl` files
+each `{` and `[` outside a string counts two and each `,` and `:` one. In `capsule.yaml` and
+`env.lock` each value counts eight.
+
+`GET /api/runs/{run_id}` can answer 413 under the same limits.
 
 A server is **local** when it binds `127.0.0.1`, `localhost` or `::1` and OIDC is not configured:
 like `nova diff`, it then has only the limits you set, and each applies on its own. It is
-**shared** when any of these holds, and then both limits are on:
+**shared** when any of these holds, and then every limit is on:
 
 - it binds any other address (`--host … --insecure`, which the container images use);
 - `NOVA_OIDC_ISSUER` or `NOVA_OIDC_CLIENT_ID` is set;
@@ -417,21 +425,28 @@ like `nova diff`, it then has only the limits you set, and each applies on its o
 The token plays no part: `nova serve` requires one either way. A reverse proxy on the same host
 that adds none of those headers (nginx `proxy_pass` with its defaults) is **not detected**. If the
 proxy runs on the same host and does not add a forwarding header, set the diff caps explicitly
-(`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` /
-`NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
+(the options or variables in the table), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
 
 The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
-has no limit.** An oversize pair is refused before it is loaded, and the same limits hold on what
-is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
-comparing long agent runs therefore needs **the byte limit (and, for very many small records, the
-record limit) raised, with server memory sized from the
+has no limit.** A pair over the record or byte limit is refused before it is loaded, and the same
+limits hold on what is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
+comparing long agent runs therefore needs **the byte, record and value limits raised as the runs
+need, with server memory sized from the
 [measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)**: about
 10 MB of memory per MB of record files above the idle server is what the largest runs measured
-took. For example, 100,000 model and 100,000 tool calls per run with very small records needs
-`--max-diff-calls 400000 --max-diff-bytes 80000000` and about 0.8 GB for that one request.
+took. For example, 100,000 model and 100,000 tool calls per run with very small records (400,000
+records, about 8,800,000 values) needs
+`--max-diff-calls 400000 --max-diff-bytes 80000000 --max-diff-values 9000000` and about 0.8 GB for
+that one request.
 
-The defaults kept a request under 512 MB at every record size and text measured
-([measurements](ops/dashboard-scale.md)).
+**The value limit is the trade-off for records with more structure.** Values count structure, not
+text: 100,000 very small records (a model call and a tool call of about 22 values each) use about
+2,200,000 of the 2,400,000 default values. Runs whose records hold more fields or nested arguments
+reach the value limit before the record limit and get 413; raise `--max-diff-values` with the
+others, and size memory for it.
+
+Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
+([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).
 
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 

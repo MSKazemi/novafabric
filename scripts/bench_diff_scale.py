@@ -112,6 +112,8 @@ def measure(root: Path, calls: int, shape: str, *, api: bool = True) -> dict[str
         app = create_app(
             token=_TOKEN, capsule_dir=runs, db_path=root / "registry.db", static_dir=None,
             max_diff_calls=sys.maxsize, max_diff_bytes=sys.maxsize,
+            max_diff_values=sys.maxsize, max_diff_depth=sys.maxsize,
+            max_diff_manifest_bytes=sys.maxsize,
         )
         headers = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {_TOKEN}"}
         with TestClient(app) as client:
