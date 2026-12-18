@@ -1972,9 +1972,17 @@ export const api = {
   collectorStatus: () =>
     request<{
       detected: boolean;
+      /**
+       * `false`: a current report. `true`: the only source is a health file nobody
+       * has updated recently. `null` or absent: the age cannot be told.
+       */
+      stale?: boolean | null;
+      age_seconds?: number | null;
       spool_lag?: number | null;
       signing_p99_ms?: number | null;
       events_per_sec?: number | null;
+      /** Events since the collector started (from its metrics endpoint). */
+      events_processed_total?: number | null;
       last_heartbeat?: string | null;
       collector_version?: string;
       source?: string;

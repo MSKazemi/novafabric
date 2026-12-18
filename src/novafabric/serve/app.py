@@ -428,6 +428,44 @@ def _collector_health_paths() -> list[Path]:
     return paths
 
 
+#: A health file whose write time or heartbeat is older than this is reported
+#: ``stale``: it says what the collector last wrote, not that it is running.
+_COLLECTOR_HEALTH_STALE_AFTER_S = 120.0
+#: A time further ahead of this server's clock than this cannot show freshness.
+_COLLECTOR_HEALTH_CLOCK_SKEW_S = 5.0
+
+
+def _collector_health_freshness(
+    path: Path, heartbeat: object
+) -> tuple[bool | None, float | None]:
+    """``(stale, age_seconds)`` of a health file; ``(None, None)`` when unknown.
+
+    The older of the file's write time and *heartbeat* decides. It is unknown,
+    not fresh, when a heartbeat is present but is not an ISO-8601 time with a
+    zone, or when either time is in the future.
+    """
+    now = time.time()
+    ages = [now - path.stat().st_mtime]
+    readable = True
+    if heartbeat is not None:
+        beat = None
+        if isinstance(heartbeat, str):
+            try:
+                beat = _dt.datetime.fromisoformat(heartbeat)
+            except ValueError:
+                beat = None
+        if beat is not None and beat.tzinfo is not None:
+            ages.append(now - beat.timestamp())
+        else:
+            readable = False
+    oldest = max(ages)
+    if oldest > _COLLECTOR_HEALTH_STALE_AFTER_S:
+        return True, round(oldest, 1)
+    if not readable or min(ages) < -_COLLECTOR_HEALTH_CLOCK_SKEW_S:
+        return None, None
+    return False, round(max(0.0, oldest), 1)
+
+
 def _owned_by_current_user(path: Path) -> bool:
     """True when *path* exists and is owned by the effective user."""
     try:
@@ -3682,12 +3720,17 @@ def create_app(
             response["summary"] = canonical["summary"]
             response["sections"] = canonical["sections"]
             response["has_changes"] = report.has_changes
+            # False when ``has_changes`` is not conclusive (see DiffReport.is_complete).
+            response["complete"] = canonical["complete"]
             # Record lines the engine could not read, per side (ADR-0303 Am. 1):
             # non-zero means the comparison above is incomplete.
             response["skipped_malformed_lines"] = canonical["skipped_malformed_lines"]
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
+            # Streams too long to align exactly; absent when the alignment is exact.
+            if "approximate_alignment" in canonical:
+                response["approximate_alignment"] = canonical["approximate_alignment"]
             if limit is not None or offset:
                 # Slices what is sent; every count above is of the whole comparison.
                 sliced = replace(
@@ -5196,9 +5239,15 @@ def create_app(
 
     @app.get("/api/infra/collector", dependencies=[Depends(verify_token)])
     async def collector_status_endpoint() -> dict[str, Any]:
-        """Return collector health. Returns {detected: false} if not running."""
+        """Return collector health. Returns {detected: false} if not running.
+
+        ``stale: true`` means the only source is a health file that has not been
+        updated recently (``age_seconds`` says for how long); ``stale: null``
+        means its age cannot be told. Only ``false`` is a current report.
+        """
         import json as _json
 
+        stale_report: dict[str, Any] | None = None
         for health_path in _collector_health_paths():
             # The /tmp fallback lives in a world-writable directory: only
             # trust it when the file belongs to the user running the server,
@@ -5210,15 +5259,24 @@ def create_app(
             if health_path.exists():
                 try:
                     data = _json.loads(health_path.read_text())
-                    return {
+                    stale, age = _collector_health_freshness(
+                        health_path, data.get("last_heartbeat")
+                    )
+                    report = {
                         "detected": True,
-                        "spool_lag": data.get("spool_lag", 0),
+                        "stale": stale,
+                        "age_seconds": age,
+                        "spool_lag": data.get("spool_lag"),
                         "signing_p99_ms": data.get("signing_p99_ms"),
                         "events_per_sec": data.get("events_per_sec"),
                         "last_heartbeat": data.get("last_heartbeat"),
                         "collector_version": data.get("version", "unknown"),
                         "source": str(health_path),
                     }
+                    if stale is False:
+                        return report
+                    # A live source may still answer; keep the old report for when none does.
+                    stale_report = stale_report or report
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -5231,12 +5289,16 @@ def create_app(
             with urllib.request.urlopen(collector_url, timeout=1) as resp:  # noqa: S310
                 raw = resp.read().decode()
             spool_lag = _parse_prom_gauge(raw, "nova_spool_queue_depth")
-            events_sec = _parse_prom_gauge(raw, "nova_events_processed_total")
+            # A counter since start, not a rate: reported under its own name.
+            processed = _parse_prom_gauge(raw, "nova_events_processed_total")
             return {
                 "detected": True,
+                "stale": False,
+                "age_seconds": None,
                 "spool_lag": spool_lag,
                 "signing_p99_ms": None,
-                "events_per_sec": events_sec,
+                "events_per_sec": None,
+                "events_processed_total": processed,
                 "last_heartbeat": None,
                 "collector_version": "running",
                 "source": collector_url,
@@ -5244,7 +5306,7 @@ def create_app(
         except Exception:  # noqa: BLE001
             pass
 
-        return {"detected": False}
+        return stale_report or {"detected": False}
 
     # ---------- Admin: token + role management (DD-8) ----------
 

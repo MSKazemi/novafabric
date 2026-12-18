@@ -72,6 +72,13 @@ export interface AlignedComparison {
   environmentChanges: number;
   outputChanges: number;
   /**
+   * Streams the engine could not align exactly (`approximate_alignment`): which
+   * calls are paired there, and the counts, may differ from an exact alignment.
+   */
+  approximateStreams: StreamKey[];
+  /** The server said `complete: false`: its verdict is not conclusive, whatever the reason. */
+  serverIncomplete: boolean;
+  /**
    * Listed differences: changed, added and removed calls plus environment and
    * output changes — the sum `nova diff` prints as `changed= added= removed=`.
    */
@@ -170,6 +177,18 @@ function matchRow(rows: AlignedRow[], d: FirstDivergenceDetail): AlignedRow | nu
   return hits.length === 1 ? hits[0] : null;
 }
 
+/** The streams an `approximate_alignment` value names; none when it is absent. */
+export function approximateStreamsOf(raw: unknown): StreamKey[] {
+  return asList(raw).filter((s): s is StreamKey => s === 'model_calls' || s === 'tool_calls');
+}
+
+/** The notice for an approximate alignment, worded like `nova diff`; null when exact. */
+export function approximateNotice(streams: StreamKey[]): string | null {
+  if (streams.length === 0) return null;
+  const names = streams.map(s => s.replace('_', ' ')).join(' and ');
+  return `Alignment approximate (${names}): too long to align exactly, so which calls are paired, and the changed, added and removed counts, may differ from an exact alignment.`;
+}
+
 function countSkipped(raw: unknown): number {
   let total = 0;
   for (const files of Object.values(asObj(raw))) {
@@ -206,11 +225,17 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
 
   const skippedLines = countSkipped(wrapper.skipped_malformed_lines ?? report.skipped_malformed_lines);
 
+  const approximateStreams = approximateStreamsOf(wrapper.approximate_alignment ?? report.approximate_alignment);
+
+  const serverIncomplete = (wrapper.complete ?? report.complete) === false;
+
   let firstDivergence: FirstDivergence;
   const fdRaw = 'first_divergence' in report ? report.first_divergence
     : 'first_divergence' in wrapper ? wrapper.first_divergence : undefined;
   if (fdRaw === undefined) {
     firstDivergence = { kind: 'not_derivable', why: 'This server does not report a first divergence; upgrade nova serve, or run the CLI command below.' };
+  } else if (fdRaw === null && !anyRowDiffers && (serverIncomplete || approximateStreams.length > 0)) {
+    firstDivergence = { kind: 'not_derivable', why: 'The comparison is incomplete, so finding no divergent call does not show that the calls agree.' };
   } else if (fdRaw === null) {
     firstDivergence = anyRowDiffers
       // The engine found no divergent call but lists one: contradictory input.
@@ -236,11 +261,22 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     skippedLines,
     environmentChanges,
     outputChanges,
+    approximateStreams,
+    serverIncomplete,
     differenceCount: differingRows + environmentChanges + outputChanges,
   };
 }
 
 export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
+
+/**
+ * True when the verdict is not conclusive: the server said so (`complete`), or,
+ * from a server without that field, record lines were skipped or the alignment
+ * is approximate and listed no difference.
+ */
+export function isIncomplete(c: AlignedComparison): boolean {
+  return c.serverIncomplete || c.skippedLines > 0 || (c.approximateStreams.length > 0 && !c.hasChanges);
+}
 
 /**
  * The comparison's overall verdict in words, for a compact badge (the N-run cards).
@@ -253,9 +289,11 @@ export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
  */
 export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdictKind; label: string } {
   const n = c.differenceCount;
-  const differences = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
-  if (c.skippedLines > 0) {
-    return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : 'incomplete' };
+  const counted = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
+  const differences = c.approximateStreams.length > 0 ? `${counted} · approximate` : counted;
+  if (isIncomplete(c)) {
+    const nothing = c.approximateStreams.length > 0 ? 'incomplete · approximate' : 'incomplete';
+    return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : nothing };
   }
   return c.hasChanges ? { kind: 'differs', label: differences } : { kind: 'no_differences', label: 'no differences' };
 }
@@ -268,6 +306,54 @@ export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdi
  */
 export function differenceKeys(c: AlignedComparison): string[] {
   return [...c.rows.model_calls, ...c.rows.tool_calls].filter(r => r.verdict !== 'unchanged').map(r => r.key);
+}
+
+const PAIR_KEYS: Record<StreamKey, string[]> = {
+  model_calls: ['changed', 'added', 'removed', ...ASPECTS.model_calls.map(([flag]) => flag), 'changed_params',
+    'status_a', 'status_b', ...ID_KEYS.model_calls, 'replay_placeholder_a', 'replay_placeholder_b'],
+  tool_calls: ['changed', 'added', 'removed', ...ASPECTS.tool_calls.map(([flag]) => flag), 'tool_name',
+    'status_a', 'status_b', ...ID_KEYS.tool_calls, 'replay_placeholder_a', 'replay_placeholder_b'],
+};
+
+function pick(item: unknown, keys: string[]): Obj {
+  const src = asObj(item);
+  const out: Obj = {};
+  for (const k of keys) if (k in src) out[k] = src[k];
+  return out;
+}
+
+/**
+ * The part of a `/api/diff` response this view reads, for the Diff tab's
+ * sessionStorage entry: pair flags and ids, the first divergence, the gate verdict
+ * and skipped-line counts. Environment and output changes keep only their count
+ * (as empty entries), so values are not stored twice. `buildAlignedComparison`
+ * gives the same result for the slim copy as for the full response.
+ */
+export function slimDiffResponse(raw: unknown): Obj {
+  const wrapper = asObj(raw);
+  const report = 'report' in wrapper ? asObj(wrapper.report) : wrapper;
+  const sections = asObj(wrapper.sections ?? report.sections);
+  const count = (list: unknown, section: unknown) => asList(list ?? asObj(section).changes).map(() => ({}));
+  const slimReport: Obj = {
+    run_a_id: report.run_a_id,
+    run_b_id: report.run_b_id,
+    model_call_pairs: asList(report.model_call_pairs ?? asObj(sections.model_calls).pairs).map(p => pick(p, PAIR_KEYS.model_calls)),
+    tool_call_pairs: asList(report.tool_call_pairs ?? asObj(sections.tool_calls).pairs).map(p => pick(p, PAIR_KEYS.tool_calls)),
+    env_changes: count(report.env_changes, sections.environment),
+    output_changes: count(report.output_changes, sections.outputs),
+  };
+  // Keep the key's absence: a missing first_divergence means "not derivable".
+  if ('first_divergence' in report) slimReport.first_divergence = report.first_divergence;
+  else if ('first_divergence' in wrapper) slimReport.first_divergence = wrapper.first_divergence;
+  const out: Obj = { run_a_id: wrapper.run_a_id, run_b_id: wrapper.run_b_id, report: slimReport };
+  const hasChanges = wrapper.has_changes ?? report.has_changes;
+  if (typeof hasChanges === 'boolean') out.has_changes = hasChanges;
+  out.skipped_malformed_lines = wrapper.skipped_malformed_lines ?? report.skipped_malformed_lines;
+  const complete = wrapper.complete ?? report.complete;
+  if (typeof complete === 'boolean') out.complete = complete;
+  const approximate = wrapper.approximate_alignment ?? report.approximate_alignment;
+  if (approximate !== undefined) out.approximate_alignment = approximate;
+  return out;
 }
 
 /** POSIX-shell quoting: bare when safe, else `'…'` (same rule as the Commands tab). */

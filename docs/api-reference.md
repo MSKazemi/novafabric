@@ -430,6 +430,16 @@ optional: absent when every line parsed).
 
 Paging only changes what is sent.
 
+**Approximate alignment** *(works today)*. When the two runs are too long to align exactly,
+`GET /api/diff` answers 200 with `approximate_alignment`, a list of the affected streams
+(`model_calls`, `tool_calls`), beside `summary`, and `report.first_divergence` carries
+`"approximate_alignment": true`. Which calls are paired, and the counts, may then differ from an exact
+alignment. Every response also carries `complete`, a boolean: `has_changes: false` only means that no change
+was found, and `complete` says whether that is conclusive. It is `false` exactly when
+`nova diff --assert-no-regressions` would exit 2 because the comparison establishes no verdict. The top-level key is absent when the alignment is exact; the legacy
+`report.approximate_alignment` is then an empty list. See
+[`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
+
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
 
@@ -697,7 +707,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 |---|---|---|
 | `POST` | `/api/db/upgrade` | Always **501**: migrations are not run over this API. Use `nova db upgrade` on the server host. |
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
-| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. |
+| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A metrics endpoint that answers wins over either. A value that was not reported is `null`; the metrics counter is `events_processed_total`, not a rate. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
 | `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |

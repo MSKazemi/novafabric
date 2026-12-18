@@ -88,9 +88,40 @@ client's copy of each body):
 `churn` (no tool call has the same arguments in both runs) used to cost the square of the number
 of calls when both runs called the same tools in the same order: 5.1 s at 10,000, 19 s at 20,000,
 97 s at 40,000 (100,000 was not run; about 10 minutes by that growth). The engine now takes the
-equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
-tool sequences differ by even one call. On a shared server the comparison limits bound how large that case can
-be.
+equal tool sequence as it is, with the same pairing.
+
+**Runs that differ** *(works today)*. Exact alignment costs the square of the number of calls when a
+few tool names or requests repeat and the two sequences differ, even by one call. The alignment now
+has a fixed work limit. Under it the pairing is the same as before. Over it, a single forward pass
+pairs equal calls and looks up to 256 calls ahead to get back in step after a difference (further
+only where 16 calls in a row agree). That
+pairing is not guaranteed to be the best one, so the report is marked: `approximate_alignment` in the
+JSON and in `GET /api/diff`, and a notice in the `nova diff` output and on the Diff tab.
+
+The aligner alone, on two runs whose sequences differ by one dropped call (CPython 3.12, the same
+laptop at load 8 to 12, one measurement each; "before" at 100,000 was not run):
+
+| Calls per run | Tool calls, three names: before | after | Model calls, three repeated requests: before | after |
+|---|---|---|---|---|
+| 1,000 | 0.08 s | 0.09 s | 0.12 s | 0.09 s |
+| 10,000 | 7.0 s | 0.13 s (approximate) | 5.2 s | 0.13 s (approximate) |
+| 100,000 | about 10 minutes (extrapolated) | 1.8 s (approximate) | about 10 minutes (extrapolated) | 1.3 s (approximate) |
+
+The whole engine on the `churn-drop` shape of the script (`churn` with one tool call missing from run
+B) took 1.0 s at 10,000 calls and 13 s at 100,000, with a peak of 106 MB and 781 MB.
+
+Where the limit falls, and the slowest exact case just under it:
+
+| Two runs that differ like this | Exact up to about | Time there |
+|---|---|---|
+| three tool names, one call dropped | 6,300 calls | 2.6 s to 3.0 s |
+| one repeated name, one call dropped | 4,400 calls | 4.2 s |
+| distinct requests, 1 in 100 differ | 36,500 calls | 2.4 s |
+
+The limit counts matching steps, not time, so the same two runs are always aligned the same way.
+Comparisons over it that used to finish exactly are now approximate: 100,000 distinct model calls with
+1 in 100 differing took 42 s exactly, and take 5 to 8 s approximately. Memory grows linearly with the number
+of calls in both cases.
 
 **Server memory for one comparison, inside the shared-server default record and byte limits** (one request in its own process,
 the client keeping no body; both runs together; "emoji" means every text holds one, which makes

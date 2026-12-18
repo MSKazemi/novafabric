@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { api, ServeApiError } from '../../../../lib/api';
 import { usePolling } from '../../../../lib/usePolling';
+import { collectorFreshnessText } from '../../../../lib/collectorFreshness';
 import { BADGE_COLOR, StatRow } from './badges';
 
 type CollectorData = Awaited<ReturnType<typeof api.collectorStatus>>;
@@ -42,6 +43,8 @@ export default function CollectorCard() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { doFetch(); }, []);
   usePolling(doFetch, 5000);
+
+  const freshness = data?.detected ? collectorFreshnessText(data.stale, data.age_seconds) : null;
 
   const relativeTime = lastChecked
     ? (() => {
@@ -139,11 +142,20 @@ export default function CollectorCard() {
           <p className="text-[11px] text-[var(--color-text-faint)]">Checking collector…</p>
         ) : data.detected ? (
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-            <StatRow label="Status" value={<span className="text-[var(--color-status-success)] font-medium">Detected</span>} />
+            {freshness ? (
+              <p className="col-span-2 text-[11px] font-medium text-[var(--color-status-pending)]">
+                {freshness}
+              </p>
+            ) : (
+              <StatRow label="Status" value={<span className="text-[var(--color-status-success)] font-medium">Detected</span>} />
+            )}
             <StatRow label="Version" value={data.collector_version ?? 'unknown'} />
             <StatRow label="Spool lag" value={data.spool_lag != null ? String(data.spool_lag) : 'N/A'} />
             <StatRow label="Signing p99" value={data.signing_p99_ms != null ? `${data.signing_p99_ms.toFixed(1)} ms` : 'N/A'} />
             <StatRow label="Events/sec" value={data.events_per_sec != null ? data.events_per_sec.toLocaleString() : 'N/A'} />
+            {data.events_processed_total != null && (
+              <StatRow label="Events processed (total)" value={data.events_processed_total.toLocaleString()} />
+            )}
             <StatRow label="Heartbeat" value={data.last_heartbeat ?? 'N/A'} />
             {data.source && (
               <div className="col-span-2">
