@@ -74,7 +74,9 @@ x86-64) that was running other work at the time (load 3 to 9), CPython 3.12, Nod
 headless Chromium, 2026-12-18. "Calls" means model calls **and** tool calls per run; records are
 small, so these show growth with the number of calls, not with the size of their content.
 
-**Server** (in-process, so without network time):
+**Engine and API** (in-process, so without network time; measured before the responses were
+streamed and before the record limit below, with peak memory that includes the in-process
+client's copy of each body):
 
 | Calls per run | Shape | Diff engine | `GET /api/diff` | Response | `GET /api/runs/{id}` | Peak memory |
 |---|---|---|---|---|---|---|
@@ -89,7 +91,22 @@ of calls when both runs called the same tools in the same order: 5.1 s at 10,000
 equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
 tool sequences differ by even one call.
 
-**Browser** (the Diff tab, responses mocked; one pair in 100 changed unless said). "Before" is
+**Server memory for one comparison, now** (one request in its own process, the client keeping
+no body; records are the model calls and tool calls of both runs together):
+
+| Records | Bytes per record | `GET /api/diff` peak | The diff, then both run details |
+|---|---|---|---|
+| 100,000 | 0.2 KB | 268 MB | 268 MB |
+| 100,000 | 1.7 KB | 458 MB | 499 MB |
+| 200,000 | 0.2 KB | 450 MB | not measured |
+| 200,000 | 1.7 KB | 794 MB | not measured |
+
+The API refuses more than 100,000 records by default (413, `nova serve --max-diff-calls`), so
+the 100,000-calls-per-run case (400,000 records) is compared by `nova diff`, or by a server
+started with a higher limit; streamed, that request peaked at 818 MB (968 MB in one piece).
+A refused request peaked at 87 MB.
+
+**Browser** (the Diff tab, responses mocked, so no server limit applies; one pair in 100 changed unless said). "Before" is
 the dashboard without the bounded lists and the row window:
 
 | Calls per run | Mounted elements | JS heap | Render after the responses | Longest task | One "Next difference" |

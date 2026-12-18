@@ -31,3 +31,11 @@ def test_each_shape_pairs_every_call_and_measures_both_requests(tmp_path: Path, 
 def test_no_calls_is_refused() -> None:
     with pytest.raises(SystemExit):
         _bench().main(["--calls", "0"])
+
+
+def test_the_bench_measures_past_the_api_record_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It measures what a comparison costs, so the server's limit must not refuse it."""
+    monkeypatch.setenv("NOVA_SERVE_MAX_DIFF_CALLS", "10")
+    assert _bench().measure(tmp_path, 120, "sparse")["api_diff_bytes"] > 0
