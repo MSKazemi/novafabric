@@ -3,8 +3,8 @@
  *
  * Acceptance criteria pinned here:
  * - One pure module (lib/capabilityState.ts) maps the shared `/api/version`
- *   read to supported / unsupported / not-configured / denied / unknown. There
- *   is no `stale` state: the answer carries no timestamp to age it by.
+ *   read to supported / unsupported / not-configured / denied / unknown, and
+ *   `stale` when a later re-read could not confirm it (capability-states-cli-parity).
  * - Old backend (no /api/version, or no capability list), unknown names and a
  *   failed read are `unknown`: the action stays enabled, exactly as before.
  * - An action whose capability the server leaves out is disabled, with the
@@ -100,8 +100,8 @@ beforeEach(() => {
 });
 
 describe('the state vocabulary', () => {
-  it('is exactly supported / unsupported / not-configured / denied / unknown (no stale: nothing to age)', () => {
-    expect([...CAPABILITY_STATUSES]).toEqual(['supported', 'unsupported', 'not-configured', 'denied', 'unknown']);
+  it('is exactly supported / unsupported / not-configured / denied / unknown / stale', () => {
+    expect([...CAPABILITY_STATUSES]).toEqual(['supported', 'unsupported', 'not-configured', 'denied', 'unknown', 'stale']);
   });
 
   it('maps every route-capability state, and a refusal wins', () => {
