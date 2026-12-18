@@ -26,6 +26,11 @@ if unshare --user --map-root-user --net ip link set lo up >/dev/null 2>&1; then
 fi
 # A host that restricts unprivileged user namespaces (GitHub's runners): use sudo to make
 # the namespace, then drop back to the caller before the command starts.
+if ! sudo -n unshare --net true >/dev/null 2>&1; then
+  echo "loopback_only: cannot make a network namespace (unshare and sudo -n both failed);" \
+    "nothing was run" >&2
+  exit 96
+fi
 # shellcheck disable=SC2016
 exec sudo -n unshare --net -- bash -euc \
   "$prepare"'exec setpriv --reuid="$1" --regid="$2" --init-groups -- "${@:3}"' \

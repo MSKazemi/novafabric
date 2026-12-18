@@ -100,8 +100,39 @@ def test_the_command_does_not_run_when_no_namespace_can_be_made(tmp_path: Path) 
         stub.chmod(0o755)
     marker = tmp_path / "ran"
     done = _run("touch", str(marker), env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"})
-    assert done.returncode != 0
+    assert done.returncode == 96, done.stderr
+    assert "loopback_only: cannot make a network namespace" in done.stderr
+    assert "nothing was run" in done.stderr
     assert not marker.exists()
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("name", STEPS)
+def test_a_wrapper_that_cannot_isolate_fails_the_step(name: str, tmp_path: Path) -> None:
+    """The job goes red, never green or skipped, when the isolation cannot be set up."""
+    wrapper = tmp_path / "scripts" / "loopback_only.sh"
+    wrapper.parent.mkdir()
+    wrapper.write_text("#!/bin/sh\nexit 96\n", encoding="utf-8")
+    wrapper.chmod(0o755)
+    done = subprocess.run(
+        ["bash", "-e", "-c", _step_run(name)],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path)},
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert done.returncode == 96, done.stdout + done.stderr
+
+
+def test_the_isolated_steps_cannot_be_made_non_blocking_or_skipped() -> None:
+    doc = yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    job = doc["jobs"]["golden-capsule"]
+    assert "continue-on-error" not in job
+    for step in job["steps"]:
+        if str(step.get("name", "")).startswith(STEPS):
+            assert not {"continue-on-error", "if", "shell"} & set(step), step["name"]
 
 
 def test_without_a_command_it_is_a_usage_error() -> None:
