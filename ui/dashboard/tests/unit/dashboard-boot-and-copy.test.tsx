@@ -60,3 +60,28 @@ describe('endOfDay', () => {
     expect(endOfDay('')).toBeUndefined();
   });
 });
+
+// #270: the diff session entry is reduced at start, whichever tab opens.
+describe('the diff session entry at start', () => {
+  const KEY = 'nova_diff_last';
+  beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
+
+  async function start() {
+    const { default: DashboardApp } = await import('@/components/dashboard/DashboardApp');
+    render(<DashboardApp />);
+  }
+
+  it('keeps the two run ids of a larger entry and nothing else', async () => {
+    sessionStorage.setItem(KEY, JSON.stringify({ fromId: 'R1', toId: 'R2', report: { text: 'x' } }));
+    await start();
+    await waitFor(() => expect(sessionStorage.getItem(KEY))
+      .toBe(JSON.stringify({ fromId: 'R1', toId: 'R2' })));
+  });
+
+  it.each(['not json', JSON.stringify({ report: { text: 'x' } })])(
+    'removes an entry with no usable pair: %s', async (stored) => {
+      sessionStorage.setItem(KEY, stored);
+      await start();
+      await waitFor(() => expect(sessionStorage.getItem(KEY)).toBeNull());
+    });
+});
