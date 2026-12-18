@@ -12595,7 +12595,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "fail-on",
         "label": "--fail-on",
         "type": "text",
-        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing or malformed).",
+        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal).",
         "flag": "--fail-on"
       },
       {
@@ -15352,7 +15352,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version. Listed as unanchored_claims.",
+        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims.",
         "flag": "--strict"
       }
     ],
