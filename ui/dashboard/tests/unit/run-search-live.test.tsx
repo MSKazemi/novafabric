@@ -111,6 +111,18 @@ describe('useRunSearch live list', () => {
     expect(result.current.runs).toHaveLength(1); // the old data stays visible, labelled
   });
 
+  it('says why there are no live updates from an older server, and stops saying it on an open', async () => {
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    const { result } = renderHook(() => useRunSearch(props));
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    expect(result.current.liveNotice).toBeNull();
+    act(() => pushStatus(false, { ...status(false), unsupported: true }));
+    expect(result.current.liveNotice).toBe('Live updates need server >= 0.114.0');
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    await act(async () => { pushStatus(true, { ...status(true, true), unsupported: false }); });
+    expect(result.current.liveNotice).toBeNull();
+  });
+
   it('keeps the selected run when the cap would drop it', async () => {
     searchRuns.mockResolvedValueOnce(page(ids(LIVE_RUNS_MAX, 'old'), 'c1', 10_000));
     const oldest = `old${LIVE_RUNS_MAX - 1}`;

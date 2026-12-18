@@ -24,6 +24,7 @@ import {
   clusterEdgesUrl,
   clustersUrl,
   metricsSseUrl,
+  mintStreamTicket,
   topologyStreamWsUrl,
 } from "./api/endpoints.js";
 
@@ -127,8 +128,11 @@ export default function App(): React.ReactElement {
         if (!rejected) setError(String(e));
       });
 
-    // WebSocket and EventSource cannot set a header: these two keep ?token=.
-    client.connect(topologyStreamWsUrl(token, window.location), metricsSseUrl(token, window.location));
+    // WebSocket and EventSource cannot set a header: each connection asks for a ticket.
+    client.connect(
+      async () => topologyStreamWsUrl(await mintStreamTicket(token, "topology"), window.location),
+      async () => metricsSseUrl(await mintStreamTicket(token, "metrics"), window.location),
+    );
 
     return () => {
       offRejected();

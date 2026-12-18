@@ -147,7 +147,7 @@ export default function RunsTab({
 
   // Cursor search + load-more (B-1), SSE live prepend (B-3), cost summary.
   const {
-    runs, setRuns, error, totalApprox, hasMore, loadingMore, liveConnected,
+    runs, setRuns, error, totalApprox, hasMore, loadingMore, liveConnected, liveNotice,
     costMap, refresh, loadMore,
     liveTracker, capped, listMax,
   } = useRunSearch({
@@ -395,6 +395,7 @@ export default function RunsTab({
           visibleCount={visibleRuns.length}
           totalApprox={filterActive ? (filtered.result?.matched ?? 0) : totalApprox}
           liveConnected={liveConnected}
+          liveNotice={liveNotice}
           liveTracker={liveTracker}
           listCap={{ max: listMax, capped }}
           onNavigate={onNavigate}

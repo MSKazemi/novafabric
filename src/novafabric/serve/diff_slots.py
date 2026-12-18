@@ -13,7 +13,6 @@ import threading
 from collections.abc import Callable, Coroutine
 from typing import Any, TypeVar
 
-
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
