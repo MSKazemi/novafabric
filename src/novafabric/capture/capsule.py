@@ -87,7 +87,10 @@ class CapsuleWriter:
         return LEGACY_CONTENT_POLICY
 
     def content_omission_counts(self) -> dict[str, int]:
-        """Model-call records whose content was omitted, by fixed reason (a copy)."""
+        """Model-call records whose content was omitted, by fixed reason (a copy).
+
+        Internal accounting, logged at DEBUG; not part of ``capture-health.json``.
+        """
         with self._omissions_lock:
             # Only a container is touched: a copy is taken even without the lock.
             return dict(self._omissions)
@@ -110,6 +113,12 @@ class CapsuleWriter:
                 first = omitted not in self._omissions
                 if not first or len(self._omissions) < _MAX_OMISSION_REASONS:
                     self._omissions[omitted] = self._omissions.get(omitted, 0) + 1
+            # Internal accounting only: not written to capture-health.json.
+            _log.debug(
+                "capture: model-call content and commitments omitted (%s)",
+                omitted,
+                extra={"nova_event": "capture.content_omitted", "reason": omitted},
+            )
             if first and omitted == REASON_PROJECTION_FAILED:
                 # Once per run; the count above keeps the rest. No exception text.
                 _log.warning(

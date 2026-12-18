@@ -476,6 +476,14 @@ def test_an_unusable_key_omits_content_and_commitments(
         assert block["content_stored"] is False
         assert record["gen_ai.request.messages"] == []
     assert run.writer.content_omission_counts() == {reason: 2 * SDK_CALLS}
+    omitted_logs = [r for r in caplog.records
+                    if getattr(r, "nova_event", None) == "capture.content_omitted"]
+    assert len(omitted_logs) == 2 * SDK_CALLS
+    assert {r.levelno for r in omitted_logs} == {logging.DEBUG}
+    health = run.capsule / "capture-health.json"
+    if health.exists():
+        assert reason not in health.read_text(), "omissions are not a capture-health field"
+        assert "omitted" not in health.read_text() and "omission" not in health.read_text()
     assert run.results[0].choices[0].message.content == REPLY
     assert _present(_log_bytes(caplog)) == set()
     _assert_schema_valid(run)
