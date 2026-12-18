@@ -95,8 +95,13 @@ def _run_oracle_step(tmp_path: Path, summary: str, exit_code: int) -> tuple[Any,
         encoding="utf-8",
     )
     python.chmod(0o755)
+    wrapper = tmp_path / "scripts" / "loopback_only.sh"  # the isolation is tested on its own
+    wrapper.parent.mkdir()
+    wrapper.write_text('#!/bin/sh\nexec "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
     done = subprocess.run(
         ["bash", "-e", "-c", str(_step(ORACLE_STEP)["run"])],
+        cwd=tmp_path,
         env={"PATH": "/usr/bin:/bin", "RUNNER_TEMP": str(tmp_path)},
         capture_output=True,
         text=True,

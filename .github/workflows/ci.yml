@@ -427,6 +427,8 @@ jobs:
           print(f"{len(targets)} force-include targets present in the installed wheel")
           PY
 
+      # The workload and the oracles run with loopback only (scripts/loopback_only.sh): an
+      # outside connection fails in the kernel, whatever the code under test tries.
       - name: EvidenceLab walkthrough from the wheel (zero-key, then signed-offline --require-verified)
         run: |
           V="$RUNNER_TEMP/golden-venv/bin"
@@ -434,7 +436,7 @@ jobs:
           for profile in zero-key signed-offline; do
             extra=""
             [ "$profile" = signed-offline ] && extra="--require-verified"
-            env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/golden-home" \
+            ./scripts/loopback_only.sh env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/golden-home" \
               "$V/python" examples/evidence_lab/run.py --scenario service-incident-v1 \
               --profile "$profile" $extra --output-dir "$RUNNER_TEMP/golden/$profile"
           done
@@ -464,7 +466,7 @@ jobs:
           set -o pipefail
           V="$RUNNER_TEMP/golden-venv/bin"
           mkdir -p "$RUNNER_TEMP/fidelity-home"
-          env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/fidelity-home" \
+          ./scripts/loopback_only.sh env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/fidelity-home" \
             NOVAFABRIC_AUDIT_LOG_PATH="$RUNNER_TEMP/fidelity-home/audit.log" \
             "$V/python" -m pytest -q -rsx -p no:cacheprovider -o pythonpath=tests -o addopts="" \
             tests/replay/fidelity \

@@ -78,7 +78,9 @@ locally as below:
   (`scripts/gen_golden_capsule.sh --pypi <version>`). Any skipped or xfailed test fails the job, and
   every `force-include` target must be present in the installed wheel. The wheel is built
   from the checkout, not the one `publish-pypi.yml` uploads. Synthetic fixtures and a
-  loopback model only.
+  loopback model only. The walkthrough and the replay oracles run in a network namespace that has
+  a loopback interface and nothing else (`scripts/loopback_only.sh`, Linux), so an outside
+  connection from the workload or the code under test fails in the kernel.
 - **`web`** — the Astro site + dashboard build and typecheck (`make site`).
 - **`browser-gates`** — the built dashboard in Chromium (Playwright, mocked API): DOM and heap
   budgets, proof status, keyboard journeys, axe scans and every other `tests/e2e` spec
