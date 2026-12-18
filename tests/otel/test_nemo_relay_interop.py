@@ -6,9 +6,7 @@ oracle is ``expected-ledger.json``, written by hand from the scenario: it does
 not come from the producer or the importer. No test imports ``nemo_relay``.
 
 Most tests pin what the current mapping keeps and what it loses, so that a change
-in either is deliberate. The ``xfail(strict=True)`` test states behaviour the
-importer does not have yet: it records something the ledger says did not happen.
-Sealing, offline verification and tampering for these exports are covered in
+in either is deliberate. Sealing, offline verification and tampering for these exports are covered in
 ``test_ingest_seal_roundtrip.py``.
 """
 
@@ -257,20 +255,10 @@ def test_openinference_import_matches_the_ledger_for_tools() -> None:
     assert "approval.denied" not in json.dumps(result.model_calls + result.tool_calls)
 
 
-def test_openinference_guardrail_spans_are_recorded_as_chat_calls() -> None:
-    """Current behaviour (``SPAN_KIND_TO_OPERATION``), including the refusal."""
-    result = ingest_otlp_json(_export("openinference"))
-    guardrails = [c for c in result.model_calls if "gen_ai.request.model" not in c]
-    assert len(guardrails) == 3
-    assert {(c["gen_ai.operation.name"], c["status"]) for c in guardrails} == {
-        ("chat", "success")
-    }
-
-
-@pytest.mark.xfail(strict=True, reason="GUARDRAIL spans are translated to chat model calls")
 def test_openinference_import_records_only_the_model_calls_that_happened() -> None:
     result = ingest_otlp_json(_export("openinference"))
     assert len(result.model_calls) == len(LEDGER["model_calls"])
+    assert result.unclassified_spans == 3  # the guardrail spans, counted and not recorded
 
 
 def test_a_span_without_an_end_time_is_not_recorded_as_success() -> None:
@@ -312,25 +300,35 @@ def test_no_source_span_identity_reaches_the_capsule(kind: str, tmp_path: Path) 
 # ── seeded faults: what the importer notices, and what only the ledger can ───
 
 
-def test_a_dropped_failure_span_leaves_a_clean_looking_import(tmp_path: Path) -> None:
-    payload = _export("gen_ai")
-    _spans(payload).remove(_tool_span(payload, "call-fail"))
+@pytest.mark.parametrize(
+    ("kind", "tool_name"),
+    [("gen_ai", "execute_tool search_logs"), ("openinference", "search_logs")],
+)
+def test_a_dropped_failure_span_does_not_read_as_success(
+    kind: str, tool_name: str, tmp_path: Path
+) -> None:
+    payload = _export(kind)
+    spans = _spans(payload)
+    assert [s["name"] for s in spans].count(tool_name) == 1
+    spans[:] = [s for s in spans if s["name"] != tool_name]
     result = ingest_otlp_json(payload)
     capsule, _ = write_ingest_capsule_finalized(result, tmp_path)
 
     assert reconcile(result)["missing"] == ["call-fail", "call-denied", "call-open"]
-    # Nothing in the capsule says a record is absent: it reads as all success.
+    # The model's output still asks for the call, and no span reports its outcome.
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
-    assert manifest["status"] == "success"
+    assert manifest["status"] == "partial"
+    assert manifest["metadata"]["otlp.status_reasons"] == "tool_outcome_missing"
 
 
-def test_a_missing_parent_span_is_not_reported() -> None:
+def test_a_missing_parent_span_is_reported() -> None:
     payload = _export("gen_ai")
     spans = _spans(payload)
     spans[:] = [s for s in spans if _attr(s, "gen_ai.operation.name") != "invoke_agent"]
     result = ingest_otlp_json(payload)
     assert reconcile(result) == CLEAN
     assert result.agent is None
+    assert "parent_span_missing" in result.status_reasons
 
 
 def test_a_repeated_span_is_recorded_twice() -> None:
@@ -339,6 +337,7 @@ def test_a_repeated_span_is_recorded_twice() -> None:
     result = ingest_otlp_json(payload)
     assert len(result.tool_calls) == 3
     assert reconcile(result)["duplicated"] == ["call-ok"]
+    assert "duplicate_span_id" in result.status_reasons
 
 
 def test_two_spans_that_disagree_about_one_call_are_both_recorded() -> None:
@@ -369,7 +368,8 @@ def test_spans_from_another_trace_and_session_are_merged() -> None:
 
     assert len(result.tool_calls) == 2  # one result, hence one capsule
     sessions = {r["otlp.unmapped"]["gen_ai.conversation.id"] for r in result.tool_calls}
-    assert len(sessions) == 2  # the only trace of the mismatch that survives
+    assert len(sessions) == 2
+    assert {"multiple_sessions", "multiple_traces"} <= set(result.status_reasons)
 
 
 def test_a_split_export_yields_two_partial_results() -> None:

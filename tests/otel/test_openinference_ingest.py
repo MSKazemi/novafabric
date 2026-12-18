@@ -68,9 +68,14 @@ def test_every_declared_span_kind_maps_to_a_classifiable_operation(
     kind: str, operation: str
 ) -> None:
     """A kind in the table must produce an operation `_classify` understands."""
-    from novafabric.otel.genai_ingest import _AGENT_OPERATIONS, _MODEL_OPERATIONS
+    from novafabric.otel.genai_ingest import (
+        _AGENT_OPERATIONS,
+        _MODEL_OPERATIONS,
+        GUARDRAIL_OPERATION,
+    )
 
-    assert operation in (_MODEL_OPERATIONS | _AGENT_OPERATIONS | {"execute_tool"}), (
+    routed = _MODEL_OPERATIONS | _AGENT_OPERATIONS | {"execute_tool", GUARDRAIL_OPERATION}
+    assert operation in routed, (
         f"span kind {kind} maps to {operation!r}, which _classify does not route"
     )
 

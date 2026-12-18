@@ -39,12 +39,14 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   under the event's ``otlp.unmapped`` key and enumerated in the result;
   other-namespace span attributes are dropped but their keys are enumerated, and
   so are content keys on a tool or agent span, which no record carries.
-- ``success`` is never recorded for a span that failed or did not finish. A call
-  whose span failed is ``error``; one whose span has no usable end time is
-  ``partial`` (model) or ``error`` (tool, whose schema has no ``partial``) with
-  ``error.type: OTLPOutcomeUnknown``. The run is ``partial``, with fixed codes in
-  ``metadata.otlp.status_reasons``, when this is true of any span in the export,
-  recorded or not.
+- ``success`` is never recorded for a failed or unknown outcome. A call whose span
+  failed is ``error``; one whose span has no usable end time or an unrecognised
+  status is ``partial`` (model) or ``error`` (tool, whose schema has no
+  ``partial``) with ``error.type: OTLPOutcomeUnknown``. The run is ``partial``,
+  with fixed codes in ``metadata.otlp.status_reasons``, when any span in the
+  export failed, or the export shows that something is missing, repeated or
+  mixed (see :class:`_TraceCheck`). A span the exporter left out without a trace
+  of it cannot be noticed.
 - Span, tool and agent names are kept, cut to ``content_gate.MAX_NAME_CHARS``.
 - Every event is stamped with the same ``novafabric.mapping_version`` the
   emitter uses, so consumers can tell which capsule↔OTLP mapping produced it.
@@ -80,6 +82,8 @@ extra (``pip install 'novafabric[otlp]'``, opentelemetry-proto, Apache-2.0).
 from __future__ import annotations
 
 import math
+import re
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -105,6 +109,7 @@ from novafabric.otel.content_gate import (
     keeps_value,
     resolve_content_mode,
     resolve_digester,
+    summarize,
 )
 from novafabric.otel.genai_emitter import (
     MAPPING_VERSION,
@@ -216,9 +221,27 @@ _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_K
 
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
 _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent"})
+#: A guardrail check is not a model call: the span is counted, not recorded.
+GUARDRAIL_OPERATION = "guardrail"
 
+# ── outcome ──────────────────────────────────────────────────────────────────
+
+#: ``status.code`` values OTLP defines (number or enum name); ``None`` is unset.
+_STATUS_CODES: frozenset[Any] = frozenset({
+    None, 0, 1, 2, "0", "1", "2",
+    "STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR",
+})
+#: ``Span.flags`` bits meaning "the parent's remoteness is known, and it is remote":
+#: such a parent belongs to the caller's export, so its absence here is expected.
+_REMOTE_PARENT_FLAGS = 0x300
 #: ``error.type`` of a record whose span does not say how the operation ended.
 OUTCOME_UNKNOWN = "OTLPOutcomeUnknown"
+#: Attributes of a model span that can list the tool calls the model requested.
+_REQUEST_KEYS = ("gen_ai.output.messages", "gen_ai.response.choices")
+_FLAT_REQUEST = re.compile(
+    r"llm\.output_messages\.(\d+)\.message\.tool_calls\.(\d+)\.tool_call\."
+    r"(id|function\.name)"
+)
 
 
 # ── OTLP JSON decoding ────────────────────────────────────────────────────────
@@ -316,9 +339,25 @@ def _is_error(status: Any) -> bool:
     return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
 
 
-def _unknown_outcome(end: int) -> list[str]:
+def _status_recognised(status: Any) -> bool:
+    if status is None:
+        return True
+    if not isinstance(status, dict):
+        return False
+    code = status.get("code")
+    return isinstance(code, (int, str, type(None))) and code in _STATUS_CODES
+
+
+def _unknown_outcome(status: Any, start: int, end: int) -> list[str]:
     """Reason codes for why a span does not say how its operation ended."""
-    return ["span_end_missing"] if utc_from_nanos(end) is None else []
+    reasons: list[str] = []
+    if not _status_recognised(status):
+        reasons.append("span_status_unrecognised")
+    if utc_from_nanos(end) is None:
+        reasons.append("span_end_missing")
+    elif end < start:
+        reasons.append("span_end_before_start")
+    return reasons
 
 
 def _parse_events(raw: Any) -> list[dict[str, Any]]:
@@ -393,8 +432,8 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     """Flatten an OTLP/HTTP JSON trace export into normalized span dicts.
 
     Pure function. Each returned dict has ``name``, ``trace_id``, ``span_id``,
-    ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``error``
-    (status ``ERROR`` or an ``error.type`` attribute), ``status_error``,
+    ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``flags``,
+    ``error`` (status ``ERROR`` or an ``error.type`` attribute), ``status_error``,
     ``unknown`` (reason codes, see :func:`_unknown_outcome`), ``status_message``,
     a decoded ``attributes`` mapping and ``events`` (the
     severity-bearing view of the span's events, see :func:`_parse_events`).
@@ -427,6 +466,7 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     raise OTLPIngestError("each span must be an object")
                 status = raw.get("status")
                 attributes = _decode_attributes(raw.get("attributes"))
+                start = _to_nanos(raw.get("startTimeUnixNano"))
                 end = _to_nanos(raw.get("endTimeUnixNano"))
                 status_error = _is_error(status)
                 spans.append({
@@ -434,12 +474,13 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     "trace_id": str(raw.get("traceId", "")),
                     "span_id": str(raw.get("spanId", "")),
                     "parent_span_id": str(raw.get("parentSpanId", "")) or None,
-                    "start_unix_nano": _to_nanos(raw.get("startTimeUnixNano")),
+                    "start_unix_nano": start,
                     "end_unix_nano": end,
+                    "flags": _to_nanos(raw.get("flags")),
                     # OTel sets error.type on an operation that ended in an error.
                     "error": status_error or bool(attributes.get("error.type")),
                     "status_error": status_error,
-                    "unknown": _unknown_outcome(end),
+                    "unknown": _unknown_outcome(status, start, end),
                     "status_message": (
                         str(status.get("message", "")) if isinstance(status, dict) else ""
                     ),
@@ -489,6 +530,98 @@ class GenAIIngestResult:
     def genai_spans(self) -> int:
         """GenAI spans that were actually consumed (events + agent metadata)."""
         return len(self.model_calls) + len(self.tool_calls) + self.agent_span_count
+
+
+def _requested_tool_calls(
+    attrs: dict[str, Any],
+) -> tuple[list[tuple[str | None, str | None]], bool]:
+    """``(id, name)`` of each tool call a model span requested, and whether more were cut."""
+    calls: list[tuple[str | None, str | None]] = []
+    truncated = False
+    for key in _REQUEST_KEYS:
+        if key not in attrs:
+            continue
+        shape = summarize(attrs[key])
+        truncated = truncated or bool(shape.get("items_truncated"))
+        for item in shape.get("items", [shape]):
+            calls += [(c.get("id"), c.get("name")) for c in item.get("tool_calls", [])]
+    flat: dict[tuple[str, str], dict[str, str]] = {}
+    for key, value in attrs.items():
+        match = _FLAT_REQUEST.fullmatch(key)
+        if match and isinstance(value, str):
+            flat.setdefault((match[1], match[2]), {})[match[3]] = value
+    calls += [(c.get("id"), c.get("function.name")) for c in flat.values()]
+    return calls, truncated
+
+
+@dataclass
+class _TraceCheck:
+    """What the export as a whole says about whether the run's outcome is known.
+
+    Every span counts, recorded or not. The reason codes: a span failed or has an
+    unknown outcome; a span names a parent the export does not hold; a span id
+    repeats; the export mixes traces or sessions, which one capsule cannot keep
+    apart; or a model requested a tool call that no tool span reports.
+    """
+
+    reasons: set[str] = field(default_factory=set)
+    span_ids: set[tuple[str, str]] = field(default_factory=set)
+    parents: list[tuple[str, str]] = field(default_factory=list)
+    traces: set[str] = field(default_factory=set)
+    sessions: dict[str, set[str]] = field(default_factory=dict)
+    requested: list[tuple[str | None, str | None]] = field(default_factory=list)
+    executed: list[tuple[str | None, str]] = field(default_factory=list)
+
+    def span(self, span: dict[str, Any], attrs: dict[str, Any]) -> None:
+        if span["error"]:
+            self.reasons.add("span_error")
+        self.reasons.update(span["unknown"])
+        trace_id, span_id = span["trace_id"], span["span_id"]
+        if trace_id:
+            self.traces.add(trace_id)
+        if span_id:
+            if (trace_id, span_id) in self.span_ids:
+                self.reasons.add("duplicate_span_id")
+            self.span_ids.add((trace_id, span_id))
+        parent = span["parent_span_id"]
+        remote = span["flags"] & _REMOTE_PARENT_FLAGS == _REMOTE_PARENT_FLAGS
+        if parent and parent.strip("0") and not remote:
+            self.parents.append((trace_id, parent))
+        for key in ("gen_ai.conversation.id", "session.id"):
+            value = attrs.get(key)
+            if isinstance(value, str) and value:
+                self.sessions.setdefault(key, set()).add(value)
+
+    def call(self, kind: str, attrs: dict[str, Any], tool_name: str) -> None:
+        if kind == "tool":
+            call_id = attrs.get("gen_ai.tool.call.id")
+            self.executed.append((call_id if isinstance(call_id, str) else None, tool_name))
+            return
+        calls, truncated = _requested_tool_calls(attrs)
+        self.requested += calls
+        if truncated:
+            self.reasons.add("tool_requests_truncated")
+
+    def _tool_outcome_missing(self) -> bool:
+        """A request is matched by call id, or without one by tool name."""
+        ids = {call_id for call_id, _ in self.requested if call_id}
+        if ids - {call_id for call_id, _ in self.executed}:
+            return True
+        by_name = Counter(name for call_id, name in self.executed if call_id not in ids)
+        wanted = Counter(name for call_id, name in self.requested if not call_id)
+        return any(name is None or count > by_name[name] for name, count in wanted.items())
+
+    def finish(self) -> list[str]:
+        reasons = set(self.reasons)
+        if any(parent not in self.span_ids for parent in self.parents):
+            reasons.add("parent_span_missing")
+        if len(self.traces) > 1:
+            reasons.add("multiple_traces")
+        if any(len(values) > 1 for values in self.sessions.values()):
+            reasons.add("multiple_sessions")
+        if self._tool_outcome_missing():
+            reasons.add("tool_outcome_missing")
+        return sorted(reasons)
 
 
 def _base_event(
@@ -656,6 +789,8 @@ def _classify(attrs: dict[str, Any]) -> str:
     op = attrs.get("gen_ai.operation.name")
     if not isinstance(op, str):
         op = None  # a list or map is not an operation, and is not hashable
+    if op == GUARDRAIL_OPERATION:
+        return "unclassified"
     if op == "execute_tool" or "gen_ai.tool.name" in attrs:
         return "tool"
     # The operation decides before the gen_ai.agent.* keys do: an emitter may
@@ -728,13 +863,9 @@ def ingest_otlp_json(
         content_key_id=digester.key_id,
         content_digest_unavailable=digester.unavailable,
     )
-    reasons: set[str] = set()
+    check = _TraceCheck()
     for span in spans:
         result.spans_seen += 1
-        # Every span counts towards the run status, recorded or not.
-        reasons.update(span["unknown"])
-        if span["error"]:
-            reasons.add("span_error")
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
         # LlamaIndex, CrewAI, Phoenix) into gen_ai.* BEFORE the filter below,
@@ -743,6 +874,7 @@ def ingest_otlp_json(
         # untouched.
         attrs = translate_openinference(attrs)
         attrs = _fill_provider(attrs)
+        check.span(span, attrs)
         if not any(k.startswith("gen_ai.") for k in attrs):
             result.skipped_spans += 1
             continue
@@ -784,6 +916,9 @@ def ingest_otlp_json(
                 for k, v in attrs.items()
                 if k not in (SEVERITY_NUMBER_ATTR, SEVERITY_TEXT_ATTR)
             }
+        tool_name = attrs.get("gen_ai.tool.name")
+        tool_name = str(tool_name) if tool_name else span["name"]
+        check.call(kind, attrs, tool_name)
         event = _base_event(span, severity, incomplete="error" if kind == "tool" else "partial")
         # The default content mode withholds content and keeps its shape and
         # digest; FULL stores it and lists its digests.
@@ -813,8 +948,7 @@ def ingest_otlp_json(
         gate.attach(event)
 
         if kind == "tool":
-            tool_name = attrs.get("gen_ai.tool.name")
-            event["tool_name"] = bound_name(str(tool_name) if tool_name else span["name"])
+            event["tool_name"] = bound_name(tool_name)
             result.tool_calls.append(event)
         else:
             event.setdefault("gen_ai.operation.name", "chat")
@@ -823,7 +957,7 @@ def ingest_otlp_json(
     result.unmapped_keys.sort()
     result.dropped_keys.sort()
     result.withheld_keys.sort()
-    result.status_reasons = sorted(reasons)
+    result.status_reasons = check.finish()
     return result
 
 
