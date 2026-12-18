@@ -212,7 +212,9 @@ behaviour changes between releases, and a citation without a version is not repr
 either.
 
 A DOI is being minted via Zenodo; until it appears in `CITATION.cff`, cite the repository URL
-and the exact version, e.g. `novafabric 0.114.0`.
+and the exact version, e.g. `novafabric 0.114.0`. `nova --version` also prints the commit the
+build came from, `novafabric 0.114.0 (build <commit>)`; a release candidate and the release cut
+from it share a version, so cite the commit too when it matters.
 
 ### Erratum to arXiv:2609.12582v1 — Replay evaluation (RQ1)
 

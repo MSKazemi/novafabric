@@ -51,7 +51,15 @@ COPY schemas/ schemas/
 # scripts/pypi_readme_hook.py". Guarded by
 # test_every_hatch_hook_script_is_copied_into_the_build_context.
 COPY scripts/pypi_readme_hook.py scripts/pypi_readme_hook.py
+# The wheel-stamping build hook (scripts/build_stamp_hook.py) is imported the same way.
+COPY scripts/build_stamp_hook.py scripts/build_stamp_hook.py
 
+# The commit this image is built from. The build context holds no .git, so the release
+# workflow passes it (--build-arg NOVA_BUILD_SHA=<commit>); the hook stamps it into the
+# wheel, and `nova --version` and /api/version report it. A plain `docker build` without
+# the argument is unstamped and reports "unknown". Not an ENV of the runtime image: the
+# stamp is inside the installed wheel.
+ARG NOVA_BUILD_SHA=""
 RUN uv build --wheel --no-sources
 
 # The image's dependencies are the ones uv.lock pins, the set CI tested, not the newest

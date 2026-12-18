@@ -1272,7 +1272,7 @@ upgrade, a cached copy of the page, or a development dashboard (`npm run dev`) p
 server. When they differ, the dashboard now says so instead of failing view by view.
 
 **Where the dashboard learns this.** `GET /api/version` (token required, `read` scope) returns the
-server's `novafabric` `version`, its `build_sha` (`unknown` when the build does not record one), the
+server's `novafabric` `version`, its `build_sha` (the commit a release wheel or image was stamped with; `unknown` for a build that carries no stamp, such as a plain source checkout without git), the
 dashboard API contract it speaks (`api_contract`, `MAJOR.MINOR`), and the `capabilities` it serves.
 The capability list is read off the routes the running server has mounted, so a capability that needs a
 `nova serve` flag (`topology` needs `--topology`; `topology_live` needs `--tv5` or `--topology`) is

@@ -23,7 +23,8 @@ name: Verify published release
 # 1b. `mirror` (read-only) checks the optional Docker Hub mirror against the GHCR digest
 #    (scripts/check_release_mirror.py). GHCR is canonical: no other job waits for it.
 # 2. `smoke` (no permissions) installs the checked wheel into a fresh venv and
-#    runs the checked image; `nova --version` must print the release in both.
+#    runs the checked image; `nova --version` must print the release and the tagged
+#    commit ("novafabric X.Y.Z (build <sha>)") in both, so a candidate cannot pass as it.
 #    Downloaded code runs only here, after the manifest was written and handed
 #    on, in a job that cannot change it.
 # 3. `compose` (contents: read only) builds the single-host Compose bundle
@@ -256,6 +257,7 @@ jobs:
         env:
           VERSION: ${{ steps.release.outputs.version }}
           TAG: ${{ steps.release.outputs.tag }}
+          GIT_SHA: ${{ steps.source.outputs.git_sha }}
           IMAGE: ${{ steps.release.outputs.image }}
           CHART: ${{ steps.release.outputs.chart }}
         run: |
@@ -275,6 +277,8 @@ jobs:
           helm show chart "$chart" > chart.yaml
           grep -qxF "version: $VERSION" chart.yaml || { echo "::error::chart version is not $VERSION"; exit 1; }
           grep -qxF "appVersion: $VERSION" chart.yaml || { echo "::error::chart appVersion is not $VERSION"; exit 1; }
+          # The chart records the commit it was packaged from; "unknown" fails.
+          grep -Eqx "  novafabric.io/build-sha: \"?$GIT_SHA\"?" chart.yaml || { echo "::error::chart build-sha is not $GIT_SHA"; exit 1; }
           # The chart carries no signature, so compare it with the tagged source. Every
           # file must be equal; Chart.yaml is rewritten by `helm package --version`, so
           # its metadata is compared without the two version lines checked above.
@@ -282,8 +286,8 @@ jobs:
           tar -xzf "$chart" -C chart-cmp/published
           git archive "$TAG" deploy/helm/novafabric | tar -x -C chart-cmp/source
           diff -r --exclude=Chart.yaml chart-cmp/source/deploy/helm/novafabric chart-cmp/published/novafabric
-          helm show chart chart-cmp/source/deploy/helm/novafabric | grep -Ev '^(version|appVersion):' > chart-cmp/source.meta
-          grep -Ev '^(version|appVersion):' chart.yaml > chart-cmp/published.meta
+          helm show chart chart-cmp/source/deploy/helm/novafabric | grep -Ev '^(version|appVersion):|^  novafabric.io/build-sha:' > chart-cmp/source.meta
+          grep -Ev '^(version|appVersion):|^  novafabric.io/build-sha:' chart.yaml > chart-cmp/published.meta
           diff chart-cmp/source.meta chart-cmp/published.meta
           # Every container image the chart renders: ours must be exactly the image
           # checked above, and at least one must be ours.
@@ -468,6 +472,7 @@ jobs:
       - name: Install the checked wheel into a fresh venv
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          GIT_SHA: ${{ needs.check.outputs.git-sha }}
         run: |
           set -euo pipefail
           # Dependencies resolve from PyPI as for a user, wheels only (no build step).
@@ -476,18 +481,20 @@ jobs:
             "dist/novafabric-$VERSION-py3-none-any.whl"
           out=$("$RUNNER_TEMP/nf-venv/bin/nova" --version)
           echo "$out"
-          [ "$out" = "novafabric $VERSION" ] || { echo "::error::installed wheel reports '$out'"; exit 1; }
+          # The version and the commit the wheel was built from; "unknown" fails.
+          [ "$out" = "novafabric $VERSION (build $GIT_SHA)" ] || { echo "::error::installed wheel reports '$out', expected build $GIT_SHA"; exit 1; }
 
       - name: Run the checked image
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          GIT_SHA: ${{ needs.check.outputs.git-sha }}
           IMAGE: ${{ needs.check.outputs.image }}
           IMAGE_DIGEST: ${{ needs.check.outputs.image-digest }}
         run: |
           set -euo pipefail
           out=$(docker run --rm --entrypoint nova "$IMAGE@$IMAGE_DIGEST" --version)
           echo "$out"
-          [ "$out" = "novafabric $VERSION" ] || { echo "::error::image reports '$out'"; exit 1; }
+          [ "$out" = "novafabric $VERSION (build $GIT_SHA)" ] || { echo "::error::image reports '$out', expected build $GIT_SHA"; exit 1; }
 
   compose:
     needs: check

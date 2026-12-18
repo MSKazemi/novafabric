@@ -14,7 +14,8 @@ from novafabric.cli.main import _get_version, app
 
 runner = CliRunner()
 
-VERSION_RE = re.compile(r"^novafabric\s+\S+$")
+# One line: the version, then the build commit ("unknown" for an unstamped build).
+VERSION_RE = re.compile(r"^novafabric\s+\S+ \(build (?:[0-9a-f]{7,40}|unknown)\)$")
 
 
 def test_long_flag_prints_version() -> None:
