@@ -5,6 +5,15 @@ Five-minute demo of the NovaFabric capture → validate → scan-secrets → rep
 
 No cloud account, no live model API key, no Kubernetes cluster required.
 
+> **Start with the canonical tutorial:
+> [EvidenceLab](../evidence_lab/README.md)** (`examples/evidence_lab/README.md`). It is
+> the maintained, tested walkthrough of capturing, inspecting and verifying a run.
+>
+> This is the **legacy** demo, kept as a **works today** command-line smoke tour of the
+> `nova` pipeline (capture, validate, scan, replay, diff, lineage, verify) against a
+> mock model server. It is not a proof of any claim about evidence quality or agent
+> behavior, and the per-command status labels below are **experimental**.
+
 ---
 
 ## What it shows
