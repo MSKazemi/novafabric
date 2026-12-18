@@ -3,9 +3,10 @@
 [Inspect AI](https://inspect.aisi.org.uk) writes evaluation logs as `.eval` ZIP archives.
 `novafabric.eval.inspect_eval_log` imports one into a Run Capsule and writes one from a capsule.
 
-> **Status: experimental.** Library API only; there is no CLI command. It is tested against
-> synthetic archives only, **not** against logs written by Inspect, and exported archives have
-> **not** been opened in Inspect's viewer. For JSON logs see `nova eval import-inspect` in the
+> **Status: experimental.** Library API only; there is no CLI command. The automated tests use
+> synthetic archives. Import and export were also checked by hand with Inspect 0.3.297, using logs
+> from its mock model, and its `read_eval_log` reads the exported archives. They have **not** been
+> opened in Inspect's viewer. For JSON logs see `nova eval import-inspect` in the
 > [CLI reference](cli-reference.md).
 
 ```python
@@ -45,8 +46,14 @@ afterwards signs the ledger and the preserved archive with every other capsule f
 ## Export
 
 If the archive was preserved and `scores.jsonl` has not changed since the import, you get the
-original bytes back. Otherwise the archive is synthesised from the scores: transcripts are empty
-and `eval.metadata["dev.novafabric.synthesised_from_scores"]` is set.
+original bytes back. Otherwise the archive is synthesised from the scores and the import ledger:
+
+- every sample in the ledger is written, including errored and unscored ones;
+- the run status and the sample totals are those of the source log (an unfinished or unknown
+  status is written as `started`);
+- an errored sample carries a fixed notice instead of the error text;
+- inputs, targets and messages are empty, and
+  `eval.metadata["dev.novafabric.synthesised_from_scores"]` is set.
 
 ## Versions and limits
 
