@@ -209,5 +209,11 @@ def flags_from_capsule(capsule_dir: Path) -> dict[str, Any]:
     flags: dict[str, Any] = {}
     flags.update(_seal_flags(capsule_dir))
     flags.update(_redaction_flags(capsule_dir))
+    if flags.get("signature_ok") is False or flags.get("log_integrity_ok") is False:
+        # The proof speaks for what was sealed, and that is not what is on disk:
+        # an axis it backs must not read "ok" beside the failed seal.
+        for key, failed in (("secret_scan_clean", False), ("redaction_coverage", 0.0)):
+            if key in flags:
+                flags[key] = failed
     flags.update(_coverage_flags(capsule_dir))
     return flags

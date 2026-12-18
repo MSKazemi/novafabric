@@ -305,3 +305,19 @@ def test_a_session_bundle_leaves_added_files_out_and_lists_them(tmp_path: Path) 
     assert [f["path"] for f in member["not_covered_by_seal"]] == sorted(ADDED)
     report = verify_session_bundle(out)
     assert report.ok, report
+
+
+@pytest.mark.parametrize("edited", ["redaction-proof.json", "model-calls.jsonl"])
+def test_the_radar_shows_no_clean_secret_axis_over_an_edited_sealed_file(
+    tmp_path: Path, edited: str
+) -> None:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    target = capsule / edited
+    target.write_text(target.read_text() + " \n")
+
+    radar = json.loads(runner.invoke(app, ["trust-radar", "--capsule", str(capsule), "--json"]).output)
+
+    axes = {a["key"]: a["state"] for a in radar["axes"]}
+    assert radar["verdict"] == "critical"
+    assert "ok" not in (axes["secret_scan"], axes["redaction_coverage"]), axes
