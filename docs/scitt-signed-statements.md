@@ -56,7 +56,8 @@ Payload (JSON):
 
 The `type` value is an identifier compared as a string; nothing fetches it. v0.111.0 and the
 releases after it that wrote `https://novafabric.io/scitt/evidence-bundle-reference/v0` signed
-that spelling: verification still accepts it, and new statements no longer use it.
+that spelling. It is legacy: verification still accepts it, exactly as written, and no
+new statement uses it.
 
 **By reference only** (never in the statement): prompts, model responses, tool calls, inputs,
 outputs, environment, lineage and every other capsule file. A Transparency Service that registers
