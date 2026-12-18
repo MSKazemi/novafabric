@@ -333,3 +333,97 @@ def test_start_journal_beside_a_header_is_not_reported_as_mapped(tmp_path: Path)
     status = {m["name"]: m["status"] for m in ledger["members"]}
     assert status["header.json"] == "mapped"
     assert status["_journal/start.json"] == "not-mapped"
+
+
+def _synthesised(tmp_path: Path, members: dict[str, bytes]) -> tuple[dict[str, Any], Path]:
+    """Import without content, export, and return the header and the exported archive."""
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", members), capsule)
+    out = tmp_path / "out.eval"
+    assert export_eval_archive(capsule, out) is False
+    with zipfile.ZipFile(out) as zf:
+        return json.loads(zf.read("header.json")), out
+
+
+def test_synthesised_export_keeps_errored_and_unscored_samples(tmp_path: Path) -> None:
+    members = _members()
+    header = json.loads(members["header.json"])
+    header["results"] = {"total_samples": 4, "completed_samples": 2, "scores": []}
+    members["header.json"] = json.dumps(header).encode()
+    errored = {"id": "q2", "epoch": 1, "error": {"message": "boom"}}
+    members["samples/q2_epoch_1.json"] = json.dumps(errored).encode()
+    members["samples/q3_epoch_1.json"] = json.dumps({"id": "q3", "epoch": 1}).encode()
+
+    exported, out = _synthesised(tmp_path, members)
+    with zipfile.ZipFile(out) as zf:
+        samples = {s["id"]: s for s in json.loads(zf.read("summaries.json"))}
+        failed = json.loads(zf.read("samples/q2_epoch_1.json"))
+        unscored = json.loads(zf.read("samples/q3_epoch_1.json"))
+
+    assert sorted(samples) == ["q1", "q2", "q3"]
+    assert exported["results"]["total_samples"] == 4
+    assert exported["results"]["completed_samples"] == 2
+    assert "not copied" in failed["error"]["message"]
+    assert "boom" not in json.dumps(failed)
+    assert samples["q2"]["error"] == failed["error"]["message"]
+    assert unscored["scores"] == {}
+    assert "error" not in unscored
+
+
+def test_synthesised_export_counts_errored_samples_without_original_totals(
+    tmp_path: Path,
+) -> None:
+    members = _members()
+    header = json.loads(members["header.json"])
+    del header["results"]
+    members["header.json"] = json.dumps(header).encode()
+    members["samples/q2_epoch_1.json"] = b'{"id": "q2", "epoch": 1, "error": {}}'
+    exported, _ = _synthesised(tmp_path, members)
+    assert exported["results"]["total_samples"] == 2
+    assert exported["results"]["completed_samples"] == 1
+
+
+@pytest.mark.parametrize(
+    ("member", "status", "expected"),
+    [
+        ("header.json", "error", "error"),
+        ("header.json", "cancelled", "cancelled"),
+        ("header.json", "success", "success"),
+        ("header.json", "anything else", "started"),
+        ("_journal/start.json", None, "started"),
+    ],
+)
+def test_synthesised_export_keeps_the_run_status(
+    tmp_path: Path, member: str, status: str | None, expected: str
+) -> None:
+    members = _members()
+    header = json.loads(members.pop("header.json"))
+    header["status"] = status
+    if status is None:
+        del header["status"]
+    members[member] = json.dumps(header).encode()
+    exported, _ = _synthesised(tmp_path, members)
+    assert exported["status"] == expected
+
+
+def test_synthesised_export_accepts_a_sample_id_with_a_slash(tmp_path: Path) -> None:
+    members = _members()
+    sample = json.loads(members.pop("samples/q1_epoch_1.json"))
+    sample["id"] = "HumanEval/0"
+    members["samples/HumanEval/0_epoch_1.json"] = json.dumps(sample).encode()
+    _, out = _synthesised(tmp_path, members)
+    again = import_eval_archive(out, tmp_path / "again")
+    ledger = json.loads(again.ledger_path.read_text())
+    assert [s["id"] for s in ledger["samples"]] == ["HumanEval/0"]
+
+
+def test_synthesised_export_refuses_a_ledger_id_that_climbs(tmp_path: Path) -> None:
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", _members()), capsule)
+    path = capsule / EVAL_LEDGER_PATH
+    ledger = json.loads(path.read_text())
+    ledger["samples"][0]["id"] = "a/../../b"
+    path.write_text(json.dumps(ledger))
+    with pytest.raises(InspectLogError, match="cannot name a member"):
+        export_eval_archive(capsule, tmp_path / "out.eval")
+    assert not (tmp_path / "out.eval").exists()
