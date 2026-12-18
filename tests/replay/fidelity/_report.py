@@ -68,6 +68,7 @@ MODEL_SERVERS: dict[str, str] = {
     "ollama": "a fake Ollama for plain httpx",
     "ollama_sdk": "a fake Ollama for the ollama SDK",
     "openai": "a fake OpenAI Chat Completions server",
+    "responses": "a fake OpenAI Responses server",
     "bedrock": "a fake Bedrock Runtime server",
 }
 #: The ``Harness`` attribute and name of the loopback server that only counts connections.
@@ -86,7 +87,10 @@ ORACLE_SCOPE = (
     "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a "
     f"loopback model server ({_MODEL_SERVER_LIST}), plus a canary string in the workload "
     "output. Other providers and "
-    "frameworks (LangGraph, ADK, OpenAI Agents) are not scored here. Anthropic is scored only "
+    "frameworks (LangGraph, ADK) are not scored here. The OpenAI Agents SDK is scored only for "
+    "one wrap_tools function tool under Runner.run_sync on the Responses API, not streamed, and "
+    "the model request sent at replay is not compared with the recorded one. "
+    "Anthropic is scored only "
     "through a stand-in SDK package, by a wrapper on its Messages.create below the replay "
     "dispatcher, for sync non-streamed calls: not the real SDK, not async, not streamed.",
     "MCP oracle: the harness's own stdio server logs the messages it receives. Only two "
@@ -118,7 +122,8 @@ ORACLE_SCOPE = (
 #: step with ``test_fidelity_controls.py``, ``test_fidelity_stream_helper.py`` (S17) and
 #: ``test_fidelity_bedrock_converse.py`` (S18) and
 #: ``test_fidelity_bedrock_conversestream.py`` (S19) and
-#: ``test_fidelity_ollama_sdk.py`` (S20).
+#: ``test_fidelity_ollama_sdk.py`` (S20) and
+#: ``test_fidelity_openai_agents.py`` (S21).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -152,7 +157,7 @@ REQUIRED_CONTROLS["extra-live-call:S16"] = _NOT_FAITHFUL_LIVE
 CONTROL_REPLAY_DIGESTS["extra-live-call:S16"] = S16_RECORDED_OUTPUT_DIGEST
 CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
 for _control in ("drop-response", "force-live", "mutated-output"):
-    for _sid in ("S17", "S18", "S19", "S20"):
+    for _sid in ("S17", "S18", "S19", "S20", "S21"):
         REQUIRED_CONTROLS[f"{_control}:{_sid}"] = REQUIRED_CONTROLS[_control]
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})

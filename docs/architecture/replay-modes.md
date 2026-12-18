@@ -410,6 +410,61 @@ at the SDK method and is never claimed again by the generic wire engine on its w
 Before this, such a call bypassed serving: its record stayed unconsumed (a strict replay
 failed with `model_calls_unconsumed`) and `--permissive` reported `model_calls_live: 0`.
 
+**A model call the capture never recorded** (**experimental**). A request no seam claims
+reaches the workload's transport unchanged. When it is a `POST` to a `host:port` the
+capsule recorded a model call to (the records' `endpoint`), or to a host the URL registry
+classifies as a provider the capsule recorded calls for (the Anthropic hook records no
+`endpoint`, so `api.anthropic.com` is known only this way), not a metadata request and not
+already counted above the seam, replay counts it in `model_calls_live` (named in the replay
+capsule with the surface `HTTP request to a recorded model host`), so the `live_calls` check
+fails and the verdict is never `faithful`. A strict replay also records the divergence
+`unrecorded_model_call` and fails; `--permissive` counts it only. The request is not
+refused, as an `unserved_network` attempt is not, so the workload runs as it would. This
+closes a gap where a workload made every recorded call, then one more to the same host
+through an `httpx.MockTransport` or a loopback server — no socket past loopback, outcome
+unchanged — and the replay read `success` and `faithful`. A missing call is unchanged:
+`model_calls_unconsumed`. An extra call through the SDK method was already refused
+(`model_queue_exhausted`). Hosts are compared exactly, as `host:port` with case, a trailing
+dot and punycode normalised; a registry entry must be the request's host, never a substring of
+the URL, so a look-alike host (`api.anthropic.com.proxy.example`) or a host in the query string
+does not count. The rule is per host, not per path: any `POST` to such a host counts (an
+Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and control-plane
+requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
+plane). A user URL-registry entry is used as a host only: a `substring` entry with a path
+(`proxy.example/openai`) or a leading dot (`.example.com`) names no host here, so a request
+it alone classifies is not counted. Limits:
+
+- counted: requests to a host named by a recorded call, or to a host of a provider the
+  capsule recorded;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule
+  did not record, clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET`
+  requests, and a redirect from an unrecorded first hop (each hop is judged on its own; the
+  hop to a recorded host is counted);
+- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
+  reaches no transport at all.
+
+**An incomplete event log** (**experimental**). Replay scores a run from the event log the
+replayed process writes, and a write never raises into the workload. Each line carries its
+writer's id and a per-writer sequence number (`log_writer`, `log_seq`). Each writer also
+keeps a ledger beside the log (`<log>.<pid>.<writer>.ledger`): opened at its first event in a
+process, then rewritten in place, after each line is written or fails, with the first and
+last number it tried to write. The rewrite needs no new space and no permission on the log,
+and the engine needs no later line to see a loss. Any of these is the divergence
+`event_log_incomplete` under every policy, so the `divergence` check fails and the verdict is
+never `faithful`; a strict replay fails:
+
+- a number the ledger holds that the log lacks, or a gap in one process's numbers;
+- numbered lines whose writer left no ledger (it could not be created);
+- a ledger that does not read: empty (its first write failed), torn or malformed.
+
+Before this a lost line was simply missing: a lost `model_live` read as no live call. An
+event log from before the numbering (no `log_seq`, no ledgers) is judged as before. Limits:
+the ledger follows the line, so a process killed between a failed line and its ledger
+update hides that one line; a writer that can write neither a line nor its ledger leaves no
+trace (its process is then missing from the log, which the observation checks already
+refuse as evidence); on a copy-on-write file system the rewrite in place may itself need
+space.
+
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it
 (`gen_ai.system: aws.bedrock`), and it now records the response too: the text

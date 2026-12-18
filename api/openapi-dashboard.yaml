@@ -1536,7 +1536,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.113.0
-  x-nova-api-contract: '1.0'
+  x-nova-api-contract: '1.1'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary

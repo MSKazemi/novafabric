@@ -408,9 +408,17 @@ Registry metadata draft. `tests/docs/test_mcp_registry_draft.py` fails until it 
 `pyproject.toml`. Nothing publishes that file; a registry listing is a separate, manual step
 ([checklist](integrations/mcp-registry-checklist.md)).
 
+The pages and metadata files that state the current release move with it too: `README.md`
+(`Beta: vx.y.z.` and the `@software` citation entry), `llms.txt` (two statements),
+`CITATION.cff` (`version`, `date-released`) and `publiccode.yml` (`softwareVersion`,
+`releaseDate`). `tests/docs/test_release_metadata_is_consistent.py` and
+`tests/docs/test_publiccode_yml.py` fail until the versions match.
+
 If the dashboard API changed since the last release, check its contract version too:
-`uv run python scripts/check_api_contract.py` must pass. Anything added needs a MINOR bump of
-`API_CONTRACT_VERSION`, anything removed or changed in meaning a MAJOR one; the steps are in
+`uv run python scripts/check_api_contract.py` must pass. It sees additions and removals only.
+A changed success shape or a removed field is a MAJOR bump of `API_CONTRACT_VERSION`; an addition,
+or a refusal moving from a `200` body to a `4xx` status with a changelog migration note, is a MINOR
+one. Check the second case by reading the release's changelog. The steps are in
 [API reference, "Dashboard API contract version"](api-reference.md#dashboard-api-contract-version).
 The tag you push becomes the baseline the next release is compared with.
 
@@ -422,7 +430,7 @@ Check before tagging: `git cat-file -e HEAD:.github/workflows/release-image.yml`
 
 ```bash
 git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yaml \
-    integrations/mcp-registry/server.json
+    integrations/mcp-registry/server.json README.md llms.txt CITATION.cff publiccode.yml
 git commit -m "chore: release vx.y.z"
 git tag vx.y.z
 git push origin main --tags

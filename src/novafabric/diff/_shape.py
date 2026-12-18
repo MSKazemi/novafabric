@@ -1,0 +1,89 @@
+"""Count the values and nesting of a JSON line or YAML document before it is parsed.
+
+Both scanners read the text only, stop at the first limit exceeded, and build none of it.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Final
+
+import yaml
+
+#: What an opening bracket counts for in JSON, a comma or colon counting one: a
+#: list or dict costs several times more to hold.
+CONTAINER_UNITS: Final[int] = 2
+#: How many of those units one YAML value counts as.
+YAML_VALUE_WEIGHT: Final[int] = 8
+
+#: A string, closed or not, or one structural character. A string is matched
+#: whole so that nothing inside it is counted. Escaped quotes are removed first,
+#: which leaves no repeated group to backtrack into.
+_TOKEN = re.compile(rb'"[^"]*"?|[{}\[\],:]')
+_QUOTE: Final[int] = ord('"')
+_OPENERS: Final[frozenset[int]] = frozenset(b"[{")
+_CLOSERS: Final[frozenset[int]] = frozenset(b"]}")
+
+
+class TooManyValuesError(Exception):
+    """The text holds more values than the limit."""
+
+
+class TooDeepError(Exception):
+    """The text nests more deeply than the limit."""
+
+
+def scan_json_line(line: bytes, max_values: int, max_depth: int) -> int:
+    """What the parsed size of *line* follows, from its punctuation outside strings.
+
+    Each ``{`` and ``[`` counts :data:`CONTAINER_UNITS`, each ``,`` and ``:`` one.
+
+    Raises:
+        TooManyValuesError: they come to more than *max_values*.
+        TooDeepError: brackets are open more than *max_depth* deep.
+    """
+    if b"\\" in line:
+        line = line.replace(b"\\\\", b"").replace(b'\\"', b"")
+    values = depth = 0
+    for match in _TOKEN.finditer(line):
+        first = line[match.start()]
+        if first == _QUOTE:
+            continue
+        if first in _CLOSERS:
+            depth -= 1
+            continue
+        if first in _OPENERS:
+            values += CONTAINER_UNITS
+            depth += 1
+            if depth > max_depth:
+                raise TooDeepError
+        else:
+            values += 1
+        if values > max_values:
+            raise TooManyValuesError
+    return values
+
+
+def scan_yaml(text: str, max_values: int, max_depth: int) -> int:
+    """The number of values (scalars, sequences and mappings) in the YAML of *text*.
+
+    Reads the parser's events, which build nothing.
+
+    Raises:
+        TooManyValuesError: there are more than *max_values*.
+        TooDeepError: collections nest more than *max_depth* deep.
+        yaml.YAMLError: the text is not valid YAML.
+    """
+    values = depth = 0
+    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+        if isinstance(event, yaml.CollectionEndEvent):
+            depth -= 1
+        elif isinstance(event, yaml.NodeEvent):
+            values += 1
+            if values > max_values:
+                raise TooManyValuesError
+            if isinstance(event, yaml.CollectionStartEvent):
+                depth += 1
+                if depth > max_depth:
+                    raise TooDeepError
+    return values

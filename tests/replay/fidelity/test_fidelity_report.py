@@ -277,7 +277,7 @@ def _control_entry(name: str) -> dict[str, Any]:
     """A control record, evidence included, as ``test_fidelity_controls._record`` writes it."""
     kind, _, arg = name.partition(":")
     sid = {"tool-not-served": "S3", "changed-source": "S14"}.get(kind, "S1")
-    sid = arg if arg in ("S15", "S16", "S17", "S18", "S19", "S20") else sid
+    sid = arg if arg in ("S15", "S16", "S17", "S18", "S19", "S20", "S21") else sid
     claims = SCENARIOS[sid].claims
     cap = _capture_for(sid)
     rep: dict[str, Any] = {}
@@ -814,6 +814,7 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
         "test_fidelity_bedrock_converse.py",
         "test_fidelity_bedrock_conversestream.py",
         "test_fidelity_ollama_sdk.py",
+        "test_fidelity_openai_agents.py",
     )
     source = "".join((here / name).read_text() for name in modules)
     recorded = set(re.findall(r'_record\(corpus, "([^"{]+)"', source))

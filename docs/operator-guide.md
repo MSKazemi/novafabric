@@ -1222,9 +1222,13 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVAFABRIC_SERVER_PAGINATION_LEGACY_OFFSET_CURSORS` | `true` | Keep accepting legacy offset cursors alongside the current form |
 | `NOVAFABRIC_SERVER_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova server` request-body cap (`server.max_body_bytes`): a larger body is a 413. `POST /v0/capsules` keeps `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES` |
 | `NOVAFABRIC_ALLOW_SEALED_DELETE` | off | Experimental (ADR-0206 P2): exactly `1` lets `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s `DELETE /api/runs/{id}` remove a NovaSeal-sealed capsule (any `.seal` entry, a file or broken symlink included) instead of refusing with 409 `sealed_capsule`; never overrides a legal hold or WORM lock. Refusals and removals are audited (`run.index_delete_refused`, `run.index_delete`) |
+| `NOVAFABRIC_SERVE_ALLOWED_HOSTS` | unset (loopback names only) | Comma-separated host names or IP addresses `nova serve` also answers under, for a reverse proxy that keeps the public `Host` (also `--allowed-host`). Exact match, no wildcards. [Allowed hosts](cli-reference.md#allowed-hosts) (**experimental**) |
 | `NOVA_SERVE_MAX_FILE_BYTES` | `5000000` | `nova serve` per-file read cap |
 | `NOVA_SERVE_MAX_DIFF_CALLS` | none (local), `100000` (shared) | Largest comparison `nova serve`'s `GET /api/diff` answers, in model-call and tool-call records of both runs together (also `--max-diff-calls`); a larger one is a 413. `nova diff` has no limit |
 | `NOVA_SERVE_MAX_DIFF_BYTES` | none (local), `60000000` (shared) | The same, in bytes of both runs' model-call and tool-call files (also `--max-diff-bytes`); either limit refuses. To compare long agent runs on a shared server, raise it and [size memory from the measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate). [Local or shared](api-reference.md#long-runs-paging-and-the-comparison-limits) |
+| `NOVA_SERVE_MAX_DIFF_VALUES` | none (local), `2400000` (shared) | Most values one `GET /api/diff` parses, counted before parsing (also `--max-diff-values`; [how they are counted](api-reference.md#long-runs-paging-and-the-comparison-limits)) |
+| `NOVA_SERVE_MAX_DIFF_DEPTH` | none (local), `100` (shared) | Deepest nesting `GET /api/diff` parses (also `--max-diff-depth`) |
+| `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES` | none (local), `4000000` (shared) | Largest `capsule.yaml` or `env.lock` read by `GET /api/diff` and `GET /api/runs/{id}` (also `--max-diff-manifest-bytes`) |
 | `NOVA_SERVE_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova serve` request-body cap: a larger body is a 413. The OTLP routes (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap |
 
 ### Request body limits (`nova server`)

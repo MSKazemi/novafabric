@@ -472,6 +472,20 @@ nova.example.org {
 }
 ```
 
+Caddy passes the public `Host` header on, and the dashboard answers only
+loopback names until you [list that host](cli-reference.md#allowed-hosts)
+(**experimental**); without this step every request is a 403
+`host_not_localhost`. For the Compose stack, add the line to
+`deploy/docker/.env` (in the release bundle, the `.env` next to `compose.yaml`)
+and recreate the service:
+
+```bash
+NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org
+```
+
+For a `nova serve` you start yourself, pass `--allowed-host nova.example.org`.
+Then open `https://nova.example.org/dashboard/?token=<token>`.
+
 The dashboard still requires its session token on every `/api/*` request; the
 proxy adds encryption, not identity. To restrict who can reach it at all, add
 an authenticating layer (`basic_auth`, `forward_auth` to your identity
@@ -481,9 +495,9 @@ provider) or allow only your network in the host firewall. Never publish port
 In this stack the dashboard binds `0.0.0.0` inside its container, so the
 [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits) on the Diff tab are
 on whatever the proxy sends. To raise them, add `NOVA_SERVE_MAX_DIFF_BYTES`
-(and `NOVA_SERVE_MAX_DIFF_CALLS`) to the `nova` service's `environment:`.
+(and the other `NOVA_SERVE_MAX_DIFF_*` variables you need) to the `nova` service's `environment:`.
 For a `nova serve` you run on loopback outside a container:
-if the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
+if the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
 
 ### Upgrading a stack created before this change
 

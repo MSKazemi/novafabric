@@ -68,9 +68,9 @@ from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import aibom_state
+from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
 from novafabric.serve.auth import (
     extract_bearer,
-    is_localhost_host,
     oidc_configured,
     token_fingerprint,
     token_matches,
@@ -87,10 +87,16 @@ from novafabric.serve.capsule_loader import (
     load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
+    mark_sealed,
 )
 from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
+from novafabric.serve.diff_limits import max_diff_depth as resolve_max_diff_depth
+from novafabric.serve.diff_limits import (
+    max_diff_manifest_bytes as resolve_max_diff_manifest_bytes,
+)
+from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -883,6 +889,10 @@ def create_app(
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
     loopback_bind: bool = False,
+    max_diff_values: int | None = None,
+    max_diff_depth: int | None = None,
+    max_diff_manifest_bytes: int | None = None,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -900,6 +910,10 @@ def create_app(
     registration order — that route permanently shadows the real landing page
     the caller is about to mount. Callers that mount static themselves must
     pass ``True`` so the placeholder is never registered.
+
+    ``allowed_hosts`` are the ``Host`` names answered beside the loopback ones
+    (ADR-0340); ``None`` reads ``NOVAFABRIC_SERVE_ALLOWED_HOSTS``. A value that is
+    not one host name or IP address raises ``AllowedHostError``.
 
     ``csp_static_dir`` is the directory whose inline-script hashes the
     Content-Security-Policy allows (issue #278). It defaults to ``static_dir``; a
@@ -1058,6 +1072,8 @@ def create_app(
         # is unchanged (D4): the .serve-token holds `admin`.
         dependencies=[Depends(build_authz_dependency(token))],
     )
+    # Read by the HTTP guard below and by every WebSocket route (TV-5 included).
+    app.state.allowed_hosts = resolve_allowed_hosts(allowed_hosts)
 
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
@@ -1112,8 +1128,8 @@ def create_app(
 
     @app.middleware("http")
     async def host_header_guard(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # DNS-rebinding defence: only allow localhost hosts.
-        if not is_localhost_host(request.headers.get("host")):
+        # DNS-rebinding defence: only loopback names and listed hosts (ADR-0340).
+        if not is_allowed_host(request.headers.getlist("host"), app.state.allowed_hosts):
             return JSONResponse(
                 status_code=403,
                 content={"error": "host_not_localhost", "host": request.headers.get("host")},
@@ -1155,8 +1171,13 @@ def create_app(
     diff_configured = (
         resolve_max_diff_calls(max_diff_calls, shared=False),
         resolve_max_diff_bytes(max_diff_bytes, shared=False),
+        resolve_max_diff_values(max_diff_values, shared=False),
+        resolve_max_diff_depth(max_diff_depth, shared=False),
+        resolve_max_diff_manifest_bytes(max_diff_manifest_bytes, shared=False),
     )
-    diff_shared = is_shared_server(loopback_bind=loopback_bind)
+    diff_shared = is_shared_server(
+        loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+    )
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -1673,6 +1694,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_sealed(page)
                 else:
                     summaries = list_run_summaries(capsule_dir)
                     if since:
@@ -2072,7 +2094,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": mark_capture_incomplete(page),
+                        "items": mark_sealed(mark_capture_incomplete(page)),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -2238,6 +2260,7 @@ def create_app(
         response_model=dict[str, Any],
     )
     async def get_run(
+        request: Request,
         run_id: str,
         limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
         offset: int = Query(0, ge=0),
@@ -2252,7 +2275,25 @@ def create_app(
                 if degraded is not None:
                     return degraded
             raise
-        detail = load_full_capsule(cdir)
+        # The manifest is held to what a comparison holds it to (ADR-0339).
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        # Imported whether or not a limit applies: the except clause below names it.
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+            manifest_reader,
+        )
+
+        read_manifest = None
+        if bounds is not None:
+            read_manifest = manifest_reader(ReadLimits(*bounds))
+        try:
+            detail = load_full_capsule(cdir, read_manifest)
+        except ComparisonTooLargeError as exc:
+            message = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_id, file=exc.file
+            )
+            raise HTTPException(status_code=413, detail=message) from exc
         # Opt-in: without the parameters the response is the whole capsule.
         if limit is not None or offset:
             detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
@@ -2369,11 +2410,45 @@ def create_app(
 
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
-        if not seal_dir.exists():
+        if not os.path.lexists(seal_dir):
+            from novafabric.capsule._unseal import UnsealError, unseal_state
+
+            try:
+                state = unseal_state(cdir)
+            except UnsealError as exc:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": str(exc),
+                    "not_covered_by_seal": None,
+                }
+            if state is None:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                    "not_covered_by_seal": None,
+                }
+            if state.unexplained or state.event is None:
+                return {
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "configured": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "message": f"{state.unexplained_message}. This capsule is not verified.",
+                    "not_covered_by_seal": None,
+                }
             return {
                 "sealed": False,
+                "unsealed": True,
                 "configured": None,
-                "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                "unseal": state.event.model_dump(),
+                "message": (
+                    "The seal was removed on purpose; this capsule is not verified. "
+                    "See unseal-record.json."
+                ),
                 "not_covered_by_seal": None,
             }
 
@@ -3523,7 +3598,9 @@ def create_app(
                 await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
             report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
         except ComparisonTooLargeError as exc:
-            detail = too_large_detail(exc.measure, exc.limit, exc.found, run_a, run_b)
+            detail = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file
+            )
             raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
@@ -4603,10 +4680,49 @@ def create_app(
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.capsule._manifest_write import is_sealed
+            from novafabric.capsule._unseal import has_unfinished_unseal
             from novafabric.capture.secrets import SecretScannerV0
-            from novafabric.cli.redact import _read_proof, _run_id_for_capsule, _write_proof
+            from novafabric.cli.redact import (
+                SEALED_REFUSAL,
+                _read_proof,
+                _run_id_for_capsule,
+                _write_proof,
+            )
         except ImportError as e:
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+
+        # A rescan replaces redaction-proof.json (and any file it redacts), which
+        # the seal binds. No override here: unsealing is a deliberate CLI step.
+        if is_sealed(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: capsule is sealed",
+            )
+            raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
+
+        # Digests of the sealed bytes are still in capsule.yaml; only the CLI
+        # finishes that, so nothing is redacted over them here.
+        if has_unfinished_unseal(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: an earlier unseal did not finish",
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "an earlier unseal did not finish; run `nova redact` on this "
+                    "capsule to finish it"
+                ),
+            )
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
@@ -10267,7 +10383,7 @@ def create_app(
             # WebSocket scope bypasses the HTTP host-guard middleware and the
             # verify_token HTTP dependency, so enforce both inline before accept:
             # token auth + the DNS-rebinding localhost host check.
-            if not is_localhost_host(websocket.headers.get("host")):
+            if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
                 await websocket.close(code=4403)
                 return
             ws_token = websocket.query_params.get("token")
