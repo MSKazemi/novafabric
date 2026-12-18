@@ -26,6 +26,10 @@ class DiffReport:
     #: (``diff._first_divergence.first_divergence``), or None when the two
     #: runs' calls agree. Environment and output changes are not events.
     first_divergence: dict[str, Any] | None = None
+    #: Streams (``model_calls``, ``tool_calls``) too long to align exactly: which
+    #: calls are paired there, and so the counts, may differ from an exact
+    #: alignment (``diff._align.MAX_MATCH_WORK``). Empty when exact.
+    approximate_alignment: list[str] = field(default_factory=list)
 
     @property
     def changed_count(self) -> int:
@@ -92,7 +96,7 @@ class DiffReport:
         return self.malformed_line_count == 0
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        document: dict[str, Any] = {
             "run_a_id": self.run_a_id,
             "run_b_id": self.run_b_id,
             "summary": {
@@ -139,6 +143,11 @@ class DiffReport:
                 "outputs": {"changes": self.output_changes},
             },
         }
+        # Additive, and only when it applies: an older nova never approximated,
+        # so an absent key means the alignment is exact.
+        if self.approximate_alignment:
+            document["approximate_alignment"] = list(self.approximate_alignment)
+        return document
 
     def write(self, output_path: Path) -> None:
         output_path.write_text(json.dumps(self.as_dict(), indent=2))

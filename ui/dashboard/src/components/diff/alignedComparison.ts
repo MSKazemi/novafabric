@@ -72,6 +72,11 @@ export interface AlignedComparison {
   environmentChanges: number;
   outputChanges: number;
   /**
+   * Streams the engine could not align exactly (`approximate_alignment`): which
+   * calls are paired there, and the counts, may differ from an exact alignment.
+   */
+  approximateStreams: StreamKey[];
+  /**
    * Listed differences: changed, added and removed calls plus environment and
    * output changes — the sum `nova diff` prints as `changed= added= removed=`.
    */
@@ -170,6 +175,18 @@ function matchRow(rows: AlignedRow[], d: FirstDivergenceDetail): AlignedRow | nu
   return hits.length === 1 ? hits[0] : null;
 }
 
+/** The streams an `approximate_alignment` value names; none when it is absent. */
+export function approximateStreamsOf(raw: unknown): StreamKey[] {
+  return asList(raw).filter((s): s is StreamKey => s === 'model_calls' || s === 'tool_calls');
+}
+
+/** The notice for an approximate alignment, worded like `nova diff`; null when exact. */
+export function approximateNotice(streams: StreamKey[]): string | null {
+  if (streams.length === 0) return null;
+  const names = streams.map(s => s.replace('_', ' ')).join(' and ');
+  return `Alignment approximate (${names}): too long to align exactly, so which calls are paired, and the changed, added and removed counts, may differ from an exact alignment.`;
+}
+
 function countSkipped(raw: unknown): number {
   let total = 0;
   for (const files of Object.values(asObj(raw))) {
@@ -236,6 +253,7 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     skippedLines,
     environmentChanges,
     outputChanges,
+    approximateStreams: approximateStreamsOf(wrapper.approximate_alignment ?? report.approximate_alignment),
     differenceCount: differingRows + environmentChanges + outputChanges,
   };
 }
@@ -253,7 +271,8 @@ export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
  */
 export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdictKind; label: string } {
   const n = c.differenceCount;
-  const differences = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
+  const counted = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
+  const differences = c.approximateStreams.length > 0 ? `${counted} · approximate` : counted;
   if (c.skippedLines > 0) {
     return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : 'incomplete' };
   }
@@ -311,6 +330,8 @@ export function slimDiffResponse(raw: unknown): Obj {
   const hasChanges = wrapper.has_changes ?? report.has_changes;
   if (typeof hasChanges === 'boolean') out.has_changes = hasChanges;
   out.skipped_malformed_lines = wrapper.skipped_malformed_lines ?? report.skipped_malformed_lines;
+  const approximate = wrapper.approximate_alignment ?? report.approximate_alignment;
+  if (approximate !== undefined) out.approximate_alignment = approximate;
   return out;
 }
 

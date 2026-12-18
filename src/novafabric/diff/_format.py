@@ -63,6 +63,18 @@ def malformed_line_messages(report: DiffReport) -> list[str]:
     return messages
 
 
+def approximate_alignment_messages(report: DiffReport) -> list[str]:
+    """One sentence when a stream was too long to align exactly, else nothing."""
+    if not report.approximate_alignment:
+        return []
+    streams = " and ".join(name.replace("_", " ") for name in report.approximate_alignment)
+    return [
+        f"Alignment approximate ({streams}): too long to align exactly, so which calls "
+        "are paired, and the changed, added and removed counts, may differ from an "
+        "exact alignment"
+    ]
+
+
 def _shown(value: Any, limit: int = DEFAULT_LIMIT) -> str:
     """A capsule-recorded value as it may appear in one line of the text report.
 
@@ -99,6 +111,7 @@ def format_text(report: DiffReport) -> str:
     )
     if report.has_changes:
         lines.extend(f"  {line}" for line in format_first_divergence(report.first_divergence))
+    lines.extend(f"  ! {message}" for message in approximate_alignment_messages(report))
     lines.append("")
 
     if report.env_changes:
@@ -230,6 +243,10 @@ def format_github_annotations(report: DiffReport) -> str:
     lines.extend(
         f"::warning title=NovaFabric Diff::{_annotation_data(m[:1].upper() + m[1:])}"
         for m in content_not_comparable_messages(report)
+    )
+    lines.extend(
+        f"::warning title=NovaFabric Diff::{_annotation_data(m)}"
+        for m in approximate_alignment_messages(report)
     )
 
     if not report.has_changes:

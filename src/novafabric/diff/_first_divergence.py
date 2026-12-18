@@ -171,6 +171,8 @@ def format_first_divergence(divergence: dict[str, Any] | None) -> list[str]:
         if divergence.get("timeline") == TIMELINE_STARTED_AT
         else f"{one_line(divergence.get('stream'))} records only"
     )
+    if divergence.get("approximate_alignment"):
+        counted += "; from an approximate alignment"
     sides = []
     for side in ("a", "b"):
         index = divergence.get(f"index_{side}")

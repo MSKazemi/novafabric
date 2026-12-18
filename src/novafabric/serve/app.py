@@ -3579,6 +3579,9 @@ def create_app(
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
+            # Streams too long to align exactly; absent when the alignment is exact.
+            if "approximate_alignment" in canonical:
+                response["approximate_alignment"] = canonical["approximate_alignment"]
             if limit is not None or offset:
                 # Slices what is sent; every count above is of the whole comparison.
                 sliced = replace(

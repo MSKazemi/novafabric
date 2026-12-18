@@ -1856,6 +1856,18 @@ it from the counts. Each model-call pair also carries `provider_changed`, `param
 with `status_a`/`status_b`: a model call that failed on one side only, or failed with another
 error type, is a change even when its request and recorded choices are the same.
 
+**Long runs: approximate alignment** *(works today)*. Calls are paired by a longest-common-subsequence
+match, which costs the square of the call count when a few tool names or requests repeat and the runs
+differ. That match has a fixed work limit, reached for example at about 4,400 calls of one repeated
+tool or 6,300 calls of three tools ([measurements](ops/dashboard-scale.md)). Under it the pairing is
+exact. Over it a single forward pass pairs the calls, and every output says so: the `json` report adds
+`approximate_alignment`, a list of the affected streams (`model_calls`, `tool_calls`), and its
+`first_divergence` adds `"approximate_alignment": true`; the text output has an
+`Alignment approximate` line; `github-annotation` adds a `::warning`; and stderr carries a warning in
+every format. The keys are absent when the alignment is exact. Which calls are paired, and the
+changed, added and removed counts, may then differ from an exact alignment. Runs that differ are still
+reported as different, so `--assert-no-regressions` exits `1`.
+
 **Generic-wire calls (ADR-0324).** A call recorded at the HTTP level for a registry model host
 (raw `httpx`/`requests`, no SDK) has no parsed messages or choices. Its request is compared by
 the recorded match key (method, path and a digest of the query and body) and its reply by the

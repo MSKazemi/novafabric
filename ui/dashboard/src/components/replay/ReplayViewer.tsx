@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { clsx } from 'clsx';
 import { diffReport as fixtureDiffReport, capsules, type DiffReport } from '../../lib/fixtures';
+import { approximateNotice, approximateStreamsOf } from '../diff/alignedComparison';
 
 // ---- word-level diff helpers (D-1) ----
 
@@ -342,6 +343,7 @@ function BoundedPairList<T>({ pairs, differs, className, renderPair }: {
 
 export function DiffSection({ report }: { report?: DiffReport } = {}) {
   const d = report ?? fixtureDiffReport;
+  const approximate = approximateNotice(approximateStreamsOf(d.approximate_alignment));
   return (
     <div>
       <header className="flex items-center justify-between mb-4">
@@ -358,6 +360,12 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
           <DiffSummaryStat label="removed" count={d.summary.removed} tone="muted" />
         </div>
       </header>
+
+      {approximate && (
+        <p className="mb-3 text-xs text-[var(--color-status-pending)]" data-testid="approximate-alignment">
+          {approximate}
+        </p>
+      )}
 
       <div className="space-y-3">
         <DiffPanel title="Environment" change_count={d.sections.environment.changes.length}>

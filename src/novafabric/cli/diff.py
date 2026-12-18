@@ -156,6 +156,7 @@ def _capsule_diff(
 ) -> None:
     from novafabric.diff._engine import CapsuleFileError, DiffEngine
     from novafabric.diff._format import (
+        approximate_alignment_messages,
         format_github_annotations,
         format_json,
         format_text,
@@ -223,7 +224,8 @@ def _capsule_diff(
         raise typer.Exit(code=EXIT_CANNOT_COMPARE) from exc
     # A skipped record line is never silent (ADR-0303 Am. 1): stderr in every
     # output format, so it reaches a CI log without corrupting JSON on stdout.
-    for message in malformed_line_messages(report):
+    # Likewise a pairing that is not exact.
+    for message in (*malformed_line_messages(report), *approximate_alignment_messages(report)):
         typer.echo(f"warning: {message}", err=True)
 
     # ADR-0124 P3: opt-in agent-graph shape pre-check. Absent both flags, nothing

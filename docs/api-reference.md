@@ -396,6 +396,14 @@ optional: absent when every line parsed).
 
 Paging only changes what is sent.
 
+**Approximate alignment** *(works today)*. When the two runs are too long to align exactly,
+`GET /api/diff` answers 200 with `approximate_alignment`, a list of the affected streams
+(`model_calls`, `tool_calls`), beside `summary`, and `report.first_divergence` carries
+`"approximate_alignment": true`. Which calls are paired, and the counts, may then differ from an exact
+alignment. The top-level key is absent when the alignment is exact; the legacy
+`report.approximate_alignment` is then an empty list. See
+[`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
+
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
 

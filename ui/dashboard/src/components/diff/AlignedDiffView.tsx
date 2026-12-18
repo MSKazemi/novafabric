@@ -4,6 +4,7 @@ import { clsx } from 'clsx';
 import { singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 import {
   announceDivergence,
+  approximateNotice,
   buildAlignedComparison,
   describeDivergence,
   describeRow,
@@ -567,7 +568,14 @@ export default function AlignedDiffView({
       </p>
       <p role="status" aria-live="polite" className="sr-only" data-testid="difference-announcement">{announcement}</p>
 
-      <div role="status"><OverallVerdict c={comparison} /></div>
+      <div role="status">
+        <OverallVerdict c={comparison} />
+        {comparison.approximateStreams.length > 0 && (
+          <p className="text-sm text-[var(--color-status-pending)]" data-testid="approximate-alignment">
+            {approximateNotice(comparison.approximateStreams)}
+          </p>
+        )}
+      </div>
 
       <div className="rounded border border-[var(--color-border)] p-3" role="group" aria-label="First divergence">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">First divergence</p>

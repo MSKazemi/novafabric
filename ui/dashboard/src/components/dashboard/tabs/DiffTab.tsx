@@ -7,6 +7,7 @@ import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
 import {
+  approximateStreamsOf,
   buildAlignedComparison,
   comparisonVerdict,
   describeDivergence,
@@ -123,6 +124,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
   const summary = canonical && typeof canonical.changed === 'number'
     ? { changed: canonical.changed, added: canonical.added ?? 0, removed: canonical.removed ?? 0 }
     : derived;
+  const approximate = approximateStreamsOf(wrapper.approximate_alignment ?? r.approximate_alignment);
   const sectionCounts = ((wrapper.sections as Record<string, Record<string, number>> | undefined) ?? {}).model_calls;
 
   return {
@@ -130,6 +132,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
     run_a_id: String(r.run_a_id ?? wrapper.run_a_id ?? ''),
     run_b_id: String(r.run_b_id ?? wrapper.run_b_id ?? ''),
     summary,
+    ...(approximate.length > 0 ? { approximate_alignment: approximate } : {}),
     sections: {
       environment: { changes: envChanges.map(c => ({ field: c.field, before: c.before, after: c.after, severity: c.severity ?? 'minor' })) },
       model_calls: {
