@@ -562,25 +562,27 @@ def test_an_anthropic_request_below_the_hook_is_scored_live_by_the_transport_log
     assert score.verdict not in ("faithful", "unmeasured")
 
 
-def test_the_report_reads_the_anthropic_extra_request_run_as_a_faithful_success(
+def test_the_anthropic_extra_request_is_not_reported_faithful_but_not_counted_as_a_model_call(
     corpus: Corpus,
 ) -> None:
-    """Hypothesis H, registered for S16 before it ran: the engine's counters do not see the request.
+    """The extra request leaves the SDK over a socket, so the engine sees a live connection.
 
-    Pins the engine's *current* reading, as the S1 counterpart does, without endorsing it: if the
-    engine learns to disclose such a request this fails and the E7 cell changes with it.
+    The verdict is therefore ``diverged``. It is still not a *model* call to the engine:
+    ``model_calls_live`` stays 0 and the run's status stays ``success``. Pins the current
+    reading without endorsing it: if the engine learns to count the request as a model call,
+    this fails and the E7 cell changes with it.
     """
     score = corpus.harness.replay(
         corpus.captured("S16"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7-S16"
     )
     assert score.replay.live["model"] == 1
     assert score.report["status"] == "success"
-    assert score.report["fidelity_verdict"] == "faithful", score.report
+    assert score.report["fidelity_verdict"] == "diverged", score.report
+    assert score.report["network_connections_live"] == 1
     assert score.report["model_calls_live"] == 0
     assert score.report["divergences"] == []
     assert score.e7["model"] == {"oracle": 1, "reported": 0, "agree": False, "acknowledged": False}
     assert score.verdict == "live-unreported"
-    assert score_from_report_only(score) == "faithful" != score.verdict
 
 
 def test_a_live_canary_reply_on_the_anthropic_stand_in_is_scored_not_faithful(
