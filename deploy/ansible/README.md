@@ -186,6 +186,14 @@ novafabric_proxy_tls_key_path: /etc/ssl/novafabric/privkey.pem
 novafabric_rate_limits_enabled: true    # recommended once the server is reachable
 ```
 
+The key must be owned by root with mode 0600 (or 0400), or the play stops before it
+touches nginx. The site offers TLS 1.2 and 1.3 only, with forward-secret AEAD suites. If
+another nginx site is the default on the same port, its protocol settings can apply to the
+handshake, so keep that port to this site or give it the same settings.
+`Strict-Transport-Security` is off: set `novafabric_proxy_hsts_enabled: true` (one year,
+this host name only) once clients trust your certificate. Browsers remember it, so turning
+it off again does not undo it for them.
+
 The role installs nginx (BSD-2-Clause) from the distribution's packages (your OS mirror on
 a host without internet), writes `/etc/nginx/conf.d/novafabric-ansible.conf`, checks it
 with `nginx -t` and reloads nginx. A site that fails the check is removed again and the
@@ -204,11 +212,14 @@ Not handled by the role:
 - **Certificates.** It never requests or renews one. After replacing the files, run
   `systemctl reload nginx` on the host; the play sees no change.
 - **The distribution's default nginx site** (port 80 on Debian and Ubuntu) and any other
-  site are left as they are.
+  site are left as they are while the proxy is on.
 - **Firewalling**, and an HTTP to HTTPS redirect.
 
 Setting `novafabric_proxy_enabled: false` again, or running `uninstall.yml`, removes this
-role's site and reloads a running nginx. nginx stays installed.
+role's site. If the role installed nginx (it records that in
+`/etc/nginx/novafabric-installed-nginx`), it also stops and disables it, so nothing is left
+listening; delete that file first if you have since added your own sites. An nginx that was
+there before the role is only reloaded. nginx stays installed either way.
 
 ## Backups
 

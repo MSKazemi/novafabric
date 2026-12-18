@@ -5,13 +5,15 @@ own refusal of anonymous admin on a network bind (ADR-0184, keyed on the bind ho
 longer protects it. These checks pin that the role refuses those settings itself, that the
 proxy is off by default, and that it never touches a proxy site it did not write.
 
-The role's ``assert`` expressions and the nginx template are evaluated here with Jinja;
-no playbook and no nginx runs.
+The role's ``assert`` and ``when`` expressions and the nginx template are evaluated here
+with Jinja; no playbook and no nginx runs. The server the proxy forwards to is the real
+``nova server`` app.
 """
 
 from __future__ import annotations
 
 import re
+import ssl
 from collections.abc import Iterator, Mapping
 from pathlib import Path
 from typing import Any
@@ -129,7 +131,8 @@ def test_an_unsafe_proxy_configuration_is_refused(overrides: dict[str, Any]) -> 
 
 def _render(**overrides: Any) -> str:
     template = (ROLE / "templates" / "nginx.conf.j2").read_text(encoding="utf-8")
-    settings = _settings(ansible_managed="managed", **overrides)
+    settings = _settings(ansible_managed="managed", novafabric_proxy_hsts_enabled=False)
+    settings.update(overrides)
     return _environment().from_string(template).render(**settings)
 
 
@@ -169,24 +172,131 @@ def test_a_site_nginx_rejects_is_removed_and_fails_the_play() -> None:
     assert block["when"] == "novafabric_proxy_enabled | bool"
     argvs = [t.get("ansible.builtin.command", {}).get("argv") for t in block["block"]]
     assert ["nginx", "-t"] in argvs
-    remove, fail = block["rescue"]
-    assert remove["ansible.builtin.file"] == {
-        "path": "{{ novafabric_proxy_conf_path }}",
-        "state": "absent",
-    }
+    off, fail = block["rescue"]
+    assert off["ansible.builtin.import_tasks"] == "proxy_off.yml"
     assert "ansible.builtin.fail" in fail
 
 
+# --------------------------------------------------------------------------- TLS
+
+
+def test_the_site_offers_only_modern_tls() -> None:
+    site = _render()
+    assert re.findall(r"ssl_protocols ([^;]+);", site) == ["TLSv1.2 TLSv1.3"]
+    (ciphers,) = re.findall(r"ssl_ciphers ([^;]+);", site)
+    names = ciphers.split(":")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.set_ciphers(ciphers)
+    offered = context.get_ciphers()
+    # set_ciphers drops an unknown name silently, so each one must come back.
+    assert set(names) <= {c["name"] for c in offered}
+    for cipher in offered:
+        assert cipher["aead"], cipher["name"]
+        if cipher["protocol"] != "TLSv1.3":
+            assert cipher["name"] in names and cipher["name"].startswith("ECDHE-")
+
+
+def test_hsts_is_sent_only_when_the_operator_turns_it_on() -> None:
+    assert _load("defaults/main.yml")["novafabric_proxy_hsts_enabled"] is False
+    assert "Strict-Transport-Security" not in _render()
+    site = _render(novafabric_proxy_hsts_enabled=True)
+    assert 'add_header Strict-Transport-Security "max-age=31536000" always;' in site
+    assert "includeSubDomains" not in site and "preload" not in site
+
+
+def _key_is_accepted(**stat: Any) -> bool:
+    (task,) = [t for t in _load("tasks/proxy.yml") if "private key only root" in t["name"]]
+    assert task["when"] == "novafabric_proxy_enabled | bool"
+    env = _environment()
+    key = {"stat": stat}
+    return all(
+        env.compile_expression(expression)(novafabric_proxy_key=key) is True
+        for expression in task["ansible.builtin.assert"]["that"]
+    )
+
+
+def test_the_private_key_must_be_owned_by_root_and_private() -> None:
+    assert _key_is_accepted(exists=True, uid=0, mode="0600")
+    assert _key_is_accepted(exists=True, uid=0, mode="0400")
+    assert not _key_is_accepted(exists=False)
+    assert not _key_is_accepted(exists=True, uid=1000, mode="0600")
+    for mode in ("0640", "0644", "0660", "0604", "0700"):
+        assert not _key_is_accepted(exists=True, uid=0, mode=mode), mode
+
+
+def test_the_key_is_checked_before_nginx_is_touched() -> None:
+    tasks = _load("tasks/proxy.yml")
+    check = next(i for i, t in enumerate(tasks) if "private key only root" in t["name"])
+    publish = next(i for i, t in enumerate(tasks) if "rescue" in t)
+    assert check < publish
+    look = tasks[check - 1]["ansible.builtin.stat"]
+    assert look == {"path": "{{ novafabric_proxy_tls_key_path }}", "follow": True}
+
+
+# --------------------------------------------------------------------------- turning it off
+
+
+def test_the_role_records_that_it_installed_nginx() -> None:
+    (block,) = [t for t in _load("tasks/proxy.yml") if "rescue" in t]
+    tasks = block["block"]
+    keys = [next(k for k in t if k.startswith("ansible.")) for t in tasks]
+    before, install, mark = keys.index("ansible.builtin.stat"), None, None
+    install = keys.index("ansible.builtin.package")
+    mark = keys.index("ansible.builtin.copy")
+    assert before < install < mark
+    assert tasks[mark]["ansible.builtin.copy"]["dest"] == "{{ novafabric_proxy_marker_path }}"
+    assert tasks[mark]["when"] == "not novafabric_proxy_nginx_before.stat.exists"
+
+
+def _stops_nginx(site: bool, mark: bool, binary: bool = True) -> bool:
+    (task,) = [
+        t
+        for t in _load("tasks/proxy_off.yml")
+        if t.get("ansible.builtin.systemd_service", {}).get("state") == "stopped"
+    ]
+    assert task["ansible.builtin.systemd_service"]["enabled"] is False
+    env = _environment()
+    found = {
+        "novafabric_proxy_site": {"stat": {"exists": site}},
+        "novafabric_proxy_mark": {"stat": {"exists": mark}},
+        "novafabric_proxy_binary": {"stat": {"exists": binary}},
+    }
+    return all(env.compile_expression(e)(**found) is True for e in task["when"])
+
+
+def test_turning_the_proxy_off_stops_the_nginx_the_role_installed() -> None:
+    assert _stops_nginx(site=True, mark=True)
+    # An nginx that was there before keeps serving its other sites.
+    assert not _stops_nginx(site=True, mark=False)
+    # Never enabled, or already off: the operator's use of nginx is left alone.
+    assert not _stops_nginx(site=False, mark=True)
+    assert not _stops_nginx(site=True, mark=True, binary=False)
+
+
+def test_nginx_is_stopped_before_the_site_is_removed() -> None:
+    # A failed stop leaves the site in place, so the next run tries again.
+    tasks = _load("tasks/proxy_off.yml")
+    stop = next(i for i, t in enumerate(tasks) if "ansible.builtin.systemd_service" in t)
+    remove = next(i for i, t in enumerate(tasks) if "ansible.builtin.file" in t)
+    assert stop < remove
+    assert tasks[remove]["notify"] == "Reload nginx"
+
+
 @pytest.mark.parametrize("rel", ["tasks/proxy.yml", "tasks/uninstall.yml"])
-def test_only_the_roles_own_site_is_removed(rel: str) -> None:
+def test_off_and_uninstall_share_the_same_steps(rel: str) -> None:
+    imports = [t for t in _walk(_load(rel)) if t.get("ansible.builtin.import_tasks")]
+    assert "proxy_off.yml" in [t["ansible.builtin.import_tasks"] for t in imports]
+
+
+def test_the_site_is_the_only_thing_the_proxy_removes() -> None:
     removed = [
         t["ansible.builtin.file"]["path"]
+        for rel in ("tasks/proxy.yml", "tasks/proxy_off.yml")
         for t in _walk(_load(rel))
         if t.get("ansible.builtin.file", {}).get("state") == "absent"
-        and "nginx" in str(t.get("name", "")).lower() + str(t["ansible.builtin.file"]["path"])
     ]
-    assert removed, rel
-    assert set(removed) == {"{{ novafabric_proxy_conf_path }}"}, rel
+    assert removed == ["{{ novafabric_proxy_conf_path }}"]
+    assert len(re.findall(r"^\s*listen ", _render(), re.MULTILINE)) == 1
 
 
 def test_reloading_never_starts_a_stopped_nginx() -> None:
@@ -194,3 +304,32 @@ def test_reloading_never_starts_a_stopped_nginx() -> None:
     assert "ansible.builtin.service_facts" in facts
     assert reload["ansible.builtin.systemd_service"]["state"] == "reloaded"
     assert "'running'" in reload["when"]
+
+
+# --------------------------------------------------------------------------- the server
+
+
+@pytest.mark.parametrize("port", [443, 8443])
+def test_nova_server_answers_the_host_the_proxy_sends(
+    port: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The role runs `nova server start`, which has no Host allow-list (unlike `nova serve`).
+    testclient = pytest.importorskip("fastapi.testclient")
+    from novafabric.server.app import create_app
+    from novafabric.server.config import ServerConfig
+
+    exec_start = (ROLE / "templates" / "novafabric.service.j2").read_text(encoding="utf-8")
+    assert "{{ novafabric_nova_bin }} server start " in exec_start
+    (host,) = re.findall(r"proxy_set_header Host ([^;]+);", _render(novafabric_proxy_port=port))
+    token = "t" * 40
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "capsules"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("NOVAFABRIC_SERVER_TOKEN", token)
+    app = create_app(ServerConfig(db_path=str(tmp_path / "registry.db")))
+    forwarded = {"Host": host, "X-Forwarded-Proto": "https"}
+    with testclient.TestClient(app) as client:
+        assert client.get("/readyz", headers=forwarded).status_code == 200
+        authorized = {**forwarded, "Authorization": f"Bearer {token}"}
+        assert client.get("/v0/version", headers=authorized).status_code == 200
+        assert client.get("/v0/version", headers=forwarded).status_code == 401

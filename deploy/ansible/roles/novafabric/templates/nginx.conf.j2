@@ -8,6 +8,12 @@ server {
     ssl_certificate {{ novafabric_proxy_tls_cert_path }};
     ssl_certificate_key {{ novafabric_proxy_tls_key_path }};
     ssl_protocols TLSv1.2 TLSv1.3;
+    # TLS 1.2: forward-secret AEAD suites only. Every TLS 1.3 suite is AEAD.
+    ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+    ssl_prefer_server_ciphers off;
+{% if novafabric_proxy_hsts_enabled | bool %}
+    add_header Strict-Transport-Security "max-age=31536000" always;
+{% endif %}
 
     client_max_body_size {{ novafabric_proxy_max_body_size }};
 
