@@ -990,6 +990,9 @@ The runs list applies the same 4 MiB to `capsule.yaml`. A run over it is listed
 with status `unreadable`, under its directory name and without call counts, and
 every content search reports it, whatever the filters.
 
+A `capsule.yaml` close to these limits is slow to index: one just inside them took
+about 12 seconds and 193 MB of peak memory, measured once on a laptop.
+
 A search that covers a partly indexed run **says its results are incomplete** and
 names the run, so an empty answer is not proof that the text is absent.
 `nova search --reindex` names these runs too. It does not read an indexed run
