@@ -105,6 +105,18 @@ def link_targets(text: str) -> list[str]:
     return targets
 
 
+def _link_base(path: Path) -> Path:
+    """The directory a relative link in ``path`` is read from.
+
+    A ``changelog.d`` fragment is pasted into ``CHANGELOG.md`` at release time, so its links are
+    written, and must resolve, from the repository root (as in the changelog), not from the
+    fragment's own folder. The folder's ``README.md`` is an ordinary page.
+    """
+    if path.parent == REPO_ROOT / "changelog.d" and path.name != "README.md":
+        return REPO_ROOT
+    return path.parent
+
+
 def check_file(path: Path, tracked: frozenset[str] | None = None) -> list[Broken]:
     try:
         text = path.read_text(encoding="utf-8")
@@ -120,7 +132,7 @@ def check_file(path: Path, tracked: frozenset[str] | None = None) -> list[Broken
         if not raw:
             continue
 
-        resolved = (path.parent / raw).resolve()
+        resolved = (_link_base(path) / raw).resolve()
 
         if tracked is None:
             if not resolved.exists():

@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _changelog import changelog_text
 
 from novafabric.serve.authz import (
     ROUTE_SCOPES,
@@ -241,7 +242,10 @@ def test_documented_route_counts_match_the_table() -> None:
         path = _REPO_ROOT / rel
         if not path.is_file():  # a private-only surface in a public checkout
             continue
-        found = re.findall(pattern, path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8")
+        if rel == Path("CHANGELOG.md"):
+            text = changelog_text(_REPO_ROOT)  # an entry may still be a pending fragment
+        found = re.findall(pattern, text)
         if not found:
             wrong.append(f"{rel}: no count found for /{pattern}/")
             continue

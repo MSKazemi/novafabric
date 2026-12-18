@@ -9,7 +9,7 @@ What does this PR do?
 - [ ] `make lint` passes
 - [ ] `make typecheck` passes
 - [ ] `make check-links` passes (only if you touched documentation)
-- [ ] `CHANGELOG.md` updated under `## Unreleased` for user-facing changes
+- [ ] A `changelog.d/<slug>.md` fragment added for user-facing changes (do not edit `CHANGELOG.md`)
 - [ ] Docs updated if behaviour changed
 
 ## Responsibility

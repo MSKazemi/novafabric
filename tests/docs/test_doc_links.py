@@ -122,3 +122,38 @@ def test_checker_ignores_links_inside_fenced_code_blocks(checker, tmp_path) -> N
     )
 
     assert checker.check_file(doc) == []
+
+
+def test_a_changelog_fragment_is_read_from_the_repository_root(
+    checker, tmp_path, monkeypatch
+) -> None:
+    """A fragment is pasted into CHANGELOG.md, so ``docs/x.md`` means the root's ``docs/x.md``.
+
+    The folder's own README is an ordinary page and keeps ordinary relative links.
+    """
+    monkeypatch.setattr(checker, "REPO_ROOT", tmp_path)
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "x.md").write_text("x\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+    folder = tmp_path / "changelog.d"
+    folder.mkdir()
+    fragment = folder / "a-change.md"
+    fragment.write_text(
+        "---\nsection: Fixed\n---\n\n- See [the page](docs/x.md) and [a missing one](docs/no.md).\n",
+        encoding="utf-8",
+    )
+    readme = folder / "README.md"
+    readme.write_text("[changelog](../CHANGELOG.md) [bad](docs/x.md)\n", encoding="utf-8")
+    tracked = frozenset(
+        {
+            "docs",
+            "docs/x.md",
+            "CHANGELOG.md",
+            "changelog.d",
+            "changelog.d/a-change.md",
+            "changelog.d/README.md",
+        }
+    )
+
+    assert [b.target for b in checker.check_file(fragment, tracked)] == ["docs/no.md"]
+    assert [b.target for b in checker.check_file(readme, tracked)] == ["docs/x.md"]
