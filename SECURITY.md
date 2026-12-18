@@ -112,11 +112,11 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 - **Further issues fixed in 0.113.0** are published as
   [GitHub security advisories](https://github.com/MSKazemi/novafabric/security/advisories):
   `nova server` read request bodies before authentication and without a size limit
-  (High; CVE <id, once GitHub assigns it>); the secret scanner missed credentials
+  (High; a CVE id has been requested); the secret scanner missed credentials
   after some terminal control sequences (Medium); Evidence Bundles were built from
   capsules that fail seal verification (Medium); and replay attestations could claim an
   equivalence that no recorded comparison supported (Medium). 0.113.0 also finishes the fix
-  of the request-body advisory for `nova serve` (High; CVE <id, once GitHub assigns it>).
+  of the request-body advisory for `nova serve` (High; a CVE id has been requested).
 
 ### 0.111.0 (2026-12-11)
 
