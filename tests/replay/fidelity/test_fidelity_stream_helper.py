@@ -15,6 +15,7 @@ pytest.importorskip("openai")
 pytest.importorskip("httpx")
 
 from replay.fidelity._harness import S17_RECORDED_OUTPUT, Corpus  # noqa: E402
+from replay.fidelity.test_fidelity_controls import _record  # noqa: E402
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
 
@@ -55,15 +56,26 @@ def test_s17_a_recording_without_the_second_reply_is_not_faithful(corpus: Corpus
         path.write_text(path.read_text().splitlines()[0] + "\n")
 
     score = corpus.harness.replay(
-        corpus.captured("S17"), mutate_capsule=drop_second, name="drop-response"
+        corpus.captured("S17"), mutate_capsule=drop_second, name="drop-response-S17"
     )
-    assert score.verdict != "faithful"
+    _record(corpus, "drop-response:S17", score)
+    assert score.verdict == "diverged"
     assert score.replay.live == _NONE_LIVE
 
 
 def test_s17_a_call_around_the_sdk_reaches_the_server_and_is_seen(corpus: Corpus) -> None:
     score = corpus.harness.replay(
-        corpus.captured("S17"), extra={"FIDELITY_FORCE_LIVE_MODEL": "1"}, name="force-live"
+        corpus.captured("S17"), extra={"FIDELITY_FORCE_LIVE_MODEL": "1"}, name="force-live-S17"
     )
+    _record(corpus, "force-live:S17", score)
     assert score.replay.model_hits == 1
     assert score.verdict in {"live-reported", "live-unreported"}, score.verdict
+
+
+def test_s17_a_mutated_output_fails_the_outcome_check(corpus: Corpus) -> None:
+    score = corpus.harness.replay(
+        corpus.captured("S17"), extra={"FIDELITY_MUTATE_OUTPUT": "1"}, name="mutated-output-S17"
+    )
+    _record(corpus, "mutated-output:S17", score)
+    assert score.replay.live == _NONE_LIVE
+    assert score.verdict == "diverged"

@@ -101,7 +101,7 @@ ORACLE_SCOPE = (
 #: Control name -> the verdicts that prove the control did its job. ``faithful`` is in none of
 #: them: a negative control that comes back faithful means the harness cannot fail.
 #: ``test_required_controls_are_exactly_the_ones_the_controls_module_records`` keeps this in
-#: step with ``test_fidelity_controls.py``.
+#: step with ``test_fidelity_controls.py`` and ``test_fidelity_stream_helper.py`` (S17).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -134,6 +134,8 @@ for _control in ("drop-response", "force-live", "mutated-output"):
 REQUIRED_CONTROLS["extra-live-call:S16"] = _NOT_FAITHFUL_LIVE
 CONTROL_REPLAY_DIGESTS["extra-live-call:S16"] = S16_RECORDED_OUTPUT_DIGEST
 CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
+for _control in ("drop-response", "force-live", "mutated-output"):
+    REQUIRED_CONTROLS[f"{_control}:S17"] = REQUIRED_CONTROLS[_control]
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
     CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
