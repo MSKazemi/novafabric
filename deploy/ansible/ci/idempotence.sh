@@ -128,3 +128,8 @@ else
 fi
 docker exec "$name" curl -fsS --max-time 10 http://127.0.0.1:7433/readyz >/dev/null
 echo "ready: /readyz answers after the second run"
+# name what was actually installed, so a passing log says which release it proves
+installed="$(docker exec "$name" /opt/novafabric/venv/bin/python -c \
+  "import importlib.metadata as m; print(m.version('novafabric'))")"
+[ "$installed" = "$version" ] || { echo "installed novafabric ${installed}, expected ${version}" >&2; exit 1; }
+echo "installed: novafabric ${installed}"

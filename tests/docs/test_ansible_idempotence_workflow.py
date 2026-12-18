@@ -348,3 +348,11 @@ def test_script_installs_the_newest_released_version_by_default() -> None:
     default = re.findall(r'^version="\$\{NOVAFABRIC_VERSION:-([^}"]+)\}"$', script, re.M)
     assert default == [headings[0]], f"bump the NOVAFABRIC_VERSION default in {SCRIPT.name}"
     assert f"release to install (default {headings[0]})" in script, "the usage comment is stale"
+
+
+def test_the_script_names_and_checks_the_installed_release() -> None:
+    """A passing log must say which release it proved, and a different one must fail."""
+    script = (Path(__file__).resolve().parents[2] / "deploy/ansible/ci/idempotence.sh").read_text(encoding="utf-8")
+    assert "m.version('novafabric')" in script
+    assert '[ "$installed" = "$version" ] ||' in script
+    assert 'echo "installed: novafabric ${installed}"' in script
