@@ -56,8 +56,9 @@ export default function App(): React.ReactElement {
   useEffect(() => {
     if (!token) {
       setError(
-        "Missing serve token. Connect the dashboard to this server, then open this view with " +
-          "its Topology button. The server must run with nova serve --experimental --topology.",
+        "Missing serve token. Open Topology from the dashboard again (its Topology button, " +
+          "while it is connected to this server), or use the /topology/ link that " +
+          "nova serve --experimental --topology prints.",
       );
       return;
     }

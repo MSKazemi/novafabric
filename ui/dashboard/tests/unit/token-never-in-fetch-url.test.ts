@@ -150,15 +150,6 @@ function tokenInUrlSites(text: string): string[] {
   return sites.sort((a, b) => a[0] - b[0]).map(([line, snip]) => `${line}: ${snip}`);
 }
 
-/**
- * The only places a token may still go into a URL, each a transport that cannot
- * carry a header. Exact counts: a new site fails, and so does a removed one
- * (shrink the list when a transport moves to a header).
- */
-const ALLOWED: Record<string, { count: number; why: string }> = {
-  'components/dashboard/TopologyLauncher.tsx': { count: 1, why: 'new tab on the separate /topology/ viewer' },
-};
-
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];
   for (const name of readdirSync(dir)) {
@@ -225,14 +216,8 @@ describe('source scan: no new token-in-URL site', () => {
     expect(files.some((f) => f.endsWith('.astro'))).toBe(true);
   });
 
-  it('puts a token into a URL only where no header can be sent', () => {
-    const unexpected = Object.entries(hits)
-      .filter(([rel]) => !(rel in ALLOWED))
-      .map(([rel, lines]) => `${rel}\n  ${lines.join('\n  ')}`);
-    expect(unexpected, 'use withBearer() from lib/bearer.ts instead of ?token=').toEqual([]);
-  });
-
-  it.each(Object.entries(ALLOWED))('%s keeps exactly its allowed count', (rel, { count }) => {
-    expect(hits[rel] ?? []).toHaveLength(count);
+  it('puts a token into no URL: a header, a ticket or a message carries it', () => {
+    const found = Object.entries(hits).map(([rel, lines]) => `${rel}\n  ${lines.join('\n  ')}`);
+    expect(found, 'use withBearer() from lib/bearer.ts instead of ?token=').toEqual([]);
   });
 });

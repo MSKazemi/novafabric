@@ -13,7 +13,7 @@
  *
  * The button is rendered only once connected, so its `/api/version` read
  * carries the token. The palette reaches it through `requestTopology()`.
- * See `topologyUrl()` for how the viewer gets the token.
+ * See `openTopologyWindow()` for how the viewer gets the token.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { getConnection } from '../../lib/api';
@@ -39,22 +39,80 @@ function serverOrigin(base: string, pageOrigin: string): string {
   }
 }
 
-/**
- * The URL that opens the topology viewer for this connection (#278).
- *
- * Same origin as this page (the bundled case: `nova serve` serves both): no token in
- * the URL, because the viewer reads this dashboard's stored connection itself. Another
- * origin cannot read that storage, so the token goes along once as `?token=`; the
- * viewer strips it from the address bar and keeps it for the tab's reloads.
- */
-export function topologyUrl(conn: { token: string | null; base: string }, pageOrigin: string): string {
-  const origin = serverOrigin(conn.base, pageOrigin);
-  if (origin === pageOrigin || !conn.token) return `${origin}/topology/`;
-  return `${origin}/topology/?token=${encodeURIComponent(conn.token)}`;
+/** The URL of the topology viewer. It never carries the token (#278). */
+export function topologyUrl(base: string, pageOrigin: string): string {
+  return `${serverOrigin(base, pageOrigin)}/topology/`;
 }
 
-export function openTopologyWindow(): void {
-  window.open(topologyUrl(getConnection(), window.location.origin), '_blank', 'noopener,noreferrer');
+/** The messages of the token hand-off; `packages/nova-dashboard` declares the same two. */
+export const TOPOLOGY_READY = 'novafabric:topology-ready';
+export const TOPOLOGY_TOKEN = 'novafabric:topology-token';
+
+/** After this long without a request, say the viewer did not ask. */
+const HANDOFF_QUIET_MS = 15_000;
+
+/** A viewer tab this page opened on another origin, and may still be asked by. */
+interface OpenViewer {
+  viewer: Window;
+  origin: string;
+  quiet?: ReturnType<typeof setTimeout>;
+}
+
+/** Closed tabs are dropped on each open, so this holds the open ones only. */
+const openViewers = new Set<OpenViewer>();
+
+/**
+ * Answer a viewer's request for the token: only a tab this page opened, only while
+ * it shows the origin it was opened at, and only to that origin. It asks again on
+ * every reload, so the answer comes from the connection as it is then: nothing
+ * once disconnected or connected to another server.
+ */
+function onViewerMessage(e: MessageEvent): void {
+  if ((e.data as { type?: unknown } | null)?.type !== TOPOLOGY_READY) return;
+  for (const entry of openViewers) {
+    if (e.source !== entry.viewer || e.origin !== entry.origin) continue;
+    clearTimeout(entry.quiet);
+    const { token, base } = getConnection();
+    if (!token || serverOrigin(base, window.location.origin) !== entry.origin) continue;
+    entry.viewer.postMessage({ type: TOPOLOGY_TOKEN, token }, entry.origin);
+    return;
+  }
+}
+
+function handOverToken(viewer: Window, origin: string, onQuiet?: () => void): void {
+  for (const entry of openViewers) {
+    if (entry.viewer.closed) openViewers.delete(entry);
+  }
+  const entry: OpenViewer = { viewer, origin };
+  entry.quiet = setTimeout(() => {
+    if (!viewer.closed) onQuiet?.();
+  }, HANDOFF_QUIET_MS);
+  openViewers.add(entry);
+  window.addEventListener('message', onViewerMessage); // added once, however often called
+}
+
+/**
+ * Open the topology viewer in a new tab.
+ *
+ * Same origin as this page (the bundled case: `nova serve` serves both): the viewer
+ * reads this dashboard's stored connection itself. Another origin cannot read that
+ * storage, so the viewer keeps a link to this tab, asks it for the token and is
+ * answered by `postMessage`; the token is never part of a URL, and the viewer keeps
+ * it in memory only, so this tab has to stay open for a reload of that one to work.
+ * `onQuiet` is called when such a viewer does not ask (its server is older than this
+ * hand-off).
+ */
+export function openTopologyWindow(onQuiet?: (origin: string) => void): void {
+  const { token, base } = getConnection();
+  const pageOrigin = window.location.origin;
+  const origin = serverOrigin(base, pageOrigin);
+  const url = topologyUrl(base, pageOrigin);
+  if (origin === pageOrigin || !token) {
+    window.open(url, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  const viewer = window.open(url, '_blank');
+  if (viewer) handOverToken(viewer, origin, () => onQuiet?.(origin));
 }
 
 /**
@@ -77,6 +135,7 @@ export function topologyButtonTitle(state: CapabilityState): string {
 export default function TopologyLauncher() {
   const state = useCapabilityState(FEATURE_CAPABILITY.liveTopology.capability);
   const [open, setOpen] = useState(false);
+  const [quietOrigin, setQuietOrigin] = useState<string | null>(null);
   const stateRef = useRef(state);
   stateRef.current = state;
   const dialogRef = useRef<HTMLDivElement>(null);
@@ -85,8 +144,9 @@ export default function TopologyLauncher() {
   const bodyId = useId();
 
   const launch = useCallback(() => {
+    setQuietOrigin(null);
     if (isUnavailable(stateRef.current)) setOpen(true);
-    else openTopologyWindow();
+    else openTopologyWindow(setQuietOrigin);
   }, []);
 
   useEffect(() => {
@@ -143,6 +203,26 @@ export default function TopologyLauncher() {
           </>
         )}
       </button>
+      {quietOrigin && (
+        <div
+          role="status"
+          data-testid="topology-handoff-quiet"
+          className="absolute right-0 top-full mt-1 z-40 w-[28rem] max-w-[calc(100vw-2rem)] rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-2 shadow-lg space-y-1.5 text-2xs font-mono text-[var(--color-text)]"
+        >
+          <p>
+            The viewer opened at {quietOrigin} did not ask this dashboard for the token. If it
+            says the token is missing, that server is older than this dashboard: open Topology
+            from its own dashboard.
+          </p>
+          <button
+            type="button"
+            onClick={() => setQuietOrigin(null)}
+            className="text-2xs font-mono text-[var(--color-text-muted)] underline hover:text-[var(--color-text)]"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
       {open && isUnavailable(state) && (
         <div
           ref={dialogRef}

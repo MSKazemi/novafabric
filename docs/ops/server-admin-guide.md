@@ -124,6 +124,23 @@ What a binding grants, when a credential's own roles fall short:
 - **SCIM:** a user who is `active: false` gets no role from any mapped group, even
   when the IdP adds them to one; reactivation restores the roles of their groups.
 
+### Long-lived streams re-check the credential
+
+**Status: experimental.** `GET /v0/replays/{replay_id}/events` (Server-Sent Events)
+stays open after the request was authenticated. The server therefore repeats the
+whole check (the credential and the `reader` role) every 15 seconds and ends the
+stream when a new request would be refused: a revoked or expired API key, a revoked
+or expired token, a disabled service account, a de-provisioned user or a lost role.
+A successful write on the API-key, offline-token, role, organisation, workspace,
+service-account or SCIM routes of the same server process makes open streams check at
+once. Only that process is told. **With more than one worker (or replica), a change
+made through another one is caught only at the next interval: up to 15 seconds by
+default.** The same holds for a change made by the CLI or directly in the store (for
+example an organisation-level membership, which has no REST route). Set the interval
+with `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0; a larger value than 30 is
+lowered to 30, and a value that is not a positive number means 15), the same variable
+`nova serve` uses.
+
 ## 4. Tenancy and isolation
 
 **Status: experimental** (Postgres backend only).

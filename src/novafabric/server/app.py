@@ -16,8 +16,10 @@ import logging
 from contextlib import asynccontextmanager
 from typing import Any, AsyncGenerator
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 
+from novafabric.serve.stream_auth import recheck_seconds
+from novafabric.serve.stream_guard import StreamGuard
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 from novafabric.server.admission import install_server_admission
 from novafabric.server.auth import _Unauthenticated, unauthenticated_handler
@@ -51,6 +53,7 @@ from novafabric.server.routes.suggestions import router as suggestions_router
 from novafabric.server.routes.usage import router as usage_router
 from novafabric.server.routes.webhooks import router as webhooks_router
 from novafabric.server.routes.workspaces import router as workspaces_router
+from novafabric.server.stream_recheck import recheck_streams_on_write
 
 logger = logging.getLogger(__name__)
 
@@ -388,14 +391,19 @@ def create_app(config: ServerConfig) -> FastAPI:
 
     install_request_id_middleware(app)
 
+    # Long-lived streams re-check their credential; a write on a router that
+    # changes credentials, roles or memberships makes them do it at once.
+    app.state.stream_guard = StreamGuard(recheck_s=recheck_seconds())
+    authority = [Depends(recheck_streams_on_write)]
+
     # Mount resource routers under /v0
     app.include_router(assets_router, prefix="/v0")
     app.include_router(capsules_router, prefix="/v0")
     app.include_router(lineage_router, prefix="/v0")
     app.include_router(replays_router, prefix="/v0")
     app.include_router(evidence_router, prefix="/v0")
-    app.include_router(admin_router, prefix="/v0")
-    app.include_router(roles_router, prefix="/v0")
+    app.include_router(admin_router, prefix="/v0", dependencies=authority)
+    app.include_router(roles_router, prefix="/v0", dependencies=authority)
     # The RFC 8628 device-grant demo flow is unauthenticated scaffolding whose
     # HS256 tokens the real verifier never honours; only mount it when the
     # operator explicitly opts in (config.demo_device_grant, default False) so
@@ -407,12 +415,12 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.include_router(seal_router, prefix="/v0")
     # ADR-0178 (experimental): workspace/org model + service accounts —
     # additive registry-tier scoping; tenant_id remains the sole RLS key.
-    app.include_router(orgs_router, prefix="/v0")
-    app.include_router(workspaces_router, prefix="/v0")
-    app.include_router(service_accounts_router, prefix="/v0")
+    app.include_router(orgs_router, prefix="/v0", dependencies=authority)
+    app.include_router(workspaces_router, prefix="/v0", dependencies=authority)
+    app.include_router(service_accounts_router, prefix="/v0", dependencies=authority)
     # ADR-0193 (experimental): first-class API keys REST resource — admin-gated
     # create/list/revoke/rotate over the hash-only key store.
-    app.include_router(api_keys_router, prefix="/v0")
+    app.include_router(api_keys_router, prefix="/v0", dependencies=authority)
     # ADR-0205 (experimental): webhook subscription registry — CRUD + ping +
     # delivery log + redeliver. Dispatch is gated on server.webhooks.enabled.
     app.include_router(webhooks_router, prefix="/v0")
@@ -423,7 +431,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     # SCIM provisioning (ADR-0139, experimental) — own /scim/v2 prefix per
     # RFC 7644, NOT under /v0. Inert (404) unless server.scim.enabled AND
     # NOVAFABRIC_SCIM_TOKEN are both configured.
-    app.include_router(scim_router)
+    app.include_router(scim_router, dependencies=authority)
 
     # Outside every route: caller first, then the body, bounded.
     install_server_admission(app, config)

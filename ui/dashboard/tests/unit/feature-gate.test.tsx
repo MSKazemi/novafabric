@@ -397,7 +397,8 @@ describe('TopologyLauncher', () => {
       expect(screen.getByRole('button', { name: /Topology/ }).getAttribute('title')).toBe('Open Live Topology view in a new tab'),
     );
     fireEvent.click(screen.getByRole('button', { name: /Topology/ }));
-    expect(open).toHaveBeenCalledWith('http://127.0.0.1:4321/topology/?token=tok', '_blank', 'noopener,noreferrer');
+    // Another origin than the page: no token in the URL, and the tab may ask for it.
+    expect(open).toHaveBeenCalledWith('http://127.0.0.1:4321/topology/', '_blank');
   });
 
   it('shows why instead of opening a page that would fail, when started without --topology', async () => {

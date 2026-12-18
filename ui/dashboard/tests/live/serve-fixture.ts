@@ -6,11 +6,13 @@
  * ships with, over a throwaway NOVAFABRIC_HOME seeded with real capsules.
  *
  * Safety rules, all enforced here:
- *   - the port is asked from the OS (listen on 0), never fixed;
+ *   - the port is asked from the OS (listen on 0) unless a test names one, and a
+ *     named port that is already taken fails the start;
  *   - every NOVAFABRIC_* / NOVA_* variable inherited from the shell is dropped
  *     and replaced by paths inside a fresh mkdtemp dir, so the live data tree
  *     can never be read or written;
- *   - the server process and the temp dir are always removed in `stop()`;
+ *   - the server process, anything it started (its own process group) and the temp
+ *     dir are always removed in `stop()`;
  *   - the server's output goes to `logFile` (when given) only after every
  *     `token=` / `ticket=` value and the token itself are redacted: `nova serve`
  *     prints its URLs with the full token even without a TTY.
@@ -55,6 +57,14 @@ export interface StartOptions {
    * Without an endpoint the built-in sources record nothing (ADR-0192 D3).
    */
   alerts?: boolean;
+  /**
+   * Listen on this port instead of one the OS picks, for a test that needs a
+   * particular origin. The start fails when something already listens there, so
+   * another server is never tested in this one's place.
+   */
+  port?: number;
+  /** Extra `nova serve` flags (e.g. `--topology`). */
+  serveArgs?: string[];
 }
 
 /** Keep at most this much server output (the tail), so a chatty run stays bounded. */
@@ -104,11 +114,12 @@ export function pythonBin(): string {
   return existsSync(venv) ? venv : 'python3';
 }
 
-function freePort(): Promise<number> {
+/** A free loopback port: any one, or `wanted` itself (rejects when it is taken). */
+function freePort(wanted = 0): Promise<number> {
   return new Promise((resolvePort, reject) => {
     const srv = createServer();
     srv.once('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
+    srv.listen(wanted, '127.0.0.1', () => {
       const addr = srv.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
       srv.close(() => resolvePort(port));
@@ -168,6 +179,20 @@ export function offlineCliEnv(root: string): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * Kill what is left of the process group the server led. `nova serve --topology`
+ * starts worker processes that outlive it.
+ */
+function reapGroup(pid: number | undefined): void {
+  // A negative pid names a group; 0 or 1 would name far more than this server.
+  if (!pid || pid <= 1) return;
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    /* nothing left in the group */
+  }
+}
+
 async function waitHealthy(base: string, child: ChildProcess, ms: number): Promise<void> {
   const end = Date.now() + ms;
   while (Date.now() < end) {
@@ -218,6 +243,7 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
         });
       });
     }
+    reapGroup(child?.pid);
     writeLog();
     rmSync(home, { recursive: true, force: true });
   };
@@ -245,13 +271,15 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
       });
       if (cap.status !== 0) throw new Error(`seeding capsule failed: ${cap.stdout}\n${cap.stderr}`);
     }
-    const port = await freePort();
+    const port = await freePort(opts.port);
+    const serveArgs = ['serve', '--experimental', '--no-browser', ...(opts.serveArgs ?? [])];
     child = spawn(
       py,
-      ['-m', 'novafabric.cli.main', 'serve', '--experimental', '--no-browser', '--port', String(port)],
+      ['-m', 'novafabric.cli.main', ...serveArgs, '--port', String(port)],
       // Wide COLUMNS: the startup panel then prints each URL on one line, so the
       // token in it is one string the redaction can find.
-      { env: { ...env, COLUMNS: '240' }, stdio: ['ignore', 'pipe', 'pipe'] },
+      // Its own process group, so `stop()` can also end what it leaves running.
+      { env: { ...env, COLUMNS: '240' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true },
     );
     child.stdout?.on('data', keep);
     child.stderr?.on('data', keep);
