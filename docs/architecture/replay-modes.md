@@ -264,7 +264,10 @@ Anthropic Messages — its `status` is `success`, and it has at least one record
 choice. Each surface has its own queue, in recorded order; a sync, async or
 `stream=True` call to a surface takes the next record from that queue, and a
 streamed call gets the record back as the chunk or event stream the SDK would
-have produced (ADR-0304). (Every SDK call is also recorded by the `httpx` wire
+have produced (ADR-0304). A replayed Chat Completions stream carries the same
+folded content, not the provider's bytes: each choice's text arrives in one
+delta, and tool-call arguments are re-serialised from the recorded JSON, so
+their spacing can differ. (Every SDK call is also recorded by the `httpx` wire
 hook, once per HTTP attempt, with no choices; since ADR-0305 those records are
 marked `transport`, and they are never served or counted. See
 [Model-call record roles](run-capsule.md#model-call-record-roles).)
@@ -408,7 +411,10 @@ capsule recorded a Bedrock call to, is answered from that API's queue, in
 recorded order, and never reaches the network; botocore parses the served bytes
 with its own parser (an event stream for `ConverseStream`, re-encoded from the
 recorded events). Serving is positional, so a request signed with other
-credentials or at another time is served the same. A recorded HTTP error is
+credentials or at another time is served the same. Of the response headers only
+`date`, `content-type`, `content-length`, `connection`, `x-amzn-requestid` and
+`x-amzn-errortype` are recorded and served, so any other header in
+`ResponseMetadata.HTTPHeaders` is absent on replay. A recorded HTTP error is
 served back with its status and body: botocore raises the same `ClientError`, and
 a throttle botocore retried at capture is retried the same way at replay,
 reaching the recorded success. An exhausted queue, a `ConverseStream` call where
