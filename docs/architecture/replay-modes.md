@@ -298,8 +298,9 @@ content; the values themselves are the recorded ones replay serves). `stream_byt
 only when the served body has the same signature. Otherwise it is `null` and the verdict
 `not_compared`: a field replay does not serve, or a body no JSON style rebuilds.
 Bedrock's `ConverseStream` events carry a random padding field (`p`): it is noise, so it
-is dropped from both sides and the served events do not carry it. This is tested against
-a loopback server that pads as AWS does, not against AWS itself.
+is dropped from both sides and the served events do not carry it. Whatever the padding
+holds is outside the comparison by design, which is about layout only. This is tested
+against a loopback server that pads as AWS does, not against AWS itself.
 
 **What `stream_bytes` covers:** where each stream was cut and how it was laid out, not
 the values in it. The values served are the recorded ones; what the program did with

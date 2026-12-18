@@ -807,8 +807,11 @@ def note_not_streamed(record: dict[str, Any], request: dict[str, Any]) -> None:
     """Say that a recorded response was not a stream (``STREAMED_EXT``: false).
 
     A record with neither this nor ``nova.streaming`` was made before capture said
-    so: replay treats it as unknown, never as "not streamed"."""
-    if ("nova.streaming" not in record and not request.get("stream")
+    so: replay treats it as unknown, never as "not streamed". A request that asked for
+    a stream is never marked, also when the reply was not recognised as one."""
+    extra = request.get("extra_body")
+    asked = request.get("stream") or (isinstance(extra, dict) and extra.get("stream"))
+    if ("nova.streaming" not in record and not asked
             and record.get("gen_ai.response.choices")):
         record.setdefault("extensions", {})[STREAMED_EXT] = False
 
