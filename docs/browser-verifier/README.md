@@ -11,7 +11,7 @@ It needs a browser with Ed25519 in WebCrypto and `DecompressionStream("deflate-r
 
 ## Get the page and check it
 
-**Planned (target v0.114.0); no release carries these assets yet.** From that release on,
+From v0.114.0 on,
 `.github/workflows/release.yml` attaches two files to the GitHub Release, taken from the tagged
 commit: `bundle-verifier.html` and `bundle-verifier.html.sha256`, one line `<hex>  bundle-verifier.html`.
 
