@@ -612,7 +612,7 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/api/report` | Generate an asset inventory report — mirrors `nova report`. |
-| `GET` | `/api/reports/alert-digest` | Registry-driven data route (R4) — `{columns, rows, count}` JSON or CSV. A missing alert log is empty; one that exists but cannot be read is a 503 (`alert audit log unreadable: …` / `events log unreadable: …`, with an error ref), on this route and on its export. |
+| `GET` | `/api/reports/alert-digest` | Registry-driven data route (R4) — `{columns, rows, count}` JSON or CSV. A missing alert log is empty; one that exists but cannot be read is a 503 (`alert audit log unreadable: …` / `events log unreadable: …`, with an error ref), on this route and on its export. With no `NOVA_ALERTS_*` endpoint configured on the server, built-in sources record no alert: the JSON body then carries an additive `notes` list saying an empty digest does not mean nothing failed, and the HTML/PDF export and the Reports tab show it (CSV carries no note). |
 | `GET` | `/api/reports/api-key-inventory` | Registry-driven data route (R4) — `{columns, rows, count}` JSON or CSV. |
 | `GET` | `/api/reports/capsule-compare` | report capsule compare |
 | `GET` | `/api/reports/catalog` | Return the report registry (identity, filters, chart specs) — the single source of truth the dashboard ReportsTab reads for preview charts (ADR-0200/0201). |
