@@ -5478,7 +5478,7 @@ Options:
 - `--deployment-id TEXT` (required) — operator-assigned deployment identifier
 - `--pdf / --no-pdf` — also render a PDF (requires `weasyprint`, included in `novafabric[compliance]`). Every value is HTML-escaped before rendering, so the PDF shows capsule and operator text literally.
 
-Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written, but those elements are `unverifiable` with no reference, and a warning log line names the seal reason.
+Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. A `.seal` that is present and fails verification refuses the export (exit `1`, nothing written; 0.114.1).
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -5512,8 +5512,8 @@ a denial may be missing. Events read from the legacy file make `actions_taken` `
 because the capsule reference does not digest that file.
 
 A field read from the capsule is `capsule_verified` only if the capsule is unsealed or its seal
-verifies. If a `.seal` is present and fails verification, the report is still written, but
-those fields are `unverifiable` and the reason names the seal failure.
+verifies. A `.seal` that is present and fails verification refuses the export (exit `1`, nothing
+written; 0.114.1).
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 

@@ -1,7 +1,7 @@
 """docs/standards-conformance.md, "Which exporters refuse a broken seal": hold it to the code.
 
-The page sorts the exporters into three kinds: refused with nothing written, written with the
-verified labels demoted, and not checked. One sealed capsule, edited afterwards, goes to each.
+Every export refuses with nothing written. One sealed capsule, edited afterwards, goes to
+several of them.
 `export-evidence` is held to the same claim by tests/evidence/test_bundle_refuses_broken_seal.py (it needs a complete capsule).
 """
 
@@ -38,6 +38,9 @@ def edited(tmp_path: Path) -> Path:
     [
         (["export-nist-rmf"], "--output", 1),
         (["export-compliance", "genai-profile"], "--out", 1),
+        (["export-annex-iv", "--no-pdf", "--deployment-id", "dep-1"], "--output-dir", 1),
+        (["export-nis2", "--incident-id", "INC-1"], "--output", 1),
+        (["export-hipaa-proof"], "--output", 1),
     ],
 )
 def test_refused_with_nothing_written(
@@ -49,59 +52,21 @@ def test_refused_with_nothing_written(
     assert not out.exists()
 
 
-def _annex_iv(cap: Path, tmp_path: Path, name: str) -> str:
-    out = tmp_path / name
+def test_euaiact_export_is_refused(edited: Path, tmp_path: Path) -> None:
+    out = tmp_path / "a.json"
     result = runner.invoke(
-        app,
-        [
-            "export-annex-iv",
-            str(cap),
-            "--output-dir",
-            str(out),
-            "--no-pdf",
-            "--deployment-id",
-            "dep-1",
-        ],
+        app, ["euaiact", "export", "--capsules-dir", str(edited.parent), "-o", str(out)]
     )
-    assert result.exit_code == 0, result.output
-    return "".join(p.read_text() for p in sorted(out.rglob("*.json*")))
-
-
-def _nis2(cap: Path, tmp_path: Path, name: str) -> str:
-    out = tmp_path / name
-    result = runner.invoke(
-        app, ["export-nis2", str(cap), "--output", str(out), "--incident-id", "INC-1"]
-    )
-    assert result.exit_code == 0, result.output
-    return out.read_text()
-
-
-@pytest.mark.parametrize("export", [_annex_iv, _nis2])
-def test_written_with_the_verified_labels_demoted(tmp_path: Path, export) -> None:
-    cap = _sealed_capsule(tmp_path, "cap")
-    assert '"capsule_verified"' in export(cap, tmp_path, "before.json")
-    _damage(cap, "edit-stream", tmp_path)
-    after = export(cap, tmp_path, "after.json")
-    assert '"capsule_verified"' not in after
-    assert '"unverifiable"' in after
-
-
-def test_not_checked(edited: Path, tmp_path: Path) -> None:
-    hipaa = runner.invoke(
-        app, ["export-hipaa-proof", str(edited), "--output", str(tmp_path / "h.json")]
-    )
-    assert hipaa.exit_code == 0, hipaa.output
-    act = runner.invoke(
-        app,
-        ["euaiact", "export", "--capsules-dir", str(edited.parent), "-o", str(tmp_path / "a.json")],
-    )
-    assert act.exit_code == 0, act.output
-    assert (tmp_path / "h.json").is_file() and (tmp_path / "a.json").is_file()
+    assert result.exit_code == 2, result.output
+    assert not out.exists()
 
 
 @pytest.mark.parametrize(
     "name",
-    ["export-evidence", "export-nist-rmf", "genai-profile", "export-annex-iv", "export-nis2"],
+    [
+        "export-evidence", "export-nist-rmf", "genai-profile", "export-annex-iv",
+        "export-nis2", "export-hipaa-proof", "euaiact export",
+    ],
 )
 def test_the_page_names_each_command(name: str) -> None:
     section = (

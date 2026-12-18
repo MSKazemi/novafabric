@@ -10,6 +10,7 @@ that refusal escaped as a traceback.
 from __future__ import annotations
 
 import os
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -30,6 +31,7 @@ def test_a_symlink_in_the_capsule_exits_1_with_a_message(
     capsule_factory: Callable[..., Path], tmp_path: Path
 ) -> None:
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # not about the seal; an edited one refuses
     target = tmp_path / "outside.txt"
     target.write_text("secret")
     os.symlink(target, capsule / "notes.txt")
@@ -49,6 +51,7 @@ def test_a_markup_like_entry_name_is_printed_literally(
     capsule_factory: Callable[..., Path], tmp_path: Path
 ) -> None:
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # not about the seal; an edited one refuses
     target = tmp_path / "outside.txt"
     target.write_text("x")
     os.symlink(target, capsule / "[bold]link")

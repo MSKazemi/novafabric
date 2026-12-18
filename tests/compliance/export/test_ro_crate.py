@@ -148,8 +148,8 @@ class TestRoCrateReservedMetadataName:
         self, minimal_capsule_dir: Path, tmp_path: Path
     ) -> None:
         # Edge: only the archive root holds the crate metadata.
-        (minimal_capsule_dir / ".seal").mkdir()
-        (minimal_capsule_dir / ".seal" / "ro-crate-metadata.json").write_text("{}")
+        (minimal_capsule_dir / "seal").mkdir()
+        (minimal_capsule_dir / "seal" / "ro-crate-metadata.json").write_text("{}")
         out = tmp_path / "out.zip"
 
         export_ro_crate(minimal_capsule_dir, out)
@@ -158,7 +158,7 @@ class TestRoCrateReservedMetadataName:
             names = zf.namelist()
             meta = json.loads(zf.read("ro-crate-metadata.json"))
         assert names.count("ro-crate-metadata.json") == 1
-        assert ".seal/ro-crate-metadata.json" in names
+        assert "seal/ro-crate-metadata.json" in names
         root = next(n for n in meta["@graph"] if n.get("@id") == "./")
         assert root["identifier"] != "forged"
 

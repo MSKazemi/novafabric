@@ -34,8 +34,13 @@ import math
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.compliance.export._seal_guard import files_outside_seal, sealed_view
+from novafabric.compliance.export._seal_guard import (
+    CapsuleSealInvalidError,
+    files_outside_seal,
+    sealed_view,
+)
 
 from ._sealed_read import CorruptCapsuleError, hash_regular_file, read_sealed, sha256_bytes
 from .adverse_action import (
@@ -380,9 +385,13 @@ def collect_capsule_facts(capsule_dir: Path) -> CapsuleFacts:
             model-call line is not a JSON object, or the attribution facet is malformed.
     """
     capsule_ref = str(capsule_dir)
-    outside = [f.path for f in files_outside_seal(capsule_dir)]
-    with sealed_view(capsule_dir) as view:
-        facts = _collect_facts(view, capsule_ref)
+    try:
+        outside = [f.path for f in files_outside_seal(capsule_dir)]
+        with sealed_view(capsule_dir) as view:
+            facts = _collect_facts(view, capsule_ref)
+    except (CapsuleSealInvalidError, CapsuleEntryError, OSError):
+        _collect_facts(capsule_dir, capsule_ref)  # a CorruptCapsuleError names the file
+        raise
     return facts.model_copy(update={"not_covered_by_seal": outside})
 
 

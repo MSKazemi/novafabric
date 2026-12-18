@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from _seal_capsule import seal_in_place
 
 FIXTURES = Path(__file__).parent / "fixtures" / "finance-adverse-action"
 PROMPT = "Applicant Jane Q. Public, income 52000, requests 20000 USD"
@@ -72,6 +73,6 @@ def make_capsule(
     manifest.update(extra_manifest or {})
     (cap / "capsule.yaml").write_text(yaml.safe_dump(manifest, sort_keys=True))
     if seal:
-        (cap / ".seal").mkdir()
-        (cap / ".seal" / "manifest.dsse").write_bytes(b"{}")
+        # A genuine seal: a ``.seal`` that fails verification refuses every export.
+        seal_in_place(cap, root / ".seal-work", bind_evidence=False)
     return cap

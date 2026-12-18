@@ -150,8 +150,9 @@ def _demote_on_broken_seal(
 
     A capsule whose ``.seal`` fails verification turns every ``capsule_verified``
     entry into ``unverifiable`` (no ref) and names the seal reason: the value was
-    read from bytes the seal contradicts. A never-sealed capsule keeps its labels;
-    the report is still built, since a NIS2 deadline does not wait (ADR-0197 I-2).
+    read from bytes the seal contradicts. A never-sealed capsule keeps its labels.
+    The export gate refuses a broken seal before this runs; this covers a seal that
+    stops verifying in between.
     """
     try:
         seal_is_valid_or_refuse(capsule_dir)

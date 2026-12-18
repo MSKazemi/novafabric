@@ -34,8 +34,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.compliance.export._seal_guard import sealed_view
+from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError, sealed_view
 
 from ._sealed_read import CorruptCapsuleError, read_sealed, sha256_bytes
 from .cat_trail import EventFacts, Stage, StreamFacts, TrailFacts
@@ -359,8 +360,12 @@ def collect_trail_facts(capsule_dir: Path) -> TrailFacts:
             a stream line is not a JSON object, a rendered field is over-long or non-scalar, or
             a recorded timestamp is unparseable or carries no UTC offset.
     """
-    with sealed_view(capsule_dir) as view:
-        facts = _collect_trail(view)
+    try:
+        with sealed_view(capsule_dir) as view:
+            facts = _collect_trail(view)
+    except (CapsuleSealInvalidError, CapsuleEntryError, OSError):
+        _collect_trail(capsule_dir)  # a CorruptCapsuleError names the file; nothing is returned
+        raise
     return facts.model_copy(update={"capsule_ref": str(capsule_dir)})
 
 

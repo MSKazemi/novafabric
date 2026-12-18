@@ -41,6 +41,7 @@ from rich.markup import escape
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.cli._output import emit_json
+from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
 from novafabric.compliance.export.genai_csa_profile import build_genai_csa_profile
 from novafabric.compliance.export.gpai53 import build_gpai53_form
 from novafabric.compliance.export.iso42001 import (
@@ -117,7 +118,11 @@ def genai_profile_cmd(
     """NIST GenAI + CSA Agentic overlay over a capsule's NIST-RMF report (NF-097)."""
     if not (capsule / "capsule.yaml").exists():
         raise typer.BadParameter(f"{capsule} is not a capsule directory (no capsule.yaml)")
-    rmf_report = NISTAIRMFReporter().build_report(capsule)
+    try:
+        rmf_report = NISTAIRMFReporter().build_report(capsule)
+    except CapsuleSealInvalidError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc  # as export-nist-rmf does
     report = build_genai_csa_profile(rmf_report, present_evidence=_split_evidence(evidence))
     _emit(report, out, label="GenAI/CSA profile")
 
