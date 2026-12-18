@@ -22,12 +22,14 @@ export function flattenSpans(spans: RawSpan[]): FlatSpan[] {
   // Review frontend-dashboard-15: reading only `parent` made every capsule span a root,
   // so two structurally different traces rendered as identical. Every parentless span is
   // a root, and a visited set keeps a malformed trace (parent cycle, duplicate span id)
-  // from recursing without end (-17).
+  // from recursing without end (-17). A span whose parent is not in the trace is a root
+  // too: left out, it could differ between two runs without being seen.
+  const ids = new Set(spans.map((s) => s.span_id).filter(Boolean));
   const childrenOf = new Map<string, RawSpan[]>();
   const roots: RawSpan[] = [];
   for (const s of spans) {
     const parent = s.parent_span_id || s.parent;
-    if (!parent) roots.push(s);
+    if (!parent || !ids.has(parent)) roots.push(s);
     else {
       if (!childrenOf.has(parent)) childrenOf.set(parent, []);
       childrenOf.get(parent)!.push(s);
@@ -61,19 +63,26 @@ interface SpanDiff {
   durationPct?: number;   // % change
 }
 
+/** The n-th span on a path is matched with the n-th on that path in the other run. */
+function byOccurrence(spans: FlatSpan[]): Map<string, FlatSpan> {
+  const count = new Map<string, number>();
+  return new Map(spans.map((s) => {
+    const n = count.get(s.path) ?? 0;
+    count.set(s.path, n + 1);
+    return [JSON.stringify([s.path, n]), s];
+  }));
+}
+
 export function diffSpans(aSpans: FlatSpan[], bSpans: FlatSpan[]): SpanDiff[] {
-  const aByPath = new Map(aSpans.map(s => [s.path, s]));
-  const bByPath = new Map(bSpans.map(s => [s.path, s]));
-  const allPaths = new Set([...aByPath.keys(), ...bByPath.keys()]);
+  const aByKey = byOccurrence(aSpans);
+  const bByKey = byOccurrence(bSpans);
 
   // Stable order: use A ordering first, then B additions
-  const orderedPaths: string[] = [];
-  for (const s of aSpans) orderedPaths.push(s.path);
-  for (const s of bSpans) if (!aByPath.has(s.path)) orderedPaths.push(s.path);
+  const orderedKeys = [...aByKey.keys(), ...[...bByKey.keys()].filter((k) => !aByKey.has(k))];
 
-  return orderedPaths.map(path => {
-    const a = aByPath.get(path);
-    const b = bByPath.get(path);
+  return orderedKeys.map(key => {
+    const a = aByKey.get(key);
+    const b = bByKey.get(key);
     const name = (a ?? b)!.name;
     const depth = (a ?? b)!.depth;
 
@@ -121,14 +130,16 @@ interface TraceDiffGraphProps {
   runBId: string;
   traceA: unknown[];
   traceB: unknown[];
-  modelCallsA: unknown[];
-  modelCallsB: unknown[];
+  /** The run comparison found differences; this view compares less than it does. */
+  runDiffers?: boolean;
 }
 
-export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, modelCallsA, modelCallsB }: TraceDiffGraphProps) {
+export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiffers }: TraceDiffGraphProps) {
   const aSpans = flattenSpans(traceA as RawSpan[]);
   const bSpans = flattenSpans(traceB as RawSpan[]);
   const diffs = diffSpans(aSpans, bSpans);
+  // Spans in a parent cycle are never reached from a root, so they are not compared.
+  const unplaced = traceA.length - aSpans.length + (traceB.length - bSpans.length);
 
   const aRoot = aSpans[0];
   const bRoot = bSpans[0];
@@ -138,7 +149,7 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, modelCa
   const removed = diffs.filter(d => d.kind === 'removed').length;
   const changed = diffs.filter(d => d.kind === 'changed').length;
 
-  if (diffs.length === 0) {
+  if (diffs.length === 0 && unplaced === 0) {
     return <p className="text-sm text-[var(--color-text-muted)] p-4">No trace data available for one or both runs.</p>;
   }
 
@@ -157,10 +168,21 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, modelCa
         {changed > 0 && <span className="text-[var(--color-status-pending)]">{changed} changed</span>}
         {added   > 0 && <span className="text-[var(--color-status-success)]">+{added} added</span>}
         {removed > 0 && <span className="text-[var(--color-status-failure)]">−{removed} removed</span>}
-        {added === 0 && removed === 0 && changed === 0 && (
-          <span className="text-[var(--color-text-faint)]">traces are structurally identical</span>
+        {added === 0 && removed === 0 && changed === 0 && unplaced === 0 && (
+          <span className="text-[var(--color-text-faint)]">no span added, removed or retimed</span>
+        )}
+        {unplaced > 0 && (
+          <span className="text-[var(--color-status-pending)]">
+            {unplaced} span{unplaced === 1 ? '' : 's'} could not be placed in the tree and {unplaced === 1 ? 'was' : 'were'} not compared
+          </span>
         )}
       </div>
+
+      {runDiffers && (
+        <p className="mb-3 text-xs text-[var(--color-status-pending)]">
+          The runs differ: see the comparison above. This view compares only span names, nesting and duration.
+        </p>
+      )}
 
       {/* Span-by-span comparison */}
       <div className="rounded border border-[var(--color-border)] overflow-hidden">
@@ -217,7 +239,7 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, modelCa
       </div>
 
       <p className="mt-3 text-[10px] text-[var(--color-text-faint)] font-mono">
-        Spans matched by tree path. Duration delta &gt; 50ms or &gt; 10% flagged as changed.
+        Spans matched by tree path, repeated names in order. Duration delta &gt; 50ms or &gt; 10% flagged as changed.
       </p>
     </div>
   );

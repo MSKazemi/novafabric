@@ -209,6 +209,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   // The raw `/api/diff` response, for the aligned A/B view (issue #270). It is shown
   // only beside `report`, so every place that clears `report` hides it too.
   const [rawDiff, setRawDiff] = useState<unknown>(null);
+  const runDiffers = useMemo(() => rawDiff != null && buildAlignedComparison(rawDiff).hasChanges, [rawDiff]);
 
   // Back on this tab: run the last comparison again. Only its two ids were kept,
   // so what is shown is what the server answers now.
@@ -521,8 +522,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
                   runBId={shownPair.b}
                   traceA={capsuleA.trace}
                   traceB={capsuleB.trace}
-                  modelCallsA={capsuleA.model_calls}
-                  modelCallsB={capsuleB.model_calls}
+                  runDiffers={runDiffers}
                 />
               </div>
             </div>
