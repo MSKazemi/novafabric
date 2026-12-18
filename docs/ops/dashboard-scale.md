@@ -115,6 +115,9 @@ byte limit and size its memory from this table.
 A shared server also limits the values, nesting depth and manifest size it parses
 ([the limits and how to set them](../api-reference.md#long-runs-paging-and-the-comparison-limits)).
 
+The table is for one request. A shared server answers at most 2 comparisons at once by default
+(`--max-diff-concurrency`; a further one is a 503), so size its memory for that many.
+
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records
 and 78 MB with these small records, so the shared-server default refuses it and `nova diff`
 compares it. With

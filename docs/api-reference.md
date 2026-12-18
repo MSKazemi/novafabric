@@ -438,6 +438,14 @@ record limit) raised, with server memory sized from the
 took. For example, 100,000 model and 100,000 tool calls per run with very small records needs
 `--max-diff-calls 400000 --max-diff-bytes 80000000` and about 0.8 GB for that one request.
 
+**Comparisons at once** *(works today)*. A shared server answers at most **2** `GET /api/diff`
+requests at a time. A further one is answered **503** with `Retry-After: 5`, before either run is
+read; it is not queued, so send it again. A request counts until its response has been sent or its
+client has disconnected. A local server has no default limit (local or shared is decided as above),
+and `nova diff` has none. Set it with `nova serve --max-diff-concurrency` or
+`NOVA_SERVE_MAX_DIFF_CONCURRENCY`, honoured on both. The memory figures above are for one
+comparison: size a shared server for as many as this limit.
+
 Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
 ([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).
 
@@ -493,7 +501,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record or byte limit ([long runs](#long-runs-paging-and-the-comparison-limits)) |
+| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |

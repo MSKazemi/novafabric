@@ -88,14 +88,25 @@ from novafabric.serve.capsule_loader import (
     load_full_capsule,
     mark_capture_incomplete,
 )
-from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
+from novafabric.serve.diff_limits import (
+    DIFF_RETRY_AFTER_S,
+    busy_detail,
+    concurrency_bound,
+    is_shared_server,
+    read_bounds,
+    too_large_detail,
+)
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
+from novafabric.serve.diff_limits import (
+    max_diff_concurrency as resolve_max_diff_concurrency,
+)
 from novafabric.serve.diff_limits import max_diff_depth as resolve_max_diff_depth
 from novafabric.serve.diff_limits import (
     max_diff_manifest_bytes as resolve_max_diff_manifest_bytes,
 )
 from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
+from novafabric.serve.diff_slots import DiffSlots
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -887,6 +898,7 @@ def create_app(
     extra_routers: Sequence[APIRouter] = (),
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
+    max_diff_concurrency: int | None = None,
     loopback_bind: bool = False,
     max_diff_values: int | None = None,
     max_diff_depth: int | None = None,
@@ -1158,6 +1170,8 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
+    diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
     # caller says whether it binds loopback only; unsaid means shared.
     diff_configured = (
@@ -3521,13 +3535,8 @@ def create_app(
 
     register_otlp_logs_route(app, capsule_dir=capsule_dir, verify_token=verify_token)
 
-    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
-    async def diff_runs(
-        request: Request,
-        run_a: str = Query(...),
-        run_b: str = Query(...),
-        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
-        offset: int = Query(0, ge=0),
+    async def _compare_runs(
+        request: Request, run_a: str, run_b: str, limit: int | None, offset: int
     ) -> dict[str, Any] | StreamingResponse:
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
@@ -3601,6 +3610,28 @@ def create_app(
                 }
         # Sent in chunks: a long comparison is tens of megabytes (#270).
         return await streamed_json_response(response)
+
+    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
+    async def diff_runs(
+        request: Request,
+        run_a: str = Query(...),
+        run_b: str = Query(...),
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any] | StreamingResponse:
+        bound = concurrency_bound(diff_concurrency, shared=diff_shared, headers=request.headers)
+        slot = diff_slots.take(bound)
+        if slot is None:
+            assert bound is not None  # without a limit a place is always given
+            logger.warning("refused a comparison: %d are already in progress", bound)
+            raise HTTPException(
+                status_code=503,
+                detail=busy_detail(bound, run_a, run_b),
+                headers={"Retry-After": str(DIFF_RETRY_AFTER_S)},
+            )
+        # Kept until the body is sent: the comparison is in memory until then.
+        work = _compare_runs(request, run_a, run_b, limit, offset)
+        return await slot.hold(work)  # type: ignore[no-any-return]
 
     # ---------- audit log ----------
 

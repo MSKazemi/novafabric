@@ -1228,6 +1228,7 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVA_SERVE_MAX_DIFF_VALUES` | none (local), `2400000` (shared) | Most values one `GET /api/diff` parses, counted before parsing (also `--max-diff-values`; [how they are counted](api-reference.md#long-runs-paging-and-the-comparison-limits)) |
 | `NOVA_SERVE_MAX_DIFF_DEPTH` | none (local), `100` (shared) | Deepest nesting `GET /api/diff` parses (also `--max-diff-depth`) |
 | `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES` | none (local), `4000000` (shared) | Largest `capsule.yaml` or `env.lock` read by `GET /api/diff` and `GET /api/runs/{id}` (also `--max-diff-manifest-bytes`) |
+| `NOVA_SERVE_MAX_DIFF_CONCURRENCY` | none (local), `2` (shared) | Most `GET /api/diff` requests `nova serve` answers at once (also `--max-diff-concurrency`); a further one is a 503 with `Retry-After`. [Local or shared](api-reference.md#long-runs-paging-and-the-comparison-limits) |
 | `NOVA_SERVE_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova serve` request-body cap: a larger body is a 413. The OTLP routes (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap |
 
 ### Request body limits (`nova server`)
