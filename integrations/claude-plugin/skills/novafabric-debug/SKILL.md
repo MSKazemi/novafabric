@@ -25,7 +25,8 @@ check tell the user it may notify whatever their event or alert settings point a
 Do **not** run `nova replay` (its default `mocked` mode re-runs the agent, and other tools it
 calls may run live), `nova redact` (rewrites the capsule, breaks the seal), `nova capture`
 or anything that deletes or publishes. If the user wants a replay, explain what it would run
-and ask first.
+and ask first. Never add `--write` to `nova validate`: with `--schemas` it stores its verdicts
+in the `tool-calls.jsonl` of an unsealed capsule, which changes the evidence.
 
 ## Procedure
 
