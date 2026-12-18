@@ -170,6 +170,9 @@ def evidence_bind_cmd(
       nova evidence bind 01HX... --profile gdpr --key ed25519.pem
     """
     capsule_dir = _resolve_capsule(capsule)
+    if key is not None:
+        # A signed statement is an export; the unsigned report carries the finding.
+        seal_is_valid_or_refuse(capsule_dir)
     try:
         bindings = build_bindings(capsule_dir, profile)
     except CapsuleEntryError as exc:

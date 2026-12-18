@@ -154,7 +154,6 @@ ROUTES: tuple[tuple[str, str, dict[str, object] | None], ...] = (
     ("POST", "/api/compliance/export/aibom", {"run_id": "{id}"}),
     ("POST", "/api/compliance/export/hipaa-proof", {"run_id": "{id}"}),
     ("POST", "/api/aibom/generate", {"run_id": "{id}"}),
-    ("POST", "/api/evidence/{id}/bind", {}),
     ("POST", "/api/runs/{id}/export-system-card", None),
 )
 
@@ -180,3 +179,24 @@ def test_no_route_exports_from_an_edited_capsule(
     assert response.status_code == 409, f"{response.status_code} {response.text[:300]}"
     assert "seal" in response.json()["detail"]
     assert str(tmp_path) not in response.text
+
+
+def test_the_bind_route_reports_an_edited_capsule_and_cites_nothing_changed(
+    tmp_path: Path,
+) -> None:
+    capsule = _sealed(tmp_path)
+    proof = capsule / "redaction-proof.json"
+    proof.write_text(json.dumps(json.loads(proof.read_text()) | {"edited_after_seal": True}))
+    client = TestClient(
+        create_app(token=TOKEN, capsule_dir=capsule.parent, db_path=tmp_path / "r.db")
+    )
+
+    body = client.post(
+        f"/api/evidence/{capsule.name}/bind",
+        json={"profile": "eu-ai-act-high-risk"},
+        headers={"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"},
+    ).json()
+
+    bindings = body["bindings"]
+    assert any(f["code"] == "seal_invalid" for b in bindings for f in b.get("findings", []))
+    assert "redaction-proof.json" not in [r["path"] for b in bindings for r in b["evidence_refs"]]
