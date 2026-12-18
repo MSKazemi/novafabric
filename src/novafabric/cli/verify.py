@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Annotated, Any, Optional
@@ -332,7 +333,8 @@ def verify_cmd(
         raise typer.Exit(code=1)
 
     seal_dir = capsule_dir / ".seal"
-    if not seal_dir.exists():
+    # lexists: a dangling `.seal` link is verified (and fails), never "not sealed".
+    if not os.path.lexists(seal_dir):
         incomplete = _capture_incomplete_message(capsule_dir)
         if incomplete is not None:
             # Not "seal it next time": the capture stopped before its last write.
@@ -351,6 +353,7 @@ def verify_cmd(
                 raise typer.Exit(code=1)
             console.print(f"[red]✗[/red] {incomplete}", soft_wrap=True)
             raise typer.Exit(code=1)
+        _report_unsealed(capsule_dir, json_out=json_out)
         if json_out:
             _emit_json(
                 {
@@ -407,6 +410,101 @@ def _capture_incomplete_message(capsule_dir: Path) -> str | None:
     return None if kind is None else incomplete_capsule_message(kind)
 
 
+def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
+    """Say that a seal was removed from this capsule, and exit 1; else return.
+
+    The record is unsigned: it explains why there is no seal and verifies nothing.
+    """
+    from novafabric.capsule._unseal import (  # noqa: PLC0415
+        UnsealError,
+        unseal_state,
+    )
+
+    try:
+        state = unseal_state(capsule_dir)
+    except UnsealError as exc:
+        error = f"capsule is not sealed, and {exc}"
+        if json_out:
+            _emit_json(
+                {
+                    "capsule": capsule_dir.name,
+                    "valid": False,
+                    "sealed": False,
+                    "identity_trust": "none",
+                    "not_covered_by_seal": None,
+                    "error": error,
+                }
+            )
+        else:
+            console.print(f"[red]✗[/red] {escape(error)}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
+    if state is None:
+        return
+    event = state.event
+    if state.unexplained or event is None:
+        if json_out:
+            _emit_json(
+                {
+                    "capsule": capsule_dir.name,
+                    "valid": False,
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "identity_trust": "none",
+                    "not_covered_by_seal": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "error": state.unexplained_message,
+                }
+            )
+        else:
+            console.print(
+                f"⊘ UNSEALED (inconsistent): {capsule_dir.name} has no seal, and "
+                "unseal-record.json does not explain the removed seal at "
+                f"{', '.join(state.unexplained)}/; this capsule is not verified.\n"
+                "  Who removed it, when and why is not recorded: the record was deleted "
+                "or changed, or a command was interrupted.",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+        raise typer.Exit(code=1)
+    if json_out:
+        _emit_json(
+            {
+                "capsule": capsule_dir.name,
+                "valid": False,
+                "sealed": False,
+                "unsealed": True,
+                "identity_trust": "none",
+                "not_covered_by_seal": None,
+                "unseal": event.model_dump(),
+                "error": (
+                    "capsule is unsealed: its seal was removed on purpose "
+                    "(see unseal-record.json)"
+                ),
+            }
+        )
+    else:
+        kept = event.evidence_digests_kept_in
+        digests_line = f"  Removed evidence_digests kept in: {kept}\n" if kept else ""
+        console.print(
+            f"⊘ UNSEALED: the NovaSeal seal of {capsule_dir.name} was removed on "
+            "purpose; this capsule is not verified.\n"
+            f"  Unsealed by: {event.unsealed_by}\n"
+            f"  Unsealed at: {event.unsealed_at}\n"
+            f"  Reason: {event.reason}\n"
+            "  Seal before removal: verified\n"
+            f"  Old seal kept at: {event.seal_moved_to}/ (not checked)\n"
+            f"{digests_line}"
+            "  unseal-record.json is not signed: it says what was done and proves nothing.",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    raise typer.Exit(code=1)
+
+
 def _emit_json(payload: dict[str, Any]) -> None:
     """Print *payload* as JSON on stdout, bypassing the (possibly quiet) rich console."""
     import json
@@ -429,8 +527,6 @@ def _verify_capsule_dir(
     """Verify one sealed capsule directory (local backend) and print the report."""
 
     # Load signing profile for Merkle DB location
-    import os
-
     if seal_config:
         os.environ["NOVAFABRIC_SEAL_CONFIG"] = seal_config
 
@@ -684,8 +780,8 @@ def _manifest_run_id(capsule_dir: Path) -> str | None:
     ``claimed_run_id`` and the dashboard labels it unverified.
     """
     try:
-        import yaml  # noqa: PLC0415
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
         from novafabric._capsule_fs import read_capsule_text  # noqa: PLC0415
 
         # read_capsule_text follows no link and refuses special or oversized
@@ -694,7 +790,7 @@ def _manifest_run_id(capsule_dir: Path) -> str | None:
         text = read_capsule_text(
             capsule_dir, "capsule.yaml", operation="nova verify", max_bytes=1 << 20
         )
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
     except Exception:  # noqa: BLE001 — the alert must still fire without a run id
         return None
     run_id = data.get("run_id") if isinstance(data, dict) else None

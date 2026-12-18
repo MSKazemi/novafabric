@@ -122,9 +122,11 @@ def manifest_marks_incomplete(capsule_dir: Path, *, prefilter: bool = False) -> 
     if prefilter and _MARKER_BYTES not in raw:
         return False
     try:
-        import yaml  # noqa: PLC0415
 
-        return capture_incomplete_note(yaml.safe_load(raw.decode("utf-8", "replace"))) is not None
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        manifest = _bounded_yaml.safe_load(raw.decode("utf-8", "replace"))
+        return capture_incomplete_note(manifest) is not None
     except Exception:  # noqa: BLE001 -- a malformed manifest is not this check's to report
         return False
 

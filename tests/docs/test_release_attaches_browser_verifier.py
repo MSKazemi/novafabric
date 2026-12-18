@@ -28,11 +28,12 @@ import os
 import shutil
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 
 import pytest
 import yaml
-from _changelog import changelog_texts
+from _changelog import changelog_sections
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO / ".github/workflows/release.yml"
@@ -269,14 +270,21 @@ def test_a_tag_without_the_page_fails_instead_of_attaching_nothing() -> None:
         assert not log.exists()
 
 
-def test_the_docs_describe_the_asset_and_label_it_planned() -> None:
+def test_the_docs_describe_the_asset_and_label_it_by_release_state() -> None:
+    """Before v0.114.0 is prepared the asset is planned; from then on the docs must stop saying so."""
     readme = (REPO / "docs/browser-verifier/README.md").read_text(encoding="utf-8")
     assert PAGE in readme and HASH in readme
     assert "sha256sum -c" in readme
-    assert "planned" in readme.lower(), "no release carries it yet, so it is planned"
     assert "is not signed or published as a release asset today" not in readme
     process = (REPO / "docs/release-process.md").read_text(encoding="utf-8")
     assert HASH in process and "release.yml" in process
-    changelog, *fragments = changelog_texts(REPO)
-    unreleased = changelog.split("## [Unreleased]", 1)[1].split("\n## [", 1)[0]
-    assert any(HASH in text for text in [unreleased, *fragments])
+    version = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    released = tuple(int(part) for part in version["project"]["version"].split(".")) >= (0, 114, 0)
+    stale = ("no release carries these assets yet", "no release carries them yet")
+    said = " ".join(f"{readme} {process}".split()).lower()
+    if released:
+        assert not [phrase for phrase in stale if phrase in said]
+    else:
+        assert "planned" in readme.lower(), "no release carries it yet, so it is planned"
+    # The entry is in a fragment until the release is cut, then under a version heading.
+    assert any(HASH in section for section in changelog_sections(REPO))

@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.MSKazemi/novafabric",
   "title": "NovaFabric Evidence",
-  "description": "Read-only, offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules",
+  "description": "Experimental read-only, offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules",
   "websiteUrl": "https://github.com/MSKazemi/novafabric/blob/main/docs/integrations/mcp-evidence-server.md",
   "repository": {
     "url": "https://github.com/MSKazemi/novafabric",
@@ -31,7 +31,7 @@
         {
           "type": "named",
           "name": "--scope",
-          "valueHint": "capsule_dir",
+          "placeholder": "/abs/path/to/capsules",
           "format": "filepath",
           "description": "Directory whose direct child directories are Run Capsules. Repeat for more (at most 16). No default.",
           "isRequired": true,

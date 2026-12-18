@@ -885,6 +885,7 @@ def scim_map_group_cmd(
     """
     import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.server.config import (
         _DEFAULT_CONFIG_PATH,
         ServerConfigFileError,
@@ -920,7 +921,7 @@ def scim_map_group_cmd(
             raise typer.Exit(code=1)
 
     path = config or _DEFAULT_CONFIG_PATH
-    raw = (yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
+    raw = (_bounded_yaml.safe_load(path.read_text()) or {}) if path.exists() else {}
     scim = raw.get("scim") or {}
     raw["scim"] = scim
     mapping = scim.get("group_role_map") or {}

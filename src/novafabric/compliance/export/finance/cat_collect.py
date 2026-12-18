@@ -141,11 +141,13 @@ _STREAMS: tuple[_StreamSpec, ...] = (
 def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
     import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     raw = read_sealed(capsule_dir, "capsule.yaml", MANIFEST_MAX_BYTES, "manifest", {})
     if raw is None:
         raise CorruptCapsuleError(f"no capsule.yaml in {capsule_dir}")
     try:
-        data = yaml.safe_load(raw.decode("utf-8"))
+        data = _bounded_yaml.safe_load(raw.decode("utf-8"))
     # RecursionError: nesting deeper than the YAML composer follows.
     except (UnicodeDecodeError, yaml.YAMLError, RecursionError) as exc:
         raise CorruptCapsuleError(f"unparseable capsule.yaml in {capsule_dir}: {exc}") from exc

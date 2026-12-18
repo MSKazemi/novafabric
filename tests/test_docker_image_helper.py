@@ -139,3 +139,93 @@ def test_a_testcontainer_has_its_image_pulled_before_it_starts() -> None:
         with helper.started_container("box", Box):
             pass
     assert order.index("a:7") < order.index("start")
+
+
+_RACE = "docker: Error response from daemon: failed to listen on TCP socket: address already in use"
+_HELD = "docker: Error response from daemon: Bind for 127.0.0.1:5 failed: port is already allocated"
+
+
+class _Starts:
+    """Stands in for ``subprocess.run``: the image is local, ``run``/``start`` follow ``outcomes``."""
+
+    def __init__(self, *outcomes: tuple[int, str]) -> None:
+        self.outcomes = list(outcomes)
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str], **kwargs: object) -> subprocess.CompletedProcess:
+        if argv[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        self.calls.append(argv[1:])
+        code, err = self.outcomes.pop(0) if argv[1] in ("run", "start") else (0, "")
+        return subprocess.CompletedProcess(argv, code, "cid\n" if code == 0 else "", err)
+
+    def verbs(self) -> list[str]:
+        return [call[0] for call in self.calls]
+
+
+@pytest.fixture
+def _no_pause(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(helper, "_RETRY_PAUSE_S", 0)
+
+
+def _run_named(*extra: str) -> subprocess.CompletedProcess[str]:
+    return helper.run_docker(
+        "run", "-d", "--name", "box", "-p", "127.0.0.1:0:4222", "p:1", *extra,
+        image="p:1", timeout=5,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("race", [_RACE, _HELD])
+def test_a_run_that_lost_its_port_is_run_again(_no_pause: None, race: str) -> None:
+    docker = _Starts((125, race), (0, ""))
+    with patch.object(subprocess, "run", docker), pytest.warns(UserWarning, match="port race"):
+        assert _run_named().stdout == "cid\n"
+    # the failed run leaves its container behind, holding the name
+    assert docker.verbs() == ["run", "rm", "run"]
+    assert docker.calls[1] == ["rm", "-f", "box"]
+
+
+def test_a_port_race_on_every_run_raises_what_docker_said(_no_pause: None) -> None:
+    docker = _Starts(*[(125, _RACE)] * 3)
+    with patch.object(subprocess, "run", docker), pytest.warns(UserWarning):
+        with pytest.raises(helper.DockerCommandError, match="address already in use"):
+            _run_named()
+    assert docker.verbs().count("run") == 3
+
+
+@pytest.mark.parametrize(
+    ("code", "err"),
+    [
+        (125, "docker: Error response from daemon: pull access denied"),
+        # not 125: the container ran, and it is its own program that says this
+        (1, "listen tcp 0.0.0.0:4222: bind: address already in use"),
+    ],
+)
+def test_any_other_run_failure_is_raised_at_once(_no_pause: None, code: int, err: str) -> None:
+    docker = _Starts((code, err))
+    with patch.object(subprocess, "run", docker), pytest.raises(helper.DockerCommandError):
+        _run_named()
+    assert docker.verbs() == ["run"]
+
+
+def test_only_the_name_docker_gave_the_container_is_removed(_no_pause: None) -> None:
+    docker = _Starts((125, _RACE), (0, ""))
+    with patch.object(subprocess, "run", docker), pytest.warns(UserWarning):
+        # after the image, ``--name`` belongs to the program in the container
+        helper.run_docker("run", "-d", "p:2", "--name", "theirs", image="p:2", timeout=5)
+    assert docker.verbs() == ["run", "run"]
+
+
+def test_a_start_that_lost_its_port_keeps_the_container(_no_pause: None) -> None:
+    docker = _Starts((1, _RACE), (0, ""))
+    with patch.object(subprocess, "run", docker), pytest.warns(UserWarning):
+        helper.run_docker("start", "box", timeout=5)
+    assert docker.calls == [["start", "box"], ["start", "box"]]
+
+
+def test_a_command_that_publishes_nothing_is_not_retried(_no_pause: None) -> None:
+    docker = _Starts()
+    docker_said = subprocess.CompletedProcess([], 125, "", _RACE)
+    with patch.object(subprocess, "run", lambda argv, **kw: docker_said):
+        assert helper.run_docker("exec", "box", "true", check=False, timeout=5) is docker_said
+    assert docker.calls == []

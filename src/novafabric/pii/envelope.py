@@ -378,8 +378,8 @@ def read_capsule_file(
         yaml.YAMLError: a YAML file does not parse.
         sqlite3.Error: as for :func:`render_value`.
     """
-    import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.masking._pipeline import _walk_mode
 
     path = capsule_dir / rel
@@ -401,7 +401,7 @@ def read_capsule_file(
         return records
     if mode == "yaml":
         return _render_obj(
-            yaml.safe_load(path.read_text(encoding="utf-8")), "", rel, keyring, run_id
+            _bounded_yaml.safe_load(path.read_text(encoding="utf-8")), "", rel, keyring, run_id
         )
     decoded = decode_text(path.read_bytes())
     text = decoded[0] if decoded is not None else path.read_text(encoding="utf-8")

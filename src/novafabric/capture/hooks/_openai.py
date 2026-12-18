@@ -34,6 +34,7 @@ from novafabric.capture.hooks._sdk_streams import (
     OpenAIChatStreamAccumulator,
     OpenAIResponsesStreamAccumulator,
     RecordingStream,
+    attach_stream_fragments,
     attach_stream_info,
     is_async_stream,
     is_raw_response_call,
@@ -305,6 +306,7 @@ class OpenAIHook:
                     kwargs, response, endpoint, stream_info=(count, first_ms, complete),
                     call_id=call_id, stream_error=error,
                     error_event=getattr(accumulator, "error_event", None),
+                    accumulator=accumulator,
                 )
 
         return done
@@ -316,6 +318,7 @@ class OpenAIHook:
         call_id: str | None = None,
         stream_error: BaseException | None = None,
         error_event: Any = None,
+        accumulator: Any = None,
     ) -> None:
         if is_raw_response_call(kwargs):
             # An HTTP response wrapper, not a parsed response: nothing to fold,
@@ -324,11 +327,12 @@ class OpenAIHook:
         if surface == "responses":
             self._record_responses(started, finished, duration_ms, kwargs, response,
                                    endpoint, stream_info=stream_info, call_id=call_id,
-                                   stream_error=stream_error, error_event=error_event)
+                                   stream_error=stream_error, error_event=error_event,
+                                   accumulator=accumulator)
         else:
             self._record(started, finished, duration_ms, kwargs, response, "success",
                          endpoint, stream_info=stream_info, call_id=call_id,
-                         stream_error=stream_error)
+                         stream_error=stream_error, accumulator=accumulator)
 
     def _record_responses(
         self,
@@ -343,6 +347,7 @@ class OpenAIHook:
         call_id: str | None = None,
         stream_error: BaseException | None = None,
         error_event: Any = None,
+        accumulator: Any = None,
     ) -> None:
         choice, dropped = responses_choice(response)
         returned_failed = _get(response, "status") == "failed"
@@ -396,6 +401,7 @@ class OpenAIHook:
             extensions[RESPONSE_STATUS_EXT] = status_detail
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
+        attach_stream_fragments(record, accumulator)
         if stream_error is not None:
             mark_failed_by(record, stream_error, "openai")
         response_id = _get(response, "id")
@@ -417,6 +423,7 @@ class OpenAIHook:
         stream_info: tuple[int, int | None, bool] | None = None,
         call_id: str | None = None,
         stream_error: BaseException | None = None,
+        accumulator: Any = None,
     ) -> None:
         choices: list[dict[str, Any]] = []
         finish_reasons: list[str | None] = []
@@ -482,6 +489,7 @@ class OpenAIHook:
         record.setdefault("extensions", {})[API_SURFACE_EXT] = OPENAI_CHAT_SURFACE
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
+        attach_stream_fragments(record, accumulator)
         if stream_error is not None:
             mark_failed_by(record, stream_error, "openai")
         response_id = getattr(response, "id", None)

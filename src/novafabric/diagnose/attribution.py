@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
@@ -210,7 +211,7 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
     if manifest_text is None:
         raise CapsuleNotFoundError(f"No capsule.yaml under {capsule_dir}")
     try:
-        manifest = yaml.safe_load(manifest_text)
+        manifest = _bounded_yaml.safe_load(manifest_text)
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}" if mark is not None else ""

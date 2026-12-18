@@ -2873,7 +2873,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "track",
         "label": "--track",
         "type": "text",
-        "hint": "Migration track: 'metadata' (MetadataStore tier, default — unchanged behavior) or 'registry' (the registry/server DB the server lifespan opens and `nova backup --profile pg` dumps; ADR-0211 D5).",
+        "hint": "Migration track: 'metadata' (MetadataStore tier, default — unchanged behavior) or 'registry' (the registry/server DB the server lifespan opens and `nova backup create --profile pg` dumps; ADR-0211 D5).",
         "flag": "--track",
         "defaultValue": "metadata"
       }
@@ -5944,6 +5944,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Permit export when redaction-proof.json contains unsafe_skips entries.",
         "flag": "--allow-unsafe-skips"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule, or one whose .seal was deleted, still exports. A seal that fails verification is always refused. This does not make `nova verify` check the seal inside the bundle.",
+        "flag": "--require-seal"
       },
       {
         "key": "timestamp",
@@ -11638,6 +11645,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Interactive triage of findings (requires a TTY). Stub in v0.4.",
         "flag": "--review"
+      },
+      {
+        "key": "force-unseal",
+        "label": "--force-unseal",
+        "type": "toggle",
+        "hint": "Redact a sealed capsule: remove its seal first (kept under a new name, never deleted) and record it, so `nova verify` reports the capsule as unsealed. Requires --rationale.",
+        "flag": "--force-unseal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -13520,6 +13534,48 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Private key (PEM) for --tls-cert; must be chmod 600. Also NOVA_TLS_KEY_PATH.",
         "flag": "--tls-key"
+      },
+      {
+        "key": "max-diff-calls",
+        "label": "--max-diff-calls",
+        "type": "number",
+        "hint": "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` has no limit.",
+        "flag": "--max-diff-calls"
+      },
+      {
+        "key": "max-diff-bytes",
+        "label": "--max-diff-bytes",
+        "type": "number",
+        "hint": "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files; a larger one is refused with 413. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a shared server (other bind, OIDC, a listed host or a proxied request). `nova diff` has no limit.",
+        "flag": "--max-diff-bytes"
+      },
+      {
+        "key": "max-diff-values",
+        "label": "--max-diff-values",
+        "type": "number",
+        "hint": "Most values GET /api/diff parses for one comparison (in JSON each { or [ counts two and each , or : one; each YAML value counts eight); more is a 413. Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on a shared server. `nova diff` has no limit.",
+        "flag": "--max-diff-values"
+      },
+      {
+        "key": "max-diff-depth",
+        "label": "--max-diff-depth",
+        "type": "number",
+        "hint": "Deepest nesting GET /api/diff parses; deeper is a 413. Default (or NOVA_SERVE_MAX_DIFF_DEPTH): none on a local server, 100 on a shared one.",
+        "flag": "--max-diff-depth"
+      },
+      {
+        "key": "max-diff-manifest-bytes",
+        "label": "--max-diff-manifest-bytes",
+        "type": "number",
+        "hint": "Largest capsule.yaml or env.lock GET /api/diff and GET /api/runs/{id} read; larger is a 413. Default (or NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES): none on a local server, 4000000 on a shared one.",
+        "flag": "--max-diff-manifest-bytes"
+      },
+      {
+        "key": "allowed-host",
+        "label": "--allowed-host",
+        "type": "text",
+        "hint": "Also answer requests whose Host header is this name or IP address (repeatable; exact match, any port, no wildcards). A reverse proxy that keeps the public Host needs it. Only loopback names are answered by default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated). (repeatable — add more in your terminal)",
+        "flag": "--allowed-host"
       }
     ],
     "docsPath": "/docs/cli-reference/",

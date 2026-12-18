@@ -44,6 +44,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from novafabric import _bounded_yaml
+
 log = logging.getLogger(__name__)
 
 #: Catalog file schema version (spec model-pricing-catalog-v0).
@@ -185,7 +187,7 @@ def load_catalog_file(path: Path) -> PricingCatalog:
         if suffix == ".json":
             data: object = json.loads(text)
         elif suffix in (".yaml", ".yml"):
-            data = yaml.safe_load(text)
+            data = _bounded_yaml.safe_load(text)
         else:
             raise PricingCatalogError(
                 f"unsupported pricing catalog suffix {suffix!r} for {path} "

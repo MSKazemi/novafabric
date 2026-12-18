@@ -89,12 +89,14 @@ __all__ = [
     "DigestKeyInsecureError",
     "DigestKeyLocationError",
     "DigestKeyMalformedError",
+    "DigestKeyMissingError",
     "DigestKeyUnavailableError",
     "cached_digest_key",
     "clear_digest_key_cache",
     "digest_key_id",
     "digest_key_path",
     "keyed_digest",
+    "load_digest_key",
     "load_or_create_digest_key",
 ]
 
@@ -150,6 +152,10 @@ class DigestKeyInsecureError(DigestKeyUnavailableError):
 
 class DigestKeyMalformedError(DigestKeyUnavailableError):
     """The key file does not hold exactly :data:`KEY_BYTES` bytes."""
+
+
+class DigestKeyMissingError(DigestKeyUnavailableError):
+    """No key file exists, and the caller reads the key without creating one."""
 
 
 class DigestInputError(ContentDigestError, ValueError):
@@ -314,6 +320,36 @@ def load_or_create_digest_key(config_dir: Path | None = None) -> bytes:
     except OSError as exc:
         raise DigestKeyUnavailableError(
             f"the content-digest key {path} cannot be read or created: {exc.strerror or exc}"
+        ) from exc
+
+
+def load_digest_key(config_dir: Path | None = None) -> bytes:
+    """The installation's content-digest key, read only: it is never created here.
+
+    For a caller whose key must have been provisioned beforehand, for example by
+    :func:`load_or_create_digest_key`. It applies the same location, file-type,
+    mode and length checks, and never replaces or repairs a key.
+
+    Raises:
+        DigestKeyMissingError: there is no key file.
+        DigestKeyLocationError: the key path is inside a capsule, Evidence Bundle
+            or replay directory.
+        DigestKeyInsecureError: the key file is group/world-accessible, a link,
+            or not a regular file.
+        DigestKeyMalformedError: the key file is not exactly 32 bytes.
+        DigestKeyUnavailableError: any other failure to read the key.
+    """
+    path = digest_key_path(config_dir)
+    _refuse_exported_location(path)
+    try:
+        return _read_key(path)
+    except FileNotFoundError as exc:
+        raise DigestKeyMissingError(f"there is no content-digest key at {path}") from exc
+    except DigestKeyUnavailableError:
+        raise
+    except OSError as exc:
+        raise DigestKeyUnavailableError(
+            f"the content-digest key {path} cannot be read: {exc.strerror or exc}"
         ) from exc
 
 

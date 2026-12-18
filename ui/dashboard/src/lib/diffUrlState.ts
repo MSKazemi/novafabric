@@ -74,3 +74,42 @@ export function useDiffPairUrl(): [DiffPair, (next: DiffPair, opts?: { push?: bo
 
   return [pair, setPair];
 }
+
+/**
+ * What brings the comparison back after a visit to another tab: the two run ids
+ * and nothing else (#270). The report and the records are asked from the server
+ * again, so no run content is kept in web storage, and a run that has since been
+ * refused or deleted is said so instead of being shown from a copy.
+ */
+const SESSION_KEY = 'nova_diff_last';
+
+export function rememberDiffPair(pair: DiffPair): void {
+  try {
+    sessionStorage.setItem(SESSION_KEY, JSON.stringify({ fromId: pair.a, toId: pair.b }));
+  } catch {
+    // Storage full or unavailable: never leave an earlier pair to be restored as this one.
+    forgetDiffPair();
+  }
+}
+
+export function forgetDiffPair(): void {
+  try { sessionStorage.removeItem(SESSION_KEY); } catch { /* storage unavailable */ }
+}
+
+/**
+ * The remembered pair, or null. Whatever is stored is reduced to the two ids on
+ * the way, and an unusable entry is removed.
+ */
+export function recallDiffPair(): DiffPair | null {
+  let pair: DiffPair | null = null;
+  try {
+    const stored: unknown = JSON.parse(sessionStorage.getItem(SESSION_KEY) ?? 'null');
+    const { fromId, toId } = (stored ?? {}) as { fromId?: unknown; toId?: unknown };
+    if (typeof fromId === 'string' && typeof toId === 'string' && isValidRunId(fromId) && isValidRunId(toId)) {
+      pair = { a: fromId, b: toId };
+    }
+  } catch { /* not JSON, or storage unavailable */ }
+  if (pair) rememberDiffPair(pair);
+  else forgetDiffPair();
+  return pair;
+}

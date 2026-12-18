@@ -10,6 +10,8 @@ from typing import Final
 
 import yaml
 
+from novafabric import _bounded_yaml
+
 #: What an opening bracket counts for in JSON, a comma or colon counting one: a
 #: list or dict costs several times more to hold.
 CONTAINER_UNITS: Final[int] = 2
@@ -75,7 +77,7 @@ def scan_yaml(text: str, max_values: int, max_depth: int) -> int:
         yaml.YAMLError: the text is not valid YAML.
     """
     values = depth = 0
-    for event in yaml.parse(text, Loader=yaml.SafeLoader):
+    for event in yaml.parse(text, Loader=_bounded_yaml.BoundedSafeLoader):
         if isinstance(event, yaml.CollectionEndEvent):
             depth -= 1
         elif isinstance(event, yaml.NodeEvent):

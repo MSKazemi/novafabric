@@ -26,7 +26,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
-from _docker_image import DockerCommandError, run_docker
+from _docker_image import run_docker
 
 #: Pinned by digest, the same one as the ``registry`` service in release-image.yml and
 #: release-toolchain.yml (tests/deploy/test_registry_image_pin.py keeps them equal): a
@@ -83,25 +83,12 @@ def _wait_ready(host: str) -> None:
     raise RuntimeError(f"registry at {host} never became ready")
 
 
-#: Docker chooses the free host port, then binds it; on a busy runner another process can
-#: take it in between, and ``docker run`` fails with this. A new run picks a new port.
-_PORT_RACES = ("address already in use", "port is already allocated")
-_REGISTRY_ATTEMPTS = 3
-
-
 def _run_registry() -> str:
-    """Start one registry on an ephemeral 127.0.0.1 port; retry only the port race."""
-    for attempt in range(1, _REGISTRY_ATTEMPTS + 1):
-        res = docker(
-            "run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE,
-            check=False, image=REGISTRY_IMAGE,
-        )
-        if res.returncode == 0:
-            return res.stdout.strip()
-        if not any(sig in res.stderr for sig in _PORT_RACES) or attempt == _REGISTRY_ATTEMPTS:
-            raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
-        time.sleep(1)
-    raise AssertionError("unreachable")  # pragma: no cover
+    """Start one registry on an ephemeral 127.0.0.1 port."""
+    res = docker(
+        "run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE, image=REGISTRY_IMAGE
+    )
+    return res.stdout.strip()
 
 
 def start_registries() -> Registries:

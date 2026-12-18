@@ -8,7 +8,8 @@ registry metadata automatically, and none should.
 
 The metadata a listing would use is drafted in
 [`integrations/mcp-registry/server.json`](../../integrations/mcp-registry/server.json)
-(`2025-12-11` schema). `tests/docs/test_mcp_registry_draft.py` keeps it in step with the code.
+(`2025-12-11` schema). `tests/docs/test_mcp_registry_draft.py` keeps it in step with the code and
+validates it, offline, against a vendored copy of that schema.
 
 The registry's own requirements are in its
 [quickstart](https://modelcontextprotocol.io/registry/quickstart),
@@ -16,6 +17,18 @@ The registry's own requirements are in its
 [official registry requirements](https://github.com/modelcontextprotocol/registry/blob/main/docs/reference/server-json/official-registry-requirements.md)
 pages. Re-read them before submitting, because they change. The items below were last checked
 against them on 2026-12-07.
+
+**Re-checked on 2026-12-18 against the released `0.113.0`** (nothing was submitted). The ticks in
+sections 1 to 5 are for this version; a later release needs the same checks again.
+
+- The wheel checked is the `v0.113.0` wheel whose SHA-256 (`f428a4ed…df6bb1`) is the one in the
+  GitHub Release's `release-manifest.json`, installed offline into a new Python 3.12 environment
+  on Linux. The PyPI upload is built by its own workflow and was not downloaded for this review.
+- The `2025-12-11` schema was fetched again. The registry's changelog still lists it as the newest
+  released schema.
+- Two corrections to the draft: `valueHint`, which the schema declares only for positional
+  arguments, was on the named `--scope` argument (now `placeholder`), and the description did not
+  say that the server is experimental.
 
 **Re-checked on 2026-12-12 against the released `0.112.0`** (nothing was submitted):
 
@@ -53,9 +66,8 @@ against them on 2026-12-07.
 
 **Which version can be listed: not v0.110.0.** The registry confirms that the publisher owns a
 PyPI package by finding `mcp-name: <server name>` in that version's PyPI description, and
-v0.110.0's description does not contain it. The marker is in `README.md` from 2026-12-07, so the
-first version that can be listed is v0.111.0, once it is on PyPI. Everything below is checked against
-v0.110.0, installed from PyPI into a clean environment on 2026-12-07, unless it says `main`.
+v0.110.0's description does not contain it. The marker is in `README.md` from 2026-12-07, and
+v0.111.0 is the first release whose PyPI description has it.
 
 ## 1. A release a registry client can install and start
 
@@ -66,43 +78,49 @@ v0.110.0, installed from PyPI into a clean environment on 2026-12-07, unless it 
   `serverInfo` `{name: novafabric-evidence, version: 0.110.0}` and protocol `2025-06-18`. The
   draft launches it as `uvx novafabric mcp serve --scope DIR`, through the `novafabric` console
   script.
-- [ ] **The launch arguments in the metadata match `--help` of the release being listed.**
+- [x] **The launch arguments in the metadata match `--help` of the release being listed.**
   - The draft lists `--scope` (required, repeatable, no default) and `--call-timeout` (default
-    60), which are the options on `main`.
+    60). `nova mcp serve --help` of the `0.113.0` wheel shows these two and `--help`.
   - v0.110.0's `nova mcp serve --help` has `--scope` only; `--call-timeout` ships in v0.111.0.
-  - Check this again against the release you list.
-- [ ] **The status label is decided.** The server is **experimental**. Either that changes, or
-  the listing says so.
+- [x] **The status label is in the listing.** The server is **experimental**, and the draft's
+  description starts with that word. A test requires it while the
+  [server reference](mcp-evidence-server.md) carries that status.
 
 ## 2. Metadata claims, each checked against the code
 
 Every claim in the listing's `title` and `description` (the registry caps both at 100
-characters) must be true of the release being listed. The draft's description is "Read-only,
-offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
+characters) must be true of the release being listed. The draft's description is "Experimental
+read-only, offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
 
-- [ ] **Tools.**
-  - The server in the source tree serves five tools: `list_capsules`, `get_capsule_summary`,
-    `diff_capsules`, `get_capsule_lineage` and `verify_capsule`, each annotated
-    `readOnlyHint: true` and `openWorldHint: false` (`TOOLS` in
-    `src/novafabric/mcp/evidence_server.py`). Tests pin the draft's description to those tools and
-    the guides' tool lists to `TOOLS`.
+- [x] **Tools.**
+  - `tools/list` of the `0.113.0` wheel returns five tools, each annotated `readOnlyHint: true` and
+    `openWorldHint: false`: `list_capsules`, `get_capsule_summary`, `diff_capsules`,
+    `get_capsule_lineage` and `verify_capsule`. Tests pin the draft's description to those tools and
+    the guides' tool lists to `TOOLS` in `src/novafabric/mcp/evidence_server.py`.
   - v0.110.0 serves three: `diff_capsules` and `get_capsule_lineage` first ship in v0.111.0, so the
-    draft's word "diff" is true only from v0.111.0 (the `0.112.0` re-check above saw all five).
-  - Still open: run `tools/list` against the wheel of the release being listed.
-- [ ] Offline: no network use, no subprocess, no writes. The
-  [offline walkthrough](mcp-client-setup.md#offline-check-a-sealed-and-a-tampered-capsule) runs with
-  networking disabled. Not re-run for this review: run it from the listed release.
-- [ ] No content: no prompts, responses, tool arguments or tool results are returned. The
-  [server reference](mcp-evidence-server.md) states this; not re-checked for this review.
+    draft's word "diff" is true only from v0.111.0.
+- [x] **Offline:** no network use, no subprocess, no writes. With the `0.113.0` wheel:
+  - the [offline walkthrough](mcp-client-setup.md#offline-check-a-sealed-and-a-tampered-capsule) ran
+    with networking disabled (`unshare -rn`) and exited 0;
+  - the server ran under `strace -f` while all five tools were called over two capsules. The trace
+    showed no internet socket, no `connect`, no `execve` beyond the server's own start, no file
+    opened for writing or creation outside `/dev` and no `mkdir`, `rename` or `unlink`, and every
+    capsule file was unchanged.
+- [x] **No content:** no prompts, responses, tool arguments or tool results are returned. In the same
+  run, marker strings in a captured command's argument and output, and in lines added to one
+  capsule's `model-calls.jsonl` and `tool-calls.jsonl`, appeared in no result. This is a probe of
+  those places, not a proof;
+  `tests/mcp_evidence_server/test_conformance_gate.py` and
+  `tests/mcp_inspector/test_inspector_smoke.py` check withholding in more detail.
 - [x] Transport: stdio only. The draft lists no remote endpoint, and a test refuses one. The
   Streamable HTTP transport is not implemented. The SEP-1649 Server Card that `nova serve`
   publishes describes the HTTP surface, not this server.
-- [ ] Verification wording: if the listing says more than the draft does, say "verifies capsule
-  seals offline", with the scope the tool itself states (`verification_level`). Do not say it
-  proves who sealed a capsule: with a local key, the identity is self-asserted.
-- [ ] Clients: name only clients with a **verified** row in
+- [x] **Verification wording.** The draft says only "verify NovaFabric Run Capsules". If a listing
+  says more, say "verifies capsule seals offline", with the scope the tool itself states
+  (`verification_level`). Do not say it proves who sealed a capsule: with a local key, the identity
+  is self-asserted.
+- [x] **Clients.** The draft names none. Name only clients with a **verified** row in
   [the client guide](mcp-client-setup.md#what-was-verified-and-with-what), with what was verified.
-  The draft names none.
 
 ## 3. Name, namespace and ownership
 
@@ -121,32 +139,51 @@ offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
 
 ## 4. Version parity
 
-All of these must name the same version on the day of submission:
+All of these must name the same version on the day of submission. Read on 2026-12-18:
 
-- [x] the PyPI release (`0.112.0`, checked 2026-12-12);
-- [x] `version`, and the package `version`, in the registry metadata. `tests/docs/test_mcp_registry_draft.py`
-  keeps both equal to `version` in `pyproject.toml`, and checks that `docs/release-process.md`
-  bumps and commits `server.json` with it (both are `0.113.0` in the tree this was checked against,
-  2026-12-18). The draft's version is a statement about the tree, not about PyPI: on the day of
-  submission it must still equal the PyPI release being listed;
-- [x] `serverInfo.version` in the server's `initialize` answer. It reports
-  `novafabric.__version__`: `0.112.0` from the released wheel, checked 2026-12-12;
-- [x] the GitHub Release and tag (`v0.112.0`, published 2026-12-11);
+- [x] the PyPI release: `0.113.0`. [The client guide](mcp-client-setup.md#claude-code) records an
+  install from PyPI that day. PyPI itself was not queried again for this review, so its description
+  and its `mcp-name:` marker were last read for `0.112.0`;
+- [x] `version`, and the package `version`, in the registry metadata: `0.113.0`.
+  `tests/docs/test_mcp_registry_draft.py` keeps both equal to `version` in `pyproject.toml`, and
+  checks that `docs/release-process.md` bumps and commits `server.json` with it. The draft's version
+  is a statement about the tree, not about PyPI: on the day of submission it must still equal the
+  PyPI release being listed;
+- [x] `serverInfo.version` in the server's `initialize` answer: `0.113.0` from the released wheel;
+- [x] the GitHub Release and tag (`v0.113.0`, published 2026-12-17 UTC);
+- [x] `README.md` ("Beta: v0.113.0." and the software citation), `llms.txt`, `CITATION.cff` and
+  `publiccode.yml`: all `0.113.0`, and tests keep them equal to `pyproject.toml`;
+- [x] the website: the <https://novafabric.ai> front page and getting-started page state
+  `softwareVersion` `0.113.0`, and <https://novafabric.ai/llms.txt> says `v0.113.0`. The website is
+  not built from this repository, so no test here covers it: read it again on submission day;
 - [x] the install line. It is `uvx novafabric mcp serve --scope DIR` in
   [the client guide](mcp-client-setup.md), in the [server reference](mcp-evidence-server.md), in
-  the CLI reference and on this page, and a test builds that line from the draft's package identifier, positional
-  arguments and required `--scope` and compares it with each of the four pages that print it. The version floor those
-  pages name, `novafabric>=0.110.0`, is the first release whose changelog has the server, and a test
-  checks that it is not above the current version. `README.md` carries no install line for the
-  server, only the ownership marker, so there is nothing there to keep in step.
+  the CLI reference and on this page, and a test builds that line from the draft's package
+  identifier, positional arguments and required `--scope` and compares it with each of the four
+  pages that print it. The version floor those pages name, `novafabric>=0.110.0`, is the first
+  release whose changelog has the server, and a test checks that it is not above the current
+  version. `README.md` carries no install line for the server, only the ownership marker.
 
 ## 5. Evidence to keep with the submission
 
-- [ ] The output of the offline walkthrough, run from the released wheel in a clean environment.
-- [ ] The client verification table, re-run against the released version.
-- [ ] The CI run that tested the release's MCP server.
-- [ ] The draft validated against the schema it names. On 2026-12-07 it validated against the
-  `2025-12-11` schema with no errors, and a 101-character description was rejected.
+- [x] The output of the offline walkthrough, run from the released wheel (2026-12-18; capsule names
+  are new on every run):
+
+  ```text
+  protocol 2025-11-25
+  capsules 2
+  01MA4NSRVX8A9RTNNX4Q159RTA valid = True []
+  01MA4NSX6E7G0JADBGC1AED4TS valid = False ['evidence file modified after sealing: trace.jsonl']
+  ```
+
+- [x] The client verification table, re-run against the released version: the 2026-12-18 rows in
+  [the client guide](mcp-client-setup.md#what-was-verified-and-with-what). Claude Desktop, Cursor and
+  VS Code remain not verified.
+- [x] The CI runs that tested the release commit (`ef5217616`), both successful:
+  [CI](https://github.com/MSKazemi/novafabric/actions/runs/50183741947) and
+  [MCP conformance](https://github.com/MSKazemi/novafabric/actions/runs/50183741948).
+- [x] The draft validates against the schema it names. A test runs that check offline and also
+  refuses a field the schema does not declare.
 
 ## 6. Before pressing submit
 

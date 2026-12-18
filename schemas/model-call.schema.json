@@ -523,6 +523,17 @@
             "error": {"type": ["object", "null"]}
           }
         },
+        "io.novafabric.stream_fragments": {
+          "type": "object",
+          "description": "Additive, optional. On a streamed SDK record: where the stream was cut, with no content. fragments: [item, tool, length] per delivered content or argument string, in arrival order (item: chat choice index, else 0; tool: position in tool_calls, null for content). argument_styles: [item, tool, style], how the argument string was written (spaced, compact, spaced-utf8, compact-utf8, empty, verbatim), null when none rebuilds it. regrouped: true when the record does not keep the stream's grouping. Mocked replay cuts the served stream the same way and reports in the fidelity check stream_bytes whether it could. truncated: true when more than 20000 fragments arrived; both lists are then empty. Absent on records captured before this key existed.",
+          "required": ["fragments", "argument_styles"],
+          "properties": {
+            "fragments": {"type": "array"},
+            "argument_styles": {"type": "array"},
+            "regrouped": {"type": "boolean"},
+            "truncated": {"type": "boolean"}
+          }
+        },
         "io.novafabric.stream_error_event": {
           "type": "object",
           "description": "ADR-0304 follow-on (additive, optional). On a streamed OpenAI Responses API record: the 'error' event the stream delivered, verbatim (type, code, message, param, sequence_number). The SDK yields this event rather than raising, so the workload saw it; the record is status 'error'. Mocked replay serves the delivered events, then this event, and no terminal event. Over 16 KiB it is replaced by {type: 'error', omitted: <reason>}, and replay refuses the call. Absent on records captured before this key existed.",

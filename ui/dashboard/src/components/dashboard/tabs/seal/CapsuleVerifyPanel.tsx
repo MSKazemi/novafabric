@@ -6,6 +6,7 @@ import { api, type CapsuleVerifyResult } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import UnsealedBadge from '../runs/UnsealedBadge';
 
 function CheckRow({ label, ok }: { label: string; ok: boolean | null | undefined }) {
   if (ok === undefined) return null;
@@ -125,7 +126,17 @@ export default function CapsuleVerifyPanel({ runIds }: { runIds: string[] }) {
                 ? 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)]'
                 : 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)]',
         )}>
-          {result.sealed === false ? (
+          {result.sealed === false && result.unsealed ? (
+            <div className="space-y-1">
+              <UnsealedBadge />
+              <p className="text-xs text-[var(--color-status-pending)]">{result.message}</p>
+              {result.unseal && (
+                <p className="text-[10px] font-mono text-[var(--color-text-muted)] break-words">
+                  {result.unseal.unsealed_by}, {result.unseal.unsealed_at}: {result.unseal.reason}
+                </p>
+              )}
+            </div>
+          ) : result.sealed === false ? (
             <p className="text-xs text-[var(--color-status-pending)]">Not sealed — {result.message}</p>
           ) : result.configured === false && result.signature_ok === undefined ? (
             <p className="text-xs text-[var(--color-status-pending)]">{result.message}</p>

@@ -11,6 +11,9 @@ accepted.
 It follows the `2025-12-11` `server.json` schema. `tests/docs/test_mcp_registry_draft.py`
 keeps it in step with the code:
 
+- it validates, offline, against a vendored copy of that schema
+  (`tests/fixtures/mcp_registry/`), and has no field the schema does not declare;
+- its description says the server is experimental;
 - its `version` is the package version;
 - its launch arguments are the options of `nova mcp serve`;
 - its name is in the GitHub namespace of the repository owner;

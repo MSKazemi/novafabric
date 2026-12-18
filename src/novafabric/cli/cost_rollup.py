@@ -37,6 +37,7 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric.cli._markup import safe
 
 console = Console()
@@ -64,7 +65,7 @@ def _read_doc(path: Path) -> Any:
     try:
         text = path.read_text(encoding="utf-8")
         if path.suffix.lower() in {".yaml", ".yml"}:
-            return yaml.safe_load(text)
+            return _bounded_yaml.safe_load(text)
         return json.loads(text)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError, yaml.YAMLError) as exc:
         raise _fail(f"Could not parse {path}: {exc}") from exc

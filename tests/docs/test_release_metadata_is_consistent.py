@@ -27,6 +27,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -74,6 +75,36 @@ def test_readme_software_bibtex_title_matches_citation_cff() -> None:
     bib = re.search(r"^\s*title\s*=\s*\{(.*)\},\s*$", block.group(1), re.M)
     assert bib, "README @software block has no title"
     assert bib.group(1).replace("{", "").replace("}", "") == cff.group(1)
+
+
+#: Every place the README and llms.txt state which release is current. Each must be found, so a
+#: reworded line fails here instead of dropping out of the check.
+_CURRENT_VERSION_STATEMENTS = [
+    ("README.md", r"^\*\*Beta: v(\d+\.\d+\.\d+)\.\*\*"),
+    ("README.md", r"^  version = \{(\d+\.\d+\.\d+)\},$"),
+    ("llms.txt", r"^- \*\*Status:\*\* beta, v(\d+\.\d+\.\d+)\."),
+    ("llms.txt", r"In the current release \(v(\d+\.\d+\.\d+)\)"),
+]
+
+
+@pytest.mark.parametrize(("rel", "pattern"), _CURRENT_VERSION_STATEMENTS)
+def test_current_version_statements_match_pyproject(rel: str, pattern: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    stated = re.findall(pattern, text, re.M)
+    assert stated == [_project_version()], (
+        f"{rel} states {stated} where the current release is {_project_version()} "
+        "(docs/release-process.md step 6)."
+    )
+
+
+def test_the_release_process_bumps_and_commits_the_stated_versions() -> None:
+    process = (REPO_ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
+    bump = process[process.index("## 6. Bump version") : process.index("## 7. Commit and tag")]
+    commit = process[process.index("## 7. Commit and tag") : process.index("## 8.")]
+    add = commit[commit.index("git add") : commit.index("git commit")]
+    for rel in sorted({rel for rel, _ in _CURRENT_VERSION_STATEMENTS}):
+        assert f"`{rel}`" in bump, f"step 6 does not say to bump {rel}"
+        assert rel in add.split(), f"step 7 does not commit {rel}"
 
 
 def test_changelog_newest_release_matches_pyproject() -> None:

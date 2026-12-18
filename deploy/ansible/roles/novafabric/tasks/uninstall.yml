@@ -30,6 +30,9 @@
     - "{{ novafabric_service_name }}-backup.timer"
   notify: Reload systemd
 
+- name: Turn the reverse proxy off (other nginx sites stay)
+  ansible.builtin.import_tasks: proxy_off.yml
+
 - name: Remove the virtualenv
   ansible.builtin.file:
     path: "{{ novafabric_venv_dir }}"

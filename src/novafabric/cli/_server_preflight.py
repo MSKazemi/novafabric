@@ -215,8 +215,10 @@ def _ignored_config_keys(path: Path, server_config: Any) -> str:
     """
     import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     try:
-        raw = yaml.safe_load(path.read_text())
+        raw = _bounded_yaml.safe_load(path.read_text())
     except (OSError, yaml.YAMLError):
         return ""
     if not isinstance(raw, dict):

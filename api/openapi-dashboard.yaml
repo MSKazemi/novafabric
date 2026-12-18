@@ -1536,7 +1536,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.113.0
-  x-nova-api-contract: '1.0'
+  x-nova-api-contract: '1.1'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
@@ -6377,6 +6377,10 @@ paths:
                 title: Response Api Incidents Transition Api Incidents  Incident Id  Transition Post
                 type: object
           description: Successful Response
+        '404':
+          description: No incident has this id.
+        '409':
+          description: The incident moved, or the move is not allowed from its state.
         '422':
           content:
             application/json:

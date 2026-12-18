@@ -47,6 +47,7 @@ from typing import Any, Literal, TypeVar
 import yaml
 from pydantic import BaseModel, Field
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.record_roles import read_logical_model_calls
 from novafabric.evidence.comparison_support import binding_problems, comparison_backs_match
@@ -299,7 +300,9 @@ def pinned_block_from_capsule(capsule_dir: Path) -> PinnedBlock:
     )
     if capsule_text is not None:
         try:
-            data = yaml.safe_load(capsule_text) or {}
+            data = _bounded_yaml.safe_load(capsule_text) or {}
+        except _bounded_yaml.YamlLimitError:
+            raise
         except yaml.YAMLError:
             data = {}
         if isinstance(data, dict):
