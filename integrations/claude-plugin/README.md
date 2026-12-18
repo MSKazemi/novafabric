@@ -32,22 +32,23 @@ Or from your shell: `claude plugin marketplace add MSKazemi/novafabric`, then
 `claude plugin install novafabric@novafabric`. The GitHub shorthand reads
 `.claude-plugin/marketplace.json` from the default branch.
 
-Observed output, Claude Code 2.1.337, installing from GitHub with an empty Claude Code
-configuration (`CLAUDE_CONFIG_DIR` set to a new directory), on 2026-12-05. The marketplace
-clone was public `main` at `a0ce611`, and the installed plugin files were byte-identical to
+Observed output, Claude Code 2.1.352, installing from GitHub with an empty Claude Code
+configuration (`CLAUDE_CONFIG_DIR` set to a new directory), on 2026-12-18. The marketplace
+clone was public `main` at `7ccbf5e`, and the installed plugin files were byte-identical to
 `integrations/claude-plugin/` there:
 
 ```console
 $ claude plugin marketplace add MSKazemi/novafabric
 Clone complete, validating marketplace…
+Cleaning up old marketplace cache…
 ✔ Successfully added marketplace: novafabric (declared in user settings)
 $ claude plugin install novafabric@novafabric
-✔ Successfully installed plugin: novafabric@novafabric (scope: user)
+Installing plugin "novafabric@novafabric"...✔ Successfully installed plugin: novafabric@novafabric (scope: user)
 $ claude plugin details novafabric
-novafabric 0.2.0
+novafabric 0.3.1
 ...
 Component inventory
-  Skills (2)  novafabric-deploy, novafabric-instrument
+  Skills (4)  novafabric-audit, novafabric-debug, novafabric-deploy, novafabric-instrument
   Agents (0)
   Hooks (0)
   MCP servers (0)
@@ -113,8 +114,41 @@ which change no capsule but may send events or a seal-failure alert you have con
   `tests/mcp_evidence_server/test_plugin_skill_examples.py`). The same two test files also
   passed on 2026-12-18 against novafabric 0.113.0 installed from PyPI, and Claude Code called that
   package's five tools ([client guide](../../docs/integrations/mcp-client-setup.md#claude-code)).
-  The skills themselves (whether they trigger, what they answer) have not been exercised inside a
-  live Claude Code conversation.
+  Whether the skills
+  trigger was tried once; see below.
+
+### Triggers, exercised once
+
+On 2026-12-18, one headless `claude -p` session (Claude Code 2.1.352, model `claude-sonnet-5-5`)
+loaded this plugin's installed files through `--plugin-dir` and the evidence server from
+novafabric 0.113.0 (PyPI), with only the `Skill` tool and the five evidence tools allowed, over
+three synthetic sealed capsules, one edited after sealing. Four requests in turn:
+
+| Request | What Claude Code did |
+|---|---|
+| "audit my agent runs" | invoked `novafabric-audit`; called `list_capsules`, then `get_capsule_summary` and `verify_capsule` on each capsule |
+| "why won't this capsule verify: <name>" | invoked no skill and no tool; answered from the verify result already in the conversation |
+| "is this capsule tampered with: <name>" | invoked no further skill (the audit skill was loaded); called `verify_capsule` |
+| "no model calls were recorded in run <name> - why?" | invoked `novafabric-debug`; no new tool call |
+
+Every answer had the three parts, and the edited capsule was reported as failing on
+`trace.jsonl`.
+
+Then three requests with the same setup, each in a new session:
+
+| Request, in a new session | What Claude Code did |
+|---|---|
+| "why won't this capsule verify" | invoked `novafabric-debug`; called `list_capsules`, `verify_capsule` on each capsule and `get_capsule_summary` on the failing one |
+| "instrument my agent with NovaFabric" | invoked `novafabric-instrument`; ran nothing, as the session had no shell, and listed the commands for you to run |
+| "deploy NovaFabric" | invoked `novafabric-deploy`; deployed nothing, as the session had no shell, asked which release and target, and listed Helm and Docker commands |
+
+So each of the four skills was invoked by one of its documented requests. The one miss was in
+context: after an audit, "why won't this capsule verify" invoked no skill and was answered from
+the earlier result, while on its own it invoked `novafabric-debug`. The other phrases in the
+skill table above were not tried in a new session. A model chooses whether to invoke a skill, so
+one run does not show that it always will. Not exercised: asking for a skill by its
+`/novafabric:…` name, what the instrument and deploy skills do when they can run commands, an
+interactive session, a plugin enabled from your settings, and the CLI fallback.
 
 ## Using it to deploy
 
