@@ -255,6 +255,14 @@ Wilson interval is computed from them — and the receipt lists what it does **n
 moving dataset revision, items that produced no score, a small sample, an unpinned harness, or a model
 declared rather than resolved.
 
+**The receipt is unsigned and held in memory only.** `build_eval_receipt` returns a Python object.
+NovaFabric does not sign it, does not save it, and does not attach it to a capsule, a registry
+entry or an Evidence Bundle, so it is gone when your process ends. To keep it, serialise it
+yourself (`receipt.model_dump_json()`); the file you get is unsigned, and anyone can edit it. The
+experiment's content hash inside it is a digest, not a signature. `write_eval_results` below writes
+a `.eval_results` file with selected values from the receipt, not the receipt itself, and that file
+is unsigned too.
+
 ```python
 from novafabric.eval.experiment import load_experiment
 from novafabric.eval.hf_receipt import build_eval_receipt, to_eval_results, write_eval_results
