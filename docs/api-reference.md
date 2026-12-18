@@ -415,8 +415,10 @@ like `nova diff`, it then has only the limits you set, and each applies on its o
   `Via`), decided request by request.
 
 The token plays no part: `nova serve` requires one either way. A reverse proxy on the same host
-that adds none of those headers (nginx `proxy_pass` with its defaults) is **not detected**; set
-both limits yourself behind such a proxy. An SSH tunnel to a loopback server counts as local.
+that adds none of those headers (nginx `proxy_pass` with its defaults) is **not detected**. If the
+proxy runs on the same host and does not add a forwarding header, set the diff caps explicitly
+(`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` /
+`NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
 
 The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
 has no limit.** An oversize pair is refused before it is loaded, and the same limits hold on what
