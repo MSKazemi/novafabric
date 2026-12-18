@@ -38,6 +38,10 @@ GUARD = "github.repository == 'MSKazemi/novafabric'"
 #: ``coverage`` and ``ci-ok`` also run after a failed dependency.
 ALLOWED_CI_CONDITIONS = frozenset({GUARD, f"(!cancelled()) && {GUARD}", f"always() && {GUARD}"})
 
+#: Jobs that only sum up other jobs of their workflow. The release manifest names the jobs
+#: that produce evidence; the verdict requires every job of a run to succeed anyway.
+AGGREGATE_JOBS = frozenset({"npm-audit-ok"})
+
 #: Workflows whose job results the merge gate or a proposal to extend it depends on.
 GATE_WORKFLOWS = ("ci.yml", "pip-audit.yml", "license-policy.yml", "npm-audit.yml")
 
@@ -135,7 +139,12 @@ def test_the_release_manifest_names_jobs_the_audit_workflows_report() -> None:
         if spec.key not in ("pip-audit", "npm-audit", "license-policy"):
             continue
         jobs = _load(REPO / spec.workflow_path)["jobs"]
-        reported = {name for job_id, job in jobs.items() for name in _check_names(job_id, job)}
+        reported = {
+            name
+            for job_id, job in jobs.items()
+            if job_id not in AGGREGATE_JOBS
+            for name in _check_names(job_id, job)
+        }
         # Equality, not containment: a job the manifest does not name is a job whose absence
         # nobody notices. npm-audit named three of its four trees until 2026-12 (#219).
         assert set(spec.required_jobs) == reported, f"{spec.key}: {reported}"
@@ -321,12 +330,16 @@ def test_the_ci_doc_lists_every_path_filtered_pull_request_workflow() -> None:
 def test_security_names_every_npm_lockfile_the_audit_covers() -> None:
     """SECURITY.md says ``npm audit`` covers every tracked lockfile; the list must be that set."""
     tracked = set(tracked_paths(REPO, "*package-lock.json"))
-    audited = set(_on(_load(WORKFLOWS / "npm-audit.yml"))["pull_request"]["paths"]) & tracked
+    workflow = _load(WORKFLOWS / "npm-audit.yml")
+    trees = workflow["jobs"]["audit"]["strategy"]["matrix"]["tree"]
+    audited = {f"{tree}/package-lock.json" for tree in trees}
     assert audited == tracked, f"tracked but not audited: {sorted(tracked - audited)}"
+    pushed = set(_on(workflow)["push"]["paths"])
+    assert tracked <= pushed, f"a push changing these starts no audit: {sorted(tracked - pushed)}"
     bullet = (
         _read("SECURITY.md")
         .split("CI runs `npm audit` against every tracked", 1)[1]
-        .split("on lockfile changes", 1)[0]
+        .split("behind the same severity gate", 1)[0]
     )
     named = {f"{d}package-lock.json" for d in re.findall(r"`([\w./-]+/)`", bullet)}
     assert named == tracked, f"SECURITY.md names {sorted(named)}, tracked {sorted(tracked)}"

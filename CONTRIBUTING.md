@@ -253,7 +253,9 @@ correct.
 - A PR merges only once the `ci-ok` check is green on its head: `main` requires it, and it
   fails when any job in `ci.yml` failed or was cancelled
 - The `pip-audit` and `npm audit` jobs are not required checks; a maintainer still expects
-  them to be green. GitHub requires no approving review on `main`
+  them to be green. They audit a pull request when it changes a dependency manifest or
+  lockfile (or the audit itself), and otherwise succeed without auditing; both also run
+  daily. GitHub requires no approving review on `main`
   ([what gates what](docs/ci.md#what-actually-gates-what-works-today))
 - For non-trivial changes, open an issue or Discussion first — it saves you from
   building something that was going to be declined
