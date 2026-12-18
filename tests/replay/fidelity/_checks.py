@@ -253,7 +253,7 @@ def control_claims(name: str) -> tuple[str, ...] | None:
     if kind == "calls-nothing":
         return ()
     if kind == "report-only":
-        return ("model", "side_effects")  # S6b: a model call and a new file each run
+        return ("model",)  # S6b: the recording makes model calls; its file step is replay-only
     if kind in ("drop-response", "force-live", "mutated-output", "extra-live-call"):
         sid = arg or "S1"
     else:
@@ -352,4 +352,6 @@ def own_failure(name: str, record: dict[str, Any]) -> list[str]:
             out.append("the report alone gives the same verdict")
         if not rep.outside_writes:
             out.append("no file side effect was observed")
+        if cap.outside_writes:
+            out.append("the recording itself wrote a file")
     return out

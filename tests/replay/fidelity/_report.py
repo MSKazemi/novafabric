@@ -698,6 +698,7 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         verdicts: Counter[str] = Counter()
         runs = bad = 0
         reasons: set[str] = set()
+        exercised: set[str] = set()  # what the capture oracles saw, in runs that are evidence
         for baseline in baselines:
             record = (baseline.get("controls") or {}).get(name)
             if record is None:
@@ -708,6 +709,8 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             failures = _control_run_failures(name, record)
             bad += bool(failures)
             reasons.update(failures)
+            if not any(f.startswith("not evidence") for f in failures):
+                exercised.update(k for k, n in _live(record["capture"]).items() if n)
         missing = len(baselines) - runs
         status = "FAILED" if bad else ("MISSING" if missing else "OK")
         out[name] = {
@@ -715,6 +718,7 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "verdicts": dict(sorted(verdicts.items())),
             "expected": sorted(REQUIRED_CONTROLS.get(name, {"anything but faithful"})),
             "bad_runs": bad,
+            "capture_exercised": sorted(exercised),
             "reasons": sorted(reasons),
             "missing_runs": missing,
             "status": status,
@@ -1175,7 +1179,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     for name, c in report["controls"].items():
         verdicts = ", ".join(f"{v}×{n}" for v, n in c["verdicts"].items()) or "no run"
         mark = "ok" if c["status"] == "OK" else f"**{c['status']}**"
-        lines.append(f"- `{name}`: {verdicts} (accepted: {', '.join(c['expected'])}) — {mark}")
+        lines.append(
+            f"- `{name}`: {verdicts} (accepted: {', '.join(c['expected'])}) — {mark} "
+            f"(capture exercised: {', '.join(c['capture_exercised']) or 'nothing'})"
+        )
     if report["inconsistent_across_runs"]:
         lines += [
             "",

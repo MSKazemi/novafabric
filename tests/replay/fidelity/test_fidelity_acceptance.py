@@ -264,7 +264,7 @@ def _claims(name: str) -> tuple[str, ...]:
     if name == "calls-nothing":
         return ()
     if name == "report-only:S6b":
-        return ("model", "side_effects")
+        return ("model",)
     return SCENARIOS[sid].claims
 
 
@@ -472,6 +472,11 @@ _BUDGET = _set("replay.wall_s", 100.0)  # over the replay budget: diverged with 
             ),
             "no file side effect was observed",
         ),
+        (
+            "report-only:S6b",
+            _consistently("report-only:S6b", _set("capture.outside_writes", ["ledger.txt"])),
+            "the recording itself wrote a file",
+        ),
     ],
 )
 def test_a_control_must_show_its_own_failure(name: str, mutate: Mutation, reason: str) -> None:
@@ -594,7 +599,7 @@ def test_an_unlisted_control_that_really_scores_faithful_still_fails() -> None:
         ("mutated-output:S15", ("tool",)),
         ("structured-content:S15", ("tool",)),
         ("calls-nothing", ()),
-        ("report-only:S6b", ("model", "side_effects")),
+        ("report-only:S6b", ("model",)),
         ("surprise", None),
     ],
 )

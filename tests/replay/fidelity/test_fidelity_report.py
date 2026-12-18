@@ -342,8 +342,8 @@ def _control_entry(name: str) -> dict[str, Any]:
         rep = {"output_digest": recorded, "model_hits": 1}
     else:
         assert name == "report-only:S6b", name
-        claims = ("model", "side_effects")
-        cap = dataclasses.replace(cap, outside_writes=["ledger.txt"])
+        # S6b's file step runs only at replay: the recording writes no file at all.
+        claims = ("model",)
         rep = {"outside_writes": ["ledger.replay.txt"]}
     replay = _obs(**rep)
     report = _counters(cap, replay, **counters)
@@ -574,6 +574,15 @@ def test_a_control_without_oracle_data_is_left_out_of_the_control_matrix() -> No
     base = _baseline(_summary("S1"))
     base["controls"] = {"report-only:S6b": {"oracle": "live-unreported", "report_only": "faithful"}}
     assert _report.build([base])["e7_confusion_controls"] == {}
+
+
+def test_the_replay_only_write_control_shows_no_recorded_side_effect() -> None:
+    """S6b writes its file only at replay, so its capture exercised the model call and no more."""
+    report = _report.build([_complete_baseline()])
+    control = report["controls"]["report-only:S6b"]
+    assert control["status"] == "OK", control["reasons"]
+    assert control["capture_exercised"] == ["model"]
+    assert "(capture exercised: model)" in _report.render_markdown(report)
 
 
 def test_the_report_states_the_scope_of_its_oracles() -> None:
