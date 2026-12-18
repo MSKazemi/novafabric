@@ -1006,18 +1006,13 @@ export interface OpenLineageExportResult {
 
 // ---------- B-3: SSE stream helper ----------
 
-/** Open an SSE stream to /api/runs/stream. Returns the EventSource. Close it to stop. */
-export function openRunStream(onRun: (run: RunSummary) => void): EventSource {
-  const { token, base } = getCfg();
-  const url = `${base}/api/runs/stream?token=${encodeURIComponent(token ?? '')}`;
-  const es = new EventSource(url);
-  es.onmessage = (ev) => {
-    try {
-      const run = JSON.parse(ev.data) as RunSummary;
-      onRun(run);
-    } catch { /* ignore malformed event */ }
-  };
-  return es;
+/**
+ * A single-use ticket for one connection to the run stream. `EventSource` cannot
+ * send a header, so the URL carries the ticket and the token stays out of it.
+ */
+export async function mintRunStreamTicket(signal?: AbortSignal): Promise<string> {
+  const body = await postJson<{ ticket: string }>('/api/stream-ticket', { stream: 'runs' }, signal);
+  return body.ticket;
 }
 
 export interface RunStreamHandle {
@@ -1171,10 +1166,14 @@ export function openManagedRunStream(
     random?: () => number;
     /** Why a handshake failed: the server's reason on a 403, else null (tests inject one). */
     probe?: (signal: AbortSignal) => Promise<string | null>;
+    /** The ticket for the next connection; a plain string connects at once (tests). */
+    ticket?: (signal: AbortSignal) => string | Promise<string>;
   } = {},
 ): RunStreamHandle {
-  const { token, base } = getCfg();
-  const url = `${base}/api/runs/stream?token=${encodeURIComponent(token ?? '')}`;
+  const { base } = getCfg();
+  const requestTicket = opts.ticket ?? mintRunStreamTicket;
+  /** The ticket request in flight, aborted by close(). */
+  let minting: AbortController | null = null;
   const random = opts.random ?? Math.random;
   const probe = opts.probe ?? ((signal: AbortSignal) => probeRunStreamRefusal(RUN_STREAM_PROBE_TIMEOUT_MS, signal));
   let es: EventSource | null = null;
@@ -1268,8 +1267,35 @@ export function openManagedRunStream(
     if (hadFailure && deferWhileHidden()) return;
     waitingForVisible = false;
     stopProbe(); // a newer handshake: the last one's probe no longer matters
-    const current = new EventSource(url);
     const id = ++handshake;
+    const ctl = new AbortController();
+    const got = requestTicket(ctl.signal); // single use: one per connection
+    if (typeof got === 'string') {
+      openSource(id, got);
+      return;
+    }
+    minting = ctl;
+    const deadline = setTimeout(() => ctl.abort(), RUN_STREAM_PROBE_TIMEOUT_MS);
+    const settle = (): boolean => {
+      clearTimeout(deadline);
+      if (minting !== ctl) return false;
+      minting = null;
+      return !closed && id === handshake;
+    };
+    void got.then(
+      (value) => { if (settle()) openSource(id, value); },
+      (err: unknown) => {
+        if (!settle()) return;
+        hadFailure = true;
+        attempt += 1;
+        if (err instanceof ServeApiError && err.status === 403) refused = err.message;
+        scheduleRetry();
+      },
+    );
+  }
+
+  function openSource(id: number, ticket: string): void {
+    const current = new EventSource(`${base}/api/runs/stream?ticket=${encodeURIComponent(ticket)}`);
     es = current;
     current.onopen = () => {
       if (closed || es !== current) return;
@@ -1286,8 +1312,9 @@ export function openManagedRunStream(
     };
     current.onerror = () => {
       if (closed || es !== current) return;
-      // A handshake that never opened may have been refused; a drop after an
-      // open was not (the server checks the token only at the handshake).
+      // A handshake that never opened may have been refused. After a drop of an
+      // open stream (the server ends it when the token is revoked), the next
+      // ticket request says why.
       const neverOpened = openedAt === null;
       if (openedAt !== null && Date.now() - openedAt >= RUN_STREAM_BACKOFF.stableMs) attempt = 0;
       openedAt = null;
@@ -1303,7 +1330,7 @@ export function openManagedRunStream(
   }
 
   const onOnline = (): void => {
-    if (closed || !waitingForNetwork || es || timer) return;
+    if (closed || !waitingForNetwork || es || timer || minting) return;
     waitingForNetwork = false;
     // Jitter the first attempt so tabs that come back online together do not stampede.
     const delay = jitteredBackoffDelay(1, random);
@@ -1313,7 +1340,7 @@ export function openManagedRunStream(
   if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
 
   const onVisibility = (): void => {
-    if (closed || !waitingForVisible || pageHidden() || es || timer) return;
+    if (closed || !waitingForVisible || pageHidden() || es || timer || minting) return;
     waitingForVisible = false;
     // Jittered, like onOnline: tabs revealed together must not stampede.
     const delay = jitteredBackoffDelay(1, random);
@@ -1327,6 +1354,8 @@ export function openManagedRunStream(
   return {
     close(): void {
       closed = true;
+      minting?.abort();
+      minting = null;
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       if (timer) { clearTimeout(timer); timer = null; }

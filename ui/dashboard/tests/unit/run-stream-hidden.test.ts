@@ -6,6 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RUN_STREAM_BACKOFF, openManagedRunStream, type RunStreamStatus } from '@/lib/api';
 
+const ticket = () => 'ticket-1';
+
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -43,7 +45,7 @@ describe('openManagedRunStream while the tab is hidden', () => {
 
   it('does not retry while hidden, and resumes once visible', () => {
     const statuses: RunStreamStatus[] = [];
-    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1 });
+    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, ticket });
     last().open();
     setHidden(true);
     last().fail();
@@ -63,7 +65,7 @@ describe('openManagedRunStream while the tab is hidden', () => {
   });
 
   it('a retry timer that fires while hidden waits instead of connecting', () => {
-    const h = openManagedRunStream(() => {}, undefined, { random: () => 1 });
+    const h = openManagedRunStream(() => {}, undefined, { random: () => 1, ticket });
     last().fail(); // retry scheduled while visible
     setHidden(true);
     vi.advanceTimersByTime(RUN_STREAM_BACKOFF.maxMs);
@@ -75,7 +77,7 @@ describe('openManagedRunStream while the tab is hidden', () => {
   });
 
   it('leaves a healthy connection open while hidden', () => {
-    const h = openManagedRunStream(() => {});
+    const h = openManagedRunStream(() => {}, undefined, { ticket });
     last().open();
     setHidden(true);
     vi.advanceTimersByTime(60_000);
@@ -85,7 +87,7 @@ describe('openManagedRunStream while the tab is hidden', () => {
   });
 
   it('close() stops listening for visibility changes', () => {
-    const h = openManagedRunStream(() => {}, undefined, { random: () => 1 });
+    const h = openManagedRunStream(() => {}, undefined, { random: () => 1, ticket });
     setHidden(true);
     last().fail();
     h.close();

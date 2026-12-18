@@ -10,12 +10,12 @@ import { tv5WsUrl } from "../../src/api/endpoints.js";
 describe("TV-5 URLs", () => {
   it("builds the WebSocket URL with the token and the page's scheme", () => {
     expect(tv5WsUrl("t", { protocol: "http:", host: "127.0.0.1:4321" })).toBe(
-      "ws://127.0.0.1:4321/api/tv5/ws?token=t",
+      "ws://127.0.0.1:4321/api/tv5/ws?ticket=t",
     );
-    expect(tv5WsUrl("t", { protocol: "https:", host: "h" })).toBe("wss://h/api/tv5/ws?token=t");
+    expect(tv5WsUrl("t", { protocol: "https:", host: "h" })).toBe("wss://h/api/tv5/ws?ticket=t");
   });
 
   it("URL-encodes the token", () => {
-    expect(tv5WsUrl("a b&c", { protocol: "http:", host: "h" })).toBe("ws://h/api/tv5/ws?token=a%20b%26c");
+    expect(tv5WsUrl("a b&c", { protocol: "http:", host: "h" })).toBe("ws://h/api/tv5/ws?ticket=a%20b%26c");
   });
 });
