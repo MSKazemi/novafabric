@@ -2,6 +2,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -10,6 +11,7 @@ from typing import Any
 import _cli_command_cache
 import _live_audit_guard
 import pytest
+from _setup_traceback import pytest_runtest_makereport  # noqa: F401 -- a hook
 from _shard import ShardPlugin, ShardSpec, ShardSpecError
 
 # Real shutil.which captured at import, before any test can monkeypatch it (TEST-OPA-1).
@@ -269,6 +271,21 @@ def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     from novafabric.registry.store import reset_schema_memo
 
     reset_schema_memo()
+
+
+@pytest.fixture(autouse=True)
+def _no_alert_delivery_outlives_its_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A background alert delivery (ADR-0192) ends before its test is torn down.
+
+    Left running, it reads the environment and imports modules while later tests change
+    both. ``monkeypatch`` is requested so that it is undone only after the join.
+    """
+    yield
+    for thread in threading.enumerate():
+        if thread.name == "nova-alert-delivery":
+            thread.join(timeout=30)
+            if thread.is_alive():
+                pytest.fail("an alert delivery thread was still running 30 s after the test")
 
 
 @pytest.fixture(autouse=True)
