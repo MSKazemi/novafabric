@@ -56,7 +56,11 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule._manifest_write import is_sealed
-from novafabric.capture.secrets import redact_json_strings, scan_text_rule_ids
+from novafabric.capture.secrets import (
+    redact_identifiers,
+    redact_json_strings,
+    scan_text_rule_ids,
+)
 from novafabric.eval.inspect_interop import (
     INSPECT_EXTENSION_NS,
     SUPPORTED_LOG_VERSIONS,
@@ -234,13 +238,26 @@ def import_eval_archive(
     with its digest and what happened to it. With *include_content* the archive
     is also stored unchanged, which is the only lossless mode.
 
+    Secret-scanner matches in ids, names, status and score values are masked in
+    the ledger, in the scores and in error messages; a masked sample id gets a
+    short suffix so samples stay distinct.
+
     Raises:
         FileNotFoundError: *path* does not exist.
         InspectLogError: not a supported, in-bounds ``.eval`` archive; the
             capsule is sealed or already holds an ``.eval`` import.
         SecretsFoundError: *include_content* and the scanner matched.
     """
-    src, capsule_dir = Path(path), Path(capsule)
+    try:
+        return _import_archive(Path(path), Path(capsule), include_content, limits)
+    except InspectLogError as exc:
+        # Messages quote member names, which come from the archive.
+        raise type(exc)(redact_identifiers(str(exc))) from None
+
+
+def _import_archive(
+    src: Path, capsule_dir: Path, include_content: bool, limits: ArchiveLimits
+) -> EvalImportReport:
     if is_sealed(capsule_dir):
         raise InspectLogError(f"{capsule_dir} is sealed; import before sealing")
     if os.path.lexists(capsule_dir / EVAL_LEDGER_PATH):
@@ -351,10 +368,19 @@ def import_eval_archive(
         for k in head
         if k not in ("version", "eval", "results", "status")
     )
+    result.omitted = redact_identifiers(result.omitted)
     for meta in sample_meta:
         meta["subject"] = _digest(
             {"task": result.provenance.task, "sample_id": meta["id"], "epoch": meta["epoch"]}
         )
+        masked = redact_identifiers(str(meta["id"]))
+        if masked != str(meta["id"]):
+            # Export writes one member per id, so two masked ids must differ.
+            meta["id"] = f"{masked}~{meta['subject'][7:15]}"
+        meta["member"] = redact_identifiers(meta["member"])
+        meta["uuid"] = redact_json_strings(meta["uuid"])
+    for entry in members:
+        entry["name"] = redact_identifiers(entry["name"])
     had_scores = os.path.lexists(capsule_dir / SCORES_FILENAME)
 
     capsule_dir.mkdir(parents=True, exist_ok=True)
@@ -368,7 +394,7 @@ def import_eval_archive(
         "mapping_version": EVAL_ARCHIVE_MAPPING_VERSION,
         "source_sha256": _sha256(blob),
         "source_size": len(blob),
-        "status": head.get("status"),
+        "status": redact_json_strings(head.get("status")),
         "complete": header is not None,
         "content_preserved": include_content,
         # Scores that were there before the import are not in the source archive.

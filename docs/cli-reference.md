@@ -7885,7 +7885,8 @@ short allow-list (`revision`, `packages`, `config`, `model_usage`, `role_usage`,
 `error` is kept visible as `samples[n].errored`. A categorical score value over 64 characters is text, not a
 verdict: no score is made and it is named in `omitted`. Everything that is copied, scorer names and
 categorical values included, is first masked with the capsule secret scanner's rule pack, which also
-recognises a token next to a terminal colour code. That scanner is a pattern match: it does not find
+recognises a token next to a terminal colour code. Scorer names, metric names or keys that mask to the
+same string are numbered (`~2`) so none replaces another. That scanner is a pattern match: it does not find
 personal or confidential data, so review a log before importing it. Tested against logs shaped like
 Inspect's own, not yet against logs written by Inspect itself.
 The log's dataset name is also recorded as an NF-028 `dataset_provenance` facet (status `unknown` — Inspect

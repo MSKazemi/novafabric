@@ -33,6 +33,12 @@ The ledger lists each member as `mapped`, `not-mapped` (kept only with `include_
 `superseded` (a repeated name; the last one is used). `_journal/start.json` is `mapped` only when no
 `header.json` exists, and the ledger records `complete: false` in that case.
 
+Secret-scanner matches in sample ids, uuids, member names, field names, status, score and metric names
+and score values are masked in the ledger and `scores.jsonl`, and in error messages. A masked sample id
+gets a short suffix, and names that mask to the same string are numbered (`~2`), so samples and scores
+stay distinct. Ids and member names are matched against prefixed secret formats only, so a hexadecimal
+dataset id is kept.
+
 The ledger is `extensions/org.inspect/eval-import.json`; the preserved archive is
 `extensions/org.inspect/source.eval`. Only `include_content=True` is lossless.
 
