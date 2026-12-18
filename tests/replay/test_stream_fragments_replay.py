@@ -428,7 +428,7 @@ def test_a_stream_too_long_to_keep_says_so_and_offers_no_false_remedy() -> None:
     check = stream_bytes_check([{"event": "stream_served", "bytes": plan.outcome()}])
     assert check is not None and check.equal is None
     assert check.note is not None
-    assert "more than 20000 chunks" in check.note
+    assert "more than 20000 fragments" in check.note
     assert "re-recording does not help" in check.note
 
 

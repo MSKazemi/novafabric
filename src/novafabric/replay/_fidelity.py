@@ -1153,9 +1153,9 @@ def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
 
 
 def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
-    """Were the served streams cut and written as the recorded ones? ``None``
-    when no streamed call was served. ``recorded`` counts the streams served,
-    ``replayed`` those served byte for byte."""
+    """Did the served streams carry the recorded content and tool-call argument
+    strings, piece by piece? ``None`` when no streamed call was served. ``recorded``
+    counts the streams served, ``replayed`` those that did."""
     outcomes = [ev.get("bytes") for ev in events if ev.get("event") == "stream_served"]
     if not outcomes:
         return None
@@ -1165,8 +1165,8 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
     notes = []
     if differing:
         notes.append(
-            f"{differing} served stream(s) differ from the recorded one in chunk "
-            "boundaries or tool-call argument bytes"
+            f"{differing} served stream(s) differ from the recorded one in their content "
+            "or tool-call argument strings, compared piece by piece"
         )
     if unrecorded:
         notes.append(
@@ -1176,7 +1176,7 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
     if too_long:
         notes.append(
             f"{too_long} served stream(s) could not be compared: more than {MAX_FRAGMENTS} "
-            "chunks, which capture does not keep, so re-recording does not help"
+            "fragments, which capture does not keep, so re-recording does not help"
         )
     equal = False if differing else None if unrecorded or too_long else True
     return FidelityCheck(
