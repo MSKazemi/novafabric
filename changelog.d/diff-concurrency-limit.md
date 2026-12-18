@@ -1,0 +1,9 @@
+---
+section: Changed
+---
+
+- **A shared `nova serve` answers at most 2 comparisons at once.** A further `GET /api/diff` is
+  answered **503** with `Retry-After: 5`, before either run is read; send it again. **This is a
+  change of default behaviour there.** A local loopback server has no default limit, and `nova diff`
+  has none. The new option `--max-diff-concurrency` and the variable
+  `NOVA_SERVE_MAX_DIFF_CONCURRENCY` are honoured in both (#270).
