@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import fnmatch
 import re
-import subprocess
 import tomllib
 from collections.abc import Iterable
 from pathlib import Path
@@ -56,6 +55,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _public_tree import tracked_paths
 
 REPO = Path(__file__).resolve().parents[2]
 DEPENDABOT = REPO / ".github" / "dependabot.yml"
@@ -377,10 +377,7 @@ def build_requires_violations(text: str) -> list[str]:
 
 
 def _tracked() -> list[str]:
-    result = subprocess.run(
-        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
-    )
-    return [p for p in result.stdout.splitlines() if p and (REPO / p).is_file()]
+    return [p for p in tracked_paths(REPO) if (REPO / p).is_file()]
 
 
 TRACKED = _tracked()

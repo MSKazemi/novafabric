@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
+from _public_tree import tracked_paths
 
 from docs._workflow_files import public_workflow_paths
 
@@ -56,21 +56,11 @@ _ALLOWED = {
 
 
 def _tracked() -> frozenset[str]:
-    out = subprocess.run(
-        ["git", "ls-files"], cwd=_REPO_ROOT, capture_output=True, text=True, check=True
-    ).stdout
-    return frozenset(out.splitlines())
+    return frozenset(tracked_paths(_REPO_ROOT))
 
 
 def _test_sources() -> list[Path]:
-    out = subprocess.run(
-        ["git", "ls-files", "tests/*.py", "tests/**/*.py"],
-        cwd=_REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [_REPO_ROOT / rel for rel in out.split()]
+    return [_REPO_ROOT / rel for rel in tracked_paths(_REPO_ROOT, "tests/*.py", "tests/**/*.py")]
 
 
 def test_no_test_module_reads_from_a_private_tree() -> None:

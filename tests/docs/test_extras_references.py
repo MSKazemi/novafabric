@@ -38,6 +38,7 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from _public_tree import tracked_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYPROJECT = REPO_ROOT / "pyproject.toml"
@@ -101,18 +102,10 @@ def _tracked_paths() -> set[Path] | None:
     is occasionally noisy beats silently scanning nothing.
     """
     try:
-        result = subprocess.run(
-            ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", *_SCAN_ROOTS],
-            capture_output=True,
-            timeout=30,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):  # pragma: no cover - no git
+        names = tracked_paths(REPO_ROOT, *_SCAN_ROOTS)
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - no git / not a checkout
         return None
-    if result.returncode != 0:  # pragma: no cover - not a git checkout
-        return None
-    names = result.stdout.decode("utf-8", errors="ignore").split("\0")
-    return {REPO_ROOT / name for name in names if name}
+    return {REPO_ROOT / name for name in names}
 
 
 def _iter_scanned_files() -> list[Path]:

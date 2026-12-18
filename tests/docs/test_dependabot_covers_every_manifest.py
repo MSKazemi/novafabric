@@ -23,11 +23,11 @@ to the Dependabot config.
 
 from __future__ import annotations
 
-import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+from _public_tree import tracked_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEPENDABOT_CONFIG = REPO_ROOT / ".github" / "dependabot.yml"
@@ -55,14 +55,7 @@ def _tracked_files() -> list[str]:
     absent from the public git is not something anyone else receives, and a
     manifest tracked but not present locally still must be watched.
     """
-    result = subprocess.run(
-        ["git", "ls-files"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return [line for line in result.stdout.splitlines() if line]
+    return tracked_paths(REPO_ROOT)
 
 
 def _configured_pairs() -> set[tuple[str, str]]:

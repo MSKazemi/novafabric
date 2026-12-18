@@ -58,10 +58,10 @@ pattern never saw it. A cluster's ``/lustre/scratch/…`` is not matched.
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
+from _public_tree import tracked_paths
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -79,14 +79,7 @@ SKIP_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".woff
 
 
 def _public_files() -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files"],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.splitlines() if not p.endswith(SKIP_SUFFIXES)]
+    return [p for p in tracked_paths(REPO) if not p.endswith(SKIP_SUFFIXES)]
 
 
 def test_the_sweep_is_not_vacuous() -> None:

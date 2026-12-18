@@ -13,6 +13,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from _public_tree import is_public
 
 from docs._workflow_files import public_workflow_paths
 
@@ -88,7 +89,7 @@ def test_the_real_repository_keeps_every_workflow_its_git_tracks() -> None:
     )
     if out.returncode != 0:
         pytest.skip("not a git checkout")
-    tracked = {Path(line).name for line in out.stdout.splitlines()}
+    tracked = {Path(line).name for line in out.stdout.splitlines() if is_public(repo, line)}
     kept = {path.name for path in public_workflow_paths(repo)}
     assert tracked, "no tracked workflow found"
     assert tracked <= kept, sorted(tracked - kept)

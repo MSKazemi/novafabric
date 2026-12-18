@@ -39,6 +39,7 @@ import pathlib
 import subprocess
 
 import pytest
+from _public_tree import is_public
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 
@@ -67,7 +68,7 @@ def _tracked_modes() -> dict[str, str]:
             continue
         meta, _, path = line.partition("\t")
         parts = meta.split()
-        if len(parts) >= 1 and path:
+        if len(parts) >= 1 and path and is_public(REPO_ROOT, path):
             modes[path] = parts[0]
     return modes
 

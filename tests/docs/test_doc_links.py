@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from _public_tree import is_public, public_only
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CHECKER = REPO_ROOT / "scripts" / "check_doc_links.py"
@@ -40,10 +41,10 @@ def checker():
 
 
 def test_no_broken_relative_links_in_public_docs(checker) -> None:
-    tracked = checker.tracked_paths()
+    tracked = frozenset(public_only(REPO_ROOT, sorted(checker.tracked_paths())))
     broken = []
     for path in checker.tracked_markdown():
-        if path.exists():
+        if is_public(REPO_ROOT, path.relative_to(REPO_ROOT).as_posix()) and path.exists():
             broken.extend(checker.check_file(path, tracked))
 
     assert not broken, "broken documentation links:\n" + "\n".join(

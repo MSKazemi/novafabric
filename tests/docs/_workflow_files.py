@@ -16,6 +16,8 @@ import os
 import subprocess
 from pathlib import Path
 
+from _public_tree import is_public
+
 
 def _ignored(repo: Path, rel_paths: list[str]) -> frozenset[str]:
     """The paths, of ``rel_paths``, that the repository's git ignores.
@@ -53,7 +55,11 @@ def _ignored(repo: Path, rel_paths: list[str]) -> frozenset[str]:
 def _not_ignored(repo: Path, paths: list[Path]) -> list[Path]:
     rel = [path.relative_to(repo).as_posix() for path in paths]
     ignored = _ignored(repo, rel)
-    return [path for path, name in zip(paths, rel, strict=True) if name not in ignored]
+    return [
+        path
+        for path, name in zip(paths, rel, strict=True)
+        if name not in ignored and is_public(repo, name)
+    ]
 
 
 def public_workflow_paths(repo: Path, pattern: str = "*.y*ml") -> list[Path]:

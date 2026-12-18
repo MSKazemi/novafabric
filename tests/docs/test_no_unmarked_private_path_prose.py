@@ -84,10 +84,10 @@ match, so neither is silent:
 from __future__ import annotations
 
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
+from _public_tree import tracked_paths
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -112,14 +112,7 @@ BINARY_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".pdf", ".wo
 
 
 def _public_docs() -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", "docs"],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.splitlines() if p.endswith(".md")]
+    return [p for p in tracked_paths(REPO, "docs") if p.endswith(".md")]
 
 
 def test_no_public_doc_names_a_private_path_without_saying_it_is_private() -> None:
@@ -145,14 +138,10 @@ def test_no_public_doc_names_a_private_path_without_saying_it_is_private() -> No
 
 
 def _public_schemas() -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", "schemas", "src/novafabric/schemas", "ui/dashboard/src/data/schemas"],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.splitlines() if p.endswith(".json")]
+    paths = tracked_paths(
+        REPO, "schemas", "src/novafabric/schemas", "ui/dashboard/src/data/schemas"
+    )
+    return [p for p in paths if p.endswith(".json")]
 
 
 def test_the_schema_sweep_is_not_vacuous() -> None:
@@ -187,14 +176,7 @@ def test_no_published_schema_names_a_private_path_without_saying_it_is_private()
 
 
 def _public_source() -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", "src"],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.splitlines() if p.endswith((".py", ".md", ".rego"))]
+    return [p for p in tracked_paths(REPO, "src") if p.endswith((".py", ".md", ".rego"))]
 
 
 def test_the_source_sweep_is_not_vacuous() -> None:
@@ -226,14 +208,7 @@ def test_no_shipped_source_file_names_a_private_path_without_saying_it_is_privat
 
 
 def _everything_public() -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files"],
-        cwd=REPO,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.splitlines() if not p.endswith(BINARY_SUFFIXES)]
+    return [p for p in tracked_paths(REPO) if not p.endswith(BINARY_SUFFIXES)]
 
 
 def test_the_whole_tree_sweep_is_not_vacuous() -> None:
