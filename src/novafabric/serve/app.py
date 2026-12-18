@@ -3107,7 +3107,7 @@ def create_app(
         import zipfile
 
         from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
-            _MEMBER_READ_ERRORS,
+            MEMBER_READ_ERRORS,
             BundleArchiveError,
             BundleTooLargeError,
             read_bundle_manifest,
@@ -3173,7 +3173,7 @@ def create_app(
                     ],
                     key=lambda f: f["path"],
                 )
-        except _MEMBER_READ_ERRORS:
+        except MEMBER_READ_ERRORS:
             raise HTTPException(status_code=422, detail=f"Bundle '{bundle_id}' is not a valid ZIP.")
 
         timestamp = manifest.get("created_at") or manifest.get("timestamp") or ""
