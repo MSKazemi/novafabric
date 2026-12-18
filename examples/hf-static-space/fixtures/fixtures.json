@@ -1,0 +1,185 @@
+{
+  "diff": {
+    "command": "nova diff run-a run-b",
+    "exit_code": 0,
+    "transcript": "Diff: 01MA3DKWK76YCM3PG0T8C7KJ18 \u2192 01MA3DM2379NMJ8BRN131JP3AD\n  changed=3  added=0  removed=1\n  First divergence: step 0 tool_call changed (result) [A #0 01MA3DKYED4EH0AW1M19ZWQM2Y; B #0\n01MA3DM3YXDT2EVGPX2ZYGMSRY]\n    (step counts model and tool calls, by started_at)\n\nTool calls:\n  ~ inventory.lookup\n  ~ reply.compose\n  - restock.eta (removed)\nOutputs:\n  ~ outputs/stdout.txt"
+  },
+  "first_divergence": {
+    "a": "inventory.lookup",
+    "b": "inventory.lookup",
+    "index": 0,
+    "step": 1
+  },
+  "novafabric_version": "novafabric 0.112.0",
+  "reproduce": [
+    "pip install novafabric",
+    "nova seal init",
+    "DEMO_SOURCE=fresh nova capture -o caps/a -- python synthetic_agent.py",
+    "DEMO_SOURCE=stale nova capture -o caps/b -- python synthetic_agent.py",
+    "nova verify caps/a/<run-id>",
+    "nova diff caps/a/<run-id> caps/b/<run-id>"
+  ],
+  "runs": {
+    "a": {
+      "answer": "SKU-1042 is out of stock; expected back in 6 days.",
+      "events": [
+        {
+          "arguments": {
+            "sku": "SKU-1042"
+          },
+          "duration_ms": 0,
+          "result": {
+            "as_of": "2026-01-15T09:00:00Z",
+            "on_hand": 0,
+            "sku": "SKU-1042"
+          },
+          "started_at": "2026-12-18T01:52:41.933052Z",
+          "status": "success",
+          "step": 1,
+          "tool": "inventory.lookup"
+        },
+        {
+          "arguments": {
+            "sku": "SKU-1042"
+          },
+          "duration_ms": 0,
+          "result": {
+            "eta_days": 6,
+            "sku": "SKU-1042"
+          },
+          "started_at": "2026-12-18T01:52:41.940359Z",
+          "status": "success",
+          "step": 2,
+          "tool": "restock.eta"
+        },
+        {
+          "arguments": {
+            "eta_days": 6,
+            "in_stock": false,
+            "sku": "SKU-1042"
+          },
+          "duration_ms": 0,
+          "result": "SKU-1042 is out of stock; expected back in 6 days.",
+          "started_at": "2026-12-18T01:52:41.940828Z",
+          "status": "success",
+          "step": 3,
+          "tool": "reply.compose"
+        }
+      ],
+      "files": {
+        "outputs/stdout.txt": {
+          "bytes": 51,
+          "signed_sha256": "95ec5e99c8e50a6e2c28783d038f01bba43c6707d794722acc99bebeb1aee13b",
+          "text": "SKU-1042 is out of stock; expected back in 6 days.\n"
+        },
+        "tool-calls.jsonl": {
+          "bytes": 2155,
+          "signed_sha256": "03d41bfc0501d2ab0f68ab52df18a63bfc5e9384a160d8e4f956bfe4320fd1e1",
+          "text": "{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DKYED4EH0AW1M19ZWQM2Y\",\"parent_span_id\":\"e49b3403ca1ca4a9\",\"started_at\":\"2026-12-18T01:52:41.933052Z\",\"finished_at\":\"2026-12-18T01:52:41.933162Z\",\"duration_ms\":0,\"tool_name\":\"inventory.lookup\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\"},\"arguments_schema_ref\":null,\"result\":{\"value\":{\"sku\":\"SKU-1042\",\"on_hand\":0,\"as_of\":\"2026-01-15T09:00:00Z\"}},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:lookup\",\"io.novafabric.result_codec\":\"json-v1\"}}\n{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DKYEM4EH0AW1NHTAPZ9PA\",\"parent_span_id\":\"e49b3403ca1ca4a9\",\"started_at\":\"2026-12-18T01:52:41.940359Z\",\"finished_at\":\"2026-12-18T01:52:41.940438Z\",\"duration_ms\":0,\"tool_name\":\"restock.eta\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\"},\"arguments_schema_ref\":null,\"result\":{\"value\":{\"sku\":\"SKU-1042\",\"eta_days\":6}},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:restock_eta\",\"io.novafabric.result_codec\":\"json-v1\"}}\n{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DKYEM4EH0AW1PHAN8XJJY\",\"parent_span_id\":\"e49b3403ca1ca4a9\",\"started_at\":\"2026-12-18T01:52:41.940828Z\",\"finished_at\":\"2026-12-18T01:52:41.940873Z\",\"duration_ms\":0,\"tool_name\":\"reply.compose\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\",\"in_stock\":false,\"eta_days\":6},\"arguments_schema_ref\":null,\"result\":{\"value\":\"SKU-1042 is out of stock; expected back in 6 days.\"},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:compose\",\"io.novafabric.result_codec\":\"json-v1\"}}\n"
+        },
+        "trace.jsonl": {
+          "bytes": 272,
+          "signed_sha256": "2d2f0ed43d96f03da7982af8cbcc8b9058897f67a5241ad75e0b1ccb569159bf",
+          "text": "{\"span_id\":\"e49b3403ca1ca4a9\",\"parent_span_id\":null,\"name\":\"novafabric.capture\",\"started_at\":\"2026-12-18T01:52:40.039853Z\",\"finished_at\":\"2026-12-18T01:52:42.323266Z\",\"duration_ms\":2283,\"status\":\"ok\",\"attributes\":{\"command\":[\"python\",\"synthetic_agent.py\"],\"exit_code\":0}}\n"
+        }
+      },
+      "label": "Run A: fresh inventory snapshot",
+      "run_id": "01MA3DKWK76YCM3PG0T8C7KJ18",
+      "signed_digests": {
+        "assets.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "env.lock": "5f4f974583200c837ff6fbcf2b2e3fde806e34b40edd80f20882f7867ffe69e6",
+        "file-effects.json": "ef5800ed7e79c49eaeee39ab68dbbf760216deb3437264406cd5eef1a12aeff7",
+        "lineage.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "model-calls.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "outputs/stdout.txt": "95ec5e99c8e50a6e2c28783d038f01bba43c6707d794722acc99bebeb1aee13b",
+        "redaction-proof.json": "7e55bbfd9977704e60b8708dec66ba6edfd7f8e1d33c0207f116f1dd8d23c4a3",
+        "replay.yaml": "0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446",
+        "replayability.json": "87b8b8669f068f1c4e9c0687203bab74d059a513c0daa7586d11c1f65088c58d",
+        "tool-calls.jsonl": "03d41bfc0501d2ab0f68ab52df18a63bfc5e9384a160d8e4f956bfe4320fd1e1",
+        "trace.jsonl": "2d2f0ed43d96f03da7982af8cbcc8b9058897f67a5241ad75e0b1ccb569159bf"
+      },
+      "verify_command": "nova verify run-a",
+      "verify_exit_code": 0,
+      "verify_transcript": "NovaSeal verification: run-a\n  \u2713 Signature (DSSE ECDSA P-256): OK\n    Intent: authored\n  \u2298 Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) \u2014 no trusted time\n  \u2713 Merkle log inclusion: OK\n    checked against the local (sealer's) Merkle log\n  \u2713 Manifest binding (capsule.yaml == signed payload): OK\n  \u2713 Evidence binding (per-file sha256): OK\n  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)\n    proves the holder of this key signed; the key is not bound to any person, organisation or\nmachine by anything you trust\n    certificate: NovaFabric local seal identity (`nova seal init`); pin its CA with --ca-bundle for\ncontinuity across key rotations\n\nsignature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True,\nlog_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted,\nintent=authored"
+    },
+    "b": {
+      "answer": "SKU-1042 is in stock and ships today.",
+      "events": [
+        {
+          "arguments": {
+            "sku": "SKU-1042"
+          },
+          "duration_ms": 0,
+          "result": {
+            "as_of": "2025-11-02T09:00:00Z",
+            "on_hand": 12,
+            "sku": "SKU-1042"
+          },
+          "started_at": "2026-12-18T01:52:47.581821Z",
+          "status": "success",
+          "step": 1,
+          "tool": "inventory.lookup"
+        },
+        {
+          "arguments": {
+            "eta_days": null,
+            "in_stock": true,
+            "sku": "SKU-1042"
+          },
+          "duration_ms": 0,
+          "result": "SKU-1042 is in stock and ships today.",
+          "started_at": "2026-12-18T01:52:47.583863Z",
+          "status": "success",
+          "step": 2,
+          "tool": "reply.compose"
+        }
+      ],
+      "files": {
+        "outputs/stdout.txt": {
+          "bytes": 38,
+          "signed_sha256": "0235f3eb46a1c1bd8dc181ea389e42ec537e5ac099e9e062910969009bd1c3c6",
+          "text": "SKU-1042 is in stock and ships today.\n"
+        },
+        "tool-calls.jsonl": {
+          "bytes": 1453,
+          "signed_sha256": "feca80a282b8d5cd28b456ad43f7801e441e71c61ac7fcae89294efe8eded0d4",
+          "text": "{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DM3YXDT2EVGPX2ZYGMSRY\",\"parent_span_id\":\"72c5bfb10cb338c1\",\"started_at\":\"2026-12-18T01:52:47.581821Z\",\"finished_at\":\"2026-12-18T01:52:47.581912Z\",\"duration_ms\":0,\"tool_name\":\"inventory.lookup\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\"},\"arguments_schema_ref\":null,\"result\":{\"value\":{\"sku\":\"SKU-1042\",\"on_hand\":12,\"as_of\":\"2025-11-02T09:00:00Z\"}},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:lookup\",\"io.novafabric.result_codec\":\"json-v1\"}}\n{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DM3YZDT2EVGPYR4M8R8HD\",\"parent_span_id\":\"72c5bfb10cb338c1\",\"started_at\":\"2026-12-18T01:52:47.583863Z\",\"finished_at\":\"2026-12-18T01:52:47.583934Z\",\"duration_ms\":0,\"tool_name\":\"reply.compose\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\",\"in_stock\":true,\"eta_days\":null},\"arguments_schema_ref\":null,\"result\":{\"value\":\"SKU-1042 is in stock and ships today.\"},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:compose\",\"io.novafabric.result_codec\":\"json-v1\"}}\n"
+        },
+        "trace.jsonl": {
+          "bytes": 272,
+          "signed_sha256": "07fe5191e929bfa526eb0cedb5228be753acf0ec5d775ea1afc99e1b809d832a",
+          "text": "{\"span_id\":\"72c5bfb10cb338c1\",\"parent_span_id\":null,\"name\":\"novafabric.capture\",\"started_at\":\"2026-12-18T01:52:45.671983Z\",\"finished_at\":\"2026-12-18T01:52:48.102294Z\",\"duration_ms\":2430,\"status\":\"ok\",\"attributes\":{\"command\":[\"python\",\"synthetic_agent.py\"],\"exit_code\":0}}\n"
+        }
+      },
+      "label": "Run B: stale inventory snapshot",
+      "run_id": "01MA3DM2379NMJ8BRN131JP3AD",
+      "signed_digests": {
+        "assets.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "env.lock": "9bd469c28d7e619f95293b23ef40ac1ab0451d5d8a0039eb9305b8f98fdf85bd",
+        "file-effects.json": "2ea327c89c7e8ce868e5b2952473d8149b9e4d39574c696840b01a7e59be742b",
+        "lineage.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "model-calls.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "outputs/stdout.txt": "0235f3eb46a1c1bd8dc181ea389e42ec537e5ac099e9e062910969009bd1c3c6",
+        "redaction-proof.json": "d9ce4ce4eaf1aaf71d04aed66cead0291397b97cc86f15dcde2837dfbff96c08",
+        "replay.yaml": "0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446",
+        "replayability.json": "107b69b82f6e5638633e2afcf9c1c62b257039c54e4c5844bdca16d9c69a7250",
+        "tool-calls.jsonl": "feca80a282b8d5cd28b456ad43f7801e441e71c61ac7fcae89294efe8eded0d4",
+        "trace.jsonl": "07fe5191e929bfa526eb0cedb5228be753acf0ec5d775ea1afc99e1b809d832a"
+      },
+      "verify_command": "nova verify run-b",
+      "verify_exit_code": 0,
+      "verify_transcript": "NovaSeal verification: run-b\n  \u2713 Signature (DSSE ECDSA P-256): OK\n    Intent: authored\n  \u2298 Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) \u2014 no trusted time\n  \u2713 Merkle log inclusion: OK\n    checked against the local (sealer's) Merkle log\n  \u2713 Manifest binding (capsule.yaml == signed payload): OK\n  \u2713 Evidence binding (per-file sha256): OK\n  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)\n    proves the holder of this key signed; the key is not bound to any person, organisation or\nmachine by anything you trust\n    certificate: NovaFabric local seal identity (`nova seal init`); pin its CA with --ca-bundle for\ncontinuity across key rotations\n\nsignature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True,\nlog_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted,\nintent=authored"
+    }
+  },
+  "scenario": "A toy support agent is asked whether SKU-1042 is in stock. All data is invented.",
+  "schema": "novafabric-space-fixtures/1",
+  "synthetic": true,
+  "tamper": {
+    "file": "tool-calls.jsonl",
+    "find": "\"on_hand\":0",
+    "replace": "\"on_hand\":9",
+    "verify_command": "nova verify run-a-tampered",
+    "verify_exit_code": 1,
+    "verify_transcript": "NovaSeal verification: run-a-tampered\n  \u2713 Signature (DSSE ECDSA P-256): OK\n    Intent: authored\n  \u2298 Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) \u2014 no trusted time\n  \u2713 Merkle log inclusion: OK\n    checked against the local (sealer's) Merkle log\n  \u2713 Manifest binding (capsule.yaml == signed payload): OK\n  \u2717 Evidence binding (per-file sha256): FAIL\n    modified: tool-calls.jsonl\n    First divergence: tool-calls.jsonl (tool_call records) modified after sealing\n      record index not locatable: the seal holds one sha256 per file\n  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)\n    proves the holder of this key signed; the key is not bound to any person, organisation or\nmachine by anything you trust\n    certificate: NovaFabric local seal identity (`nova seal init`); pin its CA with --ca-bundle for\ncontinuity across key rotations\n\nsignature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True,\nlog_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted,\nintent=authored"
+  }
+}

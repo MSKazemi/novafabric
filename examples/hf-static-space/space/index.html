@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>NovaFabric Evidence Explorer</title>
+<meta name="description" content="A static, synthetic walkthrough of two agent run records: timelines, a structural diff, an evidence glossary and a checksum demo. Not a verifier.">
+<style>
+:root{--bg:#fafafa;--fg:#14161a;--muted:#555b66;--card:#fff;--line:#d9dce1;--accent:#3b3fd8;--ok:#126b35;--okbg:#e4f4ea;--bad:#a4161a;--badbg:#fbe7e7;--warn:#7a4b00;--warnbg:#fff3d6;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+@media (prefers-color-scheme:dark){:root{--bg:#101215;--fg:#e8eaee;--muted:#a3a9b5;--card:#181b20;--line:#2e333b;--accent:#9da0ff;--ok:#7be0a0;--okbg:#12301f;--bad:#ff8c8f;--badbg:#3a1618;--warn:#ffd27a;--warnbg:#33290f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.wrap{max-width:60rem;margin:0 auto;padding:0 16px 48px}
+header{padding:24px 0 8px}
+h1{font-size:1.6rem;margin:0 0 4px}
+h2{font-size:1.2rem;margin:0 0 8px}
+p{margin:0 0 10px}
+a{color:var(--accent)}
+a:focus-visible,button:focus-visible,summary:focus-visible,textarea:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.banner{background:var(--warnbg);color:var(--warn);border:1px solid var(--warn);border-radius:8px;padding:10px 14px;margin:12px 0}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0}
+.muted{color:var(--muted)}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+button{font:inherit;min-height:44px;padding:6px 14px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button[aria-pressed="true"],button[aria-selected="true"]{background:var(--accent);color:var(--bg);border-color:var(--accent)}
+.timeline{list-style:none;margin:0;padding:0}
+.ev{border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:0 0 8px;overflow-wrap:anywhere}
+.ev.div{border-color:var(--bad);background:var(--badbg)}
+.ev.gap{border-style:dashed;color:var(--muted)}
+.ev b{font-family:var(--mono)}
+code,pre,textarea{font-family:var(--mono);font-size:.85rem}
+pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0}
+.cols{display:grid;grid-template-columns:1fr;gap:12px}
+@media (min-width:44rem){.cols{grid-template-columns:1fr 1fr}}
+dl{margin:0}dt{font-weight:600;margin-top:10px}dd{margin:2px 0 0;color:var(--muted)}
+textarea{width:100%;min-height:9rem;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px}
+.result{border-radius:8px;padding:10px 12px;margin:10px 0;font-weight:600;overflow-wrap:anywhere}
+.result.ok{background:var(--okbg);color:var(--ok)}
+.result.bad{background:var(--badbg);color:var(--bad)}
+.hash{font-family:var(--mono);font-size:.8rem;overflow-wrap:anywhere}
+details{margin:8px 0}summary{cursor:pointer;min-height:44px;padding:8px 0}
+footer{color:var(--muted);font-size:.9rem;padding-top:8px}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>NovaFabric Evidence Explorer</h1>
+  <p class="muted">Look inside two recorded agent runs, see where they diverge, and learn what each piece of evidence does and does not prove.</p>
+  <div class="banner" role="note"><strong>Synthetic educational demo.</strong> Every record below is invented, produced by a toy agent with no model, no network and no real data. This page is a <em>visual explainer</em>: it does <strong>not</strong> verify signatures, and it is not affiliated with or endorsed by Hugging Face.</div>
+</header>
+
+<main id="main">
+<section aria-labelledby="h-runs">
+  <h2 id="h-runs">1. A run, step by step</h2>
+  <p id="scenario" class="muted"></p>
+  <div class="tabs" role="group" aria-label="Choose a run">
+    <button type="button" id="tab-a" aria-pressed="true">Run A</button>
+    <button type="button" id="tab-b" aria-pressed="false">Run B</button>
+  </div>
+  <p><strong id="run-label"></strong> <span class="muted">run id <code id="run-id"></code></span></p>
+  <ol class="timeline" id="timeline" aria-label="Tool calls in this run"></ol>
+  <p><strong>Final answer:</strong> <span id="answer"></span></p>
+</section>
+
+<section aria-labelledby="h-diff">
+  <h2 id="h-diff">2. Structural diff: Run A vs Run B</h2>
+  <p>The two runs used the same toy agent and the same question. Only the inventory snapshot served by the first tool differed.</p>
+  <p id="diff-summary" class="result bad" role="status"></p>
+  <div class="cols" id="diff-cols"></div>
+  <p class="muted"><strong>Read this carefully:</strong> a diff shows <em>what</em> differs and where it first appears. It does not say <em>why</em>, and “different” is not the same as “worse”. Here the later steps differ because the first result differed; that is an observation about this toy, not a general causal claim.</p>
+</section>
+
+<section aria-labelledby="h-gloss">
+  <h2 id="h-gloss">3. Evidence glossary</h2>
+  <dl>
+    <dt>Run Capsule</dt><dd>A folder of files recorded while a command ran: tool calls, a trace, outputs and environment details. This page embeds only the three streams that contain no host or user details.</dd>
+    <dt>Evidence digest</dt><dd>A SHA-256 fingerprint of one file, listed inside the signed statement. If one byte of the file changes, its fingerprint no longer matches.</dd>
+    <dt>Seal (signature)</dt><dd>A digital signature over the capsule's manifest. It shows that the holder of a key signed that manifest. In this demo the key is a throw-away local key, so the identity is <em>self-asserted</em>: it is not tied to any person or organisation.</dd>
+    <dt>Merkle log inclusion</dt><dd>A check that the signed entry also appears in a local append-only log kept by the signer.</dd>
+    <dt>What none of this proves</dt><dd>That the recorded run was correct, safe or complete; that a model or dataset revision named in a record is what actually ran; or that the signer is who they say they are.</dd>
+  </dl>
+</section>
+
+<section aria-labelledby="h-tamper">
+  <h2 id="h-tamper">4. Checksum lab: change one value</h2>
+  <p>This box holds the exact bytes of Run A's <code>tool-calls.jsonl</code>. Your browser recomputes its SHA-256 and compares it with the digest that was recorded inside the signed statement.</p>
+  <div class="banner" role="note"><strong>What this is:</strong> a checksum comparison (WebCrypto SHA-256), a teaching illustration of the <em>evidence-binding</em> step. <strong>What it is not:</strong> it does not check the signature, the signer, the timestamp or the Merkle log. For those, run the real <code>nova verify</code> below.</div>
+  <div class="tabs">
+    <button type="button" id="btn-tamper">Change one value (0 → 9)</button>
+    <button type="button" id="btn-restore">Restore original</button>
+  </div>
+  <label for="evidence-text" class="muted">tool-calls.jsonl (editable; try changing any character)</label>
+  <textarea id="evidence-text" spellcheck="false" autocomplete="off"></textarea>
+  <p class="muted">Recorded digest: <span class="hash" id="signed-hash"></span></p>
+  <p class="muted">Digest of the text above: <span class="hash" id="live-hash"></span></p>
+  <p id="hash-result" class="result" role="status" aria-live="polite"></p>
+</section>
+
+<section aria-labelledby="h-repro">
+  <h2 id="h-repro">5. Reproduce it with the real tool</h2>
+  <p>The transcripts below are the verbatim output of real commands run on these exact capsules (NovaFabric <span id="nf-version"></span>), including the same one-byte edit as the box above. Nothing here contacts a server.</p>
+  <details open><summary>Commands to run it yourself</summary><pre id="repro"></pre></details>
+  <details><summary><code>nova verify run-a</code> (untouched capsule, exit 0)</summary><pre id="t-verify-a"></pre></details>
+  <details><summary><code>nova verify run-a-tampered</code> (one value edited, exit 1)</summary><pre id="t-verify-bad"></pre></details>
+  <details><summary><code>nova diff run-a run-b</code></summary><pre id="t-diff"></pre></details>
+  <p class="muted">Note the tampered transcript: the signature itself still checks out, because the signed statement was not touched. What fails is the per-file evidence binding, which is exactly what the checksum lab above illustrates.</p>
+</section>
+</main>
+
+<footer>
+  <p>Open source: <a href="https://github.com/MSKazemi/novafabric" rel="noopener noreferrer">github.com/MSKazemi/novafabric</a> · <a href="https://novafabric.ai" rel="noopener noreferrer">novafabric.ai</a> · <a href="https://novafabric.ai/docs/" rel="noopener noreferrer">documentation</a> · <a href="https://arxiv.org/abs/2609.12582" rel="noopener noreferrer">paper (arXiv:2609.12582)</a></p>
+  <p>NovaFabric is an independent open-source project (Apache-2.0). It is not affiliated with, certified by or endorsed by Hugging Face. This page loads no external scripts, fonts or data and makes no network requests.</p>
+</footer>
+</div>
+
+<script id="fixtures" type="application/json">{"diff": {"command": "nova diff run-a run-b", "exit_code": 0, "transcript": "Diff: 01MA3DKWK76YCM3PG0T8C7KJ18 \u2192 01MA3DM2379NMJ8BRN131JP3AD\n  changed=3  added=0  removed=1\n  First divergence: step 0 tool_call changed (result) [A #0 01MA3DKYED4EH0AW1M19ZWQM2Y; B #0\n01MA3DM3YXDT2EVGPX2ZYGMSRY]\n    (step counts model and tool calls, by started_at)\n\nTool calls:\n  ~ inventory.lookup\n  ~ reply.compose\n  - restock.eta (removed)\nOutputs:\n  ~ outputs/stdout.txt"}, "first_divergence": {"a": "inventory.lookup", "b": "inventory.lookup", "index": 0, "step": 1}, "novafabric_version": "novafabric 0.112.0", "reproduce": ["pip install novafabric", "nova seal init", "DEMO_SOURCE=fresh nova capture -o caps/a -- python synthetic_agent.py", "DEMO_SOURCE=stale nova capture -o caps/b -- python synthetic_agent.py", "nova verify caps/a/<run-id>", "nova diff caps/a/<run-id> caps/b/<run-id>"], "runs": {"a": {"answer": "SKU-1042 is out of stock; expected back in 6 days.", "events": [{"arguments": {"sku": "SKU-1042"}, "duration_ms": 0, "result": {"as_of": "2026-01-15T09:00:00Z", "on_hand": 0, "sku": "SKU-1042"}, "started_at": "2026-12-18T01:52:41.933052Z", "status": "success", "step": 1, "tool": "inventory.lookup"}, {"arguments": {"sku": "SKU-1042"}, "duration_ms": 0, "result": {"eta_days": 6, "sku": "SKU-1042"}, "started_at": "2026-12-18T01:52:41.940359Z", "status": "success", "step": 2, "tool": "restock.eta"}, {"arguments": {"eta_days": 6, "in_stock": false, "sku": "SKU-1042"}, "duration_ms": 0, "result": "SKU-1042 is out of stock; expected back in 6 days.", "started_at": "2026-12-18T01:52:41.940828Z", "status": "success", "step": 3, "tool": "reply.compose"}], "files": {"outputs/stdout.txt": {"bytes": 51, "signed_sha256": "95ec5e99c8e50a6e2c28783d038f01bba43c6707d794722acc99bebeb1aee13b", "text": "SKU-1042 is out of stock; expected back in 6 days.\n"}, "tool-calls.jsonl": {"bytes": 2155, "signed_sha256": "03d41bfc0501d2ab0f68ab52df18a63bfc5e9384a160d8e4f956bfe4320fd1e1", "text": "{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DKYED4EH0AW1M19ZWQM2Y\",\"parent_span_id\":\"e49b3403ca1ca4a9\",\"started_at\":\"2026-12-18T01:52:41.933052Z\",\"finished_at\":\"2026-12-18T01:52:41.933162Z\",\"duration_ms\":0,\"tool_name\":\"inventory.lookup\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\"},\"arguments_schema_ref\":null,\"result\":{\"value\":{\"sku\":\"SKU-1042\",\"on_hand\":0,\"as_of\":\"2026-01-15T09:00:00Z\"}},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:lookup\",\"io.novafabric.result_codec\":\"json-v1\"}}\n{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DKYEM4EH0AW1NHTAPZ9PA\",\"parent_span_id\":\"e49b3403ca1ca4a9\",\"started_at\":\"2026-12-18T01:52:41.940359Z\",\"finished_at\":\"2026-12-18T01:52:41.940438Z\",\"duration_ms\":0,\"tool_name\":\"restock.eta\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\"},\"arguments_schema_ref\":null,\"result\":{\"value\":{\"sku\":\"SKU-1042\",\"eta_days\":6}},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:restock_eta\",\"io.novafabric.result_codec\":\"json-v1\"}}\n{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DKYEM4EH0AW1PHAN8XJJY\",\"parent_span_id\":\"e49b3403ca1ca4a9\",\"started_at\":\"2026-12-18T01:52:41.940828Z\",\"finished_at\":\"2026-12-18T01:52:41.940873Z\",\"duration_ms\":0,\"tool_name\":\"reply.compose\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\",\"in_stock\":false,\"eta_days\":6},\"arguments_schema_ref\":null,\"result\":{\"value\":\"SKU-1042 is out of stock; expected back in 6 days.\"},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:compose\",\"io.novafabric.result_codec\":\"json-v1\"}}\n"}, "trace.jsonl": {"bytes": 272, "signed_sha256": "2d2f0ed43d96f03da7982af8cbcc8b9058897f67a5241ad75e0b1ccb569159bf", "text": "{\"span_id\":\"e49b3403ca1ca4a9\",\"parent_span_id\":null,\"name\":\"novafabric.capture\",\"started_at\":\"2026-12-18T01:52:40.039853Z\",\"finished_at\":\"2026-12-18T01:52:42.323266Z\",\"duration_ms\":2283,\"status\":\"ok\",\"attributes\":{\"command\":[\"python\",\"synthetic_agent.py\"],\"exit_code\":0}}\n"}}, "label": "Run A: fresh inventory snapshot", "run_id": "01MA3DKWK76YCM3PG0T8C7KJ18", "signed_digests": {"assets.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "env.lock": "5f4f974583200c837ff6fbcf2b2e3fde806e34b40edd80f20882f7867ffe69e6", "file-effects.json": "ef5800ed7e79c49eaeee39ab68dbbf760216deb3437264406cd5eef1a12aeff7", "lineage.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "model-calls.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "outputs/stdout.txt": "95ec5e99c8e50a6e2c28783d038f01bba43c6707d794722acc99bebeb1aee13b", "redaction-proof.json": "7e55bbfd9977704e60b8708dec66ba6edfd7f8e1d33c0207f116f1dd8d23c4a3", "replay.yaml": "0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446", "replayability.json": "87b8b8669f068f1c4e9c0687203bab74d059a513c0daa7586d11c1f65088c58d", "tool-calls.jsonl": "03d41bfc0501d2ab0f68ab52df18a63bfc5e9384a160d8e4f956bfe4320fd1e1", "trace.jsonl": "2d2f0ed43d96f03da7982af8cbcc8b9058897f67a5241ad75e0b1ccb569159bf"}, "verify_command": "nova verify run-a", "verify_exit_code": 0, "verify_transcript": "NovaSeal verification: run-a\n  \u2713 Signature (DSSE ECDSA P-256): OK\n    Intent: authored\n  \u2298 Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) \u2014 no trusted time\n  \u2713 Merkle log inclusion: OK\n    checked against the local (sealer's) Merkle log\n  \u2713 Manifest binding (capsule.yaml == signed payload): OK\n  \u2713 Evidence binding (per-file sha256): OK\n  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)\n    proves the holder of this key signed; the key is not bound to any person, organisation or\nmachine by anything you trust\n    certificate: NovaFabric local seal identity (`nova seal init`); pin its CA with --ca-bundle for\ncontinuity across key rotations\n\nsignature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True,\nlog_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted,\nintent=authored"}, "b": {"answer": "SKU-1042 is in stock and ships today.", "events": [{"arguments": {"sku": "SKU-1042"}, "duration_ms": 0, "result": {"as_of": "2025-11-02T09:00:00Z", "on_hand": 12, "sku": "SKU-1042"}, "started_at": "2026-12-18T01:52:47.581821Z", "status": "success", "step": 1, "tool": "inventory.lookup"}, {"arguments": {"eta_days": null, "in_stock": true, "sku": "SKU-1042"}, "duration_ms": 0, "result": "SKU-1042 is in stock and ships today.", "started_at": "2026-12-18T01:52:47.583863Z", "status": "success", "step": 2, "tool": "reply.compose"}], "files": {"outputs/stdout.txt": {"bytes": 38, "signed_sha256": "0235f3eb46a1c1bd8dc181ea389e42ec537e5ac099e9e062910969009bd1c3c6", "text": "SKU-1042 is in stock and ships today.\n"}, "tool-calls.jsonl": {"bytes": 1453, "signed_sha256": "feca80a282b8d5cd28b456ad43f7801e441e71c61ac7fcae89294efe8eded0d4", "text": "{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DM3YXDT2EVGPX2ZYGMSRY\",\"parent_span_id\":\"72c5bfb10cb338c1\",\"started_at\":\"2026-12-18T01:52:47.581821Z\",\"finished_at\":\"2026-12-18T01:52:47.581912Z\",\"duration_ms\":0,\"tool_name\":\"inventory.lookup\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\"},\"arguments_schema_ref\":null,\"result\":{\"value\":{\"sku\":\"SKU-1042\",\"on_hand\":12,\"as_of\":\"2025-11-02T09:00:00Z\"}},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:lookup\",\"io.novafabric.result_codec\":\"json-v1\"}}\n{\"schema_version\":\"0.1.0\",\"tool_call_id\":\"01MA3DM3YZDT2EVGPYR4M8R8HD\",\"parent_span_id\":\"72c5bfb10cb338c1\",\"started_at\":\"2026-12-18T01:52:47.583863Z\",\"finished_at\":\"2026-12-18T01:52:47.583934Z\",\"duration_ms\":0,\"tool_name\":\"reply.compose\",\"tool_version\":\"unknown\",\"tool_provider\":\"python://__main__\",\"transport\":\"python\",\"mutates\":false,\"mutation_class\":\"read-only\",\"arguments\":{\"sku\":\"SKU-1042\",\"in_stock\":true,\"eta_days\":null},\"arguments_schema_ref\":null,\"result\":{\"value\":\"SKU-1042 is in stock and ships today.\"},\"result_schema_ref\":null,\"status\":\"success\",\"agent_call_id\":null,\"extensions\":{\"io.novafabric.tool_surface\":\"python.function\",\"io.novafabric.tool_qualname\":\"__main__:compose\",\"io.novafabric.result_codec\":\"json-v1\"}}\n"}, "trace.jsonl": {"bytes": 272, "signed_sha256": "07fe5191e929bfa526eb0cedb5228be753acf0ec5d775ea1afc99e1b809d832a", "text": "{\"span_id\":\"72c5bfb10cb338c1\",\"parent_span_id\":null,\"name\":\"novafabric.capture\",\"started_at\":\"2026-12-18T01:52:45.671983Z\",\"finished_at\":\"2026-12-18T01:52:48.102294Z\",\"duration_ms\":2430,\"status\":\"ok\",\"attributes\":{\"command\":[\"python\",\"synthetic_agent.py\"],\"exit_code\":0}}\n"}}, "label": "Run B: stale inventory snapshot", "run_id": "01MA3DM2379NMJ8BRN131JP3AD", "signed_digests": {"assets.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "env.lock": "9bd469c28d7e619f95293b23ef40ac1ab0451d5d8a0039eb9305b8f98fdf85bd", "file-effects.json": "2ea327c89c7e8ce868e5b2952473d8149b9e4d39574c696840b01a7e59be742b", "lineage.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "model-calls.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "outputs/stdout.txt": "0235f3eb46a1c1bd8dc181ea389e42ec537e5ac099e9e062910969009bd1c3c6", "redaction-proof.json": "d9ce4ce4eaf1aaf71d04aed66cead0291397b97cc86f15dcde2837dfbff96c08", "replay.yaml": "0d282f33e66fb1ffde780f8bcfec49160891cfb8d1cbabae00f596f1b576c446", "replayability.json": "107b69b82f6e5638633e2afcf9c1c62b257039c54e4c5844bdca16d9c69a7250", "tool-calls.jsonl": "feca80a282b8d5cd28b456ad43f7801e441e71c61ac7fcae89294efe8eded0d4", "trace.jsonl": "07fe5191e929bfa526eb0cedb5228be753acf0ec5d775ea1afc99e1b809d832a"}, "verify_command": "nova verify run-b", "verify_exit_code": 0, "verify_transcript": "NovaSeal verification: run-b\n  \u2713 Signature (DSSE ECDSA P-256): OK\n    Intent: authored\n  \u2298 Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) \u2014 no trusted time\n  \u2713 Merkle log inclusion: OK\n    checked against the local (sealer's) Merkle log\n  \u2713 Manifest binding (capsule.yaml == signed payload): OK\n  \u2713 Evidence binding (per-file sha256): OK\n  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)\n    proves the holder of this key signed; the key is not bound to any person, organisation or\nmachine by anything you trust\n    certificate: NovaFabric local seal identity (`nova seal init`); pin its CA with --ca-bundle for\ncontinuity across key rotations\n\nsignature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True,\nlog_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted,\nintent=authored"}}, "scenario": "A toy support agent is asked whether SKU-1042 is in stock. All data is invented.", "schema": "novafabric-space-fixtures/1", "synthetic": true, "tamper": {"file": "tool-calls.jsonl", "find": "\"on_hand\":0", "replace": "\"on_hand\":9", "verify_command": "nova verify run-a-tampered", "verify_exit_code": 1, "verify_transcript": "NovaSeal verification: run-a-tampered\n  \u2713 Signature (DSSE ECDSA P-256): OK\n    Intent: authored\n  \u2298 Timestamp (RFC 3161): NOT PRESENT (no tsa_url configured, or TSA unavailable) \u2014 no trusted time\n  \u2713 Merkle log inclusion: OK\n    checked against the local (sealer's) Merkle log\n  \u2713 Manifest binding (capsule.yaml == signed payload): OK\n  \u2717 Evidence binding (per-file sha256): FAIL\n    modified: tool-calls.jsonl\n    First divergence: tool-calls.jsonl (tool_call records) modified after sealing\n      record index not locatable: the seal holds one sha256 per file\n  Signer identity: SELF-ASSERTED local key (identity_trust=self-asserted)\n    proves the holder of this key signed; the key is not bound to any person, organisation or\nmachine by anything you trust\n    certificate: NovaFabric local seal identity (`nova seal init`); pin its CA with --ca-bundle for\ncontinuity across key rotations\n\nsignature_ok=True, timestamp_ok=None, timestamp_trust=absent, log_integrity_ok=True,\nlog_inclusion=local-log, sealer_log=entry-found, ca_chain_ok=False, identity_trust=self-asserted,\nintent=authored"}}</script>
+<script>
+"use strict";
+(function () {
+  var F = JSON.parse(document.getElementById("fixtures").textContent);
+  var $ = function (id) { return document.getElementById(id); };
+  var current = "a";
+
+  function el(tag, cls, text) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined) n.textContent = text;
+    return n;
+  }
+  function fmt(v) { return typeof v === "string" ? v : JSON.stringify(v); }
+
+  function eventNode(e, diverges) {
+    var li = el("li", "ev" + (diverges ? " div" : ""));
+    var head = el("div");
+    head.appendChild(el("span", "muted", "step " + e.step + " · "));
+    head.appendChild(el("b", "", e.tool));
+    head.appendChild(el("span", "muted", " · " + e.status + " · " + e.duration_ms + " ms"));
+    li.appendChild(head);
+    li.appendChild(el("div", "", "args: " + fmt(e.arguments)));
+    li.appendChild(el("div", "", "result: " + fmt(e.result)));
+    if (diverges) li.appendChild(el("div", "", "← first observable divergence"));
+    return li;
+  }
+
+  function renderRun(key) {
+    current = key;
+    var run = F.runs[key];
+    $("tab-a").setAttribute("aria-pressed", String(key === "a"));
+    $("tab-b").setAttribute("aria-pressed", String(key === "b"));
+    $("run-label").textContent = run.label;
+    $("run-id").textContent = run.run_id;
+    $("answer").textContent = run.answer;
+    var ol = $("timeline");
+    ol.textContent = "";
+    var d = F.first_divergence;
+    run.events.forEach(function (e, i) { ol.appendChild(eventNode(e, d && d.index === i)); });
+  }
+
+  function key(e) { return JSON.stringify([e.tool, e.arguments, e.result]); }
+
+  function renderDiff() {
+    var a = F.runs.a.events, b = F.runs.b.events, n = Math.max(a.length, b.length);
+    var changed = 0, removed = 0, added = 0, first = -1;
+    var colA = el("div"), colB = el("div");
+    colA.appendChild(el("h3", "", "Run A")); colB.appendChild(el("h3", "", "Run B"));
+    var la = el("ol", "timeline"), lb = el("ol", "timeline");
+    for (var i = 0; i < n; i++) {
+      var ea = a[i], eb = b[i];
+      var differs = !ea || !eb || key(ea) !== key(eb);
+      if (differs && first < 0) first = i;
+      if (differs) { if (!ea) added++; else if (!eb) removed++; else changed++; }
+      la.appendChild(ea ? eventNode(ea, differs && i === first) : el("li", "ev gap", "(no step " + (i + 1) + ")"));
+      lb.appendChild(eb ? eventNode(eb, differs && i === first) : el("li", "ev gap", "(no step " + (i + 1) + ")"));
+    }
+    colA.appendChild(la); colB.appendChild(lb);
+    var cols = $("diff-cols"); cols.textContent = ""; cols.appendChild(colA); cols.appendChild(colB);
+    $("diff-summary").textContent = first < 0 ? "No difference between the two runs." :
+      "First divergence at step " + (first + 1) + ". Steps that differ (compared position by position): " + changed + " changed, " + removed + " only in Run A, " + added + " only in Run B. The CLI aligns calls by tool name, so its counts can differ.";
+  }
+
+  function hex(buf) {
+    return Array.prototype.map.call(new Uint8Array(buf), function (x) { return x.toString(16).padStart(2, "0"); }).join("");
+  }
+
+  var evidence = F.runs.a.files["tool-calls.jsonl"];
+  var ta = $("evidence-text");
+  var token = 0;
+  function checkHash() {
+    var me = ++token;
+    $("signed-hash").textContent = evidence.signed_sha256;
+    var out = $("hash-result");
+    if (!window.crypto || !crypto.subtle) {
+      $("live-hash").textContent = "(WebCrypto unavailable in this browser)";
+      out.className = "result bad";
+      out.textContent = "Cannot compute SHA-256 here. Use the real commands in section 5.";
+      return;
+    }
+    crypto.subtle.digest("SHA-256", new TextEncoder().encode(ta.value)).then(function (buf) {
+      if (me !== token) return;
+      var h = hex(buf);
+      $("live-hash").textContent = h;
+      var ok = h === evidence.signed_sha256;
+      out.className = "result " + (ok ? "ok" : "bad");
+      out.textContent = ok ? "Match: these bytes are the ones the signed statement recorded."
+        : "MISMATCH: these bytes differ from what the signed statement recorded. This is what the real verifier reports as an evidence-binding failure.";
+    });
+  }
+
+  $("tab-a").addEventListener("click", function () { renderRun("a"); });
+  $("tab-b").addEventListener("click", function () { renderRun("b"); });
+  $("btn-restore").addEventListener("click", function () { ta.value = evidence.text; checkHash(); });
+  $("btn-tamper").addEventListener("click", function () {
+    var t = F.tamper;
+    ta.value = evidence.text.replace(t.find, t.replace);
+    checkHash();
+  });
+  ta.addEventListener("input", checkHash);
+
+  $("scenario").textContent = F.scenario;
+  $("nf-version").textContent = F.novafabric_version.replace(/^novafabric\s*/i, "");
+  $("repro").textContent = F.reproduce.join("\n");
+  $("t-verify-a").textContent = F.runs.a.verify_command + "\n\n" + F.runs.a.verify_transcript + "\n\n[exit code " + F.runs.a.verify_exit_code + "]";
+  $("t-verify-bad").textContent = F.tamper.verify_command + "\n\n" + F.tamper.verify_transcript + "\n\n[exit code " + F.tamper.verify_exit_code + "]";
+  $("t-diff").textContent = F.diff.command + "\n\n" + F.diff.transcript + "\n\n[exit code " + F.diff.exit_code + "]";
+  ta.value = evidence.text;
+  renderRun("a");
+  renderDiff();
+  checkHash();
+})();
+</script>
+</body>
+</html>
