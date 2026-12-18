@@ -2222,12 +2222,16 @@ def create_app(
             "outputs": [],
         }
 
-    @app.get("/api/runs/{run_id}", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/runs/{run_id}",
+        dependencies=[Depends(verify_token)],
+        response_model=dict[str, Any],
+    )
     async def get_run(
         run_id: str,
         limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
         offset: int = Query(0, ge=0),
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | StreamingResponse:
         try:
             cdir = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
@@ -2242,7 +2246,8 @@ def create_app(
         # Opt-in: without the parameters the response is the whole capsule.
         if limit is not None or offset:
             detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
-        return detail
+        # Sent in chunks: a long run's records are tens of megabytes (#270).
+        return await streamed_json_response(detail)
 
     @app.get(
         "/api/runs/{run_id}/file/{filepath:path}",

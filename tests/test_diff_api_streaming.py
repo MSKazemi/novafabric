@@ -21,6 +21,7 @@ from pydantic import TypeAdapter
 
 from novafabric.diff._engine import DiffEngine
 from novafabric.serve.app import create_app
+from novafabric.serve.capsule_loader import load_full_capsule
 from novafabric.serve.json_stream import BATCH_ITEMS, CHUNK_BYTES, iter_json
 
 TOKEN = "test-token-1234567890abcdef"
@@ -134,14 +135,13 @@ def test_the_body_and_its_headers_are_what_one_piece_serialization_gave(
     assert res.headers["content-length"] == str(len(expected))
 
 
-def test_a_long_comparison_is_sent_in_bounded_chunks(tmp_path: Path) -> None:
-    _long(tmp_path / "runs")
-    app_ = _app(tmp_path)
+def _body_messages(app_: FastAPI, path: str, query: bytes) -> list[bytes]:
+    """The body of each ``http.response.body`` message the app sends for a GET."""
     sent: list[bytes] = []
     scope = {
         "type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET",
-        "scheme": "http", "path": "/api/diff", "raw_path": b"/api/diff", "root_path": "",
-        "query_string": b"run_a=run-a&run_b=run-b",
+        "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
+        "query_string": query,
         "headers": [(k.lower().encode(), v.encode()) for k, v in HEADERS.items()],
         "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 4321),
     }
@@ -167,9 +167,43 @@ def test_a_long_comparison_is_sent_in_bounded_chunks(tmp_path: Path) -> None:
         await app_(scope, receive, send)
 
     asyncio.run(drive())
+    return sent
+
+
+def test_a_long_comparison_is_sent_in_bounded_chunks(tmp_path: Path) -> None:
+    _long(tmp_path / "runs")
+    sent = _body_messages(_app(tmp_path), "/api/diff", b"run_a=run-a&run_b=run-b")
     assert b"".join(sent) == _whole_body(tmp_path / "runs")
     assert len([c for c in sent if c]) > 5
     # The last batch of pairs may carry a chunk past the mark.
+    assert max(len(c) for c in sent) < 2 * CHUNK_BYTES
+
+
+@pytest.mark.parametrize("fixture", FIXTURES)
+def test_a_run_detail_is_sent_as_one_piece_serialization_gave_it(
+    tmp_path: Path, fixture: str
+) -> None:
+    FIXTURES[fixture](tmp_path / "runs")
+    content = load_full_capsule(tmp_path / "runs" / "run-b")
+    reference = FastAPI()
+
+    @reference.get("/body")
+    def body() -> dict[str, Any]:
+        return content
+
+    with TestClient(reference) as client:
+        expected = client.get("/body").content
+    with TestClient(_app(tmp_path)) as client:
+        res = client.get("/api/runs/run-b", headers=HEADERS)
+    assert res.status_code == 200
+    assert res.content == expected
+    assert res.headers["content-length"] == str(len(expected))
+
+
+def test_a_long_run_detail_is_sent_in_bounded_chunks(tmp_path: Path) -> None:
+    _long(tmp_path / "runs")
+    sent = _body_messages(_app(tmp_path), "/api/runs/run-b", b"")
+    assert len([c for c in sent if c]) > 2
     assert max(len(c) for c in sent) < 2 * CHUNK_BYTES
 
 
