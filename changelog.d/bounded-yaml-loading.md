@@ -10,3 +10,7 @@ section: Changed
   answer with a 4xx status, and `nova verify` does not accept a sealed capsule whose
   `capsule.yaml` is refused. The limits are not configurable; write a refused file out without the
   aliases.
+- `nova assure` exits 2, with no report, when a file it reads is refused.
+- `nova embodied ... --json` reports a refused `capsule.yaml` with `error: "YamlLimitError"`.
+- `nova import` still imports a hash-verified capsule whose `capsule.yaml` is refused; the import receipt records the refusal and no parent link is set.
+- The MCP evidence server reports a capsule with a refused `capsule.yaml` as `capsule_unreadable`.

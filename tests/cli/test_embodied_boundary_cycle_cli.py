@@ -131,6 +131,14 @@ def test_nesting_past_the_limit_exits_two(tmp_path: Path) -> None:
     assert "64 levels" in _flat(result.output)
 
 
+def test_nesting_past_the_file_limit_under_json_has_the_same_error_name(tmp_path: Path) -> None:
+    embodied = _with_extra("valid-odd-trajectory-facet.json", "odd", False, _deep(120))
+    capsule = _capsule(tmp_path, embodied, cyclic=False)
+    result = _run("odd", "show", "--capsule", str(capsule), "--json")
+    assert result.exit_code == 2, result.output
+    assert json.loads(result.stdout)["error"] == "YamlLimitError"
+
+
 def test_nesting_within_the_limit_still_exits_zero(tmp_path: Path) -> None:
     embodied = _with_extra("valid-odd-trajectory-facet.json", "odd", False, _deep(10))
     capsule = _capsule(tmp_path, embodied, cyclic=False)

@@ -136,7 +136,7 @@ def _load_manifest(capsule: str, json_out: bool = False) -> dict[str, Any]:
             _emit_json(
                 {
                     "ok": False,
-                    "error": type(exc).__name__,
+                    "error": _bounded_yaml.YamlLimitError.__name__,
                     "detail": str(exc),
                     "boundary": _boundary(),
                 }
