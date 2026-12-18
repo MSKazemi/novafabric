@@ -643,6 +643,20 @@ default, and the divergence is in the event log first either way. The seam steps
 `langchain_mcp_adapters` tools (served on the MCP surface) and `record.tool` functions. The
 other framework seams (Pydantic AI, LlamaIndex, CrewAI) are **planned**.
 
+**The fidelity verdict of a LangGraph run** (experimental). A LangGraph agent captured with
+`nova capture python …` at `NOVA_CAPTURE_LEVEL=forensic`, with its model and tool calls
+served, can read `faithful`; the end-to-end test agent, whose tools write no file, does.
+An extra or dropped tool call, a call moved to another model turn and a changed recorded
+tool result read `diverged`. A capsule written by the LangGraph `wrap()` adapter records
+neither the process output nor file effects, so it is never `faithful` (`not_compared`
+when nothing differs). A served tool body does not run. If it wrote a file through Python
+that nothing else in the replay writes, or started a program not shown to report its file
+writes (a shell, for one), the verdict is `not_compared`. What capture cannot observe is
+not compared, and the verdict can still read `faithful`: directory creation and removal,
+writes by native code that raises no Python audit event (`ctypes`, HDF5, DuckDB, SQLite
+`ATTACH`), and effects outside the file system, such as a request the tool sent
+([what `faithful` covers](#what-faithful-covers-the-supported-scope)).
+
 **LangChain tools that were not wrapped** (**experimental**, new in v0.109.0). While capture or
 a mocked replay is active, an *observer* also patches `BaseTool.run` / `arun` and, on a
 tool class's first call, the class that defines its `_run` / `_arun` (restored on
