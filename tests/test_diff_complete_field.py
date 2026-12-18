@@ -1,8 +1,9 @@
 """``complete`` in the diff report: whether its verdict is conclusive.
 
 ``has_changes: false`` only means that no change was found. ``complete`` is always
-present and is ``DiffReport.is_complete``: false when record lines were skipped as
-malformed, or when the alignment is approximate and nothing is listed.
+present and is ``DiffReport.is_complete``: false exactly when
+``--assert-no-regressions`` would exit 2 because the comparison establishes no
+verdict, whatever the reason.
 """
 
 from __future__ import annotations
@@ -38,12 +39,43 @@ def _line(prompt: str, number: float = 0) -> str:
     return json.dumps(record) + "\n"
 
 
+def _withheld(key_id: str) -> str:
+    """A call whose content was withheld; digests under two keys cannot be compared."""
+    record = {
+        "model_call_id": f"MC-{key_id}",
+        "parent_span_id": "root",
+        "gen_ai.system": "openai",
+        "gen_ai.request.model": "m",
+        "otlp.content_withheld": {
+            "messages": {"digest": {"key_id": key_id, "digest": "A" * 64}}
+        },
+    }
+    return json.dumps(record) + "\n"
+
+
+ONE_KEY, OTHER_KEY = "0123456789ABCDEF", "FEDCBA9876543210"
+
 #: name -> (run A lines, run B lines, over the work limit, has_changes, complete)
 CASES: dict[str, tuple[str, str, bool, bool, bool]] = {
     "same": (_line("p"), _line("p"), False, False, True),
     "differs": (_line("p"), _line("q"), False, True, True),
     "malformed-nothing-listed": (_line("p") + BROKEN, _line("p"), False, False, False),
     "malformed-with-a-change": (_line("p") + BROKEN, _line("q"), False, True, False),
+    "not-comparable-nothing-listed": (
+        _withheld(ONE_KEY),
+        _withheld(OTHER_KEY),
+        False,
+        False,
+        False,
+    ),
+    # The gate reports the change (exit 1), so this verdict is conclusive.
+    "not-comparable-with-a-change": (
+        _withheld(ONE_KEY) + _line("p"),
+        _withheld(OTHER_KEY) + _line("q"),
+        False,
+        True,
+        True,
+    ),
     "approximate-nothing-listed": (
         _line("p", 1) + _line("p", 1.0),
         _line("p", 1.0) + _line("p", 1),
@@ -98,6 +130,13 @@ def test_the_report_and_cli_json_say_whether_the_verdict_is_conclusive(
     assert result.exit_code == 0
     document = json.loads(result.stdout)
     _assert_document(document, approximate, has_changes, complete)
+
+    # The rule itself: the gate answers "cannot compare" exactly when not complete.
+    gate = CliRunner().invoke(
+        app, ["diff", str(cap_a), str(cap_b), "--assert-no-regressions"]
+    )
+    assert gate.exit_code == (2 if not complete else 1 if has_changes else 0), gate.stderr
+    assert ("cannot compare" in gate.stderr) is not complete
     for schema in SCHEMAS:
         Draft202012Validator(json.loads((ROOT / schema).read_text())).validate(document)
 

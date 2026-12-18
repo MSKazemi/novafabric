@@ -50,7 +50,7 @@
     },
     "complete": {
       "type": "boolean",
-      "description": "Whether has_changes is conclusive. False when record lines were skipped as malformed, or when the alignment is approximate and nothing is listed; has_changes false then only means that no change was found. Calls listed in content_not_comparable are not covered: check that count too. Optional."
+      "description": "Whether the verdict is conclusive. False exactly when nova diff --assert-no-regressions would exit 2 because the comparison establishes no verdict; has_changes false then only means that no change was found. Optional."
     },
     "approximate_alignment": {
       "type": "array",

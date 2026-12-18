@@ -94,19 +94,25 @@ class DiffReport:
 
     @property
     def is_complete(self) -> bool:
-        """False when nothing was listed but the comparison cannot establish that.
+        """False exactly when the comparison establishes no verdict.
 
-        That is when any record line was skipped as malformed, or when the
-        alignment is approximate and it found no difference
-        (:attr:`approximate_without_changes`).
+        ``--assert-no-regressions`` then exits 2, "cannot compare" (ADR-0303),
+        and the report carries ``complete: false``. This is the one place the
+        rule is held:
 
-        ``has_changes`` is computed over the records that parsed. When this is
-        False, "no changes" is not established — a skipped line can be the very
-        record that pairs with an "added" or "removed" entry on the other side —
-        so ``--assert-no-regressions`` exits 2, "cannot compare" (ADR-0303
-        Amendment 1), rather than 0 or 1.
+        * a record line was skipped as malformed, whatever else is listed: the
+          skipped line can be the very record that pairs with an "added" or
+          "removed" entry on the other side (Amendment 1);
+        * nothing is listed, and either the alignment is approximate
+          (:attr:`approximate_without_changes`) or some paired content could not
+          be compared, so "no change found" does not mean "no change".
+
+        With a change listed and no line skipped, the verdict "the runs differ"
+        stands.
         """
-        return self.malformed_line_count == 0 and not self.approximate_without_changes
+        if self.malformed_line_count or self.approximate_without_changes:
+            return False
+        return self.has_changes or not self.content_not_comparable_count
 
     def as_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {
@@ -120,8 +126,7 @@ class DiffReport:
             # The gate's own verdict (ADR-0303): a consumer of the JSON reads the
             # property --assert-no-regressions uses instead of re-deriving it.
             "has_changes": self.has_changes,
-            # Additive: whether that verdict is conclusive. ``has_changes`` false
-            # only means that no change was found.
+            # Additive: whether that verdict is conclusive (is_complete).
             "complete": self.is_complete,
             # Additive (issue #74): where the call streams first diverge; null
             # when they do not (other sections may still differ).

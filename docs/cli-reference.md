@@ -1852,10 +1852,10 @@ a block; without them, no graph-shape output appears.
 The `json` report carries the gate's verdict as a top-level boolean `has_changes`, so a CI step
 that keeps `diff.json` does not re-derive it from the counts. `has_changes: false` only means that
 no change was found. The top-level boolean `complete`, always present, says whether that is
-conclusive: it is `false` when record lines were skipped as malformed, or when the alignment is
-approximate and nothing is listed, the cases where `--assert-no-regressions` exits `2`. That gate
-also exits `2` for calls whose content cannot be compared, which `complete` does not cover, so
-check that `content_not_comparable` is `0` as well. Each model-call pair also carries `provider_changed`, `params_changed` and
+conclusive: it is `false` exactly when `--assert-no-regressions` would exit `2` because the
+comparison establishes no verdict (record lines were skipped as malformed, or nothing is listed and
+the alignment is approximate or some content cannot be compared), so a CI step need not know the
+reasons. Each model-call pair also carries `provider_changed`, `params_changed` and
 `changed_params` (the sorted `gen_ai.request.*` parameter names that differ), and `status_changed`
 with `status_a`/`status_b`: a model call that failed on one side only, or failed with another
 error type, is a change even when its request and recorded choices are the same.

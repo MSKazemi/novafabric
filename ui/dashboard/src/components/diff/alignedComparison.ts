@@ -76,6 +76,8 @@ export interface AlignedComparison {
    * calls are paired there, and the counts, may differ from an exact alignment.
    */
   approximateStreams: StreamKey[];
+  /** The server said `complete: false`: its verdict is not conclusive, whatever the reason. */
+  serverIncomplete: boolean;
   /**
    * Listed differences: changed, added and removed calls plus environment and
    * output changes — the sum `nova diff` prints as `changed= added= removed=`.
@@ -225,13 +227,15 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
 
   const approximateStreams = approximateStreamsOf(wrapper.approximate_alignment ?? report.approximate_alignment);
 
+  const serverIncomplete = (wrapper.complete ?? report.complete) === false;
+
   let firstDivergence: FirstDivergence;
   const fdRaw = 'first_divergence' in report ? report.first_divergence
     : 'first_divergence' in wrapper ? wrapper.first_divergence : undefined;
   if (fdRaw === undefined) {
     firstDivergence = { kind: 'not_derivable', why: 'This server does not report a first divergence; upgrade nova serve, or run the CLI command below.' };
-  } else if (fdRaw === null && !anyRowDiffers && approximateStreams.length > 0) {
-    firstDivergence = { kind: 'not_derivable', why: 'The alignment is approximate, so finding no divergent call does not show that the calls agree.' };
+  } else if (fdRaw === null && !anyRowDiffers && (serverIncomplete || approximateStreams.length > 0)) {
+    firstDivergence = { kind: 'not_derivable', why: 'The comparison is incomplete, so finding no divergent call does not show that the calls agree.' };
   } else if (fdRaw === null) {
     firstDivergence = anyRowDiffers
       // The engine found no divergent call but lists one: contradictory input.
@@ -258,6 +262,7 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     environmentChanges,
     outputChanges,
     approximateStreams,
+    serverIncomplete,
     differenceCount: differingRows + environmentChanges + outputChanges,
   };
 }
@@ -265,11 +270,12 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
 export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
 
 /**
- * True when nothing listed does not mean nothing differs: record lines were
- * skipped, or the alignment is approximate and listed no difference.
+ * True when the verdict is not conclusive: the server said so (`complete`), or,
+ * from a server without that field, record lines were skipped or the alignment
+ * is approximate and listed no difference.
  */
 export function isIncomplete(c: AlignedComparison): boolean {
-  return c.skippedLines > 0 || (c.approximateStreams.length > 0 && !c.hasChanges);
+  return c.serverIncomplete || c.skippedLines > 0 || (c.approximateStreams.length > 0 && !c.hasChanges);
 }
 
 /**
@@ -343,6 +349,8 @@ export function slimDiffResponse(raw: unknown): Obj {
   const hasChanges = wrapper.has_changes ?? report.has_changes;
   if (typeof hasChanges === 'boolean') out.has_changes = hasChanges;
   out.skipped_malformed_lines = wrapper.skipped_malformed_lines ?? report.skipped_malformed_lines;
+  const complete = wrapper.complete ?? report.complete;
+  if (typeof complete === 'boolean') out.complete = complete;
   const approximate = wrapper.approximate_alignment ?? report.approximate_alignment;
   if (approximate !== undefined) out.approximate_alignment = approximate;
   return out;

@@ -111,10 +111,10 @@ function RecordCell({ id, placeholder, status }: { id: string | null; placeholde
 }
 
 function StreamTable({
-  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, approximate,
+  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, inconclusive,
 }: {
-  /** True when the engine could not align this stream exactly. */
-  approximate: boolean;
+  /** True when "no difference listed" does not mean this stream has none. */
+  inconclusive: boolean;
   stream: StreamKey;
   rows: AlignedRow[];
   /** What the table lists, and where its window of `WINDOW_ROWS` starts. */
@@ -181,7 +181,7 @@ function StreamTable({
           {items.length === 0 && (
             <tr>
               <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2 text-[var(--color-text-muted)]">
-                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : approximate ? 'No difference listed for this stream; its alignment is approximate.' : 'No differences in this stream.'}
+                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : inconclusive ? 'No difference listed for this stream; the comparison is incomplete.' : 'No differences in this stream.'}
               </td>
             </tr>
           )}
@@ -309,7 +309,7 @@ function OverallVerdict({ c }: { c: AlignedComparison }) {
   if (isIncomplete(c)) {
     return (
       <p className="text-sm text-[var(--color-status-pending)]">
-        Comparison incomplete: the alignment is approximate and listed no difference — that does not make the runs identical.
+        Comparison incomplete: {c.approximateStreams.length > 0 ? 'the alignment is approximate and listed no difference' : 'the server could not establish that the runs agree'} — that does not make the runs identical.
       </p>
     );
   }
@@ -631,7 +631,7 @@ export default function AlignedDiffView({
       </div>
 
       {STREAMS.map(stream => (
-        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} approximate={comparison.approximateStreams.includes(stream)} />
+        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.approximateStreams.includes(stream)} />
       ))}
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />

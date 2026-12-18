@@ -91,6 +91,22 @@ describe('approximate alignment', () => {
     expect(c.firstDivergence.kind).toBe('none');
   });
 
+  it('takes the server\'s `complete: false` whatever the reason', () => {
+    const raw = { ...nothingListed(), complete: false };
+    const c = buildAlignedComparison(raw);
+    expect(comparisonVerdict(c)).toEqual({ kind: 'incomplete', label: 'incomplete' });
+    expect(c.firstDivergence.kind).toBe('not_derivable');
+    expect(comparisonVerdict(buildAlignedComparison(slimDiffResponse(raw))).kind).toBe('incomplete');
+
+    const { container } = render(<AlignedDiffView raw={raw} />);
+    fireEvent.click(screen.getByRole('checkbox', { name: /only differences/i }));
+    expect(container).toHaveTextContent('Comparison incomplete');
+    expect(container).not.toHaveTextContent('No differences:');
+    expect(container).not.toHaveTextContent('No differences in this stream.');
+    expect(container).not.toHaveTextContent('None in model or tool calls');
+    expect(screen.queryByTestId('approximate-alignment')).toBeNull();
+  });
+
   it('says nothing on either view when the alignment is exact', () => {
     render(<AlignedDiffView raw={response()} />);
     render(<DiffSection report={adaptDiffReport(response())} />);

@@ -37,7 +37,7 @@ def content_not_comparable_messages(report: DiffReport) -> list[str]:
 
 def _no_diff_verdict(report: DiffReport) -> str:
     """The verdict line when nothing differs among what was compared."""
-    if not report.is_complete:
+    if report.malformed_line_count or report.approximate_without_changes:
         return NO_DIFF_INCOMPLETE
     count = report.content_not_comparable_count
     if count:

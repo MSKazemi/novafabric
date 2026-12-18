@@ -401,8 +401,8 @@ Paging only changes what is sent.
 (`model_calls`, `tool_calls`), beside `summary`, and `report.first_divergence` carries
 `"approximate_alignment": true`. Which calls are paired, and the counts, may then differ from an exact
 alignment. Every response also carries `complete`, a boolean: `has_changes: false` only means that no change
-was found, and `complete` says whether that is conclusive. It is `false` when record lines were skipped
-as malformed, or when the alignment is approximate and nothing is listed. The top-level key is absent when the alignment is exact; the legacy
+was found, and `complete` says whether that is conclusive. It is `false` exactly when
+`nova diff --assert-no-regressions` would exit 2 because the comparison establishes no verdict. The top-level key is absent when the alignment is exact; the legacy
 `report.approximate_alignment` is then an empty list. See
 [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
 
