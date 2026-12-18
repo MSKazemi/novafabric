@@ -35,6 +35,7 @@ from novafabric.capture.hooks._sdk_streams import (
     AsyncRecordingStream,
     CaptureBinding,
     RecordingStream,
+    attach_stream_fragments,
     attach_stream_info,
     is_async_stream,
     is_raw_response_call,
@@ -251,9 +252,12 @@ class AnthropicHook:
             raise
         if kwargs.get("stream") is True and is_sync_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
+                accumulator = AnthropicStreamAccumulator()
                 return RecordingStream(
-                    response, AnthropicStreamAccumulator(),
-                    self._on_stream_done(started, t0, kwargs, call_id),
+                    response, accumulator,
+                    self._on_stream_done(
+                        started, t0, kwargs, call_id, accumulator=accumulator
+                    ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response  # the recording wrapper failed: hand back the raw stream
@@ -281,9 +285,12 @@ class AnthropicHook:
             raise
         if kwargs.get("stream") is True and is_async_stream(response):
             with fail_open(_HOOK, MODEL_CALLS_STREAM):
+                accumulator = AnthropicStreamAccumulator()
                 return AsyncRecordingStream(
-                    response, AnthropicStreamAccumulator(),
-                    self._on_stream_done(started, t0, kwargs, call_id),
+                    response, accumulator,
+                    self._on_stream_done(
+                        started, t0, kwargs, call_id, accumulator=accumulator
+                    ),
                     CaptureBinding.capture(self.is_live),
                 )
             return response  # the recording wrapper failed: hand back the raw stream
@@ -304,6 +311,7 @@ class AnthropicHook:
     def _on_stream_done(
         self, started: str, t0: float, kwargs: dict[str, Any], call_id: str | None = None,
         helper: str | None = None,
+        *, accumulator: Any = None,
     ) -> Any:
         def done(
             response: Any, count: int, first_ms: int | None, complete: bool,
@@ -313,7 +321,7 @@ class AnthropicHook:
                 self._record(
                     started, _now(), int((time.monotonic() - t0) * 1000), kwargs, response,
                     "success", stream_info=(count, first_ms, complete), call_id=call_id,
-                    stream_error=error, helper=helper,
+                    stream_error=error, helper=helper, accumulator=accumulator,
                 )
 
         return done
@@ -332,6 +340,7 @@ class AnthropicHook:
         stream_error: BaseException | None = None,
         helper: str | None = None,
         raw_response: bool = False,
+        accumulator: Any = None,
     ) -> None:
         if raw_response and not isinstance(getattr(response, "content", None), list):
             response = None  # not a message: nothing of it is recorded
@@ -391,6 +400,7 @@ class AnthropicHook:
         note_dropped_tool_calls(record, dropped)
         note_unrecorded_blocks(record, parts)
         attach_stream_info(record, stream_info)
+        attach_stream_fragments(record, accumulator)
         if stream_error is not None:
             mark_failed_by(record, stream_error, "anthropic")
         response_id = getattr(response, "id", None)
@@ -460,12 +470,13 @@ class _HelperCall:
 
     def record(self, stream: Any, wrapper: type) -> None:
         with fail_open(_HOOK, MODEL_CALLS_STREAM):
+            accumulator = AnthropicStreamAccumulator()
             stream._raw_stream = wrapper(
                 stream._raw_stream,
-                AnthropicStreamAccumulator(),
+                accumulator,
                 self._hook._on_stream_done(
                     self._started, self._t0, self._kwargs, self.call_id,
-                    ANTHROPIC_STREAM_HELPER,
+                    ANTHROPIC_STREAM_HELPER, accumulator=accumulator,
                 ),
                 CaptureBinding.capture(self._hook.is_live),
             )
