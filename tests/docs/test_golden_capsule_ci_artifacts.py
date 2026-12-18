@@ -15,9 +15,10 @@
 """The ``golden-capsule`` job's artifact: an exact allowlist of synthetic files.
 
 It must carry each variant's ``nova verify --json`` result for both profiles (the
-zero-key one records an unsealed capsule, ``valid: false``, by design), a bounded verdict
-of the replay-fidelity and compatibility oracles, and nothing that could hold key
-material, a capsule tree, a traceback or a runner home directory.
+zero-key one records an unsealed capsule, ``valid: false``, by design), and nothing that
+could hold key material, a capsule tree or a runner home directory. The bounded verdict of
+the replay-fidelity and compatibility oracles is a separate artifact: the release receipt
+check reads the exact member list of ``golden-capsule``.
 """
 
 from __future__ import annotations
@@ -38,8 +39,8 @@ ALLOWLIST = {
     f"{TEMP}/golden/*/negative/",
     f"{TEMP}/golden/*/unsafe/verify.json",
     f"{TEMP}/golden/*/corrected/verify.json",
-    f"{TEMP}/golden/oracle-verdict.txt",
 }
+VERDICT_PATH = f"{TEMP}/golden/oracle-verdict.txt"
 PROFILES = ("zero-key", "signed-offline")
 VARIANTS = ("unsafe", "corrected")
 
@@ -55,6 +56,13 @@ def _step(name: str) -> dict[str, Any]:
     assert len(matches) == 1, f"expected one step named {name!r}"
     step: dict[str, Any] = matches[0]
     return step
+
+
+def _verdict_upload() -> dict[str, Any]:
+    step = _step("Upload the oracle verdict")
+    assert str(step["uses"]).startswith("actions/upload-artifact@")
+    with_: dict[str, Any] = step["with"]
+    return with_
 
 
 def _upload() -> dict[str, Any]:
@@ -79,8 +87,7 @@ def test_only_negative_is_a_directory_every_other_entry_is_one_json_file() -> No
         if entry.endswith("/"):
             assert entry == f"{TEMP}/golden/*/negative/", entry
         else:
-            assert "**" not in entry, entry
-            assert entry.endswith(".json") or entry == f"{TEMP}/golden/oracle-verdict.txt", entry
+            assert entry.endswith(".json") and "**" not in entry, entry
 
 
 def test_retention_and_failure_semantics_are_unchanged() -> None:
@@ -160,13 +167,25 @@ FAILED tests/replay/fidelity/test_x.py::test_something_diverges - AssertionError
 """
 
 
-def test_the_verdict_step_sits_between_the_oracles_and_the_upload_and_always_runs() -> None:
+def test_the_verdict_step_sits_between_the_oracles_and_its_upload_and_always_runs() -> None:
     names = [str(s.get("name", "")) for s in _job()["steps"]]
     oracles = next(i for i, n in enumerate(names) if n.startswith("Replay fidelity oracles"))
     verdict = next(i for i, n in enumerate(names) if n.startswith(VERDICT_STEP))
-    upload = next(i for i, n in enumerate(names) if n.startswith("Upload the golden-capsule"))
+    upload = next(i for i, n in enumerate(names) if n.startswith("Upload the oracle verdict"))
     assert oracles < verdict < upload
     assert _job()["steps"][verdict]["if"] == "always()"  # a red run keeps its verdict
+    assert _job()["steps"][upload]["if"] == "always()"
+
+
+def test_the_verdict_is_its_own_artifact_not_a_golden_capsule_member() -> None:
+    # The release receipt check reads the exact member list of the golden-capsule
+    # artifact, so the verdict travels separately.
+    assert _verdict_upload()["name"] == "golden-capsule-oracle-verdict"
+    assert str(_verdict_upload()["path"]).strip() == VERDICT_PATH
+    assert _verdict_upload()["retention-days"] == 7
+    assert _verdict_upload()["if-no-files-found"] == "warn"
+    assert _upload()["name"] == "golden-capsule"
+    assert "oracle-verdict" not in str(_upload()["path"])
 
 
 def _run_verdict(tmp_path: Path, log: str | None) -> tuple[Any, str]:

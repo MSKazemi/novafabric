@@ -170,16 +170,20 @@ synthetic output, from an allowlist of paths, for both profiles (`zero-key` and
 - each variant's own `nova verify --json` result: `unsafe/verify.json` and `corrected/verify.json`.
   Under `signed-offline` these list the verifier's checks (signature, CA chain, local log,
   binding) with `identity_trust: local-ca-pinned`. Under `zero-key` the capsule is unsealed by
-  design, and the result records `valid: false` and `identity_trust: none`;
-- `oracle-verdict.txt`, the outcome of the replay-fidelity and compatibility tests: pytest's
-  count line (`N passed, ...`) and one `FAILED`/`ERROR`/`SKIPPED`/`XFAIL`/`XPASS` line per
-  test that did not pass, each cut to 300 characters, at most 200 lines. Tracebacks and captured
-  output stay in the job log. If pytest never ran, the file says so.
+  design, and the result records `valid: false` and `identity_trust: none`.
+
+The outcome of the replay-fidelity and compatibility tests is a second, separate artifact in the
+same job, `golden-capsule-oracle-verdict` (also 7 days; works today). It holds one file,
+`oracle-verdict.txt`: pytest's count line (`N passed, ...`) and one
+`FAILED`/`ERROR`/`SKIPPED`/`XFAIL`/`XPASS` line per test that did not pass, each cut to 300
+characters, at most 200 lines. Tracebacks and captured output stay in the job log. If pytest never
+ran, the file says so. It is not a member of `golden-capsule`, because the release receipt check
+reads that artifact's exact member list.
 
 Capsule trees, signing keys and the runner's home are not uploaded. The step "Every variant's
 verifier result was written" fails the job when the walkthrough passes but a `verify.json` is
 missing. The upload itself still runs after a failure, so a red run keeps whatever was written.
-`tests/docs/test_golden_capsule_ci_artifacts.py` pins the allowlist and runs both checks.
+`tests/docs/test_golden_capsule_ci_artifacts.py` pins both artifacts and runs both checks.
 
 To reproduce the job's checks on your own machine, build the wheel and install it into a clean
 virtual environment (`uv build --wheel`, then `uv pip install` it with the versions from

@@ -477,7 +477,7 @@ jobs:
           fi
 
       - name: Record the oracle verdict (outcome lines only, bounded)
-        # The artifact carries the replay-fidelity and compatibility outcome, not the raw
+        # The verdict artifact carries the replay-fidelity and compatibility outcome, not the raw
         # log: only pytest's outcome lines (counts, FAILED/ERROR/SKIPPED/XFAIL/XPASS ids),
         # each cut to 300 characters and at most 200 lines. Tracebacks and captured output
         # stay in the job log. A run that never reached pytest says so.
@@ -536,7 +536,17 @@ jobs:
             ${{ runner.temp }}/golden/*/negative/
             ${{ runner.temp }}/golden/*/unsafe/verify.json
             ${{ runner.temp }}/golden/*/corrected/verify.json
-            ${{ runner.temp }}/golden/oracle-verdict.txt
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload the oracle verdict (its own artifact)
+        # A separate artifact: the release receipt check reads the exact member list of the
+        # golden-capsule artifact, so the verdict must not be one of its members.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-capsule-oracle-verdict
+          path: ${{ runner.temp }}/golden/oracle-verdict.txt
           if-no-files-found: warn
           retention-days: 7
 
