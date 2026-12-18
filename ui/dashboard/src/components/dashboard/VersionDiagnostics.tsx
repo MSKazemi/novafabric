@@ -10,6 +10,7 @@
  */
 import { useState } from 'react';
 import {
+  DASHBOARD_BUILD_DIGEST,
   FLAG_HINTS,
   capabilityLabel,
   shouldNotify,
@@ -183,6 +184,12 @@ export function AboutVersions() {
           <dt className="text-[var(--color-text-faint)]">Dashboard</dt>
           <dd className="text-[var(--color-text-muted)] font-mono">
             novafabric {d.dashboardVersion} · API contract {d.dashboardContract}
+            {' · '}
+            <span title={DASHBOARD_BUILD_DIGEST === 'unknown' ? undefined : `sha256 of the frontend build inputs: ${DASHBOARD_BUILD_DIGEST}`}>
+              {DASHBOARD_BUILD_DIGEST === 'unknown'
+                ? 'frontend build digest not recorded'
+                : `frontend build ${DASHBOARD_BUILD_DIGEST.slice(0, 12)}`}
+            </span>
           </dd>
           <dt className="text-[var(--color-text-faint)]">Server</dt>
           <dd className="text-[var(--color-text-muted)] font-mono">

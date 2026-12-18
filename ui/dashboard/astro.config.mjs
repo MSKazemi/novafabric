@@ -3,6 +3,7 @@ import { defineConfig } from 'astro/config';
 import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
+import { frontendDigest } from './scripts/frontend-digest.mjs';
 
 // The novafabric release this dashboard is built from (pyproject.toml `version`),
 // shown in the dashboard's "About this console" (#263). It is the wheel version the
@@ -13,6 +14,16 @@ function novafabricVersion() {
     const toml = readFileSync(new URL('../../pyproject.toml', import.meta.url), 'utf8');
     const m = toml.match(/^version\s*=\s*"([^"]+)"/m);
     return m ? m[1] : 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
+
+// The frontend build digest (#283): sha256 over this bundle's build inputs, shown
+// beside the release version in "About this console". 'unknown' if it cannot be read.
+function buildDigest() {
+  try {
+    return frontendDigest(new URL('.', import.meta.url).pathname);
   } catch {
     return 'unknown';
   }
@@ -29,6 +40,7 @@ export default defineConfig({
     plugins: [tailwindcss()],
     define: {
       __NOVA_BUILD_VERSION__: JSON.stringify(novafabricVersion()),
+      __NOVA_BUILD_DIGEST__: JSON.stringify(buildDigest()),
     },
   },
   build: {

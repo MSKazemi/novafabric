@@ -234,9 +234,12 @@ describe('the gate tables match what the server and the CLI really have', () => 
             offenders.push(`${g.cli}: ${w}`);
             continue;
           }
-          // A flag that takes a value must be followed by an UPPERCASE placeholder for it.
+          // A flag that takes a value must be followed by an UPPERCASE placeholder for it,
+          // or by one of the values the CLI lists for it (`--mode forensic`).
           if (flag.type !== 'toggle') {
-            if (!isPlaceholder(rest[i + 1])) offenders.push(`${g.cli}: ${w} needs a VALUE placeholder`);
+            const v = rest[i + 1];
+            const listed = v !== undefined && v !== '' && (flag.type === 'select' ? flag.options : []).includes(v);
+            if (!isPlaceholder(v) && !listed) offenders.push(`${g.cli}: ${w} needs a VALUE placeholder or a listed value`);
             i++;
           }
         }

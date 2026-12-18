@@ -17,6 +17,9 @@ import ModeCard from './ModeCard';
 import ReplayabilityReport from './ReplayabilityReport';
 import ReplayProvenance from './ReplayProvenance';
 import { REPLAY_MODES, mockedDryRunCommand, replayCommand, startBlockedReason, startableAction } from './modes';
+import CapabilityGate from '../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../lib/featureGate';
+import { readFailureText } from '../../lib/capabilityState';
 
 export interface ReplayWorkspaceProps {
   run: RunSummary;
@@ -28,7 +31,19 @@ export interface ReplayWorkspaceProps {
   load?: (runId: string) => Promise<ReplayabilityView>;
 }
 
-export default function ReplayWorkspace({ run, capsulePath, onAction, load = api.getReplayability }: ReplayWorkspaceProps) {
+/**
+ * #283: the workspace reads `…/replayability` only when the server may serve it
+ * (`replay_workspace` in /api/version); otherwise the shared "not available here" state.
+ */
+export default function ReplayWorkspace(props: ReplayWorkspaceProps) {
+  return (
+    <CapabilityGate gate={FEATURE_CAPABILITY.replayWorkspace}>
+      <ReplayWorkspaceBody {...props} />
+    </CapabilityGate>
+  );
+}
+
+function ReplayWorkspaceBody({ run, capsulePath, onAction, load = api.getReplayability }: ReplayWorkspaceProps) {
   const headingId = useId();
   const [state, setState] = useState<{ runId: string; view: ReplayabilityView | null; error: string | null } | null>(null);
   const [tick, setTick] = useState(0);
@@ -51,7 +66,8 @@ export default function ReplayWorkspace({ run, capsulePath, onAction, load = api
         setState({ runId: run.run_id, view, error: null });
       },
       (e: unknown) => {
-        if (!cancelled) setState({ runId: run.run_id, view: null, error: e instanceof Error ? e.message : String(e) });
+        // A refusal reads as one, a missing route as that (#283).
+        if (!cancelled) setState({ runId: run.run_id, view: null, error: readFailureText(e) });
       },
     );
     return () => { cancelled = true; };

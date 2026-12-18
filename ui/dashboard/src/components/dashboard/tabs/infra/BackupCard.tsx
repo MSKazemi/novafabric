@@ -5,6 +5,8 @@ import { api } from '../../../../lib/api';
 import LoadError from '../../../ui/LoadError';
 import { usePolling } from '../../../../lib/usePolling';
 import { BADGE_COLOR } from './badges';
+import CapabilityGate from '../../../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 
 type BackupData = Awaited<ReturnType<typeof api.backupStatus>>;
 
@@ -21,7 +23,19 @@ function fmtBytes(n: number | null | undefined): string {
   return `${v.toFixed(1)} ${units[i]}`;
 }
 
+/**
+ * #283: the card reads GET /api/infra/backups only when the server may serve it
+ * (`backup_status` in /api/version); otherwise the shared "not available here" state.
+ */
 export default function BackupCard() {
+  return (
+    <CapabilityGate gate={FEATURE_CAPABILITY.backupStatus}>
+      <BackupCardBody />
+    </CapabilityGate>
+  );
+}
+
+function BackupCardBody() {
   const [data, setData] = useState<BackupData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);

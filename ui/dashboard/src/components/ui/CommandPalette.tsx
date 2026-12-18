@@ -8,6 +8,8 @@ export interface Command {
   group?: string;
   /** Optional keyword string to widen fuzzy matching. */
   keywords?: string;
+  /** The exact `nova` command that does the same in a terminal, shown beside the entry. */
+  cli?: string;
   run: () => void;
 }
 
@@ -84,7 +86,7 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
 
   const results = useMemo(() => {
     const scored = commands
-      .map(c => ({ c, s: fuzzyScore(query, `${c.label} ${c.keywords ?? ''} ${c.group ?? ''}`) }))
+      .map(c => ({ c, s: fuzzyScore(query, `${c.label} ${c.keywords ?? ''} ${c.group ?? ''} ${c.cli ?? ''}`) }))
       .filter((r): r is { c: Command; s: number } => r.s !== null)
       .sort((a, b) => a.s - b.s)
       .map(r => r.c);
@@ -168,6 +170,12 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
                 ].join(' ')}
               >
                 <span className="truncate">{c.label}</span>
+                {c.cli && (
+                  <span className="ml-auto min-w-0 truncate text-[10px] text-[var(--color-text-faint)]" title={`CLI equivalent: ${c.cli}`}>
+                    <span className="sr-only">CLI: </span>
+                    <code className="font-mono">{c.cli}</code>
+                  </span>
+                )}
                 {c.group && <span className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)]">{c.group}</span>}
               </button>
             ))

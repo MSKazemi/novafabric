@@ -291,7 +291,12 @@ describe('CLI equivalents (283.5)', () => {
         if (!f) { problems.push(`${line}: ${w}`); continue; }
         used.push(w);
         if (f.type !== 'toggle') {
-          if (rest[i + 1] === undefined || rest[i + 1].startsWith('-')) problems.push(`${line}: ${w} needs a value`);
+          const v = rest[i + 1];
+          if (v === undefined || v.startsWith('-')) problems.push(`${line}: ${w} needs a value`);
+          // A literal value must be one the CLI lists for the flag (an enum or a choice).
+          else if (f.type === 'select' && !/^[A-Z][A-Z_]*$/.test(v) && !f.options.includes(v)) {
+            problems.push(`${line}: ${w} ${v} is not one of ${f.options.filter(Boolean).join('|')}`);
+          }
           i++;
         }
       }
@@ -318,6 +323,22 @@ describe('CLI equivalents (283.5)', () => {
       expect(meta.path, action).toBe(gate.path);
       expect(meta.flags, action).toEqual(gate.flags);
     }
+  });
+
+  it('the registry lists the replay modes, so a wrong mode is caught', () => {
+    const mode = generated.get('nova replay')!.fields.find((f) => f.flag === '--mode')!;
+    expect(mode.type).toBe('select');
+    expect(mode.type === 'select' ? mode.options : []).toEqual(expect.arrayContaining(['mocked', 'forensic', 'semantic', 'exact']));
+    expect(resolve('nova replay /c/R1 --mode bogus').problems).toEqual([
+      'nova replay /c/R1 --mode bogus: --mode bogus is not one of mocked|forensic|semantic|exact',
+    ]);
+  });
+
+  it('the seal-tab panels name a command that reads the capsule, not a run id as a file', () => {
+    expect(resolve(FEATURE_CAPABILITY.trustRadar.cli!).problems).toEqual([]);
+    expect(resolve(FEATURE_CAPABILITY.redactionXray.cli!).problems).toEqual([]);
+    expect(FEATURE_CAPABILITY.trustRadar.cli).toBe('nova trust-radar --capsule CAPSULE_DIR');
+    expect(FEATURE_CAPABILITY.redactionXray.cli).toBe('nova redaction-xray --capsule CAPSULE_DIR');
   });
 
   it('palette entries carry the tab CLI equivalent where one exists, and only there', () => {
@@ -394,6 +415,17 @@ describe('no enabled control calls an unsupported route (283.7)', () => {
     render(<BackupCard />);
     await screen.findByRole('note', { name: 'Backup status: not available here' });
     expect(backupStatus).not.toHaveBeenCalled();
+  });
+
+  it('backup card: a stale "not served" answer no longer hides the card; the server decides', async () => {
+    serverVersion.mockResolvedValueOnce(info({ capabilities: without('backup_status') }));
+    backupStatus.mockResolvedValue({ detected: false, reason: 'NOVA_BACKUP_DIR is not set' });
+    render(<BackupCard />);
+    await screen.findByRole('note', { name: 'Backup status: not available here' });
+    serverVersion.mockRejectedValueOnce(new Error('connection refused'));
+    await act(async () => { await revalidateCapabilities(); });
+    await waitFor(() => expect(backupStatus).toHaveBeenCalled());
+    expect(screen.queryByTestId('feature-unavailable')).toBeNull();
   });
 
   it('backup card: served → read as before', async () => {
