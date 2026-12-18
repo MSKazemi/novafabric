@@ -1209,13 +1209,23 @@ def test_a_subchart_chart_yaml_is_not_mistaken_for_the_chart(tmp_path: Path) -> 
     assert builder.read_chart(chart)["name"] == "novafabric"
 
 
-def test_an_alias_bomb_is_refused_with_a_short_message(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("depth", "message"),
+    [
+        (3, "name is missing or not a string"),  # within the shared YAML limits
+        (6, "YAML document refused"),  # over them
+    ],
+)
+def test_an_alias_bomb_is_refused_with_a_short_message(
+    tmp_path: Path, depth: int, message: str
+) -> None:
     layers = ['a0: &a0 ["x","x","x","x","x","x","x","x","x","x"]']
-    for i in range(1, 6):
+    for i in range(1, depth):
         layers.append(f"a{i}: &a{i} [" + ",".join([f"*a{i - 1}"] * 10) + "]")
-    text = "\n".join(layers) + "\nname: *a5\nversion: 9.9.9\nappVersion: 9.9.9\n"
+    top = f"*a{depth - 1}"
+    text = "\n".join(layers) + f"\nname: {top}\nversion: 9.9.9\nappVersion: 9.9.9\n"
     chart = _chart_from_entries(tmp_path, [("novafabric/Chart.yaml", text.encode(), "file")])
-    with pytest.raises(builder.ClosureError, match="name is missing or not a string") as info:
+    with pytest.raises(builder.ClosureError, match=message) as info:
         builder.read_chart(chart)
     assert len(str(info.value)) < 200
 
@@ -1237,7 +1247,8 @@ def test_a_long_wrong_value_is_cut_short_in_the_message(tmp_path: Path) -> None:
 )
 def test_yaml_the_parser_cannot_hold_is_refused_cleanly(tmp_path: Path, text: str) -> None:
     chart = _chart_from_entries(tmp_path, [("novafabric/Chart.yaml", text.encode(), "file")])
-    with pytest.raises(builder.ClosureError, match="not valid YAML"):
+    # nesting is now refused by the shared depth limit, before the parser gives up
+    with pytest.raises(builder.ClosureError, match="not valid YAML|YAML document refused"):
         builder.read_chart(chart)
 
 

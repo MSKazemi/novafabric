@@ -11,7 +11,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._bounded_yaml import MAX_DEPTH, YamlLimitError, safe_load
 
-SRC = Path(__file__).resolve().parents[1] / "src" / "novafabric"
+REPO = Path(__file__).resolve().parents[1]
 
 
 def _aliased(levels: int, width: int = 10) -> str:
@@ -122,22 +122,122 @@ def test_a_refusal_is_logged(caplog: pytest.LogCaptureFixture) -> None:
 # ── every reader uses it ─────────────────────────────────────────────────────
 
 
-def test_no_module_calls_pyyaml_loading_directly() -> None:
-    banned = {"safe_load", "safe_load_all", "load", "load_all", "full_load", "unsafe_load"}
+_SCANNED = ("src/novafabric", "scripts", "examples")
+_READERS = {
+    "compose",
+    "compose_all",
+    "full_load",
+    "full_load_all",
+    "load",
+    "load_all",
+    "parse",
+    "safe_load",
+    "safe_load_all",
+    "scan",
+    "unsafe_load",
+    "unsafe_load_all",
+}
+# (file, PyYAML function, Loader): the only direct calls allowed, each with a bounded loader
+_ALLOWED = {
+    ("src/novafabric/spec/validator.py", "load", "_UniqueKeyLoader"),
+    ("src/novafabric/support_bundle/_collect.py", "compose", "BoundedSafeLoader"),
+}
+
+
+def _direct_yaml_reads(source: str, path: str) -> list[str]:
+    """Uses of PyYAML in *source* that read a document without the shared limits."""
+    tree = ast.parse(source)
+    modules = {
+        alias.asname or "yaml"
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == "yaml" or (alias.asname is None and alias.name.startswith("yaml."))
+    }
+
+    def is_yaml(node: ast.expr) -> bool:
+        while isinstance(node, ast.Attribute):  # yaml.loader.SafeLoader
+            node = node.value
+        return isinstance(node, ast.Name) and node.id in modules
+
+    allowed: set[ast.expr] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            for keyword in node.keywords:
+                value = keyword.value
+                if keyword.arg != "Loader" or not isinstance(value, (ast.Name, ast.Attribute)):
+                    continue
+                loader = value.id if isinstance(value, ast.Name) else value.attr
+                if (path, node.func.attr, loader) in _ALLOWED and not is_yaml(value):
+                    allowed.add(node.func)
+
     found = []
-    for path in SRC.rglob("*.py"):
-        if path.name == "_bounded_yaml.py":
-            continue
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id in {"yaml", "_yaml", "_y"}
-                and node.attr in banned
-                # spec/validator.py passes its BoundedSafeLoader subclass
-                and not (path.name == "validator.py" and node.attr == "load")
-            ):
-                found.append(f"{path.relative_to(SRC)}:{node.lineno} yaml.{node.attr}")
-            if isinstance(node, ast.ImportFrom) and node.module == "yaml":
-                found.append(f"{path.relative_to(SRC)}:{node.lineno} from yaml import")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "yaml":
+            found.append(f"{path}:{node.lineno} from {node.module} import")
+        elif (
+            isinstance(node, ast.Attribute)
+            and node not in allowed
+            and is_yaml(node.value)
+            and (node.attr in _READERS or node.attr.endswith("Loader"))
+        ):
+            found.append(f"{path}:{node.lineno} yaml.{node.attr}")
+    return found
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import yaml\nyaml.safe_load(t)\n",
+        "import yaml\nyaml.load_all(t, Loader=yaml.Loader)\n",
+        "import yaml\nyaml.compose(t)\n",
+        "import yaml\nyaml.compose_all(t)\n",
+        "import yaml\nyaml.parse(t)\n",
+        "import yaml\nyaml.scan(t)\n",
+        "import yaml\nyaml.load(t, Loader=yaml.CSafeLoader)\n",
+        "import yaml\nyaml.CLoader(t).get_single_data()\n",
+        "import yaml\nclass L(yaml.SafeLoader): pass\n",
+        "import yaml\nyaml.loader.SafeLoader(t)\n",
+        "import yaml as other\nother.safe_load(t)\n",
+        "from yaml import safe_load\n",
+        "from yaml.loader import SafeLoader\n",
+    ],
+)
+def test_the_guard_sees_an_unbounded_read(source: str) -> None:
+    assert _direct_yaml_reads(source, "scripts/example.py")
+
+
+@pytest.mark.parametrize(
+    ("source", "path"),
+    [
+        ("import yaml\nyaml.safe_dump(d)\n", "scripts/example.py"),
+        ("_bounded_yaml.safe_load(t)\n", "scripts/example.py"),
+        (
+            "import yaml\nyaml.load(t, Loader=_UniqueKeyLoader)\n",
+            "src/novafabric/spec/validator.py",
+        ),
+    ],
+)
+def test_the_guard_accepts_a_bounded_read(source: str, path: str) -> None:
+    assert _direct_yaml_reads(source, path) == []
+
+
+def test_the_exemption_is_for_one_file_only() -> None:
+    source = "import yaml\nyaml.load(t, Loader=_UniqueKeyLoader)\n"
+    assert _direct_yaml_reads(source, "src/novafabric/other/validator.py")
+
+
+def test_the_exempted_loader_is_bounded() -> None:
+    from novafabric.spec import validator
+
+    assert issubclass(validator._UniqueKeyLoader, _bounded_yaml.BoundedSafeLoader)
+
+
+def test_nothing_reads_yaml_around_the_shared_loader() -> None:
+    found = []
+    for directory in _SCANNED:
+        for file in sorted((REPO / directory).rglob("*.py")):
+            path = file.relative_to(REPO).as_posix()
+            if path != "src/novafabric/_bounded_yaml.py":
+                found += _direct_yaml_reads(file.read_text(encoding="utf-8"), path)
     assert found == []
