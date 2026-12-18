@@ -15,11 +15,11 @@ from pathlib import Path
 
 import pytest
 from click.testing import Result
-from tests.seal.test_verify_evidence_bundle import _files, _make_bundle
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.evidence.bundle import _canonical_manifest_hash
+from seal.test_verify_evidence_bundle import _files, _make_bundle
 
 runner = CliRunner()
 
