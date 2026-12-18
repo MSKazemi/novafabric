@@ -96,3 +96,13 @@ def test_an_unsealed_capsule_is_still_rescanned(tmp_path: Path) -> None:
     response = _post(tmp_path, cap)
     assert response.status_code == 200, response.text
     assert json.loads((cap / "redaction-proof.json").read_text())["proof_id"] != "original"
+
+
+def test_verify_reports_a_removed_seal_with_no_record(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, sealed=False)
+    (cap / ".seal.unsealed-20261218T050000Z").mkdir()
+    data = _get(tmp_path, cap, "POST", "/api/runs/run-1/verify").json()
+    assert (data["sealed"], data["unsealed"], data["inconsistent"]) == (False, True, True)
+    assert data["kept_seals"] == [".seal.unsealed-20261218T050000Z"]
+    assert data["unseal"] is None
+    assert "does not explain" in data["message"]

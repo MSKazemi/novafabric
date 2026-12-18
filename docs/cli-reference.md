@@ -3832,13 +3832,30 @@ nova redact <capsule> --force-unseal --rationale "a newer rule found a key"
 This removes the seal and then redacts:
 
 - `.seal/` is renamed to `.seal.unsealed-<UTC time>/`; nothing is deleted.
-- `unseal-record.json` records who, when, why and where the old seal is. It is not signed.
+- `unseal-record.json` records who, when, why and where the old seal is. It is written after the
+  rename, so it never describes a removal that did not happen.
 - `evidence_digests` is removed from `capsule.yaml`; the removed block is kept byte for byte as
   `.seal.unsealed-<UTC time>/evidence_digests.removed.yaml`, named in the record and by
-  `nova verify`. A manifest it cannot be cut out of cleanly is refused (exit `2`).
+  `nova verify`. The record's `evidence_digests_offset` is the byte offset the block was at. A
+  manifest it cannot be cut out of cleanly is refused (exit `2`).
 - `nova verify` then exits `1` and reports the capsule as `UNSEALED`, with the record
   (`--json`: `"sealed": false, "unsealed": true`).
 - Deleting or purging the capsule still needs the sealed-capsule override.
+- If a step fails after the rename, the command says `UNSEALED, nothing redacted` and exits `2`.
+- Only one command at a time can remove a capsule's seal; a second one is refused (exit `2`).
+
+**The record is not tamper-evident by itself.** It is unsigned, and anyone who can write the
+capsule can edit or delete it. `nova verify` reports a `.seal.unsealed-*` directory that no record
+names as `UNSEALED (inconsistent)` and exits `1`. Deleting the record and the kept directories
+together leaves a capsule that looks never sealed, so keep a copy elsewhere if you need proof.
+
+To check the old seal, work on a copy: insert the kept block back into `capsule.yaml` at
+`evidence_digests_offset`, rename the kept directory to `.seal/` without that block file, and run
+`nova verify`. It passes only if the sealed files are unchanged, so a file that the redaction
+rewrote has to be restored from your own backup first.
+
+`--mark-unsafe-skip` cannot be combined with `--strategy-override` or `--review` (exit `1`,
+nothing changed): a re-scan issues new `finding_id`s.
 
 A seal that already fails verification is not removed (exit `2`): run `nova verify` first. The kept
 seal holds a copy of the manifest as it was sealed; `nova redact` does not rescan `capsule.yaml`.
@@ -3846,7 +3863,7 @@ seal holds a copy of the manifest as it was sealed; `nova redact` does not resca
 `unsafe_skips` block `nova export-evidence` unless `--allow-unsafe-skips` is passed.
 
 Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, or missing `--rationale`, also with `--force-unseal`),
-`2` (usage error, including a sealed capsule without `--force-unseal` or one whose seal cannot be removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
+`2` (usage error, including a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
 with a findings list; nothing is changed).
 
 ---

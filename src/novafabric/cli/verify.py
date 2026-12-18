@@ -351,7 +351,7 @@ def verify_cmd(
                 raise typer.Exit(code=1)
             console.print(f"[red]✗[/red] {incomplete}", soft_wrap=True)
             raise typer.Exit(code=1)
-        _report_unsealed_on_purpose(capsule_dir, json_out=json_out)
+        _report_unsealed(capsule_dir, json_out=json_out)
         if json_out:
             _emit_json(
                 {
@@ -408,18 +408,18 @@ def _capture_incomplete_message(capsule_dir: Path) -> str | None:
     return None if kind is None else incomplete_capsule_message(kind)
 
 
-def _report_unsealed_on_purpose(capsule_dir: Path, *, json_out: bool) -> None:
-    """Say that the seal was removed on purpose, and exit 1; return when it was not.
+def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
+    """Say that a seal was removed from this capsule, and exit 1; else return.
 
     The record is unsigned: it explains why there is no seal and verifies nothing.
     """
     from novafabric.capsule._unseal import (  # noqa: PLC0415
         UnsealError,
-        read_unseal_record,
+        unseal_state,
     )
 
     try:
-        record = read_unseal_record(capsule_dir)
+        state = unseal_state(capsule_dir)
     except UnsealError as exc:
         error = f"capsule is not sealed, and {exc}"
         if json_out:
@@ -436,9 +436,37 @@ def _report_unsealed_on_purpose(capsule_dir: Path, *, json_out: bool) -> None:
         else:
             console.print(f"[red]✗[/red] {escape(error)}", soft_wrap=True)
         raise typer.Exit(code=1) from None
-    if record is None:
+    if state is None:
         return
-    event = record.events[-1]
+    event = state.event
+    if state.unexplained or event is None:
+        if json_out:
+            _emit_json(
+                {
+                    "capsule": capsule_dir.name,
+                    "valid": False,
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "identity_trust": "none",
+                    "not_covered_by_seal": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "error": state.unexplained_message,
+                }
+            )
+        else:
+            console.print(
+                f"⊘ UNSEALED (inconsistent): {capsule_dir.name} has no seal, and "
+                "unseal-record.json does not explain the removed seal at "
+                f"{', '.join(state.unexplained)}/; this capsule is not verified.\n"
+                "  Who removed it, when and why is not recorded: the record was deleted "
+                "or changed, or a command was interrupted.",
+                markup=False,
+                highlight=False,
+                soft_wrap=True,
+            )
+        raise typer.Exit(code=1)
     if json_out:
         _emit_json(
             {

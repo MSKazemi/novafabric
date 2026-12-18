@@ -28,6 +28,7 @@ from novafabric._capsule_incomplete import (
     manifest_marks_incomplete,
 )
 from novafabric.capsule._manifest_write import is_sealed
+from novafabric.capsule._unseal import has_kept_seal
 from novafabric.capture.record_roles import split_model_calls
 
 _log = logging.getLogger(__name__)
@@ -205,14 +206,20 @@ CAPTURE_INCOMPLETE_FIELD = "capture_incomplete"
 #: Additive optional field of a run summary: present (and ``true``) only for a
 #: capsule carrying a seal, so the console can disable actions that rewrite it.
 SEALED_FIELD = "sealed"
+UNSEALED_FIELD = "unsealed"
 
 
 def mark_sealed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Add ``sealed: true`` to each row whose capsule has a ``.seal``. Never raises."""
+    """Add ``sealed: true`` to each row whose capsule has a ``.seal``, else
+    ``unsealed: true`` where a seal was removed from it. Never raises."""
     for row in rows:
         path = row.get("capsule_path")
-        if isinstance(path, str) and path and is_sealed(Path(path)):
+        if not isinstance(path, str) or not path:
+            continue
+        if is_sealed(Path(path)):
             row[SEALED_FIELD] = True
+        elif has_kept_seal(Path(path)):
+            row[UNSEALED_FIELD] = True
     return rows
 
 

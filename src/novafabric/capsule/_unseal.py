@@ -12,13 +12,18 @@ make the capsule look edited by someone else. So the seal is removed first:
 
 A seal that already fails verification is **not** removed: that would turn evidence
 of an edit into a plain "unsealed". The record is not signed, so it says what was
-done and proves nothing.
+done and proves nothing. It is written after the rename, never before, and a kept
+seal that no record names is reported as unexplained.
 """
 
 from __future__ import annotations
 
 import getpass
+import logging
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
@@ -36,8 +41,16 @@ from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
     SEAL_DIR_NAME,
     UNSEALED_SEAL_PREFIX,
+    ManifestWriteError,
     write_capsule_manifest,
 )
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - not POSIX
+    fcntl = None  # type: ignore[assignment]
+
+log = logging.getLogger(__name__)
 
 UNSEAL_RECORD_NAME = "unseal-record.json"
 #: The block taken out of ``capsule.yaml``, kept beside the old seal.
@@ -53,6 +66,19 @@ class UnsealError(Exception):
     """The seal cannot be removed honestly, or the record cannot be used."""
 
 
+class PartlyUnsealedError(UnsealError):
+    """The seal is gone from ``.seal/`` but a later step failed."""
+
+    def __init__(self, message: str, seal_moved_to: str) -> None:
+        super().__init__(message)
+        self.seal_moved_to = seal_moved_to
+
+
+def _clean(value: str) -> str:
+    """Unsigned text that reaches a terminal: no control characters."""
+    return "".join(c if c.isprintable() else " " for c in value)
+
+
 class UnsealEvent(BaseModel):
     """One removal of a seal."""
 
@@ -63,12 +89,14 @@ class UnsealEvent(BaseModel):
     seal_moved_to: str = Field(pattern=_KEPT_NAME)
     seal_verified_before_removal: Literal[True]
     evidence_digests_kept_in: str | None = Field(default=None, pattern=_KEPT_DIGESTS)
+    #: Byte offset in ``capsule.yaml`` where the removed block was, so the sealed
+    #: manifest can be rebuilt and checked against the kept seal.
+    evidence_digests_offset: int | None = Field(default=None, ge=0)
 
     @field_validator("unsealed_at", "unsealed_by", "reason", "command")
     @classmethod
     def _printable(cls, value: str) -> str:
-        """The record is unsigned text that reaches a terminal: no control characters."""
-        return "".join(c if c.isprintable() else " " for c in value)
+        return _clean(value)
 
 
 class UnsealRecord(BaseModel):
@@ -100,6 +128,84 @@ def read_unseal_record(capsule_dir: Path) -> UnsealRecord | None:
         ) from exc
 
 
+@dataclass(frozen=True)
+class UnsealState:
+    """What an unsealed capsule says about its removed seals."""
+
+    #: The latest recorded removal; None without a record.
+    event: UnsealEvent | None
+    #: Kept seal directories that no record event names (printable form).
+    unexplained: tuple[str, ...]
+
+    @property
+    def unexplained_message(self) -> str:
+        return (
+            "capsule is unsealed, and unseal-record.json does not explain the removed "
+            f"seal at {', '.join(self.unexplained)}/"
+        )
+
+
+def has_kept_seal(capsule_dir: Path) -> bool:
+    """True when the capsule holds a seal that was renamed away. Never raises."""
+    return bool(_kept_seal_names(capsule_dir))
+
+
+def _kept_seal_names(capsule_dir: Path) -> list[str]:
+    try:
+        names = os.listdir(capsule_dir)
+    except OSError:
+        return []
+    return sorted(n for n in names if n.startswith(UNSEALED_SEAL_PREFIX))
+
+
+def unseal_state(capsule_dir: Path) -> UnsealState | None:
+    """None for a capsule with no sign that a seal was removed.
+
+    The record alone is not enough: deleting it must not turn an unsealed capsule
+    into one that was never sealed, so the kept directories are looked at too.
+
+    Raises:
+        UnsealError: something is at ``unseal-record.json`` and cannot be used.
+    """
+    record = read_unseal_record(capsule_dir)
+    kept = _kept_seal_names(capsule_dir)
+    if record is None and not kept:
+        return None
+    events = record.events if record else []
+    named = {event.seal_moved_to for event in events}
+    return UnsealState(
+        event=events[-1] if events else None,
+        unexplained=tuple(_clean(name) for name in kept if name not in named),
+    )
+
+
+@contextmanager
+def _capsule_lock(capsule_dir: Path) -> Iterator[None]:
+    """One command at a time changes a capsule's seal. Never waits.
+
+    The lock is on the capsule directory itself, so no file is added to it.
+
+    Raises:
+        UnsealError: another command holds the lock.
+    """
+    if fcntl is None:  # pragma: no cover - not POSIX
+        yield
+        return
+    fd = os.open(capsule_dir, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise UnsealError(
+                "another command is changing the seal of this capsule; try again"
+            ) from exc
+        except OSError as exc:  # no directory locks here; the rename is still atomic
+            log.warning("unseal lock unavailable: %s", type(exc).__name__)
+        yield
+    finally:
+        os.close(fd)
+
+
 def _actor() -> str:
     try:
         return getpass.getuser()
@@ -116,8 +222,10 @@ def _free_name(capsule_dir: Path, stamp: str) -> str:
     return name
 
 
-def _cut_digests(capsule_dir: Path) -> tuple[str, str] | None:
-    """``(capsule.yaml without the digests, the removed block)``, or None for none.
+def _cut_digests(capsule_dir: Path) -> tuple[str, str, int] | None:
+    """``(capsule.yaml without the digests, the removed block, its byte offset)``.
+
+    None when the manifest has no digests.
 
     The block is cut out as text, so what is kept is exactly what left the file and
     every other byte of the manifest stays as it was.
@@ -160,7 +268,16 @@ def _cut_digests(capsule_dir: Path) -> tuple[str, str] | None:
         raise UnsealError(cut_error) from exc
     if not unchanged:
         raise UnsealError(cut_error)
-    return rest, text[start:end]
+    return rest, text[start:end], len(text[:start].encode("utf-8"))
+
+
+def _write_record(capsule_dir: Path, events: list[UnsealEvent], command: str) -> None:
+    replace_capsule_file(
+        capsule_dir,
+        UNSEAL_RECORD_NAME,
+        UnsealRecord(events=events).model_dump_json(indent=2).encode("utf-8"),
+        operation=command,
+    )
 
 
 def unseal_capsule(
@@ -175,9 +292,17 @@ def unseal_capsule(
         now: Time of removal (UTC); for tests.
 
     Raises:
-        UnsealError: the seal does not verify, or the capsule cannot be changed
-            safely. Nothing is changed unless the message says so.
+        PartlyUnsealedError: ``.seal/`` was renamed and a later step failed.
+        UnsealError: the seal does not verify, another command holds the capsule,
+            or it cannot be changed safely. Nothing was changed.
     """
+    with _capsule_lock(capsule_dir):
+        return _unseal_locked(capsule_dir, reason=reason, command=command, now=now)
+
+
+def _unseal_locked(
+    capsule_dir: Path, *, reason: str, command: str, now: datetime | None
+) -> UnsealEvent:
     from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
 
@@ -192,7 +317,6 @@ def unseal_capsule(
 
     moment = now or datetime.now(timezone.utc)
     moved_to = _free_name(capsule_dir, moment.strftime("%Y%m%dT%H%M%SZ"))
-    digests_to = None if cut is None else f"{moved_to}/{REMOVED_DIGESTS_NAME}"
     event = UnsealEvent(
         unsealed_at=moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
         unsealed_by=_actor(),
@@ -200,20 +324,44 @@ def unseal_capsule(
         command=command,
         seal_moved_to=moved_to,
         seal_verified_before_removal=True,
-        evidence_digests_kept_in=digests_to,
     )
-    record = UnsealRecord(events=[*(previous.events if previous else []), event])
-    # Record first: a crash before the rename leaves a sealed, verifying capsule.
-    replace_capsule_file(
-        capsule_dir,
-        UNSEAL_RECORD_NAME,
-        record.model_dump_json(indent=2).encode("utf-8"),
-        operation=command,
-    )
-    os.rename(capsule_dir / SEAL_DIR_NAME, capsule_dir / event.seal_moved_to)
-    if cut is not None and digests_to is not None:
-        rest, block = cut
+    events = previous.events if previous else []
+    os.rename(capsule_dir / SEAL_DIR_NAME, capsule_dir / moved_to)
+    # Only now is there something to record. A crash in between leaves a kept seal
+    # that no record names, which `nova verify` reports.
+    try:
+        _write_record(capsule_dir, [*events, event], command)
+    except (OSError, CapsuleEntryError) as exc:
+        failed = f"{UNSEAL_RECORD_NAME} cannot be written ({type(exc).__name__})"
+        try:
+            os.rename(capsule_dir / moved_to, capsule_dir / SEAL_DIR_NAME)
+        except OSError:
+            raise PartlyUnsealedError(
+                f"{failed} and {SEAL_DIR_NAME}/ could not be put back", moved_to
+            ) from exc
+        raise UnsealError(failed) from exc
+    if cut is None:
+        return event
+
+    rest, block, offset = cut
+    digests_to = f"{moved_to}/{REMOVED_DIGESTS_NAME}"
+    try:
         # Kept before it is removed: a failure here leaves capsule.yaml whole.
-        replace_capsule_file(capsule_dir, digests_to, block.encode("utf-8"), operation=command)
+        replace_capsule_file(
+            capsule_dir, digests_to, block.encode("utf-8"), operation=command
+        )
         write_capsule_manifest(capsule_dir, rest)
+        event = event.model_copy(
+            update={
+                "evidence_digests_kept_in": digests_to,
+                "evidence_digests_offset": offset,
+            }
+        )
+        _write_record(capsule_dir, [*events, event], command)
+    except (OSError, CapsuleEntryError, ManifestWriteError) as exc:
+        raise PartlyUnsealedError(
+            f"moving {_DIGESTS_KEY} out of {MANIFEST_NAME} failed "
+            f"({type(exc).__name__})",
+            moved_to,
+        ) from exc
     return event

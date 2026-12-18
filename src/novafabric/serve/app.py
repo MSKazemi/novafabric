@@ -2330,10 +2330,10 @@ def create_app(
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
         if not seal_dir.exists():
-            from novafabric.capsule._unseal import UnsealError, read_unseal_record
+            from novafabric.capsule._unseal import UnsealError, unseal_state
 
             try:
-                record = read_unseal_record(cdir)
+                state = unseal_state(cdir)
             except UnsealError as exc:
                 return {
                     "sealed": False,
@@ -2341,18 +2341,29 @@ def create_app(
                     "message": str(exc),
                     "not_covered_by_seal": None,
                 }
-            if record is None:
+            if state is None:
                 return {
                     "sealed": False,
                     "configured": None,
                     "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
                     "not_covered_by_seal": None,
                 }
+            if state.unexplained or state.event is None:
+                return {
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "configured": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "message": f"{state.unexplained_message}. This capsule is not verified.",
+                    "not_covered_by_seal": None,
+                }
             return {
                 "sealed": False,
                 "unsealed": True,
                 "configured": None,
-                "unseal": record.events[-1].model_dump(),
+                "unseal": state.event.model_dump(),
                 "message": (
                     "The seal was removed on purpose; this capsule is not verified. "
                     "See unseal-record.json."

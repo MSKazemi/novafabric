@@ -9,4 +9,7 @@ section: Fixed
   `nova redact <capsule> --force-unseal --rationale <why>`: the seal is renamed, never deleted,
   `unseal-record.json` records who, when and why, the removed `evidence_digests` are kept beside the
   old seal, and `nova verify` reports the capsule as unsealed.
-  Run summaries gain an optional `sealed` field.
+  `nova verify` also reports a kept old seal that no record names as `UNSEALED (inconsistent)`.
+  Run summaries gain optional `sealed` and `unsealed` fields, and the dashboard badges unsealed
+  runs. `--mark-unsafe-skip` with `--strategy-override` or `--review` is now refused before
+  anything is written: a re-scan issues new `finding_id`s, so it could not succeed.

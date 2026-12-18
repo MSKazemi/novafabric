@@ -6,7 +6,7 @@ import { clsx } from 'clsx';
 import type { RedactionProof } from '../../../../lib/api';
 import { Loading } from '../../helpers';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
-import { SEALED_REDACT_REASON } from './SealedRedact';
+import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from './SealedRedact';
 
 export default function SecretScanPanel({
   runId: _runId,
@@ -15,6 +15,7 @@ export default function SecretScanPanel({
   loading,
   error,
   sealed = false,
+  unsealed = false,
   onRunRedact,
 }: {
   runId: string;
@@ -24,6 +25,7 @@ export default function SecretScanPanel({
   error: string | null;
   /** The capsule carries a seal: the redact buttons are disabled. */
   sealed?: boolean;
+  unsealed?: boolean;
   onRunRedact: () => void;
 }) {
   if (loading) return <Loading />;
@@ -50,6 +52,7 @@ export default function SecretScanPanel({
               Run redact now
             </button>
             {sealed && <p className="text-[10px] text-[var(--color-text-muted)]">{SEALED_REDACT_REASON}</p>}
+            {unsealed && <p className="text-[10px] text-[var(--color-status-pending)]">{UNSEALED_REDACT_NOTE}</p>}
           </>
         )}
       </div>
@@ -202,6 +205,7 @@ export default function SecretScanPanel({
       {/* Re-run action */}
       <div className="flex items-center justify-end gap-3 flex-wrap">
         {sealed && <p className="text-[10px] text-[var(--color-text-muted)]">{SEALED_REDACT_REASON}</p>}
+        {unsealed && <p className="text-[10px] text-[var(--color-status-pending)]">{UNSEALED_REDACT_NOTE}</p>}
         <button
           onClick={onRunRedact}
           disabled={sealed}

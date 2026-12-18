@@ -9,14 +9,25 @@ unsealed.
 
 from __future__ import annotations
 
+import importlib
 import json
+import os
+import shutil
+import sys
+import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from assurance_challenge import corpus
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from typer.testing import CliRunner
 
+from novafabric.capsule import _unseal
+from novafabric.capsule._manifest_write import ManifestWriteError
+from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
 from novafabric.server.capsule_delete import sealed_capsule
 
@@ -73,7 +84,7 @@ def _kept_dirs(capsule: Path) -> list[Path]:
     "args",
     [
         [],
-        ["--strategy-override", "aws-access-key:hash"],
+        ["--strategy-override", "aws-access-key-id:hash"],
         ["--clear-unsafe-skips"],
         ["--mark-unsafe-skip", "f1", "--rationale", "r"],
     ],
@@ -274,3 +285,211 @@ def test_an_unsealed_capsule_with_no_record_reads_as_before(tmp_path: Path) -> N
     assert "This capsule was not sealed with NovaSeal." in " ".join(output.split())
     assert runner.invoke(app, ["redact", str(capsule)]).exit_code == 0
     assert not (capsule / "unseal-record.json").exists()
+
+
+@pytest.mark.parametrize("step", ["keep-the-block", "rewrite-the-manifest"])
+def test_a_failure_after_the_seal_is_gone_is_reported_as_unsealed(
+    cap: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """"not unsealed" would be false once ``.seal/`` has been renamed."""
+    real = _unseal.replace_capsule_file
+
+    def fail_on_the_block(root: Path, rel: str, data: bytes, **kwargs: object) -> None:
+        if rel.endswith("evidence_digests.removed.yaml"):
+            raise OSError(28, "No space left on device")
+        real(root, rel, data, **kwargs)  # type: ignore[arg-type]
+
+    def fail_on_the_manifest(*_args: object, **_kwargs: object) -> None:
+        raise ManifestWriteError("cannot write capsule.yaml: OSError")
+
+    if step == "keep-the-block":
+        monkeypatch.setattr(_unseal, "replace_capsule_file", fail_on_the_block)
+    else:
+        monkeypatch.setattr(_unseal, "write_capsule_manifest", fail_on_the_manifest)
+    manifest = (cap / "capsule.yaml").read_bytes()
+
+    result = _force(cap)
+
+    flat = " ".join(result.output.split())
+    assert result.exit_code == 2, result.output
+    assert "UNSEALED, nothing redacted" in flat
+    assert "not unsealed" not in flat
+    assert not (cap / ".seal").exists()
+    assert _SECRET in (cap / "outputs" / "stderr.txt").read_text()
+    assert (cap / "capsule.yaml").read_bytes() == manifest
+    [event] = json.loads((cap / "unseal-record.json").read_text())["events"]
+    assert event["evidence_digests_kept_in"] is None  # they never left capsule.yaml
+    assert "UNSEALED" in _verify(cap)[1]
+
+
+def test_a_record_that_cannot_be_written_puts_the_seal_back(
+    cap: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(_unseal, "replace_capsule_file", fail)
+    before = _snapshot(cap)
+    result = _force(cap)
+    assert result.exit_code == 2, result.output
+    assert "not unsealed" in " ".join(result.output.split())
+    assert _snapshot(cap) == before
+    assert _verify(cap)[0] == 0
+
+
+def test_a_rename_that_fails_leaves_no_record(
+    cap: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise PermissionError(13, "Permission denied")
+
+    before = _snapshot(cap)
+    monkeypatch.setattr(_unseal.os, "rename", fail)
+    result = _force(cap)
+    assert result.exit_code == 2, result.output
+    assert _snapshot(cap) == before
+
+
+def test_a_second_command_does_not_unseal_at_the_same_time(cap: Path) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    before = _snapshot(cap)
+    fd = os.open(cap, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        result = _force(cap)
+    finally:
+        os.close(fd)
+    assert result.exit_code == 2, result.output
+    assert "another command" in " ".join(result.output.split())
+    assert _snapshot(cap) == before
+
+
+@pytest.mark.parametrize("record", ["deleted", "names-another-directory"])
+def test_a_removed_seal_the_record_does_not_explain_is_reported(
+    cap: Path, record: str
+) -> None:
+    """Deleting the record must not turn the capsule into a never-sealed one."""
+    assert _force(cap).exit_code == 0
+    [kept] = _kept_dirs(cap)
+    path = cap / "unseal-record.json"
+    if record == "deleted":
+        path.unlink()
+    else:
+        other = ".seal.unsealed-20000101T000000Z"
+        data = json.loads(path.read_text())
+        data["events"][0]["seal_moved_to"] = other
+        data["events"][0]["evidence_digests_kept_in"] = None
+        path.write_text(json.dumps(data))
+
+    code, output = _verify(cap)
+    assert code == 1
+    flat = " ".join(output.split())
+    assert "UNSEALED (inconsistent)" in flat
+    assert kept.name in flat
+    assert "not sealed with NovaSeal" not in flat
+
+    code, output = _verify(cap, "--json")
+    data = json.loads(output)
+    assert code == 1
+    assert (data["valid"], data["sealed"], data["unsealed"]) == (False, False, True)
+    assert data["inconsistent"] is True
+    assert data["kept_seals"] == [kept.name]
+    assert data["unseal"] is None
+
+
+def test_the_record_says_where_the_digests_were(cap: Path, tmp_path: Path) -> None:
+    """So the sealed capsule.yaml can be rebuilt and checked against the old seal."""
+    sealed_manifest = (cap / "capsule.yaml").read_bytes()
+    old_proof = (cap / "redaction-proof.json").read_bytes()
+    assert _force(cap).exit_code == 0
+    [event] = json.loads((cap / "unseal-record.json").read_text())["events"]
+    removed = (cap / event["evidence_digests_kept_in"]).read_bytes()
+    offset = event["evidence_digests_offset"]
+    now = (cap / "capsule.yaml").read_bytes()
+    assert now[:offset] + removed + now[offset:] == sealed_manifest
+
+    # Put the old seal and the redacted files back on a copy: it verifies again.
+    copy = tmp_path / "rebuilt"
+    shutil.copytree(cap, copy)
+    (copy / "capsule.yaml").write_bytes(sealed_manifest)
+    (copy / "redaction-proof.json").write_bytes(old_proof)
+    (copy / "outputs" / "stderr.txt").write_text(f"key {_SECRET}\n")
+    (copy / event["evidence_digests_kept_in"]).unlink()
+    (copy / event["seal_moved_to"]).rename(copy / ".seal")
+    assert _verify(copy)[0] == 0
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [["--strategy-override", "aws-access-key-id:hash"], ["--review"]],
+    ids=["override", "review"],
+)
+def test_a_skip_that_a_rescan_cannot_honour_is_refused_before_anything(
+    cap: Path, monkeypatch: pytest.MonkeyPatch, flags: list[str]
+) -> None:
+    """A re-scan issues new finding_ids, so no id can match: do not unseal for it."""
+    if flags == ["--review"]:
+        tty = SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True))
+        monkeypatch.setattr(importlib.import_module("novafabric.cli.redact"), "sys", tty)
+    args = [*flags, "--mark-unsafe-skip", "f-known", "--rationale", "r"]
+    for extra in (["--force-unseal"], []):  # sealed, then the same capsule unsealed
+        if not extra:
+            shutil.rmtree(cap / ".seal")
+        before = _snapshot(cap)
+        result = runner.invoke(app, ["redact", str(cap), *args, *extra])
+        assert result.exit_code == 1, result.output
+        assert "not present in re-scan proof" in " ".join(result.output.split())
+        assert _snapshot(cap) == before
+
+
+@pytest.fixture
+def captured(tmp_path: Path, home: Path) -> Path:
+    """A capsule written by the real capture path, then sealed: it validates."""
+    orch = CaptureOrchestrator(base_dir=tmp_path / "runs")
+    capsule = orch.run(command=[sys.executable, "-c", "print('hi')"]).capsule_dir
+    assert (capsule / ".seal").is_dir()
+    assert runner.invoke(app, ["validate", str(capsule)]).exit_code == 0
+    return capsule
+
+
+def test_an_unsealed_capsule_still_validates(captured: Path) -> None:
+    assert _force(captured).exit_code == 0
+    assert (captured / "unseal-record.json").is_file()
+    assert _kept_dirs(captured)
+    result = runner.invoke(app, ["validate", str(captured)])
+    assert result.exit_code == 0, result.output
+
+
+def test_an_evidence_bundle_carries_the_record_and_the_old_seal(
+    captured: Path, tmp_path: Path
+) -> None:
+    assert _force(captured).exit_code == 0
+    [kept] = _kept_dirs(captured)
+
+    pem = tmp_path / "signing_key.pem"
+    pem.write_bytes(
+        Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    key = ["--key", str(pem)]
+
+    refused = tmp_path / "refused.zip"
+    result = runner.invoke(
+        app, ["export-evidence", str(captured), *key, "-o", str(refused), "--require-seal"]
+    )
+    assert result.exit_code == 2, result.output
+    assert not refused.exists()
+
+    bundle = tmp_path / "bundle.zip"
+    result = runner.invoke(app, ["export-evidence", str(captured), *key, "-o", str(bundle)])
+    assert result.exit_code == 0, result.output
+    with zipfile.ZipFile(bundle) as archive:
+        names = archive.namelist()
+    assert any(n.endswith("/unseal-record.json") for n in names), names
+    assert any(f"/{kept.name}/manifest.dsse" in n for n in names), names
+    assert not any("/.seal/" in n for n in names), names
+    result = runner.invoke(app, ["verify", str(bundle)])
+    assert result.exit_code == 0, result.output

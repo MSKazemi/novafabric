@@ -6,10 +6,12 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RedactionProof, RunSummary } from '@/lib/api';
+import { api, type CapsuleVerifyResult, type RedactionProof, type RunSummary } from '@/lib/api';
+import CapsuleVerifyPanel from '@/components/dashboard/tabs/seal/CapsuleVerifyPanel';
+import { buildTrustChecks, trustVerdict } from '@/components/dashboard/trust/checks';
 import RunList from '@/components/dashboard/tabs/runs/RunList';
 import SecretScanPanel from '@/components/dashboard/tabs/runs/SecretScanPanel';
-import { SEALED_REDACT_REASON } from '@/components/dashboard/tabs/runs/SealedRedact';
+import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from '@/components/dashboard/tabs/runs/SealedRedact';
 
 const RUN: RunSummary = {
   run_id: 'run-sealed-0001', status: 'success', created_at: '2026-12-01T10:00:00Z',
@@ -91,5 +93,57 @@ describe('the secrets panel', () => {
     await userEvent.click(screen.getByRole('button', { name: /re-scan/i }));
     expect(onRunRedact).toHaveBeenCalled();
     expect(screen.queryByText(SEALED_REDACT_REASON)).not.toBeInTheDocument();
+  });
+});
+
+describe('a capsule whose seal was removed on purpose', () => {
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('has a badge in the run list, and redact says what it acts on', async () => {
+    const onAction = renderList({ ...RUN, unsealed: true });
+    const button = await screen.findByRole('button', { name: 'redact' });
+    expect(screen.getByText('unsealed')).toBeInTheDocument();
+    expect(button).toBeEnabled();
+    expect(button).toHaveAttribute('title', UNSEALED_REDACT_NOTE);
+    await userEvent.click(button);
+    expect(onAction).toHaveBeenCalled();
+  });
+
+  it('is noted in the secrets panel', () => {
+    render(
+      <SecretScanPanel
+        runId={RUN.run_id} capsulePath={RUN.capsule_path} proof={PROOF} loading={false}
+        error={null} unsealed onRunRedact={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: /re-scan/i })).toBeEnabled();
+    expect(screen.getByText(UNSEALED_REDACT_NOTE)).toBeInTheDocument();
+  });
+
+  it('gets a verdict and a badge, not "not sealed"', async () => {
+    const result = {
+      sealed: false, unsealed: true, configured: null,
+      message: 'The seal was removed on purpose; this capsule is not verified.',
+    } as unknown as CapsuleVerifyResult;
+    const verdict = trustVerdict(result, buildTrustChecks(result));
+    expect(verdict.headline).toBe('Unsealed: nothing about this capsule is verified.');
+    expect(verdict.tone).toBe('neutral');
+
+    vi.spyOn(api, 'capsuleVerify').mockResolvedValue(result);
+    render(<CapsuleVerifyPanel runIds={[]} />);
+    await userEvent.type(screen.getByLabelText('Run ID'), 'run-1{Enter}');
+    expect(await screen.findByText('unsealed')).toBeInTheDocument();
+    expect(screen.queryByText(/^Not sealed/)).not.toBeInTheDocument();
+  });
+
+  it('keeps "not sealed" for a capsule that never had a seal', () => {
+    const result = { sealed: false, message: 'm' } as unknown as CapsuleVerifyResult;
+    expect(trustVerdict(result, buildTrustChecks(result)).headline)
+      .toBe('Not sealed: nothing about this capsule is verified.');
   });
 });

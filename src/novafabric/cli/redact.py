@@ -22,6 +22,7 @@ from novafabric._capsule_fs import (
 )
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capsule._unseal import (
+    PartlyUnsealedError,
     UnsealError,
     UnsealEvent,
     unseal_capsule,
@@ -253,6 +254,14 @@ def _unseal(capsule_dir: Path, reason: str) -> UnsealEvent:
     """Remove the seal right before the first write; exit 2 when it cannot be done."""
     try:
         event = unseal_capsule(capsule_dir, reason=reason, command="nova redact")
+    except PartlyUnsealedError as exc:
+        console.print(
+            "[yellow]⊘ UNSEALED, nothing redacted[/yellow]: the seal was removed "
+            f"(kept at {escape(exc.seal_moved_to)}/), then {escape(str(exc))}. Fix "
+            "the cause and run `nova redact` again.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2) from None
     except (UnsealError, OSError) as exc:
         console.print(f"[red]✗[/red] not unsealed: {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from None
@@ -417,6 +426,16 @@ def redact_cmd(
         and not review
         and (clear_unsafe_skips or mark_unsafe_skip)
     )
+    if mark_unsafe_skip and not metadata_only:
+        # A re-scan issues new finding_ids, so no id given now can be in its proof.
+        # Refused here: scanning first would rewrite files (and unseal) for nothing.
+        console.print(
+            f"[red]✗[/red] finding_id {escape(', '.join(mark_unsafe_skip))} not present "
+            "in re-scan proof: a re-scan issues new finding_ids. Mark findings without "
+            "--strategy-override or --review. Nothing was changed.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
 
     if metadata_only:
         if not os.path.lexists(proof_path):
@@ -478,28 +497,6 @@ def redact_cmd(
 
     if prior_unsafe_skips:
         proof["unsafe_skips"] = prior_unsafe_skips
-
-    if mark_unsafe_skip:
-        assert rationale is not None
-        existing_ids = {f["finding_id"] for f in proof["findings"]}
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        for fid in mark_unsafe_skip:
-            if fid not in existing_ids:
-                console.print(
-                    f"[red]✗[/red] finding_id {fid} not present in re-scan proof; "
-                    "run `nova scan-secrets` to inspect new finding_ids."
-                )
-                raise typer.Exit(code=1)
-            rule_id = next(
-                f["rule_id"] for f in proof["findings"] if f["finding_id"] == fid
-            )
-            proof.setdefault("unsafe_skips", []).append({
-                "finding_id": fid,
-                "rule_id": rule_id,
-                "rationale": rationale,
-                "decided_by": "cli",
-                "decided_at": now,
-            })
 
     proof = recompute_chain_hash(proof)
     _write_proof(proof_path, proof)
