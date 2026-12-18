@@ -2480,8 +2480,10 @@ query input is quoted before it reaches the FTS5 MATCH grammar, so `OR`,
 `NEAR`, `-`, `:` match literally. `NOVA_CONTENT_INDEX=off` disables indexing
 at ingest.
 One run is indexed in part when it is over the
-[limits on one run](user-guide.md#environment-variables); the log names it, and
-`--reindex` reports the records left out as skipped.
+[limits on one run](user-guide.md#environment-variables). A search that covers
+such a run says its results are incomplete (`incomplete` and `partly_indexed`
+with `--json`), and `--reindex` names these runs; only `--reindex --all` reads
+them again.
 
 Exit codes: `0` (success, even with no matches), `1` (FTS5 unavailable in
 this Python's SQLite, or runtime error), `2` (usage error / empty query /

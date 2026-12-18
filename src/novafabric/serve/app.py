@@ -1977,6 +1977,7 @@ def create_app(
             SNIPPET_MARKERS,
             ContentIndexUnavailableError,
             ContentSearchError,
+            partly_indexed_runs,
             search_content,
         )
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
@@ -1993,6 +1994,9 @@ def create_app(
                 hits = search_content(
                     conn, q, limit=limit,
                     since=since, until=until, status=status,
+                )
+                partial = partly_indexed_runs(
+                    conn, since=since, until=until, status=status
                 )
             except ContentIndexUnavailableError as exc:
                 return JSONResponse(
@@ -2040,6 +2044,8 @@ def create_app(
             "next_cursor": None,
             "total_approx": len(items),
             "snippet_markers": list(SNIPPET_MARKERS),
+            "incomplete": partial.total > 0,
+            "partly_indexed": partial.as_dict(),
         }
 
     @app.get("/api/runs/search", dependencies=[Depends(verify_token)])

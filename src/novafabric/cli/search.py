@@ -23,7 +23,9 @@ from novafabric.query.content_index import (
     ContentIndexUnavailableError,
     ContentSearchError,
     EmptyQueryError,
+    PartialRuns,
     RunContentHits,
+    partly_indexed_runs,
     reindex,
     search_content,
 )
@@ -50,6 +52,22 @@ def _hits_to_items(hits: list[RunContentHits]) -> list[dict[str, object]]:
         }
         for h in hits
     ]
+
+
+def _partial_runs_text(partial: PartialRuns) -> str:
+    listed = ", ".join(partial.run_ids)
+    more = partial.total - len(partial.run_ids)
+    if more:
+        listed += f" and {more} more"
+    return f"{partial.total} run(s) are only partly indexed: {listed}."
+
+
+def _echo_incomplete(partial: PartialRuns) -> None:
+    if partial.total:
+        typer.echo(
+            f"Results are incomplete: {_partial_runs_text(partial)} "
+            "Text left out of the index is not searched."
+        )
 
 
 def _unreadable_capsule_dir(base: Path) -> str | None:
@@ -159,6 +177,12 @@ def search_cmd(
             )
             for err in stats.errors:
                 typer.echo(f"  warning: {err}", err=True)
+            partial = partly_indexed_runs(conn)
+            if partial.total:
+                typer.echo(
+                    f"{_partial_runs_text(partial)} An indexed run is not read "
+                    "again: after raising a limit, use --reindex --all."
+                )
             return
 
         if text is None or not text.strip():
@@ -178,6 +202,7 @@ def search_cmd(
                 status=status,
                 stream=stream,
             )
+            partial = partly_indexed_runs(conn, since=since, until=until, status=status)
         except ContentIndexUnavailableError as exc:
             typer.echo(f"Error: {exc}", err=True)
             raise typer.Exit(code=1) from exc
@@ -194,6 +219,8 @@ def search_cmd(
                     {
                         "items": _hits_to_items(hits),
                         "snippet_markers": list(SNIPPET_MARKERS),
+                        "incomplete": partial.total > 0,
+                        "partly_indexed": partial.as_dict(),
                     },
                     ensure_ascii=False,
                     indent=2,
@@ -202,7 +229,8 @@ def search_cmd(
             return
 
         if not hits:
-            typer.echo("No matches.")
+            typer.echo("No matches in the indexed text." if partial.total else "No matches.")
+            _echo_incomplete(partial)
             return
         for h in hits:
             meta = " ".join(
@@ -218,5 +246,6 @@ def search_cmd(
             if h.matches_truncated:
                 typer.echo("  … more matches in this run (truncated)")
             typer.echo("")
+        _echo_incomplete(partial)
     finally:
         conn.close()
