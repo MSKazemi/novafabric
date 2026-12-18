@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Offline tests for the proposed release verdict (not the release gate; report-only dry run).
+"""Offline tests for the release verdict and its report-only dry run.
+
+The release gate (tests/test_release_gate.py) enforces the mandatory checks that exist; the
+full decision tested here also blocks on unbuilt checks, authorization and promotion state.
 
 The decision is a pure function over fake GitHub API payloads: no network, no publish.
 Its anchor case is the real v0.109.0 release, where ``CI`` passed on the release commit,
@@ -773,11 +776,11 @@ def test_19e_a_scheduled_run_on_another_branch_is_not_evidence_either() -> None:
     assert decide(ev=ev, waited=TIMEOUT).state == "FAIL"
 
 
-@pytest.mark.parametrize("branch", ["main", TAG])
-def test_19f_the_same_push_run_on_main_or_the_release_tag_does_count(branch: str) -> None:
-    ev = world(POLICY, ci=replace_run("ci", branch=branch))
-    v = decide(ev=ev)
-    assert v.state == "PASS", v.reasons
+def test_19f_the_same_push_run_on_main_counts_and_on_the_release_tag_does_not() -> None:
+    """Evidence must exist before the tag, and a run on the tag starts after it."""
+    assert decide(ev=world(POLICY, ci=replace_run("ci", branch="main"))).state == "PASS"
+    v = decide(ev=world(POLICY, ci=replace_run("ci", branch=TAG)), waited=TIMEOUT)
+    assert v.state == "FAIL" and any("no eligible run" in r for r in v.reasons)
 
 
 def test_20_an_informational_failure_never_blocks_and_never_substitutes() -> None:
@@ -869,7 +872,7 @@ def test_24_the_manifest_classifies_every_check_and_names_owning_issues() -> Non
     assert all(s.on_failure == "BLOCK" for s in unimplemented.values())
 
 
-# ============================ the design stays disconnected ==========================
+# ============================ the full decision stays disconnected ===================
 
 
 def test_25_the_existing_gate_surface_is_unchanged() -> None:
@@ -881,7 +884,7 @@ def test_25_the_existing_gate_surface_is_unchanged() -> None:
 DRY_RUN_WORKFLOW = "release-verdict-dry-run.yml"
 
 
-def test_26_no_publishing_workflow_calls_the_proposed_verdict() -> None:
+def test_26_no_publishing_workflow_calls_the_full_verdict_or_the_dry_run() -> None:
     for wf in sorted((REPO / ".github" / "workflows").glob("*.yml")):
         text = wf.read_text()
         assert "decide_release" not in text, wf.name
@@ -1307,9 +1310,10 @@ def test_30_a_missing_audit_run_says_exactly_how_to_satisfy_it() -> None:
     del ev["npm-audit"]
     reason = decide(ev=ev, waited=1).reasons[0]
     assert reason == (
-        "npm-audit: no eligible run for 9b7b31b9d54a; to satisfy it: dispatch "
-        ".github/workflows/npm-audit.yml on the release tag v0.109.0 or a push/schedule run of "
-        ".github/workflows/npm-audit.yml on exactly this SHA; evidence must be at most 24h old"
+        "npm-audit: no eligible run for 9b7b31b9d54a; to satisfy it, before the tag is pushed: "
+        "`gh workflow run npm-audit.yml --ref main` while 9b7b31b9d54a is its head or a "
+        "push/schedule run of .github/workflows/npm-audit.yml on main on exactly this SHA; "
+        "evidence must be at most 24h old"
     )
 
 
@@ -1318,18 +1322,24 @@ def test_30b_stale_evidence_gets_the_same_instruction() -> None:
     ev = world(POLICY, **{"pip-audit": replace_run("pip-audit", created=old)})
     reason = decide(ev=ev, waited=1).reasons[0]
     assert reason.startswith(
-        "pip-audit: only stale evidence for 9b7b31b9d54a; to satisfy it: dispatch "
+        "pip-audit: only stale evidence for 9b7b31b9d54a; to satisfy it, before the tag "
     )
     assert reason.endswith("evidence must be at most 24h old")
 
 
 def test_30c_a_check_that_cannot_be_dispatched_is_not_told_to_dispatch() -> None:
-    ev = world(POLICY)
+    policy = tuple(
+        dataclasses.replace(s, events=("push",), max_age_s=None) if s.key == "collector-ci" else s
+        for s in POLICY
+    )
+    ev = world(policy)
     del ev["collector-ci"]
-    reason = decide(ev=ev, waited=1).reasons[0]
-    assert "dispatch" not in reason
-    assert "a push run of .github/workflows/collector-ci.yml on exactly this SHA" in reason
-    assert "old" not in reason  # no age bound on this check
+    reason = decide(ev=ev, policy=policy, waited=1).reasons[0]
+    assert "gh workflow run" not in reason
+    assert (
+        "a push run of .github/workflows/collector-ci.yml on main on exactly this SHA" in reason
+    )
+    assert "old" not in reason  # no age bound on this one
 
 
 def test_11g_an_annotated_tags_own_object_id_is_not_the_release_commit() -> None:

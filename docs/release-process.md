@@ -53,10 +53,9 @@ to investigate before tagging.
 ## 1b. Verify the remaining CI gates are green
 
 More blocking gates run in CI on every push. A release must not be tagged while any
-is red on `main` — and since ADR-0316 it cannot be published either: every
-tag-triggered workflow first waits for `ci.yml` on the tagged commit and refuses to
-publish unless it concluded `success` (see step 7). Check the Actions tab, or run
-locally as below:
+is red on `main` — and it cannot be published either: every tag-triggered workflow
+first requires `ci.yml` and the other mandatory release checks on the tagged commit
+(step 7). Check the Actions tab, or run locally as below:
 
 - **`lint`** — `uv lock --check`, `ruff check src tests scripts`, the `nova`
   CLI smoke test (steps 2 and 4), and the dashboard API contract guard
@@ -201,7 +200,7 @@ scan. What it does after the scan depends on the ref it is started on:
 
 - **From a `v*` tag ref cut after this change** (`gh workflow run release-image.yml --ref vX.Y.Z`):
   the full release, identical to the tag push, including the immutable `X.Y.Z` and the `release`
-  environment. A tag up to and including v0.109.0 has no `release-image.yml`; its old
+  environment. It passes the same release gate, so evidence older than 24 hours is refused (step 7). A tag up to and including v0.109.0 has no `release-image.yml`; its old
   `publish-image.yml` is retired (see "Maintainer settings").
 - **From any other ref** (a branch): **scan-only**. The image is built from that commit into the
   job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
@@ -428,30 +427,108 @@ Release tags go only on commits that contain `.github/workflows/release-image.ym
 older release line first takes that workflow onto the branch (cherry-pick it), then is tagged.
 Check before tagging: `git cat-file -e HEAD:.github/workflows/release-image.yml`.
 
+The release gate below adds one more condition: the commit must be on `main`, because its evidence
+comes from runs on `main`. A release of an older line, off `main`, is refused by the gate.
+
+### What the release gate requires (experimental)
+
+*Status: experimental. Covered by offline tests; no tag run has executed it yet.*
+
+The `ci-green` job of `release.yml`, `publish-pypi.yml`, `release-image.yml` and
+`publish-chart.yml` (`.github/workflows/require-green-ci.yml`, `scripts/require_green_ci.py`)
+passes only when each of these checks has evidence on the tagged commit:
+
+| Check | Workflow | Runs on a push to `main` |
+|---|---|---|
+| `ci` | `ci.yml` | every push |
+| `pip-audit` | `pip-audit.yml` | every push |
+| `license-policy` | `license-policy.yml` | every push |
+| `collector-ci` | `collector-ci.yml` | only when its paths change |
+| `npm-audit` | `npm-audit.yml` | only when its paths change |
+| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | only when its paths change |
+
+Evidence is a run that:
+
+- is about the tagged commit, in `MSKazemi/novafabric`, from the workflow above;
+- ran on `main` (a push, a manual run, or a scheduled audit) and **was started before the tag
+  was pushed**;
+- is **at most 24 hours old** when the gate decides, counted from when the run was created
+  (re-running it does not make it younger);
+- completed with every required job `success`.
+
+It fails closed. A missing or stale check, a failed, cancelled or skipped job, an API error or an
+answer that cannot be read all block the release. A run of the same workflow on the tag itself
+never counts as evidence, but a failed one blocks. A run that is still going is waited for, up to
+100 minutes.
+
+#### What the gate does not check
+
+The release verdict is enforced in part only. The first four rows are mandatory checks of the
+policy that the gate skips and names in its log; requiring them now would block every release.
+
+| Not checked | What happens instead | Why it is not checked |
+|---|---|---|
+| Golden-capsule receipt (`golden-capsule`, #225) | The `golden-capsule` job of `ci.yml` must pass, as part of `ci`. The artifact it uploads is not verified. | The offline receipt check is not connected to the gate, and what the artifact must be evidence about (the source commit or the published wheel) is not decided. |
+| Candidate image scan (`oci-candidate-scan`, #218) | `release-image.yml` scans the image in its own publishing job, after the gate and before any release tag. | No workflow produces a scan of the release commit before the tag. |
+| Helm install smoke (`helm-candidate-smoke`, #224) | `publish-chart.yml` runs the Kind lifecycle after the gate and before it pushes the chart. | No workflow produces that run before the tag. |
+| Build integrity (`build-integrity`, #220) | The tests that require pinned build inputs run in `ci`. | No workflow produces build evidence for a release commit. |
+| Owner authorization | The publishing environments can require an approval (see "Maintainer settings"); `release.yml` uses none. | No record ties an approval to a tag, commit and policy version, and who may authorize and where that is stored is not decided. |
+| Promotion state (in progress, published, partial) | Each channel refuses or skips an existing version in its own way (see "When a channel is missing or wrong"). | Nothing records the state across channels. |
+
+Also outside the gate:
+
+- Workflows that are not in the table of required checks, such as CodeQL and Scorecard, are not
+  consulted.
+- A check that passed is not fetched again while the gate waits for another one, and nothing is
+  checked again while a publishing job waits for approval.
+- The gate script is checked out from the tag itself, so it guards against mistakes, not against a
+  commit that edits it.
+
+The wider decision that would block on the first six rows is report-only
+([release verdict design](release-verdict-design.md)).
+
+### Steps
+
 ```bash
 git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yaml \
     integrations/mcp-registry/server.json README.md llms.txt CITATION.cff publiccode.yml
 git commit -m "chore: release vx.y.z"
+git push origin main                  # the commit only, no tag yet
+
+# while that commit is still the head of main:
+gh workflow run collector-ci.yml --ref main
+gh workflow run npm-audit.yml --ref main
+gh workflow run metadata_store_security_gate.yml --ref main
+
+# when every run is green, ask the gate's question before there is a tag:
+GITHUB_TOKEN=$(gh auth token) python3 scripts/require_green_ci.py \
+    --repo MSKazemi/novafabric --sha "$(git rev-parse HEAD)" --pre-tag vx.y.z
+
 git tag vx.y.z
-git push origin main --tags
+git push origin vx.y.z                # within 24 hours of the oldest run
 ```
 
-A tag on a commit whose CI is red, cancelled or missing publishes **nothing**: the
-`ci-green` job in `release.yml`, `publish-pypi.yml`, `release-image.yml` and
-`publish-chart.yml` (`.github/workflows/require-green-ci.yml`) waits up to 100 minutes
-for CI on that exact commit and fails closed otherwise. Fix CI (or re-run it if it was
-cancelled), then re-run the failed tag workflows from the Actions tab — the gate
-re-checks and the publish proceeds.
+Do not push the commit and the tag together: the runs on `main` would not be there before the tag.
+A manual run takes the head of `main`, so hold other merges until the runs have started. The
+`--pre-tag` command prints one line per check, with the command for each missing one, and exits `0`
+only when the gate would accept the commit (`1` when it would not, `2` when it cannot tell).
+
+### If the gate refuses
+
+- **A run on `main` failed for a transient reason, and it was started before the tag:** re-run that
+  run, then re-run the failed tag workflow. This works only while the run is under 24 hours old.
+- **A check has no run started before the tag, or only a stale one:** that tag cannot pass. Release
+  tags are immutable, so fix the cause and cut the next patch version. A release may then be partly
+  published; see "When a channel is missing or wrong" below.
+- **A later job of a tag workflow failed, after the gate passed:** use "Re-run failed jobs", which
+  keeps the passed gate job. "Re-run all jobs" runs the gate again, and after 24 hours it refuses.
+  The gate is not asked again when a job waits for environment approval.
 
 The image job also fails closed on the vulnerability scan: when `release-image.yml` fails in its
 scan step, **no image tag for that version exists** in GHCR or Docker Hub (see §1c, "The image
 gate"). Fix the finding, then cut a new tag; a re-run of the failed tag run rebuilds the image and
 re-scans it, so it only helps if the finding came from the scanner database or a transient error.
 The trivy JSON reports for both platforms are attached to the run as `trivy-report-<sha>`.
-
-GitHub runs push CI only on the head of a push. If the tagged commit was not a head (it was
-pushed together with later commits), it has no CI run: start one with
-`gh workflow run ci.yml --ref vx.y.z`, then re-run the failed tag workflows.
 
 ## 8. GitHub release
 

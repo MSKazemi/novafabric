@@ -8,8 +8,8 @@ update its row here.
 
 Related pages: [Release process](release-process.md) (how a tag becomes a release),
 [Developer guide](developer-guide.md) ("How CI runs the suite": the six-shard `unit` job), and the
-[release verdict design](release-verdict-design.md) (a proposal, not the release gate; a report-only
-dry run works today).
+[release verdict design](release-verdict-design.md) (what the release gate requires and what is
+still report-only).
 
 ## What actually gates what (works today)
 
@@ -42,15 +42,17 @@ dry run works today).
   ([MAINTAINERS](../MAINTAINERS.md)) and GitHub does not let an author approve their own pull request,
   so requiring one approval today would block the maintainer's own changes. Changing this needs an
   [RFC](governance/rfc-process.md).
-- **A release is blocked by exactly one workflow: `ci.yml`.** Every tag-triggered workflow
-  (`release.yml`, `publish-pypi.yml`, `release-image.yml`, `publish-chart.yml`) first calls
-  `require-green-ci.yml`. That job waits for the `ci.yml` run on the tagged commit and fails unless
-  the run concluded `success`. No other workflow is consulted. `scripts/require_green_ci.py`
-  carries a wider release manifest (`RELEASE_POLICY_V1`, covering Collector CI, the audits and the
-  metadata-store gate), but no release workflow calls it: as a gate it is **planned**. A report-only
-  dry run works today: `release-verdict-dry-run.yml`, dispatched from `main` with a tag, prints what
-  that wider verdict says about the tag and blocks nothing. See
-  [release verdict design](release-verdict-design.md).
+- **A release is blocked by six workflows (experimental: no tag run has executed this yet).**
+  Every tag-triggered workflow (`release.yml`, `publish-pypi.yml`, `release-image.yml`,
+  `publish-chart.yml`) first calls `require-green-ci.yml`. That job requires `ci.yml`,
+  `collector-ci.yml`, `pip-audit.yml`, `npm-audit.yml`, `license-policy.yml` and
+  `metadata_store_security_gate.yml` to have passed on the tagged commit, in a run on `main`
+  started before the tag and at most 24 hours old
+  ([release process](release-process.md#what-the-release-gate-requires-experimental)). A
+  manual `release-image.yml` run from a branch publishes nothing and needs `ci.yml` only. The wider
+  verdict (unbuilt checks, owner authorization, promotion state) is still report-only:
+  `release-verdict-dry-run.yml`, dispatched from `main` with a tag, prints it and blocks nothing.
+  See [release verdict design](release-verdict-design.md).
 - **Release tags `v*` are immutable.** The "release tags are immutable" ruleset blocks
   force-pushing, deleting or updating them.
 - **The workflow token defaults to read-only.** The repository default is
@@ -146,7 +148,7 @@ listed are the values after this change.
 | Workflow | Trigger | Jobs | What it gates | Timeout (min) | Permissions | Pinned | Required |
 |---|---|---|---|---|---|---|---|
 | `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration`, `sdk-ts`, `ci-ok` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab, replay oracles and MCP evidence-server conformance, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier, TypeScript SDK (tsc, vitest, OpenAPI type drift, ESM/CJS consumption); `ci-ok` fails unless every other job succeeded or was skipped | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 / 10 / 5 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); `ci-ok` is **required** to merge (see above) |
-| `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build, `--help` smoke tests (blocking) plus the OCB distribution build and smoke test, licence allowlist (blocking, `go-licenses check`) | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
+| `collector-ci.yml` | PR *(paths)*, push *(paths)*, manual | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build, `--help` smoke tests (blocking) plus the OCB distribution build and smoke test, licence allowlist (blocking, `go-licenses check`) | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance`, `inspector-smoke` | MCP conformance vectors, Server Card validation, MCP proxy tests; the evidence server driven by the pinned MCP Inspector CLI with no network (#245) | 10 / 15 | `contents: read` | yes | no |
 | `dashboard.yml` | PR *(paths)*, push *(paths)* | `dashboard` | `packages/nova-dashboard`: type check, unit tests, build | 10 | `contents: read` | yes | no |
@@ -163,7 +165,7 @@ listed are the values after this change.
 | `scorecard.yml` | push, sched (Mon), `branch_protection_rule` | `Scorecard analysis` | Nothing: an OpenSSF Scorecard report, uploaded as SARIF to code scanning | 15 (**added**) | workflow: `contents: read` (**was `read-all`**); job: `security-events: write`, `id-token: write`, `contents: read`, `actions: read` | yes | no |
 | `cla.yml` | `pull_request_target`, `issue_comment` | `cla` | CLA signature status on human pull requests | 5 (**added**) | workflow: `{}`; job: `actions`, `contents`, `pull-requests`, `statuses` write (what the CLA action needs) | yes | no |
 | `release-toolchain.yml` | PR *(paths)*, push *(paths)*, manual | `image-toolchain`, `chart-toolchain`, `image-gate` | Rehearses the image build/sign toolchain and the Helm chart lint/package without publishing, and validates seven chart renders with kubeconform (strict, Kubernetes 1.37.0 schemas); `image-gate` runs the release scan gate, evidence check and promotion on fixtures and two local registries | 30 / 10 / 20 | `contents: read` | yes | no |
-| `require-green-ci.yml` | `workflow_call` | `ci-green` | Waits for `ci.yml` on the tagged SHA and fails unless it succeeded | 110 | `actions: read`, `contents: read` | yes | called by every release workflow |
+| `require-green-ci.yml` | `workflow_call` | `ci-green` | Fails unless every mandatory release check that exists passed on the tagged SHA, on `main`, before the tag, within 24 hours (`ci.yml` only for a run that publishes nothing) | 110 | `actions: read`, `contents: read` | yes | called by every release workflow |
 | `release-verdict-dry-run.yml` | manual (`tag` input) | `verdict` | Nothing; report only. Reads the tag's commit, its `main` ancestry and package version from the API, then the runs and jobs of every implemented check in the wider release manifest on that commit, and prints the verdict with one line per check (also to the job summary). A check still running or without a usable run is reported `PENDING`. Runs only when dispatched from `main`. Exits 0 whatever the verdict; exits 2 when the facts cannot be read | 10 | `actions: read`, `contents: read` | yes | no |
 | `release.yml` | tag `v*` | `ci-green` → `github-release` | Creates the GitHub Release from `docs/releases/<tag>.md` | 5 | workflow `contents: read`; job `contents: write` | yes | release |
 | `publish-pypi.yml` | tag `v*`, manual | `ci-green` → `build` → `publish` | Build, twine check, SBOM, SLSA provenance, PyPI trusted publishing (`pypi` environment) | 10 / 10 | workflow `contents: read`; jobs `id-token: write`, `attestations: write` | yes | release |
@@ -506,7 +508,8 @@ plus unpublished material. The two are kept in step by hand, from the maintainer
 | `tests/docs/test_publishing_jobs_are_repo_guarded.py` | A publishing job that could run outside the public repository |
 | `tests/docs/test_release_workflow_is_idempotent.py` | `release.yml` failing when the release already exists |
 | `tests/docs/test_release_toolchain_matches_publish.py` | The rehearsal drifting from the publish workflows |
-| `tests/test_require_green_ci.py` | The release gate passing anything other than a successful `ci.yml` run |
+| `tests/test_require_green_ci.py` | The CI-only check passing anything other than a successful `ci.yml` run |
+| `tests/test_release_gate.py` | The release gate passing on a missing, stale, late, unreadable or another commit's check |
 | `tests/docs/test_ci_workflow_hardening.py` | Any workflow breaking the [workflow security baseline](#workflow-security-baseline-works-today): a missing or unbounded timeout, an unpinned action, broad workflow permissions, a concurrency group that lets one commit's run cancel another's, a checkout under `pull_request_target`, a Python or Node version that differs from the project's, a cache not keyed on a lockfile, a checkout that keeps the token, untrusted data pasted into a `run:` script, a workflow missing from the matrix |
 | `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
 | `tests/test_check_api_contract.py` | The `lint` job no longer running `scripts/check_api_contract.py` or no longer checking out full history (the guard needs the release tags); the guard itself letting a removal pass without a MAJOR bump or an addition without a bump (#263) |

@@ -1,0 +1,536 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The release gate fails closed on a missing or stale mandatory check (issue #219).
+
+A release may publish only when every mandatory check of ``RELEASE_POLICY_V1`` that exists
+passed on the tagged commit, in a run on ``main`` that was started before the tag was pushed
+and is at most 24 hours old. Everything here runs against a fake GitHub API.
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+REPO = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO / ".github" / "workflows"
+
+_spec = importlib.util.spec_from_file_location(
+    "require_green_ci_gate", REPO / "scripts" / "require_green_ci.py"
+)
+assert _spec and _spec.loader
+gate = importlib.util.module_from_spec(_spec)
+sys.modules["require_green_ci_gate"] = gate
+_spec.loader.exec_module(gate)
+
+CANON = "MSKazemi/novafabric"
+SHA = "a41bc49b9bfffc47e1a8f8cc279e0eb41d01b8aa"
+OTHER_SHA = "f08ed3ce34b6e3e03481e40a7747d4bc16f64a45"
+TAG = "v0.110.0"
+NOW = datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
+TAGGED = NOW - timedelta(minutes=2)
+BEFORE = NOW - timedelta(hours=3)
+
+ENFORCED = (
+    "ci",
+    "collector-ci",
+    "pip-audit",
+    "npm-audit",
+    "license-policy",
+    "metadata-store-security-gate",
+)
+UNIMPLEMENTED = ("golden-capsule", "oci-candidate-scan", "helm-candidate-smoke", "build-integrity")
+
+
+def spec_of(key: str) -> Any:
+    return next(s for s in gate.RELEASE_POLICY_V1 if s.key == key)
+
+
+def iso(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def run(
+    key: str,
+    *,
+    rid: int | None = None,
+    created: datetime = BEFORE,
+    status: str = "completed",
+    conclusion: str | None = "success",
+    branch: str = "main",
+    event: str = "push",
+    sha: str = SHA,
+) -> dict[str, Any]:
+    return {
+        "id": rid if rid is not None else 100 + ENFORCED.index(key),
+        "status": status,
+        "conclusion": conclusion,
+        "created_at": iso(created),
+        "head_sha": sha,
+        "head_branch": branch,
+        "event": event,
+        "path": spec_of(key).workflow_path,
+        "head_repository": {"full_name": CANON},
+        "html_url": "https://example.invalid/run",
+    }
+
+
+class Api:
+    """A fake GitHub API for one tagged commit; ``runs`` and ``jobs`` are edited by tests."""
+
+    def __init__(self) -> None:
+        self.runs: dict[str, list[dict[str, Any]]] = {k: [run(k)] for k in ENFORCED}
+        self.jobs: dict[int, list[dict[str, Any]]] = {}
+        for key in ENFORCED:
+            self.jobs[100 + ENFORCED.index(key)] = self.green_jobs(key)
+        self.tag_runs: list[dict[str, Any]] = [
+            run("ci", rid=900, created=TAGGED, branch=TAG, status="in_progress", conclusion=None)
+        ]
+        self.compare = "ahead"
+        self.version = TAG[1:]
+        self.broken: str | None = None
+        self.seen: list[str] = []
+
+    @staticmethod
+    def green_jobs(key: str) -> list[dict[str, Any]]:
+        return [
+            {"name": n, "status": "completed", "conclusion": "success"}
+            for n in spec_of(key).required_jobs
+        ]
+
+    def __call__(self, path: str) -> dict[str, Any]:
+        self.seen.append(path)
+        if self.broken and self.broken in path:
+            raise OSError(f"HTTP 502 for {self.broken}")
+        if path.endswith(f"/git/ref/tags/{TAG}"):
+            return {"object": {"type": "commit", "sha": SHA}}
+        if "/compare/" in path:
+            return {"status": self.compare}
+        if "/contents/pyproject.toml" in path:
+            text = f'[project]\nversion = "{self.version}"\n'
+            return {"content": base64.b64encode(text.encode()).decode()}
+        if "/actions/workflows/" in path:
+            workflow = path.split("/actions/workflows/")[1].split("/")[0]
+            items = [
+                r
+                for key in ENFORCED
+                if spec_of(key).workflow_path.endswith(f"/{workflow}")
+                for r in self.runs[key]
+            ]
+            return {"total_count": len(items), "workflow_runs": items}
+        if "/actions/runs?" in path:
+            return {"total_count": len(self.tag_runs), "workflow_runs": self.tag_runs}
+        if "/actions/runs/" in path:
+            items = self.jobs.get(int(path.split("/actions/runs/")[1].split("/")[0]), [])
+            return {"total_count": len(items), "jobs": items}
+        raise AssertionError(f"unexpected API call {path}")
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps = 0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.sleeps += 1
+
+
+def gate_on(api: Api, *, clock: Clock | None = None, **over: Any) -> Any:
+    clock = clock or Clock()
+    kwargs: dict[str, Any] = {
+        "timeout": 600,
+        "grace": 60,
+        "interval": 30,
+        "clock": clock,
+        "sleep": clock.sleep,
+        "now": lambda: NOW + timedelta(seconds=clock.now),
+    }
+    kwargs.update(over)
+    return gate.wait_for_release(api, CANON, TAG, SHA, **kwargs)
+
+
+# ============================ controls ===============================================
+
+
+def test_every_mandatory_check_fresh_and_green_before_the_tag_passes() -> None:
+    result = gate_on(Api())
+    assert result.state == "pass", result.message
+    for key in ENFORCED:
+        assert f"{key}: run" in result.message
+
+
+def test_the_gate_says_which_mandatory_checks_it_cannot_enforce_yet() -> None:
+    message = gate_on(Api()).message
+    for key in UNIMPLEMENTED:
+        assert f"{key}: not enforced" in message
+
+
+def test_the_enforced_set_is_every_mandatory_check_that_exists() -> None:
+    assert tuple(s.key for s in gate.enforced_checks(gate.RELEASE_POLICY_V1)) == ENFORCED
+
+
+def test_every_mandatory_check_expires_after_24_hours() -> None:
+    mandatory = [s for s in gate.RELEASE_POLICY_V1 if s.level == "mandatory"]
+    assert [s.max_age_s for s in mandatory] == [24 * 3600] * len(mandatory)
+
+
+# ============================ missing and stale ======================================
+
+
+@pytest.mark.parametrize("key", ENFORCED)
+def test_a_missing_mandatory_check_fails_after_the_grace_not_the_timeout(key: str) -> None:
+    api, clock = Api(), Clock()
+    api.runs[key] = []
+    result = gate_on(api, clock=clock)
+    assert result.state == "fail"
+    assert f"{key}: no eligible run" in result.message
+    assert 60 <= clock.now < 600
+
+
+@pytest.mark.parametrize("key", ENFORCED)
+def test_a_stale_mandatory_check_fails(key: str) -> None:
+    api = Api()
+    api.runs[key] = [run(key, created=NOW - timedelta(hours=25))]
+    result = gate_on(api)
+    assert result.state == "fail"
+    assert f"{key}: only stale evidence" in result.message
+
+
+def test_evidence_exactly_24_hours_old_is_not_yet_stale() -> None:
+    api = Api()
+    api.runs["ci"] = [run("ci", created=NOW - timedelta(hours=24))]
+    assert gate_on(api, grace=0).state == "pass"
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "skipped", "timed_out", None])
+def test_an_unsuccessful_mandatory_check_fails_at_once(conclusion: str | None) -> None:
+    api, clock = Api(), Clock()
+    api.runs["pip-audit"] = [run("pip-audit", conclusion=conclusion)]
+    result = gate_on(api, clock=clock)
+    assert result.state == "fail" and "pip-audit" in result.message
+    assert clock.sleeps == 0
+
+
+# ============================ errors and unreadable answers ==========================
+
+
+@pytest.mark.parametrize(
+    "needle",
+    [
+        "/git/ref/tags/",
+        "/compare/",
+        "/contents/",
+        "/actions/runs?",
+        "ci.yml/runs",
+        "npm-audit.yml",
+        "/actions/runs/100/jobs",
+    ],
+)
+def test_an_api_error_fails(needle: str) -> None:
+    api = Api()
+    api.broken = needle
+    result = gate_on(api)
+    assert result.state == "fail"
+    assert "502" in result.message
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [{}, {"workflow_runs": []}, {"total_count": 5, "workflow_runs": []}, {"message": "nope"}],
+    ids=["empty", "no-total", "truncated", "error-body"],
+)
+def test_an_unreadable_listing_fails(payload: dict[str, Any]) -> None:
+    api = Api()
+    result = gate_on_fetch(api, lambda p: payload if "pip-audit.yml" in p else api(p))
+    assert result.state == "fail" and "pip-audit: evidence unavailable" in result.message
+
+
+def gate_on_fetch(api: Api, fetch: Any) -> Any:
+    clock = Clock()
+    return gate.wait_for_release(
+        fetch,
+        CANON,
+        TAG,
+        SHA,
+        timeout=600,
+        grace=60,
+        interval=30,
+        clock=clock,
+        sleep=clock.sleep,
+        now=lambda: NOW,
+    )
+
+
+def test_a_run_whose_jobs_are_not_listed_fails() -> None:
+    api = Api()
+    api.jobs[100] = []
+    result = gate_on(api)
+    assert result.state == "fail" and "ci:" in result.message
+
+
+# ============================ another commit, another ref, after the tag =============
+
+
+def test_a_run_of_another_commit_does_not_count() -> None:
+    api = Api()
+    api.runs["license-policy"] = [run("license-policy", sha=OTHER_SHA)]
+    result = gate_on(api)
+    assert result.state == "fail" and "different SHA" in result.message
+
+
+@pytest.mark.parametrize(
+    ("branch", "event"),
+    [(TAG, "workflow_dispatch"), (TAG, "push"), ("task/x", "workflow_dispatch")],
+)
+def test_only_a_run_on_main_is_evidence(branch: str, event: str) -> None:
+    api = Api()
+    api.runs["ci"] = [run("ci", branch=branch, event=event)]
+    result = gate_on(api)
+    assert result.state == "fail" and "ci: no eligible run" in result.message
+
+
+def test_a_run_started_after_the_tag_was_pushed_is_not_evidence() -> None:
+    api = Api()
+    api.runs["npm-audit"] = [
+        run("npm-audit", created=TAGGED + timedelta(seconds=30), event="workflow_dispatch")
+    ]
+    result = gate_on(api)
+    assert result.state == "fail"
+    assert "npm-audit: only evidence started after the tag" in result.message
+
+
+def test_a_green_run_started_after_the_tag_does_not_hide_an_earlier_failure() -> None:
+    api = Api()
+    api.runs["pip-audit"] = [
+        run("pip-audit", conclusion="failure"),
+        run("pip-audit", rid=300, created=TAGGED + timedelta(seconds=30)),
+    ]
+    api.jobs[300] = Api.green_jobs("pip-audit")
+    assert gate_on(api).state == "fail"
+
+
+def test_without_a_tag_push_run_the_tag_time_is_unknown_and_it_fails() -> None:
+    api = Api()
+    api.tag_runs = []
+    result = gate_on(api)
+    assert result.state == "fail" and "when v0.110.0 was pushed" in result.message
+
+
+def test_the_earliest_tag_push_run_dates_the_tag() -> None:
+    """A later tag-push run cannot move the deadline forward."""
+    api = Api()
+    api.tag_runs.append(run("ci", rid=901, created=NOW, branch=TAG))
+    api.runs["ci"] = [run("ci", created=NOW - timedelta(minutes=1))]
+    assert gate_on(api).state == "fail"
+
+
+def test_a_failed_run_on_the_tag_itself_still_blocks() -> None:
+    api = Api()
+    api.runs["collector-ci"].append(
+        run("collector-ci", rid=400, created=TAGGED, branch=TAG, conclusion="failure")
+    )
+    api.jobs[400] = [{"name": "Vulnerability Scan", "status": "completed", "conclusion": "failure"}]
+    result = gate_on(api)
+    assert result.state == "fail"
+    assert "on the tag" in result.message and "Vulnerability Scan" in result.message
+
+
+# ============================ waiting ================================================
+
+
+def test_a_run_started_before_the_tag_is_waited_for() -> None:
+    api, clock = Api(), Clock()
+    going = run("ci", status="in_progress", conclusion=None)
+    api.runs["ci"] = [going]
+
+    def finish(seconds: float) -> None:
+        clock.sleep(seconds)
+        if clock.sleeps == 3:
+            api.runs["ci"] = [run("ci")]
+
+    result = gate_on(api, clock=clock, sleep=finish)
+    assert result.state == "pass", result.message
+    assert clock.sleeps == 3
+    # A check that has passed is not asked about again while another is waited for.
+    assert sum("npm-audit.yml" in p for p in api.seen) == 1
+    # Jobs are read only once the run has finished.
+    assert sum("/actions/runs/100/jobs" in p for p in api.seen) == 1
+
+
+def test_a_run_that_never_finishes_fails_at_the_timeout() -> None:
+    api, clock = Api(), Clock()
+    api.runs["ci"] = [run("ci", status="queued", conclusion=None)]
+    result = gate_on(api, clock=clock)
+    assert result.state == "fail" and "gave up after 600s" in result.message
+    assert clock.now >= 600
+
+
+def test_evidence_that_goes_stale_while_waiting_fails() -> None:
+    api = Api()
+    api.runs["pip-audit"] = [run("pip-audit", created=NOW - timedelta(hours=24))]
+    api.runs["ci"] = [run("ci", status="in_progress", conclusion=None)]
+    result = gate_on(api)
+    assert result.state == "fail" and "pip-audit: only stale evidence" in result.message
+
+
+# ============================ identity ===============================================
+
+
+@pytest.mark.parametrize("field", ["compare", "version"])
+def test_a_tag_that_is_not_a_release_of_main_fails(field: str) -> None:
+    api = Api()
+    setattr(api, field, "diverged" if field == "compare" else "0.109.0")
+    assert gate_on(api).state == "fail"
+
+
+@pytest.mark.parametrize("tag", ["v0.110.0-rc1", "v1", "main"])
+def test_only_a_release_tag_can_be_released(tag: str) -> None:
+    api = Api()
+    result = gate.wait_for_release(api, CANON, tag, SHA, timeout=1, grace=0, interval=1)
+    assert result.state == "fail" and "not a release tag" in result.message
+    assert api.seen == []
+
+
+# ============================ command line ===========================================
+
+
+@pytest.fixture
+def cli(monkeypatch: pytest.MonkeyPatch) -> Any:
+    api = Api()
+    monkeypatch.setattr(gate, "_github_fetch", lambda token: api)
+    monkeypatch.setattr(gate, "_utcnow", lambda: NOW)
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.delenv("GITHUB_REF", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    return api
+
+
+def test_on_a_tag_ref_the_cli_runs_the_release_gate(
+    cli: Api, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GITHUB_REF", f"refs/tags/{TAG}")
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "push")
+    assert gate.main(["--repo", CANON, "--sha", SHA]) == 0
+    cli.runs["npm-audit"] = []
+    assert gate.main(["--repo", CANON, "--sha", SHA, "--grace", "0"]) == 1
+    assert "::error title=Release blocked::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ref", ["", "refs/heads/main", "refs/heads/task/x"])
+def test_without_a_tag_ref_nothing_may_publish(
+    cli: Api, ref: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gate, "wait_for_green", lambda *a, **k: pytest.fail("CI-only path ran"))
+    assert gate.main(["--repo", CANON, "--sha", SHA, "--ref", ref]) == 1
+
+
+def test_ci_only_is_for_a_run_that_publishes_nothing(
+    cli: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+
+    def green(fetch: Any, repo: str, sha: str, **kwargs: Any) -> Any:
+        asked.append(sha)
+        return gate.Verdict("pass", "ok")
+
+    monkeypatch.setattr(gate, "wait_for_green", green)
+    args = ["--repo", CANON, "--sha", SHA, "--ci-only", "--ref"]
+    assert gate.main([*args, "refs/heads/task/x"]) == 0
+    assert asked == [SHA]
+    assert gate.main([*args, f"refs/tags/{TAG}"]) == 1  # a tag publishes: never CI only
+    assert asked == [SHA]
+
+
+def test_the_pre_tag_check_needs_no_tag_and_passes_on_complete_evidence(
+    cli: Api, capsys: pytest.CaptureFixture[str]
+) -> None:
+    cli.broken = "/git/ref/tags/"  # the tag does not exist yet
+    assert gate.main(["--repo", CANON, "--sha", SHA, "--pre-tag", TAG]) == 0
+    assert "ready to tag" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["missing", "stale", "running", "off-main"])
+def test_the_pre_tag_check_refuses_until_every_check_is_in(
+    cli: Api, state: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if state == "missing":
+        cli.runs["collector-ci"] = []
+    elif state == "stale":
+        cli.runs["collector-ci"] = [run("collector-ci", created=NOW - timedelta(days=2))]
+    elif state == "running":
+        cli.runs["collector-ci"] = [run("collector-ci", status="queued", conclusion=None)]
+    else:
+        cli.compare = "behind"
+    assert gate.main(["--repo", CANON, "--sha", SHA, "--pre-tag", TAG]) == 1
+    out = capsys.readouterr().out
+    assert "do not tag" in out
+    if state in ("missing", "stale"):
+        assert "gh workflow run collector-ci.yml --ref main" in out
+
+
+@pytest.mark.parametrize("args", [["--pre-tag", "0.110.0"], ["--pre-tag", ""]])
+def test_the_pre_tag_check_exits_2_when_it_cannot_tell(cli: Api, args: list[str]) -> None:
+    assert gate.main(["--repo", CANON, "--sha", SHA, *args]) == 2
+
+
+# ============================ wiring =================================================
+
+
+def _workflow(name: str) -> dict[str, Any]:
+    return dict(yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8")))
+
+
+def _triggers(name: str) -> dict[str, Any]:
+    doc: dict[Any, Any] = _workflow(name)
+    return dict(doc.get("on", doc.get(True)))
+
+
+@pytest.mark.parametrize("key", ENFORCED)
+def test_every_enforced_check_can_be_run_on_main_before_the_tag(key: str) -> None:
+    """A path-filtered workflow without a manual trigger would make some releases impossible."""
+    spec = spec_of(key)
+    assert "workflow_dispatch" in spec.events
+    assert "workflow_dispatch" in _triggers(spec.workflow_path.rsplit("/", 1)[-1])
+
+
+def test_the_reusable_gate_checks_everything_unless_told_nothing_is_published() -> None:
+    declared = _triggers("require-green-ci.yml")["workflow_call"]["inputs"]["publishes"]
+    assert declared == {**declared, "type": "boolean", "default": True}
+    (job,) = _workflow("require-green-ci.yml")["jobs"].values()
+    step = job["steps"][-1]
+    assert step["env"]["PUBLISHES"] == "${{ inputs.publishes }}"
+    assert '[ "$PUBLISHES" = "false" ]' in step["run"]
+
+
+@pytest.mark.parametrize("name", ["release.yml", "publish-pypi.yml", "publish-chart.yml"])
+def test_a_publisher_cannot_ask_for_less_than_the_full_gate(name: str) -> None:
+    assert "with" not in _workflow(name)["jobs"]["ci-green"]
+
+
+def test_only_the_image_scan_from_a_branch_publishes_nothing() -> None:
+    gate_job = _workflow("release-image.yml")["jobs"]["ci-green"]
+    assert gate_job["with"] == {"publishes": "${{ startsWith(github.ref, 'refs/tags/v') }}"}

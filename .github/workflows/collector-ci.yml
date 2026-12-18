@@ -10,6 +10,8 @@ on:
       - "schemas/event-envelope-v1/**"
       - "deploy/**"
       - ".github/workflows/collector-ci.yml"
+  # A release needs a run on the release commit, whatever that commit changed.
+  workflow_dispatch:
   pull_request:
     paths:
       - "collector/**"
