@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import zipfile
 from pathlib import Path
@@ -24,6 +25,8 @@ from novafabric.evidence.bundle import EvidenceBundleBuilder
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 _ISSUER = "https://issuer.example"
+_PAYLOAD_TYPE = "https://novafabric.ai/scitt/evidence-bundle-reference/v0"
+_EARLIER_PAYLOAD_TYPE = "https://novafabric.io/scitt/evidence-bundle-reference/v0"
 
 
 @pytest.fixture(scope="module")
@@ -265,4 +268,51 @@ def test_a_deeply_nested_payload_is_a_scitt_error(built: tuple[Path, LocalSigner
     """The JSON parser raises RecursionError, which is not a ValueError."""
     statement = _signed_with_crit(built, [3], body=b"[" * 200_000 + b"]" * 200_000)
     with pytest.raises(ScittError, match="not JSON"):
+        verify_signed_statement(statement, public_pem=built[1].public_pem)
+
+
+def test_the_payload_type_is_under_the_registered_domain(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    result = verify_signed_statement(statement, public_pem=signer.public_pem)
+    assert result.payload["type"] == STATEMENT_TYPE == _PAYLOAD_TYPE
+
+
+def _with_payload_type(built: tuple[Path, LocalSigner], payload_type: object) -> bytes:
+    """A statement signed by the trusted key, whose payload names *payload_type*."""
+    bundle, signer = built
+    real = _cbor.decode(sign_evidence_bundle(bundle, signer, issuer=_ISSUER, subject="s"))
+    reference = {**json.loads(real.value[2]), "type": payload_type}
+    return _signed_with_crit(built, [3], body=json.dumps(reference).encode())
+
+
+def test_a_statement_signed_with_the_earlier_payload_type_still_verifies(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    bundle, signer = built
+    result = verify_signed_statement(
+        _with_payload_type(built, _EARLIER_PAYLOAD_TYPE),
+        public_pem=signer.public_pem,
+        bundle_path=bundle,
+    )
+    assert result.payload["type"] == _EARLIER_PAYLOAD_TYPE
+
+
+@pytest.mark.parametrize(
+    "payload_type",
+    [
+        "https://novafabric.ai/scitt/evidence-bundle-reference/v1",
+        "http://novafabric.ai/scitt/evidence-bundle-reference/v0",
+        [_PAYLOAD_TYPE],
+        None,
+    ],
+    ids=["later-version", "other-scheme", "list", "null"],
+)
+def test_any_other_payload_type_is_refused(
+    built: tuple[Path, LocalSigner], payload_type: object
+) -> None:
+    statement = _with_payload_type(built, payload_type)
+    with pytest.raises(ScittError, match="not an Evidence Bundle reference"):
         verify_signed_statement(statement, public_pem=built[1].public_pem)

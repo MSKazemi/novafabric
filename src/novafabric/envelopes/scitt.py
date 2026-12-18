@@ -35,7 +35,10 @@ from novafabric.evidence.bundle_verify import (
 from novafabric.evidence.signing import verify_with_pem
 
 #: ``type`` of the JSON payload.
-STATEMENT_TYPE = "https://novafabric.io/scitt/evidence-bundle-reference/v0"
+STATEMENT_TYPE = "https://novafabric.ai/scitt/evidence-bundle-reference/v0"
+#: ``type`` signed by v0.111.0 and the releases after it that wrote the ``.io`` spelling.
+#: Accepted by verification so those statements keep verifying; never written.
+EARLIER_STATEMENT_TYPE = "https://novafabric.io/scitt/evidence-bundle-reference/v0"
 #: COSE ``content type`` (header 3) of that payload.
 CONTENT_TYPE = "application/vnd.novafabric.evidence-bundle-reference+json"
 
@@ -243,7 +246,10 @@ def verify_signed_statement(
         reference = json.loads(payload)
     except (ValueError, RecursionError) as exc:  # deep nesting is not a ValueError
         raise ScittError("the payload is not JSON") from exc
-    if not isinstance(reference, dict) or reference.get("type") != STATEMENT_TYPE:
+    if not isinstance(reference, dict) or reference.get("type") not in (
+        STATEMENT_TYPE,
+        EARLIER_STATEMENT_TYPE,
+    ):
         raise ScittError("the payload is not an Evidence Bundle reference")
     if bundle_path is not None:
         digest, outcome = _check_bundle(Path(bundle_path))
