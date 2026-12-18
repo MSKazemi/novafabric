@@ -41,15 +41,23 @@ project has also published advisories that affect leaf node listeners with per-u
 [GHSA-r9gv-x84w-62mr](https://github.com/nats-io/nats-server/security/advisories/GHSA-r9gv-x84w-62mr);
 read 2026-12-14). Check the list again before you install.
 
-**The upgrade does not close one route to a misleading acknowledgement, on every version.** A
-publisher names its own reply subject, and the hub sends the stream's genuine acknowledgement
-there. A leaf node can therefore publish its own event with another node's reply subject, and
-that node receives an acknowledgement naming `NOVA_EVIDENCE` and `nova-hub` for an event that
-is not its own. If it arrives while the other forwarder is waiting, and that node's own event
-was not stored, the forwarder deletes an event the hub does not have. The other node has to
-learn or guess the pending reply subject; do not rely on that being hard (the Go client draws
-it from a non-cryptographic generator, and leaf nodes can see each other's acknowledgements).
-It takes a leaf certificate, or a node's local password. This config does not prevent it.
+**The forwarder counts only the acknowledgement of its own publish.** A publisher names its own
+reply subject, and the hub sends the stream's genuine acknowledgement there, on every version
+of nats-server. So a leaf node can publish its own event with another node's reply subject,
+and that node receives an acknowledgement naming `NOVA_EVIDENCE` and `nova-hub` for an event
+that is not its own. The spool forwarder therefore waits for each publish on a reply subject of
+its own: its inbox followed by 128 bits drawn from a cryptographic generator for that publish
+only. Only a message on exactly that subject counts. Anything else on the inbox, however many
+messages, is ignored: at worst the publish waits until its 5 s deadline, fails, and the event
+stays in the spool. What other leaf nodes can see does not give the subject away: the hub tells
+them the forwarder's inbox (a wildcard subscription, never a single reply subject), and they
+can see the acknowledgements it has already received.
+
+What this closes: another node (whoever holds a leaf certificate, or another node's local
+password) having the hub's acknowledgement of its own publish count for this node's pending
+event. What remains: root on the node, and whoever holds the node's own leaf password or key
+(§2c), can read the forwarder's traffic and forge an acknowledgement. Forwarders from earlier
+releases still accept such an acknowledgement: upgrade the forwarder on every node.
 
 ---
 
@@ -180,7 +188,8 @@ other copy. Do not use `--discard old` or `--storage memory` for the same reason
 Leaf nodes are in a separate NATS account from the stream and the operator. Only the
 evidence subject crosses from that account into the operator's, so a node cannot read the
 stream or call the JetStream API. A node can receive other nodes' acknowledgements (stream
-name and sequence number), and can have its own sent to another node's reply subject (§1).
+name and sequence number), and can have its own sent to another node's reply subject, which
+the forwarder ignores unless it is the reply subject of the publish it is waiting on (§1).
 
 **NovaFabric's own NATS clients cannot use the client port.** The collector forwarder and
 the Python consumers take a URL only, with no option for an NKey or a client certificate. (A
@@ -296,9 +305,11 @@ holds events that were **not** sent (see §2e): do not clear it with the directo
   outage, **new events are dropped**, with a logged warning; the spooled ones are kept.
 - An event near 1 MiB exceeds the NATS payload limit once headers are added. It is never
   acknowledged, so the forwarder stops at it and keeps the spool.
-- Not covered: loss of the node's or the hub's disk, a forged acknowledgement from root on the
-  node or from whoever holds its leaf password or key, and another node having the hub send its
-  genuine acknowledgement to this node's pending publish (§1).
+- Each publish waits on a reply subject of its own, with 128 random bits, and counts only the
+  acknowledgement that arrives there: an acknowledgement another node has the hub send to this
+  node's inbox does not delete an event (§1).
+- Not covered: loss of the node's or the hub's disk, and a forged acknowledgement from root on
+  the node or from whoever holds its leaf password or key.
 
 ### 2f. Upgrading from the earlier open config
 
