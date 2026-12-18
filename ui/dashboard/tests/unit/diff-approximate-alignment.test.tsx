@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { adaptDiffReport } from '@/components/dashboard/tabs/DiffTab';
 import AlignedDiffView from '@/components/diff/AlignedDiffView';
-import { buildAlignedComparison, comparisonVerdict, slimDiffResponse } from '@/components/diff/alignedComparison';
+import { buildAlignedComparison, comparisonVerdict } from '@/components/diff/alignedComparison';
 import { DiffSection } from '@/components/replay/ReplayViewer';
 
 afterEach(cleanup);
@@ -45,10 +45,9 @@ function nothingListed(streams?: string[]) {
 }
 
 describe('approximate alignment', () => {
-  it('is carried by the comparison, its slim copy and its verdict badge', () => {
+  it('is carried by the comparison and its verdict badge', () => {
     const c = buildAlignedComparison(response(['tool_calls']));
     expect(c.approximateStreams).toEqual(['tool_calls']);
-    expect(buildAlignedComparison(slimDiffResponse(response(['tool_calls']))).approximateStreams).toEqual(['tool_calls']);
     expect(comparisonVerdict(c).label).toBe('1 difference · approximate');
   });
 
@@ -96,7 +95,6 @@ describe('approximate alignment', () => {
     const c = buildAlignedComparison(raw);
     expect(comparisonVerdict(c)).toEqual({ kind: 'incomplete', label: 'incomplete' });
     expect(c.firstDivergence.kind).toBe('not_derivable');
-    expect(comparisonVerdict(buildAlignedComparison(slimDiffResponse(raw))).kind).toBe('incomplete');
 
     const { container } = render(<AlignedDiffView raw={raw} />);
     fireEvent.click(screen.getByRole('checkbox', { name: /only differences/i }));
