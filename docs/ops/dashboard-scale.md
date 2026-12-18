@@ -112,6 +112,9 @@ A [shared server](../api-reference.md#long-runs-paging-and-the-comparison-limits
 server has no limit unless one is set. To compare long agent runs on a shared server, raise the
 byte limit and size its memory from this table.
 
+A shared server also limits the values, nesting depth and manifest size it parses
+([the limits and how to set them](../api-reference.md#long-runs-paging-and-the-comparison-limits)).
+
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records
 and 78 MB with these small records, so the shared-server default refuses it and `nova diff`
 compares it. With

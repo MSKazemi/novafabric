@@ -4,7 +4,8 @@ import hashlib
 import json
 import os
 import stat
-from collections.abc import Iterator
+import sys
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,13 @@ from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
 from novafabric.diff._report import DiffReport
+from novafabric.diff._shape import (
+    YAML_VALUE_WEIGHT,
+    TooDeepError,
+    TooManyValuesError,
+    scan_json_line,
+    scan_yaml,
+)
 from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_response_view
 
 
@@ -64,25 +72,36 @@ _READ_CHUNK = 1 << 20
 
 @dataclass(frozen=True)
 class ReadLimits:
-    """The most one comparison may read from the two runs' record files together."""
+    """The most one comparison may read and parse of two runs."""
 
     #: Lines of ``model-calls.jsonl`` and ``tool-calls.jsonl`` that hold something.
-    max_records: int
+    max_records: int = sys.maxsize
     #: Bytes of those files.
-    max_bytes: int
+    max_bytes: int = sys.maxsize
+    #: Values parsed from those files and the two manifests (:mod:`._shape`).
+    max_values: int = sys.maxsize
+    #: Levels of nesting in any of them.
+    max_depth: int = sys.maxsize
+    #: Bytes of each ``capsule.yaml`` and ``env.lock``.
+    max_manifest_bytes: int = sys.maxsize
+
+
+Measure = Literal["records", "bytes", "values", "depth", "manifest_bytes"]
 
 
 class ComparisonTooLargeError(Exception):
-    """The record files of two runs exceed a :class:`ReadLimits`."""
+    """What two runs hold exceeds a :class:`ReadLimits`."""
 
     def __init__(
-        self, measure: Literal["records", "bytes"], limit: int, found: int | None = None
+        self, measure: Measure, limit: int, found: int | None = None, file: str | None = None
     ) -> None:
-        super().__init__(f"the comparison reads more than {limit} {measure}")
+        super().__init__(f"the comparison exceeds the {measure} limit of {limit}")
         self.measure = measure
         self.limit = limit
         #: The size of the two runs, when it was established before reading stopped.
         self.found = found
+        #: The manifest file, for ``manifest_bytes``.
+        self.file = file
 
 
 @contextmanager
@@ -172,12 +191,15 @@ def check_read_limits(capsule_a: Path, capsule_b: Path, limits: ReadLimits) -> N
 
 
 class _ReadBudget:
-    """What one comparison may still read from the record files."""
+    """What one comparison may still read and parse."""
 
     def __init__(self, limits: ReadLimits) -> None:
         self._limits = limits
         self._bytes_left = limits.max_bytes
         self._records_left = limits.max_records
+        self._values_left = limits.max_values
+        #: Scanning costs time, so it is skipped when there is nothing to hold it to.
+        self._scans = min(limits.max_values, limits.max_depth) < sys.maxsize
 
     def read(self, path: Path) -> bytes:
         """The file's bytes (empty when it is absent), never more than is left."""
@@ -197,6 +219,53 @@ class _ReadBudget:
         self._records_left -= count
         if self._records_left < 0:
             raise ComparisonTooLargeError("records", self._limits.max_records)
+
+    def check_line(self, line: bytes) -> None:
+        """Count a record line's values, before it is parsed."""
+        if not self._scans:
+            return
+        try:
+            self._values_left -= scan_json_line(line, self._values_left, self._limits.max_depth)
+        except TooManyValuesError:
+            raise ComparisonTooLargeError("values", self._limits.max_values) from None
+        except TooDeepError:
+            raise ComparisonTooLargeError("depth", self._limits.max_depth) from None
+
+    def read_manifest(self, capsule: Path, name: str) -> bytes:
+        """``capsule.yaml`` or ``env.lock``, within its size and value limits.
+
+        Raises:
+            FileNotFoundError: there is no such file.
+            CapsuleEntryError: it is a link or not a regular file.
+            ComparisonTooLargeError: it is over a limit; nothing was built from it.
+        """
+        most = self._limits.max_manifest_bytes
+        with open_capsule_file(capsule, name, operation="nova diff") as handle:
+            data = handle.read(-1 if most == sys.maxsize else most + 1)
+        if len(data) > most:
+            raise ComparisonTooLargeError("manifest_bytes", most, file=name)
+        if self._scans:
+            self._check_manifest(data)
+        return data
+
+    def _check_manifest(self, data: bytes) -> None:
+        try:
+            text = data.decode("utf-8")
+            values = scan_yaml(
+                text, self._values_left // YAML_VALUE_WEIGHT, self._limits.max_depth
+            )
+        except (UnicodeDecodeError, yaml.YAMLError):
+            return  # not parsable: the caller reads it and says what is wrong
+        except TooManyValuesError:
+            raise ComparisonTooLargeError("values", self._limits.max_values) from None
+        except TooDeepError:
+            raise ComparisonTooLargeError("depth", self._limits.max_depth) from None
+        self._values_left -= values * YAML_VALUE_WEIGHT
+
+
+def manifest_reader(limits: ReadLimits) -> Callable[[Path, str], bytes]:
+    """A reader of one run's manifest that holds it to *limits*."""
+    return _ReadBudget(limits).read_manifest
 
 
 def _read_jsonl(
@@ -232,14 +301,20 @@ def _read_jsonl(
     else:
         data = budget.read(path)
     lines = data.splitlines()
+    del data  # the lines are copies: the file is not also kept whole
     if budget is not None:
         budget.take_records(sum(1 for raw in lines if raw.strip()))
-    for raw in lines:
+    for index, raw in enumerate(lines):
+        lines[index] = b""  # released once parsed, so both are not held at once
         if not raw.strip():
             continue
+        if budget is not None:
+            budget.check_line(raw)
         try:
             record = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
+            # Not UTF-8, not JSON, a number too long to convert, or nested too
+            # deeply to parse: unreadable, like any other.
             skipped += 1
             continue
         if isinstance(record, dict):
@@ -309,7 +384,7 @@ def _output_files(capsule: Path) -> dict[str, Path]:
     return found
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
+def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     """A capsule YAML file as a mapping; ``{}`` when it is absent or empty.
 
     Raises:
@@ -317,7 +392,11 @@ def _load_yaml(path: Path) -> dict[str, Any]:
             not YAML, or its top level is not a mapping.
     """
     try:
-        text = read_capsule_file(path.parent, path.name, operation="nova diff").decode("utf-8")
+        if budget is None:
+            raw = read_capsule_file(path.parent, path.name, operation="nova diff")
+        else:
+            raw = budget.read_manifest(path.parent, path.name)
+        text = raw.decode("utf-8")
     except FileNotFoundError:
         return {}
     except CapsuleEntryError as exc:
@@ -328,6 +407,8 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
     try:
         data = yaml.safe_load(text)
+    except RecursionError as exc:
+        raise CapsuleFileError(path, "nests too deeply to parse") from exc
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
@@ -493,25 +574,25 @@ class DiffEngine:
     ) -> DiffReport:
         """Structural diff of two capsules.
 
-        *limits* bounds what is read from the two runs' record files; without
-        it, as for ``nova diff``, there is no bound.
+        *limits* bounds what is read and parsed of the two runs; without it, as
+        for ``nova diff``, there is no bound.
 
         Raises:
-            ComparisonTooLargeError: the record files exceed *limits*.
+            ComparisonTooLargeError: the two runs exceed *limits*.
             CapsuleFileError: a record stream, an ``outputs/`` entry,
                 ``capsule.yaml`` or ``env.lock`` exists but cannot be read, or
                 one of the last two is malformed, so the capsules cannot be
                 compared.
         """
-        manifest_a = _load_yaml(capsule_a / "capsule.yaml")
-        manifest_b = _load_yaml(capsule_b / "capsule.yaml")
+        budget = None if limits is None else _ReadBudget(limits)
+        manifest_a = _load_yaml(capsule_a / "capsule.yaml", budget)
+        manifest_b = _load_yaml(capsule_b / "capsule.yaml", budget)
         run_a_id = manifest_a.get("run_id", str(capsule_a))
         run_b_id = manifest_b.get("run_id", str(capsule_b))
 
         report = DiffReport(run_a_id=run_a_id, run_b_id=run_b_id)
 
-        budget = None if limits is None else _ReadBudget(limits)
-        self._diff_env(capsule_a, capsule_b, report)
+        self._diff_env(capsule_a, capsule_b, report, budget)
         model_calls = self._diff_model_calls(capsule_a, capsule_b, report, budget)
         tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
         self._diff_outputs(capsule_a, capsule_b, report)
@@ -520,9 +601,11 @@ class DiffEngine:
 
         return report
 
-    def _diff_env(self, capsule_a: Path, capsule_b: Path, report: DiffReport) -> None:
-        env_a = _load_yaml(capsule_a / "env.lock")
-        env_b = _load_yaml(capsule_b / "env.lock")
+    def _diff_env(
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
+    ) -> None:
+        env_a = _load_yaml(capsule_a / "env.lock", budget)
+        env_b = _load_yaml(capsule_b / "env.lock", budget)
         # Equal documents establish "no environment change" whatever their shape.
         if env_a == env_b:
             return
