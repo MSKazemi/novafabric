@@ -7,7 +7,8 @@ section: Changed
   4 MiB and 125,000 values. Model calls, tool calls and trace share the room. Record files are now
   read a line at a time, which lowers the memory indexing uses.
 - **The runs list reads a `capsule.yaml` of up to 4 MiB** (`NOVA_INDEX_MAX_MANIFEST_KB`). A larger
-  run is listed with status `unreadable`, under its directory name.
+  run is listed with status `unreadable`, under its directory name. A `capsule.yaml` close to 4 MiB
+  is slow to index: about 12 seconds and 193 MB of peak memory, measured once on a laptop.
 - **A content search says when its results are incomplete** (experimental): if a run it covers is only
   partly indexed, or holds a record searchable only up to the 64 KiB document limit, `nova search`
   and `GET /api/runs/search?scope=content|all` say so and name the run.
