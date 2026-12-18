@@ -1,0 +1,1 @@
+import{i as e}from"./freshness.Bh7HbYJ0.js";function t(t,n=Date.now()){return`Stale — last update ${t==null?`at an unknown time`:e(n-t*1e3,n)}. The collector may have stopped; these values are from that update.`}export{t};
