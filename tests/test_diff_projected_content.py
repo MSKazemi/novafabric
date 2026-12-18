@@ -19,6 +19,9 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from novafabric.capture._content_policy import resolve_run_content_policy
+from novafabric.capture._content_projection import apply_content_policy
+from novafabric.capture.content_digest import load_or_create_digest_key
 from novafabric.cli.main import app
 from novafabric.diff import DiffEngine
 from novafabric.diff._engine import (
@@ -171,4 +174,30 @@ def test_a_withheld_flag_over_present_content_is_not_comparable_with_a_withheld_
     withheld["gen_ai.request.messages"] = withheld["gen_ai.response.choices"] = []
     b = _capsule(tmp_path / "b", withheld)
     report = DiffEngine().compare(a, b)
-    assert report.has_changes or report.content_not_comparable_count, "never unchanged"
+    (pair,) = report.model_call_pairs
+    assert pair["content_not_comparable"] == NOT_COMPARABLE_ONE_SIDE, pair
+    assert pair["changed"] is False and pair["content_changed"] is False
+    assert report.content_not_comparable_count == 1 and not report.has_changes
+
+
+def test_a_withheld_field_that_varies_per_run_reads_as_changed(tmp_path: Path) -> None:
+    """Intended: the commitment covers raw values, so a field that differs on every
+    run (a clock reading, a request id) makes otherwise equal calls diff as changed.
+    Never the reverse: a difference in a withheld field is never read as unchanged."""
+    key_dir = tmp_path / "keyhome"
+    load_or_create_digest_key(key_dir)
+    policy = resolve_run_content_policy(preview=True, level="standard", key_dir=key_dir)
+
+    def projected(created: int) -> dict[str, Any]:
+        record = _call("same reply", {})
+        del record["extensions"][EXT]
+        record["extensions"]["io.novafabric.example_response_meta"] = {"created": created}
+        out, omitted = apply_content_policy(record, policy)
+        assert omitted is None
+        return out
+
+    first, again, later = projected(1), projected(1), projected(2)
+    block = later["extensions"][EXT]
+    assert "extensions.io.novafabric.example_response_meta" in block["withheld"]
+    assert compare_content_digests(first, again) == (False, None)
+    assert compare_content_digests(first, later) == (True, None)

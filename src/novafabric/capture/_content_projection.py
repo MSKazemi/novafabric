@@ -91,6 +91,7 @@ CONTENT_EXT: Final[str] = "io.novafabric.content"
 PROJECTION_VERSION: Final[int] = 1
 
 MESSAGE_DOMAIN: Final[str] = "native.model_call.message.v1"
+#: A choice is committed as ``{"index", "finish_reason", "message"}``, as recorded.
 CHOICE_DOMAIN: Final[str] = "native.model_call.choice.v1"
 TOOL_ARGUMENTS_DOMAIN: Final[str] = "native.model_call.tool_call.arguments.v1"
 #: Commitment over every other withheld field: a mapping of field name to its value.
@@ -288,7 +289,10 @@ def _choice_summary(choice: Any, commit: Callable[[Any, str], str] | None) -> di
         "chars": _chars(message),
     }
     if commit is not None:
-        summary["digest"] = commit(message, CHOICE_DOMAIN)
+        # The index and finish reason are part of the reply: a run that stopped on
+        # "length" instead of "stop" with the same text did not reply the same.
+        committed = {"index": index, "finish_reason": get("finish_reason"), "message": message}
+        summary["digest"] = commit(committed, CHOICE_DOMAIN)
     calls = message.get("tool_calls") if isinstance(message, dict) else None
     if isinstance(calls, list) and calls:
         summary["tool_calls"] = [_tool_call_summary(c, commit) for c in calls[:MAX_TOOL_CALLS]]

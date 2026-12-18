@@ -100,7 +100,7 @@ def _messages(prompt: str = PROMPT) -> list[dict[str, Any]]:
     ]
 
 
-def _completion(model: str, reply: str = REPLY) -> dict[str, Any]:
+def _completion(model: str, reply: str = REPLY, finish_reason: str = "stop") -> dict[str, Any]:
     if model == "gpt-4o-tools":
         message: dict[str, Any] = {"role": "assistant", "content": None, "tool_calls": [{
             "id": "call_1", "type": "function",
@@ -108,7 +108,7 @@ def _completion(model: str, reply: str = REPLY) -> dict[str, Any]:
         }]}
         finish = "tool_calls"
     else:
-        message, finish = {"role": "assistant", "content": reply}, "stop"
+        message, finish = {"role": "assistant", "content": reply}, finish_reason
     return {
         "id": "chatcmpl-proj", "object": "chat.completion", "created": 1, "model": model,
         "choices": [{"index": 0, "message": message, "finish_reason": finish}],
@@ -122,6 +122,7 @@ class _Server:
 
     reply: str = REPLY
     error_detail: str = ERROR_DETAIL
+    finish_reason: str = "stop"
     requests: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -131,7 +132,7 @@ class _Server:
         model = json.loads(request.content)["model"]
         if model == "gpt-4o-fail":
             return httpx.Response(400, json={"error": {"message": self.error_detail, "type": "bad"}})
-        return httpx.Response(200, json=_completion(model, self.reply))
+        return httpx.Response(200, json=_completion(model, self.reply, self.finish_reason))
 
 
 def _client(server: _Server) -> Any:
@@ -270,7 +271,7 @@ def _masked(record: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _blob_free(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _masked_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [_masked(r) for r in records]
 
 
@@ -293,7 +294,7 @@ def test_legacy_policy_records_exactly_what_no_policy_records(tmp_path: Path) ->
     resolved = _run(tmp_path, "resolved", resolve_run_content_policy())
     assert len(baseline.records()) == 2 * SDK_CALLS
     for run in (explicit, resolved):
-        assert _blob_free(run.records()) == _blob_free(baseline.records())
+        assert _masked_records(run.records()) == _masked_records(baseline.records())
         assert _stream_bytes(run) == _stream_bytes(baseline)
         assert _files(run.capsule).keys() == _files(baseline.capsule).keys()
         assert not run.writer.content_omission_counts()
@@ -795,6 +796,20 @@ def test_diff_sees_runs_that_differ_only_in_stop_sequences(
     reply_a, reply_b = first.logical()[0], other.logical()[0]
     assert reply_a["extensions"][CONTENT_EXT]["messages"] == (
         reply_b["extensions"][CONTENT_EXT]["messages"]), "the messages are the same"
+    assert [p["changed"] for p in _pairs(first, other)] == [True, False, False]
+    assert _gate(first, other) == 1
+
+
+def test_diff_sees_runs_that_differ_only_in_a_finish_reason(
+    tmp_path: Path, key_dir: Path
+) -> None:
+    policy = _policy(key_dir, "standard")
+    first = _run(tmp_path, "a", policy)
+    other = _run(tmp_path, "b", policy, server=_Server(finish_reason="length"))
+    reply_a, reply_b = first.logical()[0], other.logical()[0]
+    assert reply_a["extensions"][CONTENT_EXT]["messages"] == (
+        reply_b["extensions"][CONTENT_EXT]["messages"]), "the messages are the same"
+    assert reply_b["gen_ai.response.finish_reasons"] == ["length"]
     assert [p["changed"] for p in _pairs(first, other)] == [True, False, False]
     assert _gate(first, other) == 1
 
