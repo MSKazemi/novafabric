@@ -62,6 +62,10 @@ unfamiliar ZIP name encodings.
   [Get the page and check it](#get-the-page-and-check-it)). The page is not signed.
 - **The bundle is hostile input.** The page parses it in memory with size bounds, writes
   untrusted strings as text only, and has no network access to leak the bundle through.
+  Tests feed it archives that declare more than it will hold, lie about a member's size,
+  overlap or repeat members, carry damaged bytes or ZIP64 markers, or are cut short; none may
+  answer PASSED. They run under Node, not in a browser, and measure no memory use: the bound
+  is the page's size checks.
 - **Trust comes only from the key you supply.** A key that cannot be read stops verification;
   it is never dropped in favour of the bundle's own key. No time is trusted and revocation is
   not checked, so a stolen signing key still produces PASSED.
