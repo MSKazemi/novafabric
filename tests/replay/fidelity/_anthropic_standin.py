@@ -9,11 +9,13 @@ and the replay dispatcher, so it sees exactly the requests that reach the stand-
   counted by the harness as model hits, like the fake OpenAI transport's;
 - ``FIDELITY_ANTHROPIC_LOG``: ``<phase> loaded`` when the stand-in module is imported. An empty hit
   log reads as "no live call" only beside this line: it shows the oracle was in place in that phase;
-- ``reach_transport(**kwargs)``: a request that goes straight to the stand-in transport, which a
-  replay dispatcher that replaced ``Messages.create`` cannot serve. Only the workload's controls use it.
+- ``reach_transport(**kwargs)``: a request that goes below the replaced ``Messages.create``, which a
+  replay dispatcher cannot serve. It exchanges bytes with a listener on 127.0.0.1 first, so it leaves
+  the SDK as a real request would. Only the workload's controls use it.
 
 Both files are written through libc, as the workload's own oracle logs are, so the engine's file
-observer does not count them as effects of the workload. Not an observation of any real SDK or socket.
+observer does not count them as effects of the workload. Not an observation of any real SDK or of
+any network beyond loopback.
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ _ORACLE = '''
 
 # ---- fidelity harness oracle (appended by tests/replay/fidelity/_anthropic_standin.py) ----
 import ctypes as _ctypes
+import socket
 
 _libc = _ctypes.CDLL(None, use_errno=True)
 _libc.fopen.restype = _ctypes.c_void_p
@@ -61,7 +64,19 @@ Messages.create = _logged_create
 
 
 def reach_transport(**kwargs):
-    """A request below the hook / dispatcher: straight to the stand-in transport."""
+    """A request below the hook / dispatcher that leaves the SDK: a real loopback exchange.
+
+    A call with no I/O is part of the workload, not a model request, and nothing could observe
+    it. The bytes go to a listener on 127.0.0.1 opened here; the reply is the stand-in's.
+    """
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        with socket.create_connection(server.getsockname(), timeout=5) as client:
+            peer = server.accept()[0]
+            with peer:
+                client.sendall(b"POST /v1/messages")
+                peer.recv(64)
     return _logged_create(Messages(), **kwargs)
 '''
 
