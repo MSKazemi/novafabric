@@ -12,10 +12,6 @@ checks look for every canary, its base64 form and its plain SHA-256 in every
 file under the capsule, in what spool re-emission would send, in every log
 record and on stdout/stderr. Positive controls show the same canaries in a
 legacy or full capsule, so an absence is not vacuous.
-
-Residual scope, not covered here: files the workload writes itself, its stdout,
-and other capture paths (other SDKs, tool records, OTLP ingest); this module
-claims nothing about them.
 """
 
 from __future__ import annotations
@@ -33,6 +29,7 @@ from typing import Any
 
 import jsonschema
 import pytest
+from typer.testing import CliRunner
 
 from novafabric.capture import _content_projection
 from novafabric.capture._content_policy import (
@@ -62,7 +59,9 @@ from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks import install_all, uninstall_all
 from novafabric.capture.record_roles import LOGICAL_CALL_ID_EXT, RECORD_ROLE_EXT
 from novafabric.capture.spool_sink import emit_call_events_from_capsule
+from novafabric.cli.main import app
 from novafabric.diff import DiffEngine
+from novafabric.diff._engine import NOT_COMPARABLE_UNAVAILABLE
 from novafabric.replay._servability import is_servable
 
 httpx = pytest.importorskip("httpx")
@@ -122,6 +121,7 @@ class _Server:
     """The model endpoint: counts requests, independently of what capture records."""
 
     reply: str = REPLY
+    error_detail: str = ERROR_DETAIL
     requests: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -130,7 +130,7 @@ class _Server:
             self.requests += 1
         model = json.loads(request.content)["model"]
         if model == "gpt-4o-fail":
-            return httpx.Response(400, json={"error": {"message": ERROR_DETAIL, "type": "bad"}})
+            return httpx.Response(400, json={"error": {"message": self.error_detail, "type": "bad"}})
         return httpx.Response(200, json=_completion(model, self.reply))
 
 
@@ -141,10 +141,10 @@ def _client(server: _Server) -> Any:
     )
 
 
-def _workload(client: Any, prompt: str = PROMPT) -> list[Any]:
+def _workload(client: Any, prompt: str = PROMPT, stop: str = STOP) -> list[Any]:
     """Three SDK calls: a reply, a tool-call request and a refused request."""
     results = [
-        client.chat.completions.create(model="gpt-4o", messages=_messages(prompt), stop=[STOP]),
+        client.chat.completions.create(model="gpt-4o", messages=_messages(prompt), stop=[stop]),
         client.chat.completions.create(model="gpt-4o-tools", messages=_messages(prompt)),
     ]
     with pytest.raises(openai.BadRequestError) as refused:
@@ -161,6 +161,7 @@ class _Run:
     writer: CapsuleWriter
     server: _Server
     results: list[Any]
+    finalized: bool = False
 
     @property
     def capsule(self) -> Path:
@@ -273,6 +274,19 @@ def _blob_free(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [_masked(r) for r in records]
 
 
+#: Per-call values that differ between any two runs: ids, clock readings, durations.
+_VOLATILE = re.compile(
+    rb'("(?:model_call_id|started_at|finished_at|' + re.escape(LOGICAL_CALL_ID_EXT.encode())
+    + rb')": ?)"[^"]*"|("duration_ms": ?)[0-9.eE+-]+'
+)
+
+
+def _stream_bytes(run: _Run) -> bytes:
+    """``model-calls.jsonl`` as stored, with only the per-call volatile values masked."""
+    raw = (run.capsule / "model-calls.jsonl").read_bytes()
+    return _VOLATILE.sub(lambda m: (m.group(1) or m.group(2)) + b"0", raw)
+
+
 def test_legacy_policy_records_exactly_what_no_policy_records(tmp_path: Path) -> None:
     baseline = _run(tmp_path, "none", None)
     explicit = _run(tmp_path, "legacy", LEGACY_CONTENT_POLICY)
@@ -280,6 +294,7 @@ def test_legacy_policy_records_exactly_what_no_policy_records(tmp_path: Path) ->
     assert len(baseline.records()) == 2 * SDK_CALLS
     for run in (explicit, resolved):
         assert _blob_free(run.records()) == _blob_free(baseline.records())
+        assert _stream_bytes(run) == _stream_bytes(baseline)
         assert _files(run.capsule).keys() == _files(baseline.capsule).keys()
         assert not run.writer.content_omission_counts()
 
@@ -365,6 +380,7 @@ def test_minimized_preview_counts_every_call_and_keeps_its_structure(
         block = record["extensions"][CONTENT_EXT]
         assert block["retention"] == "minimized" and block["content_stored"] is False
         assert block["key_id"] == key_id and "omitted" not in block
+        assert _HEX64.match(block["withheld_digest"])
         assert [m["role"] for m in block["messages"]] == ["system", "user"]
         assert all(_HEX64.match(m["digest"]) for m in block["messages"])
         assert block["messages"][0]["chars"] == len("system") + len(SYSTEM)
@@ -480,10 +496,6 @@ def test_an_unusable_key_omits_content_and_commitments(
                     if getattr(r, "nova_event", None) == "capture.content_omitted"]
     assert len(omitted_logs) == 2 * SDK_CALLS
     assert {r.levelno for r in omitted_logs} == {logging.DEBUG}
-    health = run.capsule / "capture-health.json"
-    if health.exists():
-        assert reason not in health.read_text(), "omissions are not a capture-health field"
-        assert "omitted" not in health.read_text() and "omission" not in health.read_text()
     assert run.results[0].choices[0].message.content == REPLY
     assert _present(_log_bytes(caplog)) == set()
     _assert_schema_valid(run)
@@ -733,11 +745,90 @@ def test_diff_reports_changed_content_between_minimized_runs(
     assert all(p.get("content_changed") for p in changed_pairs)
 
 
+def _gate(a: _Run, b: _Run) -> int:
+    """Exit code of ``nova diff --assert-no-regressions``: 0 same, 1 changed, 2 not comparable."""
+    for run in (a, b):
+        if not run.finalized:
+            run_id = run.capsule.name
+            finalize_in_process_capsule(
+                run.capsule, {"schema_version": "0.1.0", "run_id": run_id},
+                run_id=run_id, writer=run.writer,
+            )
+            run.finalized = True
+    result = CliRunner().invoke(
+        app, ["diff", str(a.capsule), str(b.capsule), "--assert-no-regressions"]
+    )
+    return result.exit_code
+
+
+def test_diff_gate_passes_equal_minimized_runs_and_fails_changed_ones(
+    tmp_path: Path, key_dir: Path
+) -> None:
+    policy = _policy(key_dir, "standard")
+    first = _run(tmp_path, "a", policy)
+    same = _run(tmp_path, "b", policy)
+    changed = _run(tmp_path, "c", policy, workload=lambda c: _workload(c, prompt="other prompt"))
+    assert _gate(first, same) == 0
+    assert _gate(first, changed) == 1
+
+
 def test_diff_does_not_call_minimized_runs_without_commitments_unchanged(
     tmp_path: Path, key_dir: Path
 ) -> None:
     first = _run(tmp_path, "a", _policy(tmp_path / "empty", "standard"))
     second = _run(tmp_path, "b", _policy(tmp_path / "empty", "standard"),
                   workload=lambda c: _workload(c, prompt="other prompt"))
-    for pair in _pairs(first, second):
-        assert pair.get("content_not_comparable"), pair
+    pairs = _pairs(first, second)
+    assert len(pairs) == SDK_CALLS
+    for pair in pairs:
+        assert pair["content_not_comparable"] == NOT_COMPARABLE_UNAVAILABLE, pair
+        assert pair["changed"] is False and pair["content_changed"] is False
+    assert _gate(first, second) == 2
+
+
+def test_diff_sees_runs_that_differ_only_in_stop_sequences(
+    tmp_path: Path, key_dir: Path
+) -> None:
+    policy = _policy(key_dir, "standard")
+    first = _run(tmp_path, "a", policy)
+    other = _run(tmp_path, "b", policy, workload=lambda c: _workload(c, stop="other stop"))
+    reply_a, reply_b = first.logical()[0], other.logical()[0]
+    assert reply_a["extensions"][CONTENT_EXT]["messages"] == (
+        reply_b["extensions"][CONTENT_EXT]["messages"]), "the messages are the same"
+    assert [p["changed"] for p in _pairs(first, other)] == [True, False, False]
+    assert _gate(first, other) == 1
+
+
+def test_diff_sees_runs_that_differ_only_in_an_error_body(
+    tmp_path: Path, key_dir: Path
+) -> None:
+    policy = _policy(key_dir, "standard")
+    first = _run(tmp_path, "a", policy)
+    other = _run(tmp_path, "b", policy, server=_Server(error_detail="another refusal"))
+    assert first.logical()[2]["error"] == other.logical()[2]["error"], "the stored error is the same"
+    assert [p["changed"] for p in _pairs(first, other)] == [False, False, True]
+    assert _gate(first, other) == 1
+
+
+def test_omissions_are_not_a_capture_health_field(tmp_path: Path) -> None:
+    """Omission counts stay internal; capture-health.json (forced here) never carries them."""
+    policy = _policy(tmp_path / "empty", "standard")
+    seen: list[Any] = []
+
+    def workload(client: Any) -> list[Any]:
+        results = _workload(client)
+        recorder = get_current_recorder()
+        assert recorder is not None
+        recorder.note_drop("tool-calls.jsonl")  # a drop of another stream forces the report
+        seen.append(recorder)
+        return results
+
+    run = _run(tmp_path, "health", policy, workload=workload)
+    seen[0].finalize_health(run.capsule)
+    assert run.writer.content_omission_counts() == {REASON_KEY_MISSING: 2 * SDK_CALLS}
+    text = (run.capsule / "capture-health.json").read_text()
+    health = json.loads(text)
+    assert health["dropped_events"] == {"tool-calls.jsonl": 1}
+    assert "model-calls.jsonl" not in text
+    assert REASON_KEY_MISSING not in text
+    assert "omitted" not in text and "omission" not in text

@@ -1,0 +1,82 @@
+{
+  "run_a_id": "01M8Z7FAMBWQH73PH4WBQJNTJQ",
+  "run_b_id": "01M8Z7FAMBWQH73PH4WBQJNTJQ",
+  "summary": {
+    "changed": 0,
+    "added": 0,
+    "removed": 0
+  },
+  "has_changes": false,
+  "first_divergence": null,
+  "content_not_comparable": 0,
+  "skipped_malformed_lines": {
+    "a": {
+      "model_calls": 0,
+      "tool_calls": 0
+    },
+    "b": {
+      "model_calls": 0,
+      "tool_calls": 0
+    }
+  },
+  "sections": {
+    "environment": {
+      "changes": []
+    },
+    "model_calls": {
+      "aligned": 1,
+      "changed": 0,
+      "added": 0,
+      "removed": 0,
+      "pairs": [
+        {
+          "changed": false,
+          "span_id": "f9569c4c89c5251a",
+          "model_call_id_a": "01M8Z7FCVYWYJF8WNBCNYHNW37",
+          "model_call_id_b": "01M8Z7FCVYWYJF8WNBCNYHNW37",
+          "request_changed": false,
+          "response_changed": false,
+          "provider_changed": false,
+          "params_changed": false,
+          "changed_params": [],
+          "status_changed": false,
+          "status_a": "success",
+          "status_b": "success"
+        }
+      ]
+    },
+    "tool_calls": {
+      "aligned": 2,
+      "changed": 0,
+      "added": 0,
+      "removed": 0,
+      "pairs": [
+        {
+          "changed": false,
+          "tool_name": "read_metrics",
+          "tool_call_id_a": "01M8Z7FCR4207KETE2AA4CAMP6",
+          "tool_call_id_b": "01M8Z7FCR4207KETE2AA4CAMP6",
+          "result_changed": false,
+          "arguments_changed": false,
+          "status_changed": false,
+          "status_a": "success",
+          "status_b": "success"
+        },
+        {
+          "changed": false,
+          "tool_name": "search_logs",
+          "tool_call_id_a": "01M8Z7FCRT2QWTD2YNJC2V3GCD",
+          "tool_call_id_b": "01M8Z7FCRT2QWTD2YNJC2V3GCD",
+          "result_changed": false,
+          "arguments_changed": false,
+          "status_changed": false,
+          "status_a": "success",
+          "status_b": "success"
+        }
+      ]
+    },
+    "outputs": {
+      "changes": []
+    }
+  }
+}

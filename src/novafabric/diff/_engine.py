@@ -264,9 +264,19 @@ _NATIVE_CONTENT_EXT = "io.novafabric.content"
 
 
 def _native_withheld_block(record: dict[str, Any]) -> dict[str, Any] | None:
-    """The projection block of a native record whose content was not stored, else ``None``."""
+    """The projection block of a native record whose content was not stored, else ``None``.
+
+    The block is trusted only when the record really holds no messages and no
+    choices; a record that says "not stored" over stored content is compared by
+    that content, like any other record.
+    """
     block = _extension(record, _NATIVE_CONTENT_EXT)
-    if isinstance(block, dict) and block.get("content_stored") is False:
+    if (
+        isinstance(block, dict)
+        and block.get("content_stored") is False
+        and record.get("gen_ai.request.messages") == []
+        and record.get("gen_ai.response.choices") == []
+    ):
         return block
     return None
 
@@ -283,7 +293,9 @@ def _native_digests(block: dict[str, Any]) -> dict[str, object]:
     """Field -> digest block of a native projection block.
 
     The block's version is part of the key id, so commitments of two versions are
-    never compared. A block without commitments yields one unusable entry.
+    never compared. A block without commitments yields one unusable entry, and
+    so does a block without the commitment to its other withheld fields (stop
+    sequences, error detail, extensions, ...), which the record no longer holds.
     """
     key_id = block.get("key_id")
     if "omitted" in block or not isinstance(key_id, str) or not key_id:
@@ -293,7 +305,7 @@ def _native_digests(block: dict[str, Any]) -> dict[str, object]:
     def entry(digest: object) -> dict[str, object]:
         return {"key_id": scoped, "digest": digest}
 
-    found: dict[str, object] = {}
+    found: dict[str, object] = {"native.withheld": entry(block.get("withheld_digest"))}
     for kind in ("messages", "choices"):
         items = block.get(kind)
         for i, item in enumerate(items if isinstance(items, list) else []):

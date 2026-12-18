@@ -1,5 +1,7 @@
 """Project a model-call record through a run's content policy (internal, experimental).
 
+This applies to model-call records (``model-calls.jsonl``) only.
+
 :func:`apply_content_policy` is called by
 :meth:`~novafabric.capture.capsule.CapsuleWriter.append_model_call` before
 anything else the writer does with a record (media references, nesting marks,
@@ -21,8 +23,10 @@ What a projected record keeps
 * the structural extensions in :data:`STRUCTURAL_EXTENSIONS`, when short;
 * the :data:`CONTENT_EXT` block: per message its role and character count, per
   choice its index, finish reason and character count, per tool-call request
-  its id and name, each with a keyed commitment when the run has a key, and the
-  names of every other field that was withheld.
+  its id and name, each with a keyed commitment when the run has a key, the
+  names of every other field that was withheld, and (with a key) one
+  ``withheld_digest`` committing to the values of all those other fields, so
+  two records that differ only there do not compare equal.
 
 Everything else is withheld: a field or extension this module does not list is
 never kept, so a content-bearing field added to a hook later is withheld by
@@ -46,8 +50,9 @@ Keyed commitments
 64 uppercase hex characters: HMAC-SHA-256 under the installation's
 content-digest key (:func:`~novafabric.capture.content_digest.keyed_digest`),
 domain-separated per kind (:data:`MESSAGE_DOMAIN`, :data:`CHOICE_DOMAIN`,
-:data:`TOOL_ARGUMENTS_DOMAIN`). A string is committed as its UTF-8 bytes; any
-other value as JSON with sorted keys, ``,``/``:`` separators and non-ASCII kept.
+:data:`TOOL_ARGUMENTS_DOMAIN`, :data:`WITHHELD_DOMAIN`). A string is committed as
+its UTF-8 bytes; any other value as JSON with sorted keys, ``,``/``:`` separators
+and non-ASCII kept.
 Two commitments are comparable only under the same ``key_id`` and ``version``.
 
 Pure functions over the record: no IO, no logging.
@@ -74,6 +79,7 @@ __all__ = [
     "REASON_PROJECTION_FAILED",
     "STRUCTURAL_EXTENSIONS",
     "TOOL_ARGUMENTS_DOMAIN",
+    "WITHHELD_DOMAIN",
     "WITHHELD_TEXT",
     "ContentProjectionError",
     "apply_content_policy",
@@ -87,6 +93,8 @@ PROJECTION_VERSION: Final[int] = 1
 MESSAGE_DOMAIN: Final[str] = "native.model_call.message.v1"
 CHOICE_DOMAIN: Final[str] = "native.model_call.choice.v1"
 TOOL_ARGUMENTS_DOMAIN: Final[str] = "native.model_call.tool_call.arguments.v1"
+#: Commitment over every other withheld field: a mapping of field name to its value.
+WITHHELD_DOMAIN: Final[str] = "native.model_call.withheld.v1"
 
 #: Value written in place of a required text field whose content is withheld.
 WITHHELD_TEXT: Final[str] = "(withheld)"
@@ -333,19 +341,34 @@ def _bounded_names(names: list[str]) -> list[str]:
     return [name[:MAX_NAME_CHARS] for name in names[:MAX_WITHHELD_NAMES]]
 
 
-def _minimized(record: Mapping[str, Any], block: dict[str, Any]) -> dict[str, Any]:
+def _minimized(
+    record: Mapping[str, Any], block: dict[str, Any],
+    commit: Callable[[Any, str], str] | None,
+) -> dict[str, Any]:
     out: dict[str, Any] = {}
     withheld: list[str] = []
+    #: Name -> original value of everything withheld outside messages and choices.
+    values: dict[str, Any] = {}
+
+    def withhold(name: str, value: Any) -> None:
+        withheld.append(name)
+        values[name] = value
+
     for key in _REQUIRED_TEXT:
         value = record.get(key)
         if isinstance(value, str) and len(value) <= MAX_NAME_CHARS:
             out[key] = value
         else:
             out[key] = WITHHELD_TEXT
-            withheld.append(key)
+            withhold(key, value)
     for key in _REQUIRED_NUMBERS:
         value = record.get(key)
-        out[key] = value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            out[key] = value
+        else:
+            out[key] = 0
+            if key in record:
+                withhold(key, value)
     out[_MESSAGES] = []
     out[_CHOICES] = []
     handled = {*_REQUIRED_TEXT, *_REQUIRED_NUMBERS, _MESSAGES, _CHOICES}
@@ -358,15 +381,17 @@ def _minimized(record: Mapping[str, Any], block: dict[str, Any]) -> dict[str, An
             out[key] = value
         elif key == "endpoint" and _endpoint(value) is not None:
             out[key] = _endpoint(value)
+            if out[key] != value:
+                withhold("endpoint.query", value)
         elif key == "error" and isinstance(value, dict):
             out[key] = {
                 "type": _label(value.get("type")) or "Error",
                 "message": WITHHELD_TEXT,
                 "traceback_ref": None,
             }
-            withheld.append("error.message")
+            withhold("error.message", value)
         elif key != "extensions":
-            withheld.append(key)
+            withhold(key, value)
     extensions: dict[str, Any] = {}
     raw_extensions = record.get("extensions")
     if isinstance(raw_extensions, dict):
@@ -374,10 +399,14 @@ def _minimized(record: Mapping[str, Any], block: dict[str, Any]) -> dict[str, An
             if name in STRUCTURAL_EXTENSIONS and _structural(value):
                 extensions[name] = value
             else:
-                withheld.append(f"extensions.{name}")
+                withhold(f"extensions.{name}", value)
+    elif raw_extensions is not None:
+        withhold("extensions", raw_extensions)
     block["withheld"] = _bounded_names(withheld)
     if len(withheld) > MAX_WITHHELD_NAMES:
         block["withheld_total"] = len(withheld)
+    if commit is not None:
+        block["withheld_digest"] = commit(values, WITHHELD_DOMAIN)
     extensions[CONTENT_EXT] = block
     out["extensions"] = extensions
     return out
@@ -394,7 +423,7 @@ def _with_block(record: dict[str, Any], block: dict[str, Any]) -> dict[str, Any]
 def _project(record: dict[str, Any], policy: RunContentPolicy) -> dict[str, Any]:
     if policy.retention is ContentRetention.FULL and policy.has_key:
         return _with_block(record, _content_block(record, policy, stored=True))
-    return _minimized(record, _content_block(record, policy, stored=False))
+    return _minimized(record, _content_block(record, policy, stored=False), _committer(policy))
 
 
 def _skeleton(record: Any, policy: RunContentPolicy) -> dict[str, Any]:
