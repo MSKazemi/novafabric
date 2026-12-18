@@ -16,6 +16,7 @@ empty, and every fail-closed case refuses *before* the tool body runs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -62,11 +63,15 @@ from novafabric.capture import record
 SIDE = os.environ["AGENT_SIDE"]
 OUT = os.environ["AGENT_OUT"]
 TAG = os.environ.get("AGENT_TAG", "")
+# Read-only tools: no body writes a file, and the workload prints what it saw.
+READ_ONLY = bool(os.environ.get("AGENT_READ_ONLY"))
 MODE = os.environ.get("AGENT_MODE", "invoke")
 COUNT = {"n": 0}
 
 
 def side(text):
+    if READ_ONLY:
+        return
     with open(SIDE, "a") as fh:
         fh.write(text + "\\n")
 
@@ -182,7 +187,8 @@ def _openai_model():
             messages=[to_openai(m) for m in state["messages"]])
         msg = r.choices[0].message
         calls = [{"name": c.function.name, "args": json.loads(c.function.arguments),
-                  "id": c.id} for c in (msg.tool_calls or [])]
+                  "id": c.id} for c in (msg.tool_calls or [])
+                 if c.function.name != os.environ.get("AGENT_DROP")]
         return {"messages": [AIMessage(msg.content or "", tool_calls=calls)]}
 
     return node
@@ -216,6 +222,8 @@ def main():
         out.append({"error": type(exc).__name__})
     with open(OUT, "w") as fh:
         json.dump(out, fh)
+    if READ_ONLY:
+        print(json.dumps(out))
 
 
 main()
@@ -241,6 +249,7 @@ class Env:
             "FORCE_COLOR", "COLORTERM", "AGENT_TAG", "AGENT_CLASSES", "AGENT_MODE",
             "AGENT_MODEL", "AGENT_CANNED", "NOVAFABRIC_TOOL_RESULT_MAX_BYTES",
             "LANGCHAIN_TRACING_V2", "LANGSMITH_API_KEY", "LANGCHAIN_API_KEY",
+            "AGENT_READ_ONLY", "AGENT_DROP",
         ):
             monkeypatch.delenv(var, raising=False)
 
@@ -358,10 +367,10 @@ def test_langchain_tool_calls_are_served_and_their_bodies_never_run(
     assert_replay_outputs_hold_no_value(replay_dir, capsule, SENTINEL)
 
 
-def test_a_langgraph_agent_with_a_served_openai_model_replays_faithfully(
+def _capture_openai_agent(
     env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Model and tools both served: the OpenAI SDK (fake transport) plus the seam."""
+) -> tuple[Path, list[dict[str, Any]]]:
+    """A LangGraph agent whose model (the OpenAI SDK, fake transport) asks for two tools."""
     pytest.importorskip("openai")
     pytest.importorskip("httpx")
     from _mocked_replay_agent import openai_body
@@ -376,14 +385,96 @@ def test_a_langgraph_agent_with_a_served_openai_model_replays_faithfully(
     capsule, captured = env.capture([])
     assert captured[-1] == {"final": "all done"}
     assert {r["tool_name"] for r in env.records(capsule)} == {"lookup", "echo"}
+    return capsule, captured
+
+
+def _fidelity(result: dict[str, Any]) -> tuple[str, dict[str, dict[str, Any]]]:
+    fidelity = result["fidelity"]
+    return fidelity["verdict"], {c["name"]: c for c in fidelity["checks"]}
+
+
+def test_a_langgraph_agent_with_a_served_openai_model_replays_faithfully(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Model and tools both served: the OpenAI SDK (fake transport) plus the seam."""
+    monkeypatch.setenv("AGENT_READ_ONLY", "1")
+    capsule, captured = _capture_openai_agent(env, monkeypatch)
 
     result, replayed, _ = env.replay(capsule)  # AGENT_CANNED unset: no network
-    assert replayed == captured
-    assert env.side_effects == []
+    assert replayed == captured  # recorded values, not "live-in-replay"
     assert result["status"] == "success", result
     assert result["tool_calls_mocked"] == 2
     assert result["model_calls_mocked"] == 2
     assert result["queues_fully_consumed"] is True
+
+    verdict, checks = _fidelity(result)
+    assert verdict == "faithful", result["fidelity"]
+    # What that verdict compared: the exit code, the printed tool results and
+    # answer, the file the workload wrote, and both call sequences.
+    for name in (
+        "exit_code", "stdout_normalized_sha256", "file_effects", "model_call_sequence",
+        "tool_call_sequence", "live_calls", "observation", "outcome_evidence",
+    ):
+        assert checks[name]["equal"] is True, checks[name]
+    empty = "sha256:" + hashlib.sha256(b"").hexdigest()
+    assert checks["stdout_normalized_sha256"]["recorded"] != empty
+    assert checks["file_effects"]["finding"] == "matched"
+    assert len(checks["tool_call_sequence"]["recorded"]) == 2
+
+
+def test_a_served_tool_result_that_differs_from_the_run_is_not_faithful(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: the capsule now serves a tool output the recorded run never saw."""
+    monkeypatch.setenv("AGENT_READ_ONLY", "1")
+    capsule, captured = _capture_openai_agent(env, monkeypatch)
+    records = env.records(capsule)
+    (lookup,) = [r for r in records if r["tool_name"] == "lookup"]
+    assert "shipped" in json.dumps(lookup["result"])
+    lookup["result"] = json.loads(json.dumps(lookup["result"]).replace("shipped", "lost"))
+    env.write_records(capsule, records)
+
+    result, replayed, _ = env.replay(capsule)
+    assert replayed != captured
+    verdict, checks = _fidelity(result)
+    assert verdict == "diverged", result["fidelity"]
+    assert checks["stdout_normalized_sha256"]["equal"] is False
+    assert checks["file_effects"]["equal"] is False
+
+
+def test_a_dropped_tool_call_is_not_faithful(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control: the replayed agent makes one tool call fewer than the recorded run."""
+    monkeypatch.setenv("AGENT_READ_ONLY", "1")
+    capsule, _ = _capture_openai_agent(env, monkeypatch)
+    monkeypatch.setenv("AGENT_DROP", "echo")
+
+    result, _, _ = env.replay(capsule)
+    assert result["tool_calls_mocked"] == 1
+    verdict, checks = _fidelity(result)
+    assert verdict == "diverged", result["fidelity"]
+    assert checks["tool_call_sequence"]["equal"] is False
+
+
+def test_a_served_tool_that_wrote_a_file_leaves_the_verdict_not_compared(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The limit: a served body does not run, so the file it wrote is not compared."""
+    capsule, captured = _capture_openai_agent(env, monkeypatch)
+
+    result, replayed, _ = env.replay(capsule)
+    assert replayed == captured
+    assert env.side_effects == []
+    assert result["status"] == "success", result
+    assert result["tool_calls_mocked"] == 2
+
+    verdict, checks = _fidelity(result)
+    assert verdict == "not_compared", result["fidelity"]
+    assert checks["file_effects"]["equal"] is None
+    assert checks["file_effects"]["finding"] == "not_observed"
+    assert env.side.name in checks["file_effects"]["note"]
+    assert checks["tool_call_sequence"]["equal"] is True
 
 
 # ── fail closed ──────────────────────────────────────────────────────────────
