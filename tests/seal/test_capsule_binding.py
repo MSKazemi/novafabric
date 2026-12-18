@@ -17,6 +17,7 @@ import base64
 import datetime
 import hashlib
 import json
+import shutil
 
 import pytest
 import yaml
@@ -259,6 +260,15 @@ class TestCapsulesSealedBeforeThisAdr:
         assert "NOT PRESENT" in result.output
         assert "Evidence binding (per-file sha256): OK" not in result.output
 
+    def test_its_json_does_not_claim_that_every_file_is_covered(self, bound_capsule):
+        capsule_dir, config_path = bound_capsule
+        self.test_missing_evidence_digests_reports_not_present_and_exits_zero(bound_capsule)
+        result = runner.invoke(
+            app, ["verify", "--json", str(capsule_dir), "--seal-config", str(config_path)]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["not_covered_by_seal"] is None
+
     def test_such_a_capsule_does_not_claim_evidence_binding(self, bound_capsule):
         """The honesty rule the RFC 3161 fix established, applied to a second check."""
         capsule_dir, config_path = bound_capsule
@@ -282,3 +292,50 @@ class TestCapsulesSealedBeforeThisAdr:
         )
         out = _verify(capsule_dir, config_path).output
         assert "sealed before evidence_digests" in out
+
+
+def _verify_json(capsule_dir, config_path):
+    result = runner.invoke(
+        app, ["verify", "--json", str(capsule_dir), "--seal-config", str(config_path)]
+    )
+    return result.exit_code, json.loads(result.stdout)
+
+
+class TestJsonNamesWhatTheSealDoesNotCover:
+    """A script must see what a reader sees: the files the seal says nothing about.
+
+    ``[]`` is a claim that every file is covered, so it is only made when the per-file
+    check ran; otherwise the field is ``null``.
+    """
+
+    def test_every_added_file_is_listed_by_relative_path(self, bound_capsule):
+        capsule_dir, config_path = bound_capsule
+        (capsule_dir / "cost-report.json").write_text("{}")
+        (capsule_dir / "outputs").mkdir(exist_ok=True)
+        for n in range(6):  # the text report shows five; the JSON must not truncate
+            (capsule_dir / "outputs" / f"added-{n}.txt").write_text("x")
+        code, report = _verify_json(capsule_dir, config_path)
+        assert (code, report["valid"]) == (0, True), report
+        assert report["not_covered_by_seal"] == [
+            "cost-report.json",
+            *(f"outputs/added-{n}.txt" for n in range(6)),
+        ]
+
+    def test_an_untouched_capsule_reports_an_empty_list(self, bound_capsule):
+        capsule_dir, config_path = bound_capsule
+        _code, report = _verify_json(capsule_dir, config_path)
+        assert report["not_covered_by_seal"] == []
+
+    def test_an_unsealed_capsule_reports_null(self, bound_capsule):
+        capsule_dir, config_path = bound_capsule
+        shutil.rmtree(capsule_dir / ".seal")
+        _code, report = _verify_json(capsule_dir, config_path)
+        assert report["sealed"] is False
+        assert report["not_covered_by_seal"] is None
+
+    def test_an_envelope_that_does_not_decode_reports_null(self, bound_capsule):
+        capsule_dir, config_path = bound_capsule
+        (capsule_dir / ".seal" / "manifest.dsse").write_text("not an envelope")
+        code, report = _verify_json(capsule_dir, config_path)
+        assert code == 1
+        assert report["not_covered_by_seal"] is None, report

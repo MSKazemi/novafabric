@@ -11,6 +11,13 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Added
+
+- **`nova verify --json` names the files the seal does not cover** (experimental). The additive field
+  `not_covered_by_seal` lists them by relative path, as the text report already did; it is `[]` when
+  every file is covered and `null` when that was not checked (for example an unsealed capsule). Such
+  files still do not fail verification.
+
 ### Security
 
 - **Users that an older server deleted over SCIM are now blocked.** Before 0.111.0 a `DELETE
