@@ -322,6 +322,17 @@ def _read_pid(path: pathlib.Path) -> int:
     return int(path.read_text())
 
 
+def _read_grandchild_pid(path: pathlib.Path) -> int:
+    """The pid `_grandchild` wrote, once that process has become `sleep`.
+
+    Only then are its signal dispositions final, so only then may a test signal it or read them.
+    """
+    pid = _read_pid(path)
+    comm = pathlib.Path(f"/proc/{pid}/comm")
+    assert _wait_for(lambda: comm.read_text().strip() == "sleep"), f"{pid} never ran sleep"
+    return pid
+
+
 def _lock_free(lock: pathlib.Path) -> bool:
     return (
         subprocess.run(["flock", "-n", str(lock), "true"], check=False, timeout=10).returncode == 0
@@ -363,7 +374,9 @@ def _stderr_has(wrapper: subprocess.Popen[bytes], text: bytes, seconds: float) -
     return text in seen
 
 
-def _grandchild(pidfile: pathlib.Path, *, stubborn: bool = False, then: str = "wait") -> str:
+def _grandchild(
+    pidfile: pathlib.Path, *, stubborn: bool = False, then: str = "wait", before_exec: str = ""
+) -> str:
     """A command that starts a background grandchild, then runs `then`.
 
     The grandchild writes its OWN pid, and only after it has set its signal dispositions:
@@ -372,9 +385,13 @@ def _grandchild(pidfile: pathlib.Path, *, stubborn: bool = False, then: str = "w
     TERM sent in that gap simply kills it). `stubborn` ignores TERM, INT, QUIT and HUP;
     otherwise it takes INT and QUIT at their defaults (a background job of a
     non-interactive bash starts with them ignored). `exec` keeps the pid and the dispositions.
+
+    The file appearing is not yet enough: until the `exec`, the grandchild is still bash, and
+    bash itself ignores QUIT whatever the trap says. Read the pid with `_read_grandchild_pid`.
+    `before_exec` widens that window, for the test of it.
     """
     setup = 'trap "" TERM INT QUIT HUP' if stubborn else "trap - INT QUIT"
-    return f'( {setup}; echo $BASHPID > "{pidfile}"; exec sleep 60 ) & {then}'
+    return f'( {setup}; echo $BASHPID > "{pidfile}"; {before_exec} exec sleep 60 ) & {then}'
 
 
 def _reap(*pids: int) -> None:
@@ -402,7 +419,7 @@ def test_a_signalled_wrapper_stops_the_group_and_keeps_the_lock_until_it_is_gone
     )
     gc = 0
     try:
-        gc = _read_pid(pidfile)
+        gc = _read_grandchild_pid(pidfile)
         assert _wait_for(lambda: not _lock_free(lock)), "the wrapper never took the lock"
         wrapper.send_signal(signal.SIGTERM)
         held_while_alive = 0
@@ -603,7 +620,7 @@ def test_a_dying_command_cannot_release_the_lock_ahead_of_its_stubborn_grandchil
     wrapper = _start(lock, "bash", "-c", _grandchild(pidfile, stubborn=True), **extra)
     gc = 0
     try:
-        gc = _read_pid(pidfile)
+        gc = _read_grandchild_pid(pidfile)
         assert _wait_for(lambda: not _lock_free(lock)), "the wrapper never took the lock"
         if how == "signal":
             wrapper.send_signal(signal.SIGTERM)
@@ -623,7 +640,7 @@ def test_every_forwarded_signal_stops_the_group(
     wrapper = _start(lock, "bash", "-c", _grandchild(pidfile))
     gc = 0
     try:
-        gc = _read_pid(pidfile)
+        gc = _read_grandchild_pid(pidfile)
         wrapper.send_signal(sig)
         assert wrapper.wait(timeout=20) == 128 + sig, wrapper.returncode
         assert not _alive(gc), f"a descendant survived SIG{sig.name}"
@@ -648,7 +665,7 @@ def test_a_second_signal_skips_the_rest_of_the_grace_period(
     )
     gc = 0
     try:
-        gc = _read_pid(pidfile)
+        gc = _read_grandchild_pid(pidfile)
         first, second = (getattr(signal, f"SIG{n}") for n in sigs)
         wrapper.send_signal(first)
         # Two signals that arrive before the first is handled are one signal: wait until
@@ -700,7 +717,7 @@ def test_the_timeout_watcher_leaves_when_the_wrapper_is_killed(tmp_path: pathlib
     gc = 0
     watcher = 0
     try:
-        gc = _read_pid(pidfile)
+        gc = _read_grandchild_pid(pidfile)
 
         def find_watcher() -> int:
             out = subprocess.run(
@@ -771,7 +788,7 @@ def test_a_signal_during_the_sweep_after_a_normal_exit_means_stop_now(
     )
     gc = 0
     try:
-        gc = _read_pid(pidfile)
+        gc = _read_grandchild_pid(pidfile)
         # the command is gone and the wrapper is waiting out the leftover's grace period
         assert _stderr_has(wrapper, b"still alive in its process group", 20)
         time.sleep(0.3)
@@ -788,26 +805,33 @@ def test_a_signal_during_the_sweep_after_a_normal_exit_means_stop_now(
         wrapper.wait()
 
 
+@pytest.mark.parametrize(
+    ("before_exec", "starts"), [("", 15), ("sleep 0.3;", 2)], ids=["as-used", "slow-exec"]
+)
 def test_the_grandchild_helper_publishes_its_pid_only_once_its_signals_are_set(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, before_exec: str, starts: int
 ) -> None:
     """Regression: a pid written by the parent exists before the grandchild's trap does.
 
     A signal sent as soon as the file appeared then killed a "stubborn" grandchild that had
     not yet started ignoring it (11 of 30 starts under load), and the wrapper rightly
-    exited at once; one test failed in a full run for that reason. The mask is read right
-    after the file appears, many times, so a helper that publishes early fails here.
+    exited at once; one test failed in a full run for that reason. The reverse gap exists
+    after the file appears: until it execs, the grandchild is bash, which ignores QUIT itself
+    (seen on CI as a non-stubborn grandchild that "ignored" QUIT). The mask is read the way
+    every signal test reads the pid, and `slow-exec` holds that gap open so it cannot pass
+    by luck.
     """
     ign = {"TERM": 15, "INT": 2, "QUIT": 3, "HUP": 1}  # signal number; bit = number - 1
-    for i in range(15):
+    for i in range(starts):
         for stubborn in (True, False):
             pidfile = tmp_path / f"gc{i}-{stubborn}.pid"
             leader = subprocess.Popen(
-                ["bash", "-c", _grandchild(pidfile, stubborn=stubborn)], start_new_session=True
+                ["bash", "-c", _grandchild(pidfile, stubborn=stubborn, before_exec=before_exec)],
+                start_new_session=True,
             )
             gc = 0
             try:
-                gc = _read_pid(pidfile)
+                gc = _read_grandchild_pid(pidfile)
                 status = pathlib.Path(f"/proc/{gc}/status").read_text()
                 mask = int(
                     next(x for x in status.splitlines() if x.startswith("SigIgn")).split()[1], 16
