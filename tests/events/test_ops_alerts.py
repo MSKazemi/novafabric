@@ -1,6 +1,6 @@
 """ADR-0192 first slice: `ops.*` taxonomy, AlertRouter, quota wiring, audit trail.
 
-Contract: design/adr/0192-alerting-notification-bus.md (accepted) —
+Contract: the private ADR-0192 alerting notification bus (accepted) —
 - no config ⇒ byte-identical no-op (nothing emitted, nothing sent);
 - per-rule dedup window: at most one delivery per (type, subject, window),
   bounded map with eviction (ADR-0179 bucket-map discipline);

@@ -1,6 +1,6 @@
 """ADR-0239 D3/D5/D6/D8 — the evidence-cart export route, end to end.
 
-Acceptance criteria (design/spec/evidence-cart-v0.md §Acceptance), each pinned
+Acceptance criteria (the private evidence-cart-v0 spec, §Acceptance), each pinned
 by a test below:
 
 * export requires ``admin`` scope and emits an audit record with the bundle

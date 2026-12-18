@@ -1,4 +1,4 @@
-"""ADR-0319 / issue #52 part 1: the child processes a replayed process starts.
+"""ADR-0319 part 1: the child processes a replayed process starts.
 
 The observer is an audit hook, which cannot be removed once added, so each case
 runs in a fresh interpreter rather than in the test process.

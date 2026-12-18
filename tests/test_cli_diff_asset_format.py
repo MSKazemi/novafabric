@@ -1,4 +1,4 @@
-"""``nova diff name@version name@version`` honours ``--output-format`` (issue #11 follow-up).
+"""``nova diff name@version name@version`` honours ``--output-format`` (follow-up).
 
 The asset-ref path ignored the flag and always printed Rich text, so a CI step
 asking for ``json`` got a document it could not parse and one asking for

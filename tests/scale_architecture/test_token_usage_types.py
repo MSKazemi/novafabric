@@ -572,7 +572,7 @@ class TestManifestUsageTotals:
 
 
 # ---------------------------------------------------------------------------
-# Golden fixtures (graduated from design/spec/fixtures/token-usage-types/)
+# Golden fixtures (graduated from the private token-usage-types design fixtures)
 # ---------------------------------------------------------------------------
 
 

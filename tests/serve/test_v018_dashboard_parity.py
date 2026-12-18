@@ -2,7 +2,7 @@
 
 Covers DB-KG-1 (Capsule KG), DB-CAP-1 (capture-level), DB-ERA-1 (GDPR
 erasure), DB-STG-1 (storage validate/inspect). All extend the existing
-`nova serve` API surface. See `.claude/plans/v018-dashboard-parity-for-v017-features.md`.
+`nova serve` API surface.
 """
 
 from __future__ import annotations

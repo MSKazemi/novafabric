@@ -161,7 +161,7 @@ NETWORK_CALL_SURFACE = "python-inet-connect"
 #: ``network_connect_outcomes``: an attempt whose outcome was never logged.
 CONNECT_OUTCOME_UNKNOWN = "unknown"
 
-#: ``network_observation_coverage`` (ADR-0319, #52 part 2): whether every process
+#: ``network_observation_coverage`` (ADR-0319): whether every process
 #: of the replayed tree was observed. ``partial`` makes ``network_connections_live``
 #: a lower bound; ``none`` means no network observer was installed at all.
 COVERAGE_COMPLETE = "complete"
@@ -1205,7 +1205,7 @@ class ReplayContractReport:
     child_processes_spawned: int = 0
     child_processes_capped: bool = False
     child_processes_argv0: list[str] = field(default_factory=list)
-    #: #52 part 2: started children that reported their own connections
+    #: Started children that reported their own connections
     #: (``observer_started`` from a process whose parent was observed), and the
     #: connections made by observed processes other than the root.
     child_processes_network_observed: int = 0

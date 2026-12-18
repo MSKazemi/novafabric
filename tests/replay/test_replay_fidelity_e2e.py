@@ -1,4 +1,4 @@
-"""Issue #53 / ADR-0321: the outcome-equivalence (``fidelity``) verdict of a mocked
+"""ADR-0321: the outcome-equivalence (``fidelity``) verdict of a mocked
 replay, and the replay capsule ``nova diff`` compares with the original.
 
 ``nova capture`` runs a real agent process (the real ``openai`` SDK over an
@@ -168,7 +168,7 @@ def test_a_faithful_replay_is_faithful_and_its_capsule_diffs_clean(
 def test_a_changed_prompt_is_reported_beside_an_unchanged_verdict(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Issue #59: responses are served by position, so a replay that sends another
+    """Responses are served by position, so a replay that sends another
     prompt reproduces every output. The verdict keeps its ADR-0321 meaning; the
     advisory ``model_request_content`` check and a warning say what differed."""
     capsule = _capture(env, monkeypatch)

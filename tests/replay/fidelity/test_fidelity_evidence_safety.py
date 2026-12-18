@@ -1,4 +1,4 @@
-"""The raw-evidence copier and verifier refuse unsafe input (issue #59, PR review).
+"""The raw-evidence copier and verifier refuse unsafe input.
 
 ``collect_evidence`` copies files out of a harness-owned scratch tree and
 ``verify_evidence`` re-hashes them later from a manifest that may have been edited. Both

@@ -1,6 +1,6 @@
 """Tests for ADR-0182 D5 opt-in self-tracing (second slice).
 
-Contract: design/spec/ops-observability-surface-v0.md §"Self-tracing"
+Contract: the private ops-observability-surface-v0 spec, §"Self-tracing"
   - default OFF: no emitter, no worker thread, /v0/version says false
   - enabled: OTLP/JSON-shaped HTTP request spans land at the configured
     LOCAL endpoint (the deployment's own OTLP ingest)

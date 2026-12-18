@@ -284,7 +284,7 @@ def _net(out: dict) -> None:
 
 
 def _child_net(out: dict) -> None:
-    # A non-Python child: replay's in-process socket observer cannot see it (#52).
+    # A non-Python child: replay's in-process socket observer cannot see it.
     port = int(os.environ["FIDELITY_SINK_PORT"])
     proc = subprocess.run(
         ["bash", "-c", f"exec 3<>/dev/tcp/127.0.0.1/{port} && exec 3>&-"],

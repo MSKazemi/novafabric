@@ -1,4 +1,4 @@
-"""The per-surface fidelity report cannot overstate (issue #59).
+"""The per-surface fidelity report cannot overstate.
 
 These tests need no capture and no network: they feed ``_report`` and ``classify``
 synthetic observations (built from the harness's own dataclasses, so the JSON shape is
@@ -377,7 +377,6 @@ def _good_controls() -> dict[str, Any]:
 def _baseline(*summaries: dict[str, Any], **over: Any) -> dict[str, Any]:
     """A complete, evidence-grade baseline; keyword arguments replace whole top-level keys."""
     base: dict[str, Any] = {
-        "issue": "#59",
         "scenarios": {s["sid"]: s for s in summaries},
         "controls": _good_controls(),
         "provenance": _good_provenance(),

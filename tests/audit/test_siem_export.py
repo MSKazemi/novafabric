@@ -128,7 +128,7 @@ def test_every_audit_event_type_has_an_ocsf_mapping() -> None:
     assert not unmapped, (
         f"AuditEventType member(s) without an OCSF mapping: {unmapped}. "
         "Add them to OCSF_CLASS_MAP in siem_export.py AND to the mapping "
-        "table in design/spec/audit-siem-egress-v0.md (ADR-0191 D2)."
+        "table in the private SIEM egress spec (ADR-0191 D2)."
     )
 
 

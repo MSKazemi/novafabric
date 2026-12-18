@@ -1,6 +1,6 @@
-"""Golden fixtures (design/spec) vs. the graduated /schemas/ copies (ADR-0135).
+"""Golden fixtures (private design specification) vs. the graduated /schemas/ copies (ADR-0135).
 
-The three masking schemas graduated from ``design/spec/schemas/`` to
+The three masking schemas graduated from the private design schemas to
 ``/schemas/`` on acceptance. Every golden fixture must behave as its
 filename asserts against the *graduated* copies — proving the graduation
 changed identity metadata only, never the contract.

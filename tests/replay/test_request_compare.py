@@ -1,4 +1,4 @@
-"""Issue #59: comparing a replayed model request with the recorded one."""
+"""Comparing a replayed model request with the recorded one."""
 
 from __future__ import annotations
 

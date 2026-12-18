@@ -1,4 +1,4 @@
-"""Whether a retained fidelity record is evidence at all (issue #59).
+"""Whether a retained fidelity record is evidence at all.
 
 ``_report`` aggregates; this module refuses. :func:`check_scenario` and :func:`check_control`
 raise :class:`EvidenceError` for a record that is not well formed -- nothing is coerced or

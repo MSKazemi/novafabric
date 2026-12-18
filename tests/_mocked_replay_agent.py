@@ -1,4 +1,4 @@
-"""Shared fixtures for the mocked-replay end-to-end tests (issues #12 / #16, ADR-0300).
+"""Shared fixtures for the mocked-replay end-to-end tests (ADR-0300).
 
 Provides:
 

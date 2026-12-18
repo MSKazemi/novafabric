@@ -1187,7 +1187,7 @@ def test_get_run_unknown_and_uncached_still_404(client: TestClient) -> None:
     assert res.status_code == 404
 
 
-# ---------- Diff endpoint: counts and has_changes (issue #11 follow-up) ----------
+# ---------- Diff endpoint: counts and has_changes (follow-up) ----------
 
 def test_diff_endpoint_exposes_summary_and_has_changes(
     client: TestClient, monkeypatch: pytest.MonkeyPatch

@@ -650,7 +650,7 @@ def test_offline_tokens_import_error_names_the_server_extra(
 # ---------------------------------------------------------------------------
 #
 # `_detect_engine()` used to return "duckdb" whenever duckdb was importable.
-# Measured (bench/query/bench_engine_crossover.py, 2026-08-01) that is ~20-25x
+# Measured (query engine crossover benchmark, 2026-08-01) that is ~20-25x
 # SLOWER than sqlite at every size from 10 to 20,000 capsules, with a flat
 # ratio — a per-row cost in the index build, not a start-up cost that
 # amortises. So installing novafabric[query] / [scale] / [all] silently made

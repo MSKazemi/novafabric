@@ -1,4 +1,4 @@
-"""Per-surface E1-E7 report from retained fidelity baselines (issue #59).
+"""Per-surface E1-E7 report from retained fidelity baselines.
 
 Input is one or more ``NOVA_FIDELITY_BASELINE`` JSON files written by a corpus session
 (``conftest.py``), each the oracle observations of every scenario and control that ran.
@@ -460,7 +460,6 @@ def build(
     problems += rejected
     problems += _provenance_problems(prov)
     return {
-        "issue": "#59",
         "schema": 2,
         "runs": len(baselines),
         "sources": sources or [],
@@ -1047,7 +1046,7 @@ def _pct(x: float) -> str:
 def render_markdown(report: dict[str, Any]) -> str:
     h = report["headline"]
     lines = [
-        "# Replay fidelity — per-surface E1–E7 report (issue #59)",
+        "# Replay fidelity — per-surface E1–E7 report",
         "",
         f"Overall: **{'OK' if report['ok'] else 'NOT OK'}** — {report['runs']} corpus session(s).",
         "",

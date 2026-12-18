@@ -1,6 +1,6 @@
 """Tests for the ADR-0182 self-observability surface on the server app.
 
-Contract: design/spec/ops-observability-surface-v0.md
+Contract: the private ops-observability-surface-v0 spec
   - /livez    — liveness only, never checks dependencies
   - /readyz   — itemized checks, 503 + named failing check when degraded
   - /v0/version — structured identity, reader-role-gated

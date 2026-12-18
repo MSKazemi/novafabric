@@ -1,6 +1,6 @@
 """Single-file offline HTML export tests (ADR-0140 P2) — renderer + CLI.
 
-Guards the normative contract of design/spec/capsule-viewer-v0.md Part 2:
+Guards the normative contract of the private capsule-viewer-v0 spec, Part 2:
 exactly one file, zero external requests, embedded inspectable JSON, no-JS
 static rendering, redaction preserved.
 """

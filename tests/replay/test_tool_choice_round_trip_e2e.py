@@ -1,4 +1,4 @@
-"""Issue #12 / ADR-0300: capture -> capsule -> mocked replay, end to end, both providers.
+"""ADR-0300: capture -> capsule -> mocked replay, end to end, both providers.
 
 ``nova capture`` runs a real agent process (the real ``openai`` SDK over an
 ``httpx.MockTransport``; a fake ``anthropic`` package, since the real SDK is not a
@@ -91,7 +91,7 @@ def test_openai_tool_calls_round_trip_through_capture_and_mocked_replay(
     capsule, captured = _capture(env)
     assert env["side"].read_text().count("get_weather") == 2  # tools ran live once
 
-    # The capsule holds the canonical shape (issue #12), not OpenAI's wire shape.
+    # The capsule holds the canonical shape, not OpenAI's wire shape.
     sdk_records = [r for r in _records(capsule / "model-calls.jsonl")
                    if r.get("gen_ai.response.choices")]
     assert sdk_records[0]["gen_ai.response.choices"][0]["message"]["tool_calls"] == [
@@ -111,7 +111,7 @@ def test_openai_tool_calls_round_trip_through_capture_and_mocked_replay(
     assert replay["model_calls_mocked"] == replay["model_calls_available"] == 2
     assert replay["tool_calls_mocked"] == replay["tool_calls_available"] == 2
     assert replay["queues_fully_consumed"] is True
-    # Issue #59: the agent passes served messages back; that is not a changed prompt.
+    # The agent passes served messages back; that is not a changed prompt.
     (requests,) = [
         c for c in replay["fidelity"]["checks"] if c["name"] == "model_request_content"
     ]
@@ -178,7 +178,7 @@ def test_anthropic_tool_use_round_trips_through_capture_and_mocked_replay(
     assert replay["model_calls_mocked"] == 2
     assert replay["tool_calls_mocked"] == 2
     assert replay["queues_fully_consumed"] is True
-    # Issue #59: the agent passes served messages back; that is not a changed prompt.
+    # The agent passes served messages back; that is not a changed prompt.
     (requests,) = [
         c for c in replay["fidelity"]["checks"] if c["name"] == "model_request_content"
     ]

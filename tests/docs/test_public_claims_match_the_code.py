@@ -1,4 +1,4 @@
-"""The public claim surfaces say only what the code does (brand claim matrix, #17).
+"""The public claim surfaces say only what the code does (brand claim matrix).
 
 The README, ``llms.txt``, the press kit, ``CITATION.cff``, ``.zenodo.json``, the GitHub
 Action and the Claude Code plugin are copied verbatim by search engines, answer engines,

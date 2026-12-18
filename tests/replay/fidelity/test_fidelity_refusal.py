@@ -1,4 +1,4 @@
-"""A pre-execution refusal is not a post-start failure (issue #59).
+"""A pre-execution refusal is not a post-start failure.
 
 Pre-registered in ``PREREGISTRATION-refusal-vs-failure.md`` before any of this exists. Each
 control is a separate unit control on ``classify``: synthetic observation pairs, no capture, no

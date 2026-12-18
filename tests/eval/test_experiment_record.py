@@ -1,6 +1,6 @@
 """``Experiment`` record model, content hash, and file store (ADR-0120 D1).
 
-The 14 golden fixtures under ``design/spec/fixtures/dataset-experiment/`` must
+The 14 golden dataset-experiment fixtures (private design specification) must
 behave as their filename asserts against the graduated ``/schemas/`` copies
 (the graduation changed identity metadata only). Model tests cover the D1
 immutability invariants the schema cannot express: tamper-evident

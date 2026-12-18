@@ -1,6 +1,6 @@
 """Tests for ADR-0179 storage-quota enforcement (second slice).
 
-Contract: design/spec/rate-limiting-quotas-v0.md §Quota accounting
+Contract: the private rate-limiting-quotas-v0 spec, §Quota accounting
   - usage derived from the existing capsule store (count + total bytes)
   - checked at ingest only, warn-then-reject:
       soft ⇒ write succeeds + X-NovaFabric-Quota-Warning + one audit/window

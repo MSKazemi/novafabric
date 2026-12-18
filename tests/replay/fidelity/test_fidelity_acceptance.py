@@ -1,4 +1,4 @@
-"""Weak or self-contradicting evidence is not accepted (issue #59).
+"""Weak or self-contradicting evidence is not accepted.
 
 Every case starts from a complete baseline the report accepts, breaks one thing, and asserts
 the reason the report then gives -- so a check that is removed takes its own case down with

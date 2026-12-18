@@ -25,7 +25,7 @@ comparing the replay with what the capsule recorded:
   Temporaries (written, then observed removed or renamed) are listed as excluded;
 * ``file_writes_not_recorded`` -- files only the replay wrote or removed, listed
   by path; advisory (such names are often volatile);
-* ``model_request_content`` -- advisory (issue #59): the model and messages of
+* ``model_request_content`` -- advisory: the model and messages of
   each served request against the recorded ones (``_request_compare.py``).
   Responses are served by position, so a changed prompt does not change them;
 * ``model_call_sequence`` / ``tool_call_sequence`` -- the calls the replay
@@ -151,7 +151,7 @@ MAX_LISTED_FILE_DIFFERENCES = 50
 #: value makes ``faithful`` impossible. ``model_calls_not_servable`` and
 #: ``child_processes_unobserved`` are read when the replay contract carries them.
 #: A child that reported in is not live by itself: its connections are in
-#: ``network_connections_live`` (ADR-0319, #52 part 2); one that did not could
+#: ``network_connections_live`` (ADR-0319); one that did not could
 #: have reached anything.
 LIVE_COUNTERS: tuple[str, ...] = (
     "model_calls_live",
@@ -1111,7 +1111,7 @@ def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -
 
 
 def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
-    """Issue #59, advisory: did the replay send the recorded model requests?
+    """Advisory: did the replay send the recorded model requests?
     ``recorded`` counts the requests compared, ``replayed`` those that matched.
     ``null`` when any could not be compared and none differs."""
     name = "model_request_content"

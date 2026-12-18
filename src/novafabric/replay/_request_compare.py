@@ -1,4 +1,4 @@
-"""Compare a replayed model request with the recorded one (issue #59).
+"""Compare a replayed model request with the recorded one.
 
 A served surface answers by position (ADR-0300), so a replay that sends another
 prompt still gets every recorded response. This compares what the capsule keeps

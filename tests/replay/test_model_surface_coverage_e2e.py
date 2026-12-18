@@ -1,4 +1,4 @@
-"""ADR-0304 / issue #16 scenarios 14-16: async, streaming and Responses API calls
+"""ADR-0304 mocked-replay scenarios 14-16: async, streaming and Responses API calls
 round-trip through ``nova capture`` and mocked ``nova replay``.
 
 Each test captures a real agent process (the real ``openai`` SDK over an

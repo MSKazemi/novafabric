@@ -634,7 +634,7 @@ def _plural(n: int, word: str, plural: str | None = None) -> str:
 def _print_network(contract: dict[str, Any]) -> None:
     """The network line and, when children were started, what was observed of them.
 
-    ADR-0304: observed, never blocked. ADR-0319 (#52): the count covers the
+    ADR-0304: observed, never blocked. ADR-0319: the count covers the
     processes that reported in; a child that did not is named as unobserved and the
     count is then a lower bound -- never a bare "0". Only ``socket.socket.connect`` /
     ``connect_ex`` on IPv4/IPv6 is counted, so the line says so; a contract with
@@ -797,7 +797,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 f"    {check.get('name')}: {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
-    for check in checks:  # issue #59: "faithful" does not mean the same prompts
+    for check in checks:  # "faithful" does not mean the same prompts
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             console.print(
                 "    warning: model requests differ from the recording (the verdict does "

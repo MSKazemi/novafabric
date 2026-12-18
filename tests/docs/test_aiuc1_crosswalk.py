@@ -56,7 +56,7 @@ _DOC = _REPO / "docs" / "aiuc-1-evidence-crosswalk.md"
 _CATALOG = _REPO / "examples" / "catalogs" / "aiuc-1-ids-only.yaml"
 _SOURCES = _CATALOG.with_name("aiuc-1-id-sources.yaml")
 
-#: IDs the crosswalk must cover (issue #68).
+#: IDs the crosswalk must cover.
 REQUIRED_ROWS: frozenset[str] = frozenset({
     "E015.1", "E015.2", "E015.3", "E015.4", "D003.3", "D003.4",
     "C002.1", "C002.2", "C002.4", "A006.1", "B001",
@@ -263,7 +263,7 @@ def test_the_page_is_listed_in_the_docs_index() -> None:
     assert "aiuc-1-evidence-crosswalk.md" in index
 
 
-# ------------------------------------------- review findings on the crosswalk (#68)
+# ------------------------------------------- review findings on the crosswalk
 
 
 def test_the_digest_file_holds_digests_only() -> None:
@@ -454,7 +454,7 @@ def test_e015_4_is_missing_for_an_unsealed_capsule(tmp_path: Path) -> None:
     assert status["E015.1"] == status["E015.2"] == status["D003.3"] == "covered"
 
 
-# ------------------------------------------- where each tier was read, and when (#68) --
+# ------------------------------------------- where each tier was read, and when --
 
 
 def _sources() -> dict[str, Any]:

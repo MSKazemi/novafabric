@@ -1636,7 +1636,7 @@ class MockModelDispatcher:
     def _check_request(
         self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any]
     ) -> None:
-        """Issue #59: report whether this request is the recorded one. Never
+        """Report whether this request is the recorded one. Never
         raises and never changes what is served; no value reaches the log."""
         try:
             # A generic-wire request is only served after it matched (ADR-0324).
@@ -2501,7 +2501,7 @@ class NetworkObserver:
     and by non-Python child processes, are not seen: the result says so
     (``network_observation_scope: python-process``) and counts the children
     (``_process_observer.ProcessObserver``, ADR-0319); Python children report
-    their own connections (``_child_observer``, #52 part 2), and those that do
+    their own connections (``_child_observer``), and those that do
     not are counted as ``child_processes_unobserved``.
     """
 
@@ -2576,7 +2576,7 @@ def install_from_env() -> None:
             events.emit,
             skip_roots=[Path(events_path).parent] if events_path else [],
         )
-        # ADR-0319 (#52 part 2): say this process is observed, and make the
+        # ADR-0319: say this process is observed, and make the
         # Python children it starts report in -- even those whose environment
         # drops the replay's variables (an MCP stdio client does).
         start_tree_observation(events, observer="dispatcher")
