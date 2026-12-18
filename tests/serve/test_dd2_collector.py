@@ -140,15 +140,56 @@ def test_collector_old_heartbeat_in_a_new_file_is_stale(
     assert data["age_seconds"] == pytest.approx(7200, abs=60)
 
 
-@pytest.mark.parametrize("beat", [None, "yesterday", 12, "2020-01-01T00:00:00"])
-def test_collector_fresh_file_is_not_stale(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, beat: object
+@pytest.mark.parametrize("payload", [{}, {"last_heartbeat": None}])
+def test_collector_file_without_a_heartbeat_is_judged_by_its_write_time(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    payload: dict[str, object],
 ) -> None:
-    """A heartbeat that cannot be read as a zoned time leaves the file time to decide."""
-    _health_file(monkeypatch, tmp_path, {"last_heartbeat": beat})
+    _health_file(monkeypatch, tmp_path, payload)
     data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
     assert data["stale"] is False
     assert data["age_seconds"] < 60
+
+
+@pytest.mark.parametrize("beat", ["yesterday", "", 12, "2020-01-01T00:00:00"])
+def test_collector_unreadable_heartbeat_is_unknown(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, beat: object
+) -> None:
+    """A heartbeat that is there but has no readable zoned time proves nothing."""
+    _health_file(monkeypatch, tmp_path, {"last_heartbeat": beat})
+    data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert data["detected"] is True
+    assert data["stale"] is None
+    assert data["age_seconds"] is None
+
+
+def test_collector_file_dated_ahead_is_not_fresh(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _health_file(monkeypatch, tmp_path, {}, age_s=-3600)
+    data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert data["stale"] is None
+    assert data["age_seconds"] is None
+
+
+def test_collector_heartbeat_dated_ahead_is_not_fresh(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    beat = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    _health_file(monkeypatch, tmp_path, {"last_heartbeat": beat})
+    data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert data["stale"] is None
+
+
+def test_collector_small_clock_difference_is_still_fresh(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    beat = (datetime.now(UTC) + timedelta(seconds=3)).isoformat()
+    _health_file(monkeypatch, tmp_path, {"last_heartbeat": beat}, age_s=-3)
+    data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert data["stale"] is False
 
 
 def test_collector_live_metrics_win_over_a_stale_file(
