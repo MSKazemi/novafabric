@@ -9,6 +9,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
@@ -174,7 +175,9 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
     try:
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError as exc:
+        raise CapsuleFileError(path, str(exc)) from exc
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
