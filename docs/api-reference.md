@@ -411,8 +411,7 @@ the two runs exceed any of these limits:
 each `{` and `[` outside a string counts two and each `,` and `:` one. In `capsule.yaml` and
 `env.lock` each value counts eight.
 
-`GET /api/runs/{run_id}` holds `capsule.yaml` to the manifest, value and depth limits in the same
-way, and answers 413.
+`GET /api/runs/{run_id}` can answer 413 under the same limits.
 
 A server is **local** when it binds `127.0.0.1`, `localhost` or `::1` and OIDC is not configured:
 like `nova diff`, it then has only the limits you set, and each applies on its own. It is
@@ -431,12 +430,20 @@ proxy runs on the same host and does not add a forwarding header, set the diff c
 The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
 has no limit.** A pair over the record or byte limit is refused before it is loaded, and the same
 limits hold on what is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
-comparing long agent runs therefore needs **the byte limit (and, for very many small records, the
-record limit) raised, with server memory sized from the
+comparing long agent runs therefore needs **the byte, record and value limits raised as the runs
+need, with server memory sized from the
 [measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)**: about
 10 MB of memory per MB of record files above the idle server is what the largest runs measured
-took. For example, 100,000 model and 100,000 tool calls per run with very small records needs
-`--max-diff-calls 400000 --max-diff-bytes 80000000` and about 0.8 GB for that one request.
+took. For example, 100,000 model and 100,000 tool calls per run with very small records (400,000
+records, about 8,800,000 values) needs
+`--max-diff-calls 400000 --max-diff-bytes 80000000 --max-diff-values 9000000` and about 0.8 GB for
+that one request.
+
+**The value limit is the trade-off for records with more structure.** Values count structure, not
+text: 100,000 very small records (a model call and a tool call of about 22 values each) use about
+2,200,000 of the 2,400,000 default values. Runs whose records hold more fields or nested arguments
+reach the value limit before the record limit and get 413; raise `--max-diff-values` with the
+others, and size memory for it.
 
 Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
 ([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).

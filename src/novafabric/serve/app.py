@@ -2266,14 +2266,15 @@ def create_app(
             raise
         # The manifest is held to what a comparison holds it to (ADR-0339).
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        # Imported whether or not a limit applies: the except clause below names it.
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+            manifest_reader,
+        )
+
         read_manifest = None
         if bounds is not None:
-            from novafabric.diff._engine import (  # noqa: PLC0415
-                ComparisonTooLargeError,
-                ReadLimits,
-                manifest_reader,
-            )
-
             read_manifest = manifest_reader(ReadLimits(*bounds))
         try:
             detail = load_full_capsule(cdir, read_manifest)
