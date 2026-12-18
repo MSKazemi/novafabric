@@ -149,7 +149,7 @@ class TestExtraction:
         big = "é" * 4000
         cap = make_capsule(tmp_path, "r-big", message=big)
         docs, skipped = extract_docs(cap, "r-big")
-        assert skipped == 0  # truncation is not a skip
+        assert skipped == 1  # a cut record is not wholly searchable
         model_doc = next(d for d in docs if d.stream == "model-call-messages")
         raw = model_doc.text.encode("utf-8")
         assert len(raw) <= 1024

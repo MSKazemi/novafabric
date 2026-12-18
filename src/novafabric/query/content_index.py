@@ -20,7 +20,10 @@ Normative invariants (``the private design/spec/content-search-v0.md``):
 3. **User input is data, never syntax** — :func:`build_match_expression`
    quotes every token as an FTS5 string literal; bare FTS5 operators in user
    input are matched literally.
-4. **Size bounds** — per-doc, per-capsule, and per-source-file caps below.
+4. **Size bounds** — per-doc, per-capsule, and per-source-file caps below,
+   plus per-record, per-manifest and per-run limits on what one run makes the
+   indexer hold. A run over a limit is indexed in part, counted and logged,
+   and a search that covers it says its results are incomplete.
 """
 
 from __future__ import annotations
@@ -32,9 +35,9 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 
-from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_fs import open_capsule_member_or_none
 from novafabric.capture.secrets import SCAN_TARGETS
 
 logger = logging.getLogger(__name__)
@@ -45,6 +48,18 @@ CORPUS_REV = "v0"
 DEFAULT_MAX_DOC_BYTES = 64 * 1024
 DEFAULT_MAX_DOCS_PER_CAPSULE = 10_000
 MAX_SOURCE_FILE_BYTES = 256 * 1024 * 1024
+DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024  # one JSONL record
+DEFAULT_MAX_RUN_BYTES = 32 * 1024 * 1024  # text indexed from one run's records
+# A YAML value costs more to hold than a JSON one, so capsule.yaml gets this
+# fraction of the record value limit.
+_MANIFEST_VALUE_DIVISOR = 8
+#: What starts another YAML value: a line break, or a flow or sequence marker.
+_YAML_VALUE_MARKS = (b"\n", b"\r", b"\xc2\x85", b"\xe2\x80\xa8", b",", b"[", b"{", b"- ")
+# The values of one record, estimated before it is parsed from the `{`, `[` and
+# `,` in its bytes (those inside strings count too).
+DEFAULT_MAX_LINE_VALUES = 1_000_000
+_DRAIN_BYTES = 64 * 1024
+_MAX_LISTED_PARTIAL_RUNS = 20
 SNIPPET_TOKENS = 12
 SNIPPET_MARKERS = ("«", "»")
 SNIPPET_ELLIPSIS = "…"
@@ -169,14 +184,31 @@ def content_index_enabled() -> bool:
     }
 
 
-def _max_doc_bytes() -> int:
-    raw = os.environ.get("NOVA_CONTENT_INDEX_MAX_DOC_KB")
+def _env_count(name: str, default: int, unit: int = 1) -> int:
+    """*name* as a positive integer times *unit*, or *default* when unset or unusable."""
+    raw = os.environ.get(name)
     if raw:
         try:
-            return max(1, int(raw)) * 1024
+            return max(1, int(raw)) * unit
         except ValueError:
             pass
-    return DEFAULT_MAX_DOC_BYTES
+    return default
+
+
+def _max_doc_bytes() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_DOC_KB", DEFAULT_MAX_DOC_BYTES, 1024)
+
+
+def _max_line_bytes() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_LINE_KB", DEFAULT_MAX_LINE_BYTES, 1024)
+
+
+def _max_run_bytes() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_RUN_KB", DEFAULT_MAX_RUN_BYTES, 1024)
+
+
+def _max_line_values() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_LINE_VALUES", DEFAULT_MAX_LINE_VALUES)
 
 
 def _max_docs_per_capsule() -> int:
@@ -333,6 +365,151 @@ _JSONL_EXTRACTORS = {
 }
 
 
+def _iter_lines(handle: BinaryIO, max_bytes: int) -> Iterator[tuple[int, bytes | None]]:
+    """``(line_no, line)`` for each line of *handle*, read one line at a time.
+
+    A line longer than *max_bytes* is read past without being held and yields
+    ``None``.
+    """
+    line_no = 0
+    while raw := handle.readline(max_bytes + 1):
+        line_no += 1
+        if len(raw) <= max_bytes or raw.endswith(b"\n"):
+            yield line_no, raw
+            continue
+        while raw and not raw.endswith(b"\n"):
+            raw = handle.readline(_DRAIN_BYTES)
+        yield line_no, None
+
+
+def _too_many_values(line: bytes, limit: int) -> bool:
+    return line.count(b"{") + line.count(b"[") + line.count(b",") > limit
+
+
+@dataclass
+class _Left:
+    """What one run's extraction left out, by reason."""
+
+    over_record: int = 0
+    over_run: int = 0
+    over_docs: int = 0
+    over_manifest: int = 0
+    cut: int = 0  # indexed, but only up to the document limit
+    unusable: int = 0  # malformed, a link, a special file, over the file cap
+
+    @property
+    def over_limits(self) -> int:
+        return (
+            self.over_record + self.over_run + self.over_docs
+            + self.over_manifest + self.cut
+        )
+
+
+def _manifest_docs(path: Path, run_id: str, stream: str, left: _Left) -> list[Doc]:
+    """The document of ``capsule.yaml``: none, or one. It has its own limits."""
+    import yaml  # noqa: PLC0415 — heavy import kept off module load
+
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+    from novafabric.serve.capsule_loader import (  # noqa: PLC0415
+        index_max_manifest_bytes,
+    )
+
+    handle = open_capsule_member_or_none(path, operation="the content index")
+    if handle is None:  # a link or special file: never followed
+        left.unusable += 1
+        return []
+    max_bytes = index_max_manifest_bytes()
+    try:
+        with handle:
+            raw = handle.read(max_bytes + 1)
+    except OSError:
+        left.unusable += 1
+        return []
+    max_values = _max_line_values() // _MANIFEST_VALUE_DIVISOR
+    if len(raw) > max_bytes or sum(raw.count(m) for m in _YAML_VALUE_MARKS) > max_values:
+        left.over_manifest += 1
+        return []
+    try:
+        manifest = _bounded_yaml.safe_load(raw.decode("utf-8", errors="replace")) or {}
+    except yaml.YAMLError:
+        left.unusable += 1
+        return []
+    if not isinstance(manifest, dict):
+        left.unusable += 1
+        return []
+    text = _extract_capsule_yaml(manifest)
+    if not text:
+        return []
+    kept = _truncate_utf8(text, _max_doc_bytes())
+    if kept != text:
+        left.cut += 1
+    return [Doc(run_id=run_id, stream=stream, ref=path.name, line_no=None, text=kept)]
+
+
+def _record_docs(
+    path: Path,
+    run_id: str,
+    stream: str,
+    left: _Left,
+    *,
+    byte_share: int,
+    doc_share: int,
+) -> tuple[list[Doc], int]:
+    """The documents of one record file and the text bytes they take.
+
+    The file is read a line at a time. Once a record does not fit in
+    *byte_share*, the rest of the file is counted without being parsed.
+    """
+    handle = open_capsule_member_or_none(path, operation="the content index")
+    if handle is None:  # a link or special file: never followed
+        left.unusable += 1
+        return [], 0
+    extractor = _JSONL_EXTRACTORS[stream]
+    max_doc_bytes = _max_doc_bytes()
+    max_line_values = _max_line_values()
+    docs: list[Doc] = []
+    used = 0
+    full = False
+    with handle:
+        for line_no, raw in _iter_lines(handle, _max_line_bytes()):
+            if raw is not None and not raw.strip():
+                continue
+            if full:
+                left.over_run += 1
+                continue
+            if raw is None or _too_many_values(raw, max_line_values):
+                left.over_record += 1
+                continue
+            try:
+                record = json.loads(raw.decode("utf-8", errors="replace").strip())
+                if not isinstance(record, dict):
+                    left.unusable += 1
+                    continue
+                text = extractor(record)
+            except (ValueError, RecursionError):
+                left.unusable += 1
+                continue
+            if not text:
+                continue  # record with no extractable text — no doc, not skipped
+            if len(docs) >= doc_share:
+                left.over_docs += 1
+                continue
+            kept = _truncate_utf8(text, max_doc_bytes)
+            size = len(kept.encode("utf-8"))
+            if used + size > byte_share:
+                full = True
+                left.over_run += 1
+                continue
+            used += size
+            if kept != text:
+                left.cut += 1
+            docs.append(Doc(
+                run_id=run_id, stream=stream, ref=path.name,
+                line_no=line_no, text=kept,
+            ))
+    return docs, used
+
+
 def extract_docs(
     capsule_dir: Path,
     run_id: str,
@@ -340,84 +517,65 @@ def extract_docs(
     """Extract the indexable docs of one capsule.
 
     Returns ``(docs, skipped)`` where ``skipped`` counts fully-dropped
-    docs/files (malformed lines, over-cap docs, oversized source files) —
-    truncated docs are *not* counted as skipped. Tolerant by design: a
-    malformed line never raises out of this function.
+    what is not wholly searchable (malformed lines, over-limit records,
+    oversized source files, and records cut at the document limit, which are
+    indexed up to the cut). Tolerant by design: a malformed line never raises
+    out of this function.
+
+    ``capsule.yaml`` is read first, outside the run limit, so the run stays
+    findable by its command and tags. The record files are then served
+    smallest first, each taking at most an equal part of the text bytes and
+    documents still free, so no one file leaves the others out and what a
+    small file does not use goes to the larger ones.
     """
-    max_doc_bytes = _max_doc_bytes()
-    max_docs = _max_docs_per_capsule()
-    docs: list[Doc] = []
-    skipped = 0
+    left = _Left()
+    found: dict[str, list[Doc]] = {}
+    record_files: list[tuple[int, str, str]] = []  # (size, filename, stream)
 
     for filename, stream in _CORPUS:
         path = capsule_dir / filename
         if not path.exists() or not path.is_file():
             continue  # absent stream — not an error
-        if path.stat().st_size > MAX_SOURCE_FILE_BYTES:
+        size = path.stat().st_size
+        if size > MAX_SOURCE_FILE_BYTES:
             logger.warning(
                 "content index: %s/%s exceeds %d bytes — file skipped",
                 run_id, filename, MAX_SOURCE_FILE_BYTES,
             )
-            skipped += 1
-            continue
+            left.unusable += 1
+        elif filename == "capsule.yaml":
+            found[filename] = _manifest_docs(path, run_id, stream, left)
+        else:
+            record_files.append((size, filename, stream))
 
-        if filename == "capsule.yaml":
-            import yaml  # noqa: PLC0415 — heavy import kept off module load
+    room = _max_run_bytes()
+    docs_room = _max_docs_per_capsule() - len(found.get("capsule.yaml", []))
+    record_files.sort(key=lambda item: item[0])
+    for position, (_size, filename, stream) in enumerate(record_files):
+        files_left = len(record_files) - position
+        found[filename], used = _record_docs(
+            capsule_dir / filename, run_id, stream, left,
+            byte_share=room // files_left, doc_share=docs_room // files_left,
+        )
+        room -= used
+        docs_room -= len(found[filename])
 
-            from novafabric import _bounded_yaml  # noqa: PLC0415
-
-            try:
-                manifest_text = read_capsule_member_or_none(path, operation="the content index")
-                if manifest_text is None:  # a link or special file: never followed
-                    skipped += 1
-                    continue
-                manifest = _bounded_yaml.safe_load(manifest_text) or {}
-            except (OSError, yaml.YAMLError):
-                skipped += 1
-                continue
-            if not isinstance(manifest, dict):
-                skipped += 1
-                continue
-            text = _extract_capsule_yaml(manifest)
-            if text:
-                if len(docs) >= max_docs:
-                    skipped += 1
-                else:
-                    docs.append(Doc(
-                        run_id=run_id, stream=stream, ref=filename,
-                        line_no=None, text=_truncate_utf8(text, max_doc_bytes),
-                    ))
-            continue
-
-        extractor = _JSONL_EXTRACTORS[stream]
-        stream_text = read_capsule_member_or_none(path, operation="the content index")
-        if stream_text is None:  # a link or special file: never followed
-            skipped += 1
-            continue
-        lines = stream_text.splitlines()
-        for line_no, line in enumerate(lines, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                skipped += 1
-                continue
-            if not isinstance(record, dict):
-                skipped += 1
-                continue
-            text = extractor(record)
-            if not text:
-                continue  # record with no extractable text — no doc, not skipped
-            if len(docs) >= max_docs:
-                skipped += 1
-                continue
-            docs.append(Doc(
-                run_id=run_id, stream=stream, ref=filename,
-                line_no=line_no, text=_truncate_utf8(text, max_doc_bytes),
-            ))
-    return docs, skipped
+    if left.over_limits:
+        logger.warning(
+            "content index: run %s partially indexed, left out of search:"
+            " %d record(s) over the record limits (NOVA_CONTENT_INDEX_MAX_LINE_KB,"
+            " NOVA_CONTENT_INDEX_MAX_LINE_VALUES),"
+            " %d over the run limit (NOVA_CONTENT_INDEX_MAX_RUN_KB),"
+            " %d over the document count (NOVA_CONTENT_INDEX_MAX_DOCS),"
+            " %d capsule.yaml over its limit (NOVA_INDEX_MAX_MANIFEST_KB),"
+            " %d searchable only up to the document limit"
+            " (NOVA_CONTENT_INDEX_MAX_DOC_KB);"
+            " after raising a limit run `nova search --reindex --all`",
+            run_id, left.over_record, left.over_run, left.over_docs, left.over_manifest,
+            left.cut,
+        )
+    docs = [d for filename, _ in _CORPUS for d in found.get(filename, [])]
+    return docs, left.over_limits + left.unusable
 
 
 # ── writes (indexer owns all writes; no triggers) ─────────────────────────
@@ -574,7 +732,7 @@ def reindex(
 
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
         discover_capsule_dirs,
-        load_capsule_manifest,
+        load_manifest_for_index,
     )
 
     ensure_content_index(conn)
@@ -585,7 +743,7 @@ def reindex(
     present: set[str] = set()
     for d in discover_capsule_dirs(capsule_dir):
         try:
-            m = load_capsule_manifest(d)
+            m = load_manifest_for_index(d)
         except (FileNotFoundError, yaml.YAMLError):
             continue
         run_id = str(m.get("run_id", d.name))
@@ -659,6 +817,72 @@ class RunContentHits:
     matches_truncated: bool = False
 
 
+def _run_filters(
+    since: str | None, until: str | None, status: str | None
+) -> tuple[list[str], list[Any]]:
+    """SQL conditions on ``runs_cache`` (alias ``r``) and their parameters."""
+    where: list[str] = []
+    params: list[Any] = []
+    if since:
+        where.append("r.created_at >= ?")
+        params.append(since)
+    if until:
+        where.append("r.created_at <= ?")
+        params.append(until)
+    if status and status != "all":
+        where.append("r.status = ?")
+        params.append(status)
+    return where, params
+
+
+@dataclass
+class PartialRuns:
+    """Runs a search covers whose text is only partly in the index."""
+
+    total: int
+    run_ids: list[str]  # the first few, by run_id
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"total": self.total, "run_ids": self.run_ids}
+
+
+def partly_indexed_runs(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+    status: str | None = None,
+) -> PartialRuns:
+    """The partly indexed runs within the filters of a content search.
+
+    A search over them can miss text, so its caller says the results are
+    incomplete rather than let an empty answer read as "not there".
+    """
+    from novafabric.registry.runs_cache import ensure_runs_cache  # noqa: PLC0415
+
+    ensure_content_index(conn)
+    ensure_runs_cache(conn)
+    from novafabric.serve.capsule_loader import UNREADABLE_STATUS  # noqa: PLC0415
+
+    where, params = _run_filters(since, until, status)
+    covered = ""
+    if where:
+        # The status and date of an unreadable run were never read, so no
+        # filter may leave it out of the notice.
+        covered = f" AND (({' AND '.join(where)}) OR r.status = ?)"
+        params.append(UNREADABLE_STATUS)
+    source = (
+        " FROM capsule_index_state s LEFT JOIN runs_cache r ON r.run_id = s.run_id"
+        f" WHERE s.skipped > 0{covered}"
+    )
+    total = conn.execute(f"SELECT COUNT(*){source}", params).fetchone()[0]
+    rows = conn.execute(
+        f"SELECT s.run_id{source} ORDER BY s.run_id LIMIT {_MAX_LISTED_PARTIAL_RUNS}",
+        params,
+    ).fetchall()
+    return PartialRuns(total, [r[0] for r in rows])
+
+
 def search_content(
     conn: sqlite3.Connection,
     query: str,
@@ -683,17 +907,9 @@ def search_content(
     ensure_runs_cache(conn)
     match = build_match_expression(query)
 
-    where = ["capsule_fts MATCH ?"]
-    params: list[Any] = [match]
-    if since:
-        where.append("r.created_at >= ?")
-        params.append(since)
-    if until:
-        where.append("r.created_at <= ?")
-        params.append(until)
-    if status and status != "all":
-        where.append("r.status = ?")
-        params.append(status)
+    run_where, run_params = _run_filters(since, until, status)
+    where = ["capsule_fts MATCH ?", *run_where]
+    params: list[Any] = [match, *run_params]
     if stream:
         if stream not in _ALLOWED_STREAMS:
             raise StreamNotAllowedError(
