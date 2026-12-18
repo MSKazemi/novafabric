@@ -110,8 +110,11 @@ which change no capsule but may send events or a seal-failure alert you have con
   prompt or response text.
 - Checked without a model API: tests compare the tool names, arguments, error codes and the
   two examples above with the server's own results (`tests/docs/test_claude_plugin_audit_skills.py`,
-  `tests/mcp_evidence_server/test_plugin_skill_examples.py`). Not yet run against the
-  published PyPI package, and not exercised inside a live Claude Code conversation.
+  `tests/mcp_evidence_server/test_plugin_skill_examples.py`). The same two test files also
+  passed on 2026-12-18 against novafabric 0.113.0 installed from PyPI, and Claude Code called that
+  package's five tools ([client guide](../../docs/integrations/mcp-client-setup.md#claude-code)).
+  The skills themselves (whether they trigger, what they answer) have not been exercised inside a
+  live Claude Code conversation.
 
 ## Using it to deploy
 

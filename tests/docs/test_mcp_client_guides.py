@@ -223,3 +223,20 @@ def test_the_install_floor_is_the_release_that_introduced_the_server() -> None:
     before = _section(changelog, "## [0.109.0]")
     assert "MCP evidence server" not in before
     assert "nova mcp serve" not in before
+
+
+def test_the_claude_code_tool_call_record_says_what_ran_and_what_did_not() -> None:
+    """A recorded manual run: the page is checked, Claude Code itself is not needed."""
+    flat = " ".join(_section(_text(GUIDE), "## Claude Code").split())
+    assert "**Verified: calls the five tools** (Claude Code 2.1.352, 2026-12-18" in flat
+    for tool in TOOLS:
+        assert f"`{tool['name']}`" in flat, tool["name"]
+    for needle in (
+        "novafabric 0.113.0 installed from PyPI",
+        "`--strict-mcp-config`",
+        "headless",
+        "Not exercised by this run",
+        "`claude mcp add`",
+    ):
+        assert needle in flat, needle
+    assert "**planned**" not in _text(GUIDE).split("## Claude Desktop")[0]
