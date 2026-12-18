@@ -245,22 +245,25 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome
     )
 
 
-def _limitation(says: str) -> pytest.MarkDecorator:
-    """Strict xfail for one documented limitation; *says* is quoted from the replay docs."""
+def _limitation(issue: int, says: str) -> pytest.MarkDecorator:
+    """Strict xfail for one documented limitation.
+
+    *says* is quoted from the replay docs; *issue* is the public issue that tracks it.
+    """
     return pytest.mark.xfail(
         strict=True,
         raises=AssertionError,
-        reason=f"documented limitation (docs/architecture/replay-modes.md): {says}",
+        reason=f"documented limitation, see #{issue} (docs/architecture/replay-modes.md): {says}",
     )
 
 
-@_limitation("HTTP, shell, filesystem, framework-native tools")
+@_limitation(695, "HTTP, shell, filesystem, framework-native tools")
 def test_an_undeclared_function_does_not_run_during_replay(tmp_path, monkeypatch) -> None:
     outcome = _run(tmp_path, monkeypatch, "undeclared_function")
     assert outcome.ran_live == []
 
 
-@_limitation("Generic wire serving covers `httpx`/`httpx2` and `requests` only")
+@_limitation(696, "Generic wire serving covers `httpx`/`httpx2` and `requests` only")
 def test_a_model_call_over_aiohttp_is_served(tmp_path, monkeypatch) -> None:
     outcome = _run(tmp_path, monkeypatch, "aiohttp_model_call")
     assert outcome.replayed == outcome.captured
@@ -276,13 +279,13 @@ def test_an_ollama_call_over_requests_is_served_by_the_generic_wire_layer(
     assert outcome.report["status"] == "success"
 
 
-@_limitation("Model requests are not compared")
+@_limitation(697, "Model requests are not compared")
 def test_a_changed_prompt_is_not_reported_as_success(tmp_path, monkeypatch) -> None:
     outcome = _run(tmp_path, monkeypatch, "changed_prompt")
     assert outcome.report["status"] != "success"
 
 
-@_limitation("so the event sequence can differ from the delivered one")
+@_limitation(698, "so the event sequence can differ from the delivered one")
 def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
     tmp_path, monkeypatch
 ) -> None:
@@ -290,13 +293,13 @@ def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
     assert outcome.replayed == outcome.captured
 
 
-@_limitation("the block is not kept; its type and count are")
+@_limitation(699, "the block is not kept; its type and count are")
 def test_an_anthropic_thinking_block_is_served_back(tmp_path, monkeypatch) -> None:
     outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
     assert outcome.replayed == outcome.captured
 
 
-@_limitation("MCP results recorded by the in-process hook are lossy")
+@_limitation(700, "MCP results recorded by the in-process hook are lossy")
 def test_mcp_structured_content_is_served_back(tmp_path, monkeypatch) -> None:
     pytest.importorskip("mcp")
     outcome = _run(tmp_path, monkeypatch, "mcp_structured_content")
@@ -314,5 +317,15 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         if mark.name == "xfail"
     ]
     assert len(quoted) == 6
+    reasons = [
+        mark.kwargs["reason"]
+        for name, case in list(globals().items())
+        if name.startswith("test_")
+        for mark in getattr(case, "pytestmark", [])
+        if mark.name == "xfail"
+    ]
+    assert sorted(re.findall(r"see #(\d+) ", " ".join(reasons))) == [
+        "695", "696", "697", "698", "699", "700"
+    ]
     missing = [says for says in quoted if not re.search(re.escape(says), page)]
     assert missing == []
