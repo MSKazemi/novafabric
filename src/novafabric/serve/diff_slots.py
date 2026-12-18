@@ -1,8 +1,8 @@
 """The places of the comparisons ``GET /api/diff`` is answering (issue #270).
 
-A request takes a place before anything is loaded and gives it back when both the
-work and the response have ended. There is no queue: a request that finds no free
-place is refused.
+A request takes a place before anything is loaded and gives it back when the
+comparison is built, before it is sent. There is no queue: a request that finds no
+free place is refused.
 """
 
 from __future__ import annotations
@@ -11,12 +11,12 @@ import asyncio
 import logging
 import threading
 from collections.abc import Callable, Coroutine
-from typing import Any
+from typing import Any, TypeVar
 
-from starlette.responses import Response
-from starlette.types import Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
+
+T = TypeVar("T")
 
 
 class DiffSlot:
@@ -30,48 +30,28 @@ class DiffSlot:
         if give_back is not None:
             give_back()
 
-    async def hold(self, work: Coroutine[Any, Any, Any]) -> Any:
-        """Run *work* in this place and release it when everything has ended.
+    async def hold(self, work: Coroutine[Any, Any, T]) -> T:
+        """Run *work* in this place and release it when the work has ended.
 
-        A response returned by *work* keeps the place until it has been sent or
-        its client has gone. A cancelled request keeps it until *work* is done,
-        because a thread it started goes on after the cancellation.
+        Sending what *work* returns takes no place: a client that reads slowly,
+        or not at all, does not keep others out. A cancelled request keeps the
+        place until *work* is done, because a thread it started goes on after
+        the cancellation.
         """
         task = asyncio.ensure_future(work)
         try:
-            result = await asyncio.shield(task)
+            return await asyncio.shield(task)
         except asyncio.CancelledError:
             task.add_done_callback(self._release_after)
             raise
-        except BaseException:
-            self.release()
-            raise
-        if isinstance(result, Response):
-            return _HeldResponse(result, self)
-        self.release()
-        return result
+        finally:
+            if task.done():
+                self.release()
 
     def _release_after(self, task: asyncio.Future[Any]) -> None:
         if not task.cancelled() and task.exception() is not None:
             logger.info("an abandoned comparison failed", exc_info=task.exception())
         self.release()
-
-
-class _HeldResponse(Response):
-    """*inner*, sent as it is; the place is given back when sending ends."""
-
-    def __init__(self, inner: Response, slot: DiffSlot) -> None:
-        self.inner = inner
-        self.slot = slot
-        self.status_code = inner.status_code
-        self.raw_headers = inner.raw_headers
-        self.background = None
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        try:
-            await self.inner(scope, receive, send)
-        finally:
-            self.slot.release()
 
 
 class DiffSlots:

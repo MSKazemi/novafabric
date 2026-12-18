@@ -37,8 +37,7 @@ ENV_MAX_DIFF_VALUES = "NOVA_SERVE_MAX_DIFF_VALUES"
 ENV_MAX_DIFF_DEPTH = "NOVA_SERVE_MAX_DIFF_DEPTH"
 ENV_MAX_DIFF_MANIFEST_BYTES = "NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES"
 
-# Comparisons answered at once, so that the memory one may use is used at most
-# that many times. Further requests are refused, not queued.
+# Comparisons built at once. Further requests are refused, not queued.
 DEFAULT_MAX_DIFF_CONCURRENCY = 2
 ENV_MAX_DIFF_CONCURRENCY = "NOVA_SERVE_MAX_DIFF_CONCURRENCY"
 #: Seconds a refused caller is told to wait (``Retry-After``).

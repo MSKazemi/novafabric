@@ -1,10 +1,10 @@
 """The limit on ``GET /api/diff`` requests answered at once (issue #270).
 
 A shared server answers up to the limit; a further request is refused with 503
-and ``Retry-After`` before anything is loaded. A place is free again once a
-request has ended, however it ended: answered, refused, failed, abandoned by its
-client mid-stream, or cancelled. A local loopback server has no default limit,
-and ``nova diff`` has none.
+and ``Retry-After`` before anything is loaded. The place covers building the
+comparison, not sending it: it is free once the report is built, refused or
+failed, and a cancelled request keeps it until its work has ended. A local
+loopback server has no default limit, and ``nova diff`` has none.
 """
 
 from __future__ import annotations
@@ -83,22 +83,21 @@ async def _get(
     run_b: str = "run-b",
     headers: dict[str, str] | None = None,
     token: str | None = TOKEN,
-    spec_version: str = "2.3",
     on_first_chunk: Callable[[], Awaitable[None]] | None = None,
     into: Answer | None = None,
 ) -> Answer:
     """One ``GET /api/diff`` spoken to the app in ASGI, as a server would.
 
-    With *on_first_chunk* the client runs it while the body is still being sent
-    and then goes away: an ``http.disconnect`` message (ASGI 2.3), or a failing
-    ``send`` (ASGI 2.4). *into* keeps what arrived when the app raises.
+    *on_first_chunk* runs while the body is still being sent; a client that
+    never reads never returns from it. *into* keeps what arrived when the app
+    raises.
     """
     sent = {"host": "127.0.0.1:4321", **(headers or {})}
     if token:
         sent["authorization"] = f"Bearer {token}"
     scope = {
         "type": "http",
-        "asgi": {"version": "3.0", "spec_version": spec_version},
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
         "http_version": "1.1",
         "method": "GET",
         "scheme": "http",
@@ -111,7 +110,6 @@ async def _get(
         "server": ("127.0.0.1", 4321),
     }
     answer = into if into is not None else Answer()
-    gone = asyncio.Event()
     asked = False
 
     async def receive() -> dict[str, Any]:
@@ -119,25 +117,18 @@ async def _get(
         if not asked:
             asked = True
             return {"type": "http.request", "body": b"", "more_body": False}
-        await gone.wait()
-        return {"type": "http.disconnect"}
+        await asyncio.Event().wait()  # the client stays connected
+        raise AssertionError("unreachable")
 
     async def send(message: dict[str, Any]) -> None:
         if message["type"] == "http.response.start":
             answer.status = message["status"]
             answer.headers = {k.decode(): v.decode() for k, v in message["headers"]}
             return
-        if gone.is_set():
-            if spec_version == "2.4":
-                raise OSError("client went away")
-            return
         answer.body += message.get("body", b"")
         answer.chunks += 1
         if on_first_chunk is not None and message.get("more_body"):
             await on_first_chunk()
-            gone.set()
-            if spec_version == "2.4":
-                raise OSError("client went away")
 
     await app(scope, receive, send)
     return answer
@@ -351,32 +342,37 @@ def test_an_unknown_run_frees_its_place(tmp_path: Path) -> None:
     assert asyncio.run(scenario()) == [404, 200]
 
 
-@pytest.mark.parametrize("spec_version", ["2.3", "2.4"])
-def test_the_place_is_held_while_streaming_and_freed_when_the_client_goes_away(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spec_version: str
+@pytest.mark.parametrize("limit", [1, 2])
+def test_clients_that_never_read_do_not_keep_a_place(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
 ) -> None:
     monkeypatch.setattr(json_stream, "CHUNK_BYTES", 64)
-    app = _app(tmp_path, max_diff_concurrency=1)
-    during: list[int] = []
-    abandoned = Answer()
-
-    async def another() -> None:
-        during.append((await _get(app)).status)
+    app = _app(tmp_path, max_diff_concurrency=limit)
 
     async def scenario() -> Answer:
-        # ASGI 2.4 reports the lost client to the server as an exception.
-        with contextlib.suppress(Exception):
-            await _get(app, spec_version=spec_version, on_first_chunk=another, into=abandoned)
-        return await _get(app)
+        stalled = []
+        for _ in range(limit):
+            reading = asyncio.Event()
 
-    after = asyncio.run(scenario())
+            async def never(reading: asyncio.Event = reading) -> None:
+                reading.set()
+                await asyncio.Event().wait()
 
-    assert during == [503]
-    received, whole = len(abandoned.body), int(abandoned.headers["content-length"])
-    assert 0 < received < whole, "the client did not go away in the middle of the body"
-    assert after.status == 200
-    assert len(after.body) == int(after.headers["content-length"])
-    assert after.chunks > 2
+            stalled.append(asyncio.create_task(_get(app, on_first_chunk=never)))
+            async with asyncio.timeout(20):
+                await reading.wait()
+        further = await _get(app)
+        assert not any(task.done() for task in stalled), "a client stopped waiting"
+        for task in stalled:
+            task.cancel()
+        await asyncio.gather(*stalled, return_exceptions=True)
+        return further
+
+    further = asyncio.run(asyncio.wait_for(scenario(), 30))
+
+    assert further.status == 200
+    assert len(further.body) == int(further.headers["content-length"])
+    assert further.chunks > 2
 
 
 def test_a_cancelled_request_frees_its_place_only_when_its_work_has_ended(

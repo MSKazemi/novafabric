@@ -3680,9 +3680,8 @@ def create_app(
                 detail=busy_detail(bound, run_a, run_b),
                 headers={"Retry-After": str(DIFF_RETRY_AFTER_S)},
             )
-        # Kept until the body is sent: the comparison is in memory until then.
-        work = _compare_runs(request, run_a, run_b, limit, offset)
-        return await slot.hold(work)  # type: ignore[no-any-return]
+        # Released when the report is built; sending it takes no place.
+        return await slot.hold(_compare_runs(request, run_a, run_b, limit, offset))
 
     # ---------- audit log ----------
 
