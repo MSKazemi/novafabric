@@ -220,3 +220,88 @@ def test_an_unreadable_profile_refuses_a_sealed_export(
 
     assert result.exit_code != 0, result.output
     assert not (tmp_path / "a.json").exists()
+
+
+# -- the other exports leave added files out -------------------------------------
+
+
+def test_an_ro_crate_lists_added_files_instead_of_packing_them(tmp_path: Path) -> None:
+    out = tmp_path / "crate.zip"
+    result = runner.invoke(app, ["export-rocrate", str(_planted(tmp_path)), "--output", str(out)])
+
+    assert result.exit_code == 0, result.output
+    with zipfile.ZipFile(out) as zf:
+        assert not [n for n in zf.namelist() if "planted" in n]
+        graph = json.loads(zf.read("ro-crate-metadata.json"))["@graph"]
+    root = next(e for e in graph if e["@id"] == "./")
+    assert [f["path"] for f in root["novafabric:notCoveredBySeal"]] == sorted(ADDED)
+
+
+def test_an_adverse_action_pack_reads_no_added_input(tmp_path: Path) -> None:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    (capsule / "inputs").mkdir(exist_ok=True)
+    (capsule / "inputs" / "planted-application.txt").write_text("added after sealing\n")
+    out = tmp_path / "aa.json"
+
+    result = runner.invoke(app, ["export-adverse-action", "--run-id", str(capsule), "--out", str(out)])
+
+    assert result.exit_code == 0, result.output
+    pack = json.loads(out.read_text())
+    assert pack["not_covered_by_seal"] == ["inputs/planted-application.txt"]
+    assert not [f for f in pack["sealed_inputs"] if "planted" in json.dumps(f)]
+    assert pack["capsule_ref"] == str(capsule)
+
+
+def test_a_bagit_package_omits_added_files_and_says_so(tmp_path: Path) -> None:
+    capsule = _planted(tmp_path)
+    argv = ["export-examiner", "bagit", capsule.name, "-o", str(tmp_path), "-d", str(capsule)]
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 0, result.output
+    with zipfile.ZipFile(tmp_path / f"{capsule.name}-bag.zip") as zf:
+        assert not [n for n in zf.namelist() if "planted" in n]
+        info = zf.read(f"{capsule.name}/bag-info.txt").decode()
+    assert all(f"Payload-Omitted: {name} (not covered by the seal" in info for name in ADDED)
+
+
+def test_an_annex_iv_document_does_not_cite_a_proof_added_after_sealing(tmp_path: Path) -> None:
+    from .test_uncovered_evidence import _capsule
+
+    covered, added = _other(tmp_path, "covered"), _capsule(tmp_path, "unnamed")
+    documents = {}
+    for label, capsule in (("covered", covered), ("added", added)):
+        out = tmp_path / label
+        argv = ["export-annex-iv", str(capsule), "--output-dir", str(out), "--deployment-id", "d1"]
+        assert runner.invoke(app, argv).exit_code == 0
+        documents[label] = next(out.glob("*.jsonld")).read_text()
+    assert "redaction-proof.json" in documents["covered"]
+    assert "redaction-proof.json" not in documents["added"]
+
+
+def test_a_session_bundle_leaves_added_files_out_and_lists_them(tmp_path: Path) -> None:
+    from novafabric.session import (
+        add_member,
+        export_session_bundle,
+        new_session,
+        save_session,
+        verify_session_bundle,
+    )
+
+    capsule = _planted(tmp_path)
+    root = tmp_path / "sessions"
+    session = new_session(kind="conversation")
+    save_session(session, root=root)
+    add_member(session, capsule, root=root)
+    save_session(session, root=root)
+    out = tmp_path / "session.zip"
+
+    export_session_bundle(session.session_id, out, root=root, capsule_base=capsule.parent)
+
+    with zipfile.ZipFile(out) as zf:
+        assert not [n for n in zf.namelist() if "planted" in n]
+        [member] = json.loads(zf.read("session-bundle.json"))["members"]
+    assert [f["path"] for f in member["not_covered_by_seal"]] == sorted(ADDED)
+    report = verify_session_bundle(out)
+    assert report.ok, report

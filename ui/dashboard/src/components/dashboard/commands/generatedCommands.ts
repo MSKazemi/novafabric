@@ -5556,6 +5556,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "defaultValue": "365"
       },
       {
+        "key": "strict",
+        "label": "--strict",
+        "type": "toggle",
+        "hint": "Refuse a member whose seal predates per-file digests (exit 2); without it the export records that its files are not individually covered.",
+        "flag": "--strict"
+      },
+      {
         "key": "allow-unsafe-skips",
         "label": "--allow-unsafe-skips",
         "type": "toggle",
@@ -5944,6 +5951,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Permit export when redaction-proof.json contains unsafe_skips entries.",
         "flag": "--allow-unsafe-skips"
+      },
+      {
+        "key": "strict",
+        "label": "--strict",
+        "type": "toggle",
+        "hint": "Refuse a capsule whose seal predates per-file digests (exit 2); without it the bundle records that its files are not individually covered.",
+        "flag": "--strict"
       },
       {
         "key": "require-seal",
@@ -15352,7 +15366,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims.",
+        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover.",
         "flag": "--strict"
       }
     ],

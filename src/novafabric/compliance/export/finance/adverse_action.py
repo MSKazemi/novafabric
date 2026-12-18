@@ -328,4 +328,5 @@ def build_adverse_action_pack(facts: CapsuleFacts) -> AdverseActionPack:
         principal_reasons=list(attr.reasons) if attr else [],
         seal_hint=SEAL_VERIFY_HINT,
         summary=summary,
+        not_covered_by_seal=list(facts.not_covered_by_seal),
     )

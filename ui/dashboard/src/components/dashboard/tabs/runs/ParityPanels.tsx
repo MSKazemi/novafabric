@@ -11,6 +11,7 @@ import type { CapsuleTreeNode } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import ScanCoverage, { scanIsPartial } from '../../trust/ScanCoverage';
 
 function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) {
   return (
@@ -221,6 +222,10 @@ interface ScanSecretsResult {
   fail_on: string | null;
   triggered: boolean;
   triggered_count: number;
+  proof_not_covered_by_seal?: boolean;
+  outside_seal_files?: string[];
+  tampered_files?: string[];
+  not_scanned?: string[];
 }
 
 export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
@@ -311,16 +316,25 @@ export function ScanSecretsPanel({ runIds }: { runIds: string[] }) {
                 : 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_8%,transparent)] text-[var(--color-status-success)]',
             )}>
               {data.triggered
-                ? `✗ FAIL — ${data.triggered_count} finding${data.triggered_count !== 1 ? 's' : ''} at or above ${data.fail_on}`
+                ? data.triggered_count === 0
+                  ? '✗ FAIL — the seal does not vouch for everything this scan read'
+                  : `✗ FAIL — ${data.triggered_count} finding${data.triggered_count !== 1 ? 's' : ''} at or above ${data.fail_on}`
                 : `✓ PASS — no findings at or above ${data.fail_on}`}
             </div>
           )}
+          <ScanCoverage data={data} />
           <div className="flex items-center gap-2 flex-wrap">
             <span className={clsx(
               'text-sm font-mono font-semibold',
-              total === 0 ? 'text-[var(--color-status-success)]' : 'text-[var(--color-status-failure)]',
+              total > 0
+                ? 'text-[var(--color-status-failure)]'
+                : scanIsPartial(data)
+                  ? 'text-[var(--color-status-pending)]'
+                  : 'text-[var(--color-status-success)]',
             )}>
-              {total === 0 ? '✓ Clean' : `⚠ ${total} finding${total !== 1 ? 's' : ''}`}
+              {total > 0
+                ? `⚠ ${total} finding${total !== 1 ? 's' : ''}`
+                : scanIsPartial(data) ? 'No findings, see what the seal does not cover' : '✓ Clean'}
             </span>
             {(['critical', 'high', 'medium', 'low', 'info'] as const).map(s =>
               (bySev[s] ?? 0) > 0
