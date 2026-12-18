@@ -382,6 +382,26 @@ when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<fi
 naming each stream and how many non-blank lines were left out (**works today**, additive and
 optional: absent when every line parsed).
 
+### Long runs: paging and the comparison limit
+
+**Paging** *(works today)*. `GET /api/runs/{run_id}` and `GET /api/diff` accept `limit` (1 to
+10000) and `offset` (0 or more). Without them the response is unchanged.
+
+- On a run, the record lists (`trace`, `model_calls`, `transport_model_calls`, `tool_calls`,
+  `lineage`, `assets`) are sliced; everything else is sent in full.
+- On a diff, `report.model_call_pairs`, `report.tool_call_pairs` and the `pairs` of
+  `sections.model_calls` and `sections.tool_calls` are sliced. Every count and verdict is still
+  that of the whole comparison, as is `report.first_divergence`.
+- A paged response adds `"page": {"offset": …, "limit": …, "totals": {"<list>": <count>}}`.
+
+Paging only changes what is sent.
+
+**Comparison limit** *(works today)*. `GET /api/diff` answers **413**, without loading the runs,
+when the two runs together hold more than 100,000 model-call and tool-call records (the non-blank
+lines of `model-calls.jsonl` and `tool-calls.jsonl`). The message names the limit and the
+`nova diff` command, which has no limit. Set it with `nova serve --max-diff-calls N` or
+`NOVA_SERVE_MAX_DIFF_CALLS`. See the [measurements](ops/dashboard-scale.md).
+
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 
 `GET /api/runs/search` accepts an additive `scope=meta|content|all` query
@@ -434,7 +454,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report` |
+| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record limit ([long runs](#long-runs-paging-and-the-comparison-limit)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |

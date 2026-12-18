@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
@@ -86,6 +87,8 @@ from novafabric.serve.capsule_loader import (
     load_full_capsule,
     mark_capture_incomplete,
 )
+from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
+from novafabric.serve.diff_limits import too_large_detail
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -93,7 +96,14 @@ from novafabric.serve.download_tickets import (
 )
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.json_stream import streamed_json_response
-from novafabric.serve.pagination import clamp_limit, decode_keyset, encode_keyset
+from novafabric.serve.pagination import (
+    MAX_PAGE_ITEMS,
+    clamp_limit,
+    decode_keyset,
+    encode_keyset,
+    page_items,
+    page_lists,
+)
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
@@ -353,6 +363,12 @@ class _RunEventBus:
 # world-writable directory, so readers must pair it with
 # _owned_by_current_user() before trusting its contents.
 _DEFAULT_COLLECTOR_HEALTH = "/tmp/novafabric-collector-health.json"  # noqa: S108
+
+
+#: The record lists of a run detail that ``limit``/``offset`` slice (issue #270).
+_RUN_RECORD_LISTS = (
+    "trace", "model_calls", "transport_model_calls", "tool_calls", "lineage", "assets",
+)
 
 
 def _max_file_response_bytes() -> int:
@@ -862,6 +878,7 @@ def create_app(
     topology_enabled: bool = False,
     topology_louvain_resolution: float | None = None,
     extra_routers: Sequence[APIRouter] = (),
+    max_diff_calls: int | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1129,6 +1146,7 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    diff_cap = resolve_max_diff_calls(max_diff_calls)
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -2205,7 +2223,11 @@ def create_app(
         }
 
     @app.get("/api/runs/{run_id}", dependencies=[Depends(verify_token)])
-    async def get_run(run_id: str) -> dict[str, Any]:
+    async def get_run(
+        run_id: str,
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any]:
         try:
             cdir = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
@@ -2216,7 +2238,11 @@ def create_app(
                 if degraded is not None:
                     return degraded
             raise
-        return load_full_capsule(cdir)
+        detail = load_full_capsule(cdir)
+        # Opt-in: without the parameters the response is the whole capsule.
+        if limit is not None or offset:
+            detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
+        return detail
 
     @app.get(
         "/api/runs/{run_id}/file/{filepath:path}",
@@ -3455,16 +3481,26 @@ def create_app(
     async def diff_runs(
         run_a: str = Query(...),
         run_b: str = Query(...),
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
     ) -> dict[str, Any] | StreamingResponse:
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
         try:
-            from novafabric.diff._engine import CapsuleFileError, DiffEngine
+            from novafabric.diff._engine import CapsuleFileError, DiffEngine, count_call_records
         except (ImportError, ModuleNotFoundError):
             raise HTTPException(status_code=501, detail="diff engine unavailable")
         engine = DiffEngine()
         # Capsule reads + structural diff off the event loop (B4).
         try:
+            # Counted from the files before anything is parsed: the refusal costs no memory.
+            records = await asyncio.to_thread(
+                lambda: count_call_records(cdir_a) + count_call_records(cdir_b)
+            )
+            if records > diff_cap:
+                raise HTTPException(
+                    status_code=413, detail=too_large_detail(records, diff_cap, run_a, run_b)
+                )
             report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b)
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
@@ -3488,6 +3524,27 @@ def create_app(
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
+            if limit is not None or offset:
+                # Slices what is sent; every count above is of the whole comparison.
+                sliced = replace(
+                    report,
+                    model_call_pairs=page_items(report.model_call_pairs, offset, limit),
+                    tool_call_pairs=page_items(report.tool_call_pairs, offset, limit),
+                )
+                response["report"] = sliced
+                for stream, pairs in (
+                    ("model_calls", sliced.model_call_pairs),
+                    ("tool_calls", sliced.tool_call_pairs),
+                ):
+                    response["sections"][stream]["pairs"] = pairs
+                response["page"] = {
+                    "offset": offset,
+                    "limit": limit,
+                    "totals": {
+                        "model_calls": len(report.model_call_pairs),
+                        "tool_calls": len(report.tool_call_pairs),
+                    },
+                }
         # Sent in chunks: a long comparison is tens of megabytes (#270).
         return await streamed_json_response(response)
 

@@ -96,6 +96,34 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
     return records, skipped
 
 
+def count_call_records(capsule: Path) -> int:
+    """Lines of the capsule's model-call and tool-call files that hold something.
+
+    What :meth:`DiffEngine.compare` would read from those files, counted one
+    line at a time without parsing, so that a caller can refuse a comparison
+    before loading it.
+
+    Raises:
+        CapsuleFileError: one of the two files exists but cannot be read.
+    """
+    count = 0
+    for name in ("model-calls.jsonl", "tool-calls.jsonl"):
+        try:
+            with open_capsule_file(capsule, name, operation="nova diff") as fh:
+                for line in fh:
+                    # As _read_jsonl splits: a bare carriage return ends a line too.
+                    count += sum(1 for part in line.splitlines() if part.strip())
+        except FileNotFoundError:
+            continue
+        except CapsuleEntryError as exc:
+            raise CapsuleFileError(
+                capsule / name, f"cannot be read ({exc}); a link is never followed"
+            ) from exc
+        except OSError as exc:
+            raise _unreadable(capsule / name, exc) from exc
+    return count
+
+
 def _unreadable(path: Path, exc: OSError) -> CapsuleFileError:
     return CapsuleFileError(path, f"cannot be read ({exc.strerror or exc})")
 

@@ -152,6 +152,16 @@ def serve_cmd(
             "Also NOVA_TLS_KEY_PATH.",
         ),
     ] = None,
+    max_diff_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-calls",
+            min=1,
+            help="Largest comparison GET /api/diff answers, in model-call and tool-call "
+            "records of both runs together; a larger one is refused with 413. "
+            "Default 100000 (or NOVA_SERVE_MAX_DIFF_CALLS). `nova diff` has no limit.",
+        ),
+    ] = None,
 ) -> None:
     """Start the local dashboard.
 
@@ -324,6 +334,7 @@ def serve_cmd(
             topology_enabled=topology,
             topology_louvain_resolution=topology_louvain_resolution,
             extra_routers=[tv5_router] if tv5_router is not None else [],
+            max_diff_calls=max_diff_calls,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
