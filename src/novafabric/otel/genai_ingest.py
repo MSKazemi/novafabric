@@ -230,7 +230,7 @@ GUARDRAIL_OPERATION = "guardrail"
 
 #: ``status.code`` values OTLP defines (number or enum name); ``None`` is unset.
 _STATUS_CODES: frozenset[Any] = frozenset({
-    None, 0, 1, 2, "0", "1", "2",
+    0, 1, 2, "0", "1", "2",
     "STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR",
 })
 #: ``Span.flags`` bits meaning "the parent's remoteness is known, and it is remote":
@@ -335,19 +335,23 @@ def _iso(nanos: int) -> str | None:
     return None if dt is None else dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _is_error(status: Any) -> bool:
-    if not isinstance(status, dict):
-        return False
-    return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
-
-
 def _status_recognised(status: Any) -> bool:
+    """True when *status* is absent, unset or carries a code OTLP defines."""
     if status is None:
         return True
     if not isinstance(status, dict):
         return False
-    code = status.get("code")
-    return isinstance(code, (int, str, type(None))) and code in _STATUS_CODES
+    if "code" not in status:
+        return True
+    code = status["code"]
+    # type(), not isinstance: True == 1 and 2.0 == 2 would read as defined codes.
+    return type(code) in (int, str) and code in _STATUS_CODES
+
+
+def _is_error(status: Any) -> bool:
+    if not isinstance(status, dict) or not _status_recognised(status):
+        return False
+    return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
 
 
 def _unknown_outcome(status: Any, start: int, end: int, declared: Any) -> list[str]:

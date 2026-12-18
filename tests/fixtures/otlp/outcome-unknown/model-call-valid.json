@@ -1,0 +1,23 @@
+{
+  "schema_version": "0.1.0",
+  "parent_span_id": "aaaaaaaaaaaaaaaa",
+  "started_at": "2025-10-09T08:53:20.000000Z",
+  "finished_at": "2025-10-09T08:53:20.000000Z",
+  "duration_ms": 0,
+  "error": {
+    "type": "OTLPOutcomeUnknown",
+    "message": "outcome unknown: span_end_missing",
+    "traceback_ref": null
+  },
+  "semconv_version": "1.30.0",
+  "model_call_id": "01M4F168CT7QNA5J48K4FWA4X2",
+  "status": "partial",
+  "gen_ai.system": "unknown",
+  "gen_ai.operation.name": "chat",
+  "gen_ai.request.model": "m",
+  "gen_ai.response.model": "m",
+  "gen_ai.request.messages": [],
+  "gen_ai.response.choices": [],
+  "gen_ai.usage.input_tokens": 0,
+  "gen_ai.usage.output_tokens": 0
+}
