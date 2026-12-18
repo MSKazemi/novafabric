@@ -407,14 +407,16 @@ export function DiffSection({ report }: { report?: DiffReport } = {}) {
               </p>
               <ul className="space-y-1.5">
                 {d.sections.tool_calls.pairs.map((p, i) => {
-                  const tone = p.added ? 'success' : p.removed ? 'failure' : p.result_changed ? 'pending' : 'muted';
+                  // `changed` also covers a change of arguments or status alone.
+                  const changed = p.changed || p.result_changed;
+                  const tone = p.added ? 'success' : p.removed ? 'failure' : changed ? 'pending' : 'muted';
                   const toneClasses: Record<string, string> = {
                     success: 'border-[color-mix(in_oklab,var(--color-status-success)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-success)_5%,transparent)]',
                     failure: 'border-[color-mix(in_oklab,var(--color-status-failure)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-failure)_5%,transparent)]',
                     pending: 'border-[color-mix(in_oklab,var(--color-status-pending)_30%,transparent)] bg-[color-mix(in_oklab,var(--color-status-pending)_5%,transparent)]',
                     muted: 'border-[var(--color-border)] bg-transparent',
                   };
-                  const badge = p.added ? '+ added' : p.removed ? '− removed' : p.result_changed ? '~ result changed' : '= unchanged';
+                  const badge = p.added ? '+ added' : p.removed ? '− removed' : p.result_changed ? '~ result changed' : changed ? '~ changed' : '= unchanged';
                   const badgeClasses: Record<string, string> = {
                     success: 'text-[var(--color-status-success)]',
                     failure: 'text-[var(--color-status-failure)]',
