@@ -345,6 +345,7 @@ def verify_cmd(
                         "identity_trust": "none",
                         "capture_incomplete": True,
                         "error": incomplete,
+                        "not_covered_by_seal": None,
                     }
                 )
                 raise typer.Exit(code=1)
@@ -358,6 +359,7 @@ def verify_cmd(
                     "sealed": False,
                     "identity_trust": "none",
                     "error": "capsule is not sealed (no .seal/ directory)",
+                    "not_covered_by_seal": None,
                 }
             )
             raise typer.Exit(code=1)
@@ -612,6 +614,11 @@ def _verify_capsule_dir(
                 "manifest_file": binding.manifest_name,
                 "unsealed_manifests": list(binding.unsealed_manifests),
                 "unsealed_refs": list(binding.unsealed_refs),
+                # Additive: the files the text report calls "not covered by the seal".
+                # null, not [], when the per-file check did not run.
+                "not_covered_by_seal": (
+                    list(binding.unlisted) if binding.digests_present else None
+                ),
                 "binding_errors": binding.failure_reasons(),
                 # Additive (issue #74): first modified/missing evidence file, or
                 # null; index is null unless records were provably appended.

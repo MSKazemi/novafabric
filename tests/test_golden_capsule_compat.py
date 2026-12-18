@@ -534,7 +534,8 @@ def test_an_extra_unsigned_file_still_verifies_current_contract(
 ) -> None:
     """Current verifier contract, pinned so a change to it is a visible decision.
 
-    A file added after sealing is not in ``evidence_digests`` and is not reported as tampering.
+    A file added after sealing is not in ``evidence_digests``: it is not reported as tampering,
+    and the report names it.
     """
     golden = _golden(fixture, tmp_path)
     copy = tmp_path / "capsule"
@@ -543,6 +544,7 @@ def test_an_extra_unsigned_file_still_verifies_current_contract(
     code, report = verify(NOVA, copy, tmp_path / "home", golden / CA)
     assert code == 0, report
     assert pick_verify(report)["valid"] is True
+    assert report["not_covered_by_seal"] == ["outputs/added-after-sealing.txt"]
 
 
 def test_materialise_restores_only_the_listed_empty_dirs(tmp_path: Path) -> None:

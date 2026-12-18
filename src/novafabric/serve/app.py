@@ -2318,6 +2318,8 @@ def create_app(
             (ADR-0297 Amendment 2); unanchored_claims lists what `nova verify --strict`
             would fail on
           identity_trust, signer_subject, local_seal_identity — signer trust level (ADR-0301)
+          not_covered_by_seal — files the seal says nothing about (they never fail valid);
+            null when the per-file check did not run
         """
         import json as _json
 
@@ -2328,6 +2330,7 @@ def create_app(
                 "sealed": False,
                 "configured": None,
                 "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                "not_covered_by_seal": None,
             }
 
         from novafabric.trust.novaseal.config import load_signing_profile
@@ -11630,6 +11633,8 @@ def _per_check_fields(report: Any) -> dict[str, Any]:
         "tsa_chain_reason": report.tsa_check.reason if report.tsa_check is not None else None,
         "capture_tampered": report.capture_tampered,
         "special_entries": list(report.special_entries),
+        # As `nova verify --json`: null, not [], when the per-file check did not run.
+        "not_covered_by_seal": list(binding.unlisted) if binding.digests_present else None,
     }
 
 

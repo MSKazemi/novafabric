@@ -13,6 +13,7 @@ from __future__ import annotations
 import datetime
 import json
 import re
+import shutil
 from pathlib import Path
 
 import pytest
@@ -64,6 +65,7 @@ SHARED_WITH_CLI = (
     "signing_intent",
     "capture_tampered",
     "special_entries",
+    "not_covered_by_seal",
 )
 
 
@@ -263,3 +265,23 @@ def test_every_json_key_the_dashboard_names_is_in_nova_verify_json(tmp_path: Pat
     _, cli = _cli(_capsule(tmp_path))
     missing = sorted(fields - set(cli))
     assert missing == [], f"not in nova verify --json: {missing}"
+
+
+def test_the_route_names_the_same_uncovered_file_as_the_cli(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path)
+    (capsule / "outputs" / "added-after-sealing.txt").write_text("not sealed\n")
+    body = _route(tmp_path)
+    code, cli = _cli(capsule)
+    _assert_agrees_with_cli(body, cli)
+    assert (code, body["valid"]) == (0, True)
+    assert body["not_covered_by_seal"] == ["outputs/added-after-sealing.txt"]
+
+
+def test_an_unsealed_capsule_has_a_null_coverage_list_on_both(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path)
+    shutil.rmtree(capsule / ".seal")
+    body = _route(tmp_path)
+    _code, cli = _cli(capsule)
+    assert body["sealed"] is False
+    assert body["not_covered_by_seal"] is None
+    assert cli["not_covered_by_seal"] is None
