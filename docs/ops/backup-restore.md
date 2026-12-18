@@ -110,10 +110,16 @@ owner and grants it had, and replays the dump. Any error rolls the whole script 
 and leaves the target unchanged. Other schemas are not touched, but `DROP SCHEMA …
 CASCADE` also drops an object elsewhere that depends on one in a dropped schema (a
 view in another schema over a NovaFabric table, say). This path needs `psql` on
-`PATH` as well as `pg_restore` (the same `postgresql-client` package). A dropped
-schema that holds an extension (for example the `age` lineage backend's) is refused
-before anything runs: dropping the schema would drop the extension, which the dump
-may not recreate. Restore such a set into a new, empty database instead.
+`PATH` as well as `pg_restore` (the same `postgresql-client` package), at PostgreSQL
+17.6, 16.10, 15.14, 14.19, 13.22 or later: those versions open the script with
+`\restrict`, which stops psql from running any backslash command a crafted dump might
+carry, and the restore refuses a script without it or with any other backslash
+command outside `COPY` data. A pre-flight runs all of these checks before the home is
+touched, the safety dump is taken or anything is extracted. A dropped schema that
+holds an extension (for example the `age` lineage backend's) is refused there too:
+dropping the schema would drop the extension, which the dump may not recreate. Restore
+such a set into a new, empty database instead. `public` gets back its owner, grants
+and comment.
 
 **Client and server versions (works today).** Restore with a `pg_restore` whose major
 version matches the target server. A newer `pg_restore` can send settings an older

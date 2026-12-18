@@ -33,7 +33,11 @@
 ``pg-dump`` sets are restored automatically since ADR-0217: pre-flight refuses
 a non-empty target DB without ``--force`` (and takes a safety dump with it),
 ``pg_restore --clean --if-exists --single-transaction --no-owner
---no-privileges`` makes failure atomic, then ``alembic upgrade head`` on both
+--no-privileges`` into an empty target makes failure atomic. With ``--force``
+over a database that has tables, one ``psql --single-transaction`` script
+replaces the dump's schemas and replays the dump instead (it needs ``psql``,
+and a pre-flight refuses a schema holding an extension or a script psql could
+run a meta-command from). Then ``alembic upgrade head`` on both
 the MetadataStore and the registry track (ADR-0211 D4),
 manifest-anchored row-count verification, and RLS re-application + proof run
 as recorded steps. The DSN is never logged, never stored, and scrubbed from
@@ -48,6 +52,7 @@ import re
 import shutil
 import sqlite3
 import tarfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import IO, TYPE_CHECKING, Iterator, Optional
@@ -239,6 +244,11 @@ def restore_backup(
         resolved_dsn = _resolve_restore_dsn(dsn)
         _require_psycopg()
         target_tables = _check_target_db(resolved_dsn, force=force)
+        replaced: list[str] = []
+        if target_tables:
+            # Everything a --force restore over tables can refuse is checked
+            # here, before the home, the safety dump or any extraction.
+            replaced = _preflight_replace(set_path, resolved_dsn)
         steps.append(
             RestoreStepResult(
                 name="check-target-db",
@@ -247,6 +257,11 @@ def restore_backup(
                     f"target {_redact_dsn(resolved_dsn)}: {target_tables} "
                     "pre-existing table(s)"
                     + (" — safety dump will be taken" if target_tables else "")
+                    + (
+                        f"; schemas to replace: {', '.join(replaced)} (pre-flight passed)"
+                        if replaced
+                        else ""
+                    )
                 ),
             )
         )
@@ -1133,6 +1148,31 @@ def _run_pg_restore(
 # TYPE is one or more upper-case words; a schema's own entry has namespace "-".
 _TOC_SCHEMA_RE = re.compile(r"^\d+; \d+ \d+ SCHEMA - (.+) \S+$")
 _TOC_IN_PUBLIC_RE = re.compile(r"^\d+; \d+ \d+ (?:[A-Z]+ )+public ")
+# psql meta-commands pg_restore writes around its script output (PostgreSQL
+# 17.6, 16.10, 15.14, 14.19, 13.22 and later): while restricted, psql refuses
+# every other backslash command, so a crafted dump cannot run one.
+_RESTRICT_RE = re.compile(r"^\\restrict ([A-Za-z0-9]+)$")
+_UNRESTRICT_RE = re.compile(r"^\\unrestrict ([A-Za-z0-9]+)$")
+_COPY_FROM_STDIN_RE = re.compile(r"^COPY .+ FROM stdin;$")
+_RESTRICT_CLIENTS = "17.6, 16.10, 15.14, 14.19, 13.22"
+
+
+@dataclass(frozen=True)
+class _SchemaState:
+    """An existing schema's owner, explicit grants and comment."""
+
+    owner: str
+    grants: Optional[tuple[tuple[str, str, bool], ...]]  # None = default ACL
+    comment: Optional[str]
+
+
+@dataclass(frozen=True)
+class _ReplacePlan:
+    """What a ``--force`` restore over tables will drop and replay."""
+
+    schemas: list[str]
+    state: dict[str, _SchemaState]
+    script: str
 
 
 def _dump_schemas(toc: str) -> list[str]:
@@ -1152,39 +1192,105 @@ def _dump_schemas(toc: str) -> list[str]:
     return [s for s in schemas if not s.startswith("pg_") and s != "information_schema"]
 
 
+def _check_dump_script(script: str) -> None:
+    r"""Refuse a script psql could run a meta-command from (``\!``, ``\i``, ...).
+
+    The script must open with ``\restrict KEY`` before any statement and close
+    with the matching ``\unrestrict KEY``; psql then refuses every other
+    backslash command in between. As a second check, no other line outside a
+    ``COPY ... FROM stdin`` data block may start with a backslash.
+    """
+    key: Optional[str] = None
+    in_copy = False
+    last_meta = ""
+    for number, line in enumerate(script.splitlines(), start=1):
+        if in_copy:
+            in_copy = line != "\\."
+            continue
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        restrict = _RESTRICT_RE.match(line)
+        if key is None:
+            if restrict is None:
+                raise RestoreError(
+                    "the dump's SQL script does not start with \\restrict, so psql would "
+                    "run any backslash command in it; refusing. --force over a database "
+                    "that has tables needs PostgreSQL client tools that write it "
+                    f"({_RESTRICT_CLIENTS} or later)"
+                )
+            key = restrict.group(1)
+            last_meta = line
+            continue
+        unrestrict = _UNRESTRICT_RE.match(line)
+        if unrestrict is not None and unrestrict.group(1) == key:
+            last_meta = line
+            continue
+        if line.startswith("\\"):
+            raise RestoreError(
+                f"the dump's SQL script has a psql backslash command at line {number} "
+                f"({line[:40]!r}); refusing to replay it"
+            )
+        last_meta = ""
+        if _COPY_FROM_STDIN_RE.match(line):
+            in_copy = True
+    if key is None or not _UNRESTRICT_RE.match(last_meta):
+        raise RestoreError(
+            "the dump's SQL script does not end with the \\unrestrict that matches its "
+            "\\restrict; refusing to replay it"
+        )
+
+
 def _schema_state(
     dsn: str, schemas: list[str]
-) -> tuple[list[tuple[str, str]], dict[str, tuple[str, Optional[list[tuple[str, str, bool]]]]]]:
-    """Extensions in *schemas*, and each existing schema's owner and grants.
+) -> tuple[list[tuple[str, str]], dict[str, _SchemaState]]:
+    """Extensions in *schemas*, and each existing schema's owner, grants and comment.
 
-    Returns ``(extensions, state)``: ``extensions`` is ``[(extension, schema)]``;
-    ``state[schema]`` is ``(owner, grants)`` where ``grants`` is ``None`` for the
-    default ACL, else ``[(grantee, privilege, grantable)]`` (``PUBLIC`` for 0).
+    Returns ``(extensions, state)`` with ``extensions`` as ``[(extension, schema)]``.
+    A database error is a :class:`RestoreError` without the DSN.
     """
     import psycopg
 
-    with psycopg.connect(dsn) as conn:
-        extensions = [
-            (str(ext), str(nsp))
-            for ext, nsp in conn.execute(
-                "SELECT e.extname, n.nspname FROM pg_extension e"
-                " JOIN pg_namespace n ON n.oid = e.extnamespace"
-                " WHERE n.nspname = ANY(%s) ORDER BY 2, 1",
+    try:
+        with psycopg.connect(dsn) as conn:
+            extensions = [
+                (str(ext), str(nsp))
+                for ext, nsp in conn.execute(
+                    "SELECT e.extname, n.nspname FROM pg_extension e"
+                    " JOIN pg_namespace n ON n.oid = e.extnamespace"
+                    " WHERE n.nspname = ANY(%s) ORDER BY 2, 1",
+                    (schemas,),
+                ).fetchall()
+            ]
+            rows = conn.execute(
+                "SELECT n.nspname, pg_get_userbyid(n.nspowner), n.nspacl IS NULL,"
+                " obj_description(n.oid, 'pg_namespace'),"
+                " CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,"
+                " a.privilege_type, a.is_grantable"
+                " FROM pg_namespace n LEFT JOIN LATERAL aclexplode(n.nspacl) a ON true"
+                " WHERE n.nspname = ANY(%s) ORDER BY 1, 5, 6",
                 (schemas,),
             ).fetchall()
-        ]
-        state: dict[str, tuple[str, Optional[list[tuple[str, str, bool]]]]] = {}
-        for nspname, owner, default_acl, grantee, privilege, grantable in conn.execute(
-            "SELECT n.nspname, pg_get_userbyid(n.nspowner), n.nspacl IS NULL,"
-            " CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END,"
-            " a.privilege_type, a.is_grantable"
-            " FROM pg_namespace n LEFT JOIN LATERAL aclexplode(n.nspacl) a ON true"
-            " WHERE n.nspname = ANY(%s) ORDER BY 1, 4, 5",
-            (schemas,),
-        ).fetchall():
-            _, grants = state.setdefault(str(nspname), (str(owner), None if default_acl else []))
-            if grants is not None and grantee is not None and grantee != owner:
-                grants.append((str(grantee), str(privilege), bool(grantable)))
+    except psycopg.Error as exc:
+        raise RestoreError(
+            f"cannot read the target database's schemas ({_redact_dsn(dsn)}): "
+            f"{str(exc).replace(dsn, '<dsn redacted>')}"
+        ) from exc
+    grants: dict[str, list[tuple[str, str, bool]]] = {}
+    heads: dict[str, tuple[str, bool, Optional[str]]] = {}
+    for nspname, owner, default_acl, comment, grantee, privilege, grantable in rows:
+        name = str(nspname)
+        heads[name] = (str(owner), bool(default_acl), None if comment is None else str(comment))
+        if grantee is not None and grantee != owner:
+            grants.setdefault(name, []).append((str(grantee), str(privilege), bool(grantable)))
+    state = {
+        name: _SchemaState(
+            owner=owner,
+            grants=None if default_acl else tuple(grants.get(name, [])),
+            comment=comment,
+        )
+        for name, (owner, default_acl, comment) in heads.items()
+    }
     return extensions, state
 
 
@@ -1192,27 +1298,29 @@ def _ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
 
 
+def _literal(text: str) -> str:
+    return "'" + text.replace("'", "''") + "'"
+
+
 def _schema_reset_sql(
-    schemas: list[str],
-    created_by_dump: set[str],
-    state: dict[str, tuple[str, Optional[list[tuple[str, str, bool]]]]],
+    schemas: list[str], created_by_dump: set[str], state: dict[str, _SchemaState]
 ) -> str:
     """Drop the dump's schemas; recreate those the dump does not, as they were."""
-    out = []
-    for schema in schemas:
-        out.append(f"DROP SCHEMA IF EXISTS {_ident(schema)} CASCADE;")
+    out = [f"DROP SCHEMA IF EXISTS {_ident(schema)} CASCADE;" for schema in schemas]
     for schema in schemas:
         if schema in created_by_dump:
             continue
         out.append(f"CREATE SCHEMA {_ident(schema)};")
         if schema not in state:
             continue
-        owner, grants = state[schema]
-        out.append(f"ALTER SCHEMA {_ident(schema)} OWNER TO {_ident(owner)};")
-        for grantee, privilege, grantable in grants or []:
+        current = state[schema]
+        out.append(f"ALTER SCHEMA {_ident(schema)} OWNER TO {_ident(current.owner)};")
+        for grantee, privilege, grantable in current.grants or ():
             role = "PUBLIC" if grantee == "PUBLIC" else _ident(grantee)
             option = " WITH GRANT OPTION" if grantable else ""
             out.append(f"GRANT {privilege} ON SCHEMA {_ident(schema)} TO {role}{option};")
+        if current.comment is not None:
+            out.append(f"COMMENT ON SCHEMA {_ident(schema)} IS {_literal(current.comment)};")
     return "\n".join(out) + "\n"
 
 
@@ -1221,6 +1329,84 @@ def _creates_schema(script: str, schema: str) -> bool:
         re.search(rf"^CREATE SCHEMA {re.escape(form)};$", script, re.MULTILINE)
         for form in (schema, _ident(schema))
     )
+
+
+def _require_psql() -> str:
+    psql = shutil.which("psql")
+    if psql is None:
+        raise PsqlNotFoundError(
+            "psql not found on PATH — `nova restore --force` over a database that "
+            "has tables needs psql (Debian/Ubuntu: `apt install postgresql-client`; "
+            "macOS: `brew install libpq`)"
+        )
+    return psql
+
+
+def _prepare_replace(pg_restore: str, dump_path: Path, dsn: str) -> _ReplacePlan:
+    """Read the dump and the target, and check both, changing nothing.
+
+    Raises :class:`RestoreError` when the dump cannot be read, a schema to drop
+    holds an extension (dropping the schema would drop it, and the dump may not
+    recreate it), or the dump's SQL script could run a psql meta-command.
+    """
+    import subprocess
+
+    def tool_error(what: str, proc: "subprocess.CompletedProcess[str]") -> RestoreError:
+        text = (proc.stderr or "no stderr").replace(dsn, "<dsn redacted>").strip()
+        return RestoreError(f"{what} exited {proc.returncode}: {text[:500]}")
+
+    listing = subprocess.run(  # noqa: S603 — fixed binary, no shell
+        [pg_restore, "--list", str(dump_path)], capture_output=True, text=True
+    )
+    if listing.returncode != 0:
+        raise tool_error("pg_restore --list", listing)
+    schemas = _dump_schemas(listing.stdout)
+    extensions, state = _schema_state(dsn, schemas)
+    if extensions:
+        held = ", ".join(f"{ext} (schema {nsp})" for ext, nsp in extensions)
+        raise RestoreError(
+            f"refusing --force: the restore drops the schemas in the dump "
+            f"({', '.join(schemas)}), and they hold the extension(s) {held}, which would "
+            f"be dropped with them. Restore into a new, empty database instead."
+        )
+    script_path = dump_path.with_name(dump_path.name + ".sql")
+    converted = subprocess.run(  # noqa: S603 — fixed binary, no shell
+        [pg_restore, "--no-owner", "--no-privileges", "--file", str(script_path), str(dump_path)],
+        capture_output=True,
+        text=True,
+    )
+    if converted.returncode != 0:
+        raise tool_error("pg_restore", converted)
+    script = script_path.read_text(encoding="utf-8")
+    _check_dump_script(script)
+    return _ReplacePlan(schemas=schemas, state=state, script=script)
+
+
+def _preflight_replace(set_path: Path, dsn: str) -> list[str]:
+    """Pre-flight for ``--force`` over tables: everything that can refuse, first.
+
+    Runs before the home is prepared, the safety dump is taken or anything is
+    extracted, so a refusal changes nothing. Returns the schemas to replace.
+    """
+    import tempfile
+
+    _require_psql()
+    pg_restore = shutil.which("pg_restore")
+    if pg_restore is None:
+        raise PgRestoreNotFoundError(
+            "pg_restore not found on PATH — restoring a pg-dump set needs the "
+            "Postgres client tools (Debian/Ubuntu: `apt install "
+            "postgresql-client`; macOS: `brew install libpq`)"
+        )
+    with tempfile.TemporaryDirectory(prefix="nova-restore-pg-") as tmp:
+        dump_path = Path(tmp) / _PG_DUMP_MEMBER
+        with tarfile.open(set_path, "r:gz") as tar:
+            fh = tar.extractfile(_PG_DUMP_MEMBER)
+            if fh is None:
+                raise RestoreError(f"pg-dump set has no {_PG_DUMP_MEMBER} member")
+            with fh, open(dump_path, "wb") as out:
+                shutil.copyfileobj(fh, out)
+        return _prepare_replace(pg_restore, dump_path, dsn).schemas
 
 
 def _replace_schemas_and_restore(
@@ -1239,21 +1425,15 @@ def _replace_schemas_and_restore(
     time and fails on the first inherited one, so ``--force`` over a migrated
     database never worked. Instead one ``psql --single-transaction`` script
     drops only the schemas the dump's objects live in, recreates the ones the
-    dump does not create (``public``) with their owner and grants as they were,
-    and replays the dump. Any error rolls all of it back. A schema that holds an
-    extension is refused before anything runs: dropping it would drop the
-    extension, which the dump may not recreate.
+    dump does not create (``public``) with their owner, grants and comment as
+    they were, and replays the dump. Any error rolls all of it back. Everything
+    that can refuse ran in :func:`_preflight_replace` already; it is checked
+    again here on the exact script that runs.
     """
     import subprocess
 
     name = "pg-restore"
-    psql = shutil.which("psql")
-    if psql is None:
-        raise PsqlNotFoundError(
-            "psql not found on PATH — `nova restore --force` over a database that "
-            "has tables needs psql (Debian/Ubuntu: `apt install postgresql-client`; "
-            "macOS: `brew install libpq`)"
-        )
+    psql = _require_psql()
 
     def failed(text: str) -> RestoreStepResult:
         detail = text.replace(dsn, "<dsn redacted>").strip()
@@ -1266,45 +1446,20 @@ def _replace_schemas_and_restore(
             ),
         )
 
-    listing = subprocess.run(  # noqa: S603 — fixed binary, no shell
-        [pg_restore, "--list", str(dump_path)], capture_output=True, text=True
-    )
-    if listing.returncode != 0:
-        return failed(
-            f"pg_restore --list exited {listing.returncode} (nothing was changed — "
-            f"target unchanged): {listing.stderr or 'no stderr'}"
-        )
-    schemas = _dump_schemas(listing.stdout)
-    extensions, state = _schema_state(dsn, schemas)
-    if extensions:
-        held = ", ".join(f"{ext} (schema {nsp})" for ext, nsp in extensions)
-        return RestoreStepResult(
-            name=name,
-            ok=False,
-            detail=(
-                f"refused — target unchanged: restoring over this database drops the "
-                f"schemas in the dump ({', '.join(schemas)}), and they hold the "
-                f"extension(s) {held}, which would be dropped with them. Restore into "
-                f"a new, empty database instead."
-            ),
-        )
-
-    script_path = dump_path.with_name("restore.sql")
-    converted = subprocess.run(  # noqa: S603 — fixed binary, no shell
-        [pg_restore, "--no-owner", "--no-privileges", "--file", str(script_path), str(dump_path)],
-        capture_output=True,
-        text=True,
-    )
-    if converted.returncode != 0:
-        return failed(
-            f"pg_restore exited {converted.returncode} (nothing was changed — target "
-            f"unchanged): {converted.stderr or 'no stderr'}"
-        )
-    script = script_path.read_text(encoding="utf-8")
-    created = {schema for schema in schemas if _creates_schema(script, schema)}
+    try:
+        plan = _prepare_replace(pg_restore, dump_path, dsn)
+    except RestoreError as exc:
+        return failed(f"{exc} (nothing was changed — target unchanged)")
+    created = {schema for schema in plan.schemas if _creates_schema(plan.script, schema)}
     full_path = dump_path.with_name("restore-replace.sql")
+    # DROP SCHEMA ... CASCADE writes one NOTICE per dropped object; keep stderr
+    # to warnings and errors (for this transaction only) so the error that
+    # stopped psql shows.
     full_path.write_text(
-        _schema_reset_sql(schemas, created, state) + script, encoding="utf-8"
+        "SET LOCAL client_min_messages = warning;\n"
+        + _schema_reset_sql(plan.schemas, created, plan.state)
+        + plan.script,
+        encoding="utf-8",
     )
     proc = subprocess.run(  # noqa: S603 — fixed binary, no shell
         [
@@ -1324,15 +1479,17 @@ def _replace_schemas_and_restore(
         env={**os.environ, **pg_env},
     )
     if proc.returncode != 0:
+        stderr = proc.stderr or ""
+        errors = [line for line in stderr.splitlines() if "ERROR:" in line or "FATAL:" in line]
         return failed(
             f"psql exited {proc.returncode} (single transaction rolled back — target "
-            f"unchanged): {proc.stderr or 'no stderr'}"
+            f"unchanged): {chr(10).join(errors) if errors else stderr[-400:] or 'no stderr'}"
         )
     return RestoreStepResult(
         name=name,
         ok=True,
         detail=(
-            f"schemas {', '.join(schemas)} replaced and dump restored into "
+            f"schemas {', '.join(plan.schemas)} replaced and dump restored into "
             f"{_redact_dsn(dsn)} (single transaction){skew}"
         ),
     )

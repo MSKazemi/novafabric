@@ -384,7 +384,9 @@ def restore_cmd(
         typer.Option(
             "--force",
             help="Restore into a non-empty home: existing data is moved aside "
-            "into a timestamped .pre-restore-…/ directory (never deleted).",
+            "into a timestamped .pre-restore-…/ directory (never deleted). For a "
+            "pg-dump set, also overwrite a target database that has tables: after a "
+            "safety dump, its schemas are replaced in one transaction (needs psql).",
         ),
     ] = False,
     restore_keys: Annotated[
@@ -443,8 +445,12 @@ def restore_cmd(
     to skip it. Exit 1 on any failed step.
 
     pg-dump sets restore automatically (ADR-0217): a non-empty target DB is
-    refused without --force (which first takes a safety dump), pg_restore
-    runs in a single transaction (failure leaves the DB unchanged), then
+    refused without --force. With --force, a pre-flight first refuses a schema
+    that holds an extension or a dump script psql could run a command from,
+    then a safety dump is taken, and the dump's schemas are replaced and the
+    dump replayed in one psql transaction (needs psql). An empty target is
+    restored with pg_restore in one transaction. Failure leaves the DB
+    unchanged. Then
     alembic migrations, manifest-anchored row counts, and RLS enforcement
     are verified. The DSN is never logged.
 

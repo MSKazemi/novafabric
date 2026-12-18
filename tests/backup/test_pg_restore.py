@@ -26,6 +26,7 @@ from novafabric.backup.restore import (
 )
 
 FAKE_DSN = "postgresql://nova:sup3r-secret-pw@db.example.internal:5432/novadb"
+_SCRIPT = "--\n-- PostgreSQL database dump\n--\n\\restrict k3Y\nSELECT 1;\n\\unrestrict k3Y"
 
 
 @pytest.fixture()
@@ -47,7 +48,12 @@ def home(tmp_path: Path) -> Path:
 
 @pytest.fixture()
 def fake_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Fake pg_dump + pg_restore on PATH; pg_restore records its argv."""
+    """Fake pg_dump + pg_restore + psql on PATH; pg_restore records its argv.
+
+    ``pg_restore --file`` writes ``$NOVA_FAKE_SCRIPT``: a script framed by
+    ``\\restrict`` / ``\\unrestrict`` unless a test sets another.
+    """
+    monkeypatch.setenv("NOVA_FAKE_SCRIPT", _SCRIPT)
     bindir = tmp_path / "fake-bin"
     bindir.mkdir()
     dump = bindir / "pg_dump"
@@ -69,7 +75,7 @@ def fake_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         'if [ "$1" = "--list" ]; then echo "215; 1259 16390 TABLE public runs nova"; exit 0; fi\n'
         'prev=""\n'
         'for a in "$@"; do\n'
-        '  if [ "$prev" = "--file" ]; then echo "SELECT 1;" > "$a"; exit 0; fi\n'
+        '  if [ "$prev" = "--file" ]; then printf "%s\\n" "$NOVA_FAKE_SCRIPT" > "$a"; exit 0; fi\n'
         '  prev="$a"\n'
         "done\n"
         f'echo "$@" > {bindir}/pg_restore.argv\n'
@@ -184,7 +190,13 @@ def test_refuse_non_empty_target_without_force(
 
 
 def _stub_schema_state(monkeypatch: pytest.MonkeyPatch, extensions: list) -> None:
-    state = {"public": ("pg_database_owner", [("PUBLIC", "USAGE", False)])}
+    state = {
+        "public": restore._SchemaState(
+            owner="pg_database_owner",
+            grants=(("PUBLIC", "USAGE", False),),
+            comment="standard public schema",
+        )
+    }
     monkeypatch.setattr(restore, "_schema_state", lambda dsn, schemas: (extensions, state))
 
 
@@ -217,14 +229,22 @@ def test_force_over_tables_replaces_the_dump_schemas_in_one_psql_transaction(
     assert "--single-transaction" in argv and "ON_ERROR_STOP=1" in argv
     assert "sup3r-secret-pw" not in argv  # the password goes through the environment
     script = (fake_bin / "psql.sql").read_text()
-    reset, _, dump = script.partition('GRANT USAGE ON SCHEMA "public" TO PUBLIC;\n')
+    reset, _, dump = script.partition("COMMENT ON SCHEMA \"public\" IS 'standard public schema';\n")
     assert reset.splitlines() == [
+        "SET LOCAL client_min_messages = warning;",
         'DROP SCHEMA IF EXISTS "public" CASCADE;',
         'CREATE SCHEMA "public";',
         'ALTER SCHEMA "public" OWNER TO "pg_database_owner";',
+        'GRANT USAGE ON SCHEMA "public" TO PUBLIC;',
     ]
-    assert dump == "SELECT 1;\n"
+    assert dump == _SCRIPT + "\n"
     assert not (fake_bin / "pg_restore.argv").exists()  # no pg_restore --clean
+
+
+def _refused_before_anything(fake_bin: Path, target: Path) -> None:
+    """A pre-flight refusal: no home, no safety dump, nothing run against the DB."""
+    assert not target.exists()
+    assert not (fake_bin / "psql.argv").exists()
 
 
 def test_force_refuses_a_dump_schema_that_holds_an_extension(
@@ -233,14 +253,13 @@ def test_force_refuses_a_dump_schema_that_holds_an_extension(
     _fake_psycopg(monkeypatch, table_count=7)
     _stub_pg_verifies(monkeypatch)
     _stub_schema_state(monkeypatch, extensions=[("citext", "public")])
-    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
-    step = next(s for s in out.steps if s.name == "pg-restore")
-    assert out.ok is False and step.ok is False
-    assert "citext (schema public)" in step.detail and "target unchanged" in step.detail
-    assert not (fake_bin / "psql.argv").exists()  # nothing ran against the database
+    target = tmp_path / "target-home"
+    with pytest.raises(RestoreError, match=r"citext \(schema public\)"):
+        restore_backup(pg_set, home=target, dsn=FAKE_DSN, force=True)
+    _refused_before_anything(fake_bin, target)
 
 
-def test_force_without_psql_is_a_named_error(
+def test_force_without_psql_is_a_named_error_before_anything(
     pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_psycopg(monkeypatch, table_count=7)
@@ -248,8 +267,99 @@ def test_force_without_psql_is_a_named_error(
     _stub_schema_state(monkeypatch, extensions=[])
     (fake_bin / "psql").unlink()
     monkeypatch.setenv("PATH", str(fake_bin))
+    target = tmp_path / "target-home"
     with pytest.raises(restore.PsqlNotFoundError, match="postgresql-client"):
-        restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
+        restore_backup(pg_set, home=target, dsn=FAKE_DSN, force=True)
+    _refused_before_anything(fake_bin, target)
+
+
+@pytest.mark.parametrize(
+    "line", ["\\! touch /tmp/nova-pwned", "\\i /etc/passwd", "\\o /tmp/out", "\\unrestrict other"]
+)
+def test_force_refuses_a_dump_script_with_a_psql_command(
+    line: str, pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[])
+    monkeypatch.setenv("NOVA_FAKE_SCRIPT", _SCRIPT.replace("SELECT 1;", f"SELECT 1;\n{line}"))
+    target = tmp_path / "target-home"
+    with pytest.raises(RestoreError, match="backslash command at line"):
+        restore_backup(pg_set, home=target, dsn=FAKE_DSN, force=True)
+    _refused_before_anything(fake_bin, target)
+
+
+def test_force_refuses_a_dump_script_without_restrict(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[])
+    monkeypatch.setenv("NOVA_FAKE_SCRIPT", "SELECT 1;")
+    target = tmp_path / "target-home"
+    with pytest.raises(RestoreError, match="does not start with \\\\restrict"):
+        restore_backup(pg_set, home=target, dsn=FAKE_DSN, force=True)
+    _refused_before_anything(fake_bin, target)
+
+
+def test_force_psql_failure_is_scrubbed_and_keeps_the_safety_dump(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[])
+    (fake_bin / "psql").write_text(
+        "#!/bin/sh\n"
+        'i=0; while [ $i -lt 100 ]; do echo "psql:x.sql:1: NOTICE:  drop cascades to table t$i" >&2; i=$((i+1)); done\n'
+        f'echo "psql:x.sql:9: ERROR:  connection to {FAKE_DSN} failed mid-script" >&2\n'
+        "exit 3\n"
+    )
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
+    step = next(s for s in out.steps if s.name == "pg-restore")
+    assert out.ok is False and step.ok is False
+    assert "psql exited 3" in step.detail and "rolled back" in step.detail
+    assert "failed mid-script" in step.detail  # the ERROR, not the NOTICEs before it
+    assert FAKE_DSN not in step.detail and "<dsn redacted>" in step.detail
+    assert out.moved_aside is not None
+    assert (Path(out.moved_aside) / "db.pre-restore.pgdump").exists()
+
+
+def test_schema_state_database_error_is_scrubbed(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeError(Exception):
+        pass
+
+    def _connect(dsn: str) -> None:
+        raise FakeError(f"could not connect to {dsn}")
+
+    fake = types.ModuleType("psycopg")
+    fake.connect = _connect  # type: ignore[attr-defined]
+    fake.Error = FakeError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "psycopg", fake)
+    with pytest.raises(RestoreError) as caught:
+        restore._schema_state(FAKE_DSN, ["public"])
+    assert FAKE_DSN not in str(caught.value) and "<dsn redacted>" in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("script", "ok"),
+    [
+        (_SCRIPT, True),
+        (
+            "\\restrict k\nCOPY public.t (a, b) FROM stdin;\n\\N\tx\n\\\\y\tz\n\\.\n"
+            "SELECT 1;\n\\unrestrict k",
+            True,
+        ),
+        ("\\restrict k\nSELECT 1;", False),
+        ("SELECT 1;\n\\restrict k\n\\unrestrict k", False),
+        ("\\restrict k\nCOPY public.t (a) FROM stdin;\n\\.\n\\! id\n\\unrestrict k", False),
+    ],
+)
+def test_dump_script_check(script: str, ok: bool) -> None:
+    if ok:
+        restore._check_dump_script(script)
+    else:
+        with pytest.raises(RestoreError):
+            restore._check_dump_script(script)
 
 
 @pytest.mark.parametrize(
@@ -275,7 +385,10 @@ def test_schema_reset_keeps_a_schema_the_dump_creates_to_the_dump() -> None:
     sql = restore._schema_reset_sql(
         ["audit", "public"],
         {"audit"},
-        {"public": ("pg_database_owner", None), "audit": ("nova", [("app", "USAGE", False)])},
+        {
+            "public": restore._SchemaState("pg_database_owner", None, None),
+            "audit": restore._SchemaState("nova", (("app", "USAGE", False),), "x"),
+        },
     )
     assert sql.splitlines() == [
         'DROP SCHEMA IF EXISTS "audit" CASCADE;',

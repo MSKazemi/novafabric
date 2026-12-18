@@ -18,9 +18,13 @@ longer forwards the submitting shell's environment (ADR-0270).
   the inherited constraints of the partitioned `runs` table, so a rollback to a backup
   was impossible. The restore now drops the schemas the dump's objects live in and
   replays the dump, all in one `psql --single-transaction` script that rolls back on
-  any error; `public` gets back its owner and grants. It needs `psql` on `PATH`, and it
-  refuses, before changing anything, a schema that holds an extension. A restore into
-  an empty database is unchanged.
+  any error; `public` gets back its owner, grants and comment. It needs `psql` on
+  `PATH` at PostgreSQL 17.6, 16.10, 15.14, 14.19, 13.22 or later, whose script output
+  opens with `\restrict` so psql runs no backslash command a crafted dump might carry;
+  a script without it, or with any other backslash command outside `COPY` data, is
+  refused. These checks, and the refusal of a schema that holds an extension, run in
+  the pre-flight, before the home or the database is touched. A restore into an empty
+  database is unchanged.
 
 ## [0.113.0] - 2026-12-18
 

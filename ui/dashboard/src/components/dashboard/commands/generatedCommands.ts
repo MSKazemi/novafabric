@@ -11940,7 +11940,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "force",
         "label": "--force",
         "type": "toggle",
-        "hint": "Restore into a non-empty home: existing data is moved aside into a timestamped .pre-restore-…/ directory (never deleted).",
+        "hint": "Restore into a non-empty home: existing data is moved aside into a timestamped .pre-restore-…/ directory (never deleted). For a pg-dump set, also overwrite a target database that has tables: after a safety dump, its schemas are replaced in one transaction (needs psql).",
         "flag": "--force"
       },
       {
