@@ -129,7 +129,7 @@ primitive and links to each section.
 
 ### Maturity legend
 
-NovaFabric has shipped v0.1–v0.9 (and point releases beyond). Most surfaces are
+NovaFabric ships regular 0.x releases (the CHANGELOG lists them). Most surfaces are
 **experimental** in the sense that they work today and are covered by tests, but
 their interfaces may change before the v1.0 on-disk schema freeze. This
 reference labels each capability so you never mistake intent for implementation:
