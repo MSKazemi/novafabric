@@ -45,7 +45,7 @@ FONT_REGULAR = FONT_DIR / "DejaVuSans.ttf"
 FONT_MONO = FONT_DIR / "DejaVuSansMono.ttf"
 
 TITLE = "NovaFabric"
-# Category first, then the essence (strategy/brand/brand-core.md).
+# Category first, then the essence.
 TAGLINE = [
     "Replay and evidence infrastructure",
     "for AI agents. Evidence you can replay.",

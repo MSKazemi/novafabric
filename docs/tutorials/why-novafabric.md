@@ -17,7 +17,7 @@
   where NovaFabric stops (what is shipped today vs. what is still planned).
 
 Everything below runs locally, with no accounts and no telemetry. NovaFabric itself needs no
-network; steps that run your workload may. NovaFabric is local-first, open-source (Apache-2.0), and has shipped v0.1 through v0.109. Where a
+network; steps that run your workload may. NovaFabric is self-hosted, open-source (Apache-2.0), and has shipped v0.1 through v0.109. Where a
 capability is design intent rather than code, this guide labels it **PLANNED** — it
 never claims a roadmap item as done.
 

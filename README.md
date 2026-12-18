@@ -228,7 +228,8 @@ more than one worker) is optional and additive. See the
   dashboard are experimental).
 - A compliance *certification*. NovaFabric produces evidence that supports compliance
   workflows; it does not certify anything.
-- A frozen on-disk format today. Capsule and bundle formats are frozen at v1.0.
+- A frozen on-disk format today. The capsule and bundle formats are pre-1.0: changes are
+  additive and optional, and the v1.0 format freeze is a planned roadmap gate, not a current guarantee.
 
 NovaFabric is framework-neutral: it records what LangGraph, AutoGen, CrewAI, DSPy or the
 OpenAI Agents SDK do, and sits beside inference servers, never in the request path.

@@ -25,7 +25,7 @@ once you are capturing, replaying, diffing, and auditing real runs.
 - Which capabilities are **shipped and work today**, and which are **planned**
   design intent that you should not depend on yet.
 
-NovaFabric is local-first: every command below runs entirely inside your own
+NovaFabric is self-hosted: every command below runs entirely inside your own
 infrastructure — laptop to cluster, online or air-gapped, with no accounts and
 no telemetry. The five primitives it is built on — **Asset Registry**,
 **Run Capsule**, **Replay**, **Lineage**, and **Evidence Bundle** — map
