@@ -469,6 +469,7 @@ jobs:
           ./scripts/loopback_only.sh env -i PATH="$V:/usr/bin:/bin" HOME="$RUNNER_TEMP/fidelity-home" \
             NOVAFABRIC_AUDIT_LOG_PATH="$RUNNER_TEMP/fidelity-home/audit.log" \
             "$V/python" -m pytest -q -rsx -p no:cacheprovider -o pythonpath=tests -o addopts="" \
+            --junitxml="$RUNNER_TEMP/fidelity-junit.xml" \
             tests/replay/fidelity \
             tests/test_golden_capsule_compat.py \
             "tests/test_example_evidence_lab_walkthrough.py::test_mocked_replay_of_a_default_level_capsule_never_reports_success" \
@@ -477,6 +478,10 @@ jobs:
             echo "::error::golden-capsule oracles must all run; a test was skipped or xfailed"
             exit 1
           fi
+
+      - name: Replay fidelity corpus stays within five minutes
+        # The corpus tests' own durations, run serially. A report without them fails.
+        run: python3 scripts/check_corpus_budget.py "$RUNNER_TEMP/fidelity-junit.xml"
 
       - name: Record the oracle verdict (outcome lines only, bounded)
         # The verdict artifact carries the replay-fidelity and compatibility outcome, not the raw
