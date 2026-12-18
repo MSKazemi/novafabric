@@ -13,8 +13,10 @@ name: Verify published release
 #      attestation from the image workflow at that tag and commit.
 #    - Helm OCI chart: `helm pull` of the version; `version` and `appVersion`
 #      equal to the release; every file equal to the chart in the tagged source
-#      (the chart has no signature of its own); and the image it deploys is the
-#      image checked above.
+#      (releases before the chart was signed have no signature of their own);
+#      from the first release built with chart signing, its keyless cosign
+#      signature and attestation from publish-chart.yml at that tag and commit;
+#      and the image it deploys is the image checked above.
 #    It writes `release-manifest.json` (scripts/release_manifest.py) from the
 #    downloaded files and the image digest, and re-verifies it. When the release
 #    already carries a manifest, it checks that manifest's signature and checks
@@ -254,8 +256,10 @@ jobs:
       - name: Chart - pull, compare with the tagged source, check the image it deploys
         id: chart
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.release.outputs.version }}
           TAG: ${{ steps.release.outputs.tag }}
+          GIT_SHA: ${{ steps.source.outputs.git_sha }}
           IMAGE: ${{ steps.release.outputs.image }}
           CHART: ${{ steps.release.outputs.chart }}
         run: |
@@ -299,6 +303,32 @@ jobs:
               sys.exit(f"chart deploys {sorted(set(refs))}; expected {expected} for every {image} container")
           print(f"chart deploys {expected} in {len(ours)} container(s); other images: {sorted(set(refs) - set(ours))}")
           PY
+          # Signature and provenance (experimental). publish-chart.yml signs and attests the
+          # chart from the release in FIRST_SIGNED_CHART_VERSION on. From there a missing or
+          # wrong signature fails the run; an earlier release was published unsigned, cannot
+          # be signed afterwards, and keeps the source comparison above as its only check.
+          signed=$(python3 scripts/release_chart_check.py requires-signature "$VERSION")
+          case "$signed" in
+            true)
+              ref="${CHART#oci://}@$digest"
+              cosign verify "$ref" \
+                --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/publish-chart.yml@refs/tags/$TAG" \
+                --certificate-oidc-issuer "$OIDC_ISSUER" \
+                --certificate-github-workflow-sha "$GIT_SHA" > /dev/null
+              gh attestation verify "oci://$ref" \
+                --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/publish-chart.yml" \
+                --source-ref "refs/tags/$TAG" \
+                --source-digest "$GIT_SHA"
+              ;;
+            false)
+              echo "::notice::$TAG was published before the chart was signed: its chart is checked against the tagged source only"
+              ;;
+            *)
+              echo "::error::cannot tell whether $TAG must carry a chart signature"
+              exit 1
+              ;;
+          esac
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
       - name: Write and check the release manifest

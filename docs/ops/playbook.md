@@ -77,7 +77,7 @@ What v0.110.0 publishes, and what each artifact carries:
 | Wheel + sdist | PyPI `novafabric` | SHA-256 digests on PyPI; GitHub artifact attestation (SLSA build provenance) signed by `publish-pypi.yml`; uploaded by Trusted Publishing (OIDC, no stored token) | 2a: **works today** (run for this page) |
 | Wheel SBOM (CycloneDX) | artifact of the `publish-pypi.yml` run, not a release asset | none beyond the run itself. The step is `continue-on-error`, so a release can ship without one | download it from the Actions run |
 | Container image (amd64, arm64) | `ghcr.io/mskazemi/novafabric:<X.Y.Z>` | keyless cosign signature (Fulcio + Rekor) on the digest; GitHub attestation (SLSA provenance); BuildKit SBOM + provenance; trivy report as a run artifact; a fixable CRITICAL finding on either platform stops the release before the image is tagged or signed (**experimental**, see [release process](../release-process.md)) | 2b: **works today** (run for this page) |
-| Helm chart | `oci://ghcr.io/mskazemi/charts/novafabric` | **no signature or attestation of its own.** Its OCI digest, and (**experimental**) its `.tgz` SHA-256 in the signed release manifest | 2c: **works today** (run for this page) |
+| Helm chart | `oci://ghcr.io/mskazemi/charts/novafabric` | v0.114.0 and earlier: **no signature or attestation of its own.** Its OCI digest, and (**experimental**) its `.tgz` SHA-256 in the signed release manifest. From v0.115.0 (**experimental**, no release has run it yet): a keyless cosign signature and a GitHub attestation from `publish-chart.yml` on the OCI digest | 2c: **works today** (run for this page) |
 | GitHub Release | `v<X.Y.Z>` on the repository | release notes, and (**experimental**) `release-manifest.json` and the Compose bundle, each with its Sigstore bundle, attached after publication by the release check `verify-release.yml` once every channel passes | [Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental) |
 
 Values for **v0.110.0**, read from PyPI and GHCR on 2026-12-07:
@@ -184,9 +184,12 @@ configured. The signature and attestation above are made for the GHCR reference.
 
 ### 2c. Helm chart
 
-The chart is not signed and has no attestation of its own. Pin its OCI digest, and check the file
-against the signed release manifest (**experimental**). Steps 1 to 3 were run for this page with Helm
-v3.22.1; step 4 was not.
+The chart of v0.114.0 and earlier is not signed and has no attestation of its own. Pin its OCI
+digest, and check the file against the signed release manifest (**experimental**). From v0.115.0,
+`publish-chart.yml` also signs the digest and attests its provenance (**experimental**: no release
+has run it yet, so the commands are in
+[Release manifest](../release-manifest.md#signed-helm-chart-experimental), not recorded as run
+here). Steps 1 to 3 were run for this page with Helm v3.22.1; step 4 was not.
 
 1. `helm pull oci://ghcr.io/mskazemi/charts/novafabric --version 0.110.0` prints a `Digest:` line.
    Compare it with the expected chart digest.
