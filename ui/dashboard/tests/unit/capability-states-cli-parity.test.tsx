@@ -17,12 +17,15 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-class ServeApiError extends Error {
-  constructor(public status: number, message: string) {
-    super(message);
-    this.name = 'ServeApiError';
-  }
-}
+// vi.mock is hoisted above the imports, so the class it returns is hoisted with it.
+const { ServeApiError } = vi.hoisted(() => ({
+  ServeApiError: class ServeApiError extends Error {
+    constructor(public status: number, message: string) {
+      super(message);
+      this.name = 'ServeApiError';
+    }
+  },
+}));
 
 const serverVersion = vi.fn();
 const backupStatus = vi.fn();
@@ -215,6 +218,14 @@ describe('run action gates (283.2)', () => {
     expect(onAction).not.toHaveBeenCalled();
   });
 
+  // The list is virtualized: give it a viewport so its row renders in jsdom.
+  beforeEach(() => {
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1024);
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(40);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
   function renderList(onAction = vi.fn()) {
     const utils = render(
       <RunList
@@ -330,7 +341,7 @@ describe('CLI equivalents (283.5)', () => {
     expect(mode.type).toBe('select');
     expect(mode.type === 'select' ? mode.options : []).toEqual(expect.arrayContaining(['mocked', 'forensic', 'semantic', 'exact']));
     expect(resolve('nova replay /c/R1 --mode bogus').problems).toEqual([
-      'nova replay /c/R1 --mode bogus: --mode bogus is not one of mocked|forensic|semantic|exact',
+      'nova replay /c/R1 --mode bogus: --mode bogus is not one of mocked|forensic|semantic|exact|intervention',
     ]);
   });
 
@@ -353,6 +364,8 @@ describe('CLI equivalents (283.5)', () => {
   });
 
   it('the palette shows the CLI equivalent beside the entry, and finds it by command', () => {
+    // jsdom has no layout: the palette keeps its active row in view.
+    Element.prototype.scrollIntoView = vi.fn();
     const run1 = vi.fn();
     render(
       <CommandPalette

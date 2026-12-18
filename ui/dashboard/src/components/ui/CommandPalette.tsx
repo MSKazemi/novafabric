@@ -170,12 +170,15 @@ export default function CommandPalette({ commands, onClose, search }: Props) {
                 ].join(' ')}
               >
                 <span className="truncate">{c.label}</span>
+                {/* The spaces keep the accessible name readable ("Registry CLI: nova list Govern"); flex layout drops them. */}
+                {c.cli && ' '}
                 {c.cli && (
                   <span className="ml-auto min-w-0 truncate text-[10px] text-[var(--color-text-faint)]" title={`CLI equivalent: ${c.cli}`}>
-                    <span className="sr-only">CLI: </span>
+                    <span className="sr-only">CLI:</span>{' '}
                     <code className="font-mono">{c.cli}</code>
                   </span>
                 )}
+                {c.cli && ' '}
                 {c.group && <span className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)]">{c.group}</span>}
               </button>
             ))
