@@ -13,8 +13,8 @@ name: ansible-idempotence
 # The static lint job lives in ansible.yml.
 # Also checks that the second run kept a planted data-home marker, the server-generated
 # token, the secrets file and the service's main PID, and that /readyz still answers.
-# The base image is a closed choice: Ubuntu 24.04 (the default, the only one run so far)
-# or Debian 13 (not run yet).
+# The base image is a closed choice: Ubuntu 24.04 (the default) or Debian 13. The script
+# checked both on 2026-12-18 on test VMs, not through this workflow.
 on:
   workflow_dispatch:
     inputs:

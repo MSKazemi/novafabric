@@ -34,7 +34,7 @@ has a green run, treat the role's "safe to re-run" claim as untested by CI.
 | Check | Label |
 |---|---|
 | The second `site.yml` run reports `changed=0`, `failed=0` and `unreachable=0` | experimental: passed on test VMs (above), manual only |
-| The second run keeps a marker file planted in the data home, the token the server generated on first start, `secrets.env`, and the service's main PID (a restart would change it); `/readyz` still answers | experimental: written, **not yet run on a VM**; treat the role's "keeps data and secrets on re-run" claim as untested by CI until it has |
+| The second run keeps a marker file planted in the data home, the token the server generated on first start, `secrets.env`, and the service's main PID (a restart would change it); `/readyz` still answers | experimental: passed on test VMs on 2026-12-18 (installing 0.111.0); not yet run through GitHub Actions |
 
 The preservation check covers the SQLite backend only (the script sets `novafabric_backend`
 to `sqlite`) and does not run the upgrade or restore playbooks.
@@ -47,14 +47,16 @@ distributions CI has actually applied it to:
 
 | Distribution (container image) | Status |
 |---|---|
-| Ubuntu 24.04 (`jrei/systemd-ubuntu:24.04`) | experimental: the idempotence job's default; passed on test VMs |
-| Debian 13 (`jrei/systemd-debian:13`) | planned: selectable when the job is started by hand, **not run yet**; no result to report |
+| Ubuntu 24.04 (`jrei/systemd-ubuntu:24.04`) | experimental: the idempotence job's default; checked by the idempotence script on 2026-12-18 |
+| Debian 13 (`jrei/systemd-debian:13`) | experimental: checked by the idempotence script on 2026-12-18; not a support promise beyond that |
 | Anything else (other Ubuntu or Debian releases, RHEL-family) | not tested; override `novafabric_os_packages` and `novafabric_python` at your own risk |
 
+The 2026-12-18 runs installed 0.111.0. The script now installs 0.113.0 by default, and that
+default has not been run yet.
+
 The container is a systemd container, not a full VM: it shares the host kernel and cgroups
-and does not exercise the unit's sandboxing the way a real host does. Start the job by hand
-and pick the image in the `image` input; the Debian 13 result will be recorded here once it
-exists.
+and does not exercise the unit's sandboxing the way a real host does. To run the other
+image, start the job by hand and pick it in the `image` input.
 
 ## Still open (public issue #235)
 

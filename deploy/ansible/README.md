@@ -50,7 +50,7 @@ reverse proxy, firewalling, and where backup sets go after they are written.
 - Target: systemd (the role runs `systemd-run --wait --pipe`) and Python 3.12 or newer
   (the role checks this). The default OS package
   list (`python3`, `python3-venv`, `python3-packaging`, `acl`) uses Debian/Ubuntu names. The
-  role is written for Ubuntu 24.04 and Debian 13; only Ubuntu 24.04 has been run (in a container, by the manual job); Debian 13 has not. On other
+  role is written for Ubuntu 24.04 and Debian 13; the idempotence script checked both in containers on 2026-12-18, which is not a support promise. On other
   distributions, override `novafabric_os_packages` and `novafabric_python`.
 - Postgres backend: a database you run, and `pg_dump`/`pg_restore` on the host (backups,
   including the pre-upgrade one, use `--profile pg` by default). The role installs no Postgres and has

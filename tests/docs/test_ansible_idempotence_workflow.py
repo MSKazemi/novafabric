@@ -334,3 +334,17 @@ def test_workflow_passes_the_image_through_the_environment_not_the_shell() -> No
     step = next(s for s in steps if "idempotence.sh" in s.get("run", ""))
     assert "inputs.image" in step["env"]["IDEMPOTENCE_IMAGE"]
     assert "inputs." not in step["run"], "an input interpolated into a shell line is injectable"
+
+
+# ------------------------------------------------------- the release the job installs
+
+
+def test_script_installs_the_newest_released_version_by_default() -> None:
+    """A release bump must move this pin, or the job keeps checking an old release."""
+    changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    headings = re.findall(r"^##\s*\[(\d+\.\d+\.\d+)\]", changelog, re.M)
+    assert headings, "CHANGELOG.md has no version headings"
+    script = _good_script()
+    default = re.findall(r'^version="\$\{NOVAFABRIC_VERSION:-([^}"]+)\}"$', script, re.M)
+    assert default == [headings[0]], f"bump the NOVAFABRIC_VERSION default in {SCRIPT.name}"
+    assert f"release to install (default {headings[0]})" in script, "the usage comment is stale"

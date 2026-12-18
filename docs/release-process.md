@@ -379,6 +379,10 @@ appVersion: "x.y.z"
 package disagree, and `publish-chart.yml` refuses to publish a tag that does not
 match `Chart.yaml`.
 
+Set it also as the `NOVAFABRIC_VERSION` default (and its usage comment) in
+`deploy/ansible/ci/idempotence.sh`; `tests/docs/test_ansible_idempotence_workflow.py` fails
+until it matches the newest CHANGELOG release.
+
 Set it as well in both `version` fields of `integrations/mcp-registry/server.json`, the MCP
 Registry metadata draft. `tests/docs/test_mcp_registry_draft.py` fails until it matches
 `pyproject.toml`. Nothing publishes that file; a registry listing is a separate, manual step
