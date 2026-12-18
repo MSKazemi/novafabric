@@ -120,6 +120,9 @@ class DiffReport:
             # The gate's own verdict (ADR-0303): a consumer of the JSON reads the
             # property --assert-no-regressions uses instead of re-deriving it.
             "has_changes": self.has_changes,
+            # Additive: whether that verdict is conclusive. ``has_changes`` false
+            # only means that no change was found.
+            "complete": self.is_complete,
             # Additive (issue #74): where the call streams first diverge; null
             # when they do not (other sections may still differ).
             "first_divergence": self.first_divergence,
@@ -160,9 +163,6 @@ class DiffReport:
         # so an absent key means the alignment is exact.
         if self.approximate_alignment:
             document["approximate_alignment"] = list(self.approximate_alignment)
-        # ``has_changes: false`` alone would read as "the runs agree".
-        if self.approximate_without_changes:
-            document["comparison_incomplete"] = True
         return document
 
     def write(self, output_path: Path) -> None:

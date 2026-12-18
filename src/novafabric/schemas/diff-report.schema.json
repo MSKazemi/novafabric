@@ -48,6 +48,21 @@
       "type": "boolean",
       "description": "True on any changed, added or removed entry: the property nova diff --assert-no-regressions gates on (ADR-0303). Optional."
     },
+    "complete": {
+      "type": "boolean",
+      "description": "Whether has_changes is conclusive. False when record lines were skipped as malformed, or when the alignment is approximate and nothing is listed; has_changes false then only means that no change was found. Calls listed in content_not_comparable are not covered: check that count too. Optional."
+    },
+    "approximate_alignment": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "model_calls",
+          "tool_calls"
+        ]
+      },
+      "description": "Streams too long to align exactly: which calls are paired, and the counts, may differ from an exact alignment. Absent when the alignment is exact. Optional."
+    },
     "first_divergence": {
       "oneOf": [
         {

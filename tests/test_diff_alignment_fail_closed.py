@@ -213,7 +213,7 @@ def test_differing_runs_fail_the_gate_and_say_approximate(
             assert code == 1, case
             assert json.loads(document)["approximate_alignment"], case
             assert json.loads(document)["has_changes"] is True, case
-            assert "comparison_incomplete" not in json.loads(document), case
+            assert json.loads(document)["complete"] is True, case
 
             body = client.get(f"/api/diff?run_a=a{seed}&run_b=b{seed}", headers=HEADERS).json()
             assert body["has_changes"] is True, case
@@ -249,10 +249,10 @@ def test_requests_differing_only_as_1_and_1_0_in_opposite_order_never_pass(
     assert "cannot compare" in err
     code, document, _ = _cli(cap_a, cap_b, "json")
     assert code == 2
-    assert json.loads(document)["comparison_incomplete"] is True
+    assert json.loads(document)["complete"] is False
     with _client(tmp_path) as client:
         body = client.get("/api/diff?run_a=a&run_b=b", headers=HEADERS).json()
-    assert body["comparison_incomplete"] is True
+    assert body["complete"] is False
 
 
 def _withheld_runs() -> tuple[Run, Run]:
@@ -301,12 +301,12 @@ def test_approximate_with_nothing_listed_is_incomplete(
     code, document, _ = _cli(cap_a, cap_b, "json")
     assert code == 2
     assert json.loads(document)["approximate_alignment"] == ["model_calls"]
-    assert json.loads(document)["comparison_incomplete"] is True
+    assert json.loads(document)["complete"] is False
 
     with _client(tmp_path) as client:
         body = client.get("/api/diff?run_a=a&run_b=b", headers=HEADERS).json()
     assert body["approximate_alignment"] == ["model_calls"]
-    assert body["comparison_incomplete"] is True
+    assert body["complete"] is False
 
 
 def test_an_exact_comparison_with_nothing_listed_is_still_complete(tmp_path: Path) -> None:
@@ -315,7 +315,7 @@ def test_an_exact_comparison_with_nothing_listed_is_still_complete(tmp_path: Pat
     report = DiffEngine().compare(cap_a, cap_b)
     assert report.approximate_alignment == []
     assert report.is_complete
-    assert "comparison_incomplete" not in report.as_dict()
+    assert report.as_dict()["complete"] is True
     code, out, _ = _cli(cap_a, cap_b, "text")
     assert code == 0
     assert "No differences found." in out

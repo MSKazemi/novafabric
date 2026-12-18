@@ -1850,8 +1850,12 @@ same table is printed by `nova diff --help`. `--graph-shape`/`--assert-same-shap
 a block; without them, no graph-shape output appears.
 
 The `json` report carries the gate's verdict as a top-level boolean `has_changes`, so a CI step
-that keeps `diff.json` reaches the same answer as `--assert-no-regressions` without re-deriving
-it from the counts. Each model-call pair also carries `provider_changed`, `params_changed` and
+that keeps `diff.json` does not re-derive it from the counts. `has_changes: false` only means that
+no change was found. The top-level boolean `complete`, always present, says whether that is
+conclusive: it is `false` when record lines were skipped as malformed, or when the alignment is
+approximate and nothing is listed, the cases where `--assert-no-regressions` exits `2`. That gate
+also exits `2` for calls whose content cannot be compared, which `complete` does not cover, so
+check that `content_not_comparable` is `0` as well. Each model-call pair also carries `provider_changed`, `params_changed` and
 `changed_params` (the sorted `gen_ai.request.*` parameter names that differ), and `status_changed`
 with `status_a`/`status_b`: a model call that failed on one side only, or failed with another
 error type, is a change even when its request and recorded choices are the same.
@@ -1868,9 +1872,9 @@ every format. The keys are absent when the alignment is exact. Which calls are p
 changed, added and removed counts, may then differ from an exact alignment. An approximate comparison
 that lists no difference does not establish that the runs agree, so it is treated as incomplete: the
 verdict reads `No differences found in the records that parsed; the comparison is incomplete.` and
-`--assert-no-regressions` exits `2`. With a difference listed it exits `1`. The `json` report and
-`GET /api/diff` then carry `"comparison_incomplete": true` beside `has_changes: false`, so a CI step
-that reads the file must check both.
+`--assert-no-regressions` exits `2`. With a difference listed it exits `1`. In the `json` report
+and `GET /api/diff`, `has_changes` stays `false` there and `complete` is `false`, so a CI step that
+reads the file must check both.
 
 **Generic-wire calls (ADR-0324).** A call recorded at the HTTP level for a registry model host
 (raw `httpx`/`requests`, no SDK) has no parsed messages or choices. Its request is compared by

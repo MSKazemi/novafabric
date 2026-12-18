@@ -10,6 +10,9 @@ section: Changed
   counts, may differ from an exact alignment. The JSON report and `GET /api/diff` then carry
   `approximate_alignment` (the streams affected), the text and annotation output, a warning on stderr
   and the dashboard say so. An approximate comparison that lists a difference still makes
-  `--assert-no-regressions` exit 1; one that lists none is reported as incomplete and exits 2. Some long comparisons that
+  `--assert-no-regressions` exit 1; one that lists none is reported as incomplete and exits 2.
+  The JSON report and `GET /api/diff` gain `complete`, always present: `false` when record lines were
+  skipped as malformed or an approximate comparison lists nothing, so that `has_changes: false` is not
+  read as proof that the runs agree. Some long comparisons that
   were exact before are now approximate, for example 100,000 distinct model calls of which 1 in 100
   differ.
