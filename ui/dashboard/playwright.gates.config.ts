@@ -63,6 +63,9 @@ export default defineConfig({
     // #274: the Lineage tab at 10,000 nodes stays bounded in every view and states
     // the true total; budgets in browser-budget.json (`lineage`, `lineageNavigation`).
     'lineage-budget.spec.ts',
+    // #270: the Diff tab on 10,000 model and tool calls per run mounts a bounded
+    // page; timings are printed, not asserted.
+    'diff-scale.spec.ts',
   ],
   timeout: 60_000,
   expect: { timeout: 10_000 },

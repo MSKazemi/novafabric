@@ -67,3 +67,33 @@ export function collapseUnchanged(rows: AlignedRow[], revealed: Record<string, n
   }
   return items;
 }
+
+/**
+ * Rows of one stream table drawn at a time. Differing pairs are never folded
+ * into a gap, so a trace where most pairs differ is bounded by this window.
+ */
+export const WINDOW_ROWS = 300;
+
+/**
+ * Where the window of `size` items must start so that item `index` of a list of
+ * `length` is in it: unchanged when it already is, else centred on the item.
+ */
+export function windowStartFor(start: number, index: number, length: number, size: number): number {
+  if (length <= size) return 0;
+  if (index >= start && index < start + size) return start;
+  return Math.max(0, Math.min(length - size, index - Math.floor(size / 2)));
+}
+
+/** How many pairs a slice of items stands for, and how many of them differ. */
+export function tallyItems(items: readonly WindowItem[]): { pairs: number; differing: number } {
+  let pairs = 0;
+  let differing = 0;
+  for (const item of items) {
+    if (item.kind === 'gap') pairs += item.count;
+    else {
+      pairs += 1;
+      if (item.row.verdict !== 'unchanged') differing += 1;
+    }
+  }
+  return { pairs, differing };
+}
