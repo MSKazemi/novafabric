@@ -251,3 +251,24 @@ def test_a_readme_that_omits_a_skill_or_tool_is_reported() -> None:
     assert readme_problems(good.replace("## Using it to audit and debug", "## Other")) == [
         "the README has no section on the audit and debug skills"
     ]
+
+
+def test_the_readme_records_the_trigger_run_including_what_did_not_trigger() -> None:
+    """A recorded manual session: the page is checked, Claude Code itself is not needed."""
+    flat = " ".join(README.read_text(encoding="utf-8").split())
+    for needle in (
+        "Claude Code 2.1.352",
+        "novafabric 0.113.0",
+        "`--plugin-dir`",
+        '"why won\'t this capsule verify: <name>" | invoked no skill',
+        "in a new session",
+        '"why won\'t this capsule verify" | invoked `novafabric-debug`',
+        '"instrument my agent with NovaFabric" | invoked `novafabric-instrument`',
+        '"deploy NovaFabric" | invoked `novafabric-deploy`',
+        "were not tried",
+        "Not exercised",
+        "novafabric 0.3.1",
+        "Skills (4)",
+    ):
+        assert needle in flat, needle
+    assert "Skills (2)" not in flat
