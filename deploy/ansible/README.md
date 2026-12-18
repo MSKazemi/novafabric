@@ -22,12 +22,13 @@ deploys Slurm prolog/epilog scripts and is unchanged.
 | Secrets | Only in `secrets.env`. The service, the backup unit and every `nova` command that needs a secret (migrations, restore, the pre-upgrade backup) read it through systemd: those commands run as transient units (`systemd-run --wait --pipe`) as the service user, under the service's sandbox. No secret is in an Ansible task's arguments or environment |
 | Service | `novafabric.service`: `NoNewPrivileges`, `ProtectSystem=strict`, `ReadWritePaths=` the data dir only, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, an empty capability set, `@system-service` syscall filter, `Restart=on-failure` |
 | Health | Waits for `GET /readyz` to answer 200 (database reachable, schema at head) |
+| TLS reverse proxy (opt-in, experimental) | nginx on the same host, terminating TLS with your certificate in front of the loopback server ([below](#tls-reverse-proxy-opt-in)) |
 | Backups (opt-in) | `novafabric-backup.timer` runs `nova backup create --home … -o <backup dir>/` daily |
 | Restore | `restore.yml`: `nova backup verify` → stop → `nova restore` → both migrations → start → `/readyz` |
-| Uninstall | `uninstall.yml`: removes the units and the virtualenv. Data, backups and the user are always kept |
+| Uninstall | `uninstall.yml`: removes the units, the virtualenv and the role's nginx site. Data, backups and the user are always kept |
 
-What the role leaves to you: Postgres (it only takes a DSN), TLS certificates, a
-reverse proxy, firewalling, and where backup sets go after they are written.
+What the role leaves to you: Postgres (it only takes a DSN), TLS certificates and their
+renewal, firewalling, and where backup sets go after they are written.
 
 ## Layout on the host
 
@@ -154,6 +155,7 @@ The ones you are most likely to set:
 | `novafabric_tls_cert_path` / `novafabric_tls_key_path` | empty | native TLS; the key must be owned by `novafabric` at 0600 |
 | `novafabric_rate_limits_enabled` | `false` | the server guide recommends `true` for any non-loopback bind |
 | `novafabric_server_config_extra` | `{}` | more top-level `server.yaml` keys; secret keys are refused |
+| `novafabric_proxy_enabled` | `false` | [TLS reverse proxy](#tls-reverse-proxy-opt-in); needs a server name and certificate and key paths |
 | `novafabric_pip_find_links` | empty | a local wheel directory on the target; installs with `--no-index` |
 | `novafabric_pip_index_url` | empty | an internal package mirror |
 | `novafabric_backup_before_upgrade` | `true` | a backup set with the installed release before a different `novafabric_version` replaces it |
@@ -167,6 +169,46 @@ Copy the wheels for `novafabric[server]==<version>` and its dependencies to a di
 on the target (see the [air-gapped install guide](../../docs/ops/air-gapped-install.md))
 and set `novafabric_pip_find_links` to it. The role then installs with
 `pip --no-index --find-links <dir>` and needs no network access.
+
+## TLS reverse proxy (opt-in)
+
+**Status: experimental.** Off by default; without it the server listens on loopback only.
+The role's tests render the site and evaluate its input checks, but the site has not yet
+been loaded by a real nginx: try it on a test host first.
+
+Put the certificate chain and key on the target, then:
+
+```yaml
+novafabric_proxy_enabled: true
+novafabric_proxy_server_name: nova.example.org
+novafabric_proxy_tls_cert_path: /etc/ssl/novafabric/fullchain.pem
+novafabric_proxy_tls_key_path: /etc/ssl/novafabric/privkey.pem
+novafabric_rate_limits_enabled: true    # recommended once the server is reachable
+```
+
+The role installs nginx (BSD-2-Clause) from the distribution's packages (your OS mirror on
+a host without internet), writes `/etc/nginx/conf.d/novafabric-ansible.conf`, checks it
+with `nginx -t` and reloads nginx. A site that fails the check is removed again and the
+play fails. The proxy listens on `novafabric_proxy_listen_address`:`novafabric_proxy_port`
+(`0.0.0.0:443` by default), forwards to `127.0.0.1:novafabric_port` with the client's
+address in `X-Forwarded-For`, and sends a fixed `Host`.
+
+Every client of the proxy reaches the server over loopback, so the server cannot tell that
+it is exposed. The role therefore refuses to enable the proxy with `insecure_no_auth`,
+`demo_device_grant`, `observability.metrics_exempt`, native TLS, or a `novafabric_host`
+other than `127.0.0.1`. Those checks cover `server.yaml`; do not set the matching
+`NOVAFABRIC_SERVER_*` variables on the unit by hand.
+
+Not handled by the role:
+
+- **Certificates.** It never requests or renews one. After replacing the files, run
+  `systemctl reload nginx` on the host; the play sees no change.
+- **The distribution's default nginx site** (port 80 on Debian and Ubuntu) and any other
+  site are left as they are.
+- **Firewalling**, and an HTTP to HTTPS redirect.
+
+Setting `novafabric_proxy_enabled: false` again, or running `uninstall.yml`, removes this
+role's site and reloads a running nginx. nginx stays installed.
 
 ## Backups
 
@@ -219,7 +261,7 @@ To rebuild a lost host: run `site.yml` on the new host with the same inventory, 
 ansible-playbook -i inventory.yml uninstall.yml
 ```
 
-Stops and removes the service and backup units and the virtualenv. The data directory,
+Stops and removes the service and backup units, the virtualenv and the role's nginx site. The data directory,
 the backup directory and the user are always kept; `/etc/novafabric` too, unless
 `-e novafabric_uninstall_remove_config=true`. Delete the data by hand, and only once you
 hold a verified backup elsewhere.

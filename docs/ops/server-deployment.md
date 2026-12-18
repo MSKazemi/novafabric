@@ -700,7 +700,9 @@ in the chart. On a database an earlier chart or image migrated, the first Metada
 run moves its stamp to `alembic_version_metadata` once
 ([upgrade guide §4b](upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)).
 Ansible itself runs on your controller; it is not a NovaFabric dependency. TLS
-certificates, a reverse proxy and where backup sets are kept are also yours. The README
+certificates, firewalling and where backup sets are kept are also yours. The role can put
+nginx in front of the loopback server with your certificate (opt-in, experimental:
+[TLS reverse proxy](../../deploy/ansible/README.md#tls-reverse-proxy-opt-in)). The README
 lists every variable, the recovery steps and the rollback (restore the pre-upgrade set,
 then install the older release; an older release alone refuses the newer schema).
 

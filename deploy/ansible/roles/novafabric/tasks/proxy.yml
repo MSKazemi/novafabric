@@ -1,0 +1,56 @@
+---
+# Opt-in TLS reverse proxy (nginx) in front of the loopback server. Turning it off again
+# removes this role's site and nothing else: nginx and other sites are left as they are.
+
+- name: Publish the server through nginx
+  when: novafabric_proxy_enabled | bool
+  block:
+    - name: Install nginx
+      ansible.builtin.package:
+        name: "{{ novafabric_proxy_packages }}"
+        state: present
+
+    - name: Write the nginx site
+      ansible.builtin.template:
+        src: nginx.conf.j2
+        dest: "{{ novafabric_proxy_conf_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload nginx
+
+    - name: Check the nginx configuration
+      ansible.builtin.command:
+        argv: [nginx, -t]
+      changed_when: false
+
+  rescue:
+    # A site nginx rejects would stop it, and every other site, at its next restart.
+    - name: Remove the nginx site that failed
+      ansible.builtin.file:
+        path: "{{ novafabric_proxy_conf_path }}"
+        state: absent
+
+    - name: Report the failed proxy step
+      ansible.builtin.fail:
+        msg: >-
+          "{{ ansible_failed_task.name }}" failed, so the NovaFabric nginx site
+          {{ novafabric_proxy_conf_path }} was removed. The server still listens on
+          loopback. Check the certificate and key paths and run `nginx -t` on the host.
+
+- name: Enable and start nginx
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: started
+  when: novafabric_proxy_enabled | bool
+
+- name: Remove the NovaFabric nginx site when the proxy is off
+  ansible.builtin.file:
+    path: "{{ novafabric_proxy_conf_path }}"
+    state: absent
+  notify: Reload nginx
+  when: not (novafabric_proxy_enabled | bool)
+
+- name: Apply nginx changes now
+  ansible.builtin.meta: flush_handlers
