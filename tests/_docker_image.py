@@ -29,6 +29,8 @@ import pytest
 _RATE_LIMIT_SIGNATURES = ("toomanyrequests", "rate limit")
 #: Docker picked a host port that something else took first: transient, worth another try.
 _PORT_RACE_SIGNATURES = ("address already in use", "port is already allocated")
+#: ``docker run`` exits with this when docker failed, not the program in the container.
+_RUN_FAILED = 125
 _START_ATTEMPTS = 3
 _RETRY_PAUSE_S = 1.0
 _PULL_ATTEMPTS = 3
@@ -54,23 +56,54 @@ class DockerCommandError(subprocess.CalledProcessError):
         return f"{super().__str__()}\nstderr:\n{tail}" if tail else super().__str__()
 
 
+def _is_port_race(text: str) -> bool:
+    return any(sig in text.lower() for sig in _PORT_RACE_SIGNATURES)
+
+
+def _lost_the_port(verb: str, res: subprocess.CompletedProcess[str]) -> bool:
+    """Whether a ``run`` or ``start`` failed only because its host port was taken."""
+    failed = res.returncode == _RUN_FAILED if verb == "run" else res.returncode != 0
+    return verb in ("run", "start") and failed and _is_port_race(res.stderr)
+
+
 def run_docker(
     *args: str, timeout: int, check: bool = True, image: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """``docker <args>``; a failure that is checked for names docker's stderr.
 
     ``run`` and ``create`` must say which *image* they use: it is pulled, with retries, first.
+    A ``run`` or ``start`` that loses the race for its host port is tried again.
     """
     if args[0] in ("run", "create"):
         if image is None or image not in args:
             raise ValueError(f"`docker {args[0]}` needs image=<the image it runs>, to pull it")
         skip_if_image_rate_limited(image)
-    res = subprocess.run(  # noqa: S603, S607 - fixed argv, no shell
-        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
-    )
+    for attempt in range(1, _START_ATTEMPTS + 1):
+        res = subprocess.run(  # noqa: S603, S607 - fixed argv, no shell
+            ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+        )
+        if not _lost_the_port(args[0], res) or attempt == _START_ATTEMPTS:
+            break
+        warnings.warn(
+            f"docker {args[0]}: port race, attempt {attempt}: {res.stderr.strip()}", stacklevel=2
+        )
+        _remove_unstarted(args, image, timeout)
+        time.sleep(_RETRY_PAUSE_S * attempt)
     if check and res.returncode != 0:
         raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
     return res
+
+
+def _remove_unstarted(args: tuple[str, ...], image: str | None, timeout: int) -> None:
+    """Remove the container a failed ``run --name`` left, or the next one cannot use the name."""
+    if args[0] != "run" or image is None:
+        return
+    options = args[: args.index(image)]  # what follows the image is the container's command
+    if "--name" in options:
+        name = options[options.index("--name") + 1]
+        subprocess.run(  # noqa: S603, S607 - fixed argv, no shell
+            ["docker", "rm", "-f", name], capture_output=True, timeout=timeout, check=False
+        )
 
 
 @functools.lru_cache(maxsize=None)
@@ -214,7 +247,7 @@ def started_container(
                 _stop_container(what, container)
             if not isinstance(exc, Exception):
                 raise
-            raced = any(sig in str(exc).lower() for sig in _PORT_RACE_SIGNATURES)
+            raced = _is_port_race(str(exc))
             if not raced or attempt == _START_ATTEMPTS:
                 container_start_failed(what, exc, context)
             warnings.warn(f"{what}: port race, attempt {attempt}: {exc}", stacklevel=2)
