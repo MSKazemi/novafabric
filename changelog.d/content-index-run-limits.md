@@ -14,4 +14,7 @@ section: Changed
   `nova search --reindex` names these runs as well. To index more, raise
   `NOVA_CONTENT_INDEX_MAX_RUN_KB`, `NOVA_CONTENT_INDEX_MAX_LINE_KB`,
   `NOVA_CONTENT_INDEX_MAX_LINE_VALUES` or `NOVA_INDEX_MAX_MANIFEST_KB`, then run
-  `nova search --reindex --all`, which also reports the runs indexed by an earlier version.
+  `nova search --reindex --all`.
+
+  **Upgrade:** run `nova search --reindex --all` once. Runs indexed by an earlier version are not read
+  again on their own, so until then a search does not report the records cut in them.

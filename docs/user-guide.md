@@ -974,8 +974,9 @@ every content search reports it, whatever the filters.
 A search that covers a partly indexed run **says its results are incomplete** and
 names the run, so an empty answer is not proof that the text is absent.
 `nova search --reindex` names these runs too. It does not read an indexed run
-again: after raising a limit, run `nova search --reindex --all`. A run indexed by
-an earlier version is judged by the same command. The settings are in
+again: after raising a limit, run `nova search --reindex --all`. After an
+upgrade, run it once: a run indexed by an earlier version is not read again on its
+own. The settings are in
 [Environment variables](#environment-variables).
 
 ---
