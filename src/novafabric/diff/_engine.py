@@ -5,7 +5,7 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -87,7 +87,7 @@ class ReadLimits:
     max_manifest_bytes: int = sys.maxsize
 
 
-Measure = Literal["records", "bytes", "values", "depth", "manifest_bytes"]
+Measure = Literal["records", "bytes", "values", "depth", "manifest_bytes", "run_bytes"]
 
 
 class ComparisonTooLargeError(Exception):
@@ -275,6 +275,11 @@ class _ReadBudget:
         except TooDeepError:
             raise ComparisonTooLargeError("depth", self._limits.max_depth) from None
         self._values_left -= values * YAML_VALUE_WEIGHT
+
+
+def manifest_reader(limits: ReadLimits) -> Callable[[Path, str], bytes]:
+    """A reader of one run's manifest that holds it to *limits*."""
+    return _ReadBudget(limits).read_manifest
 
 
 def _read_jsonl(

@@ -295,30 +295,42 @@ def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
     return roles
 
 
+def _fixed_size(text: str) -> str:
+    """A digest of *text*; ``""`` stays empty, as callers test for that."""
+    if not text:
+        return ""
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def role_projection(record: Mapping[str, Any]) -> dict[str, Any]:
     """The little of *record* that :func:`classify_model_calls` reads.
 
     Classifying the projections gives the roles of the records, for a reader that
-    does not keep the records: the request is held as a digest of itself.
+    does not keep the records. A projection has a fixed size whatever the record
+    holds: the request and the ids are digests, which keep equal values equal, and
+    a time is rewritten from what it parses to.
     """
     ext = _ext(record)
     slim_ext: dict[str, Any] = {}
     if RECORD_ROLE_EXT in ext:
         slim_ext[RECORD_ROLE_EXT] = marked_role(record)
     if LOGICAL_CALL_ID_EXT in ext:
-        slim_ext[LOGICAL_CALL_ID_EXT] = str(ext.get(LOGICAL_CALL_ID_EXT) or "")
+        slim_ext[LOGICAL_CALL_ID_EXT] = _fixed_size(
+            str(ext.get(LOGICAL_CALL_ID_EXT) or "")
+        )
     if _API_SURFACE_EXT in ext:
         slim_ext[_API_SURFACE_EXT] = True
     slim: dict[str, Any] = {
         "extensions": slim_ext,
-        "gen_ai.request.messages": hashlib.sha256(_request_key(record).encode()).hexdigest(),
+        "gen_ai.request.messages": _fixed_size(_request_key(record)),
     }
     cid = record.get("model_call_id")
     if isinstance(cid, str):
-        slim["model_call_id"] = cid
+        slim["model_call_id"] = _fixed_size(cid)
     for key in ("started_at", "finished_at"):
-        if isinstance(record.get(key), str):
-            slim[key] = record[key]
+        parsed = _parse_ts(record.get(key))
+        if parsed is not None:
+            slim[key] = parsed.isoformat()
     if record.get("gen_ai.response.choices"):
         slim["gen_ai.response.choices"] = True
     for key in ("gen_ai.response.id", "error", "nova.streaming",

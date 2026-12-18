@@ -423,11 +423,18 @@ same defaults and settings, and answers **413**:
 | Depth | levels of nesting in any of them |
 | Manifest bytes | `capsule.yaml` |
 
-With `limit` or `offset` the files are read a line at a time and only the page is kept, so a run
-above these limits can be read in pages. Then **bytes** and **values** count the records of the page
+With `limit` or `offset` the files are read a line at a time, so a run above these limits can be
+read in pages. The page is what is kept, with a fixed-size summary of each model call, which is
+needed to tell model calls from transport records. A paged read takes record files of at most ten
+times the byte limit (600,000,000 bytes by default on a shared server); a larger run is refused and
+read with `nova diff`. A server reads one bounded or paged run detail at a time; other requests wait. Then **bytes** and **values** count the records of the page
 (and each single record on its own), and **records** counts the run's model-call records, all of
 which are looked at to tell model calls from transport records. A refusal says whether to ask for
 pages or for a smaller page.
+
+The manifest, value and depth limits also apply, on every route, when a run is looked up by the
+`run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
+that lookup, so such a run is found by its directory name only.
 
 A server is **local** when it binds `127.0.0.1`, `localhost` or `::1`, OIDC is not configured and
 no host is listed: like `nova diff`, it then has only the limits you set, and each applies on its own. It is

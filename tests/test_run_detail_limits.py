@@ -6,13 +6,19 @@ comparison. A paged request reads the run line by line and keeps only the page.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import sys
+import time
+import tracemalloc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+from novafabric import _bounded_yaml
 from novafabric.capture.record_roles import (
     LOGICAL_CALL_ID_EXT,
     RECORD_ROLE_EXT,
@@ -21,6 +27,7 @@ from novafabric.capture.record_roles import (
 )
 from novafabric.diff._engine import ReadLimits
 from novafabric.diff._shape import YAML_VALUE_WEIGHT, scan_json_line, scan_yaml
+from novafabric.serve import app as serve_app
 from novafabric.serve import capsule_loader, diff_limits, run_detail_read
 from novafabric.serve.app import create_app
 
@@ -139,13 +146,15 @@ def test_every_record_file_counts_toward_the_byte_limit(tmp_path: Path, name: st
 def test_a_run_over_the_byte_limit_is_refused_without_parsing_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _capsule(tmp_path, _small_files())
+    cap = _capsule(tmp_path, _small_files())
 
-    def _parsed(*_: object, **__: object) -> None:
-        raise AssertionError("a record was parsed")
+    def _read(*_: object, **__: object) -> None:
+        raise AssertionError("a record file was read")
 
-    monkeypatch.setattr(run_detail_read, "_parse", _parsed)
-    assert _get(tmp_path, max_diff_bytes=10).status_code == 413
+    monkeypatch.setattr(run_detail_read.RunRead, "_lines", _read)
+    response = _get(tmp_path, max_diff_bytes=10)
+    assert response.status_code == 413
+    assert f"hold {_size(cap):,} bytes" in response.json()["detail"]
 
 
 def test_the_defaults_apply_on_a_shared_server_and_behind_a_proxy_only(
@@ -247,7 +256,7 @@ def test_a_large_run_is_answered_a_page_at_a_time(tmp_path: Path) -> None:
         "trace.jsonl": _lines([{"event": i, "pad": "x" * 100} for i in range(200)]),
         "model-calls.jsonl": _lines([_model(i) for i in range(200)]),
     })
-    limit = _size(cap) // 10
+    limit = _size(cap) // 5
     assert _get(tmp_path, max_diff_bytes=limit).status_code == 413
     page = _get(tmp_path, f"{URL}?limit=5&offset=190", max_diff_bytes=limit)
     assert page.status_code == 200, page.text
@@ -315,6 +324,28 @@ def test_paged_model_calls_are_held_to_the_record_limit(tmp_path: Path) -> None:
 # ---------- the projection the paged read classifies ----------
 
 
+def test_the_projection_keeps_ids_apart_and_together_as_the_records_do() -> None:
+    def marked(role: str, logical: object, cid: object) -> dict[str, Any]:
+        return {
+            "model_call_id": cid,
+            "extensions": {RECORD_ROLE_EXT: role, LOGICAL_CALL_ID_EXT: logical},
+        }
+
+    records = [
+        marked("logical", "5", "5"),
+        marked("transport", 5, "w-1"),  # a number naming the call "5"
+        marked("transport", "gone", "w-2"),
+        marked("transport", "gone", "w-3"),
+        marked("transport", "", ""),
+        marked("transport", "\ud800", "w-4"),
+        marked("logical", "\ud800", "\ud800"),
+    ]
+    slim = [role_projection(r) for r in records]
+    assert [(r.role, r.counts) for r in classify_model_calls(slim)] == [
+        (r.role, r.counts) for r in classify_model_calls(records)
+    ]
+
+
 @pytest.mark.parametrize("files", [_mixed_files(), _legacy_files()], ids=["marked", "legacy"])
 def test_the_projection_classifies_as_the_record_does(files: dict[str, str]) -> None:
     records = []
@@ -326,3 +357,157 @@ def test_the_projection_classifies_as_the_record_does(files: dict[str, str]) -> 
         (r.role, r.counts) for r in classify_model_calls(records)
     ]
     assert "question" not in json.dumps(slim) and '"q0"' not in json.dumps(slim)
+
+
+# ---------- a run found by the run id in its manifest ----------
+
+RUN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZA"
+BY_ID = f"/api/runs/{RUN_ID}"
+
+
+def _renamed_capsule(runs: Path, extra: str = "") -> None:
+    cap = runs / "a-directory"
+    cap.mkdir(parents=True)
+    (cap / "capsule.yaml").write_text(f"run_id: {RUN_ID}\n{extra}")
+
+
+def _read_from_disk(response: Any) -> bool:
+    """True when the run's capsule was found; else at most its indexed summary is sent."""
+    if response.status_code == 404:
+        return False
+    assert response.status_code == 200, response.text
+    return response.json().get("capsule_available", True)
+
+
+@pytest.mark.parametrize(
+    ("extra", "limit"),
+    [
+        ("note: " + "x" * 500 + "\n", {"max_diff_manifest_bytes": 200}),
+        ("many: [" + ", ".join(["1"] * 100) + "]\n", {"max_diff_values": 200}),
+        ("deep: " + "[" * 20 + "]" * 20 + "\n", {"max_diff_depth": 10}),
+    ],
+    ids=["bytes", "values", "depth"],
+)
+def test_the_run_id_lookup_leaves_out_a_manifest_over_a_limit(
+    tmp_path: Path, extra: str, limit: dict[str, int]
+) -> None:
+    _renamed_capsule(tmp_path, extra)
+    assert not _read_from_disk(_get(tmp_path, BY_ID, **limit))
+    assert _read_from_disk(_get(tmp_path, BY_ID, shared=False))
+
+
+@pytest.mark.parametrize(("most", "parsed"), [(200, 0), (10_000, 1)])
+def test_the_run_id_lookup_does_not_parse_a_manifest_over_a_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, most: int, parsed: int
+) -> None:
+    _renamed_capsule(tmp_path, "note: " + "x" * 500 + "\n")
+    built: list[str] = []
+    real = _bounded_yaml.safe_load
+    monkeypatch.setattr(
+        _bounded_yaml, "safe_load", lambda text: built.append(text) or real(text)
+    )
+    unlimited = sys.maxsize
+    token = serve_app._request_bounds.set((unlimited, unlimited, unlimited, unlimited, most))
+    try:
+        found = serve_app._ManifestRunIdIndex().lookup(RUN_ID, tmp_path)
+    finally:
+        serve_app._request_bounds.reset(token)
+    assert (found is not None, len(built)) == (bool(parsed), parsed)
+
+
+def test_the_run_id_lookup_finds_a_manifest_within_the_limits(tmp_path: Path) -> None:
+    _renamed_capsule(tmp_path)
+    size = (tmp_path / "a-directory" / "capsule.yaml").stat().st_size
+    assert _read_from_disk(_get(tmp_path, BY_ID))
+    assert _read_from_disk(_get(tmp_path, BY_ID, max_diff_manifest_bytes=size))
+    assert not _read_from_disk(_get(tmp_path, BY_ID, max_diff_manifest_bytes=size - 1))
+
+
+def test_the_lookup_of_one_set_of_limits_does_not_serve_another(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _renamed_capsule(tmp_path, "note: " + "x" * 500 + "\n")
+    monkeypatch.setattr(diff_limits, "DEFAULT_MAX_DIFF_MANIFEST_BYTES", 200)
+    proxied = {**HEADERS, "x-forwarded-for": "10.0.0.1"}
+    with _client(tmp_path, shared=False) as client:
+        for _ in range(2):
+            assert not _read_from_disk(client.get(BY_ID, headers=proxied))
+            assert _read_from_disk(client.get(BY_ID, headers=HEADERS))
+
+
+# ---------- what a paged read holds, and where it runs ----------
+
+
+@pytest.mark.parametrize(
+    "field", ["model_call_id", "started_at", "finished_at", "logical_call_id"]
+)
+def test_a_paged_read_keeps_a_fixed_amount_of_each_other_model_call(
+    tmp_path: Path, field: str
+) -> None:
+    def record(i: int) -> dict[str, Any]:
+        big = "x" * 200_000 + str(i)
+        logical = big if field == "logical_call_id" else f"mc-{i}"
+        extensions = {RECORD_ROLE_EXT: "logical", LOGICAL_CALL_ID_EXT: logical}
+        out = _model(i, extensions=extensions)
+        if field != "logical_call_id":
+            out[field] = big
+        return out
+
+    cap = _capsule(tmp_path, {"model-calls.jsonl": _lines([record(i) for i in range(100)])})
+    read = run_detail_read.RunRead(ReadLimits(), 0, 1)
+    tracemalloc.start()
+    try:
+        detail = capsule_loader.load_full_capsule(
+            cap, read.manifest, read.records, read.model_calls
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(detail["model_calls"]) == 1
+    assert peak < 8_000_000, f"{peak:,} bytes held for one record of 200 KB"
+
+
+def test_a_paged_read_is_bounded_by_ten_times_the_byte_limit(tmp_path: Path) -> None:
+    record = json.dumps({"pad": "x" * 88}) + "\n"
+    assert len(record) == 100
+    _capsule(tmp_path, {"trace.jsonl": record * 100})
+    url = f"{URL}?limit=1"
+    assert _get(tmp_path, url, max_diff_bytes=1_000).status_code == 200
+    response = _get(tmp_path, url, max_diff_bytes=999)
+    assert response.status_code == 413
+    detail = response.json()["detail"]
+    assert "10,000 bytes" in detail and "9,990 bytes for a paged read" in detail
+    assert "--max-diff-bytes" in detail and "`nova diff`" in detail
+    # Unpaged, such a run is not told to ask for pages that would be refused too.
+    assert "?limit=" not in _get(tmp_path, max_diff_bytes=999).json()["detail"]
+
+
+def test_a_bounded_read_leaves_the_event_loop_and_runs_one_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _capsule(tmp_path, _small_files())
+    real = run_detail_read.RunRead.records
+    running: list[str] = []
+    most: list[int] = []
+    on_loop: list[str] = []
+
+    def records(self: Any, capsule_dir: Path, name: str) -> Any:
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(name)
+        except RuntimeError:
+            pass
+        if name == "trace.jsonl":
+            running.append(name)
+            most.append(len(running))
+            time.sleep(0.2)
+            running.pop()
+        return real(self, capsule_dir, name)
+
+    monkeypatch.setattr(run_detail_read.RunRead, "records", records)
+    with _client(tmp_path) as client, ThreadPoolExecutor(3) as pool:
+        urls = [URL, f"{URL}?limit=1", f"{URL}?offset=1"]
+        answers = list(pool.map(lambda u: client.get(u, headers=HEADERS), urls))
+    assert [a.status_code for a in answers] == [200, 200, 200]
+    assert on_loop == []
+    assert max(most) == 1

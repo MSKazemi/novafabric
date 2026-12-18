@@ -1,10 +1,11 @@
 """Read one run for ``GET /api/runs/{run_id}`` within limits, or a page of it (ADR-0339).
 
 The record files are read a line at a time. An unpaged read keeps every record,
-so the whole run counts against the limits, and a run whose files are already
-over the byte limit is refused before any of them is read. A paged read keeps
-the page: the limits count what is kept, and each other line is held to them on
-its own while it is counted.
+so the whole run counts against the limits. A paged read keeps the page, and of
+each other model call a fixed-size projection: the limits count what is kept, and
+each other line is held to them on its own while it is counted. Either way a run
+whose files are already too large is refused before any of them is read: over the
+byte limit unpaged, over ``PAGED_READ_FACTOR`` times it paged.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from novafabric.capture.record_roles import (
     split_model_calls,
 )
 from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits, _ReadBudget
+from novafabric.serve.diff_limits import PAGED_READ_FACTOR
 
 _log = logging.getLogger(__name__)
 _OPERATION = "the dashboard"
@@ -84,6 +86,9 @@ class RunRead:
         self._stop = sys.maxsize if limit is None else offset + limit
         self._offset = offset
         self._limit = limit
+        #: The most a paged read takes from the files, and what is left of it.
+        self._run_bytes = limits.max_bytes * PAGED_READ_FACTOR
+        self._run_bytes_left = self._run_bytes
         #: How many records each list of the run holds.
         self.totals: dict[str, int] = {}
 
@@ -96,28 +101,34 @@ class RunRead:
         }
 
     def check_size(self, capsule_dir: Path) -> None:
-        """Refuse a whole run already over the byte limit, before reading any of it."""
-        if self.paged:
-            return
+        """Refuse a run whose files are too large to read, before reading any of them."""
         size = 0
         for name in _RECORD_FILES:
             with _record_file(capsule_dir, name) as handle:
                 if handle is not None:
                     size += os.fstat(handle.fileno()).st_size
-        if size > self._limits.max_bytes:
+        if self.paged:
+            if size > self._run_bytes:
+                raise ComparisonTooLargeError("run_bytes", self._run_bytes, size)
+        elif size > self._limits.max_bytes:
             raise ComparisonTooLargeError("bytes", self._limits.max_bytes, size)
 
     def manifest(self, capsule_dir: Path, name: str) -> bytes:
         return self._budget.read_manifest(capsule_dir, name)
 
-    def _lines(self, handle: BinaryIO) -> Iterator[bytes]:
+    def _lines(self, handle: BinaryIO, *, again: bool = False) -> Iterator[bytes]:
         """The non-blank lines, split as ``bytes.splitlines`` does, none over the limit."""
         most = self._limits.max_bytes
         parts: list[bytes] = []
         size = 0
         while chunk := handle.read(_CHUNK):
+            # Counted as read too, as a file may still be growing.
             if not self.paged:
-                self._budget.take_bytes(len(chunk))  # a file may still be growing
+                self._budget.take_bytes(len(chunk))
+            elif not again:
+                self._run_bytes_left -= len(chunk)
+                if self._run_bytes_left < 0:
+                    raise ComparisonTooLargeError("run_bytes", self._run_bytes)
             for part in chunk.splitlines(keepends=True):
                 parts.append(part)
                 size += len(part)
@@ -214,7 +225,7 @@ class RunRead:
     ) -> None:
         handle.seek(0)
         last = max(wanted)
-        for number, line in enumerate(self._lines(handle)):
+        for number, line in enumerate(self._lines(handle, again=True)):
             into = wanted.get(number)
             if into is not None and (record := self._keep(line)) is not None:
                 into.append(record)

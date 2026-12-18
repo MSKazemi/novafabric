@@ -36,6 +36,10 @@ ENV_MAX_DIFF_VALUES = "NOVA_SERVE_MAX_DIFF_VALUES"
 ENV_MAX_DIFF_DEPTH = "NOVA_SERVE_MAX_DIFF_DEPTH"
 ENV_MAX_DIFF_MANIFEST_BYTES = "NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES"
 
+#: A paged read of a run keeps one page, and reads record files of at most this
+#: many times the byte limit.
+PAGED_READ_FACTOR = 10
+
 #: What was set explicitly, in the order of ``ReadLimits``' fields.
 Configured = tuple[int | None, int | None, int | None, int | None, int | None]
 
@@ -140,7 +144,10 @@ def too_large_detail(
     """
     runs = "these two runs" if run_b else "this run"
     size = f"{found:,}" if found is not None else f"more than {limit:,}"
-    if measure == "bytes":
+    if measure == "run_bytes":
+        what = f"the record files of {runs} hold {size} bytes"
+        setting = ("--max-diff-bytes", ENV_MAX_DIFF_BYTES)
+    elif measure == "bytes":
         files = "model-call and tool-call files" if run_b else "record files"
         what = f"the {files} of {runs} hold {size} bytes"
         if paged:
@@ -167,14 +174,20 @@ def too_large_detail(
     unit = {"manifest_bytes": "bytes", "depth": "levels"}.get(measure, measure)
     command = f"nova diff {run_a} {run_b}" if run_b else "nova diff"
     reads = "compares them" if run_b else "reads runs"
+    by = f"nova serve {setting[0]}, or {setting[1]}"
+    if measure == "run_bytes":
+        unit = "bytes for a paged read"
+        by = f"{PAGED_READ_FACTOR} times {by}"
     paging = ""
-    if run_b is None and measure in ("bytes", "values", "records"):
+    # A run too large to be read in pages is not told to ask for them.
+    pageable = not (measure == "bytes" and found and found > limit * PAGED_READ_FACTOR)
+    if run_b is None and pageable and measure in ("bytes", "values", "records"):
         if not paged:
             paging = "It may be answered in pages (`?limit=…&offset=…`). "
         elif measure != "records":
             paging = "Ask for a smaller `limit`. "
     return (
         f"Not {'compared' if run_b else 'shown'}: {what}, above the API limit of "
-        f"{limit:,} {unit} (nova serve {setting[0]}, or {setting[1]}). "
+        f"{limit:,} {unit} ({by}). "
         f"{paging}`{command}` {reads} without a limit."
     )

@@ -15,10 +15,13 @@ import logging
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
@@ -1160,6 +1163,16 @@ def create_app(
             response.headers.setdefault(name, value)
         return response
 
+    @app.middleware("http")
+    async def request_bounds(request: Request, call_next):  # type: ignore[no-untyped-def]
+        # For reads made where the request is not at hand (the manifest lookup).
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        token = _request_bounds.set(bounds)
+        try:
+            return await call_next(request)
+        finally:
+            _request_bounds.reset(token)
+
     # ---------- auth dependency ----------
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
@@ -1176,6 +1189,9 @@ def create_app(
     diff_shared = is_shared_server(
         loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
     )
+    # Bounded and paged reads of a run's detail: off the event loop, and one at a
+    # time, so that their memory does not add up.
+    run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -2288,16 +2304,23 @@ def create_app(
 
             limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
             read = RunRead(limits, offset, limit)
-            try:
+
+            def bounded_read() -> dict[str, Any]:
                 read.check_size(cdir)
-                detail = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
+                body = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
+                if paged:
+                    body["page"] = read.page()
+                return body
+
+            try:
+                detail = await asyncio.get_running_loop().run_in_executor(
+                    run_reads, bounded_read
+                )
             except ComparisonTooLargeError as exc:
                 message = too_large_detail(
                     exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
                 )
                 raise HTTPException(status_code=413, detail=message) from exc
-            if paged:
-                detail["page"] = read.page()
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 
@@ -11750,6 +11773,21 @@ class _RefreshFailureLog:
             self._last = None
 
 
+#: The limits of the current request, as ``read_bounds`` gives them, for the
+#: manifest lookup of ``_resolve_capsule`` (ADR-0339). ``None`` where none apply.
+_request_bounds: ContextVar[tuple[int, int, int, int, int] | None] = ContextVar(
+    "novafabric_serve_request_bounds", default=None
+)
+
+
+def _manifest_limits() -> tuple[int, int, int] | None:
+    """The value, depth and manifest-size limits of this request, if it has any."""
+    bounds = _request_bounds.get()
+    if bounds is None or all(bound == sys.maxsize for bound in bounds[2:]):
+        return None
+    return bounds[2], bounds[3], bounds[4]
+
+
 class _ManifestRunIdIndex:
     """``run_id -> capsule dir`` for the manifest-run-id fallback, rebuilt on change.
 
@@ -11757,42 +11795,73 @@ class _ManifestRunIdIndex:
     direct children, so adding or removing one changes it. A directory that had
     no manifest when the index was built (a capture still writing) is rechecked
     on a miss, since writing the manifest inside it does not touch the store.
+
+    Each manifest is held to the request's limits; one over them is left out of
+    the index, so its run is found by its directory name only. There is an index
+    for each set of limits, as they decide what is in it.
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._by_store: dict[Path, tuple[int, dict[str, Path], set[Path]]] = {}
+        self._by_store: dict[
+            tuple[Path, tuple[int, int, int] | None], tuple[int, dict[str, Path], set[Path]]
+        ] = {}
 
     def lookup(self, run_id: str, store: Path) -> Path | None:
         try:
             mtime = store.stat().st_mtime_ns
         except OSError:
             return None
+        limits = _manifest_limits()
         with self._lock:
-            cached = self._by_store.get(store)
+            cached = self._by_store.get((store, limits))
             if cached is None or cached[0] != mtime:
-                cached = (mtime, *self._build(store))
-                self._by_store[store] = cached
+                cached = (mtime, *self._build(store, limits))
+                self._by_store[(store, limits)] = cached
             _, index, pending = cached
             if run_id not in index and pending:
                 for d in [d for d in pending if (d / "capsule.yaml").exists()]:
                     pending.discard(d)
-                    self._add(index, d)
+                    self._add(index, d, limits)
             return index.get(run_id)
 
     @staticmethod
-    def _add(index: dict[str, Path], d: Path) -> None:
+    def _add(
+        index: dict[str, Path], d: Path, limits: tuple[int, int, int] | None
+    ) -> None:
         try:
-            run_id = load_capsule_manifest(d).get("run_id")
+            if limits is None:
+                run_id = load_capsule_manifest(d).get("run_id")
+            else:
+                from novafabric.diff._engine import (  # noqa: PLC0415
+                    ComparisonTooLargeError,
+                    ReadLimits,
+                    manifest_reader,
+                )
+
+                values, depth, size = limits
+                read = manifest_reader(
+                    ReadLimits(max_values=values, max_depth=depth, max_manifest_bytes=size)
+                )
+                try:
+                    run_id = load_capsule_manifest(d, read).get("run_id")
+                except ComparisonTooLargeError as exc:
+                    logger.warning(
+                        "manifest not indexed by run id: %s is over the %s limit",
+                        d.name, exc.measure,
+                    )
+                    return
         except (FileNotFoundError, ValueError, OSError):
             return
         if isinstance(run_id, str) and run_id not in index:
             index[run_id] = d
 
-    def _build(self, store: Path) -> tuple[dict[str, Path], set[Path]]:
+    def _build(
+        self, store: Path, limits: tuple[int, int, int] | None
+    ) -> tuple[dict[str, Path], set[Path]]:
         index: dict[str, Path] = {}
         for d in discover_capsule_dirs(store):
-            self._add(index, d)
+            self._add(index, d, limits)
         try:
             listed = {d for d in store.iterdir() if d.is_dir() and not d.is_symlink()}
         except OSError:
