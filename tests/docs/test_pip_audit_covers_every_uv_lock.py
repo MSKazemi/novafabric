@@ -17,12 +17,12 @@ from __future__ import annotations
 
 import re
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 import yaml
+from _public_tree import tracked_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pip-audit.yml"
@@ -31,16 +31,9 @@ JOB = "audit"
 
 def _tracked_lock_dirs() -> list[str]:
     """Directories (repo-relative, root = ".") holding a uv.lock the public git tracks."""
-    result = subprocess.run(
-        ["git", "ls-files", "*uv.lock"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
     dirs = {
         str(Path(line).parent)
-        for line in result.stdout.splitlines()
+        for line in tracked_paths(REPO_ROOT, "*uv.lock")
         if Path(line).name == "uv.lock"
     }
     return sorted(dirs)

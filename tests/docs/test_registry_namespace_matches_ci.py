@@ -28,6 +28,8 @@ import re
 import subprocess
 from pathlib import Path
 
+from _public_tree import public_repository_slug, tracked_paths
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: ``ghcr.io/<namespace>/`` — the namespace is the part that can drift.
@@ -44,14 +46,7 @@ THIRD_PARTY = {"devcontainers", "astral-sh"}
 
 
 def _tracked(*paths: str) -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", *paths],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
-    return [p for p in out.splitlines() if not p.startswith(EXEMPT_PREFIXES)]
+    return [p for p in tracked_paths(REPO_ROOT, *paths) if not p.startswith(EXEMPT_PREFIXES)]
 
 
 def _expected_namespace() -> str:
@@ -179,7 +174,9 @@ def test_collector_go_module_path_is_where_its_code_lives() -> None:
         text=True,
         check=True,
     ).stdout.strip()
-    owner_repo = re.sub(r"^.*github\.com[:/]([^/]+/[^/]+?)(\.git)?$", r"\1", url)
+    owner_repo = public_repository_slug(REPO_ROOT) or re.sub(
+        r"^.*github\.com[:/]([^/]+/[^/]+?)(\.git)?$", r"\1", url
+    )
     assert owner_repo != url, f"could not parse owner/repo from {url!r}"
     first = (REPO_ROOT / "collector" / "go.mod").read_text(encoding="utf-8").splitlines()[0]
     assert first == f"module github.com/{owner_repo}/collector", (

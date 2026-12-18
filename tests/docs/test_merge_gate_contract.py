@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _public_tree import tracked_paths
 
 from docs._workflow_files import public_workflow_paths
 
@@ -319,17 +320,7 @@ def test_the_ci_doc_lists_every_path_filtered_pull_request_workflow() -> None:
 
 def test_security_names_every_npm_lockfile_the_audit_covers() -> None:
     """SECURITY.md says ``npm audit`` covers every tracked lockfile; the list must be that set."""
-    tracked = {
-        line
-        for line in subprocess.run(
-            ["git", "ls-files", "*package-lock.json"],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            check=True,
-        ).stdout.splitlines()
-        if line
-    }
+    tracked = set(tracked_paths(REPO, "*package-lock.json"))
     audited = set(_on(_load(WORKFLOWS / "npm-audit.yml"))["pull_request"]["paths"]) & tracked
     assert audited == tracked, f"tracked but not audited: {sorted(tracked - audited)}"
     bullet = (

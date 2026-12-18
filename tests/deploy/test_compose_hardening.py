@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 import yaml
+from _public_tree import tracked_paths
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE = REPO_ROOT / "deploy" / "docker" / "docker-compose.yml"
@@ -190,15 +191,7 @@ def test_every_published_source_port_is_on_loopback() -> None:
 
 def _kraft_compose_files() -> list[Path]:
     """Every tracked Compose file that runs a KRaft Kafka (a controller listener)."""
-    import subprocess
-
-    tracked = subprocess.run(
-        ["git", "ls-files", "*compose*.yml", "*compose*.yaml"],
-        cwd=REPO_ROOT,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.split()
+    tracked = tracked_paths(REPO_ROOT, "*compose*.yml", "*compose*.yaml")
     return [REPO_ROOT / f for f in tracked if "CONTROLLER://" in (REPO_ROOT / f).read_text()]
 
 

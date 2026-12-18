@@ -249,6 +249,17 @@ does a run with no merge base. The stamp records the tier it passed (`<digest> <
 `docs` stamp never lets a tag push through. CI still runs the whole suite on every pull request
 and on main. Guard: `tests/docs/test_push_gate_tiers.py`.
 
+**The repository guards judge the public tree only.** The guards in `tests/docs` and
+`tests/deploy` ask what a reader of the public repository receives (build inputs pinned,
+every manifest watched, no committed key material, no broken links). They list files through
+`tests/_public_tree.py`, never a bare `git ls-files`. In a public clone that is the same list.
+In a working tree whose git also tracks unpublished files, the helper drops them using the
+checkout's own classification, `.dualgit/` (`public.carveout`, then `private.deny`, then the
+`public.allow` default-deny), so a manifest, script or workflow that is never published is not
+judged. Anything the classification calls public is still judged in full, and nothing is
+hard-coded: to keep a new unpublished file out of the guards, classify it as unpublished.
+New guards use `tracked_paths()` too. Guard: `tests/docs/test_public_tree_helper.py`.
+
 **One local test pool at a time.** `make test-fast`, the scoped runs and the push gate run
 pytest through `scripts/test-pool.sh`, which holds a machine-wide lock
 (`/tmp/nova-test-pool-<uid>.lock`). A second run says who holds the lock and waits its turn
