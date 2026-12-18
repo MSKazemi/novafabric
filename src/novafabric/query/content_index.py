@@ -20,7 +20,9 @@ Normative invariants (``the private design/spec/content-search-v0.md``):
 3. **User input is data, never syntax** — :func:`build_match_expression`
    quotes every token as an FTS5 string literal; bare FTS5 operators in user
    input are matched literally.
-4. **Size bounds** — per-doc, per-capsule, and per-source-file caps below.
+4. **Size bounds** — per-doc, per-capsule, and per-source-file caps below,
+   plus per-record and per-run limits on what one run makes the indexer hold.
+   A run over a limit is indexed in part, counted and logged.
 """
 
 from __future__ import annotations
@@ -32,9 +34,12 @@ import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Iterator
 
-from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_fs import (
+    open_capsule_member_or_none,
+    read_capsule_member_or_none,
+)
 from novafabric.capture.secrets import SCAN_TARGETS
 
 logger = logging.getLogger(__name__)
@@ -45,6 +50,12 @@ CORPUS_REV = "v0"
 DEFAULT_MAX_DOC_BYTES = 64 * 1024
 DEFAULT_MAX_DOCS_PER_CAPSULE = 10_000
 MAX_SOURCE_FILE_BYTES = 256 * 1024 * 1024
+DEFAULT_MAX_LINE_BYTES = 16 * 1024 * 1024  # one JSONL record
+DEFAULT_MAX_RUN_BYTES = 32 * 1024 * 1024  # text indexed from one run's records
+# The values of one record, estimated before it is parsed from the `{`, `[` and
+# `,` in its bytes (those inside strings count too).
+DEFAULT_MAX_LINE_VALUES = 1_000_000
+_DRAIN_BYTES = 64 * 1024
 SNIPPET_TOKENS = 12
 SNIPPET_MARKERS = ("«", "»")
 SNIPPET_ELLIPSIS = "…"
@@ -169,14 +180,31 @@ def content_index_enabled() -> bool:
     }
 
 
-def _max_doc_bytes() -> int:
-    raw = os.environ.get("NOVA_CONTENT_INDEX_MAX_DOC_KB")
+def _env_count(name: str, default: int, unit: int = 1) -> int:
+    """*name* as a positive integer times *unit*, or *default* when unset or unusable."""
+    raw = os.environ.get(name)
     if raw:
         try:
-            return max(1, int(raw)) * 1024
+            return max(1, int(raw)) * unit
         except ValueError:
             pass
-    return DEFAULT_MAX_DOC_BYTES
+    return default
+
+
+def _max_doc_bytes() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_DOC_KB", DEFAULT_MAX_DOC_BYTES, 1024)
+
+
+def _max_line_bytes() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_LINE_KB", DEFAULT_MAX_LINE_BYTES, 1024)
+
+
+def _max_run_bytes() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_RUN_KB", DEFAULT_MAX_RUN_BYTES, 1024)
+
+
+def _max_line_values() -> int:
+    return _env_count("NOVA_CONTENT_INDEX_MAX_LINE_VALUES", DEFAULT_MAX_LINE_VALUES)
 
 
 def _max_docs_per_capsule() -> int:
@@ -333,6 +361,27 @@ _JSONL_EXTRACTORS = {
 }
 
 
+def _iter_lines(handle: BinaryIO, max_bytes: int) -> Iterator[tuple[int, bytes | None]]:
+    """``(line_no, line)`` for each line of *handle*, read one line at a time.
+
+    A line longer than *max_bytes* is read past without being held and yields
+    ``None``.
+    """
+    line_no = 0
+    while raw := handle.readline(max_bytes + 1):
+        line_no += 1
+        if len(raw) <= max_bytes or raw.endswith(b"\n"):
+            yield line_no, raw
+            continue
+        while raw and not raw.endswith(b"\n"):
+            raw = handle.readline(_DRAIN_BYTES)
+        yield line_no, None
+
+
+def _too_many_values(line: bytes, limit: int) -> bool:
+    return line.count(b"{") + line.count(b"[") + line.count(b",") > limit
+
+
 def extract_docs(
     capsule_dir: Path,
     run_id: str,
@@ -343,11 +392,20 @@ def extract_docs(
     docs/files (malformed lines, over-cap docs, oversized source files) —
     truncated docs are *not* counted as skipped. Tolerant by design: a
     malformed line never raises out of this function.
+
+    The record files are read a line at a time. A record over the line limit
+    is skipped; once the text kept reaches the run limit, the remaining records
+    are counted as skipped without being parsed. ``capsule.yaml`` is outside
+    the run limit, so the run stays findable by its command and tags.
     """
     max_doc_bytes = _max_doc_bytes()
     max_docs = _max_docs_per_capsule()
+    max_line_bytes = _max_line_bytes()
+    max_line_values = _max_line_values()
+    room = _max_run_bytes()
     docs: list[Doc] = []
     skipped = 0
+    over_line = over_run = over_docs = 0
 
     for filename, stream in _CORPUS:
         path = capsule_dir / filename
@@ -388,33 +446,55 @@ def extract_docs(
             continue
 
         extractor = _JSONL_EXTRACTORS[stream]
-        stream_text = read_capsule_member_or_none(path, operation="the content index")
-        if stream_text is None:  # a link or special file: never followed
+        handle = open_capsule_member_or_none(path, operation="the content index")
+        if handle is None:  # a link or special file: never followed
             skipped += 1
             continue
-        lines = stream_text.splitlines()
-        for line_no, line in enumerate(lines, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except ValueError:
-                skipped += 1
-                continue
-            if not isinstance(record, dict):
-                skipped += 1
-                continue
-            text = extractor(record)
-            if not text:
-                continue  # record with no extractable text — no doc, not skipped
-            if len(docs) >= max_docs:
-                skipped += 1
-                continue
-            docs.append(Doc(
-                run_id=run_id, stream=stream, ref=filename,
-                line_no=line_no, text=_truncate_utf8(text, max_doc_bytes),
-            ))
+        with handle:
+            for line_no, raw in _iter_lines(handle, max_line_bytes):
+                if raw is not None and not raw.strip():
+                    continue
+                if over_run:
+                    over_run += 1
+                    continue
+                if raw is None or _too_many_values(raw, max_line_values):
+                    over_line += 1
+                    continue
+                try:
+                    record = json.loads(raw.decode("utf-8", errors="replace").strip())
+                    if not isinstance(record, dict):
+                        skipped += 1
+                        continue
+                    text = extractor(record)
+                except (ValueError, RecursionError):
+                    skipped += 1
+                    continue
+                if not text:
+                    continue  # record with no extractable text — no doc, not skipped
+                if len(docs) >= max_docs:
+                    over_docs += 1
+                    continue
+                text = _truncate_utf8(text, max_doc_bytes)
+                size = len(text.encode("utf-8"))
+                if size > room:
+                    over_run += 1
+                    continue
+                room -= size
+                docs.append(Doc(
+                    run_id=run_id, stream=stream, ref=filename,
+                    line_no=line_no, text=text,
+                ))
+    if over_line or over_run or over_docs:
+        logger.warning(
+            "content index: run %s partially indexed, records left out of search:"
+            " %d over the record limits (NOVA_CONTENT_INDEX_MAX_LINE_KB,"
+            " NOVA_CONTENT_INDEX_MAX_LINE_VALUES),"
+            " %d over the run limit (NOVA_CONTENT_INDEX_MAX_RUN_KB),"
+            " %d over the document count (NOVA_CONTENT_INDEX_MAX_DOCS);"
+            " after raising a limit run `nova search --reindex --all`",
+            run_id, over_line, over_run, over_docs,
+        )
+    skipped += over_line + over_run + over_docs
     return docs, skipped
 
 
