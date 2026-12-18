@@ -535,6 +535,120 @@ def test_a_different_private_key_is_not_mistaken_for_the_signing_key(
     assert out.is_file()
 
 
+# ── nothing may follow the last entry both verifiers read ──────────────────
+
+
+def _hidden_archive() -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        info = tarfile.TarInfo("evil.sh")
+        info.size = 4
+        tar.addfile(info, io.BytesIO(b"boo!"))
+    return buf.getvalue()
+
+
+def _end_of_entries(bundle: Path) -> int:
+    with tarfile.open(bundle) as tar:
+        return max(m.offset_data + (m.size + 511) // 512 * 512 for m in tar.getmembers())
+
+
+def _smuggle(bundle: Path, how: str) -> bytes:
+    raw = bundle.read_bytes()
+    if how == "after-end-marker":  # `tar --ignore-zeros` would extract it
+        return raw + _hidden_archive()
+    if how == "behind-damaged-header":  # tarfile stops here without an error
+        return raw[: _end_of_entries(bundle)] + b"\x01" * 512 + _hidden_archive()
+    if how == "gzip-after-end-marker":
+        return gzip.compress(raw + _hidden_archive())
+    raise AssertionError(how)
+
+
+@pytest.mark.parametrize(
+    "how", ["after-end-marker", "behind-damaged-header", "gzip-after-end-marker"]
+)
+def test_data_after_the_last_entry_fails_both_verifiers(
+    tmp_path: Path, keys: tuple[Path, Path], how: str
+) -> None:
+    priv, pub = keys
+    bad = tmp_path / "bad.tar"
+    bad.write_bytes(_smuggle(_bundle(tmp_path, priv, FILES), how))
+    out = tmp_path / "out"
+    offline = verifier.verify_bundle(bad, public_key_pem=pub.read_bytes(), extract_to=out)
+    library = airgap.verify_bundle(bad, public_key_pem=pub.read_bytes())
+    for errors in (offline.errors, library.errors):
+        assert any("bad.tar" in e and "after its last readable entry" in e for e in errors), errors
+    assert not offline.ok and not library.ok
+    assert not out.exists()
+    r = _run_verifier("--bundle", str(bad), "--public-key", str(pub))
+    assert r.returncode == 1, r.stdout
+
+
+def test_zero_padding_after_the_end_marker_is_accepted(
+    tmp_path: Path, keys: tuple[Path, Path]
+) -> None:
+    """Tape blocking and transfer tools pad with zeros; that hides nothing."""
+    priv, pub = keys
+    padded = tmp_path / "padded.tar"
+    padded.write_bytes(_bundle(tmp_path, priv, FILES).read_bytes() + b"\0" * 65536)
+    offline = verifier.verify_bundle(padded, public_key_pem=pub.read_bytes())
+    library = airgap.verify_bundle(padded, public_key_pem=pub.read_bytes())
+    assert offline.ok, offline.errors
+    assert library.ok, library.errors
+
+
+# ── the signing key is found in a file of any size ─────────────────────────
+
+
+def _key_inside(priv: Path, how: str) -> bytes:
+    pem = priv.read_bytes()
+    der = _reencoded(priv, "der")
+    filler = b"x" * (3 << 20)
+    if how == "large-pem":
+        return filler + b"\n" + pem
+    if how == "large-der":
+        return filler + der
+    if how == "pem-across-a-read-boundary":
+        return b"x" * ((1 << 20) - 40) + pem + filler
+    if how == "json-escaped":
+        return json.dumps({"signing_key": pem.decode()}).encode()
+    raise AssertionError(how)
+
+
+@pytest.mark.parametrize(
+    "how", ["large-pem", "large-der", "pem-across-a-read-boundary", "json-escaped"]
+)
+def test_signing_key_hidden_in_a_bigger_file_is_refused(
+    tmp_path: Path, keys: tuple[Path, Path], how: str
+) -> None:
+    priv, _ = keys
+    carrier = tmp_path / "carrier.log"
+    carrier.write_bytes(_key_inside(priv, how))
+    with pytest.raises(AirgapBundleError, match="'logs/carrier.log' is the signing key"):
+        build_bundle(
+            tmp_path / "x.tar",
+            {"logs/carrier.log": carrier},
+            signing_key=priv,
+            nova_version="0",
+        )
+    assert not (tmp_path / "x.tar").exists()
+
+
+def test_a_large_file_without_the_key_is_bundled(tmp_path: Path, keys: tuple[Path, Path]) -> None:
+    priv, _ = keys
+    other_priv, _ = generate_keypair(tmp_path / "other")
+    carrier = tmp_path / "carrier.log"
+    carrier.write_bytes(b"x" * (3 << 20) + other_priv.read_bytes())
+    out = build_bundle(tmp_path / "x.tar", {"a.log": carrier}, signing_key=priv, nova_version="0")
+    assert out.is_file()
+
+
+def test_install_text_does_not_trust_the_verifier_inside_the_bundle() -> None:
+    """A substituted bundle carries its own verifier, which would print OK."""
+    text = builder.install_text([])
+    assert "not from this bundle" in text
+    assert "tar -xf <bundle>.tar verify_airgap_bundle.py" not in text
+
+
 # ── builder helpers ──────────────────────────────────────────────────────────
 
 

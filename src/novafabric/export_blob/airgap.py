@@ -17,6 +17,7 @@ also bundles the Helm chart, the image for the wheelhouse's own CPU architecture
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import re
@@ -51,8 +52,10 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-#: Key files are small; a member larger than this is not scanned for key material.
-_KEY_SCAN_LIMIT = 1 << 20
+#: Largest member parsed as a key file; bigger ones are still searched for the key's bytes.
+_KEY_PARSE_LIMIT = 1 << 20
+
+_SCAN_CHUNK = 1 << 20
 
 #: Largest manifest or envelope read into memory during verification.
 _SMALL_MEMBER_LIMIT = 64 << 20
@@ -83,33 +86,54 @@ def _read_small(tar: tarfile.TarFile, info: tarfile.TarInfo) -> bytes:
     return fobj.read()
 
 
-def _signing_key_material(signing_key: Path) -> tuple[bytes, bytes]:
-    """(raw 32-byte ed25519 seed, raw public key) of the PEM key at *signing_key*."""
+def _signing_key_material(signing_key: Path) -> tuple[tuple[bytes, bytes], bytes]:
+    """((raw 32-byte seed, PKCS#8 PEM body), raw public key) of the key at *signing_key*."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
     key = serialization.load_pem_private_key(signing_key.read_bytes(), password=None)
     if not isinstance(key, Ed25519PrivateKey):  # LocalSigner already refused this
         raise AirgapBundleError(f"{signing_key} is not an ed25519 private key")
-    return key.private_bytes_raw(), key.public_key().public_bytes_raw()
+    der = key.private_bytes(
+        serialization.Encoding.DER,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    needles = (key.private_bytes_raw(), base64.b64encode(der))
+    return needles, key.public_key().public_bytes_raw()
 
 
-def _holds_key(src: Path, seed: bytes, public_raw: bytes) -> bool:
+def _contains_any(src: Path, needles: tuple[bytes, ...]) -> bool:
+    """Whether any needle occurs in *src*, read in chunks that overlap by a needle."""
+    overlap = max(len(n) for n in needles) - 1
+    tail = b""
+    with src.open("rb") as f:
+        for chunk in iter(lambda: f.read(_SCAN_CHUNK), b""):
+            window = tail + chunk
+            if any(n in window for n in needles):
+                return True
+            tail = window[-overlap:]
+    return False
+
+
+def _holds_key(src: Path, needles: tuple[bytes, ...], public_raw: bytes) -> bool:
     """True when *src* carries the signing key in any encoding we can read.
 
-    Catches the raw seed anywhere in the file (raw, PKCS#8 DER), and any PEM,
-    DER or OpenSSH private key whose public half is the signing key's. A copy
-    encrypted under a passphrase cannot be recognised and is not caught.
+    Catches the raw seed (raw, PKCS#8 DER) and the PKCS#8 PEM body anywhere in
+    a file of any size, and a PEM, DER or OpenSSH key file of up to
+    :data:`_KEY_PARSE_LIMIT` bytes whose public half is the signing key's. A
+    copy encrypted under a passphrase, or packed inside a compressed archive,
+    is not caught.
     """
     from cryptography.exceptions import UnsupportedAlgorithm
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-    if src.stat().st_size > _KEY_SCAN_LIMIT:
+    if _contains_any(src, needles):
+        return True
+    if src.stat().st_size > _KEY_PARSE_LIMIT:
         return False
     data = src.read_bytes()
-    if seed in data:
-        return True
     loaders = (
         serialization.load_pem_private_key,
         serialization.load_der_private_key,
@@ -150,7 +174,7 @@ def build_bundle(
     if not members:
         raise AirgapBundleError("refusing to build an empty bundle")
     signer = LocalSigner(signing_key)
-    seed, public_raw = _signing_key_material(signing_key)
+    needles, public_raw = _signing_key_material(signing_key)
     for arcname, src in members.items():
         # A link would be stored as a link entry naming a path on this host,
         # which the offline verifier refuses: never sign a bundle it rejects.
@@ -165,7 +189,7 @@ def build_bundle(
             raise AirgapBundleError(f"member name {arcname!r} is reserved")
         # The signing secret must never travel with the bundle it signs: not the
         # key file itself, and not the same key under another name or encoding.
-        if src.resolve() == signing_key.resolve() or _holds_key(src, seed, public_raw):
+        if src.resolve() == signing_key.resolve() or _holds_key(src, needles, public_raw):
             raise AirgapBundleError(
                 f"member {arcname!r} is the signing key; it must never enter the bundle"
             )
@@ -202,11 +226,30 @@ def build_bundle(
     return out_path
 
 
+def _has_trailing_data(tar: tarfile.TarFile) -> bool:
+    """Whether anything but zero padding follows the last entry *tar* listed.
+
+    ``tarfile`` stops, without an error, at the end-of-archive marker or at a
+    header it cannot read. Bytes after that point are in no manifest, yet
+    another tool (``tar --ignore-zeros``) would extract them.
+    """
+    fobj = tar.fileobj
+    assert fobj is not None
+    fobj.seek(tar.offset)
+    return any(c.count(0) != len(c) for c in iter(lambda: fobj.read(_SCAN_CHUNK), b""))
+
+
+def _trailing_data_error(bundle: Path, names: list[str]) -> str:
+    last = repr(names[-1]) if names else "none"
+    return (
+        f"{bundle.name!r} has data after its last readable entry ({last}): hidden or "
+        "damaged entries are not covered by the signed manifest"
+    )
+
+
 def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
     """Verify *bundle_path* fully offline; every failure is named, none is fatal
     to the report (an auditor wants the complete list, not the first hit)."""
-    import base64
-
     from novafabric.evidence.intoto import dsse_verify
     from novafabric.evidence.signing import verify_with_pem
 
@@ -230,6 +273,11 @@ def verify_bundle(bundle_path: Path, *, public_key_pem: bytes) -> VerifyResult:
                     f"member {info.name!r} is not a regular file "
                     "(links, devices and directories are refused)"
                 )
+        try:
+            if _has_trailing_data(tar):
+                errors.append(_trailing_data_error(bundle_path, list(by_name)))
+        except (OSError, tarfile.TarError, EOFError) as exc:
+            errors.append(f"cannot read to the end of {bundle_path.name!r}: {exc}")
         for required in (MANIFEST_NAME, ENVELOPE_NAME):
             if required not in by_name:
                 errors.append(f"bundle is missing {required}")
