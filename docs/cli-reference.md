@@ -5082,8 +5082,8 @@ predicate's own digests, and every attested receipt against the capsule. Exit `0
 invalid (bad signature or structure, a receipt edited since attestation, a withdrawal removed
 or moved, a consent dropped, or a statement that covers no receipt or names no `run_id`,
 which `attest` never writes); `3` stale (not tampered, but a consent was withdrawn or recorded
-or the capsule root changed after attestation — re-attest). Not yet included in `nova
-evidence export` bundles: store the sidecar next to the bundle. The signing key's trust
+or the capsule root changed after attestation — re-attest). Not yet included in
+`nova export-evidence` bundles: store the sidecar next to the bundle. The signing key's trust
 (who holds it) is outside this check.
 
 Every output carries the notice that NovaFabric records the receipt and does not assert the

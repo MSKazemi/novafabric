@@ -369,7 +369,7 @@ def db_upgrade_cmd(
             "--track",
             help="Migration track: 'metadata' (MetadataStore tier, default — "
             "unchanged behavior) or 'registry' (the registry/server DB the "
-            "server lifespan opens and `nova backup --profile pg` dumps; "
+            "server lifespan opens and `nova backup create --profile pg` dumps; "
             "ADR-0211 D5).",
         ),
     ] = "metadata",
