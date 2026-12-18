@@ -28,7 +28,7 @@
     "graphology-types": ">=0.24.7",
     "react": ">=19.2.8",
     "react-dom": ">=19.2.8",
-    "sigma": ">=3.0.3",
+    "sigma": "^4.1.2",
     "three": "^0.187.0",
     "troika-three-text": "^0.54.0",
     "zustand": "^5.1.0"
