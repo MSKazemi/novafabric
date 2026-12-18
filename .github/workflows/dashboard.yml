@@ -5,18 +5,18 @@ name: Dashboard (nova-dashboard)
 #
 # Why this exists: the package shipped 13 test files and 175 tests that **no CI
 # job ever ran**. The `web` job in ci.yml covers the marketing site in
-# `ui/dashboard/` (formerly `web/`), and sdk-ts.yml covers `packages/nova-sdk-ts`; nothing covered
+# `ui/dashboard/` (formerly `web/`), and ci.yml's `sdk-ts` job covers `packages/nova-sdk-ts`; nothing covered
 # this package. The gap surfaced while reviewing dependabot #43, which bumped 14
 # npm dependencies across nova-dashboard and nova-sdk-ts: its green checks
 # validated only the sdk half, so half the change was unverifiable from CI and
 # had to be run by hand before merging. A dependency bump should not require
 # that.
 #
-# Mirrors sdk-ts.yml deliberately — same shape, same Node version, same
+# Mirrors the sdk-ts job of ci.yml deliberately — same shape, same Node version, same
 # path-scoping — so the two TypeScript packages are gated identically and a
 # contributor learns one pattern rather than two.
 #
-# Like sdk-ts.yml, this workflow does NOT publish. The package is
+# Like the sdk-ts job, this workflow does NOT publish. The package is
 # `"private": true` and is consumed by the Python package at build time.
 on:
   push:

@@ -138,7 +138,7 @@ verdict a failed or absent check produces.
 
 | Key | Workflow | Required jobs | Events accepted | Max age | On failure | Status |
 |---|---|---|---|---|---|---|
-| `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, golden-capsule, seal-latency-gate, capture-overhead-gate, web, browser-gates, integration, ci-ok | push, dispatch | — | FAIL | implemented |
+| `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, golden-capsule, seal-latency-gate, capture-overhead-gate, web, browser-gates, integration, sdk-ts, ci-ok | push, dispatch | — | FAIL | implemented |
 | `collector-ci` | `collector-ci.yml` | Lint, Vulnerability Scan, Unit Tests, Spec Corpus Validation, Build Artifacts, Security Scan | push | — | FAIL | implemented |
 | `pip-audit` | `pip-audit.yml` | pip-audit (locked deps) | push, schedule, dispatch | 24 h | FAIL | implemented |
 | `npm-audit` | `npm-audit.yml` | four package trees | push, schedule, dispatch | 24 h | FAIL | implemented, **needs evidence on the release SHA** |
@@ -148,7 +148,7 @@ verdict a failed or absent check produces.
 | `oci-candidate-scan` | candidate scan | candidate-scan | push, dispatch | — | BLOCK | **not implemented** — #218 |
 | `helm-candidate-smoke` | Helm smoke | helm-smoke | push, dispatch | — | BLOCK | **not implemented** — #224 |
 | `build-integrity` | build integrity | build-integrity | push, dispatch | — | BLOCK | **not implemented** — #220 |
-| `scorecard`, `release-toolchain`, `docs`, `sdk-ts`, `capture-action` | as named | — | — | — | — | informational |
+| `scorecard`, `release-toolchain`, `docs`, `capture-action` | as named | — | — | — | — | informational |
 
 The workflow and job names of the four not-yet-implemented checks are placeholders: their
 owning issues set the real names. While any mandatory check is unimplemented the manifest
