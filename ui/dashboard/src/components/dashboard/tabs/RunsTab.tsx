@@ -390,7 +390,7 @@ export default function RunsTab({
     <div className="grid lg:grid-cols-[320px_1fr] gap-4 h-full">
       <EvidenceCartPanel onFlash={onFlash} />
       {/* Run list panel */}
-      <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden flex flex-col" style={{ maxHeight: 'calc(100vh - 3rem)' }}>
+      <aside className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-y-auto flex flex-col" style={{ maxHeight: 'calc(100vh - 3rem)' }}>
         <RunFilters
           visibleCount={visibleRuns.length}
           totalApprox={filterActive ? (filtered.result?.matched ?? 0) : totalApprox}

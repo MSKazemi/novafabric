@@ -27,6 +27,8 @@ export default defineConfig({
     // #400, first batch: accessibility (axe), Runs list, shell.
     'a11y.spec.ts',
     'dashboard-a11y.spec.ts',
+    // #280: 200 % and 400 % zoom reflow of the same views (no sideways page scroll, axe).
+    'dashboard-reflow.spec.ts',
     'dashboard-runs.spec.ts',
     'dashboard-shell.spec.ts',
     // #400, second batch: sidebar layout (with the hint-over-badge fix),
