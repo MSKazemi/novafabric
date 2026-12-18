@@ -342,6 +342,8 @@ class HttpxHook:
             apply_response(record, acc, streamed=False, chunk_count=0, first_ms=None,
                            not_recorded=splitter.failed)
             return
+        if streamed:
+            acc.signature.feed_lines(content)
         apply_response(record, acc, streamed=streamed, chunk_count=acc.objects,
                        first_ms=None)
 
@@ -635,6 +637,8 @@ class _OllamaSink:
                 self._state.add(obj)
             if self._splitter.failed is not None:
                 self.not_recorded = self._splitter.failed
+            else:
+                self._acc.signature.feed_lines(bytes(data))
         except Exception:  # noqa: BLE001 -- capture must never fail the workload
             self.not_recorded = "the response body could not be parsed"
 

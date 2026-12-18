@@ -29,6 +29,7 @@ from novafabric.capture.hooks._ollama import (
     OLLAMA_THINKING_EXT,
     ollama_surface,
 )
+from novafabric.capture.hooks._stream_body import JSON_STYLES, STREAM_BODY_EXT, encode_json
 
 #: The transport methods mocked replay patches to serve Ollama calls:
 #: (module, class, attribute, async).
@@ -44,6 +45,9 @@ OLLAMA_QUEUES: dict[str, str] = {
     OLLAMA_CHAT_SURFACE: "/api/chat",
     OLLAMA_GENERATE_SURFACE: "/api/generate",
 }
+
+#: How lines are written for a record that kept no layout.
+_DEFAULT_STYLE = "compact-ascii"
 
 #: ``created_at`` when the record kept none (never the case for an ADR-0320
 #: record whose call finished; a partial stream may lack it).
@@ -187,7 +191,7 @@ def ollama_response_objects(
             objects.append(obj(text, thinking, calls, False))
         if finished:
             objects.append(obj("", "", [], True))
-        return objects
+        return _as_written(objects, ext)
     objects = []
     at = [0, 0, 0]
     for index, (n_text, n_think, n_calls) in enumerate(rows):
@@ -196,11 +200,39 @@ def ollama_response_objects(
             calls[at[2]:at[2] + n_calls], finished and index == len(rows) - 1,
         ))
         at = [at[0] + n_text, at[1] + n_think, at[2] + n_calls]
-    return objects
+    return _as_written(objects, ext)
 
 
-def encode_objects(objects: list[dict[str, Any]], *, stream: bool) -> list[bytes]:
+def _layout(ext: dict[str, Any]) -> dict[str, Any]:
+    layout = ext.get(STREAM_BODY_EXT)
+    return layout if isinstance(layout, dict) else {}
+
+
+def _as_written(objects: list[dict[str, Any]], ext: dict[str, Any]) -> list[dict[str, Any]]:
+    """The chunks with each recorded ``created_at`` and the recorded field order."""
+    layout = _layout(ext)
+    stamps = layout.get("created_at")
+    if isinstance(stamps, list) and len(stamps) == len(objects):
+        stamped = zip(objects, stamps, strict=True)
+        objects = [{**o, "created_at": str(stamp)} for o, stamp in stamped]
+    keys = layout.get("keys")
+    if not isinstance(keys, list):
+        return objects
+    rank = {str(key): position for position, key in enumerate(keys)}
+    return [dict(sorted(o.items(), key=lambda item: rank.get(item[0], len(rank))))
+            for o in objects]
+
+
+def line_style(record: dict[str, Any]) -> str:
+    """The JSON style the recorded lines were written in."""
+    style = _layout(_ext(record)).get("style")
+    return style if style in JSON_STYLES else _DEFAULT_STYLE
+
+
+def encode_objects(
+    objects: list[dict[str, Any]], *, stream: bool, style: str = _DEFAULT_STYLE
+) -> list[bytes]:
     """Body chunks: one NDJSON line per object when streaming, else one JSON body."""
     if stream:
-        return [json.dumps(o, separators=(",", ":")).encode() + b"\n" for o in objects]
+        return [encode_json(o, style) + b"\n" for o in objects]
     return [json.dumps(objects[0], separators=(",", ":")).encode()] if objects else [b"{}"]

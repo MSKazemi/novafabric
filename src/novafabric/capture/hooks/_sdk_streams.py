@@ -51,7 +51,13 @@ from novafabric.capture._locks import CaptureLock, run_unblocked
 from novafabric.capture.event_recorder import current_scope
 from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._lifecycle import begin_call
-from novafabric.capture.hooks._stream_fragments import STREAM_FRAGMENTS_EXT, StreamFragments
+from novafabric.capture.hooks._stream_fragments import (
+    STREAM_FRAGMENTS_EXT,
+    StreamFragments,
+    chat_chunk_kind,
+    messages_event_kind,
+    responses_event_kind,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -99,6 +105,8 @@ MAX_RESPONSE_STATUS_CHARS = 16 * 1024
 #: saw it and the stream then ended without a terminal event. Mocked replay serves
 #: it back after the delivered events. Over :data:`MAX_RESPONSE_STATUS_CHARS` it
 #: is replaced by ``{"type": "error", "omitted": <reason>}``.
+#: ``False`` on a record whose response was not a stream.
+STREAMED_EXT = "io.novafabric.streamed"
 STREAM_ERROR_EVENT_EXT = "io.novafabric.stream_error_event"
 
 #: Header the SDKs set on ``with_raw_response`` / ``with_streaming_response``
@@ -152,6 +160,9 @@ class OpenAIChatStreamAccumulator:
         self.usage: Any = None
         self._choices: dict[int, dict[str, Any]] = {}
         self._fragments = StreamFragments()
+        #: ``role_chunks`` of the stream-fragments extension, by choice index.
+        self._role_chunks: dict[int, str] = {}
+        self._role_seen: set[int] = set()
 
     def add(self, chunk: Any) -> None:
         strings: list[tuple[int, int | None, str]] = []
@@ -168,6 +179,12 @@ class OpenAIChatStreamAccumulator:
             delta = _get(choice, "delta")
             if _get(delta, "role"):
                 state["role"] = _get(delta, "role")
+                if index not in self._role_seen:
+                    self._role_seen.add(index)
+                    if _get(delta, "tool_calls"):
+                        self._role_chunks[index] = "tool"
+                    elif not isinstance(_get(delta, "content"), str):
+                        self._role_chunks[index] = "alone"
             if isinstance(_get(delta, "content"), str):
                 state["content"].append(_get(delta, "content"))
                 strings.append((index, None, _get(delta, "content")))
@@ -188,6 +205,7 @@ class OpenAIChatStreamAccumulator:
             if _get(choice, "finish_reason"):
                 state["finish_reason"] = _get(choice, "finish_reason")
         self._fragments.add(strings)
+        self._fragments.kinds.add(chat_chunk_kind(chunk))
 
     def fragments_extension(self) -> dict[str, Any]:
         return self._fragments.extension([
@@ -195,7 +213,7 @@ class OpenAIChatStreamAccumulator:
             for index, state in sorted(self._choices.items())
             for key, slot in sorted(state["tool_calls"].items())
             if slot["name"]
-        ])
+        ], role_chunks=[[index, style] for index, style in sorted(self._role_chunks.items())])
 
     def response(self) -> Any:
         choices = []
@@ -238,6 +256,7 @@ class AnthropicStreamAccumulator:
         self._fragments = StreamFragments()
 
     def add(self, event: Any) -> None:
+        self._fragments.kinds.add(messages_event_kind(event))
         kind = _get(event, "type")
         if kind == "message_start":
             message = _get(event, "message")
@@ -340,9 +359,13 @@ class OpenAIResponsesStreamAccumulator:
         self._item_indexes: list[int] = []
         self._text_indexes: set[int] = set()
         self._fragments = StreamFragments()
+        self._in_progress = False
 
     def add(self, event: Any) -> None:
+        self._fragments.kinds.add(responses_event_kind(event))
         kind = _get(event, "type")
+        if kind == "response.in_progress":
+            self._in_progress = True
         if kind in _RESPONSES_FINAL_EVENTS:
             self.final = _get(event, "response")
         elif kind == "error":
@@ -377,6 +400,7 @@ class OpenAIResponsesStreamAccumulator:
              for index, item in calls if _get(item, "name")],
             # The record joins every message's text into one string.
             regrouped=len(self._text_indexes) > 1,
+            in_progress=self._in_progress,
         )
 
     def response(self) -> Any:
@@ -777,6 +801,16 @@ def attach_stream_fragments(record: dict[str, Any], accumulator: Any) -> None:
         _log.debug("novafabric: could not record stream fragments", exc_info=True)
         return
     record.setdefault("extensions", {})[STREAM_FRAGMENTS_EXT] = value
+
+
+def note_not_streamed(record: dict[str, Any], request: dict[str, Any]) -> None:
+    """Say that a recorded response was not a stream (``STREAMED_EXT``: false).
+
+    A record with neither this nor ``nova.streaming`` was made before capture said
+    so: replay treats it as unknown, never as "not streamed"."""
+    if ("nova.streaming" not in record and not request.get("stream")
+            and record.get("gen_ai.response.choices")):
+        record.setdefault("extensions", {})[STREAMED_EXT] = False
 
 
 def attach_stream_info(

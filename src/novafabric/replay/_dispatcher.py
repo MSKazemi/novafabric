@@ -59,6 +59,12 @@ from novafabric.capture.hooks._sdk_streams import (
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
+from novafabric.capture.hooks._stream_body import eventstream_signature, ndjson_signature
+from novafabric.capture.hooks._stream_fragments import (
+    chat_chunk_kind,
+    messages_event_kind,
+    responses_event_kind,
+)
 from novafabric.capture.hooks._tool_call_refs import CONTENT_BLOCKS_NOT_RECORDED_EXT
 from novafabric.replay._bedrock_serve import (
     BEDROCK_QUEUES,
@@ -118,6 +124,7 @@ from novafabric.replay._errors import (
     ReplayRecordedModelError,
     ReplayRecordedToolError,
     ReplayRecordMalformedError,
+    ReplayStreamMismatchError,
     ReplayToolRecordNotServableError,
     ReplayToolUnmatchedError,
     ReplayUnsupportedSurfaceError,
@@ -135,6 +142,7 @@ from novafabric.replay._model_errors import (
 from novafabric.replay._ollama_serve import (
     SERVED_TRANSPORT_SURFACES,
     encode_objects,
+    line_style,
     ollama_response_objects,
     recorded_ollama_hosts,
     request_json,
@@ -149,7 +157,7 @@ from novafabric.replay._policy import (
 from novafabric.replay._process_observer import ProcessObserver
 from novafabric.replay._request_compare import compare_request
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
-from novafabric.replay._stream_bytes import StreamPlan
+from novafabric.replay._stream_bytes import StreamPlan, body_outcome, stream_state
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._unrecorded_model_call import (
     UNRECORDED_MODEL_SURFACE,
@@ -403,26 +411,29 @@ def _openai_chat_chunks(
         assert isinstance(message, dict)
         delta: dict[str, Any] = {"role": message.get("role", "assistant")}
         content = message.get("content")
-        rest: list[str] = []
-        if isinstance(content, str):
-            pieces = plan.pieces(index, None, content)
-            if pieces:
-                delta["content"], rest = pieces[0], pieces[1:]
-        emit(index, delta)
-        for piece in rest:
-            emit(index, {"content": piece})
         refs = [r for r in message.get("tool_calls") or [] if _well_formed_ref(r)]
+        pieces = plan.pieces(index, None, content) if isinstance(content, str) else []
+        arrived = plan.role_chunk(index)
+        #: The role goes out with the first tool call chunk, as it arrived.
+        joined = arrived == "tool" and not pieces and bool(refs)
+        if pieces and arrived is None:
+            delta["content"], pieces = pieces[0], pieces[1:]
+        if not joined:
+            emit(index, delta)
+        for piece in pieces:
+            emit(index, {"content": piece})
         for position, ref in enumerate(refs):
             arguments = plan.arguments(index, position, ref.get("arguments"))
             if arguments is None:
                 arguments = _arguments_json(ref.get("arguments"))
             pieces = plan.pieces(index, position, arguments) or [""]
-            emit(index, {"tool_calls": [{
+            head: dict[str, Any] = {"tool_calls": [{
                 "index": position,
                 "id": ref.get("id", ""),
                 "type": "function",
                 "function": {"name": ref["name"], "arguments": pieces[0]},
-            }]})
+            }]}
+            emit(index, {**delta, **head} if joined and position == 0 else head)
             for piece in pieces[1:]:
                 emit(index, {"tool_calls": [
                     {"index": position, "function": {"arguments": piece}}
@@ -439,10 +450,12 @@ def _openai_chat_chunks(
             "prompt_tokens": prompt, "completion_tokens": completion,
             "total_tokens": prompt + completion,
         }})
-    return [
+    built = [
         _construct("openai", "openai.types.chat", "ChatCompletionChunk", chunk)
         for chunk in chunks
     ]
+    plan.served_chunks(chat_chunk_kind, built)
+    return built
 
 
 def _responses_payload(stored: dict[str, Any]) -> dict[str, Any]:
@@ -569,6 +582,9 @@ def _responses_events(
         "response": {**payload, "status": "in_progress", "output": [],
                      "incomplete_details": None},
     }]
+    if plan.in_progress:
+        events.append({**events[0], "type": "response.in_progress",
+                       "sequence_number": next(seq)})
     for index, item in enumerate(payload["output"]):
         if item["type"] == "message":
             text = item["content"][0]["text"]
@@ -631,10 +647,12 @@ def _responses_events(
     if not partial:
         final = _RESPONSES_TERMINAL_EVENT.get(payload["status"], "response.completed")
         events.append({"type": final, "sequence_number": next(seq), "response": payload})
-    return [
+    built = [
         _construct("openai", "openai.types.responses", "ResponseStreamEvent", event)
         for event in events
     ]
+    plan.served_chunks(responses_event_kind, built)
+    return built
 
 
 def _recorded_error_event(stored: dict[str, Any]) -> dict[str, Any] | None:
@@ -781,10 +799,12 @@ def _anthropic_events(
              "usage": {"output_tokens": message.usage.output_tokens}},
             {"type": "message_stop"},
         ]
-    return [
+    built = [
         _construct("anthropic", "anthropic.types", "RawMessageStreamEvent", event)
         for event in events
     ]
+    plan.served_chunks(messages_event_kind, built)
+    return built
 
 
 class _NoHTTPResponse:
@@ -911,6 +931,8 @@ def build_served_response(
     streaming = stored.get("nova.streaming")
     if partial and isinstance(streaming, dict) and not streaming.get("chunk_count"):
         items: list[Any] = []
+        if plan is not None:
+            plan.served_chunks(str, items)
     elif queue == "openai.responses":
         items = _responses_events(stored, partial=partial or _unfinished(stored), plan=plan)
     elif queue == "anthropic":
@@ -1323,7 +1345,10 @@ class MockModelDispatcher:
             )
             return None
         objects = ollama_response_objects(queue, record, stream=stream)
-        return encode_objects(objects, stream=stream), stream
+        chunks = encode_objects(objects, stream=stream, style=line_style(record))
+        if stream:
+            self._note_body(queue, record, ndjson_signature(b"".join(chunks)))
+        return chunks, stream
 
     def _bedrock_queue(self, pool: Any, method: Any, url: Any) -> tuple[str, str] | None:
         """``(queue, full URL)`` of a urllib3 request served from the capsule, or
@@ -1387,7 +1412,19 @@ class MockModelDispatcher:
                 "model_live", provider=QUEUE_PROVIDER[queue], surface=MODEL_SURFACES[queue]
             )
             return None
-        return served_response(queue, record)
+        served = served_response(queue, record)
+        if queue == BEDROCK_QUEUES[1] and served.status == 200:
+            self._note_body(queue, record, eventstream_signature(served.body))
+        return served
+
+    def _note_body(
+        self, queue: str, record: dict[str, Any], served: dict[str, str] | None
+    ) -> None:
+        """Say whether a stream served as a body is the recorded bytes."""
+        self._events.emit(
+            "stream_served", queue=queue, bytes=body_outcome(record, served),
+            model_call_id=record.get("model_call_id"),
+        )
 
     # ── generic wire calls (ADR-0324) ────────────────────────────────────
 
@@ -1771,10 +1808,9 @@ class MockModelDispatcher:
             queue, record, stream=stream, asynchronous=asynchronous, kwargs=kwargs,
             error=error, plan=plan,
         )
-        outcome = plan.outcome() if plan is not None else None
-        if outcome is not None:
+        if plan is not None:
             self._events.emit(
-                "stream_served", queue=queue, bytes=outcome,
+                "stream_served", queue=queue, bytes=plan.outcome(),
                 model_call_id=record.get("model_call_id"),
             )
         return response
@@ -1890,6 +1926,19 @@ class MockModelDispatcher:
             self._index[queue] += 1
             self._global_index += 1
             return {}, None
+        # A generic-wire request is matched and served by the record's own framing.
+        recorded = stream_state(record)
+        if (queue != GENERIC_WIRE_QUEUE and _choices(record)
+                and recorded is not None and recorded != stream):
+            asked, got = ("a stream", "a response") if stream else ("a response", "a stream")
+            _report_divergence(self._events, self._policy, ReplayStreamMismatchError(
+                f"call #{idx + 1} to {surface} asks for {asked}; the recorded call "
+                f"returned {got}; "
+                + ("serving it as asked" if self._policy == "warn" else "refusing to serve it"),
+                provider=provider,
+                call_index=idx,
+                model_call_id=record.get("model_call_id"),
+            ))
         self._index[queue] += 1
         self._global_index += 1
         self._events.emit(

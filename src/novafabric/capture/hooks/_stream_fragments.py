@@ -13,13 +13,20 @@ argument strings, so mocked replay also needs, under
 * ``regrouped`` (present only when true): the stream carried the text or the
   fragments in a grouping the record does not keep;
 * ``truncated`` (present only when true): more than :data:`MAX_FRAGMENTS`
-  fragments arrived, so none was kept and both lists are empty.
+  fragments arrived, so none was kept and both lists are empty;
+* ``chunk_kinds_sha256``: a digest over what every chunk or event held, in order, by
+  name only (:func:`chat_chunk_kind` and its siblings), so that a chunk or block
+  without a compared string is compared too;
+* ``role_chunks`` (chat): ``[item, "alone" | "tool"]`` when the role did not arrive
+  with the first content;
+* ``in_progress`` (present only when true): a ``response.in_progress`` event arrived.
 
 Lengths and names only: no prompt, answer or argument text is copied here.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import Any
 
@@ -64,6 +71,76 @@ def argument_style(raw: str) -> str | None:
     return None
 
 
+def _fields(obj: Any) -> dict[str, Any]:
+    """The non-null fields of an SDK model, attribute object or mapping."""
+    if isinstance(obj, dict):
+        items = list(obj.items())
+    else:
+        try:
+            items = list(vars(obj).items())
+        except TypeError:
+            return {}
+        items += list((getattr(obj, "__pydantic_extra__", None) or {}).items())
+    return {str(k): v for k, v in items if v is not None and not str(k).startswith("_")}
+
+
+def chat_chunk_kind(chunk: Any) -> str:
+    """What one Chat Completions chunk held, by field name."""
+    fields = _fields(chunk)
+    parts = []
+    for choice in fields.get("choices") or []:
+        held = _fields(choice)
+        delta = _fields(held.get("delta"))
+        names = []
+        for call in delta.pop("tool_calls", None) or []:
+            of_call = _fields(call)
+            function = _fields(of_call.pop("function", None))
+            names.append(f"tool_calls({','.join(sorted([*of_call, *function]))})")
+        rest = sorted(k for k in held if k not in ("delta", "index"))
+        parts.append(f"{held.get('index', 0)}:{','.join(sorted([*delta, *names]))}|"
+                     f"{','.join(rest)}")
+    if "usage" in fields:
+        parts.append("usage")
+    return ";".join(parts)
+
+
+def messages_event_kind(event: Any) -> str:
+    """What one Messages stream event held: its type and its block or delta type."""
+    fields = _fields(event)
+    kind = f"{fields.get('type')}@{fields.get('index')}"
+    block = _fields(fields.get("content_block"))
+    if block:
+        kind += f":{block.get('type')}" + (":citations" if block.get("citations") else "")
+    delta_type = _fields(fields.get("delta")).get("type")
+    if delta_type:
+        kind += f":{delta_type}"
+    if _fields(fields.get("message")).get("content"):
+        kind += ":content"
+    return kind
+
+
+def responses_event_kind(event: Any) -> str:
+    """What one Responses API stream event held: its type and its item or part type."""
+    fields = _fields(event)
+    held = _fields(fields.get("item")) or _fields(fields.get("part"))
+    return f"{fields.get('type')}@{fields.get('output_index')}:{held.get('type')}"
+
+
+class ChunkKinds:
+    """A running digest of chunk kinds, in order. Constant memory."""
+
+    def __init__(self) -> None:
+        self._sha = hashlib.sha256()
+
+    def add(self, kind: str) -> None:
+        raw = kind.encode("utf-8", "replace")
+        self._sha.update(len(raw).to_bytes(4, "big") + raw)
+
+    def digest(self) -> str:
+        # Labelled, or the capsule's secret scanner reads 64 bare hex digits as a key.
+        return f"sha256:{self._sha.hexdigest()}"
+
+
 class StreamFragments:
     """Collects one stream's fragments as its chunks or events arrive."""
 
@@ -72,6 +149,7 @@ class StreamFragments:
         self._fragments: list[tuple[int, int | None, int]] = []
         self.regrouped = False
         self._overflow = False
+        self.kinds = ChunkKinds()
 
     def add(self, strings: list[tuple[int, int | None, str]]) -> None:
         """The content and argument strings one chunk or event carried.
@@ -88,7 +166,8 @@ class StreamFragments:
         self._fragments.extend((item, tool, len(text)) for item, tool, text in carried)
 
     def extension(
-        self, tools: list[tuple[int, int, str]], *, regrouped: bool = False
+        self, tools: list[tuple[int, int, str]], *, regrouped: bool = False,
+        role_chunks: list[list[Any]] | None = None, in_progress: bool = False,
     ) -> dict[str, Any]:
         """The :data:`STREAM_FRAGMENTS_EXT` value.
 
@@ -109,7 +188,12 @@ class StreamFragments:
                 for item, key, length in self._fragments
             ],
             "argument_styles": styles,
+            "chunk_kinds_sha256": self.kinds.digest(),
         }
+        if role_chunks:
+            value["role_chunks"] = role_chunks
+        if in_progress:
+            value["in_progress"] = True
         if self.regrouped or regrouped:
             value["regrouped"] = True
         return value
