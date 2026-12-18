@@ -13,7 +13,6 @@ section: Changed
   `--assert-no-regressions` exit 1; one that lists none is reported as incomplete and exits 2.
   The JSON report and `GET /api/diff` gain `complete`, always present: `false` exactly when the
   comparison establishes no verdict, so that `has_changes: false` is not read as proof that the runs
-  agree. The dashboard shows such a comparison as incomplete, including one whose content could not
-  be compared. Some long comparisons that
+  agree. The dashboard shows such a comparison as incomplete. Some long comparisons that
   were exact before are now approximate, for example 100,000 distinct model calls of which 1 in 100
   differ.
