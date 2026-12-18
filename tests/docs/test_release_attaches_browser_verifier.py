@@ -88,7 +88,13 @@ def test_the_release_job_keeps_least_privilege_and_pinned_actions() -> None:
             assert len(ref) == 40, f"{uses} is not pinned by SHA"
 
 
-def _run(tmp: Path, assets: str, *, page: bytes | None = b"<html>v</html>\n"):
+def _run(
+    tmp: Path,
+    assets: str,
+    *,
+    page: bytes | None = b"<html>v</html>\n",
+    published_sum: str | None = None,
+):
     """Run the real step script in a scratch checkout against a stub `gh`."""
     work = tmp / "checkout"
     (work / "docs/browser-verifier").mkdir(parents=True)
@@ -104,6 +110,12 @@ def _run(tmp: Path, assets: str, *, page: bytes | None = b"<html>v</html>\n"):
         "#!/usr/bin/env bash\n"
         'if [ "$1 $2" = "release view" ]; then\n'
         '  [ -n "$STUB_ASSETS" ] && printf "%s\\n" $STUB_ASSETS\n'
+        "  exit 0\n"
+        "fi\n"
+        'if [ "$1 $2" = "release download" ]; then\n'
+        '  [ -n "$STUB_SUM" ] || { echo "download failed" >&2; exit 1; }\n'
+        '  while [ "$1" != "--dir" ]; do shift; done\n'
+        '  printf "%s" "$STUB_SUM" > "$2/bundle-verifier.html.sha256"\n'
         "  exit 0\n"
         "fi\n"
         'if [ "$1 $2" = "release upload" ]; then\n'
@@ -125,6 +137,7 @@ def _run(tmp: Path, assets: str, *, page: bytes | None = b"<html>v</html>\n"):
         STUB_ASSETS=assets,
         STUB_LOG=str(log),
         STUB_CAPTURE=str(capture),
+        STUB_SUM=published_sum or "",
     )
     proc = subprocess.run(
         ["bash", str(script)],
@@ -160,18 +173,52 @@ def test_a_fresh_release_gets_the_page_and_a_matching_sha256_file() -> None:
         assert check.returncode == 0, check.stderr
 
 
+def _sum_line(page: bytes) -> str:
+    return f"{hashlib.sha256(page).hexdigest()}  {PAGE}\n"
+
+
 @needs_tools
-def test_a_release_that_already_has_both_assets_is_left_alone() -> None:
+def test_existing_assets_whose_hash_matches_the_tagged_page_are_left_alone() -> None:
+    page = b"<html>the tagged page</html>\n"
     with tempfile.TemporaryDirectory() as d:
-        proc, log, _ = _run(Path(d), f"{PAGE} {HASH} other.tar.gz")
+        proc, log, _ = _run(
+            Path(d),
+            f"{PAGE} {HASH} other.tar.gz",
+            page=page,
+            published_sum=_sum_line(page),
+        )
         assert proc.returncode == 0, proc.stderr
         assert not log.exists(), "an attached asset is never uploaded again"
 
 
 @needs_tools
-def test_a_release_with_only_one_of_the_pair_fails_loudly() -> None:
+def test_existing_assets_whose_hash_differs_from_the_tagged_page_fail() -> None:
     with tempfile.TemporaryDirectory() as d:
-        proc, log, _ = _run(Path(d), PAGE)
+        proc, log, _ = _run(
+            Path(d),
+            f"{PAGE} {HASH}",
+            page=b"<html>the tagged page</html>\n",
+            published_sum=_sum_line(b"<html>another page</html>\n"),
+        )
+        assert proc.returncode == 1, proc.stdout
+        assert "::error::" in proc.stderr
+        assert "does not match" in proc.stderr
+        assert not log.exists(), "a mismatch is reported, never overwritten"
+
+
+@needs_tools
+def test_an_existing_hash_that_cannot_be_downloaded_fails() -> None:
+    with tempfile.TemporaryDirectory() as d:
+        proc, log, _ = _run(Path(d), f"{PAGE} {HASH}", published_sum=None)
+        assert proc.returncode != 0
+        assert not log.exists()
+
+
+@needs_tools
+@pytest.mark.parametrize("only", [PAGE, HASH])
+def test_a_release_with_only_one_of_the_pair_fails_loudly(only: str) -> None:
+    with tempfile.TemporaryDirectory() as d:
+        proc, log, _ = _run(Path(d), only)
         assert proc.returncode != 0
         assert not log.exists()
         assert "only one" in proc.stderr + proc.stdout

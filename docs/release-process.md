@@ -447,7 +447,8 @@ fails if the file is missing.
 
 The same job attaches the offline browser verifier from the tagged commit:
 `bundle-verifier.html` and `bundle-verifier.html.sha256` (`<hex>  bundle-verifier.html`, checked
-with `sha256sum -c`), never replacing an asset already there. **Planned for v0.114.0**: no release
+with `sha256sum -c`), never replacing an asset already there. When both are attached already, the job
+fails unless the attached `.sha256` matches the page at the tag. **Planned for v0.114.0**: no release
 carries them yet, and the hash file is not signed
 ([browser verifier](browser-verifier/README.md#get-the-page-and-check-it)).
 
