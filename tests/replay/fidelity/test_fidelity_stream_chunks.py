@@ -212,28 +212,6 @@ def _messages_events(extra: str) -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
-    ("extra", "verdict"),
-    [("none", "faithful"), ("thinking", "not_compared"),
-     ("redacted_thinking", "not_compared"), ("citation", "not_compared")],
-)
-def test_a_block_replay_does_not_serve_is_not_compared(
-    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server,
-    extra: str, verdict: str,
-) -> None:
-    pytest.importorskip("anthropic")  # not a dependency: the unit test below always runs
-    env["agent"].write_text(MESSAGES_AGENT)
-    server.events = _messages_events(extra)
-    capsule = _capture(env, monkeypatch, "messages")
-    assert json.loads(env["out"].read_text()) == {"text": "".join(TEXT)}
-
-    fidelity, check = _replay(env, capsule)
-
-    assert server.hits == 1, "the replay reached the server"
-    assert check["equal"] is (True if extra == "none" else None), check
-    assert fidelity["verdict"] == verdict, fidelity
-
-
-@pytest.mark.parametrize(
     ("extra", "equal"),
     [("none", True), ("thinking", None), ("redacted_thinking", None), ("citation", None)],
 )
