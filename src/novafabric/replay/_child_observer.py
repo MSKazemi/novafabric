@@ -59,6 +59,7 @@ from __future__ import annotations
 import atexit
 import errno
 import functools
+import itertools
 import json
 import os
 import re
@@ -150,21 +151,53 @@ EVENTS_ENV = "NOVAFABRIC_REPLAY_EVENTS_PATH"
 _IN_POPEN = threading.local()
 
 
-class EventLog:
-    """Append one JSON line per event to the replay's event log; never raises."""
+#: Event-log line bookkeeping (``replay._event_log_integrity`` reads it): the per-writer
+#: sequence number, the writer id, and the event a writer leaves at exit after a failed write.
+LOG_SEQ_KEY = "log_seq"
+LOG_WRITER_KEY = "log_writer"
+LOG_WRITE_FAILED_EVENT = "event_log_write_failed"
 
-    def __init__(self, path: str | None) -> None:
-        self._path = path or None
+
+class EventLog:
+    """Append one JSON line per event to the replay's event log; never raises.
+
+    Each line carries this writer's id and its next sequence number, so a line that
+    could not be written leaves a gap the engine sees; a writer some of whose writes
+    failed also says how many at interpreter exit (``atexit``), which shows a lost last
+    line. The workload is never told: a failed write is still not raised."""
+
+    def __init__(self, path: str | os.PathLike[str] | None) -> None:
+        self._path = os.fspath(path) if path else None
+        self._writer = os.urandom(6).hex()
+        self._seq = itertools.count(1)
+        self._failed = 0
+        self._exit_hook = False
 
     def emit(self, event: str, **fields: Any) -> None:
         if self._path is None:
             return
-        line = json.dumps({"event": event, "pid": os.getpid(), **fields}, default=str)
+        line = json.dumps(
+            {
+                "event": event, "pid": os.getpid(), **fields,
+                LOG_SEQ_KEY: next(self._seq), LOG_WRITER_KEY: self._writer,
+            },
+            default=str,
+        )
         try:
             with open(self._path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         except OSError:
-            pass
+            self._failed += 1
+            if not self._exit_hook:
+                self._exit_hook = True
+                atexit.register(self.report_write_failures)
+
+    def report_write_failures(self) -> None:
+        """Write how many lines this writer failed to write so far, if any (also run at
+        interpreter exit once a write failed)."""
+        failed, self._failed = self._failed, 0
+        if failed:
+            self.emit(LOG_WRITE_FAILED_EVENT, failed=failed)
 
 
 def program_name(argv0: Any) -> str:

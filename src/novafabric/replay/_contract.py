@@ -16,7 +16,6 @@ Pure functions and small dataclasses only; no import-time IO.
 from __future__ import annotations
 
 import json
-import os
 import threading
 from collections import deque
 from dataclasses import dataclass, field
@@ -51,6 +50,12 @@ from novafabric.capture.record_roles import (
     ROLE_LOGICAL,
     classify_model_calls,
     is_transport_record,
+)
+from novafabric.replay._child_observer import EventLog as _ChildEventLog
+from novafabric.replay._event_log_integrity import (
+    SEQ_KEY,
+    WRITER_KEY,
+    incomplete_divergence,
 )
 from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
@@ -1095,26 +1100,18 @@ def request_messages(kwargs: dict[str, Any]) -> Any:
 # ── event log (written in the replayed process, read by the engine) ──────────
 
 
-class ReplayEventLog:
+#: Event-log fields that are not part of a divergence entry.
+_NOT_DIVERGENCE_FIELDS = frozenset({"event", SEQ_KEY, WRITER_KEY})
+
+
+class ReplayEventLog(_ChildEventLog):
     """Append-only JSON-lines log of what the dispatchers did.
 
     Written line by line, so it survives a crash of the replayed process; each
     line carries the writer's pid, so a command that starts several Python
-    interpreters is visible. Writing never raises into the workload.
+    interpreters is visible. Writing never raises into the workload; a line that
+    could not be written is still detected (``_event_log_integrity``).
     """
-
-    def __init__(self, path: str | os.PathLike[str] | None) -> None:
-        self._path = Path(path) if path else None
-
-    def emit(self, event: str, **fields: Any) -> None:
-        if self._path is None:
-            return
-        line = json.dumps({"event": event, "pid": os.getpid(), **fields}, default=str)
-        try:
-            with self._path.open("a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
-        except OSError:
-            pass
 
 
 def read_events(path: Path) -> list[dict[str, Any]]:
@@ -1650,7 +1647,7 @@ def summarize(
             report.tool_calls_refused += 1
             _surface_of(ev)["refused"] += 1
         elif kind == "divergence":
-            entry = {k: v for k, v in ev.items() if k != "event"}
+            entry = {k: v for k, v in ev.items() if k not in _NOT_DIVERGENCE_FIELDS}
             report.divergences.append(entry)
             if entry.get("kind") in {
                 "model_queue_exhausted",
@@ -1669,6 +1666,11 @@ def summarize(
                 if entry.get("consumed"):
                     surface = str(entry.get("surface") or TOOL_SURFACE_MCP)
                     consumed_unserved[surface] = consumed_unserved.get(surface, 0) + 1
+
+    # A line the replayed process could not write leaves the log short of what it did.
+    lost = incomplete_divergence(events)
+    if lost is not None:
+        report.divergences.append(lost)
 
     report.launched_program = launched_program
     report.root_reported = root_seen and all(root_pid in pids for pids in installed.values())

@@ -394,14 +394,32 @@ closes a gap where a workload made every recorded call, then one more to the sam
 through an `httpx.MockTransport` or a loopback server — no socket past loopback, outcome
 unchanged — and the replay read `success` and `faithful`. A missing call is unchanged:
 `model_calls_unconsumed`. An extra call through the SDK method was already refused
-(`model_queue_exhausted`). Limits:
+(`model_queue_exhausted`). Hosts are compared exactly, as `host:port` with case, a trailing
+dot and punycode normalised; a registry entry must be the request's host, never a substring of
+the URL, so a look-alike host (`api.anthropic.com.proxy.example`) or a host in the query string
+does not count. The rule is per host, not per path: any `POST` to such a host counts (an
+Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and control-plane
+requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
+plane). Limits:
 
 - counted: requests to a host named by a recorded call, or to a host of a provider the
   capsule recorded;
-- not counted: an Anthropic client with a custom `base_url` or a loopback host, clients that
-  bypass `httpx` (`requests`, `urllib3`, `aiohttp`), and `GET` requests;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule
+  did not record, clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET`
+  requests, and a redirect from an unrecorded first hop (each hop is judged on its own; the
+  hop to a recorded host is counted);
 - an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
   reaches no transport at all.
+
+**An incomplete event log** (**experimental**). Replay scores a run from the event log the
+replayed process writes, and a write never raises into the workload. Each line carries its
+writer's id and a per-writer sequence number (`log_writer`, `log_seq`), and a writer whose
+write failed leaves `event_log_write_failed` at interpreter exit. A gap in one process's
+numbers, or that marker, is the divergence `event_log_incomplete` under every policy, so the
+`divergence` check fails and the verdict is never `faithful`; a strict replay fails. Before
+this a lost line was simply missing: a lost `model_live` read as no live call. Limit: a
+process that loses its last line and exits without `atexit` (`os._exit`, a signal) leaves no
+trace of it.
 
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it

@@ -11,8 +11,17 @@ section: Fixed
   `replay_contract.model_calls_live`, so the verdict is not `faithful` and
   `nova replay --require-faithful` exits `4`. A strict replay also records the new divergence
   `unrecorded_model_call` and fails (exit `1`); `--permissive` counts it only. The request is not
-  refused, so the workload runs as before. Limits: counted are requests to a host named by a recorded
-  call, or to a host of a provider the capsule recorded; not counted are an Anthropic client with a
-  custom `base_url` or a loopback host, clients that bypass `httpx` (`requests`, `urllib3`,
-  `aiohttp`), and `GET` requests; an in-process stand-in cannot be seen. See
+  refused, so the workload runs as before. Hosts are compared exactly (`host:port`, case, a trailing
+  dot and punycode normalised), never as a substring of the URL; the rule is per host, so any `POST` to
+  such a host counts (an Ollama `/api/pull` too) except metadata and control-plane requests. Limits:
+  counted are requests to a host named by a recorded call, or to a host of a provider the capsule
+  recorded; not counted are an Anthropic client with a custom `base_url` or a loopback host the
+  capsule did not record, clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET`
+  requests, and a redirect from an unrecorded first hop; an in-process stand-in cannot be seen. See
   [replay modes](docs/architecture/replay-modes.md).
+- **A replay whose event log lost a line is no longer read as complete** (experimental). The replayed
+  process writes what replay did to an event log and swallowed a failed write, so a lost `model_live`
+  line read as no live call and the replay could still be `faithful`. Each line now carries its writer
+  and a sequence number, and a writer whose write failed says so at exit; a lost line is the new
+  divergence `event_log_incomplete` under every policy, so the verdict is not `faithful` and a strict
+  replay fails. See [replay modes](docs/architecture/replay-modes.md).
