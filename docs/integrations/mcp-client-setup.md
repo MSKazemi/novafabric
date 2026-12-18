@@ -49,9 +49,8 @@ no model and no API key involved:
 | Plain JSON-RPC over a pipe, started as `nova mcp serve --scope DIR` | **verified** | `initialize` (protocol `2025-11-25`) and `tools/list`: the five tools `list_capsules`, `get_capsule_summary`, `diff_capsules`, `get_capsule_lineage`, `verify_capsule`. The process exited 0 when stdin closed. |
 | MCP Python SDK 1.30.0 (`stdio_client` + `ClientSession`), started as `python -m novafabric.mcp.evidence_server --scope DIR` | **verified** | Negotiated `2025-11-25`, listed the five tools (each `readOnlyHint: true`), called `list_capsules`, `get_capsule_summary`, `verify_capsule` on both capsules, `diff_capsules` on the pair (`created_at`, `duration_ms`, `finished_at` and `run_id` differ) and `get_capsule_lineage` on one (0 edges). This is the script under [Any other stdio client](#any-other-stdio-client). |
 
-Claude Code was **not** re-run for this check: its row above (connects, version 2.1.332) still predates
-the diff and lineage tools, and calling the five tools from inside a Claude Code conversation is
-**planned**, not done.
+Claude Code was run later the same day, against the released package: see
+[Claude Code](#claude-code).
 
 ## Before you configure any client
 
@@ -102,9 +101,20 @@ claude mcp list
 
 `claude mcp list` starts the server, runs the MCP handshake and prints
 `novafabric-evidence: … - ✔ Connected`. That check predates `diff_capsules` and
-`get_capsule_lineage`, and it does not call a tool. The launcher form `nova mcp serve` above has
-been started by a plain JSON-RPC client (2026-12-18, table above), not by Claude Code. Calling the
-five tools from a Claude Code conversation is **planned** (a manual client run, not yet done).
+`get_capsule_lineage` and does not call a tool; the run below does.
+
+**Verified: calls the five tools** (Claude Code 2.1.352, 2026-12-18, Linux, Python 3.12) against
+novafabric 0.113.0 installed from PyPI into a clean virtual environment, started with the
+`nova mcp serve --scope DIR` launcher. It was one headless run (`claude -p`) that loaded the server
+from a `--mcp-config` file with `--strict-mcp-config`, with no built-in tools and only these five
+allowed, over three synthetic sealed capsules, one of them edited after sealing. The model called
+`list_capsules`, `get_capsule_summary`, `verify_capsule` on each of the three, `diff_capsules` and
+`get_capsule_lineage`, and no call returned an error. The two untouched capsules verified
+`valid: true`; the edited one `valid: false` with
+`evidence file modified after sealing: trace.jsonl`. Unlike the other checks on this page, a model
+takes part here, so the tool results went to its provider. Not exercised by this run: a server
+registered with `claude mcp add`, an interactive session and its permission prompts, and the
+Claude Code plugin's skills.
 
 Two details that matter:
 
