@@ -59,6 +59,7 @@ from novafabric.capture.hooks._sdk_streams import (
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
+from novafabric.capture.hooks._stream_body import eventstream_signature, ndjson_signature
 from novafabric.capture.hooks._stream_fragments import (
     chat_chunk_kind,
     messages_event_kind,
@@ -140,6 +141,7 @@ from novafabric.replay._model_errors import (
 from novafabric.replay._ollama_serve import (
     SERVED_TRANSPORT_SURFACES,
     encode_objects,
+    line_style,
     ollama_response_objects,
     recorded_ollama_hosts,
     request_json,
@@ -154,7 +156,7 @@ from novafabric.replay._policy import (
 from novafabric.replay._process_observer import ProcessObserver
 from novafabric.replay._request_compare import compare_request
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
-from novafabric.replay._stream_bytes import StreamPlan
+from novafabric.replay._stream_bytes import StreamPlan, body_outcome
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._wire_serve import (
     GENERIC_WIRE_QUEUE,
@@ -1322,7 +1324,10 @@ class MockModelDispatcher:
             )
             return None
         objects = ollama_response_objects(queue, record, stream=stream)
-        return encode_objects(objects, stream=stream), stream
+        chunks = encode_objects(objects, stream=stream, style=line_style(record))
+        if stream:
+            self._note_body(queue, record, ndjson_signature(b"".join(chunks)))
+        return chunks, stream
 
     def _bedrock_queue(self, pool: Any, method: Any, url: Any) -> tuple[str, str] | None:
         """``(queue, full URL)`` of a urllib3 request served from the capsule, or
@@ -1386,7 +1391,19 @@ class MockModelDispatcher:
                 "model_live", provider=QUEUE_PROVIDER[queue], surface=MODEL_SURFACES[queue]
             )
             return None
-        return served_response(queue, record)
+        served = served_response(queue, record)
+        if queue == BEDROCK_QUEUES[1] and served.status == 200:
+            self._note_body(queue, record, eventstream_signature(served.body))
+        return served
+
+    def _note_body(
+        self, queue: str, record: dict[str, Any], served: dict[str, str] | None
+    ) -> None:
+        """Say whether a stream served as a body is the recorded bytes."""
+        self._events.emit(
+            "stream_served", queue=queue, bytes=body_outcome(record, served),
+            model_call_id=record.get("model_call_id"),
+        )
 
     # ── generic wire calls (ADR-0324) ────────────────────────────────────
 

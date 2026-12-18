@@ -552,6 +552,16 @@
             "in_progress": {"type": "boolean"}
           }
         },
+        "io.novafabric.stream_body": {
+          "type": "object",
+          "description": "Additive, optional. On a streamed Ollama or Bedrock record: what the response body's bytes were, with no content. style: how every JSON line or event payload was written; sha256: a digest over each line or frame with every content string replaced by its length. Both absent when the body cannot be rebuilt from parsed values. keys and created_at (Ollama): the field order and each chunk's timestamp. The fidelity check stream_bytes is not equal unless the served body has the same signature.",
+          "properties": {
+            "style": {"type": "string"},
+            "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "keys": {"type": "array", "items": {"type": "string"}},
+            "created_at": {"type": "array", "items": {"type": "string"}}
+          }
+        },
         "io.novafabric.stream_error_event": {
           "type": "object",
           "description": "ADR-0304 follow-on (additive, optional). On a streamed OpenAI Responses API record: the 'error' event the stream delivered, verbatim (type, code, message, param, sequence_number). The SDK yields this event rather than raising, so the workload saw it; the record is status 'error'. Mocked replay serves the delivered events, then this event, and no terminal event. Over 16 KiB it is replaced by {type: 'error', omitted: <reason>}, and replay refuses the call. Absent on records captured before this key existed.",

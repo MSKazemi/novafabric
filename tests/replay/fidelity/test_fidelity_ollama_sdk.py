@@ -1,7 +1,8 @@
 """S20: the Ollama Python SDK, scored against a loopback server.
 
-Registered in ``PREREGISTRATION-ollama-sdk.md``. The corpus test scores the verdict; these pin
-the registered output, the registered timestamp limitation and that the oracle can fail.
+Registered in ``PREREGISTRATION-ollama-sdk.md``, amended by
+``PREREGISTRATION-stream-followups.md``. The corpus test scores the verdict; these pin the
+registered output, the streamed bytes and that the oracle can fail.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("ollama")
 
@@ -31,16 +33,21 @@ def test_s20_capture_and_replay_write_the_registered_sdk_objects(corpus: Corpus)
     assert len(records) == 2
 
 
-def test_s20_replay_gives_every_streamed_chunk_the_final_timestamp(corpus: Corpus) -> None:
-    """The registered limitation: per-chunk ``created_at`` is not reproduced."""
+def test_s20_replay_serves_the_streamed_reply_byte_for_byte(corpus: Corpus) -> None:
+    """Amendment: each chunk keeps its own ``created_at``, and the check says so."""
     captured = corpus.captured("S20")
-    corpus.score("S20")
+    before = set((captured.base / "replays").glob("*"))
+    corpus.harness.replay(captured, name="bytes-S20")
+    (made,) = set((captured.base / "replays").iterdir()) - before
+    fidelity = yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
     logs = {
         phase: json.loads((captured.base / f"shape-log.{phase}").read_text())["created_at"]
-        for phase in ("capture", "replay")
+        for phase in ("capture", "replay-bytes-S20")
     }
     assert logs["capture"] == [f"2026-01-01T00:00:0{n}Z" for n in (1, 2, 3, 4)]
-    assert logs["replay"] == ["2026-01-01T00:00:04Z"] * 4
+    assert logs["replay-bytes-S20"] == logs["capture"]
+    (check,) = [c for c in fidelity["checks"] if c["name"] == "stream_bytes"]
+    assert (check["equal"], check["recorded"], check["replayed"]) == (True, 1, 1)
 
 
 def test_s20_a_recording_without_the_second_reply_is_not_faithful(corpus: Corpus) -> None:

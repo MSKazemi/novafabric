@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from novafabric.capture.hooks._stream_body import STREAM_BODY_EXT
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
     ChunkKinds,
@@ -19,6 +20,8 @@ BYTES_UNRECORDED = "unrecorded"
 BYTES_TOO_LONG = "too_long"
 #: The strings match, but some chunk or block was not served as it arrived.
 BYTES_OTHER_CHUNKS = "other_chunks"
+#: An Ollama or Bedrock stream that was not served as the recorded bytes.
+BYTES_OTHER_BYTES = "other_bytes"
 
 _Key = tuple[int, "int | None"]
 
@@ -27,6 +30,18 @@ def _streamed_at_capture(record: dict[str, Any], extensions: dict[str, Any]) -> 
     return isinstance(record.get("nova.streaming"), dict) or bool(
         extensions.get("io.novafabric.streaming")
     )
+
+
+def body_outcome(record: dict[str, Any], served: dict[str, str] | None) -> str:
+    """``BYTES_*`` for a stream served as a body, from the signature of what was
+    *served* (``None`` when it has none)."""
+    extensions = record.get("extensions")
+    recorded = extensions.get(STREAM_BODY_EXT) if isinstance(extensions, dict) else None
+    if not isinstance(recorded, dict):
+        return BYTES_UNRECORDED
+    if served is None or recorded.get("sha256") != served["sha256"]:
+        return BYTES_OTHER_BYTES
+    return BYTES_EXACT
 
 
 class StreamPlan:

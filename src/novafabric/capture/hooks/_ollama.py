@@ -33,6 +33,7 @@ from urllib.parse import urlparse
 
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, attach_stream_info
+from novafabric.capture.hooks._stream_body import STREAM_BODY_EXT, BodySignature
 from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     parse_tool_arguments,
@@ -58,6 +59,9 @@ OLLAMA_THINKING_EXT = "io.novafabric.ollama.thinking"
 #: :data:`MAX_CHUNK_MAP` objects (replay then serves the text in one chunk).
 OLLAMA_CHUNKS_EXT = "io.novafabric.ollama.chunks"
 MAX_CHUNK_MAP = 10_000
+#: Most field names of one object, and their length, kept for replay's line layout.
+_MAX_LAYOUT_KEYS = 32
+_MAX_LAYOUT_TEXT = 64
 #: Reverse-DNS extension key: why a response body was not recorded.
 RESPONSE_NOT_RECORDED_EXT = "io.novafabric.response_not_recorded"
 
@@ -204,6 +208,11 @@ class OllamaAccumulator:
         self.objects = 0
         #: ``OLLAMA_CHUNKS_EXT`` entries; ``None`` once past ``MAX_CHUNK_MAP``.
         self.chunks: list[list[int]] | None = []
+        #: What the body's bytes were: fed by the hook as they arrive.
+        self.signature = BodySignature()
+        #: Each object's ``created_at``; ``None`` once one is unusable or past the map.
+        self.created_at: list[str] | None = []
+        self.first_keys: list[str] = []
 
     @property
     def done(self) -> bool:
@@ -236,6 +245,15 @@ class OllamaAccumulator:
             text, thinking = _str(obj.get("response")), _str(obj.get("thinking"))
         self.content.append(text)
         self.thinking.append(thinking)
+        if self.objects == 1:
+            self.first_keys = _key_names(obj)
+        stamp = obj.get("created_at")
+        if self.created_at is not None:
+            if (isinstance(stamp, str) and len(stamp) <= _MAX_LAYOUT_TEXT
+                    and len(self.created_at) < MAX_CHUNK_MAP):
+                self.created_at.append(stamp)
+            else:
+                self.created_at = None
         if self.chunks is not None:
             if len(self.chunks) >= MAX_CHUNK_MAP:
                 self.chunks = None
@@ -247,6 +265,21 @@ class OllamaAccumulator:
     def response(self) -> OllamaAccumulator:
         """For :class:`~novafabric.capture.hooks._sdk_streams._StreamState`."""
         return self
+
+
+def _key_names(obj: dict[str, Any]) -> list[str]:
+    """The field names of *obj* in order, bounded."""
+    return [k for k in list(obj)[:_MAX_LAYOUT_KEYS] if len(k) <= _MAX_LAYOUT_TEXT]
+
+
+def _body_layout(acc: OllamaAccumulator) -> dict[str, Any]:
+    """``STREAM_BODY_EXT``: the signature, and the field order and timestamps replay
+    needs to write the same lines. No signature when the body cannot be rebuilt."""
+    layout: dict[str, Any] = dict(acc.signature.value() or {})
+    layout["keys"] = _key_names(acc.final) if acc.final is not None else acc.first_keys
+    if acc.created_at:
+        layout["created_at"] = acc.created_at
+    return layout
 
 
 def _call_name(call: Any) -> str | None:
@@ -349,6 +382,7 @@ def apply_response(
     if streamed:
         done = final is not None if complete is None else complete
         attach_stream_info(record, (chunk_count, first_ms, done))
+        extensions[STREAM_BODY_EXT] = _body_layout(acc)
         if acc.chunks:
             extensions[OLLAMA_CHUNKS_EXT] = acc.chunks
     if acc.error is not None:

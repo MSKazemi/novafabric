@@ -498,7 +498,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         streaming=(
             "served as NDJSON in the recorded chunks, ending with the `done` object; "
-            "without it when the capture never received one"
+            "without it when the capture never received one; `stream_bytes` says whether "
+            "byte for byte"
         ),
         asynchronous="served",
         status="experimental",
@@ -550,7 +551,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         streaming=(
             "`ConverseStream`: the recorded events re-encoded as an AWS event stream; an "
-            "abandoned stream is flagged `stream_complete: false` and served as delivered"
+            "abandoned stream is flagged `stream_complete: false` and served as delivered; "
+            "`stream_bytes` says whether byte for byte (not for AWS's padded events)"
         ),
         asynchronous="— (boto3 is sync; aiobotocore over aiohttp is not served)",
         status="experimental",

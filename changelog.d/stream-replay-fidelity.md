@@ -11,3 +11,6 @@ section: Fixed
   A chunk or block without such a string is compared too, by field and type name: one that
   replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
   an extra delta field such as `refusal`) reads `not_compared`, never `faithful`.
+  Ollama and Bedrock streams are compared as bytes, through a digest that holds no content:
+  one replay cannot rebuild byte for byte reads `not_compared`. That includes AWS's own
+  `ConverseStream` answers, whose events carry random padding capture does not keep.

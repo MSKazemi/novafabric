@@ -109,6 +109,7 @@ from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
 from novafabric.replay._stream_bytes import (
     BYTES_DIFFER,
     BYTES_EXACT,
+    BYTES_OTHER_BYTES,
     BYTES_OTHER_CHUNKS,
     BYTES_TOO_LONG,
     BYTES_UNRECORDED,
@@ -1165,6 +1166,7 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
     unrecorded = outcomes.count(BYTES_UNRECORDED)
     too_long = outcomes.count(BYTES_TOO_LONG)
     other_chunks = outcomes.count(BYTES_OTHER_CHUNKS)
+    other_bytes = outcomes.count(BYTES_OTHER_BYTES)
     notes = []
     if differing:
         notes.append(
@@ -1187,7 +1189,13 @@ def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
             "stream held chunks or blocks replay does not serve as they arrived (for "
             "example thinking, signature or citation blocks, or an extra delta field)"
         )
-    uncompared = unrecorded or too_long or other_chunks
+    if other_bytes:
+        notes.append(
+            f"{other_bytes} served Ollama or Bedrock stream(s) could not be rebuilt byte for "
+            "byte from what was recorded (for example a field replay does not serve, or "
+            "Bedrock's random padding), so re-recording may not help"
+        )
+    uncompared = unrecorded or too_long or other_chunks or other_bytes
     equal = False if differing else None if uncompared else True
     return FidelityCheck(
         "stream_bytes", equal, len(outcomes), outcomes.count(BYTES_EXACT),

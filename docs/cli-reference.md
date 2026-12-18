@@ -1694,8 +1694,9 @@ piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses 
 Anthropic Messages): a difference makes the verdict `diverged`. A chunk or block that
 replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
 an extra delta field) makes it `not_compared`. Not checked: the values of other fields
-of a chunk (ids, timestamps, usage counts); and Ollama and Bedrock streams (boundaries
-are kept where capture recorded them, the bytes are encoded again).
+of a chunk (ids, timestamps, usage counts). Ollama and Bedrock streams are compared as
+bytes: one replay cannot rebuild byte for byte is `not_compared`, which is the case for
+AWS's own `ConverseStream` answers (random padding in every event).
 A capsule captured by an earlier version did not record the pieces, so replaying a
 streamed call from it reads `not_compared` (`--require-faithful` exits `4`); capture the
 run again to compare it. A stream of more than 20000 fragments (one fragment is one
