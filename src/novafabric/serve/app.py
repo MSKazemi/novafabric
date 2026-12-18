@@ -42,6 +42,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, FailFast
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleLinkError,
@@ -1085,6 +1086,10 @@ def create_app(
         else:
             detail = "a capsule file is not a regular file (a FIFO, socket or device); refused"
         return JSONResponse(status_code=422, content={"detail": detail})
+
+    @app.exception_handler(YamlLimitError)
+    async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
 
     # ---------- middleware ----------
 
@@ -4603,7 +4608,8 @@ def create_app(
         import json as _json
 
         import jsonschema  # type: ignore[import-untyped]
-        import yaml as _yaml
+
+        from novafabric import _bounded_yaml  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
 
@@ -4632,7 +4638,7 @@ def create_app(
                 if filename.endswith(".json"):
                     data = _json.loads(text)
                 else:
-                    data = _yaml.safe_load(text)
+                    data = _bounded_yaml.safe_load(text)
                 jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
             except jsonschema.ValidationError as exc:
                 errors.append(f"{filename}: {exc.message}")
@@ -5418,8 +5424,12 @@ def create_app(
         )
         import yaml as _yaml
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
         try:
-            manifest: Any = _yaml.safe_load(manifest_text or "")
+            manifest: Any = _bounded_yaml.safe_load(manifest_text or "")
+        except _bounded_yaml.YamlLimitError:
+            raise
         except (_yaml.YAMLError, ValueError, RecursionError):  # ValueError: bad date
             manifest = None
         if not isinstance(manifest, dict):
@@ -9621,8 +9631,8 @@ def create_app(
     @app.get("/api/governance/vocabularies", dependencies=[Depends(verify_token)])
     async def governance_vocabularies_endpoint() -> dict[str, Any]:
         """List vocabulary versions — nova classify list-vocabularies."""
-        import yaml as _yaml  # noqa: PLC0415
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
         from novafabric.governance.classifier import (  # noqa: PLC0415
             _DEFAULT_VOCAB_DIR,
         )
@@ -9634,7 +9644,7 @@ def create_app(
                     continue
                 for vocab_file in sorted(framework_dir.glob("*.yaml")):
                     try:
-                        meta = _yaml.safe_load(vocab_file.read_text())
+                        meta = _bounded_yaml.safe_load(vocab_file.read_text())
                         version = meta.get("version", "?")
                         reference = meta.get("reference", meta.get("regulation", ""))
                     except Exception:  # noqa: BLE001
@@ -10037,9 +10047,10 @@ def create_app(
                     continue
                 run_id = cap_dir.name
                 try:
-                    import yaml as _yaml
 
-                    manifest = _yaml.safe_load(
+                    from novafabric import _bounded_yaml  # noqa: PLC0415
+
+                    manifest = _bounded_yaml.safe_load(
                         read_capsule_text(cap_dir, "capsule.yaml", operation="nova serve")
                     )
                     status = "success" if manifest.get("exit_code", 1) == 0 else "failed"

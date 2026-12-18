@@ -33,6 +33,7 @@ import yaml
 from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import BaseModel
 
+from novafabric import _bounded_yaml
 from novafabric.query import (
     QueryExecutionError,
     QueryIndexError,
@@ -70,7 +71,7 @@ def _parse_query_document(text: str) -> dict[str, Any]:
         obj = json.loads(stripped)
     except json.JSONDecodeError:
         try:
-            obj = yaml.safe_load(stripped)
+            obj = _bounded_yaml.safe_load(stripped)
         except yaml.YAMLError as exc:
             raise QueryParseError(f"'q' is not valid JSON/YAML: {exc}") from exc
     if not isinstance(obj, dict):
