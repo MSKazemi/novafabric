@@ -445,6 +445,12 @@ creates the GitHub Release from `docs/releases/<tag>.md`. Write that file **befo
 tagging — its first H1 becomes the release title and the rest the body; the tag run
 fails if the file is missing.
 
+The same job attaches the offline browser verifier from the tagged commit:
+`bundle-verifier.html` and `bundle-verifier.html.sha256` (`<hex>  bundle-verifier.html`, checked
+with `sha256sum -c`), never replacing an asset already there. **Planned for v0.114.0**: no release
+carries them yet, and the hash file is not signed
+([browser verifier](browser-verifier/README.md#get-the-page-and-check-it)).
+
 ## 9. After publication: the release check (experimental)
 
 `.github/workflows/verify-release.yml` checks a release after its channels are published, from a
