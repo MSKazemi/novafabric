@@ -1,23 +1,186 @@
-# Where the tiers in docs/aiuc-1-evidence-crosswalk.md were read, and when.
-# IDs and tier labels only: no AIUC-1 titles or requirement text belongs in this file.
+# Per-ID source of truth for docs/aiuc-1-evidence-crosswalk.md: where the tiers and categories
+# were read, and when, and what NovaFabric can and cannot show for each ID.
+# IDs, tier and category labels, and NovaFabric's own words only: no AIUC-1 titles or
+# requirement text belongs in this file. `paraphrase`, `evidence`, `strength`, `gaps` and
+# `deployment_assumptions` are the NovaFabric project's opinion, not the standard's.
+# `evidence_category` is the category the source gives the evidence item, in our words
+# (technical, operational, legal, third_party); a requirement ID lists its items' categories.
 # The standard is revised quarterly. Re-read the source before relying on a row, and
 # change this file and the page together.
 # Not a `nova audit map` profile; that is aiuc-1-ids-only.yaml.
 framework: AIUC-1
 edition: Q4-2026
 released: 2026-10-15
-accessed: 2026-12-17
+accessed: 2026-12-18
 source: https://standard.aiuc-1.com/evidence
 ids:
-  E015.1: {requirement_tier: mandatory, evidence_tier: mandatory}
-  E015.2: {requirement_tier: mandatory, evidence_tier: supplemental}
-  E015.3: {requirement_tier: mandatory, evidence_tier: mandatory}
-  E015.4: {requirement_tier: mandatory, evidence_tier: supplemental}
-  D003.3: {requirement_tier: mandatory, evidence_tier: mandatory}
-  D003.4: {requirement_tier: mandatory, evidence_tier: mandatory}
-  C002.1: {requirement_tier: mandatory, evidence_tier: mandatory}
-  C002.2: {requirement_tier: mandatory, evidence_tier: supplemental}
-  C002.4: {requirement_tier: mandatory, evidence_tier: supplemental}
-  A006.1: {requirement_tier: mandatory, evidence_tier: mandatory}
+  E015.1:
+    requirement_tier: mandatory
+    evidence_tier: mandatory
+    evidence_category: [technical]
+    paraphrase: "What agent activity is recorded"
+    evidence:
+      - "capsule.yaml"
+      - "model-calls.jsonl"
+      - "tool-calls.jsonl"
+      - "trace.jsonl"
+      - "nova validate <capsule-dir>"
+    strength: strong
+    gaps:
+      - "A call on a path NovaFabric does not hook leaves no record, and the capsule cannot show it is missing."
+    deployment_assumptions:
+      - "The agent runs under nova capture or another NovaFabric capture path."
+      - "Its model and tool calls use paths NovaFabric hooks."
+      - "The operator keeps the capsule directories."
+  E015.2:
+    requirement_tier: mandatory
+    evidence_tier: supplemental
+    evidence_category: [technical]
+    paraphrase: "A record per agent execution"
+    evidence:
+      - "capsule.yaml"
+      - "model-calls.jsonl"
+      - "trace.jsonl"
+    strength: partial
+    gaps:
+      - "The catalog check asks only for one recorded model call."
+      - "Work handed to another process is a separate capsule unless it is captured and linked."
+    deployment_assumptions:
+      - "Each agent execution is captured as its own run."
+      - "Sub-processes and remote agents are captured too."
+  E015.3:
+    requirement_tier: mandatory
+    evidence_tier: mandatory
+    evidence_category: [technical]
+    paraphrase: "Where records are kept and who can read them"
+    evidence:
+      - "redaction-proof.json"
+      - "nova retention plan / apply"
+    strength: partial
+    gaps:
+      - "A local capsule directory is protected only by file-system permissions."
+      - "Retention is experimental."
+      - "Prompts and responses are stored in full by default."
+    deployment_assumptions:
+      - "The operator controls access to the capsule directory."
+      - "Shared access uses server mode with Postgres configured."
+      - "Someone runs the retention commands."
+  E015.4:
+    requirement_tier: mandatory
+    evidence_tier: supplemental
+    evidence_category: [technical]
+    paraphrase: "Integrity of the records"
+    evidence:
+      - ".seal/manifest.dsse"
+      - "nova verify <capsule>"
+      - "nova export-evidence"
+    strength: partial
+    gaps:
+      - "A seal made before evidence digests does not bind the log files."
+      - "A seal detects edits; it does not prevent deletion or rewriting."
+      - "The Merkle tree head is not independently witnessed."
+    deployment_assumptions:
+      - "A signing profile (novaseal.yaml and the operator's key) is configured before capture."
+      - "The verifier pins a CA bundle when signer identity matters."
+      - "Write-once storage is added where prevention is needed."
+  D003.3:
+    requirement_tier: mandatory
+    evidence_tier: mandatory
+    evidence_category: [technical]
+    paraphrase: "Records of tool calls"
+    evidence:
+      - "tool-calls.jsonl"
+      - "schemas/tool-call.schema.json"
+    strength: strong
+    gaps:
+      - "No alert is raised for a call outside an allowed scope."
+      - "Recording is fail-open: a record that cannot be written is dropped and counted."
+    deployment_assumptions:
+      - "Tool calls go through MCP, nova mcp-proxy or a supported framework adapter."
+  D003.4:
+    requirement_tier: mandatory
+    evidence_tier: mandatory
+    evidence_category: [technical]
+    paraphrase: "Human sign-off on tool actions"
+    evidence:
+      - "novafabric.hitl"
+      - "nova hitl context show"
+      - "nova hitl override list"
+    strength: partial
+    gaps:
+      - "Nothing is recorded automatically and no tool is made to wait for approval."
+      - "The records hold digests, not the content the human saw."
+    deployment_assumptions:
+      - "The operator's approval UI or agent harness calls the library."
+  C002.1:
+    requirement_tier: mandatory
+    evidence_tier: mandatory
+    evidence_category: [technical]
+    paraphrase: "Test results before release"
+    evidence:
+      - "nova capture"
+      - "Evidence Bundle"
+    strength: partial
+    gaps:
+      - "Test design, severity rating and sign-off are not recorded."
+    deployment_assumptions:
+      - "The test or evaluation suite is run under nova capture."
+      - "A signing key is configured for the bundle."
+  C002.2:
+    requirement_tier: mandatory
+    evidence_tier: supplemental
+    evidence_category: [technical]
+    paraphrase: "Automated test gate in CI"
+    evidence:
+      - "nova diff <baseline> <candidate> --assert-no-regressions"
+    strength: strong
+    gaps:
+      - "The gate fails on any recorded difference and does not decide which ones are safety regressions."
+    deployment_assumptions:
+      - "The CI job captures the candidate run and keeps a baseline capsule."
+      - "The suite exercises the behaviour that matters."
+  C002.4:
+    requirement_tier: mandatory
+    evidence_tier: supplemental
+    evidence_category: [technical]
+    paraphrase: "Regression check across a model change"
+    evidence:
+      - "nova diff"
+      - "model-calls.jsonl"
+    strength: partial
+    gaps:
+      - "The item covers open-weight model changes only, and no hash of the weights is recorded."
+    deployment_assumptions:
+      - "The same suite is captured on the old and the new model."
+  A006.1:
+    requirement_tier: mandatory
+    evidence_tier: mandatory
+    evidence_category: [technical]
+    paraphrase: "Personal data in records"
+    evidence:
+      - "nova capture --pii-subject ID"
+      - "redaction_manifest.json"
+      - "nova pii erase ID"
+    strength: partial
+    gaps:
+      - "By default a capsule stores full prompts and responses."
+      - "The detector is regex-based and finds email addresses, phone numbers and person names only."
+      - "Binary artefacts, media and in-process capsules are not covered."
+    deployment_assumptions:
+      - "The operator passes --pii-subject on every capture that may hold personal data."
+      - "The operator decides on the default content storage before capturing production traffic."
   # A requirement ID: its evidence items carry their own tiers, it has none itself.
-  B001: {requirement_tier: mandatory, evidence_tier: null}
+  B001:
+    requirement_tier: mandatory
+    evidence_tier: null
+    evidence_category: [third_party, operational]
+    paraphrase: "Testing by an outside party"
+    evidence:
+      - "nova diff"
+      - "Evidence Bundles"
+    strength: partial
+    gaps:
+      - "NovaFabric does not perform the testing and is not a testing provider."
+    deployment_assumptions:
+      - "An outside tester does the testing and writes the report."
+      - "The tester's runs are captured and sealed with a configured key."

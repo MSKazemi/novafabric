@@ -6,6 +6,10 @@
 > ([below](#signed-manifest-on-the-github-release-experimental)). v0.109.0 is the first release
 > that carries one. For a release without one, check it with
 > [Operator playbook §2](ops/playbook.md#2-check-the-release-artifacts-before-you-install-them).
+>
+> Manifest format versions 1 and 2 are stable. A field is added or changes meaning only with a
+> new `format_version`; `verify` reads every earlier version, and an older verifier refuses a
+> newer one (exit 3). The scripts and the release check remain experimental.
 
 ## What it is
 

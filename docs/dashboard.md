@@ -23,11 +23,32 @@ The panel's first paragraph depends on what the request returned:
 
 The limit is 30 seconds for the health check the Admin tab's `nova doctor` button and the Ops tab's diagnostics, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A failed check or request always takes precedence over a missing optional extra, and a server that does not report extras is treated as unknown, never as missing. On the Admin tab the panel takes keyboard focus when it appears, and **Escape** returns focus to the `nova doctor` button.
 
-The panel offers two **copy-only** commands: `nova doctor` to inspect the local installation and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
+The panel offers two **copy-only** commands: `nova doctor` (run without a flag it runs no check and only prints a hint naming the `--check-*` flags, so add one, for example `nova doctor --check-extras`) and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
 The support bundle uses an allowlisted, redacted file set, but **inspect its contents (including optional logs) before choosing to share it**. The dashboard never shares it automatically. A support bundle is troubleshooting material, not a Run Capsule, Evidence Bundle, verification result, or guarantee that every possible secret has been removed.
 
 This guidance works locally and needs no additional server endpoint, cloud account or telemetry. Connectivity, authentication and failure states are still determined by the existing server and session checks.
+
+### What each support surface reads and does *(checked against the source, 2026-12-18)*
+
+| Surface | When it asks the server | What it holds | What it can do |
+|---|---|---|---|
+| Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel. It runs no health check |
+| Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
+| Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open | the same, plus a separate **Flush JWKS cache** action |
+| "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
+| Command registry | never for these two commands | nothing | `nova doctor` is listed with the Ops tab as its panel; `nova support-bundle` is **CLI-only** |
+| CLI `nova doctor` | does not contact the dashboard server | nothing | runs only the checks you name with `--check-*` flags ([CLI reference](cli-reference.md#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server---check-cves)) |
+| CLI `nova support-bundle` *(experimental)* | does not contact the dashboard server | writes one local `.tar.gz` | allowlisted, redacted files; its `doctor.json` is the storage report of `nova doctor --check-storage`, not the dashboard's list of checks |
+
+No health result is written to browser storage, and there is no shared health-check store: the
+two panels that show checks each keep their own copy, and the only shared copy is the list of
+extras. **The dashboard's checks are not the CLI's.** `GET /api/doctor` runs its own list
+(capsule directory, registry database, lineage store, OPA binary, seal log, knowledge-graph store,
+Python version, tenancy posture, an informational GDPR/WORM setting), so a green panel says
+nothing about a `nova doctor --check-*` result, and the reverse. The route is a `GET` with the
+`read` scope, but it opens the registry and lineage databases and can create them when they do
+not exist yet.
 
 ## First-run guide and capture-command builder (experimental)
 
@@ -539,6 +560,18 @@ integrity (no workload tampering recorded) and no links or special files. Each r
   | **Failed** | the check ran and failed; `nova verify` exits 1 |
   | **Not established** | the check did not run, the server did not report it, or it rests on nothing the verifier trusts: a self-asserted signer (no CA bundle), no timestamp token (the *timestamp token* row: the capsule claims no time), an unanchored timestamp, no sealer log, a seal made before `evidence_digests`, a binding or capture-record check whose signature did not verify (the payload it compares with is not shown to be the signed one), an unsealed capsule |
   | **Not applicable** | the row has nothing to judge — used only for *trusted time* when there is no timestamp token (the token row itself reads not established), and for the sealer's log when inclusion failed before any log was consulted |
+
+  These four are the only row statuses *(works today)*. Other wording you may expect maps onto
+  them like this; the dashboard does not show the words in the left column:
+
+  | If you are looking for | The Trust Center shows |
+  |---|---|
+  | *Verified* | **Passed** on a row. A verified signature does not make the signer row pass |
+  | *Invalid* | **Failed** |
+  | *Unknown* (the server did not say) | **Not established**, with the reason |
+  | *Not configured* (no CA bundle, no TSA trust anchor, no sealer's log) | **Not established**, with the reason naming what is missing |
+  | *Partial* | no row is partial: the verdict above the list reads **Partially established** |
+  | *Not supported* | no such status. A field an older server does not send reads **Not established**. **Not applicable** is different: there is nothing to judge |
 
 - the **reason**, **what it looked at** (capsule files such as `.seal/manifest.dsse`,
   `.seal/manifest.dsse.tsr`, `.seal/log-entry.json`, the signed `evidence_digests`, the

@@ -189,7 +189,7 @@ implemented versus design intent.
 ## Releases
 
 - [Release process](release-process.md) — how a release is cut (quality gates, version bump, tag)
-- [Release manifest](release-manifest.md) — **experimental**, in releases since v0.110.0: an offline script that lists every release artifact with its size and SHA-256 and checks a download against it
+- [Release manifest](release-manifest.md) — format versions 1 and 2 are stable; the scripts and the release check are **experimental**. In releases since v0.110.0: an offline script that lists every release artifact with its size and SHA-256 and checks a download against it
 - [CI workflows](ci.md) — every GitHub Actions workflow: trigger, jobs, what it gates, timeouts, permissions, and open findings
 - [Support policy](support-policy.md) — which versions get fixes, for how long, and what an upgrade promises
 - [Performance SLO catalog](slo.md) — every published performance number, labelled `gated` / `measured` / `target` (generated)

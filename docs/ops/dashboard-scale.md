@@ -161,6 +161,36 @@ the picker; type or paste its id.
 `tests/e2e/diff-scale.spec.ts` runs in the Chromium gate at 10,000 calls, with few and with every
 pair changed. It fails on mounted elements and on keyboard reach, never on timings.
 
+## Browser fixture and variants not run
+
+**Status:** experimental (the browser gate); the table of variants is current as of 2026-12-18.
+
+The browser numbers come from a synthetic, public-safe population built in
+`ui/dashboard/tests/e2e/fixtures/scale.ts` and served by Playwright route interception (no
+`nova serve`): a reported total of 100,000 runs, one capsule with 5,000 events and a lineage
+store of 10,000 nodes. The browser is the Chromium that the locked `@playwright/test` version
+installs. The measured values, and the machines and dates they were measured on, are recorded in
+`ui/dashboard/browser-budget.json`. To repeat it, from `ui/dashboard/`:
+
+```bash
+npm ci && npm run build
+npx playwright install chromium
+npm run test:browser-gates
+```
+
+A variant marked **NOT_RUN** has no result. It is not a pass.
+
+| Variant | State |
+|---|---|
+| 30 minutes of continuous scrolling, searching and rapid filter changes | **NOT_RUN**. The gate's longest repetition is twelve Runs → Registry → Runs switches (and the same for Lineage) |
+| 1,000,000 synthetic runs, server or browser | **NOT_RUN** |
+| 100,000 rows held by the Runs list | Not reachable: the list stops at 500 rows. The 100,000 is the total the mocked server reports |
+| Latency, interaction or memory against a real `nova serve` | **NOT_RUN** in the browser. `tests/live/` checks that views work, not how fast. The in-process gate above times the server alone |
+| INP, long tasks, frame rate, network bytes | **NOT_RUN** as gates. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
+| A lineage or topology graph of 100,000 nodes | **NOT_RUN** |
+| Budgets measured at 768 px and 1024 px | **NOT_RUN**. Those widths are checked against the 1440 px and 390 px budgets |
+| Browsers other than Chromium | **NOT_RUN** |
+
 ## What the gate does NOT cover (honest limits)
 
 - **Network + browser rendering** — TestClient is in-process; wire latency and

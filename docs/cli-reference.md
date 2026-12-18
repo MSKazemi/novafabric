@@ -3780,6 +3780,8 @@ Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` e
 
 SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. They are listed in `not_assessed` (JSON), on the `Not assessed:` line of the text report, and on the `Overall:` line itself: a PASS with gaps reads `PASS for 7 of 10 checks; not assessed: LLM01, LLM08, LLM09`. Because LLM01, LLM08 and LLM09 never pass, every report has at least those gaps unless one of them fails or warns.
 
+**A static assessment.** `nova assure` reads the files of one finished run. It runs no detector, sends no attack, does not step in while the agent runs and measures no detector's effectiveness, so no verdict says that an attack was prevented. A **runtime** OWASP LLM Top 10 crosswalk, which would gather a run's recorded safety objects under each category with the detector and input span they came from (requirement NF-135, ADR-0145), is **future design**: it is not implemented and has no target version.
+
 **LLM01 records.** A record states what a detector reported and what the guardrail did with the attempt (ADR-0145). The result names that detector; it does not say the detector was right or that the attack worked. A blocked or rewritten attempt, a `benign` jailbreak verdict, a record with no disposition and no record at all are SKIP: none of them shows that no attack got through.
 
 **No PASS without usable evidence.** A check that cannot use what it reads does not pass:
@@ -8849,7 +8851,7 @@ rather than only a fingerprint. ADR-0252 stopped writing the secret, but could n
 records already on disk, so an upgraded install can be correct for new tokens and still hold
 old ones in the clear.
 
-**This one report also prints during any `nova doctor` run**, not only with its flag — an
+**This one report also prints during any `nova doctor` run that has a `--check-*` flag**, not only with `--check-tokens` — an
 operator who does not already know such records exist is exactly the operator who will not
 think to ask about them. Only the explicit `--check-tokens` makes it affect the exit code
 (**1** when any are found, or when the token store cannot be read), so no existing invocation
