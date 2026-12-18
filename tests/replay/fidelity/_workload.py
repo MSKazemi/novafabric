@@ -351,6 +351,68 @@ def _model_stream(out: dict) -> None:
     out["model_stream"] = answers
 
 
+def _stream_helper(out: dict) -> None:
+    """Two calls through ``chat.completions.stream()`` to the harness's loopback server.
+
+    The output holds what a consumer folds each stream into. How the stream looked on the
+    way (delta count, raw argument string) goes to a side log: replay is not expected to
+    keep it, and it must not be part of the outcome.
+    """
+    import openai
+
+    base_url = os.environ["FIDELITY_OPENAI_URL"]
+    client = openai.OpenAI(api_key="sk-test-not-a-key", base_url=base_url, max_retries=0)
+    calls = []
+    for i, prompt in enumerate(("q1", "q2")):
+        if _live_requested(i):
+            answer = _force_live_stream(base_url, prompt)
+            calls.append({"deltas": answer, "content": answer})
+            continue
+        deltas: list[str] = []
+        with client.chat.completions.stream(
+            model="gpt-fidelity", messages=[{"role": "user", "content": prompt}]
+        ) as stream:
+            for event in stream:
+                if event.type == "content.delta":
+                    deltas.append(event.delta)
+            choice = stream.get_final_completion().choices[0]
+        refs = choice.message.tool_calls or []
+        _append("FIDELITY_STREAM_LOG", json.dumps(
+            {"deltas": len(deltas), "arguments": [r.function.arguments for r in refs]}
+        ))
+        calls.append(
+            {
+                "deltas": "".join(deltas),
+                "content": choice.message.content,
+                "finish_reason": choice.finish_reason,
+                "tool_calls": [
+                    {
+                        "id": r.id,
+                        "name": r.function.name,
+                        "arguments": json.loads(r.function.arguments),
+                    }
+                    for r in refs
+                ],
+            }
+        )
+    out["stream_helper"] = calls
+
+
+def _force_live_stream(base_url: str, prompt: str) -> str:
+    """One request to the server around the SDK, on a socket replay does not serve."""
+    import http.client
+    from urllib.parse import urlsplit
+
+    url = urlsplit(base_url)
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+    body = json.dumps({"messages": [{"role": "user", "content": prompt}]})
+    conn.request("POST", f"{url.path}/chat/completions", body)
+    text = conn.getresponse().read().decode()
+    conn.close()
+    events = [e for e in text.split("\n\n") if e.startswith("data: {")]
+    return "".join(json.loads(e[6:])["choices"][0]["delta"].get("content", "") for e in events)
+
+
 def _model_responses(out: dict) -> None:
     import openai
 
@@ -498,6 +560,8 @@ def main() -> int:
             _model_stream(out)
         elif step == "model_responses":
             _model_responses(out)
+        elif step == "stream_helper":
+            _stream_helper(out)
         elif step == "tool":
             out["tool"] = lookup(21)
         elif step == "net":

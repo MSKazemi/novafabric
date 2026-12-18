@@ -175,7 +175,7 @@ class MixedProvenanceError(ValueError):
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _TOP_FILE = re.compile(
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|stream-log)\.[A-Za-z0-9._:-]+"
 )
 #: Directory name -> the file names kept from each run directory beneath it.
 _RUN_FILES = {
@@ -186,7 +186,7 @@ _RUN_FILES = {
 #: The only shape a manifest path may have: <scenario>/<file> or <scenario>/<dir>/<run>/<file>.
 _EVIDENCE = re.compile(
     rf"{_SEG}/(?:"
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|stream-log)\.[A-Za-z0-9._:-]+"
     rf"|runs(?:-mutated)?/{_SEG}/(?:model-calls\.jsonl|tool-calls\.jsonl|replayability\.json)"
     rf"|replays/{_SEG}/replay_result\.yaml"
     r")"

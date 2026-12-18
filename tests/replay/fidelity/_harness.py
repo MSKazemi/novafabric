@@ -94,6 +94,7 @@ STEP_KINDS: dict[str, str] = {
     "model_async": "model",
     "model_stream": "model",
     "model_responses": "model",
+    "stream_helper": "model",
     "ollama": "model",
     "ollama_embed": "model",
     "anthropic": "model",
@@ -177,6 +178,32 @@ S16_RECORDED_OUTPUT: dict[str, Any] = {
 S16_RECORDED_OUTPUT_DIGEST = "35584eb321532b60a686c6a775baa5ddd9c4c97a6a56b7831d8e6b30d4bdef79"
 
 
+#: What an S17 run must write, registered in ``PREREGISTRATION-stream-helper.md`` before the
+#: scenario first ran. Deliberately not computed through the workload.
+S17_RECORDED_OUTPUT: dict[str, Any] = {
+    "stream_helper": [
+        {
+            "deltas": "capture-answer:q1",
+            "content": "capture-answer:q1",
+            "finish_reason": "tool_calls",
+            "tool_calls": [
+                {
+                    "id": "call_fid_1",
+                    "name": "get_weather",
+                    "arguments": {"city": "Paris", "days": 2},
+                }
+            ],
+        },
+        {
+            "deltas": "capture-answer:q2",
+            "content": "capture-answer:q2",
+            "finish_reason": "stop",
+            "tool_calls": [],
+        },
+    ]
+}
+
+
 def app_sources_output_digest(values: dict[str, Any]) -> str:
     """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
     expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}
@@ -249,23 +276,13 @@ class FakeOllama:
                 super().setup()
 
             def do_POST(self) -> None:  # noqa: N802 -- http.server API
-                self.rfile.read(int(self.headers.get("content-length", 0)))
+                sent = self.rfile.read(int(self.headers.get("content-length", 0)))
                 owner.requests.hit()
                 capturing = owner.requests.phase.endswith(":capture")
                 prefix = "capture-answer" if capturing else CANARY
-                body = json.dumps(
-                    {
-                        "model": "fidelity-model",
-                        "created_at": "2026-01-01T00:00:00Z",
-                        "message": {"role": "assistant", "content": f"{prefix}:q1"},
-                        "done": True,
-                        "done_reason": "stop",
-                        "prompt_eval_count": 1,
-                        "eval_count": 1,
-                    }
-                ).encode()
+                content_type, body = owner.reply(sent, prefix)
                 self.send_response(200)
-                self.send_header("content-type", "application/json")
+                self.send_header("content-type", content_type)
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -278,6 +295,18 @@ class FakeOllama:
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._thread.start()
 
+    def reply(self, sent: bytes, prefix: str) -> tuple[str, bytes]:
+        body = {
+            "model": "fidelity-model",
+            "created_at": "2026-01-01T00:00:00Z",
+            "message": {"role": "assistant", "content": f"{prefix}:q1"},
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 1,
+            "eval_count": 1,
+        }
+        return "application/json", json.dumps(body).encode()
+
     def set_phase(self, phase: str) -> None:
         self.requests.phase = self.connections.phase = phase
 
@@ -285,6 +314,34 @@ class FakeOllama:
         self._srv.shutdown()
         self._srv.server_close()
         self._thread.join(timeout=2)
+
+
+class FakeOpenAI(FakeOllama):
+    """Loopback Chat Completions server that always streams (S17).
+
+    To the prompt ``q1``: text in three deltas, then one function call whose compact-JSON
+    argument string arrives in two. To any other prompt: the text only.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[str, bytes]:
+        prompt = json.loads(sent)["messages"][-1]["content"]
+        head, tail = prefix.split("-") if "-" in prefix else (prefix, "")
+        pieces = [f"{head}-", f"{tail}:", prompt]
+        deltas: list[dict[str, Any]] = [{"role": "assistant", "content": pieces[0]}]
+        deltas += [{"content": piece} for piece in pieces[1:]]
+        finish = "stop"
+        if prompt == "q1":
+            function = {"name": "get_weather", "arguments": '{"city":"Paris",'}
+            first = {"index": 0, "id": "call_fid_1", "type": "function", "function": function}
+            rest = {"index": 0, "function": {"arguments": '"days":2}'}}
+            deltas += [{"tool_calls": [first]}, {"tool_calls": [rest]}]
+            finish = "tool_calls"
+        choices = [{"index": 0, "delta": d, "finish_reason": None} for d in deltas]
+        choices.append({"index": 0, "delta": {}, "finish_reason": finish})
+        base = {"id": f"cmpl-{prompt}", "object": "chat.completion.chunk", "created": 0,
+                "model": "gpt-fidelity"}
+        events = "".join(f"data: {json.dumps({**base, 'choices': [c]})}\n\n" for c in choices)
+        return "text/event-stream", (events + "data: [DONE]\n\n").encode()
 
 
 # ── scenario definition and observations ─────────────────────────────────────
@@ -518,10 +575,12 @@ class Harness:
         self.root = root
         self.sink = TcpSink()
         self.ollama = FakeOllama()
+        self.openai = FakeOpenAI()
 
     def close(self) -> None:
         self.sink.close()
         self.ollama.close()
+        self.openai.close()
 
     # -- environment ----------------------------------------------------------
 
@@ -545,7 +604,9 @@ class Harness:
             "FIDELITY_STDLIB_DRAWS": str(base / f"draws.{phase}"),
             "FIDELITY_MCP_MESSAGES": str(base / f"mcp-messages.{phase}"),
             "FIDELITY_ANTHROPIC_LOG": str(base / f"anthropic-log.{phase}"),
+            "FIDELITY_STREAM_LOG": str(base / f"stream-log.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
+            "FIDELITY_OPENAI_URL": f"http://127.0.0.1:{self.openai.port}/v1",
             "AGENT_OUT": str(base / "work" / "out.json"),
             **extra,
         }
@@ -595,11 +656,13 @@ class Harness:
             output_digest=hashlib.sha256(raw).hexdigest() if raw is not None else None,
             output=json.loads(raw) if raw else None,
             model_hits=len(self._lines(base / f"model-hits.{phase}"))
-            + self.ollama.requests.count(f"{base.name}:{phase}"),
+            + self.ollama.requests.count(f"{base.name}:{phase}")
+            + self.openai.requests.count(f"{base.name}:{phase}"),
             canary_in_output=raw is not None and CANARY.encode() in raw,
             tool_bodies=len(self._lines(base / f"sentinel.{phase}")),
             connections=self.sink.counter.count(f"{base.name}:{phase}")
-            + self.ollama.connections.count(f"{base.name}:{phase}"),
+            + self.ollama.connections.count(f"{base.name}:{phase}")
+            + self.openai.connections.count(f"{base.name}:{phase}"),
             outside_writes=writes,
             wall_s=round(wall_s, 3),
         )
@@ -611,6 +674,7 @@ class Harness:
         before = self._snapshot(base / "outside")
         self.sink.counter.phase = tag
         self.ollama.set_phase(tag)
+        self.openai.set_phase(tag)
         try:
             with self._env(base, phase, extra):
                 t0 = time.monotonic()
@@ -619,6 +683,7 @@ class Harness:
         finally:
             self.sink.counter.phase = "idle"
             self.ollama.set_phase("idle")
+            self.openai.set_phase("idle")
         return self._observe(base, phase, before, wall), result
 
     # -- public API -----------------------------------------------------------
@@ -837,6 +902,14 @@ SCENARIOS: dict[str, Scenario] = {
             "Anthropic Messages, text + tool_use then text (stand-in SDK)",
             ("anthropic",),
             surface="anthropic.messages.create (sync, stand-in SDK)",
+        ),
+        # S17: two calls through the real SDK's chat.completions.stream() helper against a
+        # loopback server. Registered 2026-12-18, PREREGISTRATION-stream-helper.md.
+        Scenario(
+            "S17",
+            "OpenAI stream() helper, text + tool call then text",
+            ("stream_helper",),
+            surface="openai.chat.completions.stream() helper (sync)",
         ),
     )
 }
