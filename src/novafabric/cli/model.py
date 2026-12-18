@@ -61,6 +61,7 @@ def _printable(text: str) -> str:
 def _load_manifest(capsule: str) -> dict[str, Any]:
     import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
     try:
@@ -78,7 +79,7 @@ def _load_manifest(capsule: str) -> dict[str, Any]:
     if len(raw) > MAX_MANIFEST_BYTES:
         raise _fail(f"{_MANIFEST_NAME} exceeds the {MAX_MANIFEST_BYTES}-byte cap")
     try:
-        manifest = yaml.safe_load(raw.decode("utf-8"))
+        manifest = _bounded_yaml.safe_load(raw.decode("utf-8"))
     except (UnicodeDecodeError, yaml.YAMLError) as exc:
         raise _fail(f"could not parse {_MANIFEST_NAME}") from exc
     if not isinstance(manifest, dict):

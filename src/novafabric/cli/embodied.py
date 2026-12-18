@@ -54,6 +54,8 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
+
 embodied_app = typer.Typer(
     name="embodied",
     help=(
@@ -112,7 +114,7 @@ CapsuleOpt = Annotated[
 JsonOpt = Annotated[bool, typer.Option("--json", help="Emit machine-readable JSON.")]
 
 
-def _load_manifest(capsule: str) -> dict[str, Any]:
+def _load_manifest(capsule: str, json_out: bool = False) -> dict[str, Any]:
     """Return the parsed capsule manifest; exit ``2`` when it cannot be read."""
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
@@ -128,8 +130,18 @@ def _load_manifest(capsule: str) -> dict[str, Any]:
                 f"[red]{_MANIFEST_NAME} exceeds the {_MAX_MANIFEST_BYTES}-byte cap.[/red]"
             )
             raise typer.Exit(2)
-        manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        manifest = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
+        if json_out and isinstance(exc, _bounded_yaml.YamlLimitError):
+            _emit_json(
+                {
+                    "ok": False,
+                    "error": type(exc).__name__,
+                    "detail": str(exc),
+                    "boundary": _boundary(),
+                }
+            )
+            raise typer.Exit(2) from exc
         err_console.print(f"[red]Could not read {_MANIFEST_NAME}:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
     if not isinstance(manifest, dict):
@@ -144,14 +156,14 @@ def _embodied_of(manifest: dict[str, Any]) -> dict[str, Any] | None:
     return embodied if isinstance(embodied, dict) else None
 
 
-def _load_embodied(capsule: str) -> dict[str, Any] | None:
+def _load_embodied(capsule: str, json_out: bool = False) -> dict[str, Any] | None:
     """Return the raw ``facets.embodied`` mapping, or ``None`` when absent.
 
     Exits ``2`` when the capsule cannot be found or read. Raw rather than
     validated so each subcommand validates only the object it reports on: a
     defect in one embodied object must not hide the evidence in another.
     """
-    return _embodied_of(_load_manifest(capsule))
+    return _embodied_of(_load_manifest(capsule, json_out))
 
 
 def _boundary() -> str:
@@ -238,7 +250,7 @@ def odd_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
         RawPayloadRejectedError,
     )
 
-    embodied = _load_embodied(capsule)
+    embodied = _load_embodied(capsule, json_out)
     raw = None if embodied is None else embodied.get("odd")
     if raw is None:
         if json_out:
@@ -319,7 +331,7 @@ def trajectory_verify_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> Non
         walk_trajectory,
     )
 
-    embodied = _load_embodied(capsule)
+    embodied = _load_embodied(capsule, json_out)
     raw = None if embodied is None else embodied.get("trajectory")
     if raw is None:
         if json_out:
@@ -473,7 +485,7 @@ def sim2real_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
       nova embodied sim2real show --capsule ./capsules/run-01HX
       nova embodied sim2real show --capsule 01HXAY7M5JZ8R7K4P9DPBYK2WX --json
     """
-    embodied = _load_embodied(capsule)
+    embodied = _load_embodied(capsule, json_out)
     raw = None if embodied is None else embodied.get("sim2real")
     if raw is None:
         _not_recorded(
@@ -546,7 +558,7 @@ def sim2real_verify_cmd(
     """
     from novafabric.embodied import ArtifactReadError, digest_artifact_file, verify_sim2real
 
-    manifest = _load_manifest(capsule)
+    manifest = _load_manifest(capsule, json_out)
     embodied = _embodied_of(manifest)
     raw = None if embodied is None else embodied.get("sim2real")
     if raw is None:
@@ -628,7 +640,7 @@ def teleop_list_cmd(
     if direction is not None and direction not in ("autonomy_to_human", "human_to_autonomy"):
         err_console.print("[red]--direction must be autonomy_to_human or human_to_autonomy.[/red]")
         raise typer.Exit(2)
-    embodied = _load_embodied(capsule)
+    embodied = _load_embodied(capsule, json_out)
     raw = None if embodied is None else embodied.get("teleop")
     if raw is None:
         _not_recorded(json_out, "teleop handoff", "which is not a finding that no human took over.")
@@ -696,7 +708,7 @@ def timing_show_cmd(capsule: CapsuleOpt, json_out: JsonOpt = False) -> None:
     from novafabric.embodied import BoundaryPayloadError, ClockTiming, timing_findings
     from novafabric.embodied.timing import check_timing_sequence
 
-    embodied = _load_embodied(capsule)
+    embodied = _load_embodied(capsule, json_out)
     raw = None if embodied is None else embodied.get("timing")
     if raw is None:
         _not_recorded(json_out, "timing evidence", "clock offsets and latencies are unrecorded.")

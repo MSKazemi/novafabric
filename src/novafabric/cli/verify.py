@@ -684,8 +684,8 @@ def _manifest_run_id(capsule_dir: Path) -> str | None:
     ``claimed_run_id`` and the dashboard labels it unverified.
     """
     try:
-        import yaml  # noqa: PLC0415
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
         from novafabric._capsule_fs import read_capsule_text  # noqa: PLC0415
 
         # read_capsule_text follows no link and refuses special or oversized
@@ -694,7 +694,7 @@ def _manifest_run_id(capsule_dir: Path) -> str | None:
         text = read_capsule_text(
             capsule_dir, "capsule.yaml", operation="nova verify", max_bytes=1 << 20
         )
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
     except Exception:  # noqa: BLE001 — the alert must still fire without a run id
         return None
     run_id = data.get("run_id") if isinstance(data, dict) else None

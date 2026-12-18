@@ -10,10 +10,10 @@ from pathlib import Path
 from typing import Any
 
 import typer
-import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import (
     read_capsule_text_or_none,
@@ -282,7 +282,7 @@ def _parse_overrides(items: list[str]) -> dict[str, str]:
 
 def _run_id_for_capsule(capsule_dir: Path) -> str:
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
-    manifest = yaml.safe_load(
+    manifest = _bounded_yaml.safe_load(
         read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact") or ""
     )
     run_id = manifest.get("run_id") if isinstance(manifest, dict) else None

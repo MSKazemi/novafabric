@@ -1,10 +1,9 @@
 """``nova embodied`` exits 2 on a block it cannot walk for raw payloads (A70).
 
 An ``extra="allow"`` field holding a YAML self-alias (``loop: &a [*a]``) or
-nesting deeper than 64 levels used to end in a ``RecursionError`` traceback.
-Such a block was never fully checked, so the exit-code contract's answer is
-``2`` ("nothing could be checked"), not ``1`` (a defect finding) and never a
-traceback.
+nesting deeper than 64 levels cannot be checked, so the exit-code contract's answer
+is ``2`` ("nothing could be checked"), not ``1`` (a defect finding) and never a
+traceback. A self-alias is refused when the manifest is loaded.
 """
 
 from __future__ import annotations
@@ -120,7 +119,7 @@ def test_a_self_alias_under_json_exits_two_with_the_named_error(
     assert isinstance(result.exception, SystemExit)
     payload = json.loads(result.stdout)
     assert payload["ok"] is False
-    assert payload["error"] == "BoundaryPayloadError"
+    assert payload["error"] == "YamlLimitError"
 
 
 def test_nesting_past_the_limit_exits_two(tmp_path: Path) -> None:
