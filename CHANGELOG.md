@@ -21,15 +21,6 @@ longer forwards the submitting shell's environment (ADR-0270).
   and group events are not touched. This cannot recover a delete whose audit event is not in the registry:
   revoke those subjects' API keys and offline tokens by hand.
 
-- **`nova eval import-inspect` passes imported Inspect values through the secret scanner.**
-  Every copied string, scorer name and header value is masked with the capsule secret scanner's rule
-  pack. Free-text blocks (run configuration such as `task_args` and `model_args`, a sample's `error`,
-  `files` and `setup`) are named in `omitted` and not copied; a sample with an `error` is kept visible as
-  `errored`; a categorical score value over 64 characters becomes `omitted` instead of a score. A short
-  allow-list of structured fields (`revision`, `packages`, `config`, `model_usage`, `role_usage`, `limit`)
-  is still copied. Experimental; see `docs/cli-reference.md`. Tests:
-  `tests/eval/test_inspect_interop_content.py`.
-
 ## [0.113.0] - 2026-12-18
 
 **Check before you trust it.** A security and correctness release. An Evidence Bundle is no longer
