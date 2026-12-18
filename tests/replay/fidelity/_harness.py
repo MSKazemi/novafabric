@@ -451,7 +451,8 @@ class FakeOllama:
                 headers, body = owner.route(self.path, sent, prefix)
                 self.send_response(200)
                 for name, value in headers.items():
-                    self.send_header(name, value)
+                    # Some values echo request text; a line break would start a new header.
+                    self.send_header(name, value.replace("\r", "").replace("\n", ""))
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
