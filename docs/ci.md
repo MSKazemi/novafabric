@@ -218,7 +218,7 @@ missing. The upload itself still runs after a failure, so a red run keeps whatev
 
 To reproduce the job's checks on your own machine, build the wheel and install it into a clean
 virtual environment (`uv build --wheel`, then `uv pip install` it with the versions from
-`uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp boto3 ollama`), then run
+`uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp boto3 ollama openai-agents`), then run
 `python examples/evidence_lab/run.py --scenario service-incident-v1 --profile signed-offline
 --require-verified --output-dir <dir>` and
 `pytest -o pythonpath=tests -o addopts="" tests/replay/fidelity tests/test_golden_capsule_compat.py`
