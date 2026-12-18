@@ -19,11 +19,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import lzma
 import tempfile
 import threading
 import zipfile
-import zlib
 from collections import OrderedDict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
@@ -35,6 +33,7 @@ from novafabric._capsule_fs import open_capsule_file
 from novafabric.evidence.bundle_verify import (
     DEFAULT_MAX_MEMBERS,
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
+    MEMBER_READ_ERRORS,
     BundleArchiveError,
     BundleTooLargeError,
     BundleVerification,
@@ -169,19 +168,6 @@ def iter_file_chunks(
         handle.close()
 
 
-#: What reading a damaged member raises: a bad CRC or header, a corrupt deflate,
-#: LZMA or bzip2 stream, a truncated one, an unsupported compression method
-#: (``NotImplementedError``, a ``RuntimeError``) or an encrypted entry.
-_MEMBER_READ_ERRORS: Final[tuple[type[BaseException], ...]] = (
-    zipfile.BadZipFile,
-    zlib.error,
-    lzma.LZMAError,
-    EOFError,
-    RuntimeError,
-    OSError,
-)
-
-
 def _read_bounded(zf: zipfile.ZipFile, name: str, limit: int) -> bytes:
     with zf.open(name) as handle:
         return handle.read(limit + 1)
@@ -210,7 +196,7 @@ def _check_timestamp(
         return None, None, []
     try:
         token = _read_bounded(zf, _TOKEN, MAX_TOKEN_BYTES)
-    except _MEMBER_READ_ERRORS as exc:
+    except MEMBER_READ_ERRORS as exc:
         return False, None, [f"RFC 3161 token is unreadable: {type(exc).__name__}"]
     if not token:
         return None, None, []
@@ -220,7 +206,7 @@ def _check_timestamp(
         return False, None, ["Cannot verify TSR: DSSE envelope missing"]
     try:
         envelope = zf.read(_RUN_ENVELOPE)
-    except _MEMBER_READ_ERRORS as exc:
+    except MEMBER_READ_ERRORS as exc:
         reason = f"Cannot verify TSR: DSSE envelope is unreadable: {type(exc).__name__}"
         return False, None, [reason]
     try:
@@ -486,7 +472,7 @@ def _anchors_key(trusted_public_pems: Sequence[bytes]) -> str:
 _VERDICT_ERRORS: Final[tuple[type[BaseException], ...]] = (
     BundleArchiveError,
     ValueError,
-    *_MEMBER_READ_ERRORS,
+    *MEMBER_READ_ERRORS,
 )
 
 

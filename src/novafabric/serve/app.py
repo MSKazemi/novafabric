@@ -571,6 +571,10 @@ def _get_version() -> str:
 # ---------- Layer B request bodies (module-level so Pydantic can resolve them) ----------
 
 
+class _BundleNotReadable(Exception):
+    """A bundle whose archive cannot be read: HTTP 422 with ``valid: false``."""
+
+
 class RegisterAssetRequest(BaseModel):
     spec_yaml: str
     confirmed: bool = False
@@ -730,6 +734,7 @@ def _list_evidence_bundles(
     import zipfile
 
     from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
+        MEMBER_READ_ERRORS,
         BundleArchiveError,
         TrustedKeysError,
         read_bundle_manifest,
@@ -740,6 +745,12 @@ def _list_evidence_bundles(
         evidence_trust_anchors,
     )
 
+    unreadable_errors: tuple[type[BaseException], ...] = (
+        *MEMBER_READ_ERRORS,
+        UnicodeDecodeError,
+        CapsuleEntryError,
+        BundleArchiveError,
+    )
     cache = verdicts if verdicts is not None else BundleVerdictCache()
     evidence_dir = _nf_paths.evidence_dir()
     if not evidence_dir.is_dir():
@@ -791,7 +802,7 @@ def _list_evidence_bundles(
                         manifest = read_bundle_manifest(zf)
                         created = manifest.get("created_at") or manifest.get("timestamp")
                         timestamp = created if isinstance(created, str) else None
-        except (OSError, CapsuleEntryError, zipfile.BadZipFile, BundleArchiveError) as exc:
+        except unreadable_errors as exc:
             logger.info(
                 "evidence_bundle_unreadable",
                 extra={"bundle_id": bundle_id, "reason": str(exc)[:200]},
@@ -1182,6 +1193,10 @@ def create_app(
     @app.exception_handler(YamlLimitError)
     async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(_BundleNotReadable)
+    async def bundle_not_readable(request: Request, exc: _BundleNotReadable) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc), "valid": False})
 
     # ---------- middleware ----------
 
@@ -3132,7 +3147,7 @@ def create_app(
         import zipfile
 
         from novafabric.evidence.bundle_verify import (  # noqa: PLC0415
-            _MEMBER_READ_ERRORS,
+            MEMBER_READ_ERRORS,
             BundleArchiveError,
             BundleTooLargeError,
             read_bundle_manifest,
@@ -3157,6 +3172,10 @@ def create_app(
         fingerprints = list(verdict.signer_fingerprints)
         signing_key_fingerprint = fingerprints[0] if len(fingerprints) == 1 else None
 
+        detail_errors: tuple[type[BaseException], ...] = (
+            *MEMBER_READ_ERRORS,
+            UnicodeDecodeError,
+        )
         try:
             with snapshot:
                 zf = zipfile.ZipFile(snapshot, "r")
@@ -3198,8 +3217,8 @@ def create_app(
                     ],
                     key=lambda f: f["path"],
                 )
-        except _MEMBER_READ_ERRORS:
-            raise HTTPException(status_code=422, detail=f"Bundle '{bundle_id}' is not a valid ZIP.")
+        except detail_errors:
+            raise _BundleNotReadable(f"Bundle '{bundle_id}' is not a valid ZIP.") from None
 
         timestamp = manifest.get("created_at") or manifest.get("timestamp") or ""
 
@@ -3290,10 +3309,14 @@ def create_app(
                 detail=f"Bundle '{bundle_id}' is too large to verify here ({exc}); "
                 "run `nova verify` on the bundle instead.",
             ) from exc
-        except (zipfile.BadZipFile, BundleArchiveError, CapsuleEntryError) as exc:
-            raise HTTPException(
-                status_code=422, detail=f"Bundle '{bundle_id}' is not a valid ZIP: {exc}"
-            ) from exc
+        except (
+            zipfile.BadZipFile,
+            NotImplementedError,  # a newer ZIP format version
+            UnicodeDecodeError,  # a member name that is not the UTF-8 it claims
+            BundleArchiveError,
+            CapsuleEntryError,
+        ) as exc:
+            raise _BundleNotReadable(f"Bundle '{bundle_id}' is not a valid ZIP: {exc}") from exc
 
         errors = check.outcome.problems() + check.timestamp_errors
         # Only runs a verified run statement signs are reported or looked up

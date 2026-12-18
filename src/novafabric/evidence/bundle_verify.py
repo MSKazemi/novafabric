@@ -42,7 +42,9 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import importlib
 import json
+import lzma
 import os
 import re
 import stat
@@ -51,7 +53,7 @@ import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
@@ -658,7 +660,7 @@ class BundleVerification:
 def _members_check(
     manifest: dict[str, Any],
     report: BundleSignatureReport,
-    digest_of: Callable[[str], str],
+    digest_of: Callable[[str], str | None],
     names: set[str],
 ) -> tuple[list[str], bool, list[str]]:
     """``(problems, members_signed, unsigned_members)`` for the members statement.
@@ -706,20 +708,52 @@ def _members_check(
     return problems, not problems, []
 
 
-#: A damaged archive member (bad CRC, corrupt deflate stream, truncated entry)
-#: raises one of these; the verifier reports it, never crashes on it.
-_MEMBER_READ_ERRORS = (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError)
+#: What reading a damaged member raises: a bad CRC or header, a corrupt deflate,
+#: LZMA or bzip2 stream (``OSError``), a truncated one, an unsupported compression
+#: method (``NotImplementedError``, a ``RuntimeError``) or an encrypted entry. The
+#: verifier reports it, never crashes on it.
+def _zstd_errors() -> tuple[type[BaseException], ...]:
+    """``ZstdError`` where the standard library has Zstandard (Python 3.14)."""
+    try:
+        module = importlib.import_module("compression.zstd")
+    except ImportError:
+        return ()
+    return (module.ZstdError,)
 
 
-def _member_digest(zf: zipfile.ZipFile, name: str) -> str:
-    """``sha256:`` of a member, or ``unreadable:…`` (never a digest) when it is damaged."""
+MEMBER_READ_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    zipfile.BadZipFile,
+    zlib.error,
+    lzma.LZMAError,
+    EOFError,
+    RuntimeError,
+    OSError,
+    *_zstd_errors(),
+)
+
+#: What opening the archive itself raises for one that cannot be read: not a ZIP, a
+#: newer format version, a member name that is not the UTF-8 it claims, or an
+#: unreadable file.
+ARCHIVE_OPEN_ERRORS: Final[tuple[type[BaseException], ...]] = (
+    zipfile.BadZipFile,
+    NotImplementedError,
+    UnicodeDecodeError,
+    OSError,
+)
+
+
+def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
+    """``sha256:`` of a member, or None when it cannot be read.
+
+    None, never a string: nothing a manifest declares may equal it.
+    """
     digest = hashlib.sha256()
     try:
         with zf.open(name) as handle:
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
-    except _MEMBER_READ_ERRORS as exc:
-        return f"unreadable:{type(exc).__name__}"
+    except MEMBER_READ_ERRORS:
+        return None
     return "sha256:" + digest.hexdigest()
 
 
@@ -730,7 +764,7 @@ def _member_reader(zf: zipfile.ZipFile) -> Callable[[str], bytes]:
     def read(name: str) -> bytes:
         try:
             return zf.read(name)
-        except _MEMBER_READ_ERRORS as exc:
+        except MEMBER_READ_ERRORS as exc:
             raise ValueError(f"{name}: damaged archive member ({type(exc).__name__})") from exc
 
     return read
@@ -779,7 +813,7 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     try:
         with zf.open(info) as handle:
             raw = handle.read(limit + 1)
-    except _MEMBER_READ_ERRORS as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise BundleArchiveError(f"manifest.json is damaged: {type(exc).__name__}") from exc
     if len(raw) > limit:
         raise BundleTooLargeError(f"manifest.json is larger than {limit} bytes")
@@ -832,9 +866,9 @@ def verify_bundle_archive(
 
     raw_artifacts = _as_list(manifest.get("artifacts"))
     artifacts = [a for a in raw_artifacts if isinstance(a, dict)]
-    digests: dict[str, str] = {}
+    digests: dict[str, str | None] = {}
 
-    def digest_of(name: str) -> str:
+    def digest_of(name: str) -> str | None:
         # Each member is hashed once, for the artifact and the members checks alike.
         if name not in digests:
             digests[name] = _member_digest(zf, name)
@@ -846,7 +880,9 @@ def verify_bundle_archive(
         rel = str(art.get("path", ""))
         if rel not in names:
             missing.append(rel)
-        elif digest_of(rel) != art.get("sha256", ""):
+            continue
+        actual = digest_of(rel)
+        if actual is None or actual != art.get("sha256", ""):
             modified.append(rel)
     # An addition is a modification too: a file the manifest never accounted for fails.
     unlisted = sorted(names - {str(a.get("path", "")) for a in artifacts} - {"manifest.json"})
