@@ -229,12 +229,17 @@ def _process_capture(live: list[LiveCapture]) -> LiveCapture | None:
     return next((c for c in live if c.process_wide), None)
 
 
+# What is recorded and logged about an unbound record is a name from this table,
+# never the caller's string.
+_STREAM_NAMES = {name: name for name in CAPSULE_STREAMS}
+
+
 def place(stream: str) -> LiveCapture | None:
     """The capture an unbound *stream* record goes to, or None.
 
     Every live capture that does not get it is marked as having a gap.
     """
-    stream = stream if stream in CAPSULE_STREAMS else "other"
+    stream = _STREAM_NAMES.get(stream, "other")
     with LOCK:
         live = [c for c in _captures.values() if c.live]
         recipient = _process_capture(live)

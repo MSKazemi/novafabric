@@ -2956,3 +2956,35 @@ class TestCleanupOfADroppedRun:
         assert _tags(a) == ["A-cleanup"]
         manifest = yaml.safe_load((a / "capsule.yaml").read_text())
         assert manifest.get("metadata", {}).get("wire_capture") != "scoped-truncated"
+
+
+# --------------------------------------------------------------------------- #
+# the stream name in a diagnostic comes from the fixed set
+class _CallerString(str):
+    pass
+
+
+@pytest.mark.parametrize(
+    ("given", "named"),
+    [("trace.jsonl", "trace.jsonl"), (f"{_SECRET}.jsonl", "other")],
+)
+def test_a_dropped_record_is_named_from_the_fixed_set_not_by_the_caller_s_string(
+    given: str, named: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    seen: list[str] = []
+    scoped = SimpleNamespace(
+        live=True, process_wide=False, gap=False,
+        recorder=SimpleNamespace(note_unattributed=seen.append),
+    )
+    caplog.set_level(logging.DEBUG, logger=_lifecycle._log.name)
+
+    with monkeypatch.context() as patched:  # undone before the module's own teardown
+        patched.setattr(_lifecycle, "_captures", {"a": scoped})
+        assert _lifecycle.place(_CallerString(given)) is None
+
+    [dropped] = [
+        r for r in caplog.records
+        if getattr(r, "nova_event", "") == "capture.unscoped_record_dropped"
+    ]
+    assert seen == [named] and dropped.__dict__["stream"] == named
+    assert type(seen[0]) is str and type(dropped.__dict__["stream"]) is str
