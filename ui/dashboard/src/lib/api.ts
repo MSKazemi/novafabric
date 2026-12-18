@@ -990,6 +990,8 @@ export interface CapsuleVerifyResult {
   tsa_chain_reason?: string | null;
   capture_tampered?: string | null;
   special_entries?: string[];
+  /** Files the seal does not cover; null when that was not checked. */
+  not_covered_by_seal?: string[] | null;
 }
 
 // ---------- OpenLineage export result (v0.26.5) ----------
