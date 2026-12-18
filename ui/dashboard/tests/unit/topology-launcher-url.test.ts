@@ -56,7 +56,7 @@ describe('openTopologyWindow', () => {
     expect(open.mock.calls[0]).toEqual([`${window.location.origin}/topology/`, '_blank', 'noopener,noreferrer']);
   });
 
-  it('another origin: opens without the token and answers the viewer once', () => {
+  it('another origin: opens without the token and answers every time the viewer asks', () => {
     setConnection('s3cr3t', OTHER);
     const viewer = viewerTab();
     const open = vi.spyOn(window, 'open').mockReturnValue(viewer);
@@ -65,9 +65,27 @@ describe('openTopologyWindow', () => {
     expect(viewer.postMessage).not.toHaveBeenCalled();
 
     say(viewer, OTHER, { type: TOPOLOGY_READY });
+    vi.advanceTimersByTime(10 * 60_000); // a reload much later
     say(viewer, OTHER, { type: TOPOLOGY_READY });
 
-    expect(viewer.postMessage.mock.calls).toEqual([[{ type: TOPOLOGY_TOKEN, token: 's3cr3t' }, OTHER]]);
+    const answer = [{ type: TOPOLOGY_TOKEN, token: 's3cr3t' }, OTHER];
+    expect(viewer.postMessage.mock.calls).toEqual([answer, answer]);
+  });
+
+  it('answers from the connection as it is now, and not for another server', () => {
+    setConnection('s3cr3t', OTHER);
+    const viewer = viewerTab();
+    vi.spyOn(window, 'open').mockReturnValue(viewer);
+    openTopologyWindow();
+
+    setConnection('rotated', OTHER);
+    say(viewer, OTHER, { type: TOPOLOGY_READY });
+    setConnection('elsewhere', 'http://127.0.0.1:9000');
+    say(viewer, OTHER, { type: TOPOLOGY_READY });
+    localStorage.clear(); // disconnected
+    say(viewer, OTHER, { type: TOPOLOGY_READY });
+
+    expect(viewer.postMessage.mock.calls).toEqual([[{ type: TOPOLOGY_TOKEN, token: 'rotated' }, OTHER]]);
   });
 
   it('answers nobody else: another window, another origin, another message', () => {
@@ -86,29 +104,28 @@ describe('openTopologyWindow', () => {
     expect(stranger.postMessage).not.toHaveBeenCalled();
   });
 
-  it('says so when the viewer never asks, and stops answering after a minute', () => {
+  it('says so when the viewer never asks', () => {
     setConnection('s3cr3t', OTHER);
-    const viewer = viewerTab();
-    vi.spyOn(window, 'open').mockReturnValue(viewer);
+    vi.spyOn(window, 'open').mockReturnValue(viewerTab());
     const onQuiet = vi.fn();
     openTopologyWindow(onQuiet);
 
     vi.advanceTimersByTime(15_000);
     expect(onQuiet).toHaveBeenCalledWith(OTHER);
-
-    vi.advanceTimersByTime(45_000);
-    say(viewer, OTHER, { type: TOPOLOGY_READY });
-    expect(viewer.postMessage).not.toHaveBeenCalled();
   });
 
-  it('a viewer that asked is not reported as quiet', () => {
+  it('a viewer that asked, or was closed, is not reported as quiet', () => {
     setConnection('s3cr3t', OTHER);
-    const viewer = viewerTab();
-    vi.spyOn(window, 'open').mockReturnValue(viewer);
+    const asked = viewerTab();
+    const closed = viewerTab() as unknown as { closed: boolean };
+    const open = vi.spyOn(window, 'open').mockReturnValueOnce(asked).mockReturnValueOnce(closed as unknown as Window);
     const onQuiet = vi.fn();
     openTopologyWindow(onQuiet);
-    say(viewer, OTHER, { type: TOPOLOGY_READY });
+    openTopologyWindow(onQuiet);
+    say(asked, OTHER, { type: TOPOLOGY_READY });
+    closed.closed = true;
     vi.advanceTimersByTime(60_000);
+    expect(open).toHaveBeenCalledTimes(2);
     expect(onQuiet).not.toHaveBeenCalled();
   });
 });

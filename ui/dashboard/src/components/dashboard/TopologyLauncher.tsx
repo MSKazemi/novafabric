@@ -50,30 +50,45 @@ export const TOPOLOGY_TOKEN = 'novafabric:topology-token';
 
 /** After this long without a request, say the viewer did not ask. */
 const HANDOFF_QUIET_MS = 15_000;
-/** After this long, stop answering. */
-const HANDOFF_END_MS = 60_000;
+
+/** A viewer tab this page opened on another origin, and may still be asked by. */
+interface OpenViewer {
+  viewer: Window;
+  origin: string;
+  quiet?: ReturnType<typeof setTimeout>;
+}
+
+/** Closed tabs are dropped on each open, so this holds the open ones only. */
+const openViewers = new Set<OpenViewer>();
 
 /**
- * Answer the viewer's request for the token: once, only when `viewer` itself asks
- * from `origin`, and only to `origin`.
+ * Answer a viewer's request for the token: only a tab this page opened, only while
+ * it shows the origin it was opened at, and only to that origin. It asks again on
+ * every reload, so the answer comes from the connection as it is then: nothing
+ * once disconnected or connected to another server.
  */
-function handOverToken(viewer: Window, origin: string, token: string, onQuiet?: () => void): void {
-  let quiet: ReturnType<typeof setTimeout> | undefined = undefined;
-  let end: ReturnType<typeof setTimeout> | undefined = undefined;
-  const stop = () => {
-    window.removeEventListener('message', onMessage);
-    clearTimeout(quiet);
-    clearTimeout(end);
-  };
-  function onMessage(e: MessageEvent) {
-    if (e.source !== viewer || e.origin !== origin) return;
-    if ((e.data as { type?: unknown } | null)?.type !== TOPOLOGY_READY) return;
-    viewer.postMessage({ type: TOPOLOGY_TOKEN, token }, origin);
-    stop();
+function onViewerMessage(e: MessageEvent): void {
+  if ((e.data as { type?: unknown } | null)?.type !== TOPOLOGY_READY) return;
+  for (const entry of openViewers) {
+    if (e.source !== entry.viewer || e.origin !== entry.origin) continue;
+    clearTimeout(entry.quiet);
+    const { token, base } = getConnection();
+    if (!token || serverOrigin(base, window.location.origin) !== entry.origin) continue;
+    entry.viewer.postMessage({ type: TOPOLOGY_TOKEN, token }, entry.origin);
+    return;
   }
-  window.addEventListener('message', onMessage);
-  quiet = setTimeout(() => onQuiet?.(), HANDOFF_QUIET_MS);
-  end = setTimeout(stop, HANDOFF_END_MS);
+}
+
+function handOverToken(viewer: Window, origin: string, onQuiet?: () => void): void {
+  for (const entry of openViewers) {
+    if (entry.viewer.closed) openViewers.delete(entry);
+  }
+  const entry: OpenViewer = { viewer, origin };
+  entry.quiet = setTimeout(() => {
+    if (!viewer.closed) onQuiet?.();
+  }, HANDOFF_QUIET_MS);
+  openViewers.add(entry);
+  window.addEventListener('message', onViewerMessage); // added once, however often called
 }
 
 /**
@@ -82,8 +97,10 @@ function handOverToken(viewer: Window, origin: string, token: string, onQuiet?: 
  * Same origin as this page (the bundled case: `nova serve` serves both): the viewer
  * reads this dashboard's stored connection itself. Another origin cannot read that
  * storage, so the viewer keeps a link to this tab, asks it for the token and is
- * answered by `postMessage`; the token is never part of a URL. `onQuiet` is called
- * when such a viewer does not ask (its server is older than this hand-off).
+ * answered by `postMessage`; the token is never part of a URL, and the viewer keeps
+ * it in memory only, so this tab has to stay open for a reload of that one to work.
+ * `onQuiet` is called when such a viewer does not ask (its server is older than this
+ * hand-off).
  */
 export function openTopologyWindow(onQuiet?: (origin: string) => void): void {
   const { token, base } = getConnection();
@@ -95,7 +112,7 @@ export function openTopologyWindow(onQuiet?: (origin: string) => void): void {
     return;
   }
   const viewer = window.open(url, '_blank');
-  if (viewer) handOverToken(viewer, origin, token, () => onQuiet?.(origin));
+  if (viewer) handOverToken(viewer, origin, () => onQuiet?.(origin));
 }
 
 /**
