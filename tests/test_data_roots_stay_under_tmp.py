@@ -54,14 +54,24 @@ def test_removing_the_home_override_is_reported(
     monkeypatch.undo()
 
 
-def test_a_new_file_in_the_real_state_directory_is_seen(tmp_path: Path) -> None:
-    from _data_roots import state_files
+def test_a_new_or_appended_file_in_the_real_state_directory_is_seen(tmp_path: Path) -> None:
+    from _data_roots import changed_state_files, state_files
 
+    (tmp_path / "audit.jsonl").write_text("one\n")
+    (tmp_path / "untouched.json").write_text("{}")
     before = state_files((tmp_path,))
     (tmp_path / "promote").mkdir()
     (tmp_path / "promote" / "left-behind.json").write_text("{}")
+    with (tmp_path / "audit.jsonl").open("a") as log:
+        log.write("two\n")
 
-    assert state_files((tmp_path,)) - before == {tmp_path / "promote" / "left-behind.json"}
+    seen = changed_state_files(before, state_files((tmp_path,)))
+
+    assert seen == [
+        f"{tmp_path / 'audit.jsonl'} (changed)",
+        f"{tmp_path / 'promote' / 'left-behind.json'} (added)",
+    ]
+    assert changed_state_files(before, before) == []
 
 
 def test_the_real_state_directories_are_the_accounts_not_the_tests() -> None:

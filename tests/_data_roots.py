@@ -37,6 +37,26 @@ def real_state_dirs() -> tuple[Path, ...]:
     return tuple(dirs)
 
 
-def state_files(dirs: tuple[Path, ...]) -> frozenset[Path]:
-    """Every regular file under *dirs*."""
-    return frozenset(p for d in dirs for p in d.rglob("*") if p.is_file())
+def state_files(dirs: tuple[Path, ...]) -> dict[Path, tuple[int, int]]:
+    """Every regular file under *dirs*, with its size and modification time (ns)."""
+    seen: dict[Path, tuple[int, int]] = {}
+    for directory in dirs:
+        for path in directory.rglob("*"):
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if path.is_file():
+                seen[path] = (info.st_size, info.st_mtime_ns)
+    return seen
+
+
+def changed_state_files(
+    before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
+) -> list[str]:
+    """Files added, or whose size or mtime changed, between two :func:`state_files` reads."""
+    return sorted(
+        f"{path} ({'added' if path not in before else 'changed'})"
+        for path, stamp in after.items()
+        if before.get(path) != stamp
+    )

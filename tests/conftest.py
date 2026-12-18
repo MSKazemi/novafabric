@@ -13,7 +13,7 @@ import _cli_command_cache
 import _live_audit_guard
 import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
-from _data_roots import real_state_dirs, state_files, stray_data_roots
+from _data_roots import changed_state_files, real_state_dirs, state_files, stray_data_roots
 from _setup_traceback import pytest_runtest_makereport  # noqa: F401 -- a hook
 from _shard import ShardPlugin, ShardSpec, ShardSpecError
 
@@ -285,19 +285,19 @@ _REAL_STATE_BEFORE = state_files(_REAL_STATE_DIRS)
 
 @pytest.fixture(scope="session", autouse=True)
 def _real_state_gains_no_files() -> Iterator[None]:
-    """The account's own ``~/.local/share/novafabric`` gains no file during the session.
+    """The account's own ``~/.local/share/novafabric`` gains or changes no file during the session.
 
     A command whose default store is fixed at import cannot see the per-test environment;
     this names every file such a test leaves behind. Guarded by
     ``tests/test_data_roots_stay_under_tmp.py``.
     """
     yield
-    added = sorted(state_files(_REAL_STATE_DIRS) - _REAL_STATE_BEFORE)
-    if added:
-        shown = ", ".join(str(p) for p in added[:5])
+    changed = changed_state_files(_REAL_STATE_BEFORE, state_files(_REAL_STATE_DIRS))
+    if changed:
         pytest.fail(
-            f"the session wrote {len(added)} file(s) under the real NovaFabric state "
-            f"directory: {shown}",
+            f"the session added or changed {len(changed)} file(s) under the real NovaFabric "
+            f"state directory (a process outside the suite can cause this too): "
+            + ", ".join(changed[:5]),
             pytrace=False,
         )
 
