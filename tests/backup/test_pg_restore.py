@@ -229,15 +229,22 @@ def test_force_over_tables_replaces_the_dump_schemas_in_one_psql_transaction(
     assert "--single-transaction" in argv and "ON_ERROR_STOP=1" in argv
     assert "sup3r-secret-pw" not in argv  # the password goes through the environment
     script = (fake_bin / "psql.sql").read_text()
-    reset, _, dump = script.partition("COMMENT ON SCHEMA \"public\" IS 'standard public schema';\n")
-    assert reset.splitlines() == [
+    # Everything the restore adds sits INSIDE the dump's \restrict ... \unrestrict
+    # frame, so psql refuses a meta-command in it.
+    assert script.splitlines() == [
+        "--",
+        "-- PostgreSQL database dump",
+        "--",
+        "\\restrict k3Y",
         "SET LOCAL client_min_messages = warning;",
         'DROP SCHEMA IF EXISTS "public" CASCADE;',
         'CREATE SCHEMA "public";',
         'ALTER SCHEMA "public" OWNER TO "pg_database_owner";',
         'GRANT USAGE ON SCHEMA "public" TO PUBLIC;',
+        "COMMENT ON SCHEMA \"public\" IS E'standard public schema';",
+        "SELECT 1;",
+        "\\unrestrict k3Y",
     ]
-    assert dump == _SCRIPT + "\n"
     assert not (fake_bin / "pg_restore.argv").exists()  # no pg_restore --clean
 
 
@@ -349,8 +356,12 @@ def test_schema_state_database_error_is_scrubbed(monkeypatch: pytest.MonkeyPatch
             "SELECT 1;\n\\unrestrict k",
             True,
         ),
+        ("\\restrict k\nSELECT 1;\n\\unrestrict k\n-- trailing comment\n", True),
         ("\\restrict k\nSELECT 1;", False),
         ("SELECT 1;\n\\restrict k\n\\unrestrict k", False),
+        # psql is unrestricted after \unrestrict: nothing but comments may follow it.
+        ("\\restrict k\nSELECT 1;\n\\unrestrict k\nSELECT 2;\n\\unrestrict k", False),
+        ("\\restrict k\n\\unrestrict k\n\\! id\n\\unrestrict k", False),
         ("\\restrict k\nCOPY public.t (a) FROM stdin;\n\\.\n\\! id\n\\unrestrict k", False),
     ],
 )
@@ -699,3 +710,39 @@ def test_pg_migrations_metadata_failure_still_runs_and_reports_registry(
     assert ("registry", "postgres") in calls
     assert "alembic exited 1" in step.detail
     assert "head=p0002" in step.detail
+
+
+def test_a_hostile_schema_comment_stays_data_under_any_string_setting() -> None:
+    r"""A comment read from the target is quoted so it cannot end its literal.
+
+    A backslash, a quote, a newline and a meta-command inside a plain ``'...'``
+    literal would end it early under ``standard_conforming_strings = off``. An
+    ``E''`` literal doubles both, so the whole text stays inside the quotes (the
+    live test runs it through a real psql with that setting off).
+    """
+    hostile = "x\\';\n\\! touch /tmp/pwned\n--"
+    quoted = restore._literal(hostile)
+    assert quoted == "E'x\\\\'';\n\\\\! touch /tmp/pwned\n--'"
+    # Undo the escapes the way PostgreSQL reads an E'' string: the text round-trips.
+    inner = quoted[2:-1]
+    assert inner.replace("''", "'").replace("\\\\", "\\") == hostile
+    sql = restore._schema_reset_sql(
+        ["public"], set(), {"public": restore._SchemaState("owner", None, hostile)}
+    )
+    assert sql.endswith(f'COMMENT ON SCHEMA "public" IS {quoted};\n')
+
+
+def test_the_reset_sql_is_placed_after_the_scripts_restrict_line() -> None:
+    script = "--\n-- dump\n--\n\\restrict aB3\nSELECT 1;\n\\unrestrict aB3\n"
+    out = restore._inside_restrict(script, "SET LOCAL x = 1;\n")
+    assert out.splitlines() == [
+        "--",
+        "-- dump",
+        "--",
+        "\\restrict aB3",
+        "SET LOCAL x = 1;",
+        "SELECT 1;",
+        "\\unrestrict aB3",
+    ]
+    with pytest.raises(RestoreError, match="no .restrict line"):
+        restore._inside_restrict("SELECT 1;\n", "SET LOCAL x = 1;\n")

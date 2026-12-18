@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 psycopg = pytest.importorskip("psycopg")
+pg_sql = pytest.importorskip("psycopg.sql")
 
 from novafabric.backup.create import create_backup  # noqa: E402
 from novafabric.backup.restore import RestoreError, restore_backup  # noqa: E402
@@ -209,3 +210,44 @@ def test_a_psql_failure_mid_restore_rolls_everything_back(
         for run_id in [*run_ids, later]:
             assert scoped.lookup_run(run_id, tenant) is not None
     assert _runs_visible_to_the_app_role(dsn, tenant) == len(run_ids) + 1
+
+
+def test_a_hostile_schema_comment_on_the_target_is_data_not_a_psql_command(
+    postgres_url: str, tmp_path: Path, monkeypatch
+) -> None:
+    r"""The target's own ``public`` comment is replayed as data, even with
+    ``standard_conforming_strings = off``.
+
+    The comment is ``x\';`` plus a newline plus ``\! touch MARKER``: in a plain
+    ``'...'`` literal under that setting it ends the string and psql runs the
+    shell command. The restore must keep it as the schema comment and run nothing.
+    """
+    _require_pg_client_tools()
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    dsn = _new_database(postgres_url)
+    tenant, run_ids = _migrated_and_seeded(dsn, runs=2)
+    result = create_backup(
+        tmp_path / "set.tar.gz", home=_home(tmp_path / "home"), profile="pg", dsn=dsn
+    )
+    marker = tmp_path / "pwned"
+    hostile = f"x\\';\n\\! touch {marker}\n--"
+    dbname = dsn.rpartition("/")[2]
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(pg_sql.SQL("COMMENT ON SCHEMA public IS {}").format(pg_sql.Literal(hostile)))
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        conn.execute(
+            pg_sql.SQL("ALTER DATABASE {} SET standard_conforming_strings = off").format(
+                pg_sql.Identifier(dbname)
+            )
+        )
+
+    out = restore_backup(result.archive_path, home=tmp_path / "home2", dsn=dsn, force=True)
+
+    assert out.ok is True, [s for s in out.steps if not s.ok]
+    assert not marker.exists(), "psql ran the shell command hidden in the schema comment"
+    with psycopg.connect(dsn) as conn:
+        row = conn.execute(
+            "SELECT obj_description('public'::regnamespace, 'pg_namespace')"
+        ).fetchone()
+    assert row is not None and row[0] == hostile
+    assert _runs_visible_to_the_app_role(dsn, tenant) == len(run_ids)

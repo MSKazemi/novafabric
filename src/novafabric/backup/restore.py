@@ -1196,13 +1196,15 @@ def _check_dump_script(script: str) -> None:
     r"""Refuse a script psql could run a meta-command from (``\!``, ``\i``, ...).
 
     The script must open with ``\restrict KEY`` before any statement and close
-    with the matching ``\unrestrict KEY``; psql then refuses every other
-    backslash command in between. As a second check, no other line outside a
-    ``COPY ... FROM stdin`` data block may start with a backslash.
+    with the matching ``\unrestrict KEY`` as its LAST non-comment line; psql
+    refuses every other backslash command in between, and is unrestricted after
+    the ``\unrestrict``, so nothing but comments may follow it. As a second
+    check, no other line outside a ``COPY ... FROM stdin`` data block may start
+    with a backslash.
     """
     key: Optional[str] = None
     in_copy = False
-    last_meta = ""
+    closed = False
     for number, line in enumerate(script.splitlines(), start=1):
         if in_copy:
             in_copy = line != "\\."
@@ -1210,6 +1212,12 @@ def _check_dump_script(script: str) -> None:
         stripped = line.strip()
         if not stripped or stripped.startswith("--"):
             continue
+        if closed:
+            raise RestoreError(
+                f"the dump's SQL script has content at line {number} after its "
+                "\\unrestrict, where psql no longer refuses backslash commands; "
+                "refusing to replay it"
+            )
         restrict = _RESTRICT_RE.match(line)
         if key is None:
             if restrict is None:
@@ -1220,21 +1228,19 @@ def _check_dump_script(script: str) -> None:
                     f"({_RESTRICT_CLIENTS} or later)"
                 )
             key = restrict.group(1)
-            last_meta = line
             continue
         unrestrict = _UNRESTRICT_RE.match(line)
         if unrestrict is not None and unrestrict.group(1) == key:
-            last_meta = line
+            closed = True
             continue
         if line.startswith("\\"):
             raise RestoreError(
                 f"the dump's SQL script has a psql backslash command at line {number} "
                 f"({line[:40]!r}); refusing to replay it"
             )
-        last_meta = ""
         if _COPY_FROM_STDIN_RE.match(line):
             in_copy = True
-    if key is None or not _UNRESTRICT_RE.match(last_meta):
+    if key is None or not closed:
         raise RestoreError(
             "the dump's SQL script does not end with the \\unrestrict that matches its "
             "\\restrict; refusing to replay it"
@@ -1299,7 +1305,27 @@ def _ident(name: str) -> str:
 
 
 def _literal(text: str) -> str:
-    return "'" + text.replace("'", "''") + "'"
+    """An SQL string literal that reads the same under any ``standard_conforming_strings``.
+
+    An ``E''`` string always treats a backslash as an escape, so both quotes and
+    backslashes are doubled and the text cannot end the literal early: a schema
+    comment is data from the target database, never psql input.
+    """
+    return "E'" + text.replace("\\", "\\\\").replace("'", "''") + "'"
+
+
+def _inside_restrict(script: str, prelude: str) -> str:
+    r"""*script* with *prelude* placed right after its opening ``\restrict KEY`` line.
+
+    Everything psql runs then sits inside the restricted region, where it
+    refuses every meta-command. :func:`_check_dump_script` has already shown the
+    script opens with that line (before any statement), so it is found first.
+    """
+    lines = script.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        if _RESTRICT_RE.match(line.rstrip("\r\n")):
+            return "".join(lines[: index + 1]) + prelude + "".join(lines[index + 1 :])
+    raise RestoreError("the dump's SQL script has no \\restrict line; refusing to replay it")
 
 
 def _schema_reset_sql(
@@ -1455,12 +1481,16 @@ def _replace_schemas_and_restore(
     # DROP SCHEMA ... CASCADE writes one NOTICE per dropped object; keep stderr
     # to warnings and errors (for this transaction only) so the error that
     # stopped psql shows.
-    full_path.write_text(
-        "SET LOCAL client_min_messages = warning;\n"
-        + _schema_reset_sql(plan.schemas, created, plan.state)
-        + plan.script,
-        encoding="utf-8",
-    )
+    # Placed after the script's \restrict, so psql refuses a meta-command in it.
+    try:
+        full_script = _inside_restrict(
+            plan.script,
+            "SET LOCAL client_min_messages = warning;\n"
+            + _schema_reset_sql(plan.schemas, created, plan.state),
+        )
+    except RestoreError as exc:
+        return failed(f"{exc} (nothing was changed — target unchanged)")
+    full_path.write_text(full_script, encoding="utf-8")
     proc = subprocess.run(  # noqa: S603 — fixed binary, no shell
         [
             psql,
