@@ -1,10 +1,10 @@
 /**
  * Issue #282 — a refused run-stream handshake, in a real browser.
  *
- * `EventSource` reports a 403 on its handshake as a bare `error` event with no
- * status. The dashboard then asks the stream URL once with `fetch` (token in the
- * `Authorization` header) to read the status; a 403 clears the Runs list and
- * shows the server's reason. Any other failure (here a 503) keeps the list.
+ * Each connection starts with a ticket request (token in the `Authorization`
+ * header); a 403 there clears the Runs list and shows the server's reason. A
+ * failed stream handshake, which `EventSource` reports as a bare `error` with
+ * no status, is asked once with `fetch`; anything but a 403 keeps the list.
  */
 import { test, expect, type Page, type Request } from '@playwright/test';
 import { TOKEN, makeRun, mockApi, runSearchPage } from './fixtures/dashboard';
@@ -22,17 +22,17 @@ async function seedToken(page: Page): Promise<void> {
 function streamRequests(page: Page): Request[] {
   const seen: Request[] = [];
   page.on('request', (r) => {
-    if (new URL(r.url()).pathname === '/api/runs/stream') seen.push(r);
+    if (new URL(r.url()).pathname === '/api/stream-ticket') seen.push(r);
   });
   return seen;
 }
 
-test('a 403 on the stream handshake clears the Runs list and shows the refusal', async ({ page }) => {
+test('a 403 for the stream clears the Runs list and shows the refusal', async ({ page }) => {
   await seedToken(page);
   const requests = streamRequests(page);
   await mockApi(page, {
     '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
-    '/api/runs/stream': { status: 403, body: { detail: REASON } },
+    '/api/stream-ticket': { status: 403, body: { detail: REASON } },
   });
   await page.goto('/dashboard?tab=runs');
 
@@ -43,10 +43,10 @@ test('a 403 on the stream handshake clears the Runs list and shows the refusal',
   await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible();
   await expect(page.getByText('python job_1.py')).toHaveCount(0);
 
-  // The probe sent the token as a header; only the EventSource carries it in the URL.
-  const probes = requests.filter((r) => !new URL(r.url()).searchParams.has('token'));
-  expect(probes.length).toBeGreaterThanOrEqual(1);
-  expect(await probes[0].headerValue('authorization')).toBe(`Bearer ${TOKEN}`);
+  // The ticket request sends the token as a header, never in the URL.
+  expect(requests.length).toBeGreaterThanOrEqual(1);
+  expect(requests[0].url()).not.toContain(TOKEN);
+  expect(await requests[0].headerValue('authorization')).toBe(`Bearer ${TOKEN}`);
   // The session is not ended by a 403.
   expect(await page.evaluate(() => localStorage.getItem('novafabric.serve-token'))).toBe(TOKEN);
 });
@@ -64,4 +64,17 @@ test('a 503 on the stream handshake keeps the Runs list', async ({ page }) => {
   await page.waitForTimeout(1500);
   await expect(page.getByText('python job_1.py')).toBeVisible();
   await expect(page.getByText(/Access refused/)).toHaveCount(0);
+});
+
+test('a server without stream tickets is named, and the list stays', async ({ page }) => {
+  await seedToken(page);
+  await mockApi(page, {
+    '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
+    '/api/stream-ticket': { status: 405, body: { detail: 'Method Not Allowed' } },
+  });
+  await page.goto('/dashboard?tab=runs');
+
+  await expect(page.getByText('Live updates need server >= 0.114.0')).toBeVisible();
+  await expect(page.getByText(/reconnecting/)).toHaveCount(0);
+  await expect(page.getByText('python job_1.py')).toBeVisible();
 });

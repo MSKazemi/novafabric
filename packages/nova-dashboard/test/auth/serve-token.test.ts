@@ -31,6 +31,7 @@ import {
   clusterListUrl,
   clustersUrl,
   metricsSseUrl,
+  mintStreamTicket,
   topologyStreamWsUrl,
 } from "../../src/api/endpoints.js";
 
@@ -383,12 +384,24 @@ describe("HTTP requests carry the token in a header, not the URL", () => {
     expect(new Headers(withBearer("").headers).has("Authorization")).toBe(false);
   });
 
-  it("only the header-less transports keep ?token=, URL-encoded", () => {
-    expect(topologyStreamWsUrl("a b", LOC)).toBe("ws://127.0.0.1:4321/topology/stream?token=a%20b");
+  it("the header-less transports carry a ticket, URL-encoded", () => {
+    expect(topologyStreamWsUrl("a b", LOC)).toBe("ws://127.0.0.1:4321/topology/stream?ticket=a%20b");
     expect(topologyStreamWsUrl("t", { ...LOC, protocol: "https:" })).toBe(
-      "wss://127.0.0.1:4321/topology/stream?token=t",
+      "wss://127.0.0.1:4321/topology/stream?ticket=t",
     );
-    expect(metricsSseUrl("t", LOC)).toBe("http://127.0.0.1:4321/metrics/stream?token=t");
+    expect(metricsSseUrl("t", LOC)).toBe("http://127.0.0.1:4321/metrics/stream?ticket=t");
+  });
+
+  it("a ticket is asked for with the token in the header", async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ticket: "one-time" })));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(mintStreamTicket("s3cr3t", "metrics")).resolves.toBe("one-time");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/stream-ticket");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBe(JSON.stringify({ stream: "metrics" }));
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer s3cr3t");
   });
 });
 
@@ -473,8 +486,8 @@ describe("source guard", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("only api/endpoints.ts (the WebSocket / EventSource builders) puts the token in a URL", () => {
+  it("no module puts the token in a URL", () => {
     const offenders = files.filter((f) => putsTokenInUrl(f.text)).map((f) => f.rel);
-    expect(offenders).toEqual(["api/endpoints.ts"]);
+    expect(offenders).toEqual([]);
   });
 });

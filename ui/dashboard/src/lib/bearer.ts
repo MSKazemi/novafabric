@@ -8,10 +8,12 @@
  * check in `serve/authz.py`), so a request the dashboard makes with `fetch()`
  * never needs `?token=`.
  *
- * Three transports cannot set a header and still send `?token=`, by necessity:
- *   - `EventSource` (`/api/runs/stream`, in `api.ts`),
+ * Two transports cannot set a header and carry no ticket, so they still send
+ * `?token=`:
  *   - a plain link the browser downloads (`/api/evidence/{id}/download`),
  *   - a new tab opened on another page (`/topology/`).
+ * The run stream's `EventSource` carries a single-use ticket instead
+ * (`mintRunStreamTicket` in `api.ts`).
  * `tests/unit/token-never-in-fetch-url.test.ts` pins that list.
  */
 

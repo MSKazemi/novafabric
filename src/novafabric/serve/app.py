@@ -108,6 +108,7 @@ from novafabric.serve.download_tickets import (
 )
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
     clamp_limit,
@@ -132,9 +133,16 @@ from novafabric.serve.routers.query_panel import build_query_panel_router
 from novafabric.serve.routers.replay_workspace import build_replay_workspace_router
 from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
+from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
+from novafabric.serve.stream_auth import (
+    StreamAuth,
+    StreamCredential,
+    StreamRefusedError,
+    recheck_seconds,
+)
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
@@ -2173,6 +2181,7 @@ def create_app(
     async def stream_runs(
         t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
+        ticket: str | None = Query(default=None),
     ) -> StreamingResponse:
         """Server-Sent Events stream of new run summaries.
 
@@ -2180,11 +2189,15 @@ def create_app(
         A client that falls more than 64 runs behind gets ``event: resync`` and
         the stream ends: it must reconnect and reload its run list.
         The token is validated inline (SSE cannot use streaming + Depends easily).
+
+        ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
+        in the URL; ``?token=`` is deprecated. The stream ends when the issued
+        token behind it is revoked.
         """
         # The same check as every other route, issued (ADR-0252) tokens included:
         # comparing against the session token alone 401'd them (review serve-14).
         try:
-            verify_token(t, authorization)
+            credential = _open_stream("/api/runs/stream", ticket, t, authorization)
         except HTTPException:
             return StreamingResponse(
                 iter([]),
@@ -2213,7 +2226,7 @@ def create_app(
                 _run_bus.unsubscribe(q)
 
         return StreamingResponse(
-            event_generator(),
+            _stream_auth.guard(event_generator(), credential),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -2857,6 +2870,43 @@ def create_app(
             "truncated": total > len(bundles),
         }
         return conditional_json(request, payload, max_age=30)
+
+    # Tickets and token re-checks for the live streams. The log filter is also
+    # installed here, for an app run under uvicorn without ``nova serve``.
+    install_token_redaction()
+    _stream_auth = StreamAuth(token, recheck_s=recheck_seconds())
+    app.state.stream_auth = _stream_auth
+    app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
+
+    def _open_stream(
+        path: str, ticket: str | None, t: str | None, authorization: str | None
+    ) -> StreamCredential:
+        """A stream's credential: the token (header or query), or else a ticket."""
+        bearer = extract_bearer(authorization)
+        if bearer is None and not t and isinstance(ticket, str):
+            try:
+                return _stream_auth.redeem_ticket(ticket, path)
+            except StreamRefusedError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
+                ) from None
+        verify_token(t, authorization)
+        try:
+            credential = _stream_auth.credential_for(bearer or t or "")
+        except StreamRefusedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
+            ) from None
+        if bearer is None:
+            _stream_auth.warn_query_token(path)
+        return credential
+
+    def _metrics_credential(
+        ticket: str | None = Query(default=None),
+        t: str | None = Query(default=None, alias="token"),
+        authorization: str | None = Header(default=None),
+    ) -> StreamCredential:
+        return _open_stream("/metrics/stream", ticket, t, authorization)
 
     # Single-use download tickets: a browser download is a navigation and cannot
     # send a header, so the dashboard mints a ticket (header-authenticated) and
@@ -5298,6 +5348,7 @@ def create_app(
         # at the process umask, so one revoke widened a 0600 file back to 0664.
         if not token_store.revoke(fingerprint):
             raise HTTPException(status_code=404, detail="token not found")
+        _stream_auth.token_revoked()
         audit.append(
             action="revoke_token",
             args={"fingerprint": fingerprint},
@@ -10416,8 +10467,13 @@ def create_app(
             if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
                 await websocket.close(code=4403)
                 return
-            ws_token = websocket.query_params.get("token")
-            if not ws_token or not _consteq(ws_token, token):
+            try:
+                _stream_auth.open(
+                    "/topology/stream",
+                    token=websocket.query_params.get("token"),
+                    ticket=websocket.query_params.get("ticket"),
+                )
+            except StreamRefusedError:
                 await websocket.close(code=4401)
                 return
 
@@ -10514,10 +10570,12 @@ def create_app(
         # /topology/clusters above.
         @app.get(
             "/metrics/stream",
-            dependencies=[Depends(verify_token)],
             response_model=None,
         )
-        async def metrics_sse_stream(request: Request) -> _StarletteResponse:
+        async def metrics_sse_stream(
+            request: Request,
+            credential: StreamCredential = Depends(_metrics_credential),
+        ) -> _StarletteResponse:
             """SSE metrics stream (FR-21: Last-Event-ID reconnect support)."""
             import time as _t
 
@@ -10550,7 +10608,10 @@ def create_app(
                             return
 
             return StreamingResponse(
-                content=_generate(),  # type: ignore[no-untyped-call]
+                content=_stream_auth.guard(
+                    _generate(),  # type: ignore[no-untyped-call]
+                    credential,
+                ),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )

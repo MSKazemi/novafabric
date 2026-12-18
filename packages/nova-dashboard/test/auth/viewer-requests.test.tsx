@@ -50,6 +50,7 @@ beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   FakeWebSocket.urls = [];
   fetchMock = vi.fn(async (url: string) => {
+    if (url === "/api/stream-ticket") return jsonResponse({ ticket: "one-time" });
     if (url.endsWith("/api/tv5/windows")) {
       return jsonResponse([{ windowId: "w1", timestamp: 1, tier: "hot" }]);
     }
@@ -106,17 +107,20 @@ describe("viewer components send the token as a header", () => {
     expectHeaderOnlyAuth();
   });
 
-  it("TV5Panel: windows and snapshot over HTTP with the header; only the WebSocket has ?token=", async () => {
+  it("TV5Panel: windows and snapshot over HTTP with the header; the WebSocket has a ticket", async () => {
     await act(async () => {
       root.render(<TV5Panel token={TOKEN} />);
     });
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
-    expect(requests().map((r) => r.url)).toEqual(["/api/tv5/windows", "/api/tv5/snapshot/w1"]);
+    await vi.waitFor(() => expect(FakeWebSocket.urls.length).toBeGreaterThan(0));
+    await vi.waitFor(() =>
+      expect(requests().map((r) => r.url)).toContain("/api/tv5/snapshot/w1"),
+    );
+    expect(requests().map((r) => r.url)).toContain("/api/stream-ticket");
     expectHeaderOnlyAuth();
 
-    expect(FakeWebSocket.urls.length).toBeGreaterThan(0);
     for (const url of FakeWebSocket.urls) {
-      expect(url).toMatch(/\/api\/tv5\/ws\?token=s3cr3t-token$/);
+      expect(url).toMatch(/\/api\/tv5\/ws\?ticket=one-time$/);
+      expect(url).not.toContain(TOKEN);
     }
   });
 });
