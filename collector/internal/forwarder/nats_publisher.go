@@ -35,7 +35,8 @@ type NATSConfig struct {
 	// Domain is the JetStream domain an acknowledgement must name; empty skips
 	// the check, which is safe only when URL is the server that holds Stream.
 	Domain string
-	// CreateStream creates or updates Stream on the connected server. It is for a
+	// CreateStream creates Stream on the connected server, or adds the subject to an
+	// existing Stream without changing its other settings. It is for a
 	// single NATS server that is itself the destination. On a leaf node it would
 	// make the node acknowledge events the hub never received.
 	CreateStream bool
@@ -58,7 +59,8 @@ type NATSPublisher struct {
 }
 
 // NewNATSPublisher connects to cfg.URL and, only when cfg.CreateStream is set,
-// ensures a JetStream stream named cfg.Stream covering "<SubjectPrefix>.>".
+// ensures a JetStream stream named cfg.Stream covering "<SubjectPrefix>.>"
+// (see ensureStream: an existing stream keeps its limits).
 func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
 	opts := []nats.Option{nats.Name("novafabric-spool-forwarder")}
 	if cfg.CAFile != "" {
@@ -76,15 +78,69 @@ func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
 	if cfg.CreateStream {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if _, err := js.CreateOrUpdateStream(ctx, jetstream.StreamConfig{
-			Name:     cfg.Stream,
-			Subjects: []string{cfg.SubjectPrefix + ".>"},
-		}); err != nil {
+		if err := ensureStream(ctx, js, cfg.Stream, cfg.SubjectPrefix+".>"); err != nil {
 			nc.Close()
 			return nil, fmt.Errorf("forwarder: ensure stream %q: %w", cfg.Stream, err)
 		}
 	}
 	return &NATSPublisher{nc: nc, js: js, stream: cfg.Stream, domain: cfg.Domain}, nil
+}
+
+// ensureStream makes the stream named name cover subject without resetting it.
+// A missing stream is created with that one subject. An existing stream keeps
+// every setting an operator gave it (limits, retention, replicas): when none of
+// its subjects covers subject, subject is appended and nothing else changes.
+// CreateOrUpdateStream would replace the whole config, so every forwarder start
+// would set the operator's limits back to their defaults.
+func ensureStream(ctx context.Context, js jetstream.JetStream, name, subject string) error {
+	stream, err := js.Stream(ctx, name)
+	if errors.Is(err, jetstream.ErrStreamNotFound) {
+		_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: name, Subjects: []string{subject}})
+		if !errors.Is(err, jetstream.ErrStreamNameAlreadyInUse) {
+			return err
+		}
+		// Another forwarder created it in the meantime: treat it as existing.
+		stream, err = js.Stream(ctx, name)
+	}
+	if err != nil {
+		return err
+	}
+	info, err := stream.Info(ctx)
+	if err != nil {
+		return err
+	}
+	cfg := info.Config
+	for _, filter := range cfg.Subjects {
+		if subjectCovers(filter, subject) {
+			return nil
+		}
+	}
+	existing := strings.Join(cfg.Subjects, ", ")
+	cfg.Subjects = append(cfg.Subjects, subject)
+	if _, err := js.UpdateStream(ctx, cfg); err != nil {
+		return fmt.Errorf("add subject %q to stream %q (subjects: %s); widen the stream's "+
+			"subjects to cover it or change --subject-prefix: %w", subject, name, existing, err)
+	}
+	return nil
+}
+
+// subjectCovers reports whether filter matches every subject that subject
+// matches (NATS wildcards: `*` one token, `>` one or more trailing tokens).
+func subjectCovers(filter, subject string) bool {
+	f := strings.Split(filter, ".")
+	s := strings.Split(subject, ".")
+	for i, ft := range f {
+		if ft == ">" {
+			return i < len(s)
+		}
+		if i >= len(s) || s[i] == ">" {
+			return false
+		}
+		if ft != "*" && ft != s[i] {
+			return false
+		}
+	}
+	return len(f) == len(s)
 }
 
 // connectError reports a failed connect without the URL's credentials. nats.go

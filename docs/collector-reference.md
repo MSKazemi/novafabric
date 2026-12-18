@@ -128,7 +128,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--nats-ca FILE` | the system's CA certificates | `NOVAFABRIC_SPOOL_NATS_CA` | PEM file the server's certificate is verified against |
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream that must acknowledge each event |
 | `--hub-domain D` | `nova-hub` (empty with `--create-stream`) | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | JetStream domain the acknowledgement must name; `nova-hub` is what the HPC hub reference config declares. `--hub-domain=` turns the check off, which is safe only when `--nats` is the server that holds the stream |
-| `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create or update `--stream` at start to cover `<subject-prefix>.>`. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received |
+| `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create `--stream` at start to cover `<subject-prefix>.>`. A stream that already exists keeps its settings (limits, retention, replicas); its subjects gain `<subject-prefix>.>` only when none already covers it. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received |
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
@@ -179,7 +179,7 @@ never calls that code, so the variable has no effect on it. The same is true of
   server stores a re-published event once if it arrives within the stream's duplicate
   window (JetStream default: 2 minutes). A restart that takes longer still produces a
   duplicate, and the DuckDB and ClickHouse accumulators do not remove it.
-- Connecting to NATS (and, with `--create-stream`, creating or updating the stream, with a
+- Connecting to NATS (and, with `--create-stream`, creating the stream or adding its subject, with a
   10 s timeout) happens once at start. An unreachable server is an exit `1`, not a retry
   loop.
 - SIGINT or SIGTERM stops it after the current pass, with exit `0`.

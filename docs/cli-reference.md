@@ -10313,7 +10313,7 @@ failed).
 | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | `nova-hub` | JetStream domain an acknowledgement must name before the spool forwarder drops the event (`--hub-domain`); empty turns the check off |
 | `NOVAFABRIC_SPOOL_NATS_CA` | — | PEM file the spool forwarder verifies the NATS server's certificate against (`--nats-ca`); unset uses the system's CA certificates |
 | `NOVA_LEAF_PASSWORD` | — | Password local clients give the NATS leaf node on a compute node, read by nats-server and required by the collector's leaf (at least 32 letters, digits, `-`, `_`, starting with a letter) |
-| `NOVAFABRIC_SPOOL_CREATE_STREAM` | — | `1` makes the spool forwarder create or update its stream on the server it connects to (`--create-stream`); never on a leaf node |
+| `NOVAFABRIC_SPOOL_CREATE_STREAM` | — | `1` makes the spool forwarder create its stream on the server it connects to, or add its subject to an existing one without changing its limits (`--create-stream`); never on a leaf node |
 | `NOVA_BYPASS_NOTIFY_FILE` | — | Path to JSONL file for maker-checker bypass notifications; a failure is logged and audited (`seal.bypass.notify`), never blocking |
 | `NOVA_BYPASS_NOTIFY_WEBHOOK` | — | HTTP(S) URL for maker-checker bypass webhook notifications (5 s total deadline); a failure is logged and audited (`seal.bypass.notify`), never blocking |
 | `NOVA_EVENTS_LOG` | — | Path of the local append-only lifecycle-event log (`events.jsonl`); enables the file sink (ADR-0137, experimental) |
