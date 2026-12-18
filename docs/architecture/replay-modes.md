@@ -981,8 +981,10 @@ loader:
   `os.truncate`, `os.link` and `os.symlink`;
 - **renames**: `os.rename` (`os.rename`, `os.replace`, `shutil.move`,
   `Path.replace`);
-- **removals**: `os.remove` (`os.remove`, `os.unlink`, `Path.unlink`,
-  `shutil.rmtree`);
+- **removals**: `os.remove` (`os.remove`, `os.unlink`, `Path.unlink`). A
+  `shutil.rmtree` is seen only through the files it unlinks; the directories
+  it removes raise `os.rmdir`, which is not observed, so directory removal
+  (like directory creation) is not recorded;
 - **SQLite**: `sqlite3.connect` of a database file that can be written. SQLite
   writes rows from C code, so the connection is what is observed and the
   database file is compared by content. A database with a pending write-ahead

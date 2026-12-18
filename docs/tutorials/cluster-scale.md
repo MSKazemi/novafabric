@@ -6,9 +6,10 @@
 > **Status of this document (corrected 2026-07-30):** the single-cluster design
 > (v0.7) is shipped, and — contrary to an earlier draft of this page — the
 > collector hierarchy, hot/cold storage split, and lineage-at-scale tiers below
-> it are **also shipped, as experimental**, not still "design + build." See
-> `design/architecture/cluster-scale.md` (private) (the authoritative, actively-maintained
-> version of this material) for full per-phase evidence. What genuinely remains
+> it are **also shipped, as experimental**, not still "design + build." The
+> maintainers' internal cluster-scale design notes (not published) are the
+> actively-maintained version of this material; the status table below is the
+> public summary. What genuinely remains
 > design intent only is cross-cluster **federation** (Phase 6) and full
 > cross-org identity — those are called out explicitly below.
 
@@ -292,7 +293,7 @@ access to the issuer.
 | Rack/node-level collector daemon | ✓ shipped experimental (Phase 2, v0.14.3 — Go `collector/`, 295K events/sec p99 4.7ms; plus a lighter Python `collector_app/` FastAPI receiver, v0.29.0) |
 | Graph traversal indexes for lineage at scale | ✓ shipped experimental — all four at-scale backends (KuzuDB v0.14.8/Phase 6, Postgres recursive-CTE v0.68.0, Apache AGE v0.69.0, JanusGraph v0.70.0), all testcontainers-verified; zero remaining stub backends |
 | Short-lived agent credentials (offline-verifiable, scoped per-agent-namespace) | — needs design + build. (A related but narrower piece exists: `nova server` issues Ed25519 offline service-account tokens for CI, not per-agent scoped compute-node identity at 1M scale.) |
-| Multi-cluster federation | — not yet designed (Phase 6; depends on 2–5 being stable in production, per `design/architecture/cluster-scale.md` (private)) |
+| Multi-cluster federation | — not yet designed (Phase 6; depends on 2–5 being stable in production, per the maintainers' internal cluster-scale design notes, not published) |
 | Cross-org lineage and identity | — not yet designed |
 
 ---
@@ -399,7 +400,7 @@ the one piece still waiting on real multi-cluster patterns.
 
 Each decision below is summarised — title, status, and rationale — in the public ADR
 index, [`docs/decisions.md`](../decisions.md). The full ADR texts and the formal
-design principles live in the maintainers' private `design/` tree and are not part of
+design principles live in the maintainers' internal design notes and are not part of
 this repository, so the index is the reference a reader here can actually open.
 
 - [ADR-0020](../decisions.md) — low-overhead capture on compute nodes

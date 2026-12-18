@@ -425,8 +425,7 @@ enterprise-readiness plan:
 
 ## 9. Webhook subscriptions (experimental)
 
-**Status: experimental** ([ADR-0205](../decisions.md),
-spec `webhook-registry-v0.md`) — API
+**Status: experimental** ([ADR-0205](../decisions.md)) — API
 shapes may change. Server mode only; the env-configured `NOVA_EVENTS_*` /
 `NOVA_ALERTS_*` sinks are unchanged.
 
