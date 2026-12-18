@@ -25,7 +25,7 @@ from novafabric.capture.record_roles import (
     classify_model_calls,
     role_projection,
 )
-from novafabric.diff._engine import ReadLimits
+from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits
 from novafabric.diff._shape import YAML_VALUE_WEIGHT, scan_json_line, scan_yaml
 from novafabric.serve import app as serve_app
 from novafabric.serve import capsule_loader, diff_limits, run_detail_read
@@ -511,3 +511,14 @@ def test_a_bounded_read_leaves_the_event_loop_and_runs_one_at_a_time(
     assert [a.status_code for a in answers] == [200, 200, 200]
     assert on_loop == []
     assert max(most) == 1
+
+
+def test_a_file_that_grows_past_the_paged_bound_is_refused_not_cut_short(
+    tmp_path: Path,
+) -> None:
+    """The check of sizes is skipped, as for a file that grew after it."""
+    cap = _capsule(tmp_path, {"trace.jsonl": _lines([{"pad": "x" * 90}] * 100)})
+    read = run_detail_read.RunRead(ReadLimits(max_bytes=500), 0, 1)
+    with pytest.raises(ComparisonTooLargeError) as refused:
+        capsule_loader.load_full_capsule(cap, read.manifest, read.records, read.model_calls)
+    assert (refused.value.measure, refused.value.limit) == ("run_bytes", 5_000)

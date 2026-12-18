@@ -172,7 +172,8 @@ def serve_cmd(
             min=1,
             help="Largest comparison GET /api/diff answers, in bytes of both runs' "
             "model-call and tool-call files (GET /api/runs/{id}: the run's record files); "
-            "a larger one is refused with 413. "
+            "a larger one is refused with 413. A paged read of a run (limit or offset) "
+            "is refused above ten times this, never answered short. "
             "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a "
             "shared server (other bind, OIDC, a listed host or a proxied request). "
             "`nova diff` has no limit.",
