@@ -173,9 +173,29 @@ def test_a_seal_removed_between_the_check_and_the_copy_is_refused(
         _remove_seal(capsule)
 
     monkeypatch.setattr(builder, "_validate_capsule", validate_then_remove)
-    with pytest.raises(CapsuleSealInvalidError):
+    with pytest.raises(CapsuleSealRequiredError):
         builder.build()
     assert not (tmp_path / "race.zip").exists()
+
+
+def test_a_seal_removed_between_the_check_and_the_copy_is_refused_in_a_set(
+    home: Path, runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, second = _sealed(home, runs), _sealed(home, runs)
+    out = tmp_path / "set-race.zip"
+    builder = CapsuleSetBundleBuilder([first, second], _signer(tmp_path), out, require_seal=True)
+    original = builder._validate_capsule
+
+    def validate_then_remove(capsule_dir: Path | None = None) -> None:
+        original(capsule_dir)
+        assert capsule_dir is not None
+        _remove_seal(capsule_dir)
+
+    monkeypatch.setattr(builder, "_validate_capsule", validate_then_remove)
+    with pytest.raises(CapsuleSealRequiredError) as caught:
+        builder.build()
+    assert caught.value.capsule_dir in (first, second)
+    assert not out.exists()
 
 
 # -- every surface -----------------------------------------------------------------
@@ -192,7 +212,7 @@ def test_cli_flag_exits_2_and_writes_no_file_and_default_exports(
     refused = runner.invoke(cli, [*args, "--require-seal"])
     assert refused.exit_code == 2, refused.output
     assert not out.exists()
-    assert "no .seal" in refused.output
+    assert "no .seal" in " ".join(strip_ansi(refused.output).split())
 
     assert runner.invoke(cli, args).exit_code == 0
     assert out.is_file()
