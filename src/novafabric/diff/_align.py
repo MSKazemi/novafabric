@@ -57,6 +57,11 @@ def _sequence_align(
     """Anchor on equal keys (LCS), then resolve each gap between anchors with ``gap``."""
     keys_a = [anchor_key(c) for c in calls_a]
     keys_b = [anchor_key(c) for c in calls_b]
+    if keys_a == keys_b:
+        # The matcher's own answer (one "equal" block), without its cost: with a
+        # few repeated keys, such as tool names, it grows with the square of the
+        # number of calls.
+        return list(zip(calls_a, calls_b, strict=True))
     pairs: list[Pair] = []
     matcher = SequenceMatcher(None, keys_a, keys_b, autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():

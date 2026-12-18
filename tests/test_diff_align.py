@@ -1,5 +1,11 @@
 from __future__ import annotations
 
+from difflib import SequenceMatcher
+from typing import Any
+
+import pytest
+
+from novafabric.diff import _align
 from novafabric.diff._align import align_model_calls, align_tool_calls
 
 
@@ -81,3 +87,45 @@ class TestAlignToolCalls:
         assert len(pairs) == 1
         x, y = pairs[0]
         assert x is not None and y is not None
+
+
+class TestEqualKeySequences:
+    """Two runs that made the same calls in the same order (issue #270).
+
+    ``SequenceMatcher`` on two equal sequences of a few repeated keys (tool names)
+    costs the square of the call count; its answer is one "equal" block, so it
+    does not need to run.
+    """
+
+    @pytest.fixture
+    def no_matcher(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def refuse(*args: Any, **kwargs: Any) -> None:
+            raise AssertionError("SequenceMatcher ran on two equal key sequences")
+
+        monkeypatch.setattr(_align, "SequenceMatcher", refuse)
+
+    def test_tool_calls_with_new_arguments_pair_by_position(self, no_matcher: None) -> None:
+        names = ["search", "read_file", "run_tests"]
+        a = [_tc(names[i % 3], f"a{i}", {"path": f"/tmp/a/{i}"}) for i in range(9)]
+        b = [_tc(names[i % 3], f"b{i}", {"path": f"/tmp/b/{i}"}) for i in range(9)]
+        assert align_tool_calls(a, b) == list(zip(a, b, strict=True))
+
+    def test_model_calls_of_equal_requests_pair_by_position(self, no_matcher: None) -> None:
+        a = [_mc("root", f"a{i}") for i in range(5)]
+        b = [_mc("root", f"b{i}") for i in range(5)]
+        assert align_model_calls(a, b) == list(zip(a, b, strict=True))
+
+    def test_nothing_on_either_side_is_no_pair(self, no_matcher: None) -> None:
+        assert align_tool_calls([], []) == []
+
+    @pytest.mark.parametrize("keys", [["a"], ["a", "a", "a"], ["a", "b", "a", "b", "c", "a"]])
+    def test_the_answer_is_the_matchers_own(self, keys: list[str]) -> None:
+        opcodes = SequenceMatcher(None, keys, list(keys), autojunk=False).get_opcodes()
+        assert opcodes == [("equal", 0, len(keys), 0, len(keys))]
+
+    def test_one_call_more_still_uses_the_matcher(self) -> None:
+        a = [_tc("search", "a0", {"n": 1}), _tc("read_file", "a1", {"n": 2})]
+        b = [_tc("search", "b0", {"n": 3}), _tc("write", "b1"), _tc("read_file", "b2", {"n": 4})]
+        pairs = align_tool_calls(a, b)
+        assert pairs == [(a[0], b[0]), (a[1], b[2]), (None, b[1])]
+
