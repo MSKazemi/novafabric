@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("boto3")
 
@@ -28,6 +29,18 @@ def test_s19_capture_and_replay_write_the_registered_events(corpus: Corpus) -> N
     assert score.replay.live == _NONE_LIVE
     records = (captured.capsule / "model-calls.jsonl").read_text().splitlines()
     assert len(records) == 2
+
+
+def test_s19_replay_serves_both_streams_byte_for_byte(corpus: Corpus) -> None:
+    """Amendment in ``PREREGISTRATION-stream-followups.md``."""
+    captured = corpus.captured("S19")
+    before = set((captured.base / "replays").glob("*"))
+    corpus.harness.replay(captured, name="bytes-S19")
+    (made,) = set((captured.base / "replays").iterdir()) - before
+    fidelity = yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
+    assert fidelity["verdict"] == "faithful", fidelity
+    (check,) = [c for c in fidelity["checks"] if c["name"] == "stream_bytes"]
+    assert (check["equal"], check["recorded"], check["replayed"]) == (True, 2, 2)
 
 
 def test_s19_a_recording_without_the_second_reply_is_not_faithful(corpus: Corpus) -> None:

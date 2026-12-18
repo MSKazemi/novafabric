@@ -64,7 +64,8 @@ SPAN_KIND_TO_OPERATION: Final[dict[str, str]] = {
     "RETRIEVER": "embeddings",
     "EMBEDDING": "embeddings",
     "RERANKER": "embeddings",
-    "GUARDRAIL": "chat",
+    # Not a model call: the ingest counts the span and records nothing for it.
+    "GUARDRAIL": "guardrail",
     "EVALUATOR": "chat",
 }
 

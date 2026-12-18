@@ -40,6 +40,7 @@ from novafabric.capture.hooks._sdk_streams import (
     is_async_stream,
     is_raw_response_call,
     is_sync_stream,
+    note_not_streamed,
 )
 from novafabric.capture.hooks._tool_call_refs import (
     anthropic_tool_call_refs_with_dropped,
@@ -400,6 +401,7 @@ class AnthropicHook:
         note_dropped_tool_calls(record, dropped)
         note_unrecorded_blocks(record, parts)
         attach_stream_info(record, stream_info)
+        note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)
         if stream_error is not None:
             mark_failed_by(record, stream_error, "anthropic")

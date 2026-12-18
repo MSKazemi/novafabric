@@ -39,6 +39,11 @@ from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 from novafabric.capture.hooks._finish_reason import attach_provider_finish_reasons
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT, attach_stream_info
+from novafabric.capture.hooks._stream_body import (
+    PADDING_FIELD,
+    STREAM_BODY_EXT,
+    BodySignature,
+)
 from novafabric.capture.hooks._tool_call_refs import (
     note_dropped_tool_calls,
     parse_tool_arguments,
@@ -97,9 +102,6 @@ _STOP_TO_CANONICAL: dict[str, str] = {
     "content_filtered": "content_filter",
 }
 _REQUEST_EXTRAS = ("system", "toolConfig", "additionalModelRequestFields")
-#: Bedrock's anti-side-channel padding field on stream event payloads: random
-#: characters, never recorded.
-_PADDING = "p"
 
 
 def _path(url: str) -> str:
@@ -188,7 +190,7 @@ def canonical_stop(raw: Any) -> str | None:
 
 def _without_padding(payload: Any) -> Any:
     if isinstance(payload, dict):
-        return {k: v for k, v in payload.items() if k != _PADDING}
+        return {k: v for k, v in payload.items() if k != PADDING_FIELD}
     return payload
 
 
@@ -218,6 +220,8 @@ class Folded:
     #: An in-stream exception frame (``:message-type: exception``).
     exception: dict[str, Any] | None = None
     delivered: int = 0
+    #: ``STREAM_BODY_EXT`` of an event stream; empty when it cannot be rebuilt.
+    body_signature: dict[str, str] | None = None
 
 
 def fold_converse(body: dict[str, Any]) -> Folded:
@@ -445,6 +449,8 @@ def apply_response(
     note_dropped_tool_calls(record, dropped)
     if streamed:
         attach_stream_info(record, (folded.delivered, first_ms, complete))
+        if folded.body_signature is not None:
+            extensions[STREAM_BODY_EXT] = folded.body_signature
         if folded.events is not None:
             extensions[BEDROCK_EVENTS_EXT] = folded.events
     if folded.exception is not None:
@@ -502,6 +508,7 @@ class BodySink:
         self._events = surface == BEDROCK_CONVERSE_STREAM_SURFACE and 200 <= status < 300
         self._decoder = Decoder()
         self._folder = StreamFolder()
+        self._signature = BodySignature()
         self._buffer = bytearray()
         self._size = 0
 
@@ -520,6 +527,7 @@ class BodySink:
                 return
             for message in self._decoder.feed(chunk):
                 self._folder.add(message)
+                self._signature.message(message)
             if self._decoder.failed is not None:
                 self.not_recorded = self._decoder.failed
         except Exception:  # noqa: BLE001 -- capture must never fail the workload
@@ -533,7 +541,10 @@ class BodySink:
         if self.not_recorded is not None:
             return None
         if self._events:
-            return self._folder.result()
+            folded = self._folder.result()
+            signature = None if self._decoder.pending else self._signature.value()
+            folded.body_signature = signature or {}
+            return folded
         try:
             parsed = json.loads(self._buffer or b"{}")
         except ValueError:

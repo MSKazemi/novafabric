@@ -1,0 +1,25 @@
+{
+  "schema_version": "0.1.0",
+  "parent_span_id": "aaaaaaaaaaaaaaaa",
+  "started_at": "2025-10-09T08:53:20.000000Z",
+  "finished_at": "2025-10-09T08:53:20.000000Z",
+  "duration_ms": 0,
+  "error": {
+    "type": "OTLPOutcomeUnknown",
+    "message": "outcome unknown: span_end_missing",
+    "traceback_ref": null
+  },
+  "tool_call_id": "01M8Z7FCR4207KETE2AA4CAMP6",
+  "tool_name": "lookup",
+  "tool_version": "unknown",
+  "tool_provider": "otlp://import",
+  "transport": "python",
+  "mutates": false,
+  "mutation_class": "read-only",
+  "arguments": {},
+  "arguments_schema_ref": null,
+  "result": null,
+  "result_schema_ref": null,
+  "status": "partial",
+  "agent_call_id": null
+}

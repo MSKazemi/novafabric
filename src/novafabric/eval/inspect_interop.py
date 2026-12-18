@@ -297,6 +297,18 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
     unmapped: dict[str, Any] = {}
     omitted: list[str] = []
     scores: list[Score] = []
+    names: dict[str, str] = {}
+
+    def score_name(value: Any) -> str:
+        """Masked scorer or metric name; two raw names never share one."""
+        raw = str(value or "")
+        if raw not in names:
+            masked = redact_secrets_in_text(raw)
+            name, n = masked, 2
+            while name in names.values():
+                name, n = f"{masked}~{n}", n + 1
+            names[raw] = name
+        return names[raw]
 
     # Top-level status, error, plan, ...: never dropped silently.
     for key, value in data.items():
@@ -322,7 +334,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         sample_scores = sample.get("scores")
         if isinstance(sample_scores, dict):
             for raw_scorer, record in sample_scores.items():
-                scorer = redact_secrets_in_text(str(raw_scorer))
+                scorer = score_name(raw_scorer)
                 loc = f"samples[{idx}].scores.{scorer}"
                 if not scorer or not isinstance(record, dict):
                     unmapped[loc] = record
@@ -391,7 +403,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
             if not isinstance(entry, dict):
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
-            scorer = redact_secrets_in_text(str(entry.get("scorer") or entry.get("name") or ""))
+            scorer = score_name(entry.get("scorer") or entry.get("name"))
             if not scorer:
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
@@ -400,7 +412,8 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                 if metrics is not None:
                     unmapped[f"results.scores[{entry_idx}].metrics"] = metrics
                 continue
-            for metric_name, metric in metrics.items():
+            for raw_metric_name, metric in metrics.items():
+                metric_name = score_name(raw_metric_name)
                 metric_value = metric.get("value") if isinstance(metric, dict) else metric
                 mapped = _map_value(metric_value)
                 if mapped is None or mapped[1] is not ScoreValueType.NUMERIC:
