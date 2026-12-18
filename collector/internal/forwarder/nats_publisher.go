@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -60,8 +61,13 @@ type NATSConfig struct {
 // not used: its per-request token comes from math/rand, and a subscription per
 // publish would announce the whole reply subject before the publish is sent.
 //
+// Publish calls are serialised: the one inbox subscription serves every
+// publish, and a waiting publish skips what is not its own reply, so two at
+// once could each skip the other's acknowledgement.
+//
 // Edge-keyless: this publisher holds no NovaSeal keystore.
 type NATSPublisher struct {
+	mu      sync.Mutex // held for a whole Publish
 	nc      *nats.Conn
 	acks    *nats.Subscription
 	inbox   string
@@ -214,6 +220,8 @@ func connectError(rawURL string, err error) error {
 // collapsed, even if they share an event_id. A redelivery after the window is
 // stored again; a reader tells the copies apart by event_id.
 func (p *NATSPublisher) Publish(subject string, eventJSON []byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()
 	digest := sha256.Sum256(eventJSON)

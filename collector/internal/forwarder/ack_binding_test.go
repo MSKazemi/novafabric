@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -477,4 +478,48 @@ func TestCloseRemovesTheInboxSubscription(t *testing.T) {
 	require.NoError(t, pub.Close())
 
 	assert.False(t, acks.IsValid())
+}
+
+// Publish calls from two goroutines are serialised: one inbox subscription
+// serves every publish, and a waiting publish skips messages that are not its
+// own reply, so two publishes at once could each skip the other's
+// acknowledgement. The responder holds each request briefly and records whether
+// a second one arrived while the first was unanswered.
+func TestConcurrentPublishesAreSerialised(t *testing.T) {
+	srv := startHub(t)
+	url := srv.ClientURL()
+	hub, err := nats.Connect(url)
+	require.NoError(t, err)
+	t.Cleanup(hub.Close)
+	var pending, overlapped atomic.Int32
+	_, err = hub.Subscribe("hub.relay.>", func(m *nats.Msg) {
+		if pending.Add(1) > 1 {
+			overlapped.Add(1)
+		}
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			pending.Add(-1)
+			_ = m.Respond([]byte(`{"stream":"HUB","domain":"nova-hub","seq":1}`))
+		}()
+	})
+	require.NoError(t, err)
+	require.NoError(t, hub.Flush())
+	pub, err := NewNATSPublisher(NATSConfig{URL: url, Stream: "HUB", Domain: "nova-hub"})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = pub.Close() })
+	pub.timeout = 2 * time.Second
+
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	for i := 0; i < 2; i++ {
+		go func(i int) {
+			<-start
+			errs <- pub.Publish("hub.relay.run", []byte(fmt.Sprintf(`{"run_id":"run","n":%d}`, i)))
+		}(i)
+	}
+	close(start)
+	for i := 0; i < 2; i++ {
+		assert.NoError(t, <-errs)
+	}
+	assert.Zero(t, overlapped.Load(), "a second publish was sent while the first waited for its acknowledgement")
 }
