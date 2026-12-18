@@ -5159,7 +5159,7 @@ def create_app(
                         "detected": True,
                         "stale": age > _COLLECTOR_HEALTH_STALE_AFTER_S,
                         "age_seconds": round(age, 1),
-                        "spool_lag": data.get("spool_lag", 0),
+                        "spool_lag": data.get("spool_lag"),
                         "signing_p99_ms": data.get("signing_p99_ms"),
                         "events_per_sec": data.get("events_per_sec"),
                         "last_heartbeat": data.get("last_heartbeat"),
@@ -5182,14 +5182,16 @@ def create_app(
             with urllib.request.urlopen(collector_url, timeout=1) as resp:  # noqa: S310
                 raw = resp.read().decode()
             spool_lag = _parse_prom_gauge(raw, "nova_spool_queue_depth")
-            events_sec = _parse_prom_gauge(raw, "nova_events_processed_total")
+            # A counter since start, not a rate: reported under its own name.
+            processed = _parse_prom_gauge(raw, "nova_events_processed_total")
             return {
                 "detected": True,
                 "stale": False,
                 "age_seconds": None,
                 "spool_lag": spool_lag,
                 "signing_p99_ms": None,
-                "events_per_sec": events_sec,
+                "events_per_sec": None,
+                "events_processed_total": processed,
                 "last_heartbeat": None,
                 "collector_version": "running",
                 "source": collector_url,

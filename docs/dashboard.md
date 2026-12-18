@@ -1592,7 +1592,9 @@ the card keeps the last status and says it is from the last successful check.
 A health file is only what the collector last wrote. When its write time, or its
 `last_heartbeat`, is more than 120 seconds old, the Infrastructure card and the Storage tab say
 **Stale** with the age of the last update instead of **Detected**. If the collector's metrics
-endpoint answers, its live values are shown instead of the old file.
+endpoint answers, its live values are shown instead of the old file. A value the collector did not
+report is shown as not available, never as `0`. The count from the metrics endpoint is shown as
+**Events processed (total)**; **Events/sec** is filled only by a health file that reports a rate.
 
 ---
 

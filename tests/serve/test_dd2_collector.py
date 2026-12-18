@@ -164,6 +164,30 @@ def test_collector_live_metrics_win_over_a_stale_file(
     assert data["spool_lag"] == 9
 
 
+# ---------- values that were not reported ----------
+
+
+def test_collector_missing_spool_lag_is_not_zero(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _health_file(monkeypatch, tmp_path, {"version": "0.1.0"})
+    data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert data["spool_lag"] is None
+
+
+def test_collector_processed_counter_is_not_a_rate(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("novafabric.serve.app._collector_health_paths", lambda: [])
+    monkeypatch.setattr(
+        "urllib.request.urlopen",
+        lambda *_a, **_k: io.BytesIO(b"nova_events_processed_total 99000\n"),
+    )
+    data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert data["events_per_sec"] is None
+    assert data["events_processed_total"] == 99000
+
+
 # ---------- _parse_prom_gauge ----------
 
 

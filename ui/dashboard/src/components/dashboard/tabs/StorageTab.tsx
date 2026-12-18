@@ -121,6 +121,9 @@ export default function StorageTab() {
             <Stat label="Spool lag" value={collector.spool_lag ?? '—'} />
             <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} />
             <Stat label="Events/s" value={collector.events_per_sec ?? '—'} />
+            {collector.events_processed_total != null && (
+              <Stat label="Events processed (total)" value={collector.events_processed_total.toLocaleString()} />
+            )}
             <Stat label="Version" value={collector.collector_version ?? '—'} />
           </div>
         ) : (

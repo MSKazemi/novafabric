@@ -151,6 +151,9 @@ export default function CollectorCard() {
             <StatRow label="Spool lag" value={data.spool_lag != null ? String(data.spool_lag) : 'N/A'} />
             <StatRow label="Signing p99" value={data.signing_p99_ms != null ? `${data.signing_p99_ms.toFixed(1)} ms` : 'N/A'} />
             <StatRow label="Events/sec" value={data.events_per_sec != null ? data.events_per_sec.toLocaleString() : 'N/A'} />
+            {data.events_processed_total != null && (
+              <StatRow label="Events processed (total)" value={data.events_processed_total.toLocaleString()} />
+            )}
             <StatRow label="Heartbeat" value={data.last_heartbeat ?? 'N/A'} />
             {data.source && (
               <div className="col-span-2">
