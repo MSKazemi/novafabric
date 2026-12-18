@@ -39,6 +39,7 @@ from novafabric.capture.hooks._sdk_streams import (
     is_async_stream,
     is_raw_response_call,
     is_sync_stream,
+    note_not_streamed,
     response_status_detail,
     stream_error_event_detail,
 )
@@ -401,6 +402,7 @@ class OpenAIHook:
             extensions[RESPONSE_STATUS_EXT] = status_detail
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
+        note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)
         if stream_error is not None:
             mark_failed_by(record, stream_error, "openai")
@@ -489,6 +491,7 @@ class OpenAIHook:
         record.setdefault("extensions", {})[API_SURFACE_EXT] = OPENAI_CHAT_SURFACE
         note_dropped_tool_calls(record, dropped)
         attach_stream_info(record, stream_info)
+        note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)
         if stream_error is not None:
             mark_failed_by(record, stream_error, "openai")

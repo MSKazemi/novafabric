@@ -56,7 +56,11 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.capsule._manifest_write import is_sealed
-from novafabric.capture.secrets import redact_json_strings, scan_text_rule_ids
+from novafabric.capture.secrets import (
+    redact_identifiers,
+    redact_json_strings,
+    scan_text_rule_ids,
+)
 from novafabric.eval.inspect_interop import (
     INSPECT_EXTENSION_NS,
     SUPPORTED_LOG_VERSIONS,
@@ -80,6 +84,10 @@ EVAL_SOURCE_PATH = f"{_EXT_DIR}/source.eval"
 _ZSTD = 93
 _SAMPLE_RE = re.compile(r"^samples/(.+)_epoch_(\d+)\.json$")
 _HEADER, _START = "header.json", "_journal/start.json"
+#: Run states Inspect accepts in a log header.
+_RUN_STATUSES = ("started", "success", "cancelled", "error")
+#: What a synthesised errored sample says in place of the error it does not hold.
+_ERROR_NOT_COPIED = "error text not copied by the NovaFabric import"
 
 
 @dataclass(frozen=True)
@@ -124,13 +132,17 @@ def _read_archive(path: Path, limit: int) -> bytes:
     return data
 
 
+def _unsafe_name(name: str) -> bool:
+    return name.startswith("/") or "\\" in name or ".." in name.split("/")
+
+
 def _check_members(infos: list[zipfile.ZipInfo], limits: ArchiveLimits) -> None:
     if len(infos) > limits.max_members:
         raise InspectLogError(f"archive has {len(infos)} members (limit {limits.max_members})")
     total = 0
     for info in infos:
         name = info.filename
-        if name.startswith("/") or "\\" in name or ".." in name.split("/"):
+        if _unsafe_name(name):
             raise InspectLogError(f"unsafe member name {name!r}")
         if info.flag_bits & 0x1:
             raise InspectLogError(f"{name}: encrypted members are not supported")
@@ -226,13 +238,26 @@ def import_eval_archive(
     with its digest and what happened to it. With *include_content* the archive
     is also stored unchanged, which is the only lossless mode.
 
+    Secret-scanner matches in ids, names, status and score values are masked in
+    the ledger, in the scores and in error messages; a masked sample id gets a
+    short suffix so samples stay distinct.
+
     Raises:
         FileNotFoundError: *path* does not exist.
         InspectLogError: not a supported, in-bounds ``.eval`` archive; the
             capsule is sealed or already holds an ``.eval`` import.
         SecretsFoundError: *include_content* and the scanner matched.
     """
-    src, capsule_dir = Path(path), Path(capsule)
+    try:
+        return _import_archive(Path(path), Path(capsule), include_content, limits)
+    except InspectLogError as exc:
+        # Messages quote member names, which come from the archive.
+        raise type(exc)(redact_identifiers(str(exc))) from None
+
+
+def _import_archive(
+    src: Path, capsule_dir: Path, include_content: bool, limits: ArchiveLimits
+) -> EvalImportReport:
     if is_sealed(capsule_dir):
         raise InspectLogError(f"{capsule_dir} is sealed; import before sealing")
     if os.path.lexists(capsule_dir / EVAL_LEDGER_PATH):
@@ -343,10 +368,19 @@ def import_eval_archive(
         for k in head
         if k not in ("version", "eval", "results", "status")
     )
+    result.omitted = redact_identifiers(result.omitted)
     for meta in sample_meta:
         meta["subject"] = _digest(
             {"task": result.provenance.task, "sample_id": meta["id"], "epoch": meta["epoch"]}
         )
+        masked = redact_identifiers(str(meta["id"]))
+        if masked != str(meta["id"]):
+            # Export writes one member per id, so two masked ids must differ.
+            meta["id"] = f"{masked}~{meta['subject'][7:15]}"
+        meta["member"] = redact_identifiers(meta["member"])
+        meta["uuid"] = redact_json_strings(meta["uuid"])
+    for entry in members:
+        entry["name"] = redact_identifiers(entry["name"])
     had_scores = os.path.lexists(capsule_dir / SCORES_FILENAME)
 
     capsule_dir.mkdir(parents=True, exist_ok=True)
@@ -360,7 +394,7 @@ def import_eval_archive(
         "mapping_version": EVAL_ARCHIVE_MAPPING_VERSION,
         "source_sha256": _sha256(blob),
         "source_size": len(blob),
-        "status": head.get("status"),
+        "status": redact_json_strings(head.get("status")),
         "complete": header is not None,
         "content_preserved": include_content,
         # Scores that were there before the import are not in the source archive.
@@ -411,9 +445,11 @@ def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
 
     A capsule that preserved its source and whose ``scores.jsonl`` has not
     changed since gets that file back, byte for byte. Otherwise an archive is
-    **synthesised from the scores alone**: sample inputs, targets and messages
-    are empty, and the header says so in its metadata. Compatibility of the
-    synthesised form with Inspect's viewer has not been verified.
+    **synthesised from the scores and the import ledger**: every ledger sample
+    is written, errored and unscored ones included, with the run status and
+    sample totals of the source log. Inputs, targets, messages and error text
+    are not in it, and the header says so in its metadata. It has not been
+    opened in Inspect's viewer.
 
     Raises:
         FileNotFoundError: *capsule* is not a directory.
@@ -438,23 +474,49 @@ def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
     return False
 
 
+def _synthesised_samples(
+    exported: list[dict[str, Any]], ledger: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Every sample the ledger names, then any scored subject it does not know."""
+    by_subject: dict[str, dict[str, Any]] = {}
+    for sample in exported:
+        first = next(iter(sample["scores"].values()))
+        by_subject[first["metadata"]["dev.novafabric.subject"]] = sample
+
+    samples: list[dict[str, Any]] = []
+    for meta in ledger.get("samples", []):
+        if not (isinstance(meta, dict) and {"subject", "id", "epoch"} <= meta.keys()):
+            continue
+        found = by_subject.pop(meta["subject"], None)
+        entry: dict[str, Any] = {
+            "id": meta["id"],
+            "epoch": meta["epoch"],
+            "input": "",
+            "target": "",
+            "scores": found["scores"] if found else {},
+        }
+        if meta.get("errored"):
+            entry["error"] = {"message": _ERROR_NOT_COPIED, "traceback": "", "traceback_ansi": ""}
+        samples.append(entry)
+    samples += [
+        {"id": s["id"], "epoch": s["epoch"], "input": "", "target": "", "scores": s["scores"]}
+        for s in by_subject.values()
+    ]
+    return samples
+
+
 def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
     log = export_inspect_log(capsule_dir)
-    identity = {
-        m["subject"]: (m["id"], m["epoch"])
-        for m in ledger.get("samples", [])
-        if isinstance(m, dict) and "subject" in m
-    }
-    samples: list[dict[str, Any]] = []
-    for sample in log["samples"]:
-        scores = sample["scores"]
-        subject = next(
-            (s["metadata"]["dev.novafabric.subject"] for s in scores.values()), None
-        )
-        sample_id, epoch = identity.get(subject, (sample["id"], sample["epoch"]))
-        samples.append(
-            {"id": sample_id, "epoch": epoch, "input": "", "target": "", "scores": scores}
-        )
+    samples = _synthesised_samples(log["samples"], ledger)
+    for sample in samples:
+        if _unsafe_name(f"samples/{sample['id']}"):
+            raise InspectLogError(f"sample id {sample['id']!r} cannot name a member")
+
+    status = log["status"]
+    if ledger:
+        status = ledger.get("status")
+        if status not in _RUN_STATUSES:
+            status = "started"
 
     results = log["results"]
     # Inspect metrics are numeric; a categorical capsule-level score is not one.
@@ -462,6 +524,13 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
         entry["metrics"] = {
             k: v for k, v in entry["metrics"].items() if isinstance(v["value"], (int, float))
         }
+    # The source log's totals: samples it never wrote are not in the ledger.
+    original = ledger.get("results")
+    original = original if isinstance(original, dict) else {}
+    completed = sum(1 for sample in samples if "error" not in sample)
+    for key, counted in (("total_samples", len(samples)), ("completed_samples", completed)):
+        value = original.get(key)
+        results[key] = value if isinstance(value, int) else counted
     provenance = ledger.get("provenance") or {}
     version = provenance.get("log_version", SUPPORTED_LOG_VERSIONS[-1])
     spec = log["eval"]
@@ -476,7 +545,7 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
     spec["metadata"]["dev.novafabric.synthesised_from_scores"] = True
     header = {
         "version": version,
-        "status": "success",
+        "status": status,
         "eval": spec,
         "plan": log["plan"],
         "results": results,
@@ -484,10 +553,12 @@ def _synthesise(capsule_dir: Path, ledger: dict[str, Any]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr(_HEADER, json.dumps(header))
-        zf.writestr("summaries.json", json.dumps(samples))
+        # A summary holds the error as a string; the sample holds the object.
+        summaries = [
+            {**x, "error": x["error"]["message"]} if "error" in x else x for x in samples
+        ]
+        zf.writestr("summaries.json", json.dumps(summaries))
         for sample in samples:
             name = f"samples/{sample['id']}_epoch_{sample['epoch']}.json"
-            if "/" in str(sample["id"]) or "\\" in str(sample["id"]):
-                raise InspectLogError(f"sample id {sample['id']!r} cannot name a member")
             zf.writestr(name, json.dumps(sample))
     return buffer.getvalue()

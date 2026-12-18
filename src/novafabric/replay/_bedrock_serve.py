@@ -43,6 +43,7 @@ from novafabric.capture.hooks._bedrock import (
     bedrock_surface,
 )
 from novafabric.capture.hooks._finish_reason import PROVIDER_FINISH_REASONS_EXT
+from novafabric.capture.hooks._stream_body import JSON_STYLES, STREAM_BODY_EXT, encode_json
 
 #: The method mocked replay patches to serve Bedrock calls: (module, class, attribute).
 SERVED_URLLIB3_SURFACE: tuple[str, str, str] = (
@@ -224,8 +225,17 @@ def _usage(record: dict[str, Any]) -> dict[str, int]:
     return {"inputTokens": int(inp), "outputTokens": int(out), "totalTokens": int(inp) + int(out)}
 
 
-def _event(event_type: str, payload: Any) -> bytes:
-    return encode_message([(":event-type", event_type), *_EVENT_HEADERS], _dumps(payload))
+def _payload_style(record: dict[str, Any]) -> str:
+    """The JSON style the recorded event payloads were written in."""
+    layout = _ext(record).get(STREAM_BODY_EXT)
+    style = layout.get("style") if isinstance(layout, dict) else None
+    return style if style in JSON_STYLES else "compact"
+
+
+def _event(event_type: str, payload: Any, style: str) -> bytes:
+    return encode_message(
+        [(":event-type", event_type), *_EVENT_HEADERS], encode_json(payload, style)
+    )
 
 
 def _stream_body(record: dict[str, Any]) -> bytes:
@@ -253,15 +263,16 @@ def _stream_body(record: dict[str, Any]) -> bytes:
         return b"".join(_standard_events(record, layout, pieces, calls))
     cursor: dict[int, int] = {}
     frames: list[bytes] = []
+    style = _payload_style(record)
     for entry in events:
-        frames.append(_frame(entry, pieces, cursor))
+        frames.append(_frame(entry, pieces, cursor, style))
     for index, piece in pieces.items():
         if cursor.get(index, 0) != len(piece):
             raise BedrockServeError("the recorded stream events do not add up to the response")
     return b"".join(frames)
 
 
-def _frame(entry: Any, pieces: dict[int, str], cursor: dict[int, int]) -> bytes:
+def _frame(entry: Any, pieces: dict[int, str], cursor: dict[int, int], style: str) -> bytes:
     if not (isinstance(entry, list) and entry and isinstance(entry[0], str)):
         raise BedrockServeError("a recorded stream event is malformed")
     kind = entry[0]
@@ -276,12 +287,12 @@ def _frame(entry: Any, pieces: dict[int, str], cursor: dict[int, int]) -> bytes:
             raise BedrockServeError("a recorded stream delta runs past its content block")
         cursor[index] = start + n
         delta = {"text": part} if delta_kind == "text" else {"toolUse": {"input": part}}
-        return _event("contentBlockDelta", {"contentBlockIndex": index, "delta": delta})
+        return _event("contentBlockDelta", {"contentBlockIndex": index, "delta": delta}, style)
     if kind in ("exception", "raw") and len(entry) == 3 and isinstance(entry[1], dict):
         headers = [(str(k), str(v)) for k, v in entry[1].items()]
         return encode_message(headers, str(entry[2]).encode("utf-8"))
     if len(entry) == 2 and isinstance(entry[1], dict):
-        return _event(kind, entry[1])
+        return _event(kind, entry[1], style)
     raise BedrockServeError(f"a recorded stream event of kind {kind!r} is malformed")
 
 
@@ -291,24 +302,27 @@ def _standard_events(
 ) -> list[bytes]:
     """A standard event sequence when the capture kept no event map (too many events)."""
     message = _message(record)
-    frames = [_event("messageStart", {"role": message.get("role", "assistant")})]
+    style = _payload_style(record)
+    frames = [_event("messageStart", {"role": message.get("role", "assistant")}, style)]
     for position, entry in enumerate(layout):
         index = entry.get("index", position)
         if entry.get("type") == "toolUse":
             call = calls[int(entry["call"])]
             frames.append(_event("contentBlockStart", {"contentBlockIndex": index, "start": {
-                "toolUse": {"toolUseId": call.get("id", ""), "name": call["name"]}}}))
+                "toolUse": {"toolUseId": call.get("id", ""), "name": call["name"]}}}, style))
             delta: dict[str, Any] = {"toolUse": {"input": pieces[index]}}
         elif entry.get("type") == "text":
             delta = {"text": pieces[index]}
         else:
             raise BedrockServeError("a recorded content block cannot be re-streamed")
-        frames.append(_event("contentBlockDelta", {"contentBlockIndex": index, "delta": delta}))
-        frames.append(_event("contentBlockStop", {"contentBlockIndex": index}))
+        delta_event = {"contentBlockIndex": index, "delta": delta}
+        frames.append(_event("contentBlockDelta", delta_event, style))
+        frames.append(_event("contentBlockStop", {"contentBlockIndex": index}, style))
     stop = _stop_reason(record)
     if stop is not None:
-        frames.append(_event("messageStop", {"stopReason": stop}))
-        frames.append(_event("metadata", {"usage": _usage(record), "metrics": {"latencyMs": 0}}))
+        frames.append(_event("messageStop", {"stopReason": stop}, style))
+        metadata = {"usage": _usage(record), "metrics": {"latencyMs": 0}}
+        frames.append(_event("metadata", metadata, style))
     return frames
 
 

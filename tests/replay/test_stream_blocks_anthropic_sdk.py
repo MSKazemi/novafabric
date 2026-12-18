@@ -1,0 +1,54 @@
+"""The Anthropic SDK end to end: a block replay does not serve is not compared.
+
+Kept out of ``tests/replay/fidelity``: the golden job runs that directory and allows no
+skip, and ``anthropic`` is not a dependency. The same streams are checked there without
+the SDK.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("anthropic")
+pytest.importorskip("openai")
+
+from replay.fidelity.test_fidelity_stream_chunks import (  # noqa: E402
+    MESSAGES_AGENT,
+    _messages_events,
+)
+from replay.test_stream_fragments_replay import (  # noqa: E402
+    TEXT,
+    _capture,
+    _replay,
+    _Server,
+    env,
+    server,
+)
+
+__all__ = ["env", "server"]
+
+pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
+
+
+@pytest.mark.parametrize(
+    ("extra", "verdict"),
+    [("none", "faithful"), ("thinking", "not_compared"),
+     ("redacted_thinking", "not_compared"), ("citation", "not_compared")],
+)
+def test_a_block_replay_does_not_serve_is_not_compared(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server,
+    extra: str, verdict: str,
+) -> None:
+    env["agent"].write_text(MESSAGES_AGENT)
+    server.events = _messages_events(extra)
+    capsule = _capture(env, monkeypatch, "messages")
+    assert json.loads(env["out"].read_text()) == {"text": "".join(TEXT)}
+
+    fidelity, check = _replay(env, capsule)
+
+    assert server.hits == 1, "the replay reached the server"
+    assert check["equal"] is (True if extra == "none" else None), check
+    assert fidelity["verdict"] == verdict, fidelity

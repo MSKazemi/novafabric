@@ -71,6 +71,13 @@ class ReplayWireRequestMismatchError(ReplayDivergenceError):
     kind = "wire_request_mismatch"
 
 
+class ReplayStreamMismatchError(ReplayDivergenceError):
+    """A call asks for a stream where the recorded call returned a response, or the
+    reverse. Serving it would hand the workload something capture never received."""
+
+    kind = "stream_mismatch"
+
+
 class ReplayToolUnmatchedError(ReplayDivergenceError):
     """A tool call on an intercepted surface had no unconsumed recorded result.
 
