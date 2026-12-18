@@ -373,6 +373,20 @@ def test_an_archive_zipfile_cannot_read_is_a_scitt_error(
         verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=bad)
 
 
+def test_an_encrypted_member_is_named_unreadable_not_modified(
+    built: tuple[Path, LocalSigner], tmp_path: Path
+) -> None:
+    bundle, signer = built
+    bad = _damaged(bundle, tmp_path / "bad.zip", how="encrypted")
+
+    with pytest.raises(ScittError) as caught:
+        sign_evidence_bundle(bad, signer, issuer=_ISSUER)
+
+    assert "cannot read member(s)" in str(caught.value)
+    assert "README.md" in str(caught.value)
+    assert "modified" not in str(caught.value)
+
+
 # ── each remaining check of the verifier, one statement per check ──────────────
 
 

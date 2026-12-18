@@ -593,6 +593,9 @@ class BundleVerification:
     #: Members no verified signature covers (legacy bundles; ``[]`` when signed).
     #: ``manifest.json`` is listed when its fields are not signed.
     unsigned_members: list[str] = field(default_factory=list)
+    #: Listed artifacts that could not be read at all (encrypted, damaged). Each is also in
+    #: ``modified``, so no verdict changes; this only lets a caller say "unreadable".
+    unreadable: list[str] = field(default_factory=list)
 
     @property
     def digests_ok(self) -> bool:
@@ -875,6 +878,7 @@ def verify_bundle_archive(
         return digests[name]
 
     modified: list[str] = []
+    unreadable: list[str] = []
     missing: list[str] = []
     for art in artifacts:
         rel = str(art.get("path", ""))
@@ -882,6 +886,8 @@ def verify_bundle_archive(
             missing.append(rel)
             continue
         actual = digest_of(rel)
+        if actual is None:
+            unreadable.append(rel)
         if actual is None or actual != art.get("sha256", ""):
             modified.append(rel)
     # An addition is a modification too: a file the manifest never accounted for fails.
@@ -897,6 +903,7 @@ def verify_bundle_archive(
         manifest=manifest,
         artifact_count=len(raw_artifacts),
         modified=modified,
+        unreadable=unreadable,
         missing=missing,
         unlisted=unlisted,
         signatures=signatures,
