@@ -15,6 +15,9 @@ import {
   DASHBOARD_DEFAULT_BASE,
   DASHBOARD_TOKEN_KEY,
   SESSION_TOKEN_KEY,
+  TOPOLOGY_READY,
+  TOPOLOGY_TOKEN,
+  acquireServeToken,
   authFetch,
   consumeTokenFromUrl,
   dashboardTokenFor,
@@ -489,5 +492,79 @@ describe("source guard", () => {
   it("no module puts the token in a URL", () => {
     const offenders = files.filter((f) => putsTokenInUrl(f.text)).map((f) => f.rel);
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("acquireServeToken: the hand-off from the opening dashboard", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    resetServeTokenForTests();
+  });
+
+  function memory() {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+    };
+  }
+
+  /** A window opened by `opener`, which the test can speak through. */
+  function viewer(opener: { postMessage: ReturnType<typeof vi.fn> } | null, search = "") {
+    const listeners = new Set<(e: MessageEvent) => void>();
+    return {
+      opener: opener as unknown,
+      location: { search },
+      addEventListener: (_: "message", fn: (e: MessageEvent) => void) => void listeners.add(fn),
+      removeEventListener: (_: "message", fn: (e: MessageEvent) => void) => void listeners.delete(fn),
+      say: (source: unknown, data: unknown) => {
+        for (const fn of [...listeners]) fn({ source, data } as MessageEvent);
+      },
+      listening: () => listeners.size,
+    };
+  }
+
+  it("asks the opener, keeps the answer for this tab and cuts the link", async () => {
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+    const session = memory();
+
+    const pending = acquireServeToken(win, session, 1000);
+    expect(opener.postMessage.mock.calls).toEqual([[{ type: TOPOLOGY_READY }, "*"]]);
+    win.say(opener, { type: TOPOLOGY_TOKEN, token: "handed" });
+
+    await expect(pending).resolves.toBe("handed");
+    expect(session.getItem(SESSION_TOKEN_KEY)).toBe("handed");
+    expect(win.opener).toBeNull();
+    expect(win.listening()).toBe(0);
+    expect(getServeToken()).toBe("handed");
+  });
+
+  it("takes a token from the opener only", async () => {
+    vi.useFakeTimers();
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+    const session = memory();
+
+    const pending = acquireServeToken(win, session, 1000);
+    win.say({}, { type: TOPOLOGY_TOKEN, token: "from-elsewhere" });
+    win.say(opener, { type: "other", token: "x" });
+    win.say(opener, { type: TOPOLOGY_TOKEN, token: 7 });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await expect(pending).resolves.toBe("");
+    expect(session.getItem(SESSION_TOKEN_KEY)).toBeNull();
+    expect(win.listening()).toBe(0);
+  });
+
+  it("does not ask when the URL carries a token, or there is no opener", async () => {
+    const opener = { postMessage: vi.fn() };
+    await acquireServeToken(viewer(opener, "?token=printed-link"), memory(), 1000);
+    expect(opener.postMessage).not.toHaveBeenCalled();
+    resetServeTokenForTests();
+    const alone = viewer(null);
+    await acquireServeToken(alone, memory(), 1000);
+    expect(alone.listening()).toBe(0);
   });
 });

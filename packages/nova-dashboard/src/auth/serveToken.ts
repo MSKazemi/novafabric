@@ -3,21 +3,23 @@
  *
  * Where the token comes from, first match wins:
  *
- * 1. **The URL** (`?token=` / `?access_token=`): the one-time hand-off the dashboard
- *    uses when it opens this viewer on a different origin (it is connected to another
- *    server than the one serving it), because a new tab cannot carry an
- *    `Authorization` header. The token is read once and removed from the address bar
- *    with `history.replaceState`, so it does not stay in the browser history or travel
- *    with a copied link; it is then kept in this tab's `sessionStorage`, so a reload
- *    keeps working.
- * 2. **This tab's `sessionStorage`** copy from an earlier hand-off. It comes before the
+ * 1. **The URL** (`?token=` / `?access_token=`): the link `nova serve` prints. The token
+ *    is read once and removed from the address bar with `history.replaceState`, so it
+ *    does not stay in the browser history or travel with a copied link; it is then kept
+ *    in this tab's `sessionStorage`, so a reload keeps working.
+ * 2. **The window that opened this one** ({@link acquireServeToken}): a dashboard served
+ *    on another origin (it is connected to another server than the one serving it)
+ *    cannot put the token in a new tab's headers, and does not put it in the URL. This
+ *    page asks, the dashboard answers with `postMessage` to this origin only, and the
+ *    link to the opener is then cut.
+ * 3. **This tab's `sessionStorage`** copy from an earlier hand-off. It comes before the
  *    dashboard's entry so a reload keeps the token this tab was given, even when the
  *    dashboard's stored connection is older.
- * 3. **The dashboard's stored connection**: when the viewer is served on the same
+ * 4. **The dashboard's stored connection**: when the viewer is served on the same
  *    origin as the dashboard (the bundled case: `nova serve` serves `/topology/`), it
- *    reads the dashboard's own `localStorage` entry, and the launcher puts no token in
- *    the URL at all. The entry is used only when the server it was saved for is this
- *    page's origin, so a token for another server is never sent here.
+ *    reads the dashboard's own `localStorage` entry. The entry is used only when the
+ *    server it was saved for is this page's origin, so a token for another server is
+ *    never sent here.
  *
  * Every HTTP request then goes through {@link authFetch}, which sends the token as
  * `Authorization: Bearer …` (the serve routes read that header before `?token=`).
@@ -176,6 +178,73 @@ export function getServeToken(): string {
           });
   }
   return cachedToken;
+}
+
+/** The messages of the hand-off; the dashboard's launcher declares the same two. */
+export const TOPOLOGY_READY = "novafabric:topology-ready";
+export const TOPOLOGY_TOKEN = "novafabric:topology-token";
+/** How long to wait for the opener before going on without it. */
+export const OPENER_WAIT_MS = 3000;
+
+/** What {@link acquireServeToken} needs from `window`. */
+export interface ViewerWindow {
+  opener: unknown;
+  location: { search: string };
+  addEventListener(type: "message", fn: (e: MessageEvent) => void): void;
+  removeEventListener(type: "message", fn: (e: MessageEvent) => void): void;
+}
+
+/** Ask `opener` for the token; `""` when it does not answer within `waitMs`. */
+function askOpener(win: ViewerWindow, opener: Window, waitMs: number): Promise<string> {
+  return new Promise((resolve) => {
+    let timer: ReturnType<typeof setTimeout> | undefined = undefined;
+    const done = (token: string) => {
+      clearTimeout(timer);
+      win.removeEventListener("message", onMessage);
+      resolve(token);
+    };
+    function onMessage(e: MessageEvent) {
+      if (e.source !== opener) return; // only the window that opened this one
+      const data = e.data as { type?: unknown; token?: unknown } | null;
+      if (data?.type !== TOPOLOGY_TOKEN || typeof data.token !== "string" || !data.token) return;
+      done(data.token);
+    }
+    win.addEventListener("message", onMessage);
+    timer = setTimeout(() => done(""), waitMs);
+    // The request carries no secret, and this page cannot know the opener's origin.
+    opener.postMessage({ type: TOPOLOGY_READY }, "*");
+  });
+}
+
+/**
+ * Resolve the token before the first render: ask the opener when there is one and the
+ * URL carries no token, then fall back to {@link getServeToken}.
+ */
+export async function acquireServeToken(
+  win: ViewerWindow = window,
+  session: StorageLike | null = storage("sessionStorage"),
+  waitMs: number = OPENER_WAIT_MS,
+): Promise<string> {
+  const params = new URLSearchParams(win.location.search);
+  const opener = win.opener as Window | null;
+  if (opener && !TOKEN_PARAMS.some((name) => params.get(name))) {
+    const token = await askOpener(win, opener, waitMs);
+    if (token) {
+      try {
+        win.opener = null;
+      } catch {
+        // A browser that refuses keeps the link; nothing here uses it again.
+      }
+      try {
+        session?.setItem(SESSION_TOKEN_KEY, token);
+      } catch {
+        // Blocked storage: the token still works for this page load.
+      }
+      cachedToken = token;
+      return token;
+    }
+  }
+  return getServeToken();
 }
 
 type RejectListener = (token: string) => void;
