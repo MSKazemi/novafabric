@@ -127,6 +127,10 @@ components:
             $ref: '#/components/schemas/CartItemIn'
           title: Items
           type: array
+        require_seal:
+          default: false
+          title: Require Seal
+          type: boolean
       title: CartExportRequest
       type: object
     CartExportResponse:
@@ -568,6 +572,10 @@ components:
           - type: string
           - type: 'null'
           title: Output Path
+        require_seal:
+          default: false
+          title: Require Seal
+          type: boolean
       title: ExportEvidenceRequest
       type: object
     FairnessRequest:

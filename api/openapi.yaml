@@ -2124,6 +2124,13 @@ paths:
                   default: false
                   title: Allow Unsafe Skips
                   type: boolean
+                require_seal:
+                  default: false
+                  description: 'Refuse a capsule that carries no .seal with 409. Off
+                    by default: an unsealed capsule still exports. A .seal that fails
+                    verification is refused either way.'
+                  title: Require Seal
+                  type: boolean
                 run_id:
                   description: 'The capsule run_id to export as evidence: one path
                     segment (no ''/'', ''\'', ''..'', NUL or absolute path), else

@@ -320,6 +320,16 @@ def export_evidence_cmd(
         "--allow-unsafe-skips",
         help="Permit export when redaction-proof.json contains unsafe_skips entries.",
     ),
+    require_seal: bool = typer.Option(
+        False,
+        "--require-seal",
+        help=(
+            "Refuse (exit 2, no file written) a capsule that carries no .seal. By default "
+            "an unsealed capsule, or one whose .seal was deleted, still exports. A seal that "
+            "fails verification is always refused. This does not make `nova verify` check "
+            "the seal inside the bundle."
+        ),
+    ),
     timestamp: bool = typer.Option(
         False,
         "--timestamp/--no-timestamp",
@@ -450,6 +460,7 @@ def export_evidence_cmd(
         signer=signer,
         output_path=output,
         allow_unsafe_skips=allow_unsafe_skips,
+        require_seal=require_seal,
         with_custody=with_custody,
         custodian=custody_arg,
     )

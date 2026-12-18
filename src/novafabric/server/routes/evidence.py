@@ -86,6 +86,7 @@ async def export_evidence(
 ) -> dict[str, Any]:
     run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
     allow_unsafe_skips = _bool_flag(body, "allow_unsafe_skips")
+    require_seal = _bool_flag(body, "require_seal")
     bundle_id = str(uuid.uuid4())
 
     # Check for an existing bundle for this run_id
@@ -108,7 +109,10 @@ async def export_evidence(
 
     # Build synchronously (evidence bundle creation is fast, not async-safe)
     try:
-        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.compliance.export._seal_guard import (
+            CapsuleSealInvalidError,
+            CapsuleSealRequiredError,
+        )
         from novafabric.evidence.bundle import (
             CapsuleValidationError,
             EvidenceBundleBuilder,
@@ -124,6 +128,7 @@ async def export_evidence(
             signer=signer,
             output_path=out_path,
             allow_unsafe_skips=allow_unsafe_skips,
+            require_seal=require_seal,
         )
         out = builder.build()
         size = out.stat().st_size if out.exists() else 0
@@ -139,7 +144,9 @@ async def export_evidence(
     except CapsuleSealInvalidError as exc:
         _discard_bundle(bundle_id)
         raise ConflictError(
-            f"capsule {exc.capsule_dir.name}: seal verification failed "
+            exc.client_text(tail="not exported")
+            if isinstance(exc, CapsuleSealRequiredError)
+            else f"capsule {exc.capsule_dir.name}: seal verification failed "
             f"(reason: {exc.reason}); not exported"
         )
     except UnsafeSkipsError as exc:

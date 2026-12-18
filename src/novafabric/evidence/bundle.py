@@ -378,8 +378,11 @@ class EvidenceBundleBuilder:
         with_custody: bool = False,
         custodian: Custodian | None = None,
         audit_log_path: Path | None = None,
+        require_seal: bool = False,
     ) -> None:
         self._capsule_dir = capsule_dir
+        #: Refuse a capsule that carries no ``.seal`` (default: it exports, visibly unsealed).
+        self._require_seal = require_seal
         self._signer = signer
         self._output_path = output_path
         self._allow_unsafe_skips = allow_unsafe_skips
@@ -422,7 +425,7 @@ class EvidenceBundleBuilder:
         # inside each copy, so such a capsule is stopped here. Unsealed is allowed.
         from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
 
-        if seal_is_valid_or_refuse(capsule_dir):
+        if seal_is_valid_or_refuse(capsule_dir, require=self._require_seal):
             self._sealed.add(capsule_dir.resolve())
 
         proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
@@ -567,11 +570,14 @@ class EvidenceBundleBuilder:
         # edit made after _validate_capsule would otherwise be bundled and signed.
         from novafabric.compliance.export._seal_guard import (
             CapsuleSealInvalidError,
+            CapsuleSealRequiredError,
             seal_is_valid_or_refuse,
         )
 
         try:
-            sealed = seal_is_valid_or_refuse(dest)
+            sealed = seal_is_valid_or_refuse(dest, require=self._require_seal)
+        except CapsuleSealRequiredError as exc:
+            raise CapsuleSealRequiredError(capsule_dir or self._capsule_dir) from exc
         except CapsuleSealInvalidError as exc:
             # Name the capsule the caller asked for, not the staging directory.
             raise CapsuleSealInvalidError(capsule_dir or self._capsule_dir, exc.reason) from exc
@@ -942,6 +948,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         allow_unsafe_skips: bool = False,
         actor: str = "cli",
         curation: dict[str, Any] | None = None,
+        require_seal: bool = False,
     ) -> None:
         ordered = self._normalize(capsule_dirs)
         super().__init__(
@@ -950,6 +957,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
             output_path=output_path,
             allow_unsafe_skips=allow_unsafe_skips,
             actor=actor,
+            require_seal=require_seal,
         )
         self._capsule_dirs = ordered
         self._curation = curation

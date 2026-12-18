@@ -56,11 +56,39 @@ class CapsuleSealInvalidError(ValueError):
         )
 
 
-def seal_is_valid_or_refuse(capsule_dir: Path) -> bool:
-    """``True`` for a valid seal, ``False`` for none; raise for a broken one."""
+class CapsuleSealRequiredError(CapsuleSealInvalidError):
+    """The caller asked for a seal (``require_seal``) and the capsule carries no ``.seal``.
+
+    A subclass, so every route that already turns :class:`CapsuleSealInvalidError` into an
+    exit 2 or an HTTP 409 does the same for this refusal.
+    """
+
+    def __init__(self, capsule_dir: Path) -> None:
+        ValueError.__init__(
+            self,
+            f"{capsule_dir}: the capsule has no .seal and a seal was required; refusing to "
+            "export evidence from it — seal it first, or export without the seal requirement",
+        )
+        self.capsule_dir = capsule_dir
+        self.reason = "absent"
+
+    def client_text(self, *, tail: str) -> str:
+        """The one-line refusal an HTTP route returns: names the capsule, never its path."""
+        return f"capsule {self.capsule_dir.name}: no .seal and a seal was required; {tail}"
+
+
+def seal_is_valid_or_refuse(capsule_dir: Path, *, require: bool = False) -> bool:
+    """``True`` for a valid seal, ``False`` for none; raise for a broken one.
+
+    With *require*, a capsule that carries no ``.seal`` raises :class:`CapsuleSealRequiredError`
+    instead of answering ``False``. A seal that verifies but does not bind the evidence streams
+    still answers ``False``: it exists, so it is not refused.
+    """
     verdict = capsule_seal_verdict(capsule_dir)
     if verdict.coverage == "invalid":
         raise CapsuleSealInvalidError(capsule_dir, verdict.reason)
+    if require and verdict.coverage == "absent":
+        raise CapsuleSealRequiredError(capsule_dir)
     return verdict.coverage == "bound"
 
 

@@ -274,6 +274,13 @@ class EvidenceExportRequest(BaseModel):
         )
     )
     allow_unsafe_skips: bool = False
+    require_seal: bool = Field(
+        default=False,
+        description=(
+            "Refuse a capsule that carries no .seal with 409. Off by default: an unsealed "
+            "capsule still exports. A .seal that fails verification is refused either way."
+        ),
+    )
 
 
 class BundleSummary(BaseModel):

@@ -4068,6 +4068,11 @@ Options:
 - `--allow-unsafe-skips` — permit export when redaction-proof.json contains `unsafe_skips`. The
   export policy still sees the real count and may refuse (exit 1), see
   [Policy and governance](#policy-and-governance-v08).
+- `--require-seal` — refuse a capsule that carries no `.seal` (exit `2`, no file written). **Off by
+  default:** an unsealed capsule, or one whose `.seal` was deleted, still exports. A `.seal` that fails
+  verification is refused with or without the flag. It does not make `nova verify` check the seal inside
+  a bundle. The dashboard (`POST /api/evidence/{run_id}`), the evidence cart export and the server
+  (`POST /v0/evidence`) take `"require_seal": true` in the request body and answer `409`.
 - `--sigstore` — after building the bundle, publish the DSSE envelope to the Rekor
   transparency log. Requires `NOVA_REKOR_URL` env var; without it, prints a skip
   warning and exits 0. Network errors are warnings only (fail-open).
