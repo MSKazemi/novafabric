@@ -119,6 +119,8 @@ class BundleCheck:
             # ADR-0011 Amendment 7: a legacy bundle can be valid with unsigned members.
             "members_signed": o.members_signed,
             "unsigned_members": list(o.unsigned_members),
+            # What a signed run statement says its capsule's seal did not cover.
+            "seal_notes": list(o.signatures.seal_notes),
         }
 
 

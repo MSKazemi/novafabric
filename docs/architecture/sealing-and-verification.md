@@ -434,6 +434,11 @@ holding a bundle whose README said "Verified by the EU AI Office" and whose
   anchor pins who signed the run, lineage and redaction statements, not the files no
   statement covers.
 
+A run statement also records what the capsule's seal did not cover, and verifiers report it
+without failing the bundle: `redaction_check` (LLM02 `skipped (unsafe)`: the operator waived a
+redaction proof the seal does not cover, and the bundle then has no redaction statement for that
+run) and `seal_coverage` (the seal predates per-file digests; files not individually covered).
+
 Optional additions: `--timestamp` (an RFC 3161 token for the bundle), Rekor
 publication of the run envelope with `--sigstore` when `NOVA_REKOR_URL` is also set
 (skipped with a warning otherwise), and an outer DSSE envelope.

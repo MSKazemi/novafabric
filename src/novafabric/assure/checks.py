@@ -87,9 +87,13 @@ class BaseCheck(ABC):
         names = [n for n in self.evidence if uncovered(capsule_dir, n)]
         if not names:
             return result
-        return self._skip(
-            f"Insufficient evidence — the capsule's seal does not cover {', '.join(names)}"
-        )
+        listed = ", ".join(names)
+        if "redaction-proof.json" in names:
+            return self._skip(
+                "Insufficient evidence — the redaction proof is not covered by the seal "
+                f"({listed})"
+            )
+        return self._skip(f"Insufficient evidence — the capsule's seal does not cover {listed}")
 
     def _read_yaml(self, path: Path) -> dict[str, Any]:
         return read_yaml_mapping(path)

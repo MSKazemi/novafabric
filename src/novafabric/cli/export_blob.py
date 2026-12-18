@@ -188,6 +188,7 @@ def export_blob_cmd(
         KeyringSigner,
         UnsafeSkipsExportError,
         export_batch,
+        seal_coverage_notes,
         select_capsules,
     )
 
@@ -262,6 +263,8 @@ def export_blob_cmd(
     console.print(
         "  verify with:  nova verify <export-manifest.json> --public-key <pem>"
     )
+    for note in seal_coverage_notes(manifest.extensions):
+        err_console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if result.unlocked:
         err_console.print(
             f"[red]Error:[/red] --worm was NOT applied to {len(result.unlocked)} of "

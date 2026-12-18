@@ -675,6 +675,8 @@ export interface VerifyResult {
   members_signed?: boolean;
   unsigned_members?: string[];
   run_ids?: string[];
+  // What a signed run statement says its capsule's seal did not cover.
+  seal_notes?: string[];
 }
 
 export interface EvalHistoryResponse {

@@ -26,11 +26,13 @@ import base64
 import json
 import logging
 import os
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from typing import Any
 
 import yaml
 from cryptography.hazmat.primitives import serialization
@@ -54,6 +56,7 @@ from novafabric.export_blob.models import (
     MANIFEST_FILENAME,
     MANIFEST_PAYLOAD_TYPE,
     SCHEMA_VERSION,
+    SEAL_COVERAGE_EXTENSION,
     WORM_UNLOCKED_EXTENSION,
     DsseEnvelope,
     ExportManifest,
@@ -359,6 +362,59 @@ def _check_unsafe_skips(capsule_dir: Path) -> int:
     return len(skips)
 
 
+def _seal_coverage_record(capsule_dir: Path) -> dict[str, str] | None:
+    """What the manifest must say about a member the seal does not fully cover."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        PRE_DIGEST_SEAL_NOTE,
+        PROOF_NOT_COVERED_REASON,
+        SKIPPED_UNSAFE,
+        redaction_proof_not_covered,
+        seal_predates_file_digests,
+    )
+
+    # At export, only reached uncovered when the operator passed allow_unsafe_skips.
+    if redaction_proof_not_covered(capsule_dir):
+        return {"check": "LLM02", "result": SKIPPED_UNSAFE, "reason": PROOF_NOT_COVERED_REASON}
+    if seal_predates_file_digests(capsule_dir):
+        return {"note": PRE_DIGEST_SEAL_NOTE}
+    return None
+
+
+def seal_coverage_notes(extensions: dict[str, Any] | None) -> list[str]:
+    """One line per recorded member, for ``export-blob`` and ``verify`` to print."""
+    records = (extensions or {}).get(SEAL_COVERAGE_EXTENSION)
+    notes: list[str] = []
+    for record in records if isinstance(records, list) else []:
+        if not isinstance(record, dict):
+            continue
+        said = record.get("note") or (
+            f"{record.get('check')} {record.get('result')}: {record.get('reason')}"
+        )
+        notes.append(f"{record.get('content_hash')}: {said}")
+    return notes
+
+
+def _member_coverage_note(content_hash: str, data: bytes) -> str | None:
+    """What the seal inside a verified member does not cover, read from the member.
+
+    Derived from the sealed bytes the signed manifest pins, never from the manifest's
+    unsigned ``extensions``: removing or adding a note there changes nothing here.
+    """
+    from novafabric.import_blob.unpack import UnpackError, safe_extract_tar  # noqa: PLC0415
+
+    with tempfile.TemporaryDirectory() as raw:
+        capsule_dir = Path(raw) / "member"
+        try:
+            safe_extract_tar(data, capsule_dir)
+            record = _seal_coverage_record(capsule_dir)
+        except (UnpackError, OSError) as exc:
+            return f"{content_hash}: seal coverage could not be read ({exc})"
+    if record is None:
+        return None
+    entry = {"content_hash": content_hash, **record}
+    return seal_coverage_notes({SEAL_COVERAGE_EXTENSION: [entry]})[0]
+
+
 def export_batch(
     selection: CapsuleSelection,
     dest: ExportDestination,
@@ -386,6 +442,7 @@ def export_batch(
     members: list[ExportMember] = []
     seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
     payloads: dict[str, bytes] = {}
+    coverage: dict[str, dict[str, str]] = {}  # content_hash -> seal coverage record
     for capsule_dir in selection.capsule_dirs:
         try:
             skips = _check_unsafe_skips(capsule_dir)
@@ -414,6 +471,9 @@ def export_batch(
             ExportMember(capsule_id=capsule_id, content_hash=content_hash, size=len(data))
         )
         payloads[content_hash] = data
+        record = _seal_coverage_record(capsule_dir)
+        if record is not None:
+            coverage[content_hash] = {"content_hash": content_hash, **record}
     members = sort_members(members)
 
     written = skipped = 0
@@ -442,6 +502,14 @@ def export_batch(
     )
     envelope = dsse_sign_payload(payload, MANIFEST_PAYLOAD_TYPE, signer)
 
+    extensions: dict[str, Any] = {}
+    if unlocked:
+        extensions[WORM_UNLOCKED_EXTENSION] = [
+            {"content_hash": content_hash, "reason": reason}
+            for content_hash, reason in unlocked.items()
+        ]
+    if coverage:
+        extensions[SEAL_COVERAGE_EXTENSION] = [coverage[key] for key in sorted(coverage)]
     manifest = ExportManifest(
         export_id=export_id,
         created_at=_now_rfc3339(),
@@ -454,16 +522,7 @@ def export_batch(
         query_resolved_at=selection.query_resolved_at,
         worm=None if unlocked else worm,
         producer=Producer(version=_pkg_version()),
-        extensions=(
-            {
-                WORM_UNLOCKED_EXTENSION: [
-                    {"content_hash": content_hash, "reason": reason}
-                    for content_hash, reason in unlocked.items()
-                ]
-            }
-            if unlocked
-            else None
-        ),
+        extensions=extensions or None,
     )
     manifest_bytes = (
         json.dumps(manifest.to_json_dict(), indent=2, sort_keys=False) + "\n"
@@ -498,6 +557,8 @@ class VerifyReport:
     problems: list[str] = field(default_factory=list)
     members_total: int = 0
     members_ok: int = 0
+    #: What the members' seals do not cover, read from the members; not problems.
+    notes: list[str] = field(default_factory=list)
 
 
 def verify_export_manifest(
@@ -585,6 +646,7 @@ def verify_export_manifest(
         )
 
     members_ok = 0
+    notes: list[str] = []
     for member in manifest.members:
         try:
             data = dest.get_blob(member.content_hash)
@@ -608,10 +670,17 @@ def verify_export_manifest(
             )
             continue
         members_ok += 1
+        note = _member_coverage_note(member.content_hash, data)
+        if note is not None:
+            notes.append(note)
 
     status = VerifyStatus.VALID if not problems else VerifyStatus.INCOMPLETE
     return VerifyReport(
-        status, problems, members_total=len(manifest.members), members_ok=members_ok
+        status,
+        problems,
+        members_total=len(manifest.members),
+        members_ok=members_ok,
+        notes=notes,
     )
 
 

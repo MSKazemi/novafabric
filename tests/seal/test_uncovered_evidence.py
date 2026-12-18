@@ -7,9 +7,11 @@ that is not part of the seal is listed, and ``nova verify --strict`` fails.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -125,7 +127,7 @@ def test_assure_never_passes_on_uncovered_evidence(
 ) -> None:
     status, message = _checks(_capsule(tmp_path, how, name))[check]
     assert status == "skip", message
-    assert f"seal does not cover {name}" in message
+    assert name in message and "cover" in message
 
 
 def test_a_require_of_a_check_with_only_uncovered_evidence_fails(tmp_path: Path) -> None:
@@ -304,3 +306,268 @@ def test_strict_fails_on_a_seal_that_names_no_file(tmp_path: Path) -> None:
     _seal(capsule, tmp_path, with_digests=False)
     assert _verify(capsule)[0] == 0
     assert _verify(capsule, "--strict")[0] == 1
+
+
+# -- a skipped proof says why, and no export turns it into evidence -------------
+
+
+@pytest.mark.parametrize("how", ("added", "unnamed"))
+def test_the_skip_says_the_redaction_proof_is_not_covered(tmp_path: Path, how: str) -> None:
+    status, message = _checks(_capsule(tmp_path, how))["LLM02"]
+    assert status == "skip"
+    assert "redaction proof is not covered by the seal" in message
+
+
+def test_plain_assure_exits_zero_on_a_skipped_proof(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["assure", str(_capsule(tmp_path, "unnamed"))])
+    assert result.exit_code == 0, result.output
+
+
+def _other(tmp_path: Path, how: str) -> Path:
+    home = tmp_path / how
+    home.mkdir()
+    return _capsule(home, how)
+
+
+def test_a_capsule_set_export_refuses_an_uncovered_proof(tmp_path: Path) -> None:
+    from novafabric.evidence.bundle import CapsuleSetBundleBuilder, UnsafeSkipsError
+    from novafabric.evidence.signing import LocalSigner
+
+    capsules = [_other(tmp_path, "covered"), _other(tmp_path, "unnamed")]
+    out = tmp_path / "set.zip"
+    with pytest.raises(UnsafeSkipsError, match="does not cover"):
+        CapsuleSetBundleBuilder(capsules, LocalSigner(_key(tmp_path)), out).build()
+    assert not out.exists()
+
+
+def _export_blob(capsule: Path, tmp_path: Path, **kwargs: Any) -> Any:
+    from novafabric.evidence.signing import LocalSigner
+    from novafabric.export_blob.destinations import LocalDirDestination
+    from novafabric.export_blob.service import CapsuleSelection, export_batch
+
+    dest = tmp_path / "blobs"
+    selection = CapsuleSelection([capsule], query=None, query_resolved_at="2026-01-01T00:00:00Z")
+    return export_batch(
+        selection,
+        LocalDirDestination(dest, uri=str(dest)),
+        LocalSigner(_key(tmp_path)),
+        **kwargs,
+    ).manifest
+
+
+def test_export_blob_refuses_an_uncovered_proof(tmp_path: Path) -> None:
+    from novafabric.export_blob.service import RedactionProofError
+
+    with pytest.raises(RedactionProofError, match="does not cover"):
+        _export_blob(_capsule(tmp_path, "unnamed"), tmp_path)
+
+
+def test_promotion_counts_an_uncovered_proof_as_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from novafabric.lineage._store import LineageStore
+    from novafabric.lineage._types import LineageEdge
+    from novafabric.registry.service import _recorded_unsafe_skips
+
+    capsule = _capsule(tmp_path, "unnamed")
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(capsule.parent))
+    db = tmp_path / "lineage.db"
+    with LineageStore(db) as store:
+        store.insert_edge(
+            LineageEdge(
+                edge_type="consumed",
+                source={"kind": "run", "run_id": capsule.name},
+                target={"kind": "asset", "asset_ref": "a@1", "registry": "local"},
+                confidence="high",
+                capsule_run_id=capsule.name,
+            )
+        )
+    count, why = _recorded_unsafe_skips("a", "1", db)
+    assert count is None
+    assert "does not cover" in why
+
+
+def _bundle(path: Path) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """The manifest and the signed statements (by envelope path) of a bundle."""
+    with zipfile.ZipFile(path) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+        statements = {
+            name: json.loads(base64.b64decode(json.loads(zf.read(name))["payload"]))
+            for name in zf.namelist()
+            if name.endswith(".intoto.json")
+        }
+    return manifest, statements
+
+
+def _export_cli(capsule: Path, tmp_path: Path, *extra: str) -> tuple[Path, str]:
+    out = tmp_path / "bundle.zip"
+    argv = ["export-evidence", str(capsule), "--key", str(_key(tmp_path)), "-o", str(out)]
+    result = runner.invoke(app, [*argv, *extra])
+    assert result.exit_code == 0, result.output
+    return out, " ".join(result.output.split())
+
+
+def test_a_waived_export_says_skipped_and_attests_nothing_about_the_proof(
+    tmp_path: Path,
+) -> None:
+    out, output = _export_cli(_capsule(tmp_path, "unnamed"), tmp_path, "--allow-unsafe-skips")
+    assert "LLM02 skipped (unsafe)" in output
+    manifest, statements = _bundle(out)
+    assert "attestations/redaction.intoto.json" not in statements
+    assert not any("redaction" in a["path"] for a in manifest["attestations"])
+    assert statements["attestations/run.intoto.json"]["predicate"]["redaction_check"] == {
+        "check": "LLM02",
+        "result": "skipped (unsafe)",
+        "reason": "redaction proof is not covered by the seal",
+    }
+    covered_by = {a["path"]: a.get("covered_by") for a in manifest["artifacts"]}
+    assert covered_by[f"run-capsule/{PROOF}"] == ["attestations/run.intoto.json"]
+
+    verified = runner.invoke(app, ["verify", str(out)])
+    assert verified.exit_code == 0, verified.output
+    assert "LLM02 skipped (unsafe)" in " ".join(verified.output.split())
+
+
+def test_a_waived_set_export_attests_only_the_covered_proof(tmp_path: Path) -> None:
+    from novafabric.evidence.bundle import CapsuleSetBundleBuilder
+    from novafabric.evidence.signing import LocalSigner
+
+    covered, unnamed = _other(tmp_path, "covered"), _other(tmp_path, "unnamed")
+    out = CapsuleSetBundleBuilder(
+        [covered, unnamed],
+        LocalSigner(_key(tmp_path)),
+        tmp_path / "set.zip",
+        allow_unsafe_skips=True,
+    ).build()
+    manifest, statements = _bundle(out)
+    assert f"attestations/{covered.name}/redaction.intoto.json" in statements
+    assert f"attestations/{unnamed.name}/redaction.intoto.json" not in statements
+    covered_by = {a["path"]: a.get("covered_by") for a in manifest["artifacts"]}
+    assert covered_by[f"run-capsule/{unnamed.name}/{PROOF}"] == [
+        f"attestations/{unnamed.name}/run.intoto.json"
+    ]
+    assert runner.invoke(app, ["verify", str(out)]).exit_code == 0
+
+
+def test_a_waived_export_still_counts_as_a_skip_for_the_policy(tmp_path: Path) -> None:
+    from unittest.mock import patch
+
+    from novafabric.evidence.bundle import EvidenceBundleBuilder
+    from novafabric.evidence.signing import LocalSigner
+    from novafabric.policy._models import PolicyDecision
+
+    seen: list[Any] = []
+
+    class Engine:
+        def evaluate(self, input_: Any) -> PolicyDecision:
+            seen.append(input_.resource)
+            return PolicyDecision(allow=True, reason="ok", decision_id="d")
+
+    with patch("novafabric.evidence.bundle.get_policy_engine", return_value=Engine()):
+        EvidenceBundleBuilder(
+            _capsule(tmp_path, "unnamed"),
+            LocalSigner(_key(tmp_path)),
+            tmp_path / "b.zip",
+            allow_unsafe_skips=True,
+        ).build()
+    assert (seen[0].unsafe_skips, seen[0].unsafe_skips_waived) == (1, True)
+
+
+def test_a_waived_export_blob_records_the_skip(tmp_path: Path) -> None:
+    manifest = _export_blob(_capsule(tmp_path, "unnamed"), tmp_path, allow_unsafe_skips=True)
+    assert manifest.extensions is not None
+    assert manifest.extensions["dev.novafabric.seal_coverage"] == [
+        {
+            "content_hash": manifest.members[0].content_hash,
+            "check": "LLM02",
+            "result": "skipped (unsafe)",
+            "reason": "redaction proof is not covered by the seal",
+        }
+    ]
+
+
+# -- a seal from before per-file digests: accepted, and said --------------------
+
+PRE_DIGEST = "seal predates per-file digests; files not individually covered"
+
+
+def _pre_digest(tmp_path: Path) -> Path:
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path, with_digests=False)
+    return capsule
+
+
+def test_an_export_of_a_pre_digest_seal_records_it(tmp_path: Path) -> None:
+    out, output = _export_cli(_pre_digest(tmp_path), tmp_path)
+    assert PRE_DIGEST in output
+    _manifest, statements = _bundle(out)
+    assert statements["attestations/run.intoto.json"]["predicate"]["seal_coverage"] == PRE_DIGEST
+    assert "attestations/redaction.intoto.json" in statements
+
+    verified = runner.invoke(app, ["verify", str(out)])
+    assert verified.exit_code == 0, verified.output
+    assert PRE_DIGEST in " ".join(verified.output.split())
+
+
+def test_the_served_bundle_verdict_carries_the_seal_note(tmp_path: Path) -> None:
+    from novafabric.serve.evidence_verify import verify_bundle_file
+
+    out, _output = _export_cli(_pre_digest(tmp_path), tmp_path)
+    check = verify_bundle_file(
+        out.parent, out.stem, trusted_public_pems=[], tsa_chain_check=lambda *_: None
+    )
+    notes = check.fields()["seal_notes"]
+    assert len(notes) == 1 and PRE_DIGEST in notes[0]
+
+
+def test_export_blob_records_a_pre_digest_seal(tmp_path: Path) -> None:
+    manifest = _export_blob(_pre_digest(tmp_path), tmp_path)
+    assert manifest.extensions is not None
+    assert manifest.extensions["dev.novafabric.seal_coverage"] == [
+        {"content_hash": manifest.members[0].content_hash, "note": PRE_DIGEST}
+    ]
+
+
+def _verify_batch(tmp_path: Path, **edit: Any) -> str:
+    """``nova verify`` over the exported manifest, with its ``extensions`` replaced."""
+    path = tmp_path / "blobs" / "export-manifest.json"
+    raw = json.loads(path.read_text())
+    raw.pop("extensions", None)
+    raw.update(edit)
+    path.write_text(json.dumps(raw))
+    key = serialization.load_pem_private_key((tmp_path / "signing.pem").read_bytes(), None)
+    public = tmp_path / "signing.pub"
+    public.write_bytes(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    result = runner.invoke(app, ["verify", str(path), "--public-key", str(public)])
+    assert result.exit_code == 0, result.output
+    return " ".join(result.output.split())
+
+
+def test_a_stripped_pre_digest_note_is_still_reported(tmp_path: Path) -> None:
+    _export_blob(_pre_digest(tmp_path), tmp_path)
+    assert PRE_DIGEST in _verify_batch(tmp_path)
+
+
+def test_a_stripped_skip_note_is_still_reported(tmp_path: Path) -> None:
+    _export_blob(_capsule(tmp_path, "unnamed"), tmp_path, allow_unsafe_skips=True)
+    output = _verify_batch(tmp_path)
+    assert "LLM02 skipped (unsafe): redaction proof is not covered by the seal" in output
+
+
+def test_a_note_added_to_the_manifest_is_not_reported(tmp_path: Path) -> None:
+    manifest = _export_blob(_capsule(tmp_path, "covered"), tmp_path)
+    forged = {"content_hash": manifest.members[0].content_hash, "note": "forged-note"}
+    output = _verify_batch(tmp_path, extensions={"dev.novafabric.seal_coverage": [forged]})
+    assert "forged-note" not in output and PRE_DIGEST not in output
+
+
+def test_an_export_of_a_covered_seal_carries_no_note(tmp_path: Path) -> None:
+    out, output = _export_cli(_capsule(tmp_path, "covered"), tmp_path)
+    assert PRE_DIGEST not in output and "skipped (unsafe)" not in output
+    predicate = _bundle(out)[1]["attestations/run.intoto.json"]["predicate"]
+    assert "seal_coverage" not in predicate and "redaction_check" not in predicate
+    assert _export_blob(_other(tmp_path, "covered"), tmp_path).extensions is None

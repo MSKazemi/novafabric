@@ -659,6 +659,21 @@ def files_not_covered(binding: CapsuleBinding) -> frozenset[str]:
     return frozenset((*binding.unlisted, *binding.unsealed_refs, *binding.mismatched))
 
 
+#: What an export records about a seal made before per-file digests: it is still
+#: accepted, and no record of it may read as fully sealed.
+PRE_DIGEST_SEAL_NOTE = "seal predates per-file digests; files not individually covered"
+#: What an export records when the operator waived an uncovered redaction proof: the
+#: check is skipped, and nothing is attested about the proof.
+PROOF_NOT_COVERED_REASON = "redaction proof is not covered by the seal"
+SKIPPED_UNSAFE = "skipped (unsafe)"
+
+
+def seal_predates_file_digests(capsule_dir: Path) -> bool:
+    """True when the capsule is sealed and its seal names no file digests."""
+    binding = capsule_digest_binding(capsule_dir)
+    return binding is not None and not binding.digests_present
+
+
 def redaction_proof_not_covered(capsule_dir: Path) -> bool:
     """True when the capsule's seal does not cover its ``redaction-proof.json``.
 

@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -76,7 +76,8 @@ VERIFIER_INSTRUCTIONS = (
     "  4. Check each statement's subject digest. It must equal its attestation's\n"
     "     `subject_hashes`, and the digest of what its predicateType covers:\n"
     "     - runcapsule/v0: `subject.capsule_hash`, which step 5 recomputes;\n"
-    "     - redaction-proof/v0: `chain_hash` in run-capsule/redaction-proof.json;\n"
+    "     - redaction-proof/v0: `chain_hash` in run-capsule/redaction-proof.json\n"
+    "       (absent when the run statement's `redaction_check` says it was skipped);\n"
     "     - lineage/v0: sha256 of lineage-subgraph/edges.jsonl;\n"
     "     - energy-receipts/v0 (present only when the run recorded energy):\n"
     "       sha256 of run-capsule/energy-receipts.jsonl.\n"
@@ -99,6 +100,28 @@ VERIFIER_INSTRUCTIONS = (
     "     statement existed carry neither: only steps 3-5 cover their files.\n"
     "A successful check shows the files match what that key signed, not who holds it.\n"
 )
+
+
+def seal_notes_of(run_predicate: Mapping[str, Any]) -> list[str]:
+    """What a run statement records its capsule's seal not to cover, one line each."""
+    notes: list[str] = []
+    run_id = run_predicate.get("run_id")
+    check = run_predicate.get("redaction_check")
+    if isinstance(check, dict):
+        notes.append(
+            f"run {run_id}: {check.get('check')} {check.get('result')}: {check.get('reason')}"
+        )
+    coverage = run_predicate.get("seal_coverage")
+    if isinstance(coverage, str):
+        notes.append(f"run {run_id}: {coverage}")
+    return notes
+
+
+def _uncovered_proof(capsule_dir: Path) -> UnsafeSkipsError:
+    return UnsafeSkipsError(
+        f"capsule {capsule_dir.name}: the seal does not cover redaction-proof.json, "
+        "so it is not evidence; pass --allow-unsafe-skips to export anyway."
+    )
 
 
 def _capsule_text(capsule_dir: Path, name: str) -> str:
@@ -387,6 +410,9 @@ class EvidenceBundleBuilder:
         self._output_path = output_path
         self._allow_unsafe_skips = allow_unsafe_skips
         self._unsafe_skip_count = 0
+        #: What the exported capsules' seals do not cover, one line each, for the caller
+        #: to print. The same facts are signed into each run statement's predicate.
+        self.seal_notes: list[str] = []
         #: Resolved capsules that carried a valid seal when validated.
         self._sealed: set[Path] = set()
         self._actor = actor
@@ -430,11 +456,11 @@ class EvidenceBundleBuilder:
             self._sealed.add(capsule_dir.resolve())
 
         proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
-        if redaction_proof_not_covered(capsule_dir) and not self._allow_unsafe_skips:
-            raise UnsafeSkipsError(
-                f"capsule {capsule_dir.name}: the seal does not cover redaction-proof.json, "
-                "so it is not evidence; pass --allow-unsafe-skips to export anyway."
-            )
+        if redaction_proof_not_covered(capsule_dir):
+            if not self._allow_unsafe_skips:
+                raise _uncovered_proof(capsule_dir)
+            # Waived, and still a skipped check: a policy that refuses skips sees it.
+            self._unsafe_skip_count += 1
         skips = proof_data.get("unsafe_skips") or []
         self._unsafe_skip_count += len(skips)
         if skips and not self._allow_unsafe_skips:
@@ -635,7 +661,17 @@ class EvidenceBundleBuilder:
         manifest_yaml = yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml"))
         run_id = manifest_yaml["run_id"]
 
-        proof = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            PRE_DIGEST_SEAL_NOTE,
+            PROOF_NOT_COVERED_REASON,
+            SKIPPED_UNSAFE,
+            redaction_proof_not_covered,
+            seal_predates_file_digests,
+        )
+
+        uncovered_proof = redaction_proof_not_covered(capsule_dir)
+        if uncovered_proof and not self._allow_unsafe_skips:
+            raise _uncovered_proof(capsule_dir)
 
         lineage_src = staging / lineage_rel / "edges.jsonl"
         lineage_hash = _sha256_bytes(lineage_src.read_bytes())
@@ -649,12 +685,15 @@ class EvidenceBundleBuilder:
             # Signed pointer: a verifier that finds it fails a bundle whose members
             # statement was stripped, rather than treating it as a legacy bundle.
             run_predicate["members_statement"] = MEMBERS_ENVELOPE
-        redaction_predicate = {
-            "proof_id": proof["proof_id"],
-            "chain_hash": proof["chain_hash"],
-            "findings_count": proof["findings_count"]["total"],
-            "scanner": proof["scanner"]["name"],
-        }
+        if uncovered_proof:
+            run_predicate["redaction_check"] = {
+                "check": "LLM02",
+                "result": SKIPPED_UNSAFE,
+                "reason": PROOF_NOT_COVERED_REASON,
+            }
+        if seal_predates_file_digests(capsule_dir):
+            run_predicate["seal_coverage"] = PRE_DIGEST_SEAL_NOTE
+        self.seal_notes.extend(seal_notes_of(run_predicate))
         lineage_predicate = {
             "run_id": run_id,
             "lineage_subgraph_hash": lineage_hash,
@@ -676,13 +715,6 @@ class EvidenceBundleBuilder:
         spec_table = [
             ("run", PREDICATE_RUN, run_predicate, capsule_hash, run_id),
             (
-                "redaction",
-                PREDICATE_REDACTION,
-                redaction_predicate,
-                proof["chain_hash"],
-                f"{run_id}/redaction-proof.json",
-            ),
-            (
                 "lineage",
                 PREDICATE_LINEAGE,
                 lineage_predicate,
@@ -690,6 +722,23 @@ class EvidenceBundleBuilder:
                 f"{run_id}/lineage-subgraph",
             ),
         ]
+
+        # A proof the seal does not cover is attested by nothing, waived or not.
+        if not uncovered_proof:
+            proof = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+            redaction_predicate = {
+                "proof_id": proof["proof_id"],
+                "chain_hash": proof["chain_hash"],
+                "findings_count": proof["findings_count"]["total"],
+                "scanner": proof["scanner"]["name"],
+            }
+            spec_table.insert(1, (
+                "redaction",
+                PREDICATE_REDACTION,
+                redaction_predicate,
+                proof["chain_hash"],
+                f"{run_id}/redaction-proof.json",
+            ))
 
         # Energy-Anchored Receipts attestation (ADR-0093) — only when the
         # capsule carries energy receipts; additive, absent otherwise.
@@ -774,6 +823,7 @@ class EvidenceBundleBuilder:
         capsule_hash = _capsule_hash(copy)
 
         artifacts: list[dict[str, Any]] = []
+        attested = {a["path"] for a in attestations}
         for path in sorted(staging.rglob("*")):
             if not path.is_file():
                 continue
@@ -783,7 +833,10 @@ class EvidenceBundleBuilder:
             covered_by: list[str] = []
             if rel.startswith("run-capsule/"):
                 covered_by.append("attestations/run.intoto.json")
-            if rel == "run-capsule/redaction-proof.json":
+            if (
+                rel == "run-capsule/redaction-proof.json"
+                and "attestations/redaction.intoto.json" in attested
+            ):
                 covered_by.append("attestations/redaction.intoto.json")
             if rel.startswith("lineage-subgraph/"):
                 covered_by.append("attestations/lineage.intoto.json")
@@ -1062,6 +1115,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
         signatures: list[dict[str, Any]],
     ) -> dict[str, Any]:
         artifacts: list[dict[str, Any]] = []
+        attested = {a["path"] for a in attestations}
         for path in sorted(staging.rglob("*")):
             if not path.is_file():
                 continue
@@ -1074,7 +1128,7 @@ class CapsuleSetBundleBuilder(EvidenceBundleBuilder):
                 "media_type": _media_type_for(rel),
                 "sha256": _sha256_file(path),
             }
-            covered_by = _covered_by_for(rel, subjects)
+            covered_by = [p for p in _covered_by_for(rel, subjects) if p in attested]
             if covered_by:
                 entry["covered_by"] = covered_by
             artifacts.append(entry)

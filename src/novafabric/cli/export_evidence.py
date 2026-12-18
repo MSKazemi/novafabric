@@ -529,6 +529,8 @@ def export_evidence_cmd(
         f"[green]✓[/green] evidence bundle written: {out_path} "
         f"({out_path.stat().st_size} bytes)"
     )
+    for note in builder.seal_notes:
+        console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
 
 
 # ---------------------------------------------------------------------------

@@ -912,6 +912,8 @@ def _verify_export_manifest_cli(
     )
     for problem in report.problems:
         console.print(f"  [red]✗[/red] {escape(problem)}")
+    for note in report.notes:
+        console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     color = {"VALID": "green", "INCOMPLETE": "yellow", "INVALID": "red"}[report.status.value]
     console.print(f"\n[{color}]{report.status.value}[/{color}]")
     if report.status is not VerifyStatus.VALID:
@@ -1216,6 +1218,8 @@ def _verify_evidence_bundle(
     for err in signed.errors:
         console.print(f"    [red]✗[/red] {err}")
     _print_members(outcome)
+    for note in signed.seal_notes:
+        console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if public_key is not None:
         _print_check("Signer is the --public-key", not signed.signer_not_trusted)
     elif signed.signer_fingerprints:

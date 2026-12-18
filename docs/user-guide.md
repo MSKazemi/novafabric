@@ -1497,7 +1497,10 @@ nova redact <capsule> --clear-unsafe-skips
 
 A `redaction-proof.json` that the capsule's seal does not cover is not evidence: `nova export-evidence`
 and `nova export-blob` refuse the capsule unless you pass `--allow-unsafe-skips`, and
-`nova scan-secrets --fail-on` exits 1 on it.
+`nova scan-secrets --fail-on` exits 1 on it. With the flag, the export records LLM02 as
+`skipped (unsafe)` and attests nothing about the proof. A capsule sealed before per-file digests
+still exports, and the export records `seal predates per-file digests; files not individually
+covered`.
 
 Capsules with `unsafe_skips` entries block `nova export-evidence` unless you
 pass `--allow-unsafe-skips` — so an acknowledged false positive is always a

@@ -4069,7 +4069,14 @@ Options:
 - `--output, -o PATH` (required) — output ZIP path
 - `--allow-unsafe-skips` — permit export when redaction-proof.json contains `unsafe_skips`. The
   export policy still sees the real count and may refuse (exit 1), see
-  [Policy and governance](#policy-and-governance-v08).
+  [Policy and governance](#policy-and-governance-v08). The flag is also required for a
+  `redaction-proof.json` the capsule's seal does not cover. With it, the check is skipped, never
+  counted: the bundle carries no redaction attestation for that run, the signed run statement says
+  `redaction_check: LLM02 skipped (unsafe)`, and the policy sees one more unsafe skip.
+- **What the seal did not cover** (works today): a capsule sealed before per-file digests still
+  exports, and the signed run statement says `seal_coverage: seal predates per-file digests; files
+  not individually covered`. `nova export-evidence`, `nova verify <bundle>.zip` and the dashboard
+  print both notes (API field `seal_notes`). A note does not fail verification.
 - `--require-seal` — refuse a capsule that carries no `.seal` (exit `2`, no file written). **Off by
   default:** an unsealed capsule, or one whose `.seal` was deleted, still exports. A `.seal` that fails
   verification is refused with or without the flag. It does not make `nova verify` check the seal inside
@@ -6628,6 +6635,12 @@ A member whose `redaction-proof.json` records `unsafe_skips` refuses the whole b
 (redaction never ran), one that is not valid JSON (a torn write), or one that is not a JSON
 object. `--allow-unsafe-skips` overrides both. Releases up to v0.107.0 read a missing or
 truncated proof as "0 unsafe skips" and exported the capsule.
+A proof the member's seal does not cover refuses the batch the same way. The manifest lists, under
+`extensions["dev.novafabric.seal_coverage"]`, each member waived that way (`LLM02`,
+`skipped (unsafe)`) and each member sealed before per-file digests, and `nova export-blob` prints
+them. That list is informational: it is **not covered by the manifest signature**. `nova verify`
+does not read it; it derives the same notes from each member's own seal, inside the bytes the
+signed manifest pins, so removing or adding an entry changes nothing it reports.
 The store that imports a batch keeps one capsule per id, so two **different** capsules with the
 same id (for example an edited copy of a capsule directory in the scan root) refuse the batch
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
@@ -10456,7 +10469,8 @@ once per distinct environment in the set, and any refusal refuses the export.
 
 The same input carries `input.resource.unsafe_skips`, the number of `unsafe_skips` entries in the
 redaction proofs being exported, and `input.resource.unsafe_skips_waived`, `true` when
-`--allow-unsafe-skips` was passed. The built-in `evidence_export.rego` accepts a waived count. A
+`--allow-unsafe-skips` was passed. A redaction proof the seal does not cover counts as one skip.
+The built-in `evidence_export.rego` accepts a waived count. A
 custom policy that requires `unsafe_skips == 0` refuses the export even with the flag
 (`nova export-evidence` exits 1); the production-only rule below does that. Releases up to
 v0.110.0 reported `0` to the policy for a waived export.
@@ -10912,7 +10926,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
+| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, seal_notes, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
 | `POST /api/runs/{run_id}/validate` | Capsule schema + required-file check. Returns `{valid, errors[], run_id}`. |
 | `GET /api/runs/{run_id}/redaction-proof` | Returns the full `redaction-proof.json` for a capsule (404 if not yet scanned). |
 | `GET /api/assets/{name}/diff` | Field-by-field diff of two asset spec versions (`?from_version=&to_version=`). Returns `{added, removed, changed, identical}`. |

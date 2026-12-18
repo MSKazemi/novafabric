@@ -35,6 +35,10 @@ MANIFEST_FILENAME = "export-manifest.json"
 
 #: ``extensions`` key listing member blobs that ``--worm`` could not protect.
 WORM_UNLOCKED_EXTENSION: Final = "dev.novafabric.worm_unlocked"
+#: ``extensions`` key listing members whose seal does not cover all they hold: a
+#: skipped redaction check (waived by the operator), or a seal without file digests.
+#: Like every extension it is outside the signed payload.
+SEAL_COVERAGE_EXTENSION: Final = "dev.novafabric.seal_coverage"
 
 
 class ExportMember(BaseModel):

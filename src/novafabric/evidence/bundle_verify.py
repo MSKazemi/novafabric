@@ -70,6 +70,7 @@ from novafabric.evidence.bundle import (
     _canonical_manifest_hash,
     manifest_core,
     members_digest,
+    seal_notes_of,
 )
 from novafabric.evidence.intoto import dsse_verify
 from novafabric.evidence.merkle import ROOT_VERSIONS, root_over_files
@@ -97,6 +98,9 @@ class BundleSignatureReport:
     members_predicate: dict[str, Any] | None = None
     #: Whether a verified run statement names a members statement (``members_statement``).
     members_statement_promised: bool = False
+    #: What verified run statements record their capsule's seal not to cover. A note
+    #: does not fail the bundle; a reader must not take the run as fully sealed.
+    seal_notes: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
@@ -280,8 +284,10 @@ def verify_bundle_signatures(
             if run_id and run_id not in report.signed_run_ids:
                 report.signed_run_ids.append(run_id)
             predicate = statement.get("predicate")
-            if isinstance(predicate, dict) and "members_statement" in predicate:
-                report.members_statement_promised = True
+            if isinstance(predicate, dict):
+                if "members_statement" in predicate:
+                    report.members_statement_promised = True
+                report.seal_notes.extend(seal_notes_of(predicate))
         elif predicate_type == PREDICATE_LINEAGE and trusted:
             report.signed_members.update(_lineage_candidates(statement, names))
         elif predicate_type == PREDICATE_BUNDLE_MEMBERS and trusted:
