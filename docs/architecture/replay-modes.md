@@ -264,10 +264,23 @@ Anthropic Messages — its `status` is `success`, and it has at least one record
 choice. Each surface has its own queue, in recorded order; a sync, async or
 `stream=True` call to a surface takes the next record from that queue, and a
 streamed call gets the record back as the chunk or event stream the SDK would
-have produced (ADR-0304). A replayed Chat Completions stream carries the same
-folded content, not the provider's bytes: each choice's text arrives in one
-delta, and tool-call arguments are re-serialised from the recorded JSON, so
-their spacing can differ. (Every SDK call is also recorded by the `httpx` wire
+have produced (ADR-0304).
+
+**A served stream is cut as the recorded one** (experimental). For OpenAI Chat
+Completions, the Responses API and Anthropic Messages, capture records where each
+content and tool-call argument string was cut and how the argument string was
+written (compact or spaced JSON, escaped or literal non-ASCII): lengths and a name,
+no content (`extensions["io.novafabric.stream_fragments"]`). Replay serves the same
+pieces and argument bytes, and the `stream_bytes` check of the fidelity verdict
+says whether it could. Not reproduced, and reported as a difference: any other
+argument formatting, more than one content or argument string in one chunk,
+several text blocks or messages in one reply, and interleaved choices or tool
+calls. The check covers those strings only. The rest of each chunk or event (ids
+and timestamps, chunks that carry no content or argument string, an empty string
+sent beside another, usage) is rebuilt. Ollama and Bedrock streams are served as
+described below and are not part of this check.
+
+(Every SDK call is also recorded by the `httpx` wire
 hook, once per HTTP attempt, with no choices; since ADR-0305 those records are
 marked `transport`, and they are never served or counted. See
 [Model-call record roles](run-capsule.md#model-call-record-roles).)
@@ -784,6 +797,7 @@ what the capsule recorded:
 | `tool_result_echo` | results checked | results matched (the D10 echo check; `null` when nothing was checked) |
 | `observation` (required) | — | `equal: true` when the launched program is a Python interpreter or script the replay can hook **and** that process itself reported its dispatcher, network observer and child-process observer installed; otherwise `null`, with the reason in `note` (see [what `faithful` covers](#what-faithful-covers-the-supported-scope)) |
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
+| `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number served with the recorded chunk boundaries and tool-call argument bytes; `equal: false` when one differs, `null` when the capsule did not record them (captured by an earlier version) |
 | `model_request_content` (**advisory**, experimental) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched; `note` names the differing calls and fields, never a value |
 
 **`faithful` does not mean the replay sent the same prompts.** Served responses
@@ -808,7 +822,7 @@ The verdict, in this order:
 |---|---|
 | `failed` | the replayed command did not run to completion: refused before it ran (`status: aborted`, no checks), timed out, could not be launched, or the replay dispatcher could not be installed |
 | `diverged` | any computed check is unequal (the failing ones are named), except the advisory `stdout_sha256`, `stderr_sha256` and `file_writes_not_recorded`: reported with `advisory: true`, never in the verdict |
-| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence` — could not be computed: the capsule did not record the exit code or stdout; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
+| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, and `stream_bytes` when a streamed call was served — could not be computed: the capsule did not record the exit code, stdout or a served stream's chunk boundaries; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
 | `faithful` | every required comparison was made and passed within [the supported scope](#what-faithful-covers-the-supported-scope): every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched process replay observed, with something compared |
 
 #### What `faithful` covers (the supported scope)

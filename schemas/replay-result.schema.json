@@ -246,7 +246,7 @@
             "type": "object",
             "required": ["name", "equal"],
             "properties": {
-              "name": {"type": "string", "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence; more may be added."},
+              "name": {"type": "string", "description": "exit_code, stdout_normalized_sha256, stdout_sha256, stderr_sha256, file_effects, file_writes_not_recorded, model_call_sequence, tool_call_sequence, divergence, live_calls, tool_result_echo, model_request_content, observation, outcome_evidence, stream_bytes (only when a streamed call was served); more may be added."},
               "equal": {"type": ["boolean", "null"], "description": "null when the check could not be computed."},
               "recorded": {"description": "The recorded value (an exit code, a sha256:<hex> digest, a call sequence, a count; for file_effects the number of recorded written files)."},
               "replayed": {"description": "The replayed value, in the same form (for file_effects the number of those files the replay wrote again, and so compared)."},

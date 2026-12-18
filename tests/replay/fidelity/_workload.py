@@ -355,8 +355,8 @@ def _stream_helper(out: dict) -> None:
     """Two calls through ``chat.completions.stream()`` to the harness's loopback server.
 
     The output holds what a consumer folds each stream into. How the stream looked on the
-    way (delta count, raw argument string) goes to a side log: replay is not expected to
-    keep it, and it must not be part of the outcome.
+    way (each content and argument delta string, each final argument string) goes to a
+    side log, so that the outcome and the bytes are asserted separately.
     """
     import openai
 
@@ -369,16 +369,23 @@ def _stream_helper(out: dict) -> None:
             calls.append({"deltas": answer, "content": answer})
             continue
         deltas: list[str] = []
+        argument_deltas: list[str] = []
         with client.chat.completions.stream(
             model="gpt-fidelity", messages=[{"role": "user", "content": prompt}]
         ) as stream:
             for event in stream:
                 if event.type == "content.delta":
                     deltas.append(event.delta)
+                elif event.type == "tool_calls.function.arguments.delta":
+                    argument_deltas.append(event.arguments_delta)
             choice = stream.get_final_completion().choices[0]
         refs = choice.message.tool_calls or []
         _append("FIDELITY_SHAPE_LOG", json.dumps(
-            {"deltas": len(deltas), "arguments": [r.function.arguments for r in refs]}
+            {
+                "content_deltas": deltas,
+                "argument_deltas": argument_deltas,
+                "arguments": [r.function.arguments for r in refs],
+            }
         ))
         calls.append(
             {

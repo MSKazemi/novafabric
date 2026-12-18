@@ -1689,6 +1689,11 @@ whose `#!` line names one, not started with `-I`, `-E` or `-S` (a shell, `env` o
 not recognised); that process reported its observers installed (`observation` check); and recorded
 stdout, the content of a file written again or a served call was compared (`outcome_evidence`
 check; stderr does not count). A zero count of live calls is never enough by itself.
+**A streamed call is compared piece by piece** (experimental): a served stream whose
+chunk boundaries or tool-call argument bytes differ from the recorded ones makes the
+verdict `diverged` (`stream_bytes` check). A capsule captured by an earlier version
+did not record them, so replaying a streamed call from it reads `not_compared`
+(`--require-faithful` exits `4`); capture the run again to compare it.
 **An unchecked required comparison never passes:** every file the recorded run wrote, renamed or
 removed must be compared (or the complete record must list none). The verdict is `not_compared`
 when the capsule has no usable file-effects record (captured by an older release or an SDK adapter,
