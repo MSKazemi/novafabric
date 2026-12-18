@@ -460,6 +460,21 @@ workflow's own token; the optional Docker Hub copy uses a secret of this reposit
 when it is not set. A mirror that carries the same workflow files skips every job, which
 `tests/docs/test_publishing_jobs_are_repo_guarded.py` enforces for every job that publishes.
 
+### How a private mirror stays in step
+
+The maintainer also keeps a private mirror that holds the same source, CI files and packaging,
+plus unpublished material. The two are kept in step by hand, from the maintainer's checkout:
+
+- A change to the shared files is applied to both repositories; one merged here through a pull
+  request is brought into the mirror afterwards. Release tags carry the same name in both and
+  point at different commit hashes, because the histories differ, so a mirror hash says nothing
+  about a release.
+- No workflow copies code, tags or release artifacts from one repository to the other, so the
+  synchronization needs no cross-repository token.
+- The shared workflow files are guarded by `github.repository`: if the mirror runs one of them,
+  every job is skipped, and nothing is built or published there. A release is built from, and
+  checked against, the commit in this repository only.
+
 ## Guards that keep this true
 
 | Guard | What it fails on |
@@ -474,5 +489,5 @@ when it is not set. A mirror that carries the same workflow files skips every jo
 | `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
 | `tests/test_check_api_contract.py` | The `lint` job no longer running `scripts/check_api_contract.py` or no longer checking out full history (the guard needs the release tags); the guard itself letting a removal pass without a MAJOR bump or an addition without a bump (#263) |
 | `tests/docs/test_ci_ok_and_scheduled_alerts.py` | `ci-ok` not needing every other `ci.yml` job, missing `if: always()`, or passing a `failure`/`cancelled` result; `scheduled-run-alerts.yml` watching a list that differs from the scheduled workflows minus Scorecard, acting on non-scheduled runs, writing beyond `issues` or from more than its job, or pasting an expression into its script; both scripts are run against stubbed inputs |
-| `tests/docs/test_ci_emergency_override_documented.py` | This page losing the "Emergency override of the main ruleset" or "Where releases are built and published" section, or no longer naming `bypass_actors`, `ci-ok` and the sentence about publishing credentials |
+| `tests/docs/test_ci_emergency_override_documented.py` | This page losing the "Emergency override of the main ruleset" or "Where releases are built and published" section, or no longer naming `bypass_actors`, `ci-ok` and the sentence about publishing credentials; the mirror synchronization text going missing, or a workflow or action that pushes git refs |
 | `tests/docs/test_merge_gate_contract.py` | `ci-ok` renamed, matrixed or reported by a second job; `ci.yml` not starting on every pull request; a `ci.yml` job that can be skipped or can hide a failure; a gate workflow that needs a secret or write token on a dependency update, or runs outside the public repository; an audit job name the release manifest no longer finds; the unit suite no longer running the license or link gate; a missing check-state row or an incomplete path-filter list on this page |
