@@ -2,6 +2,7 @@ import contextlib
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Iterator
@@ -12,6 +13,7 @@ import _cli_command_cache
 import _live_audit_guard
 import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
+from _data_roots import stray_data_roots
 from _setup_traceback import pytest_runtest_makereport  # noqa: F401 -- a hook
 from _shard import ShardPlugin, ShardSpec, ShardSpecError
 
@@ -166,6 +168,9 @@ def _apply_hermetic_env(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
         if key.startswith("NOVAFABRIC_"):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / ".nova-home-hermetic"))
+    # Not a NOVAFABRIC_* name, so the loop above misses it: the compose bundle's data root
+    # (``kg/`` resolves from it) would otherwise be whatever the developer's shell exports.
+    monkeypatch.setenv("NOVA_DATA_DIR", str(home / ".nova-data-hermetic"))
     monkeypatch.setenv(
         "NOVAFABRIC_AUDIT_LOG_PATH",
         str(home / ".nova-home-hermetic" / "audit-hermetic.jsonl"),
@@ -272,6 +277,26 @@ def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     from novafabric.registry.store import reset_schema_memo
 
     reset_schema_memo()
+
+
+@pytest.fixture(autouse=True)
+def _data_roots_stay_under_tmp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    """No test ends with a data root outside the test tmp area.
+
+    The root, the capsule store and ``NOVA_DATA_DIR`` are checked as the test leaves them,
+    so a test that points one at a developer's live store, or removes the override and
+    falls back to ``~/.novafabric``, fails by name. ``monkeypatch`` is requested so this
+    teardown runs before the test's own environment changes are undone. Guarded by
+    ``tests/test_data_roots_stay_under_tmp.py``.
+    """
+    yield
+    stray = stray_data_roots(
+        [tmp_path_factory.getbasetemp().resolve(), Path(tempfile.gettempdir()).resolve()]
+    )
+    if stray:
+        pytest.fail("a data root is outside the test tmp area: " + "; ".join(stray), pytrace=False)
 
 
 @pytest.fixture(autouse=True)

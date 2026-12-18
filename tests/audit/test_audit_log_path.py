@@ -88,7 +88,10 @@ def test_blank_values_count_as_unset(
     monkeypatch.setenv(AUDIT_LOG_PATH_ENV, blank)
     monkeypatch.setenv("NOVAFABRIC_HOME", blank)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "fakehome"))
     assert resolve_audit_log_path() == tmp_path / "xdg" / "novafabric" / "audit.jsonl"
+    # A blank home is not a path: leave the data roots where the suite put them.
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
 
 
 def test_relative_xdg_data_home_is_ignored(
