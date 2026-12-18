@@ -394,7 +394,8 @@ optional: absent when every line parsed).
   that of the whole comparison, as is `report.first_divergence`.
 - A paged response adds `"page": {"offset": …, "limit": …, "totals": {"<list>": <count>}}`.
 
-Paging only changes what is sent.
+On a diff, paging only changes what is sent. On a run it also changes what is read and what the
+limits below count.
 
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
@@ -411,7 +412,22 @@ the two runs exceed any of these limits:
 each `{` and `[` outside a string counts two and each `,` and `:` one. In `capsule.yaml` and
 `env.lock` each value counts eight.
 
-`GET /api/runs/{run_id}` can answer 413 under the same limits.
+**Run detail** *(works today)*. `GET /api/runs/{run_id}` holds one run to the same limits, with the
+same defaults and settings, and answers **413**:
+
+| Limit | Counts, for one run |
+|---|---|
+| Records | non-blank lines of `model-calls.jsonl` and `tool-calls.jsonl` |
+| Bytes | bytes of `trace.jsonl`, `model-calls.jsonl`, `tool-calls.jsonl`, `lineage.jsonl` and `assets.jsonl` |
+| Values | those files and `capsule.yaml` |
+| Depth | levels of nesting in any of them |
+| Manifest bytes | `capsule.yaml` |
+
+With `limit` or `offset` the files are read a line at a time and only the page is kept, so a run
+above these limits can be read in pages. Then **bytes** and **values** count the records of the page
+(and each single record on its own), and **records** counts the run's model-call records, all of
+which are looked at to tell model calls from transport records. A refusal says whether to ask for
+pages or for a smaller page.
 
 A server is **local** when it binds `127.0.0.1`, `localhost` or `::1` and OIDC is not configured:
 like `nova diff`, it then has only the limits you set, and each applies on its own. It is

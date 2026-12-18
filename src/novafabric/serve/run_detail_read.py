@@ -1,0 +1,230 @@
+"""Read one run for ``GET /api/runs/{run_id}`` within limits, or a page of it (ADR-0339).
+
+The record files are read a line at a time. An unpaged read keeps every record,
+so the whole run counts against the limits, and a run whose files are already
+over the byte limit is refused before any of them is read. A paged read keeps
+the page: the limits count what is kept, and each other line is held to them on
+its own while it is counted.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, BinaryIO
+
+from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file
+from novafabric.capture.record_roles import (
+    classify_model_calls,
+    role_projection,
+    split_model_calls,
+)
+from novafabric.diff._engine import ComparisonTooLargeError, ReadLimits, _ReadBudget
+
+_log = logging.getLogger(__name__)
+_OPERATION = "the dashboard"
+_CHUNK = 1 << 20
+_MODEL_CALLS = "model-calls.jsonl"
+_TOOL_CALLS = "tool-calls.jsonl"
+#: Each record file and the list of the run detail it fills.
+_LIST_OF = {
+    "trace.jsonl": "trace",
+    _TOOL_CALLS: "tool_calls",
+    "lineage.jsonl": "lineage",
+    "assets.jsonl": "assets",
+}
+_RECORD_FILES = (_MODEL_CALLS, *_LIST_OF)
+#: The lists of a run detail that ``limit``/``offset`` slice.
+_PAGED_LISTS = (
+    "trace", "model_calls", "transport_model_calls", "tool_calls", "lineage", "assets",
+)
+
+
+@contextmanager
+def _record_file(capsule_dir: Path, name: str) -> Iterator[BinaryIO | None]:
+    """The open file; ``None`` when it is absent or is not a regular file."""
+    try:
+        handle = open_capsule_file(capsule_dir, name, operation=_OPERATION)
+    except FileNotFoundError:
+        yield None
+        return
+    except CapsuleEntryError as exc:
+        _log.warning(
+            "capsule_file_not_followed",
+            extra={"capsule": str(capsule_dir), "file": name, "reason": str(exc)},
+        )
+        yield None
+        return
+    with handle:
+        yield handle
+
+
+def _parse(line: bytes) -> dict[str, Any] | None:
+    """The record on *line*; ``None`` when it is not a JSON object."""
+    try:
+        record = json.loads(line.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+class RunRead:
+    """One request's read of one run."""
+
+    def __init__(self, limits: ReadLimits, offset: int, limit: int | None) -> None:
+        self._limits = limits
+        self._budget = _ReadBudget(limits)
+        self.paged = limit is not None or offset > 0
+        self._start = offset
+        self._stop = sys.maxsize if limit is None else offset + limit
+        self._offset = offset
+        self._limit = limit
+        #: How many records each list of the run holds.
+        self.totals: dict[str, int] = {}
+
+    def page(self) -> dict[str, Any]:
+        """The ``page`` object of a paged run detail, once the run has been read."""
+        return {
+            "offset": self._offset,
+            "limit": self._limit,
+            "totals": {name: self.totals[name] for name in _PAGED_LISTS},
+        }
+
+    def check_size(self, capsule_dir: Path) -> None:
+        """Refuse a whole run already over the byte limit, before reading any of it."""
+        if self.paged:
+            return
+        size = 0
+        for name in _RECORD_FILES:
+            with _record_file(capsule_dir, name) as handle:
+                if handle is not None:
+                    size += os.fstat(handle.fileno()).st_size
+        if size > self._limits.max_bytes:
+            raise ComparisonTooLargeError("bytes", self._limits.max_bytes, size)
+
+    def manifest(self, capsule_dir: Path, name: str) -> bytes:
+        return self._budget.read_manifest(capsule_dir, name)
+
+    def _lines(self, handle: BinaryIO) -> Iterator[bytes]:
+        """The non-blank lines, split as ``bytes.splitlines`` does, none over the limit."""
+        most = self._limits.max_bytes
+        parts: list[bytes] = []
+        size = 0
+        while chunk := handle.read(_CHUNK):
+            if not self.paged:
+                self._budget.take_bytes(len(chunk))  # a file may still be growing
+            for part in chunk.splitlines(keepends=True):
+                parts.append(part)
+                size += len(part)
+                if part.endswith((b"\n", b"\r")):
+                    line = b"".join(parts).rstrip(b"\r\n")
+                    parts, size = [], 0
+                    if len(line) > most:
+                        raise ComparisonTooLargeError("bytes", most)
+                    if line.strip():
+                        yield line
+                elif size > most:
+                    raise ComparisonTooLargeError("bytes", most)
+        line = b"".join(parts)
+        if line.strip():
+            yield line
+
+    def _keep(self, line: bytes) -> dict[str, Any] | None:
+        """Parse a line whose record goes into the response."""
+        if self.paged:
+            self._budget.take_bytes(len(line))
+        self._budget.check_line(line)
+        return _parse(line)
+
+    def records(self, capsule_dir: Path, name: str) -> tuple[list[dict[str, Any]], int]:
+        """The records of *name* that are asked for, and the lines skipped."""
+        out: list[dict[str, Any]] = []
+        total = skipped = 0
+        with _record_file(capsule_dir, name) as handle:
+            for line in () if handle is None else self._lines(handle):
+                if name in (_MODEL_CALLS, _TOOL_CALLS) and not self.paged:
+                    self._budget.take_records(1)
+                wanted = self._start <= total < self._stop
+                if wanted:
+                    record = self._keep(line)
+                else:
+                    self._budget.check_dropped_line(line)
+                    record = _parse(line)
+                if record is None:
+                    skipped += 1
+                    continue
+                total += 1
+                if wanted:
+                    out.append(record)
+        if name in _LIST_OF:
+            self.totals[_LIST_OF[name]] = total
+        _log_skipped(capsule_dir, name, skipped)
+        return out, skipped
+
+    def model_calls(
+        self, capsule_dir: Path
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+        """Logical and transport records of the page, and the lines skipped.
+
+        A record's role depends on the others, so for a page the file is read
+        twice: once keeping of each record only what its role depends on, then
+        for the page's records.
+        """
+        if not self.paged:
+            records, skipped = self.records(capsule_dir, _MODEL_CALLS)
+            return *split_model_calls(records), skipped
+        logical: list[dict[str, Any]] = []
+        transport: list[dict[str, Any]] = []
+        lines_of: list[int] = []  # the line of each record
+        slim: list[dict[str, Any]] = []
+        skipped = 0
+        totals = [0, 0]  # logical, transport
+        with _record_file(capsule_dir, _MODEL_CALLS) as handle:
+            if handle is not None:
+                for number, line in enumerate(self._lines(handle)):
+                    # Bounds what is held of every record, so of the file not the page.
+                    self._budget.take_records(1)
+                    self._budget.check_dropped_line(line)
+                    record = _parse(line)
+                    if record is None:
+                        skipped += 1
+                        continue
+                    lines_of.append(number)
+                    slim.append(role_projection(record))
+                wanted: dict[int, list[dict[str, Any]]] = {}
+                for number, role in zip(lines_of, classify_model_calls(slim), strict=True):
+                    which = 0 if role.counts else 1
+                    if self._start <= totals[which] < self._stop:
+                        wanted[number] = logical if role.counts else transport
+                    totals[which] += 1
+                del slim
+                if wanted:
+                    self._second_read(handle, wanted)
+        self.totals["model_calls"], self.totals["transport_model_calls"] = totals
+        _log_skipped(capsule_dir, _MODEL_CALLS, skipped)
+        return logical, transport, skipped
+
+    def _second_read(
+        self, handle: BinaryIO, wanted: dict[int, list[dict[str, Any]]]
+    ) -> None:
+        handle.seek(0)
+        last = max(wanted)
+        for number, line in enumerate(self._lines(handle)):
+            into = wanted.get(number)
+            if into is not None and (record := self._keep(line)) is not None:
+                into.append(record)
+            if number == last:
+                return
+
+
+def _log_skipped(capsule_dir: Path, name: str, skipped: int) -> None:
+    if skipped:
+        _log.warning(
+            "capsule_jsonl_lines_skipped",
+            extra={"capsule": str(capsule_dir), "file": name, "count": skipped},
+        )

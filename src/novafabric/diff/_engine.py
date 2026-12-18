@@ -5,7 +5,7 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,6 +215,11 @@ class _ReadBudget:
                 pieces.append(piece)
         return b"".join(pieces)
 
+    def take_bytes(self, count: int) -> None:
+        self._bytes_left -= count
+        if self._bytes_left < 0:
+            raise ComparisonTooLargeError("bytes", self._limits.max_bytes)
+
     def take_records(self, count: int) -> None:
         self._records_left -= count
         if self._records_left < 0:
@@ -224,8 +229,16 @@ class _ReadBudget:
         """Count a record line's values, before it is parsed."""
         if not self._scans:
             return
+        self._values_left -= self._scan(line, self._values_left)
+
+    def check_dropped_line(self, line: bytes) -> None:
+        """Hold a line that is parsed and not kept to the limits, on its own."""
+        if self._scans:
+            self._scan(line, self._limits.max_values)
+
+    def _scan(self, line: bytes, max_values: int) -> int:
         try:
-            self._values_left -= scan_json_line(line, self._values_left, self._limits.max_depth)
+            return scan_json_line(line, max_values, self._limits.max_depth)
         except TooManyValuesError:
             raise ComparisonTooLargeError("values", self._limits.max_values) from None
         except TooDeepError:
@@ -261,11 +274,6 @@ class _ReadBudget:
         except TooDeepError:
             raise ComparisonTooLargeError("depth", self._limits.max_depth) from None
         self._values_left -= values * YAML_VALUE_WEIGHT
-
-
-def manifest_reader(limits: ReadLimits) -> Callable[[Path, str], bytes]:
-    """A reader of one run's manifest that holds it to *limits*."""
-    return _ReadBudget(limits).read_manifest
 
 
 def _read_jsonl(

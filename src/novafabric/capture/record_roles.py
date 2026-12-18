@@ -31,6 +31,7 @@ while a scope is active (retries all land inside it) and logical otherwise
 
 from __future__ import annotations
 
+import hashlib
 import json
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -292,6 +293,39 @@ def classify_model_calls(records: Sequence[Any]) -> list[RecordRole]:
             counts=True,
         ))
     return roles
+
+
+def role_projection(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The little of *record* that :func:`classify_model_calls` reads.
+
+    Classifying the projections gives the roles of the records, for a reader that
+    does not keep the records: the request is held as a digest of itself.
+    """
+    ext = _ext(record)
+    slim_ext: dict[str, Any] = {}
+    if RECORD_ROLE_EXT in ext:
+        slim_ext[RECORD_ROLE_EXT] = marked_role(record)
+    if LOGICAL_CALL_ID_EXT in ext:
+        slim_ext[LOGICAL_CALL_ID_EXT] = str(ext.get(LOGICAL_CALL_ID_EXT) or "")
+    if _API_SURFACE_EXT in ext:
+        slim_ext[_API_SURFACE_EXT] = True
+    slim: dict[str, Any] = {
+        "extensions": slim_ext,
+        "gen_ai.request.messages": hashlib.sha256(_request_key(record).encode()).hexdigest(),
+    }
+    cid = record.get("model_call_id")
+    if isinstance(cid, str):
+        slim["model_call_id"] = cid
+    for key in ("started_at", "finished_at"):
+        if isinstance(record.get(key), str):
+            slim[key] = record[key]
+    if record.get("gen_ai.response.choices"):
+        slim["gen_ai.response.choices"] = True
+    for key in ("gen_ai.response.id", "error", "nova.streaming",
+                "gen_ai.response.finish_reasons"):
+        if key in record:
+            slim[key] = True
+    return slim
 
 
 def logical_model_calls(records: Iterable[_T]) -> list[_T]:

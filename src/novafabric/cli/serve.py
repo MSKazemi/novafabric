@@ -159,6 +159,7 @@ def serve_cmd(
             min=1,
             help="Largest comparison GET /api/diff answers, in model-call and tool-call "
             "records of both runs together; a larger one is refused with 413. "
+            "GET /api/runs/{id} holds one run to the --max-diff limits too. "
             "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a loopback bind, 100000 on a "
             "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
         ),
@@ -169,7 +170,8 @@ def serve_cmd(
             "--max-diff-bytes",
             min=1,
             help="Largest comparison GET /api/diff answers, in bytes of both runs' "
-            "model-call and tool-call files; a larger one is refused with 413. "
+            "model-call and tool-call files (GET /api/runs/{id}: the run's record files); "
+            "a larger one is refused with 413. "
             "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a loopback bind, 60000000 on a "
             "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
         ),

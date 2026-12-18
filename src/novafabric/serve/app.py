@@ -109,7 +109,6 @@ from novafabric.serve.pagination import (
     decode_keyset,
     encode_keyset,
     page_items,
-    page_lists,
 )
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
@@ -370,12 +369,6 @@ class _RunEventBus:
 # world-writable directory, so readers must pair it with
 # _owned_by_current_user() before trusting its contents.
 _DEFAULT_COLLECTOR_HEALTH = "/tmp/novafabric-collector-health.json"  # noqa: S108
-
-
-#: The record lists of a run detail that ``limit``/``offset`` slice (issue #270).
-_RUN_RECORD_LISTS = (
-    "trace", "model_calls", "transport_model_calls", "tool_calls", "lineage", "assets",
-)
 
 
 def _max_file_response_bytes() -> int:
@@ -2264,28 +2257,31 @@ def create_app(
                 if degraded is not None:
                     return degraded
             raise
-        # The manifest is held to what a comparison holds it to (ADR-0339).
+        # The run is held to what a comparison holds it to, and a page is read a
+        # line at a time (ADR-0339).
         bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
-        # Imported whether or not a limit applies: the except clause below names it.
-        from novafabric.diff._engine import (  # noqa: PLC0415
-            ComparisonTooLargeError,
-            ReadLimits,
-            manifest_reader,
-        )
-
-        read_manifest = None
-        if bounds is not None:
-            read_manifest = manifest_reader(ReadLimits(*bounds))
-        try:
-            detail = load_full_capsule(cdir, read_manifest)
-        except ComparisonTooLargeError as exc:
-            message = too_large_detail(
-                exc.measure, exc.limit, exc.found, run_id, file=exc.file
+        paged = limit is not None or offset > 0
+        if bounds is None and not paged:
+            detail = load_full_capsule(cdir)
+        else:
+            from novafabric.diff._engine import (  # noqa: PLC0415
+                ComparisonTooLargeError,
+                ReadLimits,
             )
-            raise HTTPException(status_code=413, detail=message) from exc
-        # Opt-in: without the parameters the response is the whole capsule.
-        if limit is not None or offset:
-            detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
+            from novafabric.serve.run_detail_read import RunRead  # noqa: PLC0415
+
+            limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
+            read = RunRead(limits, offset, limit)
+            try:
+                read.check_size(cdir)
+                detail = load_full_capsule(cdir, read.manifest, read.records, read.model_calls)
+            except ComparisonTooLargeError as exc:
+                message = too_large_detail(
+                    exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
+                )
+                raise HTTPException(status_code=413, detail=message) from exc
+            if paged:
+                detail["page"] = read.page()
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 

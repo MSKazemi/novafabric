@@ -129,18 +129,25 @@ def too_large_detail(
     run_a: str,
     run_b: str | None = None,
     file: str | None = None,
+    paged: bool = False,
 ) -> str:
     """What a 413 says: which limit, what exceeds it, and what still works.
 
-    Without *run_b* it is the detail of one run (``GET /api/runs/{run_id}``).
+    Without *run_b* it is the detail of one run (``GET /api/runs/{run_id}``),
+    *paged* when that request asked for a page.
     """
     runs = "these two runs" if run_b else "this run"
     size = f"{found:,}" if found is not None else f"more than {limit:,}"
     if measure == "bytes":
-        what = f"the model-call and tool-call files of {runs} hold {size} bytes"
+        files = "model-call and tool-call files" if run_b else "record files"
+        what = f"the {files} of {runs} hold {size} bytes"
+        if paged:
+            what = f"the page asked for, or one record of this run, holds {size} bytes"
         setting = ("--max-diff-bytes", ENV_MAX_DIFF_BYTES)
     elif measure == "values":
         what = f"the files of {runs} hold too many values to parse"
+        if paged:
+            what = "the page asked for, or one record of this run, holds too many values"
         setting = ("--max-diff-values", ENV_MAX_DIFF_VALUES)
     elif measure == "depth":
         what = f"a value in the files of {runs} is nested too deeply"
@@ -150,13 +157,22 @@ def too_large_detail(
         what += " than is read here"
         setting = ("--max-diff-manifest-bytes", ENV_MAX_DIFF_MANIFEST_BYTES)
     else:
-        what = f"{runs} hold {size} model-call and tool-call records"
+        records = "model-call and tool-call records"
+        if paged:
+            records = "model-call records"  # all of them are looked at for any page
+        what = f"{runs} {'hold' if run_b else 'holds'} {size} {records}"
         setting = ("--max-diff-calls", ENV_MAX_DIFF_CALLS)
     unit = {"manifest_bytes": "bytes", "depth": "levels"}.get(measure, measure)
     command = f"nova diff {run_a} {run_b}" if run_b else "nova diff"
     reads = "compares them" if run_b else "reads runs"
+    paging = ""
+    if run_b is None and measure in ("bytes", "values", "records"):
+        if not paged:
+            paging = "It may be answered in pages (`?limit=…&offset=…`). "
+        elif measure != "records":
+            paging = "Ask for a smaller `limit`. "
     return (
         f"Not {'compared' if run_b else 'shown'}: {what}, above the API limit of "
         f"{limit:,} {unit} (nova serve {setting[0]}, or {setting[1]}). "
-        f"`{command}` {reads} without a limit."
+        f"{paging}`{command}` {reads} without a limit."
     )

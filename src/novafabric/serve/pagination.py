@@ -28,7 +28,6 @@ __all__ = [
     "encode_keyset",
     "page_envelope",
     "page_items",
-    "page_lists",
 ]
 
 #: Largest ``limit`` for the records of a run or the pairs of a diff (issue #270).
@@ -56,22 +55,6 @@ def decode_keyset(cursor: str | None) -> tuple[str, str] | None:
 def page_items(items: list[Any], offset: int, limit: int | None) -> list[Any]:
     """``items`` from *offset*, at most *limit* of them (all the rest when ``None``)."""
     return items[offset:] if limit is None else items[offset : offset + limit]
-
-
-def page_lists(
-    body: dict[str, Any], names: tuple[str, ...], offset: int, limit: int | None
-) -> dict[str, Any]:
-    """*body* with each list in *names* sliced, and a ``page`` object saying so."""
-    lists = {name: body[name] for name in names if isinstance(body.get(name), list)}
-    return {
-        **body,
-        **{name: page_items(items, offset, limit) for name, items in lists.items()},
-        "page": {
-            "offset": offset,
-            "limit": limit,
-            "totals": {name: len(items) for name, items in lists.items()},
-        },
-    }
 
 
 def clamp_limit(limit: int, max_: int) -> int:
