@@ -183,9 +183,9 @@ make check-links   # every relative link in a public doc resolves
 
 `make check-links` is not a style gate. It rejects a link whose target is **not
 tracked by the public git**, which is a different question from whether the file
-exists — the maintainers keep one working tree and two gits, so their private `design/`,
-`.claude/`, `CLAUDE.md` and `THREAT_MODEL.md` are present on a maintainer's disk and
-absent for every reader of the published repository. Checking existence passes
+exists — the maintainers keep one working tree and two gits, so their internal design notes,
+tooling configuration and some governance files are present on a maintainer's disk
+and absent for every reader of the published repository. Checking existence passes
 locally and fails only for the person the docs are written for.
 
 ### How the test tiers work
@@ -238,7 +238,7 @@ files) with its merge base on `origin/main`, and runs one of:
 | Gate tier | When | What runs |
 |---|---|---|
 | `none` | nothing differs from the merge base | nothing |
-| `docs` | only Markdown, `docs/`, `ui/dashboard/` (or private `design/`, `.claude/`) paths changed | all of `tests/docs` plus every test file that names a changed path, its file name or a directory above it |
+| `docs` | only Markdown, `docs/`, `ui/dashboard/` (or maintainer-only, unpublished) paths changed | all of `tests/docs` plus every test file that names a changed path, its file name or a directory above it |
 | `scoped` | Python under `src/novafabric/` or `tests/` changed (text paths allowed beside it) | the `docs` set plus the static import closure of the changed Python |
 | `full` | anything else: `pyproject.toml`, `uv.lock`, `Makefile`, `tests/conftest.py`, `pytest.ini`/`setup.cfg`/`tox.ini`, `scripts/`, `.github/`, `schemas/`, `.dualgit/`, package data or fixtures under `src/`/`tests/`, Python outside `src/`/`tests/`, the central modules `capture/orchestrator.py`, `replay/_engine.py` and `lineage/_store.py`, any path class it does not know, or a selection over 40 % of the suite | `make test-fast` |
 

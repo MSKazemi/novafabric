@@ -113,7 +113,7 @@ Postgres (port 5432). Against this repo's compose service
 
 ```bash
 # MetadataStore
-export NOVAFABRIC_METADATA_DSN="postgresql+asyncpg://nova:${NOVA_POSTGRES_PASSWORD}@pgbouncer:6432/nova"
+export NOVAFABRIC_METADATA_DSN="postgresql://nova:${NOVA_POSTGRES_PASSWORD}@pgbouncer:6432/nova"
 
 # Legacy registry DSN (nova migrate-to-postgres)
 export NOVAFABRIC_POSTGRES_DSN="postgresql://nova:${NOVA_POSTGRES_PASSWORD}@pgbouncer:6432/nova"

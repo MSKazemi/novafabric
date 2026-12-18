@@ -178,7 +178,10 @@ export default function RunList({
         <div
           ref={listRef}
           className="overflow-y-auto flex-1"
-          style={{ maxHeight: 600 }}
+          // minHeight: in a short viewport (200 % zoom of a laptop window is ~400 CSS px) the
+          // filter controls above would otherwise take the whole pane, leaving this list 0 px
+          // high, so the virtualizer rendered no rows at all (WCAG 1.4.4, 1.4.10). The pane scrolls.
+          style={{ maxHeight: 600, minHeight: 192 }}
         >
           <div
             style={{ height: rowVirtualizer.getTotalSize(), position: 'relative' }}

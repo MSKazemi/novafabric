@@ -122,18 +122,18 @@ sed -n 1p admin.keys > admin.nk   # the seed file used by the nats CLI
 The hub needs only the public key. Write it, with the other two settings, to a root-only
 file `/etc/nats/nova-hub.env` (mode `0600`), keeping the quotes:
 
+```bash
+NOVA_HUB_SERVER_NAME='nova-hub-mycluster'
+NOVA_HUB_EVIDENCE_SUBJECT='nova.evidence.>'
+NOVA_HUB_ADMIN_NKEY='U...'   # line 2 of admin.keys
+```
+
 The evidence subject must be under `nova.`, and must never be `>`: that would let any node
 certificate purge or delete the stream. The shipped config refuses to start with a subject
 outside `nova.`. The server's message for that is `Error adding service import "<subject>":
 service import not authorized`, reported at the `accounts` block of `/etc/nats/nova-hub.conf`:
 it means the variable is not under `nova.`. Set it to a subject under `nova.`, for example
 `nova.evidence.>`, and start the hub again.
-
-```bash
-NOVA_HUB_SERVER_NAME='nova-hub-mycluster'
-NOVA_HUB_EVIDENCE_SUBJECT='nova.evidence.>'
-NOVA_HUB_ADMIN_NKEY='U...'   # line 2 of admin.keys
-```
 
 **Start the hub and create the aggregate stream.**
 

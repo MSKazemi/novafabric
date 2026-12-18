@@ -145,6 +145,43 @@ def test_sign_reperformance_refuses_a_match_without_its_comparison(
 @pytest.mark.parametrize(
     "attestation",
     [
+        pytest.param(_base("exact", "exact"), id="exact"),
+        pytest.param(_base("exact", "mocked", _agreeing()), id="exact-even-with-a-comparison"),
+        pytest.param(_base("semantic-match", "mocked", None), id="semantic-match-no-comparison"),
+        pytest.param(
+            _base("semantic-match", "mocked", {"verdict": "faithful", "checks": []}),
+            id="semantic-match-empty-faithful-block",
+        ),
+        pytest.param(_base("semantic-match", "forensic", _agreeing()), id="mode-compares-nothing"),
+    ],
+)
+def test_the_comparison_refusal_fires_on_its_own(
+    attestation: ReperformanceAttestation, signer: LocalSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal for a match with no comparison is the guard that stops these, not the binding check.
+
+    The binding check refuses the same records ("carries no binding"), so the test above cannot tell
+    which guard fired: with the comparison refusal removed it still passes. Here the binding check
+    is stubbed to find no problem, so only the comparison refusal is left to refuse, and the message
+    must be its own.
+    """
+    monkeypatch.setattr("novafabric.evidence.reperformance.binding_problems", lambda *a, **k: [])
+    with pytest.raises(NotAttestableError, match="needs the comparison it rests on"):
+        sign_reperformance(attestation, signer)
+
+
+def test_the_stubbed_binding_check_does_not_make_a_backed_record_unsignable(
+    tmp_path: Path, signer: LocalSigner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Control for the test above: a record that carries its comparison still signs with the stub."""
+    built, replay = _backed(tmp_path)
+    monkeypatch.setattr("novafabric.evidence.reperformance.binding_problems", lambda *a, **k: [])
+    assert sign_reperformance(built, signer, replay_capsule=replay)["signatures"]
+
+
+@pytest.mark.parametrize(
+    "attestation",
+    [
         pytest.param(_base("mismatch", "mocked"), id="mismatch"),
         pytest.param(_base("not-compared", "exact"), id="not-compared"),
     ],

@@ -2182,7 +2182,7 @@ errors exit 1.
 
 Aggregation runs on an in-process index, built fresh on each query. **The
 default engine is stdlib SQLite**, even when DuckDB is installed. Measured
-(ADR-0222 OQ-3, `bench/query/MEASURED_CEILING.md`), DuckDB reaches only
+(ADR-0222 OQ-3, maintainers' benchmark, not published), DuckDB reaches only
 *parity* — 0.86× at 1,000 capsules, 1.00× at 20,000 — because the capsule
 directory scan is 86-89% of total query time and the index build is ~3%. SQLite
 needs no extra dependency and ties or wins everywhere measured, so it is the
@@ -3470,7 +3470,7 @@ Requires the `scale` extra (nats-py) and the `scale-kg` extra (kuzu):
 - `--batch-size` — max messages pulled per NATS fetch (default 500)
 - `--fetch-timeout` — seconds per NATS fetch (default 1.0)
 - `--flush-batch-size` — edges accumulated before a KuzuDB COPY flush (default
-  2,000 — see `bench/lineage/MEASURED_CEILING.md`: the 10K-edges/second
+  2,000 — measured by the maintainers (benchmark not published): the 10K-edges/second
   write-throughput gate passes at this batch size and above, and falls short
   below it)
 - `--flush-interval-s` — max seconds between flushes even below
@@ -3567,7 +3567,7 @@ readable file) still yields a best-effort graph plus notes.
 Commands for migrating lineage edges between backends and generating deployment
 profiles for cluster-scale lineage infrastructure.
 
-**Reference:** `src/novafabric/cli/lineage_migrate.py`, `design/adr/0053-lineage-at-scale.md` (private).
+**Reference:** `src/novafabric/cli/lineage_migrate.py`, ADR-0053 ([index](./decisions.md)).
 
 ### nova lineage-store migrate
 
@@ -7760,8 +7760,7 @@ re-seal step is required.
 
 ### nova eval score config (experimental)
 
-> **Experimental — [ADR-0117](./decisions.md),
-> spec `score-config-v0.md`.** The
+> **Experimental — [ADR-0117](./decisions.md).** The
 > **score-configuration catalog**: named, reusable, **immutable, content-addressed**
 > definitions of what a valid score for a given metric `name` looks like, so scores
 > under one name are coherent and comparable across capsules. Fully additive: the
@@ -8049,8 +8048,7 @@ sequence from a `scores.jsonl`).
 
 ### nova experiment run | list | show | compare (experimental, ADR-0120)
 
-> **Experimental — [ADR-0120](./decisions.md);
-> spec `dataset-experiment-v0`.** Run a target command
+> **Experimental — [ADR-0120](./decisions.md).** Run a target command
 > across **every item** of a pinned local JSONL dataset (one Run Capsule per item — the capsule
 > invariant is untouched) and record an **immutable, content-addressed `Experiment`**
 > (`schemas/experiment.schema.json`). Compare two experiments per item and in aggregate; the verdict
@@ -10132,7 +10130,7 @@ the walk; `entry_hash`/`prev_hash` are exported verbatim in `jsonl` and ride
 in the OCSF `unmapped` object, so a SIEM analyst can check that what the SIEM
 holds is what the chain produced. In `ocsf` format, audit event types map onto
 OCSF classes (API Activity 6003, Application Lifecycle 6002, Authentication
-3002) per the mapping table in `design/spec/audit-siem-egress-v0.md` (private); fields
+3002) per a mapping table kept in the maintainers' internal design notes (not published); fields
 OCSF has no slot for are preserved verbatim under `unmapped` — no silent loss.
 
 In `cef` format (for legacy ArcSight-style collectors) each entry becomes one
@@ -10142,8 +10140,8 @@ never disagree about what an event is; the CEF signature id keeps the **native**
 hashes map to labelled custom strings (`cs1`=`entryHash`, `cs2`=`prevHash`) and
 every remaining redacted field is packed into `cs6` as compact JSON — again, no
 silent loss. The manifest line is itself a CEF event, so a `cef` stream is pure
-CEF with no JSON line to special-case. The full mapping and escaping tables live in a spec in the maintainers'
-private `design/` tree and are not published.
+CEF with no JSON line to special-case. The full mapping and escaping tables are in the maintainers' internal design
+notes, which are not published.
 
 There is no `server` source and none is planned: the server app writes its
 route events into the same log as the dashboard, so `--source dashboard`
@@ -10417,7 +10415,7 @@ never treated as zero: absent ceilings or absent data pass with an explicit
 ceiling with no recorded evidence. Unusable evidence is not skipped: a line that is not a
 JSON object, or a negative, NaN or infinite quantity, makes the dimensions read from that
 file unmeasured, because a sum without it could pass a ceiling it should fail. Linked
-files are not followed. Spec: `design/spec/budget-gate-v0.md` (private).
+files are not followed. The spec is in the maintainers' internal design notes (not published).
 The `nova policy budget set|list|show` authoring commands and the budget-gate
 verdict record are **future design** (ADR-0136 P2/P3) — not yet implemented.
 
@@ -12486,7 +12484,7 @@ nova kg query my-agent --output json
 The `mcp_servers` key lists MCPServer nodes reachable via the 2-hop path
 `Agent → Tool → MCPServer`.  Empty when no MCP-namespaced tool calls were recorded.
 
-**Reference:** `src/novafabric/kg/`, `design/adr/0067-capsule-knowledge-graph-v1.md` (private).
+**Reference:** `src/novafabric/kg/`, ADR-0067 ([index](./decisions.md)).
 
 ### nova kg audit
 
@@ -13045,13 +13043,13 @@ reached 1.0 stability.
 
 Top-level alias: `from novafabric.adapters import make_a2a_interceptor`
 
-**Reference:** `src/novafabric/adapters/`, `design/adr/0078-ecosystem-adapters.md` (private).
+**Reference:** `src/novafabric/adapters/`, ADR-0078 ([index](./decisions.md)).
 
 ## Accountability Spine (experimental, ADRs 0093–0095)
 
 Three research-grounded features for tamper-evident ex-post evidence. All additive and
 opt-in; none is a third top-level format ([ADR-0034](./decisions.md)). The
-architecture note behind it is in the maintainers' private `design/` tree and is
+architecture note behind it is in the maintainers' internal design notes and is
 not published.
 
 ### LangGraph adapter
@@ -13450,7 +13448,7 @@ and joules per action.
 nova energy report ./my-capsule --format table
 ```
 
-**Reference:** `src/novafabric/energy/`, `design/adr/0093-energy-anchored-action-receipts.md` (private).
+**Reference:** `src/novafabric/energy/`, ADR-0093 ([index](./decisions.md)).
 
 ### nova ledger anchor
 
@@ -13519,7 +13517,7 @@ nova ledger status ./my-capsule --format json
 
 Options: `--format table|json` (default: `table`).
 
-**Reference:** `src/novafabric/trust/ledger/`, `design/adr/0094-adversary-anchored-ledger-and-replay-attestation.md` (private).
+**Reference:** `src/novafabric/trust/ledger/`, ADR-0094 ([index](./decisions.md)).
 
 ### nova safety-case build
 
@@ -13659,7 +13657,7 @@ the gate over the block's own booleans, so a hand-written JSON with them set to 
 nova evidence check-admissibility custody.json --capsule 01HX... --pubkey signer.pub.pem --timestamp-ok
 ```
 
-**Reference:** `src/novafabric/safetycase/`, `design/adr/0095-evidence-grounded-safety-case-and-admissible-evidence.md` (private).
+**Reference:** `src/novafabric/safetycase/`, ADR-0095 ([index](./decisions.md)).
 
 ### nova safety control show
 
@@ -13731,7 +13729,7 @@ The rest of the ADR-0167 `nova safety …` surface (`threshold`, `commitment`, `
 `verify`) is **planned** (P1 ships as a library facet only; P4–P5 are future design).
 
 **Reference:** `src/novafabric/frontier_safety/`, `src/novafabric/cli/frontier_safety.py`,
-`design/adr/0167-runtime-safety-alignment-evidence.md` (private).
+ADR-0167 ([index](./decisions.md)).
 
 ### GET /api/runs/{id}/energy (dashboard API)
 

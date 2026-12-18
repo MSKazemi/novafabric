@@ -353,8 +353,8 @@ from the object store's own lock (S3 Object Lock, Azure immutable blob, GCS Buck
 ## Part 2 — `nova backup` tooling
 
 Governed by [ADR-0181](../decisions.md)
-(accepted 2026-07-16); the underlying spec is held in the maintainers' private
-`design/` tree and is not published.
+(accepted 2026-07-16); the underlying spec is in the maintainers' internal design notes and is not
+published.
 
 **Works today (experimental):**
 

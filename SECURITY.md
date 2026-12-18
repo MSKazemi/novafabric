@@ -85,36 +85,59 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
-### Unreleased
+### 0.113.0
 
 - **The HPC NATS hub reference config had no authentication.** A hub started
   from `deploy/hpc/cluster-hub.conf.tmpl` as shipped in 0.57.0 to 0.112.0
   listened on every interface and accepted anonymous clients and leaf nodes,
   without TLS. If you run such a hub, restrict ports 4222 and 7422 to trusted
   hosts, then follow the upgrade steps in the CHANGELOG. Anyone who could reach
-  the hub could have read, written to or deleted its stream.
+  the hub could have read, written to or deleted its stream. Severity: not scored
+  (a reference file in the repository, not an installed package).
 - **The Compose stack's NATS service asked for no password.** In the `prod` profile (the default
   profile does not start it), `deploy/docker/docker-compose.yml` ran a `nats:2.10-alpine` server with
   JetStream that accepted clients without credentials or TLS, in every release from 0.57.0 (the
   earliest checked) to 0.112.0. In 0.57.0 to 0.63.0 its ports 4222 (clients) and 8222 (monitoring)
   were published on every interface, so anything that could reach the host could use it. In 0.64.0 to
-  0.112.0 they are published on `127.0.0.1` only: local users and processes, and anything that can
-  reach the host's loopback, could use it, but the network could not. Whoever reached it could have
+  0.112.0 they are published on `127.0.0.1` only: local users and processes, any container on the Compose
+  network `novafabric-net`, and anything that can reach the host's loopback could use it; other
+  hosts could not. Whoever reached it could have
   read, written to or deleted its streams. It now runs nats-server 2.14.10 and asks clients on port
   4222 for the password `NOVA_NATS_PASSWORD`. Both ports are still published on `127.0.0.1` only,
   over plain TCP, and the monitoring port 8222 still answers `/healthz`, `/varz`, `/jsz` and
   `/connz` without a password (the password is not in the answers). If you ran the `prod` profile of 0.57.0 to 0.63.0, restrict ports 4222 and
   8222 to trusted hosts now, then follow the upgrade note in the CHANGELOG. An existing `.env` needs
   `python3 scripts/compose_bootstrap.py` before `docker compose` will start any profile.
+  Severity: High (7.8 for 0.64.0 to 0.112.0).
+- **Further issues fixed in 0.113.0** are published as
+  [GitHub security advisories](https://github.com/MSKazemi/novafabric/security/advisories):
+  `nova server` read request bodies before authentication and without a size limit
+  (High; a CVE id has been requested); the secret scanner missed credentials
+  after some terminal control sequences (Medium); Evidence Bundles were built from
+  capsules that fail seal verification (Medium); and replay attestations could claim an
+  equivalence that no recorded comparison supported (Medium). 0.113.0 also finishes the fix
+  of the request-body advisory for `nova serve` (High; a CVE id has been requested).
 
 ### 0.111.0 (2026-12-11)
 
-Seven Medium-severity issues were fixed in 0.111.0. Their GitHub security advisories
-are not published yet; when they are, they appear under
-[security advisories](https://github.com/MSKazemi/novafabric/security/advisories).
+Seven issues fixed in 0.111.0 have GitHub security advisories, each with its own
+severity. Three are published under
+[security advisories](https://github.com/MSKazemi/novafabric/security/advisories):
+revoked credentials and SCIM (High), request bodies read before authentication (High)
+and the secret scanner and escape sequences (Medium). The other four appear there when
+they are published.
 Three Low-severity issues were fixed in the same release and are recorded here
 rather than as advisories. All three affect 0.110.0 and earlier; upgrade to
 0.111.0 or later.
+
+Three of the seven were partial fixes. Users removed with SCIM `DELETE` by a server
+running 0.110.0 or earlier are **not** blocked by any release, 0.113.0 included:
+revoke their API keys and offline tokens yourself, as the advisory describes. The
+secret scanner of 0.111.0 and 0.112.0 reads JSON escapes and colour codes only;
+0.113.0 also reads most other terminal control sequences. `nova serve` of 0.111.0
+and 0.112.0 limits a request body to 16 MiB but still reads it before it checks the
+caller; 0.113.0 checks the caller first. No upgrade rewrites a capsule written
+earlier, so check those and rotate any credential they hold.
 
 - **`nova server` step-up exempted offline tokens minted with roles.** With
   step-up enabled (experimental, off by default), a credential without an

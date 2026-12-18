@@ -221,7 +221,7 @@ run more than one organization unless you pass
 
 **Status: experimental** — shipped by
 [ADR-0206](../decisions.md). The normative contract is
-specified in the maintainers' private `design/` tree and is not published.
+specified in the maintainers' internal design notes and is not published.
 
 **Ingest indexing failures (experimental):** after a capsule ZIP has been
 published, metadata registration and the runs-cache update are best-effort.
@@ -425,8 +425,7 @@ enterprise-readiness plan:
 
 ## 9. Webhook subscriptions (experimental)
 
-**Status: experimental** ([ADR-0205](../decisions.md),
-spec `webhook-registry-v0.md`) — API
+**Status: experimental** ([ADR-0205](../decisions.md)) — API
 shapes may change. Server mode only; the env-configured `NOVA_EVENTS_*` /
 `NOVA_ALERTS_*` sinks are unchanged.
 

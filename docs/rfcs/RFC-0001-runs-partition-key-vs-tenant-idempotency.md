@@ -97,7 +97,7 @@ guarantees, and the option this RFC leans toward — but "leans toward" is not a
 decision, and the pruning evidence has not been re-read.
 
 **D. Revert partitioning.** ADR-0051 accepted it on smoke-test evidence
-(`bench/rls_partition_pruning/`). Largest change; only justified if that evidence
+(a maintainer benchmark that is not published). Largest change; only justified if that evidence
 does not hold up.
 
 ### Required regardless of choice
