@@ -59,11 +59,14 @@ def _check_d02_cryptographic_signing() -> None:
 
 
 def _check_d03_replay_modes() -> None:
-    """D-03: Replay modes — forensic/mocked/semantic/exact all supported."""
+    """D-03: ``nova replay --mode`` accepts all five values.
+
+    Two replay modes re-run the workload (mocked, and the experimental intervention); three
+    capsule checks only read the capsule (forensic, exact, semantic).
+    """
     from novafabric.replay._engine import ReplayEngine  # noqa: F401
     from novafabric.replay._flags import ReplayFlags
-    # Verify all four replay modes are valid
-    for mode in ("forensic", "mocked", "semantic", "exact"):
+    for mode in ("mocked", "intervention", "forensic", "exact", "semantic"):
         flags = ReplayFlags(mode=mode)  # type: ignore[arg-type]
         assert flags.mode == mode, f"ReplayFlags must accept mode={mode!r}"
 
@@ -157,7 +160,7 @@ CLAIMS: list[Claim] = [
     ),
     Claim(
         id="D-03",
-        title="Replay modes (forensic/mocked/semantic/exact)",
+        title="Replay modes (mocked, intervention) and capsule checks (forensic, exact, semantic)",
         vs="All competitors — none offer structured replay",
         verify=_check_d03_replay_modes,
     ),

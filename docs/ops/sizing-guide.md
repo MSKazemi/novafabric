@@ -7,7 +7,7 @@ the [docs honesty rule](../../CONTRIBUTING.md#documentation-status-labels): **wo
 benchmark file are **estimates derived from the on-disk formats** — measure
 your own workload before committing hardware.
 
-> **The one-line answer:** NovaFabric is local-first. A laptop with SQLite
+> **The one-line answer:** NovaFabric is self-hosted, laptop to cluster. A laptop with SQLite
 > handles thousands of runs comfortably; a single Postgres-backed
 > `nova server` writer is the supported team topology through v1.0
 > ([ADR-0180](../decisions.md));

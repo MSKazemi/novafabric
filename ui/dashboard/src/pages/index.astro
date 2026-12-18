@@ -33,7 +33,7 @@ const softwareSchema = {
 ---
 
 <Layout
-  title="NovaFabric — The time machine for AI systems"
+  title="NovaFabric — replay and evidence infrastructure for AI agents"
   description="Capture, replay, compare, and audit AI-agent executions. Self-hosted, open source, with local, Kubernetes, and SLURM/HPC deployment. Not a web UI — this site is documentation; the CLI is the canonical interface."
   softwareSchema={softwareSchema}
 >
@@ -43,14 +43,14 @@ const softwareSchema = {
       <div>
         <p class="inline-flex items-center gap-2 rounded-full border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-text-muted)] mb-6">
           <span class="w-1.5 h-1.5 rounded-full bg-[var(--color-accent)]" aria-hidden="true"></span>
-          v0.58.0 — self-hosted, open source
+          Self-hosted, open source
         </p>
         <h1 class="text-5xl md:text-6xl font-medium tracking-tighter text-balance leading-[1.05]">
           The time machine for AI&nbsp;systems.
         </h1>
         <p class="mt-6 text-lg text-[var(--color-text-muted)] max-w-xl leading-relaxed">
           Capture every agent run. Replay it. Diff what changed.
-          Trace what depended on what. Export signed evidence. Self-hosted.
+          Trace what depended on what. Export signed Evidence Bundles. Self-hosted.
           Open source. CLI-first.
         </p>
         <div class="mt-8 flex flex-wrap items-center gap-4">
@@ -63,8 +63,8 @@ const softwareSchema = {
           </a>
         </div>
         <p class="mt-6 text-xs text-[var(--color-text-faint)]">
-          This site is documentation. The CLI is the canonical interface — a
-          read-only browser viewer is planned for v1.x.
+          This site is documentation. The CLI is the canonical interface; a
+          local dashboard (<code>nova serve --experimental</code>) is experimental.
         </p>
       </div>
 
@@ -89,7 +89,7 @@ const softwareSchema = {
         <h3 class="mt-2 font-medium text-lg">It worked.</h3>
         <p class="mt-2 text-sm text-[var(--color-text-muted)] leading-relaxed">
           Your code-review agent shipped a thoughtful review on a 200-line PR.
-          Captured automatically — every model call, every tool, every env fact.
+          Captured with no code changes: supported model calls, tool results and environment facts.
         </p>
         <div class="mt-4">
           <CodeBlock code="nova capture python review.py" lang="bash" />
@@ -146,10 +146,9 @@ const softwareSchema = {
         </p>
         <p>
           <strong class="text-[var(--color-text)]">Not a hosted SaaS.</strong>
-          v0.x runs entirely on your machine. SQLite for the registry and
-          lineage. Local files for capsules. v0.7 introduces an optional
-          server mode; v1.x adds a local read-only browser. Until then,
-          this site is the only browser experience.
+          NovaFabric runs entirely on your own infrastructure. SQLite for the
+          registry and lineage. Local files for capsules. Server mode and the
+          local dashboard are optional and experimental.
         </p>
         <p>
           <strong class="text-[var(--color-text)]">Not an evaluation harness.</strong>

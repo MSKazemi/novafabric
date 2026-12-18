@@ -7,7 +7,7 @@ validated, replayed, diffed against each other, exported as signed **Evidence
 Bundles**, and fed into a queryable lineage graph — all without modifying the
 code you are running.
 
-NovaFabric is **local-first**: everything in this guide runs entirely on your own
+NovaFabric is **self-hosted**: everything in this guide runs entirely on your own
 machine. No accounts, no hosted backend, no telemetry.
 NovaFabric itself needs no network: validation, the capsule
 checks, diff and lineage work offline. `capture` and `mocked` replay run your workload, which

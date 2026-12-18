@@ -5,7 +5,7 @@ classified networks, HPC enclaves, regulated environments. Labels follow the
 [docs honesty rule](../../CONTRIBUTING.md#documentation-status-labels): **works today**, **experimental**,
 **planned**, or **future design**.
 
-The short version: NovaFabric is **local-first by design**. NovaFabric itself
+The short version: NovaFabric is **self-hosted by design**. NovaFabric itself
 needs no network for local capsules: validation, the capsule checks, diff and lineage work
 offline. `capture`, `mocked` and `intervention` replay run your workload, which may need it. The features that *can* reach out (TSA, Sigstore,
 cloud WORM/KMS, OIDC) are all opt-in, all configurable to private endpoints,

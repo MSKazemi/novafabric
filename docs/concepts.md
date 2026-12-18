@@ -28,7 +28,7 @@ signed evidence is produced.
   metadata only — it never restarts or redeploys anything.
 - What is **shipped today** versus **planned** (clearly labeled throughout).
 
-> **Maturity note.** NovaFabric is local-first and **beta / pre-v1**. Nearly all
+> **Maturity note.** NovaFabric is self-hosted and **beta / pre-v1**. Nearly all
 > shipped surfaces carry `experimental` maturity: they work today and are tested,
 > but on-disk formats are **not frozen** until the v1.0 schema freeze.
 > Anything labeled **PLANNED** or **FUTURE DESIGN** below is documented design
