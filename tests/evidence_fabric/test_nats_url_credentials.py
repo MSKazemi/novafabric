@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -36,6 +39,40 @@ def test_the_lineage_consumer_log_holds_no_password(
     with caplog.at_level(logging.DEBUG):
         LineageConsumer(nats_url=URL, kuzu_path=str(tmp_path / "k"))
 
+    assert "broker.example:4222" in caplog.text
+    assert SECRET not in caplog.text
+
+
+class _StopAfterConnectLog(Exception):
+    """Raised by the fake ``nats.connect``: the log line under test is already written."""
+
+
+def test_the_lineage_consumer_connect_log_holds_no_password(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from novafabric.lineage.consumer import LineageConsumer
+
+    connected_to: list[str] = []
+
+    async def _connect(url: str, **kwargs: object) -> None:
+        connected_to.append(url)
+        raise _StopAfterConnectLog
+
+    fake_nats = types.ModuleType("nats")
+    fake_nats.connect = _connect  # type: ignore[attr-defined]
+    fake_errors = types.ModuleType("nats.errors")
+    fake_errors.TimeoutError = TimeoutError  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "nats", fake_nats)
+    monkeypatch.setitem(sys.modules, "nats.errors", fake_errors)
+    monkeypatch.setitem(sys.modules, "kuzu", types.ModuleType("kuzu"))
+
+    consumer = LineageConsumer(nats_url=URL, kuzu_path=str(tmp_path / "k"))
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG), pytest.raises(_StopAfterConnectLog):
+        asyncio.run(consumer.run_from_nats())
+
+    assert connected_to == [URL]  # the real URL still reaches the client
+    assert "Connecting to NATS at" in caplog.text
     assert "broker.example:4222" in caplog.text
     assert SECRET not in caplog.text
 
