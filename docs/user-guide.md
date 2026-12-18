@@ -412,6 +412,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 |---|---|
 | Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. Run: `span_error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered |
 | A span with no usable end time, an end before its start, or a status code OTLP does not define | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
+| A span with `novafabric.outcome: partial` (written by `--emit-otel-genai`) | A model call is `partial`, a tool call `error`. Run: `span_partial`. The attribute never makes a span successful |
 | A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
