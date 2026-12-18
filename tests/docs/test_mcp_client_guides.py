@@ -165,6 +165,14 @@ def test_the_sdk_client_script_calls_every_tool_with_declared_arguments() -> Non
     assert importlib.util.find_spec("novafabric.mcp.evidence_server") is not None
 
 
+def test_the_guide_bounds_the_sdk_version_its_client_script_needs() -> None:
+    """SDK 2.x renamed the result attributes to snake case; the script reads the 1.x names."""
+    text = _text(GUIDE)
+    (script,) = [b for b in _python_blocks(text) if "stdio_client" in b]
+    assert "init.protocolVersion" in script and "structuredContent" in script
+    assert 'pip install "mcp>=1.30,<2"' in text
+
+
 def test_the_sdk_call_reader_is_not_vacuous() -> None:
     wrong = 's.call_tool("diff_capsules", {"capsule": "x"})'
     ((name, keys),) = _sdk_calls(wrong)
