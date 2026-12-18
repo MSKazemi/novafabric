@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import signal
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -57,12 +56,6 @@ else:
 """
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
-
-
 def _run(tmp_path: Path, **options: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     cli = tmp_path / "fake_nova"
     cli.write_text(FAKE_NOVA, encoding="utf-8")
@@ -77,7 +70,7 @@ def _run(tmp_path: Path, **options: str) -> tuple[subprocess.CompletedProcess[st
         "NOVAFABRIC_HOME": str(home / "novafabric"),
         "NOVA": str(cli),
         "PYTHON": sys.executable,
-        "DEMO_PORT": str(_free_port()),
+        "DEMO_PORT": "0",  # the mock picks it: no port race between workers
         "FAKE_CALL_LOG": str(log),
         **options,
     }

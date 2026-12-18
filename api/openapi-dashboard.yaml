@@ -6459,7 +6459,14 @@ paths:
       x-nova-contract: pending
   /api/infra/collector:
     get:
-      description: 'Return collector health. Returns {detected: false} if not running.'
+      description: 'Return collector health. Returns {detected: false} if not running.
+
+
+        ``stale: true`` means the only source is a health file that has not been
+
+        updated recently (``age_seconds`` says for how long); ``stale: null``
+
+        means its age cannot be told. Only ``false`` is a current report.'
       parameters:
       - in: query
         name: token
