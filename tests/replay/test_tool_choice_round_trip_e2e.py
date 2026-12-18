@@ -1,4 +1,4 @@
-"""Issue #12 / ADR-0300: capture -> capsule -> mocked replay, end to end, both providers.
+"""ADR-0300: capture -> capsule -> mocked replay, end to end, both providers.
 
 ``nova capture`` runs a real agent process (the real ``openai`` SDK over an
 ``httpx.MockTransport``; a fake ``anthropic`` package, since the real SDK is not a
@@ -91,7 +91,7 @@ def test_openai_tool_calls_round_trip_through_capture_and_mocked_replay(
     capsule, captured = _capture(env)
     assert env["side"].read_text().count("get_weather") == 2  # tools ran live once
 
-    # The capsule holds the canonical shape (issue #12), not OpenAI's wire shape.
+    # The capsule holds the canonical shape, not OpenAI's wire shape.
     sdk_records = [r for r in _records(capsule / "model-calls.jsonl")
                    if r.get("gen_ai.response.choices")]
     assert sdk_records[0]["gen_ai.response.choices"][0]["message"]["tool_calls"] == [

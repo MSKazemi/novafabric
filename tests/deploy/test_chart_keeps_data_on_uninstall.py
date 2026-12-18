@@ -1,4 +1,4 @@
-"""The chart keeps its data volumes when the release is uninstalled (issue #226).
+"""The chart keeps its data volumes when the release is uninstalled.
 
 Capsules are evidence: a volume left behind can be deleted later, a deleted one cannot be
 brought back. The OpenTofu module already protects its data disk by default

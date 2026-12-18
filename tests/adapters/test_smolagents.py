@@ -993,7 +993,7 @@ def _all_capsules(tmp_path: Path) -> list[tuple[dict[str, Any], list[dict[str, A
 def test_hub_receipts_travel_in_a_real_adapter_manifest_and_the_schema_still_accepts_it(
     sm: Any, tmp_path: Path
 ) -> None:
-    """The #28 receipts are meant to ride in a capsule manifest; prove it on one a run wrote."""
+    """The receipts are meant to ride in a capsule manifest; prove it on one a run wrote."""
     from types import SimpleNamespace
 
     from novafabric._jsonschema_offline import offline_validator

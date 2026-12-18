@@ -63,7 +63,7 @@ class TestEuAiActConfig:
 
     def test_log_floor_is_six_months_in_both_modes(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # Art. 19(1) (providers) and Art. 26(6) (deployers): logs at least six months.
-        # The 10-year Art. 18(1) period covers documentation, not logs (issue #63).
+        # The 10-year Art. 18(1) period covers documentation, not logs.
         monkeypatch.delenv("NOVA_EUAIACT_PROVIDER", raising=False)
         deployer = EuAiActConfig()
         assert deployer.log_retention_floor_months == 6

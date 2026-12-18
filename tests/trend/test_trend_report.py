@@ -1,6 +1,6 @@
 """Trend-report builder tests (ADR-0131) — bucketing, aggregation, skips.
 
-Guards the behavioral invariants of ``design/spec/trend-report-v0.md``:
+Guards the behavioral invariants of the private trend-report-v0 spec:
 explicit gap buckets, skipped-not-aborted capsules, per-metric aggregation,
 and the closed ``TrendReport`` JSON shape (validated against the graduated
 ``schemas/trend-report.schema.json``).

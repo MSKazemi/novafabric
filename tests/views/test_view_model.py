@@ -1,6 +1,6 @@
 """SavedView envelope model + content hash (ADR-0130) — golden fixtures, hash stability.
 
-The 11 golden fixtures under ``design/spec/fixtures/saved-views/`` must behave
+The 11 golden saved-views fixtures (private design specification) must behave
 as their filename asserts against BOTH the graduated ``/schemas/`` copy (the
 graduation changed identity metadata only) and the Pydantic envelope model.
 Note the fixtures' ``query`` blocks use the ADR's *illustrative* grammar — the

@@ -1,4 +1,4 @@
-"""OTLP traces from a real Mastra workflow (#73).
+"""OTLP traces from a real Mastra workflow.
 
 The fixtures are the bytes ``@mastra/otel-exporter`` 1.6.5 (``@mastra/core`` 1.89.0,
 Node 24) posted for a synthetic two-step workflow: one agent with a scripted model

@@ -15,7 +15,7 @@ Tests
 References
 ----------
 - ADR-0051: Strategy A range partition on started_at
-- bench/rls_partition_pruning/REPORT.md: smoke-test evidence
+- the private RLS partition-pruning smoke-test report: smoke-test evidence
 """
 from __future__ import annotations
 

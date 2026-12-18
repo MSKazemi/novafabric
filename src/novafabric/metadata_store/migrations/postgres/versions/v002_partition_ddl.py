@@ -42,7 +42,7 @@ Implementation status
 ---------------------
 **works today** — Strategy A implemented in this migration.
 Full 10K x 1M benchmark still deferred (hardware-gated per ADR-0051).
-ADR-0051 accepted on smoke-test evidence; see bench/rls_partition_pruning/REPORT.md.
+ADR-0051 accepted on smoke-test evidence; see the private RLS partition-pruning report.
 
 Note on ``from alembic import op``
 -----------------------------------

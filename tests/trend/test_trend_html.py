@@ -1,6 +1,6 @@
 """Static-HTML conformance tests for trend reports (ADR-0131 P3).
 
-Guards the normative contract of ``design/spec/trend-report-v0.md``
+Guards the normative contract of the private trend-report-v0 spec
 §Static-HTML: exactly one self-contained file, zero external requests, no
 executable JavaScript, a stdlib pre-rendered inline SVG chart with gaps as
 visible breaks, and the exact TrendReport JSON embedded inline.

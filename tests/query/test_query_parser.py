@@ -1,7 +1,7 @@
 """Parser tests for the Capsule Query DSL v0 (ADR-0129 P1).
 
-The invalid cases mirror the golden fixtures in
-``design/spec/fixtures/capsule-query-dsl/`` (replicated inline — the design
+The invalid cases mirror the golden Capsule Query DSL fixtures in
+the private design specification (replicated inline — the design
 directory is private and not part of the public mirror).
 """
 

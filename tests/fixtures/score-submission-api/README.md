@@ -1,6 +1,6 @@
 # Golden fixtures — external score submission API (ADR-0119 / score-submission-api-v0)
 
-**Status:** experimental — graduated 2026-07-15 from `design/spec/fixtures/` on ADR-0119
+**Status:** experimental — graduated 2026-07-15 from the private design fixtures on ADR-0119
 implementation. Two schemas:
 [`score-submission-request.schema.json`](../../../schemas/score-submission-request.schema.json) (the
 POST body / SDK argument shape) and

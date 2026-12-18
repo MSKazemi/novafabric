@@ -1,4 +1,4 @@
-"""Issue #74 — ``nova diff`` and ``nova verify`` name the first divergent step.
+"""``nova diff`` and ``nova verify`` name the first divergent step.
 
 diff: the earliest changed/added/removed model or tool call, with its step
 index in each run. verify: the first evidence file the seal no longer matches.

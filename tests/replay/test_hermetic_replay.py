@@ -1,4 +1,4 @@
-"""ADR-0322 (#55): opt-in hermetic mocked replay -- ``nova replay --hermetic``.
+"""ADR-0322: opt-in hermetic mocked replay -- ``nova replay --hermetic``.
 
 The replayed process tree runs under bubblewrap in a private network namespace (only
 its own loopback), with a read-only host filesystem and host socket directories

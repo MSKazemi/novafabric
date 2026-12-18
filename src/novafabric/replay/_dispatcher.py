@@ -1636,7 +1636,7 @@ class MockModelDispatcher:
     def _check_request(
         self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any]
     ) -> None:
-        """Issue #59: report whether this request is the recorded one. Never
+        """Report whether this request is the recorded one. Never
         raises and never changes what is served; no value reaches the log."""
         try:
             # A generic-wire request is only served after it matched (ADR-0324).

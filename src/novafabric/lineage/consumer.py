@@ -12,7 +12,7 @@ COPY path for high-throughput edge ingestion.  Requires ``pyarrow``.
 ``run_from_nats()`` owns a ``kuzu.Connection`` (opened from ``self.kuzu_path``)
 and flushes accumulated edges into it via ``bulk_insert_edges`` on a
 size-or-time trigger (``flush_batch_size`` / ``flush_interval_s``) — the
-published benchmark (``bench/lineage/MEASURED_CEILING.md``) found the
+maintainers' lineage benchmark found the
 10K-edges/second write-throughput gate needs batches of ≥ ~2,000 edges, well
 above a single small NATS fetch. A flush failure is logged and the buffered
 edges for that flush are dropped (not redelivered — the NATS messages that

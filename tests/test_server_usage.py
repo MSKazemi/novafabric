@@ -1,6 +1,6 @@
 """Tests for ADR-0208 usage metering (P1): ledger, counters, rollups, /v0/usage.
 
-Contract: design/spec/usage-metering-v0.md
+Contract: the private usage-metering-v0 spec
   - ledger + counter in one transaction; replayed (metric, ref) inserts are
     no-ops (idempotent counting by construction, not by hope)
   - upload metering: capsules_created amount 1 + bytes_stored = unpacked

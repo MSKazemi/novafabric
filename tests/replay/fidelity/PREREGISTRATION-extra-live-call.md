@@ -8,7 +8,7 @@ change, so the order can be checked in the history.
 
 `force-live` replaces recorded call q1 with a direct post, so the replay ends `diverged`
 because a recorded call went unconsumed, not because of the live call, and the control
-accepts either live verdict (noted in the corrections to #334). It cannot say whether a replay
+accepts either live verdict (noted in the corrections to the fidelity corpus). It cannot say whether a replay
 that serves **every** recorded call can still hide one extra live call. This control can.
 
 ## Support contract this rests on

@@ -1,6 +1,6 @@
 """A workload that talks to an in-process fake Ollama server (ADR-0320 tests).
 
-Shape of probe P7 (design/research/replay-diagnosis-2026-11-19): the agent starts
+Shape of the replay-diagnosis probe P7 (2026-11-19): the agent starts
 a stdlib ``http.server`` thread that answers Ollama ``/api/chat`` and
 ``/api/generate`` (JSON for ``"stream": false``, NDJSON chunks otherwise), points
 ``OLLAMA_BASE_URL`` at it, and runs the steps in ``AGENT_PLAN``. The server's

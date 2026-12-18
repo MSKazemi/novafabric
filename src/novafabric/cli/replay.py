@@ -797,7 +797,7 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 f"    {check.get('name')}: {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
-    for check in checks:  # issue #59: "faithful" does not mean the same prompts
+    for check in checks:  # "faithful" does not mean the same prompts
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             console.print(
                 "    warning: model requests differ from the recording (the verdict does "

@@ -377,7 +377,6 @@ def _good_controls() -> dict[str, Any]:
 def _baseline(*summaries: dict[str, Any], **over: Any) -> dict[str, Any]:
     """A complete, evidence-grade baseline; keyword arguments replace whole top-level keys."""
     base: dict[str, Any] = {
-        "issue": "#59",
         "scenarios": {s["sid"]: s for s in summaries},
         "controls": _good_controls(),
         "provenance": _good_provenance(),

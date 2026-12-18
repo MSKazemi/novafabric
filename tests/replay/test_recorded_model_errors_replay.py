@@ -1,4 +1,4 @@
-"""Issue #16 remainder: mocked replay replays RECORDED MODEL ERRORS.
+"""Mocked replay replays RECORDED MODEL ERRORS.
 
 When the captured workload's SDK call raised (rate limit, 4xx, 5xx after the
 SDK's own retries, timeout, connection error), mocked replay raises -- inside the

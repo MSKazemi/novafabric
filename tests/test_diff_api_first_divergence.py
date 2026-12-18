@@ -2,7 +2,7 @@
 
 The dashboard's aligned A/B view (issue #270) reads ``report.first_divergence`` and
 the per-pair record ids from the API response instead of re-diffing in the browser,
-so the API must expose exactly what the CLI computes (issue #74), and the record
+so the API must expose exactly what the CLI computes, and the record
 ids it names must identify one aligned pair.
 """
 

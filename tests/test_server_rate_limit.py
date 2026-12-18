@@ -1,6 +1,6 @@
 """Tests for the ADR-0179 in-process token-bucket rate limiter (first slice).
 
-Contract: design/spec/rate-limiting-quotas-v0.md
+Contract: the private rate-limiting-quotas-v0 spec
   - disabled by default — zero behavior change (no headers, no 429)
   - enabled: burst allowed, then 429 with the ADR-0017 envelope,
     Retry-After (delta-seconds, ceil) and all three X-RateLimit-* headers

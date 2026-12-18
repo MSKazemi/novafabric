@@ -798,7 +798,6 @@ class Corpus:
 
     def baseline(self) -> dict[str, Any]:
         return {
-            "issue": "#59",
             "scenarios": {
                 sid: {"title": SCENARIOS[sid].title, **s.summary()}
                 for sid, s in sorted(self._scores.items())

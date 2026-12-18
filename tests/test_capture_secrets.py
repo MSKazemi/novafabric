@@ -103,7 +103,7 @@ def test_findings_dont_store_secret(tmp_path: Path) -> None:
 def test_scan_targets_pinned_list() -> None:
     """The scan-target list is public redaction surface. Adding or removing a
     stream must be a deliberate act: update this pin together with
-    design/spec/extended-event-wiring-v0.md (ADR-0209) and the ScanTarget
+    the private extended-event-wiring-v0 spec (ADR-0209) and the ScanTarget
     ``kind`` enum in schemas/secret-redaction.schema.json."""
     from novafabric.capture.secrets import SCAN_TARGETS
 

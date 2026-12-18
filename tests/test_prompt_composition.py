@@ -78,7 +78,7 @@ def manifest_validator() -> Draft202012Validator:
 
 
 # ---------------------------------------------------------------------------
-# Schema conformance (golden fixtures, graduated from design/spec/)
+# Schema conformance (golden fixtures, graduated from the private design specification)
 # ---------------------------------------------------------------------------
 
 

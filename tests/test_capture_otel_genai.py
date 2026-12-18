@@ -64,7 +64,7 @@ class TestExtractRequestAttributes:
         assert attrs["gen_ai.request.seed"] == 42
 
     def test_seed_critical_for_exact_replay(self) -> None:
-        """Per design/spec/model-call-v0.md, seed is 'critical for exact replay'.
+        """Per the private model-call-v0 spec, seed is 'critical for exact replay'.
         Regression test: if extraction breaks, exact-replay determinism is lost."""
         attrs = extract_request_attributes({
             "model": "llama3.1:70b", "temperature": 0.0, "seed": 12345,
@@ -206,7 +206,7 @@ class TestRecordEnvelope:
             status="success",
         )
         # These are the metadata fields every record needs (per
-        # design/spec/model-call-v0.md "Required fields" table).
+        # the private model-call-v0 spec "Required fields" table).
         for required in (
             "schema_version", "semconv_version", "model_call_id",
             "parent_span_id", "started_at", "finished_at",

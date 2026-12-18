@@ -134,12 +134,12 @@ def test_anthropic_hook_records_tool_use_blocks(tmp_path: Path) -> None:
     assert choice["message"]["tool_calls"] == [
         {"id": "toolu_1", "name": "get_weather", "arguments": {"city": "Paris"}}
     ]
-    # Issue #12: the schema enum value, never Anthropic's raw vocabulary.
+    # The schema enum value, never Anthropic's raw vocabulary.
     assert choice["finish_reason"] == "tool_calls"
     jsonschema.validate(choice, _choice_schema())
 
 
-# ── missing-name policy (issue #12) ──────────────────────────────────────────
+# ── missing-name policy ──────────────────────────────────────────
 
 
 def test_nameless_openai_tool_call_is_dropped_counted_and_logged(
@@ -204,7 +204,7 @@ def test_replay_refuses_a_recorded_response_with_a_nameless_tool_call() -> None:
     assert tc.id == "call_1"
 
 
-# ── finish-reason mapping (issue #12) ────────────────────────────────────────
+# ── finish-reason mapping ────────────────────────────────────────
 
 
 @pytest.mark.parametrize(

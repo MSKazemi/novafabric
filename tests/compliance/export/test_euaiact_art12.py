@@ -90,7 +90,7 @@ class TestArt12Exporter:
 
 
 # ---------------------------------------------------------------------------
-# Issue #63 — every label cites a provision that exists and says what it says
+# Every label cites a provision that exists and says what it says
 # (Regulation (EU) 2024/1689; spot-checked against the artificialintelligenceact.eu
 # explorer text, not against EUR-Lex itself).
 # ---------------------------------------------------------------------------
@@ -150,7 +150,7 @@ EXPECTED_RBI_LABELS: dict[str, str] = {
         "only)",
 }
 
-#: The six keys the report carried before issue #63, in their original order.
+#: The six keys the report carried before the provision citations were corrected, in their original order.
 ORIGINAL_KEYS = (
     "automatic_event_recording", "period_of_use", "traceability",
     "input_output_records", "tamper_evidence", "retention",

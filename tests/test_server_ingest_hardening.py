@@ -15,7 +15,7 @@ Covers, against ``POST /v0/capsules``:
   409 parent_not_found).
 
 Fixture archives follow the normative names in
-``design/spec/ingest-hardening-v0.md`` but are generated in-test (caps are
+the private ingest-hardening-v0 spec but are generated in-test (caps are
 lowered via config so fixtures stay small).
 """
 

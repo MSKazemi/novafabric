@@ -1,9 +1,9 @@
-"""ADR-0300 / issue #16: the mocked-replay contract, scenario by scenario.
+"""ADR-0300: the mocked-replay contract, scenario by scenario.
 
 Each end-to-end test writes a synthetic capsule, then lets ``ReplayEngine`` re-run
 a real agent process (``tests/_mocked_replay_agent.py``): the real ``openai`` SDK
 with the network refused, and a real in-memory MCP server whose tools append to a
-side-effect log. Scenario numbers refer to the acceptance list in issue #16.
+side-effect log. Scenario numbers refer to the acceptance list of the mocked-replay contract.
 """
 
 from __future__ import annotations

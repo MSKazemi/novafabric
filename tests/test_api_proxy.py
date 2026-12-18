@@ -324,7 +324,7 @@ class TestStreamingDeltaMerge:
             )
         rec = _model_calls(tmp_path)[0]
         msg = rec["gen_ai.response.choices"][0]["message"]
-        # Canonical Message.tool_calls (issue #12), not OpenAI's nested wire shape.
+        # Canonical Message.tool_calls, not OpenAI's nested wire shape.
         assert msg["tool_calls"] == [
             {"id": "call_abc", "name": "get_weather", "arguments": {"city": "Paris"}}
         ]
@@ -333,7 +333,7 @@ class TestStreamingDeltaMerge:
     def test_tool_call_stream_without_a_name_is_dropped_and_counted(
         self, tmp_path: Path
     ) -> None:
-        """Issue #12 missing-name policy, on the proxy path too: an entry that
+        """The missing-name policy, on the proxy path too: an entry that
         never received a function name is not recorded, but it is counted."""
         proxy = ApiProxy(
             listen_host="127.0.0.1", listen_port=0,

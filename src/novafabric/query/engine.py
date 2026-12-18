@@ -114,7 +114,7 @@ def _detect_engine() -> str:
 
     That defect is fixed: the build now uses DuckDB's columnar Arrow path
     (~1.1 us/row, see :func:`_bulk_insert`). Re-measured 2026-08-02 with
-    `bench/query/bench_engine_crossover.py`:
+    the query engine crossover benchmark:
 
         capsules   sqlite      duckdb     speedup
               10   0.0007 s    0.0169 s     0.04x
@@ -172,7 +172,7 @@ def _bulk_insert(
 
     SQLite's ``executemany`` is already the fast path. DuckDB's is **not**:
     binding a prepared INSERT row by row costs ~970 us/row (measured
-    2026-08-02, `bench/query/`), which is what made the `query` extra ~20x
+    2026-08-02, query engine benchmark), which is what made the `query` extra ~20x
     *slower* than the stdlib fallback it was supposed to accelerate. Its
     columnar bulk path — register an Arrow table, then ``INSERT .. SELECT`` —
     costs ~1.1 us/row, roughly 880x better.

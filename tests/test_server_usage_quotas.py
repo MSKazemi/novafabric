@@ -1,6 +1,6 @@
 """Tests for ADR-0208 D3 per-workspace quota budgets (warn-then-reject).
 
-Contract: design/spec/usage-metering-v0.md §Quota enforcement / §Alerts
+Contract: the private usage-metering-v0 spec, §Quota enforcement / §Alerts
   - same ladder and 429 contract as the global ADR-0179 path; enforcement
     reads the all-time METERED counters (never the FS walk)
   - soft => 201 + `X-NovaFabric-Quota-Warning: <workspace>/<kind> u/l` +
