@@ -3113,6 +3113,12 @@ export interface operations {
                      */
                     allow_unsafe_skips?: boolean;
                     /**
+                     * Require Seal
+                     * @description Refuse a capsule that carries no .seal with 409. Off by default: an unsealed capsule still exports. A .seal that fails verification is refused either way.
+                     * @default false
+                     */
+                    require_seal?: boolean;
+                    /**
                      * Run Id
                      * @description The capsule run_id to export as evidence: one path segment (no '/', '\', '..', NUL or absolute path), else 400. The server writes the bundle to <evidence dir>/<run_id>.zip and returns that path as bundle_path; a request naming an output_path is refused with 400.
                      */
