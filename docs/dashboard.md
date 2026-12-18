@@ -1747,6 +1747,32 @@ field's edge. Warnings use `--color-status-warning` everywhere; the
 Cost tab's *unpriced calls* notice used an undeclared `--color-warning` with a hard-coded
 fallback colour and now uses it too.
 
+### Token adoption guard *(works today; issue #267, second slice)*
+
+`ui/dashboard/src/styles/tokens.css` is the one place colour and type size are defined. A unit
+test (`tests/unit/design-token-adoption.test.ts`) reads it and the component sources, with no
+browser, and fails when a component hardcodes a value the tokens define:
+
+- **Hex colours.** A hex literal equal to any colour-token value (any theme or accent) is allowed
+  only where the test lists it as a reviewed exception with its reason: the accent swatches in the
+  Appearance panel (a second test keeps them equal to the accent presets in `tokens.css`), the
+  sidebar's inline brand mark, the two `theme-color` meta tags, and the chart-export background
+  fallback. Every other hex literal (chart and graph palettes that no token covers) is counted per
+  file and may not grow. The tables only get shorter: a file that is migrated must lower its entry.
+- **Type floor.** `--text-2xs` (10 px) is the smallest size. A `text-[Npx]` class or an SVG/style
+  `fontSize` below it is counted per file and may not grow; use `text-2xs`.
+
+The cache badge on a model call (Thread view and the call inspector) used a fixed emerald that no
+token defines, `#10b981`, on a 15 % tint of itself; it now uses `--color-status-success` on
+`--color-success-tint`, which the contrast test measures in both themes, and the Thread badge's
+9 px text is `text-2xs`. The badge still says `cached` or `no cache` in words.
+
+**Not done (planned).** The guard does not yet cover spacing or radius tokens, `text-[10px]`
+written instead of `text-2xs` (852 places), 11 px text (no token), or the 97 existing sub-10 px
+classes and 12 SVG font sizes listed in the test's baseline; those migrations change layout and
+need the visual baselines on a browser VM first. Component states, density, a component gallery
+and the screenshot matrix of the issue are **planned**.
+
 ### How this is checked
 
 - **Unit tests** (vitest, run in CI): `tests/unit/a11y-keyboard-and-announcements.test.tsx`
@@ -1757,7 +1783,9 @@ fallback colour and now uses it too.
   stops); `tests/unit/lineage-explorer.test.tsx` covers the disabled-control descriptions and
   `tests/unit/copy-button-announce.test.tsx` the copy-button announcements;
   `tests/unit/design-token-contrast.test.ts` computes the contrast of every colour-token pairing
-  listed in its table.
+  listed in its table,
+  and `tests/unit/design-token-adoption.test.ts` fails when a component hardcodes a colour or a
+  font size below the type floor that the tokens define (see *Token adoption guard*).
 - **Playwright + axe** (`npm run test:a11y` in `ui/dashboard/`): `tests/e2e/a11y.spec.ts` covers
   the showcase pages; `tests/e2e/dashboard-a11y.spec.ts` covers the authenticated `/dashboard`
   route against fixture data (seven views, palette, keyboard reference, skip link, shortcut
@@ -1813,7 +1841,8 @@ fallback colour and now uses it too.
   `grid`, so there is no arrow-key movement between cells. When a focused row scrolls out of
   the virtualised list, focus moves to the list itself rather than the page.
 - **Very small text** (`9–10 px`) is used in many panels; it scales with browser zoom but is hard
-  to read at 100 %.
+  to read at 100 %. The token floor is 10 px
+  and a test stops new text below it; the existing sub-10 px text is not yet migrated.
 - **The Appearance panel is a non-modal popover**: focus does not move into it when it opens
   (it follows its button in tab order).
 - **Error toasts are polite, not assertive**, and a dismissed toast is not kept anywhere.

@@ -687,9 +687,9 @@ function ModelCallsView({ calls, hoveredSpan }: { calls: unknown[]; hoveredSpan:
             {c.cacheHit != null && (
               <div className="mt-2 pt-2 border-t border-[var(--color-border)]">
                 <span className={clsx(
-                  'px-1.5 py-0.5 rounded text-[10px] font-medium',
+                  'px-1.5 py-0.5 rounded text-2xs font-medium',
                   c.cacheHit
-                    ? 'bg-[color-mix(in_oklab,#10b981_15%,transparent)] text-[#10b981]'
+                    ? 'bg-[var(--color-success-tint)] text-[var(--color-status-success)]'
                     : 'bg-[var(--color-bg-sunken)] text-[var(--color-text-faint)]',
                 )}>
                   {c.cacheHit ? 'cache hit' : 'no cache'}{c.cacheKind ? ` (${c.cacheKind})` : ''}
