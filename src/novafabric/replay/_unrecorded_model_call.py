@@ -13,9 +13,16 @@ The rule, at the ``httpx`` / ``httpx2`` transport seams:
 * a ``POST`` that no seam served and that was not already counted above the seam
   (``handled_upstream``) is counted as a live model call (``model_calls_live``, event
   ``model_live`` with ``unrecorded: true``), whatever the policy, when it goes to a
-  ``host:port`` the capsule recorded a model call to (its ``endpoint``), or when the URL
-  registry classifies it as a ``gen_ai.system`` the capsule recorded calls for (the
+  ``host:port`` the capsule recorded a model call to (its ``endpoint``), or to a host a
+  URL-registry entry names for a ``gen_ai.system`` the capsule recorded calls for (the
   Anthropic hook records no ``endpoint``, so its host is known only this way);
+* hosts are compared exactly, as ``host:port`` in one spelling (lower case, no trailing
+  dot, punycode, the scheme's default port): never as a substring of the URL, so a
+  look-alike host (``api.anthropic.com.proxy.example``) or a host named in the query
+  does not count, see :func:`registry_model_system`;
+* the rule is per host, not per path: any ``POST`` to such a host counts (an Ollama
+  ``/api/pull``, an OpenAI ``/v1/files`` upload too), except the metadata and
+  control-plane paths below;
 * under the strict policy (``fail``, the default) it is also the divergence
   :data:`UNRECORDED_MODEL_CALL`, so the replay fails; the request still runs, as an
   ``unserved_network`` attempt does, so the workload is not changed by the check;
@@ -24,12 +31,14 @@ The rule, at the ``httpx`` / ``httpx2`` transport seams:
   no model and is not counted; neither is any method but ``POST``.
 
 Limits: a request to a host neither the capsule nor the registry ties to a recorded
-provider (an Anthropic client with a custom ``base_url``, say) is not a model call here
-(``unserved_network`` still sees it when it opens a non-loopback socket). A call through
-``requests`` / ``urllib3`` / ``aiohttp`` that never reaches an ``httpx`` transport is not
-seen, nor is a request made straight into an SDK below the method replay replaced (an
-in-process stand-in), which reaches no transport at all. Pure functions; no import-time
-IO.
+provider (an Anthropic client with a custom ``base_url``, or a loopback host the capsule
+did not record) is not a model call here (``unserved_network`` still sees it when it opens
+a non-loopback socket). Each redirect hop is judged on its own: a first hop to an
+unrecorded host is not counted, even when it redirects to a recorded one (that hop is).
+A call through ``requests`` / ``urllib3`` / ``aiohttp`` that never reaches an ``httpx``
+transport is not seen, nor is a request made straight into an SDK below the method replay
+replaced (an in-process stand-in), which reaches no transport at all. Pure functions; no
+import-time IO.
 """
 
 from __future__ import annotations
@@ -38,12 +47,15 @@ from collections.abc import Iterable
 from typing import Any
 from urllib.parse import urlsplit
 
+from novafabric.capture.hooks._url_registry import _env_bedrock_match
+
 __all__ = [
     "UNRECORDED_MODEL_CALL",
     "UNRECORDED_MODEL_SURFACE",
     "model_host",
     "recorded_model_hosts",
     "recorded_model_systems",
+    "registry_model_system",
     "unrecorded_model_call_divergence",
 ]
 
@@ -56,9 +68,21 @@ UNRECORDED_MODEL_SURFACE = "HTTP request to a recorded model host"
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
-def model_host(url: Any) -> str | None:
-    """``host:port`` of *url* (the scheme's default port when none is given), lower
-    case -- never its userinfo, path or query. ``None`` when it has no host."""
+def _canonical_host(host: str) -> str:
+    """*host* as one spelling: lower case, no trailing dot, IDNA (punycode) labels. An
+    IPv6 literal is bracketed. A name the IDNA codec refuses is kept as lowered."""
+    host = host.lower().rstrip(".")
+    if ":" in host:  # IPv6 literal
+        return f"[{host}]"
+    try:
+        return host.encode("idna").decode("ascii").lower()
+    except UnicodeError:
+        return host
+
+
+def _host_port(url: Any) -> tuple[str, str, int | None] | None:
+    """``(scheme, canonical host, port)`` of *url*, the scheme's default port when none
+    is given; ``None`` when it has no host."""
     if not isinstance(url, str) or not url:
         return None
     try:
@@ -66,12 +90,22 @@ def model_host(url: Any) -> str | None:
         host, port = parts.hostname, parts.port
     except ValueError:
         return None
-    if not host:
+    if not host or not host.rstrip("."):
         return None
+    scheme = parts.scheme.lower()
     if port is None:
-        port = _DEFAULT_PORTS.get(parts.scheme.lower())
-    if ":" in host:  # IPv6 literal
-        host = f"[{host}]"
+        port = _DEFAULT_PORTS.get(scheme)
+    return scheme, _canonical_host(host), port
+
+
+def model_host(url: Any) -> str | None:
+    """``host:port`` of *url* (the scheme's default port when none is given) in one
+    spelling -- lower case, no trailing dot, punycode -- never its userinfo, path or
+    query. ``None`` when it has no host."""
+    parsed = _host_port(url)
+    if parsed is None:
+        return None
+    _scheme, host, port = parsed
     return f"{host}:{port}" if port is not None else host
 
 
@@ -100,6 +134,63 @@ def recorded_model_systems(records: Iterable[Any]) -> frozenset[str]:
         and system
         and system != "unknown"
     )
+
+
+def _entry_names_host(match: str, host: str, port: int | None, default: int | None) -> bool:
+    """A ``substring`` registry entry names this host when it *is* the host (on the
+    scheme's default port) or ``host:port``, or -- an entry ending in a dot, such as
+    ``bedrock-runtime.`` -- when the host *starts* with it; never when it merely occurs
+    elsewhere in the URL. An entry with a path names no host here."""
+    target = match.strip()
+    if not target or "/" in target:
+        return False
+    if target.endswith("."):  # a leading-labels prefix: every region of a service
+        return host.startswith(_canonical_host(target) + ".") and port == default
+    name, sep, raw_port = target.rpartition(":")
+    if not sep or not raw_port.isdigit():
+        name, raw_port = target, ""
+    if _canonical_host(name) != host:
+        return False
+    return int(raw_port) == port if raw_port else port == default
+
+
+def registry_model_system(registry: Any, url: Any) -> str | None:
+    """The ``gen_ai.system`` of the URL-registry entry whose *host* is the request's
+    host, or ``None``. Never raises.
+
+    The registry's own lookup (``UrlRegistry.gen_ai_system``, used by capture and the
+    other replay seams, unchanged) matches a ``substring`` entry anywhere in the URL, so
+    a look-alike host (``api.anthropic.com.proxy.example``) or the host in a query
+    string would match. Here a ``substring`` entry must be the host, a ``regex`` entry
+    is matched against ``scheme://host[:port]/`` only (the shipped ones pin the host up
+    to ``/``), a ``substring`` entry ending in a dot (``bedrock-runtime.``) must begin
+    the host, and the ``OLLAMA_BASE_URL`` / ``OLLAMA_HOST`` and Bedrock endpoint
+    variables are compared by host and port, as the registry does. Entries are tried in
+    registry order.
+    """
+    parsed = _host_port(url)
+    if parsed is None:
+        return None
+    scheme, host, port = parsed
+    default = _DEFAULT_PORTS.get(scheme)
+    canonical = f"{scheme}://{host}{'' if port in (None, default) else f':{port}'}/"
+    try:
+        for entry in getattr(registry, "patterns", None) or ():
+            if getattr(entry, "match_kind", "substring") == "regex":
+                hit = bool(entry.matches(canonical))
+            else:
+                hit = _entry_names_host(str(entry.match), host, port, default)
+            if hit:
+                system = str(entry.gen_ai_system)
+                return system if system and system != "unknown" else None
+        env_ollama = getattr(registry, "_env_ollama_match", None)
+        if env_ollama is not None and env_ollama(canonical):
+            return "ollama"
+        if _env_bedrock_match(canonical):
+            return "aws.bedrock"
+    except Exception:  # noqa: BLE001 -- an unclassifiable request is not a model call
+        return None
+    return None
 
 
 def unrecorded_model_call_divergence(

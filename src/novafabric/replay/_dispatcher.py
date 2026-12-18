@@ -155,6 +155,7 @@ from novafabric.replay._unrecorded_model_call import (
     model_host,
     recorded_model_hosts,
     recorded_model_systems,
+    registry_model_system,
     unrecorded_model_call_divergence,
 )
 from novafabric.replay._wire_serve import (
@@ -1395,10 +1396,8 @@ class MockModelDispatcher:
                 return
             system = self._recorded_model_hosts.get(host)
             if system is None:
-                if self._registry is None:
-                    return
-                system = str(self._registry.gen_ai_system(url))
-                if system not in self._recorded_model_systems:
+                system = registry_model_system(self._registry, url)
+                if system is None or system not in self._recorded_model_systems:
                     return
             if is_metadata_call({"gen_ai.system": system, "endpoint": url}):
                 return

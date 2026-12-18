@@ -50,6 +50,7 @@ from novafabric.replay._unrecorded_model_call import (  # noqa: E402
     model_host,
     recorded_model_hosts,
     recorded_model_systems,
+    registry_model_system,
     unrecorded_model_call_divergence,
 )
 
@@ -102,6 +103,15 @@ if extra == "post":
     # One more model call below the SDK, to the recorded host; its answer is discarded.
     http_client.post("http://model.invalid/v1/chat/completions",
                      json={"model": "gpt-x", "messages": [{"role": "user", "content": "extra"}]})
+elif extra == "stream":
+    # The same, streamed: the body is read chunk by chunk and dropped.
+    with http_client.stream(
+        "POST", "http://model.invalid/v1/chat/completions",
+        json={"model": "gpt-x", "stream": True,
+              "messages": [{"role": "user", "content": "extra"}]},
+    ) as response:
+        for _ in response.iter_bytes():
+            pass
 print("answers:", answers)
 '''
 
@@ -193,7 +203,7 @@ def test_an_extra_live_call_after_every_recorded_call_is_served_is_not_faithful(
     assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
     assert "model.invalid:80" in contract["divergences"][0]["message"]
     assert doc["status"] == "failure"
-    assert result.exit_code != 0, result.output
+    assert result.exit_code == 1, result.output
     fidelity = doc["fidelity"]
     assert fidelity["verdict"] != "faithful", fidelity
     live = [c for c in fidelity["checks"] if c["name"] == "live_calls"]
@@ -210,6 +220,20 @@ def test_require_faithful_exits_4_on_an_extra_live_call(
     assert doc["fidelity"]["verdict"] != "faithful"
     assert result.exit_code == 4, result.output
     assert "--require-faithful" in result.output
+
+
+def test_an_extra_streamed_call_is_counted_the_same_way(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _capture(env, monkeypatch)
+    monkeypatch.setenv("XL_EXTRA", "stream")
+    result, doc = _replay(env, monkeypatch, capsule, "replay-stream")
+    assert _hits(env) == ["replay-stream POST /v1/chat/completions extra"]
+    assert doc["model_calls_mocked"] == 2
+    assert doc["replay_contract"]["model_calls_live"] == 1
+    assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
+    assert doc["fidelity"]["verdict"] != "faithful"
+    assert result.exit_code == 1, result.output
 
 
 def test_permissive_counts_the_extra_call_without_a_divergence_and_is_not_faithful(
@@ -382,12 +406,139 @@ def test_a_registry_host_of_a_recorded_provider_is_counted_without_an_endpoint(
 
 
 @pytest.mark.parametrize(
+    "url",
+    [
+        "http://model.invalid./v1/chat/completions",  # the recorded host, fully qualified
+        "http://MODEL.INVALID/v1/chat/completions",
+    ],
+)
+def test_the_recorded_host_in_another_spelling_is_still_counted(tmp_path: Path, url: str) -> None:
+    log = tmp_path / "events.jsonl"
+    with _installed([_openai_record()], log), httpx.Client(
+        transport=httpx.MockTransport(_Seen())
+    ) as client:
+        client.post(url, json={})
+    assert len(_events(log, "model_live")) == 1
+
+
+@pytest.mark.parametrize(
+    ("recorded", "requested"),
+    [
+        ("http://bücher.example/v1/", "http://xn--bcher-kva.example/v1/chat/completions"),
+        ("http://xn--bcher-kva.example/v1/", "http://bücher.example/v1/chat/completions"),
+    ],
+)
+def test_an_idn_host_is_compared_in_punycode_on_both_sides(
+    tmp_path: Path, recorded: str, requested: str
+) -> None:
+    log = tmp_path / "events.jsonl"
+    with _installed([_openai_record(endpoint=recorded)], log), httpx.Client(
+        transport=httpx.MockTransport(_Seen())
+    ) as client:
+        client.post(requested, json={})
+    (live,) = _events(log, "model_live")
+    assert live["host"] == "xn--bcher-kva.example:80"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://api.anthropic.com.proxy.example/v1/messages",  # look-alike host
+        "https://hooks.example/relay?u=api.anthropic.com",  # the host only in the query
+        "https://hooks.example/api.anthropic.com/v1/messages",  # the host only in the path
+        "https://user@hooks.example/v1/messages#api.anthropic.com",
+        "https://api.anthropic.com:8443/v1/messages",  # another port
+    ],
+)
+def test_a_registry_host_must_be_the_request_host_not_a_substring(
+    tmp_path: Path, url: str
+) -> None:
+    log, seen = tmp_path / "events.jsonl", _Seen()
+    records = [_openai_record(endpoint="", system="anthropic")]
+    with _installed(records, log), httpx.Client(transport=httpx.MockTransport(seen)) as c:
+        c.post(url, json={})
+    assert len(seen.requests) == 1
+    assert _events(log, "model_live") == [] and _events(log, "divergence") == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://API.Anthropic.COM/v1/messages",
+        "https://api.anthropic.com./v1/messages",
+        "https://api.anthropic.com:443/v1/messages",
+    ],
+)
+def test_a_registry_host_in_another_spelling_is_counted(tmp_path: Path, url: str) -> None:
+    log = tmp_path / "events.jsonl"
+    records = [_openai_record(endpoint="", system="anthropic")]
+    with _installed(records, log), httpx.Client(transport=httpx.MockTransport(_Seen())) as c:
+        c.post(url, json={})
+    assert len(_events(log, "model_live")) == 1
+
+
+def test_registry_model_system_matches_hosts_exactly() -> None:
+    from novafabric.capture.hooks import _url_registry
+
+    # The vendored registry, whatever override the environment names.
+    registry = _url_registry.load_url_registry(
+        _override_path=_url_registry._VENDORED_DEFAULT_PATH
+    )
+    assert registry_model_system(registry, "https://api.anthropic.com/v1/messages") == "anthropic"
+    assert registry_model_system(registry, "https://router.huggingface.co/x") is not None
+    bedrock = "https://bedrock-runtime.eu-west-1.amazonaws.com/model/m/invoke"
+    assert registry_model_system(registry, bedrock) == "aws.bedrock"
+    for url in (
+        "https://xbedrock-runtime.eu-west-1.amazonaws.com/",  # the prefix must begin the host
+        "https://evil.example/bedrock-runtime.eu-west-1/invoke",
+        "https://router.huggingface.co.evil.example/x",  # a regex entry, look-alike host
+        "https://evil.example/?h=router.huggingface.co",
+        "https://api.anthropic.com.evil.example/",
+        "not a url",
+        "",
+    ):
+        assert registry_model_system(registry, url) is None, url
+    assert registry_model_system(object(), "https://api.anthropic.com/") is None
+
+
+def test_redirects_are_judged_hop_by_hop(tmp_path: Path) -> None:
+    """An unrecorded first hop is not counted; the hop a redirect sends to a counted host is,
+    and so is a counted first hop whatever it redirects to."""
+    log = tmp_path / "events.jsonl"
+    hops: list[str] = []
+
+    def handler(request: Any) -> Any:
+        hops.append(f"{request.url.host}{request.url.path}")
+        if request.url.path == "/start":
+            return httpx.Response(307, headers={"location": f"{HOST}/v1/chat/completions"})
+        if request.url.path == "/v1/away":
+            return httpx.Response(307, headers={"location": "http://relay.example/done"})
+        return httpx.Response(200, json={"ok": True})
+
+    with _installed([_openai_record()], log), httpx.Client(
+        transport=httpx.MockTransport(handler), follow_redirects=True
+    ) as client:
+        client.post("http://relay.example/start", json={})
+        assert len(_events(log, "model_live")) == 1  # the second hop only
+        client.post(f"{HOST}/v1/away", json={})
+    assert hops == [
+        "relay.example/start", "model.invalid/v1/chat/completions",
+        "model.invalid/v1/away", "relay.example/done",
+    ]
+    assert len(_events(log, "model_live")) == 2  # plus the counted first hop of the second
+
+
+@pytest.mark.parametrize(
     ("url", "host"),
     [
         ("http://model.invalid/v1/", "model.invalid:80"),
         ("https://API.example.com/v1/chat?key=secret", "api.example.com:443"),
         ("https://user:pw@api.example.com:8443/v1", "api.example.com:8443"),
         ("http://[::1]:11434/api/chat", "[::1]:11434"),
+        ("http://model.invalid./v1/", "model.invalid:80"),  # fully qualified, trailing dot
+        ("http://MODEL.Invalid../v1/", "model.invalid:80"),
+        ("http://bücher.example/v1/", "xn--bcher-kva.example:80"),  # IDN -> punycode
+        ("http://XN--BCHER-KVA.example/v1/", "xn--bcher-kva.example:80"),
         ("", None),
         ("not a url", None),
         ("http://[bad", None),
