@@ -411,24 +411,39 @@ def _collector_health_paths() -> list[Path]:
 #: A health file whose write time or heartbeat is older than this is reported
 #: ``stale``: it says what the collector last wrote, not that it is running.
 _COLLECTOR_HEALTH_STALE_AFTER_S = 120.0
+#: A time further ahead of this server's clock than this cannot show freshness.
+_COLLECTOR_HEALTH_CLOCK_SKEW_S = 5.0
 
 
-def _collector_health_age_seconds(path: Path, heartbeat: object) -> float:
-    """Seconds since *path* was written or *heartbeat* was stamped, whichever is older.
+def _collector_health_freshness(
+    path: Path, heartbeat: object
+) -> tuple[bool | None, float | None]:
+    """``(stale, age_seconds)`` of a health file; ``(None, None)`` when unknown.
 
-    A heartbeat that is not an ISO-8601 time with a zone is ignored, because its
-    age cannot be known.
+    The older of the file's write time and *heartbeat* decides. It is unknown,
+    not fresh, when a heartbeat is present but is not an ISO-8601 time with a
+    zone, or when either time is in the future.
     """
     now = time.time()
-    age = now - path.stat().st_mtime
-    if isinstance(heartbeat, str):
-        try:
-            beat = _dt.datetime.fromisoformat(heartbeat)
-        except ValueError:
-            beat = None
+    ages = [now - path.stat().st_mtime]
+    readable = True
+    if heartbeat is not None:
+        beat = None
+        if isinstance(heartbeat, str):
+            try:
+                beat = _dt.datetime.fromisoformat(heartbeat)
+            except ValueError:
+                beat = None
         if beat is not None and beat.tzinfo is not None:
-            age = max(age, now - beat.timestamp())
-    return max(0.0, age)
+            ages.append(now - beat.timestamp())
+        else:
+            readable = False
+    oldest = max(ages)
+    if oldest > _COLLECTOR_HEALTH_STALE_AFTER_S:
+        return True, round(oldest, 1)
+    if not readable or min(ages) < -_COLLECTOR_HEALTH_CLOCK_SKEW_S:
+        return None, None
+    return False, round(max(0.0, oldest), 1)
 
 
 def _owned_by_current_user(path: Path) -> bool:
@@ -5136,7 +5151,8 @@ def create_app(
         """Return collector health. Returns {detected: false} if not running.
 
         ``stale: true`` means the only source is a health file that has not been
-        updated recently; ``age_seconds`` says for how long.
+        updated recently (``age_seconds`` says for how long); ``stale: null``
+        means its age cannot be told. Only ``false`` is a current report.
         """
         import json as _json
 
@@ -5152,13 +5168,13 @@ def create_app(
             if health_path.exists():
                 try:
                     data = _json.loads(health_path.read_text())
-                    age = _collector_health_age_seconds(
+                    stale, age = _collector_health_freshness(
                         health_path, data.get("last_heartbeat")
                     )
                     report = {
                         "detected": True,
-                        "stale": age > _COLLECTOR_HEALTH_STALE_AFTER_S,
-                        "age_seconds": round(age, 1),
+                        "stale": stale,
+                        "age_seconds": age,
                         "spool_lag": data.get("spool_lag"),
                         "signing_p99_ms": data.get("signing_p99_ms"),
                         "events_per_sec": data.get("events_per_sec"),
@@ -5166,7 +5182,7 @@ def create_app(
                         "collector_version": data.get("version", "unknown"),
                         "source": str(health_path),
                     }
-                    if not report["stale"]:
+                    if stale is False:
                         return report
                     # A live source may still answer; keep the old report for when none does.
                     stale_report = stale_report or report

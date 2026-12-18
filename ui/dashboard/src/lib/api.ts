@@ -1921,8 +1921,11 @@ export const api = {
   collectorStatus: () =>
     request<{
       detected: boolean;
-      /** The only source is a health file nobody has updated recently. */
-      stale?: boolean;
+      /**
+       * `false`: a current report. `true`: the only source is a health file nobody
+       * has updated recently. `null` or absent: the age cannot be told.
+       */
+      stale?: boolean | null;
       age_seconds?: number | null;
       spool_lag?: number | null;
       signing_p99_ms?: number | null;

@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { api, ServeApiError } from '../../../../lib/api';
 import { usePolling } from '../../../../lib/usePolling';
-import { staleCollectorText } from '../../../../lib/collectorFreshness';
+import { collectorFreshnessText } from '../../../../lib/collectorFreshness';
 import { BADGE_COLOR, StatRow } from './badges';
 
 type CollectorData = Awaited<ReturnType<typeof api.collectorStatus>>;
@@ -43,6 +43,8 @@ export default function CollectorCard() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { doFetch(); }, []);
   usePolling(doFetch, 5000);
+
+  const freshness = data?.detected ? collectorFreshnessText(data.stale, data.age_seconds) : null;
 
   const relativeTime = lastChecked
     ? (() => {
@@ -140,9 +142,9 @@ export default function CollectorCard() {
           <p className="text-[11px] text-[var(--color-text-faint)]">Checking collector…</p>
         ) : data.detected ? (
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
-            {data.stale ? (
+            {freshness ? (
               <p className="col-span-2 text-[11px] font-medium text-[var(--color-status-pending)]">
-                {staleCollectorText(data.age_seconds)}
+                {freshness}
               </p>
             ) : (
               <StatRow label="Status" value={<span className="text-[var(--color-status-success)] font-medium">Detected</span>} />

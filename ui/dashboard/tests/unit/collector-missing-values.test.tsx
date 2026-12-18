@@ -32,4 +32,10 @@ describe.each([
     expect(await screen.findByText(/^Events processed \(total\):?$/)).toBeTruthy();
     expect(screen.getByText((99000).toLocaleString())).toBeTruthy();
   });
+
+  it('shows a spool lag nobody reported as not available, never as 0', async () => {
+    render(view());
+    const label = await screen.findByText(/^Spool lag:?$/);
+    expect(label.parentElement?.textContent).toMatch(/^Spool lag:?(N\/A|—)$/);
+  });
 });

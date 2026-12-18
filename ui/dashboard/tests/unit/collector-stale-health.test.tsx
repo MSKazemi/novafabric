@@ -19,7 +19,7 @@ vi.mock('@/lib/api', async (orig) => ({
 import CollectorCard from '@/components/dashboard/tabs/infra/CollectorCard';
 import StorageTab from '@/components/dashboard/tabs/StorageTab';
 
-const report = (stale: boolean, age: number) => ({
+const report = (stale: boolean | null | undefined, age: number | null) => ({
   detected: true, collector_version: '1.2.3', spool_lag: 4, stale, age_seconds: age,
 });
 
@@ -42,6 +42,16 @@ describe.each([
     collectorStatus.mockResolvedValue(report(false, 2));
     render(view());
     expect(await screen.findByText('1.2.3')).toBeTruthy();
-    expect(screen.queryByText(/Stale/)).toBeNull();
+    expect(screen.queryByText(/Stale|Unknown/)).toBeNull();
+  });
+
+  it.each([
+    ['cannot be told', null],
+    ['is not reported', undefined],
+  ])('says unknown, not detected, when freshness %s', async (_why, stale) => {
+    collectorStatus.mockResolvedValue(report(stale, null));
+    render(view());
+    expect(await screen.findByText(/Unknown — the age of this report cannot be told/)).toBeTruthy();
+    expect(screen.queryByText('Detected')).toBeNull();
   });
 });
