@@ -18,15 +18,18 @@ import pytest
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from httpx import Response  # noqa: E402
 
-from novafabric.server import api_keys  # noqa: E402
+from novafabric.server import api_keys, rbac_store, workspace_store  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
-from novafabric.server.config import ServerConfig  # noqa: E402
+from novafabric.server.config import ScimConfig, ServerConfig  # noqa: E402
+from novafabric.server.offline_tokens import generate_keypair, issue_token  # noqa: E402
 from novafabric.server.routes import replays  # noqa: E402
 
 LOCAL = "local-admin-token-for-tests-0123456789"
 ADMIN = {"Authorization": f"Bearer {LOCAL}"}
 INTERVAL = "NOVA_SERVE_STREAM_RECHECK_SECONDS"
+SCIM = {"Authorization": "Bearer scim-token-for-tests-0123456789"}
 
 
 def _client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recheck: str) -> TestClient:
@@ -34,7 +37,16 @@ def _client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recheck: str) -> Te
     monkeypatch.setenv("NOVAFABRIC_JOBS_DB", str(tmp_path / "jobs.db"))
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "capsules"))
     monkeypatch.setenv(INTERVAL, recheck)
-    config = ServerConfig(local_token=LOCAL, db_path=str(tmp_path / "registry.db"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    pem = tmp_path / "keys" / "offline-key.pem"
+    generate_keypair(pem)
+    config = ServerConfig(
+        local_token=LOCAL,
+        db_path=str(tmp_path / "registry.db"),
+        offline_key_path=str(pem),
+        scim=ScimConfig(enabled=True),
+    )
+    config.scim_token = SCIM["Authorization"].removeprefix("Bearer ")
     return TestClient(create_app(config))
 
 
@@ -173,3 +185,212 @@ def test_an_active_key_keeps_receiving_until_the_replay_ends(
     assert "after" in body
     assert "cancelled" in body
     assert elapsed >= 1.5
+
+
+# ---------------------------------------------------------------------------
+# Authority that comes from bindings: roles, memberships, accounts, SCIM
+# ---------------------------------------------------------------------------
+
+
+def _db(tmp_path: Path) -> Path:
+    return tmp_path / "registry.db"
+
+
+def _ok(response: Response) -> None:
+    assert response.status_code in (200, 201, 204), response.text
+
+
+def _tenant(client: TestClient, slug: str, principal: str) -> tuple[str, str]:
+    """An org and a workspace in it, with *principal* a reader there."""
+    org = client.post("/v0/orgs", json={"slug": slug, "name": slug}, headers=ADMIN)
+    _ok(org)
+    org_id = org.json()["org"]["id"]
+    workspace = client.post(
+        "/v0/workspaces",
+        json={"org_id": org_id, "slug": f"{slug}-ws", "name": slug},
+        headers=ADMIN,
+    )
+    _ok(workspace)
+    ws_id = workspace.json()["workspace"]["id"]
+    _ok(
+        client.post(
+            f"/v0/workspaces/{ws_id}/memberships",
+            json={"principal": principal, "role": "reader"},
+            headers=ADMIN,
+        )
+    )
+    return org_id, ws_id
+
+
+def _roleless_token(tmp_path: Path, subject: str) -> str:
+    """A token with no roles of its own: what it may do comes from bindings."""
+    return issue_token(subject, [], 1, tmp_path / "keys" / "offline-key.pem")
+
+
+def _assert_ended(body: str) -> None:
+    assert "before" in body
+    assert "after" not in body
+    assert "cancelled" not in body
+
+
+def test_losing_a_global_role_ends_the_stream(slow: TestClient, tmp_path: Path) -> None:
+    _tenant(slow, "other", "someone-else@example.com")  # bindings are in use
+    rbac_store.assign_role("carol@example.com", "reader", "test", db_path=_db(tmp_path))
+    token = _roleless_token(tmp_path, "carol@example.com")
+    _running_replay("r-role")
+
+    body, _ = _read_events(
+        slow,
+        "r-role",
+        token,
+        lambda: _ok(
+            slow.delete("/v0/admin/roles/carol@example.com/reader", headers=ADMIN)
+        ),
+    )
+
+    _assert_ended(body)
+
+
+def test_losing_a_workspace_membership_ends_the_stream(
+    slow: TestClient, tmp_path: Path
+) -> None:
+    _, ws_id = _tenant(slow, "acme", "carol@example.com")
+    token = _roleless_token(tmp_path, "carol@example.com")
+    _running_replay("r-ws")
+
+    body, _ = _read_events(
+        slow,
+        "r-ws",
+        token,
+        lambda: _ok(
+            slow.delete(
+                f"/v0/workspaces/{ws_id}/memberships/carol@example.com/reader",
+                headers=ADMIN,
+            )
+        ),
+    )
+
+    _assert_ended(body)
+
+
+def test_losing_an_org_membership_ends_the_stream(
+    fast: TestClient, tmp_path: Path
+) -> None:
+    """Org bindings have no REST route, so the interval is what notices."""
+    org_id, _ = _tenant(fast, "acme", "someone-else@example.com")
+    workspace_store.add_membership(
+        "carol@example.com", "org", org_id, "reader", "test", db_path=_db(tmp_path)
+    )
+    token = _roleless_token(tmp_path, "carol@example.com")
+    _running_replay("r-org")
+
+    body, _ = _read_events(
+        fast,
+        "r-org",
+        token,
+        lambda: workspace_store.remove_membership(
+            "carol@example.com", "org", org_id, "reader", db_path=_db(tmp_path)
+        ),
+    )
+
+    _assert_ended(body)
+
+
+def test_disabling_a_service_account_ends_the_stream(slow: TestClient) -> None:
+    _, ws_id = _tenant(slow, "acme", "svc:ci")
+    created = slow.post(
+        "/v0/service-accounts", json={"name": "ci", "expires_in_days": 1}, headers=ADMIN
+    )
+    _ok(created)
+    account_id = created.json()["service_account"]["id"]
+    _running_replay("r-svc")
+
+    body, _ = _read_events(
+        slow,
+        "r-svc",
+        created.json()["token"],
+        lambda: _ok(
+            slow.post(f"/v0/service-accounts/{account_id}/disable", headers=ADMIN)
+        ),
+    )
+
+    _assert_ended(body)
+
+
+_DEACTIVATE = {
+    "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+    "Operations": [{"op": "replace", "path": "active", "value": False}],
+}
+
+
+@pytest.mark.parametrize("operation", ["deactivate", "delete"])
+def test_scim_deprovisioning_ends_the_stream(
+    slow: TestClient, tmp_path: Path, operation: str
+) -> None:
+    user = slow.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"],
+            "userName": "viewer@example.com",
+            "active": True,
+        },
+        headers=SCIM,
+    )
+    _ok(user)
+    url = f"/scim/v2/Users/{user.json()['id']}"
+    key, _ = _reader_key(tmp_path)  # owned by viewer@example.com
+    replay_id = f"r-scim-{operation}"  # event buffers outlive a test: one id each
+    _running_replay(replay_id)
+
+    def deprovision() -> None:
+        if operation == "delete":
+            _ok(slow.delete(url, headers=SCIM))
+        else:
+            _ok(slow.patch(url, json=_DEACTIVATE, headers=SCIM))
+
+    body, _ = _read_events(slow, replay_id, key, deprovision)
+
+    _assert_ended(body)
+
+
+def test_one_tenants_change_does_not_end_anothers_stream(
+    slow: TestClient, tmp_path: Path
+) -> None:
+    _, ws_a = _tenant(slow, "tenant-a", "carol@example.com")
+    _tenant(slow, "tenant-b", "dave@example.com")
+    bodies: dict[str, str] = {}
+
+    def watch(name: str, subject: str) -> threading.Thread:
+        _running_replay(name)
+        token = _roleless_token(tmp_path, subject)
+
+        def read() -> None:
+            response = slow.get(
+                f"/v0/replays/{name}/events",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            bodies[name] = response.text
+
+        thread = threading.Thread(target=read)
+        thread.start()
+        return thread
+
+    streams = [watch("r-a", "carol@example.com"), watch("r-b", "dave@example.com")]
+    time.sleep(0.5)
+    _ok(
+        slow.delete(
+            f"/v0/workspaces/{ws_a}/memberships/carol@example.com/reader", headers=ADMIN
+        )
+    )
+    time.sleep(1.0)
+    for name in ("r-a", "r-b"):
+        replays._push_event(name, "progress", {"message": "after"})
+    time.sleep(0.5)
+    for name in ("r-a", "r-b"):
+        replays._jobs().cancel(name)
+    for thread in streams:
+        thread.join(timeout=20)
+
+    _assert_ended(bodies["r-a"])
+    assert "after" in bodies["r-b"]
+    assert "cancelled" in bodies["r-b"]

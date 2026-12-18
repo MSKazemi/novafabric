@@ -190,7 +190,7 @@ async def cancel_replay(
 
 
 @router.get("/{replay_id}/events", response_model=None)
-async def replay_events(  # pragma: no cover — SSE streaming; tested in integration tests
+async def replay_events(
     request: Request,
     replay_id: str,
     last_event_id: str | None = Query(default=None, alias="Last-Event-ID"),

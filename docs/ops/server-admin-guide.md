@@ -133,9 +133,13 @@ stream when a new request would be refused: a revoked or expired API key, a revo
 or expired token, a disabled service account, a de-provisioned user or a lost role.
 A successful write on the API-key, offline-token, role, organisation, workspace,
 service-account or SCIM routes of the same server process makes open streams check at
-once. A change made elsewhere (the CLI, another worker process) is picked up at the
-next interval. Set the interval with `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than
-0, at most 30), the same variable `nova serve` uses.
+once. Only that process is told. **With more than one worker (or replica), a change
+made through another one is caught only at the next interval: up to 15 seconds by
+default.** The same holds for a change made by the CLI or directly in the store (for
+example an organisation-level membership, which has no REST route). Set the interval
+with `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0; a larger value than 30 is
+lowered to 30, and a value that is not a positive number means 15), the same variable
+`nova serve` uses.
 
 ## 4. Tenancy and isolation
 
