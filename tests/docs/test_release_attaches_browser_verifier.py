@@ -94,6 +94,7 @@ def _run(
     *,
     page: bytes | None = b"<html>v</html>\n",
     published_sum: str | None = None,
+    published_page: bytes | None = None,
 ):
     """Run the real step script in a scratch checkout against a stub `gh`."""
     work = tmp / "checkout"
@@ -105,6 +106,12 @@ def _run(
     log = tmp / "gh.log"
     capture = tmp / "uploaded"
     capture.mkdir()
+    published = tmp / "published"
+    published.mkdir()
+    if published_sum is not None:
+        (published / HASH).write_text(published_sum, encoding="utf-8")
+    if published_page is not None:
+        (published / PAGE).write_bytes(published_page)
     stub = bin_dir / "gh"
     stub.write_text(
         "#!/usr/bin/env bash\n"
@@ -113,9 +120,12 @@ def _run(
         "  exit 0\n"
         "fi\n"
         'if [ "$1 $2" = "release download" ]; then\n'
-        '  [ -n "$STUB_SUM" ] || { echo "download failed" >&2; exit 1; }\n'
-        '  while [ "$1" != "--dir" ]; do shift; done\n'
-        '  printf "%s" "$STUB_SUM" > "$2/bundle-verifier.html.sha256"\n'
+        "  while [ $# -gt 0 ]; do\n"
+        '    case "$1" in --pattern) name="$2" ;; --dir) dir="$2" ;; esac\n'
+        "    shift\n"
+        "  done\n"
+        '  [ -f "$STUB_PUBLISHED/$name" ] || { echo "download failed" >&2; exit 1; }\n'
+        '  cp "$STUB_PUBLISHED/$name" "$dir/$name"\n'
         "  exit 0\n"
         "fi\n"
         'if [ "$1 $2" = "release upload" ]; then\n'
@@ -137,7 +147,7 @@ def _run(
         STUB_ASSETS=assets,
         STUB_LOG=str(log),
         STUB_CAPTURE=str(capture),
-        STUB_SUM=published_sum or "",
+        STUB_PUBLISHED=str(published),
     )
     proc = subprocess.run(
         ["bash", str(script)],
@@ -186,6 +196,7 @@ def test_existing_assets_whose_hash_matches_the_tagged_page_are_left_alone() -> 
             f"{PAGE} {HASH} other.tar.gz",
             page=page,
             published_sum=_sum_line(page),
+            published_page=page,
         )
         assert proc.returncode == 0, proc.stderr
         assert not log.exists(), "an attached asset is never uploaded again"
@@ -199,6 +210,7 @@ def test_existing_assets_whose_hash_differs_from_the_tagged_page_fail() -> None:
             f"{PAGE} {HASH}",
             page=b"<html>the tagged page</html>\n",
             published_sum=_sum_line(b"<html>another page</html>\n"),
+            published_page=b"<html>the tagged page</html>\n",
         )
         assert proc.returncode == 1, proc.stdout
         assert "::error::" in proc.stderr
@@ -209,7 +221,32 @@ def test_existing_assets_whose_hash_differs_from_the_tagged_page_fail() -> None:
 @needs_tools
 def test_an_existing_hash_that_cannot_be_downloaded_fails() -> None:
     with tempfile.TemporaryDirectory() as d:
-        proc, log, _ = _run(Path(d), f"{PAGE} {HASH}", published_sum=None)
+        proc, log, _ = _run(Path(d), f"{PAGE} {HASH}", published_page=b"<html>v</html>\n")
+        assert proc.returncode != 0
+        assert not log.exists()
+
+
+@needs_tools
+def test_a_substituted_page_beside_a_correct_hash_fails() -> None:
+    page = b"<html>the tagged page</html>\n"
+    with tempfile.TemporaryDirectory() as d:
+        proc, log, _ = _run(
+            Path(d),
+            f"{PAGE} {HASH}",
+            page=page,
+            published_sum=_sum_line(page),
+            published_page=b"<html>another page</html>\n",
+        )
+        assert proc.returncode == 1, proc.stdout
+        assert f"::error::{PAGE} on v0.0.0-test does not match" in proc.stderr
+        assert not log.exists(), "a mismatch is reported, never overwritten"
+
+
+@needs_tools
+def test_an_existing_page_that_cannot_be_downloaded_fails() -> None:
+    page = b"<html>v</html>\n"
+    with tempfile.TemporaryDirectory() as d:
+        proc, log, _ = _run(Path(d), f"{PAGE} {HASH}", page=page, published_sum=_sum_line(page))
         assert proc.returncode != 0
         assert not log.exists()
 

@@ -120,16 +120,23 @@ jobs:
           assets="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name')"
           have() { grep -qxF -- "$1" <<<"$assets"; }
           if have "$page" && have "$sum"; then
-            # Attached already is not the same as attached correctly: the
-            # published hash must be that of the page at this tag.
+            # Attached already is not the same as attached correctly: both the
+            # published hash and the published page must be those of this tag.
+            # A stale or substituted page must not pass.
             published="$(mktemp -d)"
             gh release download "${GITHUB_REF_NAME}" --pattern "$sum" --dir "$published"
-            expected="$(sha256sum "$src" | cut -d' ' -f1)  ${page}"
+            gh release download "${GITHUB_REF_NAME}" --pattern "$page" --dir "$published"
+            digest="$(sha256sum "$src" | cut -d' ' -f1)"
+            expected="${digest}  ${page}"
             if [ "$(cat "$published/$sum")" != "$expected" ]; then
               echo "::error::${sum} on ${GITHUB_REF_NAME} does not match ${src} at this tag. A maintainer checks both assets, deletes them and reruns this job." >&2
               exit 1
             fi
-            echo "::notice::${GITHUB_REF_NAME} already carries ${page} and a matching ${sum}; not uploading again."
+            if [ "$(sha256sum "$published/$page" | cut -d' ' -f1)" != "$digest" ]; then
+              echo "::error::${page} on ${GITHUB_REF_NAME} does not match ${src} at this tag. A maintainer checks both assets, deletes them and reruns this job." >&2
+              exit 1
+            fi
+            echo "::notice::${GITHUB_REF_NAME} already carries a matching ${page} and ${sum}; not uploading again."
             exit 0
           fi
           if have "$page" || have "$sum"; then
