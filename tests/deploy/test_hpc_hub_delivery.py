@@ -144,7 +144,7 @@ class Node:
             "-v", f"{self.leaf_ca}:/leafca/local.crt:ro",
             "-v", f"{self.forwarder.parent}:/fwd:ro", "-v", f"{self.spool}:/spool",
             "--entrypoint", f"/fwd/{self.forwarder.name}", HUB_MINIMUM_IMAGE,
-            "--spool", "/spool", *args,
+            "--spool", "/spool", *args, image=HUB_MINIMUM_IMAGE,
         )  # fmt: skip
         return name
 
@@ -377,6 +377,7 @@ def _leaf_stream(node: Node, name: str, subjects: str) -> None:
         "nats", "--server", "tls://127.0.0.1:4222", "--tlsca", "/leafca/local.crt",
         "--user", LEAF_LOCAL_USER, "--password", LEAF_LOCAL_PASSWORD, "stream", "add", name,
         "--subjects", subjects, "--storage", "file", "--defaults",
+        image="natsio/nats-box:0.14.5",
     )  # fmt: skip
 
 
@@ -470,6 +471,7 @@ def _bystander(node: Node, netns: str, *args: str) -> str:
     _docker(
         "run", "-d", "--name", name, "--network", f"container:{netns}",
         "-v", f"{node.leaf_ca}:/leafca/local.crt:ro", "natsio/nats-box:0.14.5", "nats", *args,
+        image="natsio/nats-box:0.14.5",
     )  # fmt: skip
     return name
 
@@ -528,6 +530,7 @@ def test_a_server_that_takes_the_leaf_port_gets_neither_events_nor_password(
     _docker(
         "run", "-d", "--name", rogue, "--network", "none", "-v", f"{rogue_dir}:/rogue:ro",
         "python:3.14-alpine", "python", "/rogue/rogue.py", mode,
+        image="python:3.14-alpine",
     )  # fmt: skip
     node.docker.wait_for(rogue, "listening")
 

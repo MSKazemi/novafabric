@@ -33,6 +33,33 @@
       novafabric_server_config_extra.
     quiet: true
 
+# Behind a proxy on this host every client reaches the server over loopback, so the
+# server's own refusal of anonymous admin on a network bind (ADR-0184) does not apply.
+# The checks read the merged server.yaml, so server_config_extra cannot slip past them.
+- name: Check the reverse proxy settings
+  ansible.builtin.assert:
+    that:
+      - novafabric_server_config.host == '127.0.0.1'
+      - novafabric_server_config.port | int == novafabric_port | int
+      - not (novafabric_server_config.get('insecure_no_auth', false) | bool)
+      - not (novafabric_server_config.get('demo_device_grant', false) | bool)
+      - not (novafabric_server_config.get('observability', {}).get('metrics_exempt', false) | bool)
+      - not (novafabric_server_config.get('tls', {}).get('enabled', false) | bool)
+      - novafabric_proxy_server_name is match('^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$')
+      - novafabric_proxy_listen_address is match('^(([0-9]{1,3}[.]){3}[0-9]{1,3}|\\[[0-9A-Fa-f:]+\\])$')
+      - novafabric_proxy_port | int >= 1 and novafabric_proxy_port | int <= 65535
+      - novafabric_proxy_port | int != novafabric_port | int
+      - novafabric_proxy_tls_cert_path is match('^/[A-Za-z0-9_.+/-]+$')
+      - novafabric_proxy_tls_key_path is match('^/[A-Za-z0-9_.+/-]+$')
+      - novafabric_proxy_max_body_size is match('^[1-9][0-9]*[kKmMgG]?$')
+    fail_msg: >-
+      Invalid reverse proxy settings: set novafabric_proxy_server_name and absolute
+      certificate and key paths; keep novafabric_host 127.0.0.1 and the server port equal
+      to novafabric_port; do not enable native TLS, insecure_no_auth, demo_device_grant
+      or observability.metrics_exempt behind the proxy.
+    quiet: true
+  when: novafabric_proxy_enabled | bool
+
 - name: Require a Postgres DSN for the postgres backend
   ansible.builtin.assert:
     that:

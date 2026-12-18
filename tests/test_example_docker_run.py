@@ -166,6 +166,10 @@ def test_the_environment_lock_describes_the_host_not_the_container(
     is the intended outcome, not a nuisance: a documented limitation with no test
     is a sentence that quietly stops being true.
     """
+    from _docker_image import skip_if_image_rate_limited
+
+    contrast = _image_whose_python_differs_from_the_host()
+    skip_if_image_rate_limited(contrast)  # pulled with retries, before the runner needs it
     runner = CliRunner()
     result = runner.invoke(
         app,
@@ -173,7 +177,7 @@ def test_the_environment_lock_describes_the_host_not_the_container(
             "capture",
             "--output-dir", str(tmp_path),
             "--runner", "docker",
-            "--runner-option", f"image={_image_whose_python_differs_from_the_host()}",
+            "--runner-option", f"image={contrast}",
             "--runner-option", "workdir=/work",
             "--runner-option", f"extra_volumes={EXAMPLE_DIR}:/work:ro",
             "python", "/work/payload.py",

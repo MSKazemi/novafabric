@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _docker_image import skip_if_image_rate_limited
+from _docker_image import run_docker, skip_if_image_rate_limited
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -582,10 +582,10 @@ class RawLeaf(Conn):
 # --- containers ---------------------------------------------------------------
 
 
-def _docker(*args: str, check: bool = True, timeout: int = 120) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["docker", *args], capture_output=True, text=True, check=check, timeout=timeout
-    )
+def _docker(
+    *args: str, check: bool = True, timeout: int = 120, image: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    return run_docker(*args, check=check, timeout=timeout, image=image)
 
 
 @dataclass
@@ -610,9 +610,10 @@ class Docker:
             args += ["-p", f"127.0.0.1:0:{port}"]
         for key, value in env.items():
             args += ["-e", f"{key}={value}"]
-        args += ["-v", f"{config_dir}:/etc/nats:ro", image or NATS_IMAGE]
+        image = image or NATS_IMAGE
+        args += ["-v", f"{config_dir}:/etc/nats:ro", image]
         self.containers.append(name)
-        _docker(*args, "nats-server", "-c", f"/etc/nats/{config}")
+        _docker(*args, "nats-server", "-c", f"/etc/nats/{config}", image=image)
         return name
 
     def remove_one(self, name: str) -> None:

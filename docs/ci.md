@@ -81,6 +81,28 @@ which decides the cases below.
 conditions, every job would be skipped, and a skipped required check passes. A rename or transfer
 must update them without a window in which no job runs.
 
+## Dependency audits (works today)
+
+`pip-audit.yml` and `npm-audit.yml` report on **every** pull request to `main`, as
+`pip-audit (locked deps)` and `npm-audit-ok`. Neither is a required check yet: requiring them is
+**planned** ([RFC-0002](rfcs/RFC-0002-required-checks-and-review.md), a ruleset setting).
+
+| Run | Audits? |
+|---|---|
+| Pull request that changes a dependency manifest or lockfile of that ecosystem, or the audit itself (waiver file, gate script, workflow, `scripts/audit_scope.py`) | Yes |
+| Any other pull request | No: the job concludes `success` and prints why |
+| Push to `main`, daily schedule, manual run | Yes, always (`npm-audit.yml` starts on a push only when an npm lockfile, the waivers, the gate script or the workflow changed) |
+
+The decision is made inside each job by `scripts/audit_scope.py`, from the files the pull
+request's merge commit changes on top of its base. A manifest or lockfile is `pyproject.toml`,
+`uv.lock` or a `*requirements*.txt` / `.in` file for Python, and `package.json`,
+`package-lock.json`, `npm-shrinkwrap.json` or `.npmrc` for npm, in any directory. If the changed
+files cannot be listed, the job fails. A green pull-request run that did not audit says nothing
+about advisories: the daily run covers `main`, and the waiver files still expire on their dates.
+
+`npm-audit-ok` needs the four `npm-audit` jobs, runs even when one failed, and fails unless the
+matrix concluded `success`.
+
 ## Emergency override of the main ruleset
 
 This is a manual procedure that works today; no workflow performs or checks it. Rulesets are a
@@ -97,8 +119,8 @@ themselves are not stored in the repository: the settings to restore are the one
   settings and the repository audit log. In addition, whoever overrides adds a dated line to the
   override log below, or, when the fix goes through a pull request, states in that pull request what
   was disabled, why, and when it was enabled again. Nothing enforces this; reviewing it is manual.
-  An RFC to record each override in an issue is a draft ([RFC-0002](rfcs/RFC-0002-required-checks-and-review.md),
-  **planned**, not accepted).
+  A proposal to record each override in an issue is D5 of
+  [RFC-0002](rfcs/RFC-0002-required-checks-and-review.md), which is not accepted.
 - **How to restore it.** Set the ruleset's enforcement back to active, then verify three things:
   the rule list from `repos/MSKazemi/novafabric/rules/branches/main` again contains the required
   check `ci-ok` from GitHub Actions and the `non_fast_forward` and `deletion` rules; `bypass_actors`
@@ -123,18 +145,17 @@ listed are the values after this change.
 
 | Workflow | Trigger | Jobs | What it gates | Timeout (min) | Permissions | Pinned | Required |
 |---|---|---|---|---|---|---|---|
-| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration`, `ci-ok` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab, replay oracles and MCP evidence-server conformance, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier; `ci-ok` fails unless every other job succeeded or was skipped | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 / 5 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); `ci-ok` is **required** to merge (see above) |
+| `ci.yml` | PR, push, manual | `lint`, `unit` ×6 shards, `coverage`, `typecheck`, `golden-capsule`, `seal-latency-gate`, `capture-overhead-gate`, `web`, `browser-gates`, `integration`, `sdk-ts`, `ci-ok` | Lockfile sync, ruff, CLI smoke, dashboard API contract version against the previous release tag (`scripts/check_api_contract.py`; `lint` checks out full history for it), the whole pytest suite (90% coverage floor, shard partition), mypy strict, wheel-installed EvidenceLab, replay oracles and MCP evidence-server conformance, seal median latency, capture p95, Astro site build and vitest, the real-browser gates (see below), Postgres integration tier, TypeScript SDK (tsc, vitest, OpenAPI type drift, ESM/CJS consumption); `ci-ok` fails unless every other job succeeded or was skipped | 10 / 30 / 15 / 15 / 20 / 5 / 10 / 10 / 20 / 20 / 10 / 5 | `contents: read` | yes | **release gate** (via `require-green-ci.yml`); `ci-ok` is **required** to merge (see above) |
 | `collector-ci.yml` | PR *(paths)*, push *(paths)* | `Lint`, `Vulnerability Scan`, `Unit Tests`, `Spec Corpus Validation`, `Build Artifacts`, `Security Scan` | Go collector: vet and a spool lock-primitive ban, govulncheck (blocking), `go test -race`, event-envelope corpus fields, binary build, `--help` smoke tests (blocking) plus the OCB distribution build and smoke test, licence allowlist (blocking, `go-licenses check`) | 10 / 10 / 15 / 5 / 20 / 15 (**added**) | `contents: read` | yes | no |
 | `metadata_store_security_gate.yml` | PR *(paths)*, push *(paths)*, manual | `MetadataStore Security Gate` | ruff, mypy on `metadata_store/`, two RLS grep invariants, metadata-store tests (85% floor), SET LOCAL kill proof | 20 (**added**) | `contents: read` | yes | no |
 | `mcp-conformance.yml` | PR *(paths)*, push *(paths)* | `conformance`, `inspector-smoke` | MCP conformance vectors, Server Card validation, MCP proxy tests; the evidence server driven by the pinned MCP Inspector CLI with no network (#245) | 10 / 15 | `contents: read` | yes | no |
 | `dashboard.yml` | PR *(paths)*, push *(paths)* | `dashboard` | `packages/nova-dashboard`: type check, unit tests, build | 10 | `contents: read` | yes | no |
-| `sdk-ts.yml` | PR *(paths)*, push *(paths)* | `sdk-ts` | TypeScript SDK: tsc, vitest, OpenAPI type drift, ESM/CJS consumption | 10 | `contents: read` | yes | no |
 | `airgap-bundle.yml` | PR *(paths)*, manual | `core-bundle` (amd64 and arm64, native runners) | Builds a signed air-gap bundle of the core install per architecture, verifies it with the bundled standard-library verifier, checks that it fails closed on a tampered or wrongly keyed bundle, and installs and runs `nova` from it with no network | 40 | `contents: read` | yes | no |
 | `helm-kind.yml` | PR *(paths)*, sched (daily), manual, called by `publish-chart.yml` | `helm-smoke` | Installs the Helm chart into a throwaway Kind cluster, smokes the API with and without the token, then upgrades and rolls back; then installs the newest published chart and image, upgrades them to the tree's and rolls back (skipped with a warning after a schema change) | 40 | `contents: read` | yes | no |
 | `docs.yml` | PR, push, manual | `links` | Every relative link in a public doc resolves; decisions index is current | 5 | `contents: read` | yes | no |
 | `capture-action.yml` | PR, push, sched (Mon), manual | `success-path`, `failure-path`, `artifact-survives-failure` | The repository's composite capture action: a passing and a crashing workload are both captured, and the capsule survives a failed step | 10 / 10 / 5 | `contents: read` | yes | no |
-| `pip-audit.yml` | PR, push, sched (Tue), manual | `audit` | Locked Python dependencies: HIGH/CRITICAL advisories, with expiring waivers | 15 | `contents: read` | yes | no |
-| `npm-audit.yml` | PR *(paths)*, push *(paths)*, sched (Tue), manual | `audit` ×4 trees | The four npm lockfiles (three product trees and the CI-only Inspector pin): severity and waiver gate | 10 | `contents: read` | yes | no |
+| `pip-audit.yml` | PR, push, sched (daily 06:30 UTC), manual | `audit` | Locked Python dependencies: HIGH/CRITICAL advisories, with expiring waivers. A pull request is audited only when it changes a [dependency manifest or lockfile](#dependency-audits-works-today) | 15 | `contents: read` | yes | no |
+| `npm-audit.yml` | PR, push *(paths)*, sched (daily 06:45 UTC), manual | `audit` ×4 trees, `npm-audit-ok` | The four npm lockfiles (three product trees and the CI-only Inspector pin): severity and waiver gate. A pull request is audited only when it changes a [dependency manifest or lockfile](#dependency-audits-works-today); `npm-audit-ok` fails unless every tree's job succeeded | 10 / 5 | `contents: read` | yes | no |
 | `license-policy.yml` | PR, push, sched (Tue), manual | `license-policy` | Python dependency licences against the Tier A/B/C policy | 15 | `contents: read` | yes | no |
 | `nightly-scale-gates.yml` | sched (daily 03:00 UTC), manual | `postgres-scale`, `object-store-scale`, `dashboard-scale`, `synthetic-workload` | Postgres and testcontainers tiers, S3-compatible object-store concurrency and WORM tier (SeaweedFS), 100K-row dashboard p95, 250-run seeded synthetic workload checked by its oracle ([synthetic workload](ops/synthetic-workload.md)) | 40 / 45 / 20 / 20 | `contents: read` | yes | no |
 | `backup-restore-drill.yml` | PR *(paths)*, sched (daily 03:30 UTC), manual | `drill`, `upgrade` | `scripts/backup_restore_drill.py` through the real CLI on a throwaway host: back up, wipe, restore, then byte-identical capsules, `nova validate`, `nova verify --ca-bundle` with no private key, a tampered set and a non-empty home refused. `drill`: this tree's wheel on both sides; `upgrade`: the newest PyPI release (or the `from_version` input) backs up, this tree's wheel restores ([runbook §1.8](ops/backup-restore.md#18-restore-drill--rehearse-a-single-host-recovery)) | 20 / 25 | `contents: read` | yes | no |
@@ -219,7 +240,7 @@ missing. The upload itself still runs after a failure, so a red run keeps whatev
 
 To reproduce the job's checks on your own machine, build the wheel and install it into a clean
 virtual environment (`uv build --wheel`, then `uv pip install` it with the versions from
-`uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp`), then run
+`uv.lock`, plus `openai pytest pytest-timeout pyyaml mcp boto3 ollama openai-agents`), then run
 `python examples/evidence_lab/run.py --scenario service-incident-v1 --profile signed-offline
 --require-verified --output-dir <dir>` and
 `pytest -o pythonpath=tests -o addopts="" tests/replay/fidelity tests/test_golden_capsule_compat.py`
@@ -243,7 +264,7 @@ and fails when one of these comes back:
 | kubeconform in `release-toolchain.yml` (`chart-toolchain`) | `KUBECONFORM_VERSION`, `KUBECONFORM_SHA256`; schema commit `SCHEMA_COMMIT` in `scripts/chart_schema_check.sh` | Version plus sha256 of the tarball, `sha256sum -c`; schemas read at a full commit SHA of `yannh/kubernetes-json-schema` | By hand, from the release's `CHECKSUMS` file; move the schema commit when moving `KUBERNETES_VERSION` |
 | Go tools | `collector-ci.yml` | `go install …@vX.Y.Z`; the Go checksum database verifies the module | By hand (Dependabot does not read `go install` lines). The OCB `builder` version must equal `go.opentelemetry.io/collector/otelcol` in `collector/go.mod`; `TestBuilderConfigVersionsMatchGoMod` fails a Dependabot bump of `go.mod` (one `otel` group per OpenTelemetry release) until the builder pin and `collector/ocb/builder-config.yaml` follow; `make ocb-sync` (`scripts/ocb_sync.py`) rewrites both from `go.mod`, and `--check` lists the drift. Every file to bump: [collector reference](collector-reference.md#ocb-build-config) |
 | `uvx` tools | `pip-audit.yml` (`pip-audit==2.10.1`), `publish-pypi.yml` (`twine==7.0.0`), `ansible.yml` (`ansible-core==2.22.0`, `ansible-lint==26.11.1`, through the job `env:` `ANSIBLE_CORE` / `ANSIBLE_LINT`, on a uv-provided Python 3.13) | `--from "<tool>==X.Y.Z"` (`--with` for a second package). The tool's own dependencies are resolved when the job runs, not locked | By hand |
-| npm packages | `ci.yml`, `dashboard.yml`, `sdk-ts.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build the `ci.yml` `browser-gates` job installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
+| npm packages | `ci.yml`, `dashboard.yml` | `npm ci` against the committed `package-lock.json`; the Chromium build the `ci.yml` `browser-gates` job installs is the one that `@playwright/test` version names (`npx playwright install`) | Dependabot `npm` entries |
 | Python packages | every `uv sync` | `uv.lock` | Dependabot `uv` entries |
 | `uv` in CI | every `astral-sh/setup-uv` step in `.github/workflows/*.yml` and `.github/actions/capture/action.yml` | `version: "0.13.15"`, equal to the Dockerfile's `uv` stage tag | In the same pull request as the Dockerfile `uv` stage: Dependabot bumps that stage but does not read `setup-uv` inputs, so its uv pull request fails the guard until every `version:` matches. `python3 scripts/sync_uv_pins.py` rewrites every `setup-uv` `version:` under `.github/` (workflows and composite actions) to the stage's tag; `--check` lists the drift without writing. The capture action has no `uv-version` input: its callers get the same uv as CI |
 | Service images | `services:` of `ci.yml` and `nightly-scale-gates.yml` (`postgres:16`) and `metadata_store_security_gate.yml` (`postgres:16-alpine`) | Tag plus the `@sha256:` digest of the multi-arch index (16.16 when pinned); the tag stays for readability and for the runner pairing in `test_workflow_runner_images_are_pinned.py` | By hand: `docker buildx imagetools inspect postgres:16` (read-only) prints the index `Digest:`; keep the major equal to the runner's client tools |
@@ -351,7 +372,8 @@ The guard also requires every workflow to have a row in the matrix above. `setup
    workflow cancelled the newer commit's run. They now use the same group as `ci.yml`: a pull
    request cancels its own older run, and every other run is grouped by its commit. These are
    `airgap-bundle.yml`, `capture-action.yml`, `dashboard.yml`, `dashboard-browser.yml`,
-   `docs.yml`, `license-policy.yml`, `npm-audit.yml`, `pip-audit.yml` and `sdk-ts.yml`.
+   `docs.yml`, `license-policy.yml`, `npm-audit.yml`, `pip-audit.yml` and `sdk-ts.yml` (since
+   made a job of `ci.yml`).
    `collector-ci.yml`, `metadata_store_security_gate.yml` and `mcp-conformance.yml` had no group
    at all, so a superseded pull-request run kept going. They now have the same group.
 6. **Checkouts no longer keep the job token (2026-12-02).** Every `actions/checkout` now sets
@@ -422,7 +444,7 @@ so they are listed for review instead of fixed.
 6. **Path-filtered workflows cannot simply be made required checks.** These are `airgap-bundle.yml`,
    `ansible.yml`, `backup-restore-drill.yml`, `collector-ci.yml`, `compose-services.yml`,
    `dashboard.yml`, `helm-kind.yml`, `iac-validate.yml`, `mcp-conformance.yml`,
-   `metadata_store_security_gate.yml`, `npm-audit.yml`, `release-toolchain.yml` and `sdk-ts.yml`.
+   `metadata_store_security_gate.yml` and `release-toolchain.yml`.
    A workflow that is skipped by its path filter never reports, so a required check on it would leave
    unrelated pull requests pending. This bears on any future merge rules.
 7. **Fixed by #220: Dependabot now watches the composite actions.** The `github-actions` entry
@@ -490,4 +512,5 @@ plus unpublished material. The two are kept in step by hand, from the maintainer
 | `tests/test_check_api_contract.py` | The `lint` job no longer running `scripts/check_api_contract.py` or no longer checking out full history (the guard needs the release tags); the guard itself letting a removal pass without a MAJOR bump or an addition without a bump (#263) |
 | `tests/docs/test_ci_ok_and_scheduled_alerts.py` | `ci-ok` not needing every other `ci.yml` job, missing `if: always()`, or passing a `failure`/`cancelled` result; `scheduled-run-alerts.yml` watching a list that differs from the scheduled workflows minus Scorecard, acting on non-scheduled runs, writing beyond `issues` or from more than its job, or pasting an expression into its script; both scripts are run against stubbed inputs |
 | `tests/docs/test_ci_emergency_override_documented.py` | This page losing the "Emergency override of the main ruleset" or "Where releases are built and published" section, or no longer naming `bypass_actors`, `ci-ok` and the sentence about publishing credentials; the mirror synchronization text going missing, or a workflow or action that pushes git refs |
+| `tests/docs/test_dependency_audit_triggers.py` | a `paths:`, branch or type filter on an audit's pull-request trigger; a schedule that is not daily; an audit job or step condition that could skip an audit; a dependency file the audits read that the path rule misses; a pull request whose changed files cannot be listed not failing; `npm-audit-ok` passing a matrix that did not succeed |
 | `tests/docs/test_merge_gate_contract.py` | `ci-ok` renamed, matrixed or reported by a second job; `ci.yml` not starting on every pull request; a `ci.yml` job that can be skipped or can hide a failure; a gate workflow that needs a secret or write token on a dependency update, or runs outside the public repository; an audit job name the release manifest no longer finds; the unit suite no longer running the license or link gate; a missing check-state row or an incomplete path-filter list on this page |

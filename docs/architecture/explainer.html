@@ -3390,8 +3390,8 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     "id": "host",
     "lines": [
      "middleware",
-     "Host must be",
-     "localhost"
+     "Host: loopback",
+     "or listed"
     ],
     "mono": false,
     "style": "card",
@@ -3524,7 +3524,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
      184,
      232
     ],
-    "caption": "Every HTTP request first meets the Host guard: a Host header that is not localhost gets 403 host_not_localhost.",
+    "caption": "Every HTTP request first meets the Host guard: a Host neither loopback nor listed gets 403 host_not_localhost.",
     "color": "rep",
     "detail": "<p>This is the DNS-rebinding defence. It is middleware, so it runs before any dependency, and it does not write an audit record.</p>",
     "edges": [

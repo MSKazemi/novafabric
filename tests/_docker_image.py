@@ -1,4 +1,9 @@
-"""Skip a live-Docker test when the registry will not give us its base image.
+"""Pull a live-Docker test's image before it runs, and skip on a registry rate limit.
+
+Images are pulled lazily, on first use, with bounded retries, so each CI shard pulls only
+what it runs; the last failure prints what docker said. Every ``docker run`` goes through
+:func:`run_docker` and every testcontainer through :func:`started_container`
+(``tests/docs/test_test_docker_calls_pull_first.py``).
 
 GitHub-hosted runners pull anonymously from Docker Hub, which rate-limits per IP
 (``toomanyrequests: You have reached your unauthenticated pull rate limit``). On
@@ -24,34 +29,128 @@ import pytest
 _RATE_LIMIT_SIGNATURES = ("toomanyrequests", "rate limit")
 #: Docker picked a host port that something else took first: transient, worth another try.
 _PORT_RACE_SIGNATURES = ("address already in use", "port is already allocated")
+#: ``docker run`` exits with this when docker failed, not the program in the container.
+_RUN_FAILED = 125
 _START_ATTEMPTS = 3
 _RETRY_PAUSE_S = 1.0
+_PULL_ATTEMPTS = 3
+_PULL_PAUSE_S = 2.0
+#: One try, and all tries together: a hung pull leaves time for another.
+_PULL_TIMEOUT_S = 150.0
+_PULL_BUDGET_S = 300.0
+
+
+#: How much of a failed command's stderr the error message carries.
+_STDERR_TAIL = 4000
+
+
+class DockerCommandError(subprocess.CalledProcessError):
+    """A failed ``docker`` call whose message carries the end of its stderr.
+
+    ``CalledProcessError`` keeps stderr as an attribute but leaves it out of ``str()``, so
+    a failed buildx or registry step showed only "returned non-zero exit status 1".
+    """
+
+    def __str__(self) -> str:
+        tail = (self.stderr or "").strip()[-_STDERR_TAIL:]
+        return f"{super().__str__()}\nstderr:\n{tail}" if tail else super().__str__()
+
+
+def _is_port_race(text: str) -> bool:
+    return any(sig in text.lower() for sig in _PORT_RACE_SIGNATURES)
+
+
+def _lost_the_port(verb: str, res: subprocess.CompletedProcess[str]) -> bool:
+    """Whether a ``run`` or ``start`` failed only because its host port was taken."""
+    failed = res.returncode == _RUN_FAILED if verb == "run" else res.returncode != 0
+    return verb in ("run", "start") and failed and _is_port_race(res.stderr)
+
+
+def run_docker(
+    *args: str, timeout: int, check: bool = True, image: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    """``docker <args>``; a failure that is checked for names docker's stderr.
+
+    ``run`` and ``create`` must say which *image* they use: it is pulled, with retries, first.
+    A ``run`` or ``start`` that loses the race for its host port is tried again.
+    """
+    if args[0] in ("run", "create"):
+        if image is None or image not in args:
+            raise ValueError(f"`docker {args[0]}` needs image=<the image it runs>, to pull it")
+        skip_if_image_rate_limited(image)
+    for attempt in range(1, _START_ATTEMPTS + 1):
+        res = subprocess.run(  # noqa: S603, S607 - fixed argv, no shell
+            ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
+        )
+        if not _lost_the_port(args[0], res) or attempt == _START_ATTEMPTS:
+            break
+        warnings.warn(
+            f"docker {args[0]}: port race, attempt {attempt}: {res.stderr.strip()}", stacklevel=2
+        )
+        _remove_unstarted(args, image, timeout)
+        time.sleep(_RETRY_PAUSE_S * attempt)
+    if check and res.returncode != 0:
+        raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
+    return res
+
+
+def _remove_unstarted(args: tuple[str, ...], image: str | None, timeout: int) -> None:
+    """Remove the container a failed ``run --name`` left, or the next one cannot use the name."""
+    if args[0] != "run" or image is None:
+        return
+    options = args[: args.index(image)]  # what follows the image is the container's command
+    if "--name" in options:
+        name = options[options.index("--name") + 1]
+        subprocess.run(  # noqa: S603, S607 - fixed argv, no shell
+            ["docker", "rm", "-f", name], capture_output=True, timeout=timeout, check=False
+        )
 
 
 @functools.lru_cache(maxsize=None)
 def _image_unavailable_reason(image: str) -> str | None:
-    """None if *image* is local or pullable; else the rate-limit message."""
+    """None if *image* is local or pullable; else the rate-limit message.
+
+    A pull that fails for another reason is tried again, and the last error is warned: the
+    test then fails, or not, by itself.
+    """
     try:
         have = subprocess.run(
             ["docker", "image", "inspect", image], capture_output=True, timeout=30
         )
-        if have.returncode == 0:
-            return None
-        pull = subprocess.run(
-            ["docker", "pull", "--quiet", image], capture_output=True, timeout=300
-        )
     except (OSError, subprocess.TimeoutExpired):
         return None  # let the test itself report what is wrong
-    if pull.returncode == 0:
+    if have.returncode == 0:
         return None
-    text = (pull.stderr + pull.stdout).decode(errors="replace").lower()
-    if any(sig in text for sig in _RATE_LIMIT_SIGNATURES):
-        return f"docker registry rate limit: cannot pull {image}"
+    deadline = time.monotonic() + _PULL_BUDGET_S
+    error = ""
+    for attempt in range(1, _PULL_ATTEMPTS + 1):
+        left = max(1.0, min(_PULL_TIMEOUT_S, deadline - time.monotonic()))
+        try:
+            pull = subprocess.run(
+                ["docker", "pull", "--quiet", image], capture_output=True, timeout=left
+            )
+        except OSError:
+            return None
+        except subprocess.TimeoutExpired:
+            error = f"timed out after {left:.0f} s"
+        else:
+            if pull.returncode == 0:
+                return None
+            error = (pull.stderr + pull.stdout).decode(errors="replace").strip()
+            if any(sig in error.lower() for sig in _RATE_LIMIT_SIGNATURES):
+                # Not retried: every try counts against the limit.
+                return f"docker registry rate limit: cannot pull {image}"
+        if attempt == _PULL_ATTEMPTS or time.monotonic() >= deadline:
+            break
+        time.sleep(_PULL_PAUSE_S * attempt)
+    warnings.warn(
+        f"docker pull {image} failed after {attempt} attempts: {error[-2000:]}", stacklevel=3
+    )
     return None
 
 
 def skip_if_image_rate_limited(image: str) -> None:
-    """Call from a fixture or test after the daemon is known to be reachable."""
+    """Pull *image* before a test runs it; call once the daemon is known to be reachable."""
     reason = _image_unavailable_reason(image)
     if reason is not None:
         pytest.skip(reason)
@@ -135,7 +234,9 @@ def started_container(
     for attempt in range(1, _START_ATTEMPTS + 1):
         container: _C | None = None
         try:
-            container = create()
+            built = create()
+            _pull_before_start(built)
+            container = built
             container.start()
             if ready is not None:
                 ready(container)
@@ -146,7 +247,7 @@ def started_container(
                 _stop_container(what, container)
             if not isinstance(exc, Exception):
                 raise
-            raced = any(sig in str(exc).lower() for sig in _PORT_RACE_SIGNATURES)
+            raced = _is_port_race(str(exc))
             if not raced or attempt == _START_ATTEMPTS:
                 container_start_failed(what, exc, context)
             warnings.warn(f"{what}: port race, attempt {attempt}: {exc}", stacklevel=2)
@@ -156,6 +257,19 @@ def started_container(
         yield container
     finally:
         _stop_container(what, container)
+
+
+def _pull_before_start(container: Any) -> None:
+    """A testcontainer pulls inside ``start()``, once and unexplained; do it here first."""
+    image = getattr(container, "image", None)
+    if not isinstance(image, str):
+        return
+    with contextlib.suppress(ImportError):
+        from testcontainers.core.config import testcontainers_config
+
+        if not testcontainers_config.ryuk_disabled:  # the reaper starts with the first one
+            skip_if_image_rate_limited(testcontainers_config.ryuk_image)
+    skip_if_image_rate_limited(image)
 
 
 def _container_context(container: Any) -> str:

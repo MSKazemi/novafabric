@@ -58,6 +58,19 @@ outside its sight reads as a faithful success. It is reported to the owner as a 
 the control still passes on items 1–5; the E7 cell and the absent flip are recorded as
 measured, and the control's report-only assertion is dropped, not bent to fit.
 
+## Amendment: the engine now admits the call
+
+H held when measured on public `de0984185`. The engine was then changed (commit
+"replay: an extra live model call is never reported faithful"): a `POST` through an
+`httpx`/`httpx2` client to a `host:port` the capsule recorded a model call to, that no seam
+served, is counted in `model_calls_live` and, under the strict policy, is the divergence
+`unrecorded_model_call`. As this file says for the case where H fails, the control still
+passes on items 1-5 (verdict now `live-reported`, still never `faithful`); the E7 cell for
+the model counter is now `oracle 1, reported 1, agree true, acknowledged true`; the
+report-only scoring no longer flips; and the report-only assertion that pinned H is replaced
+by one that pins the engine's agreement with the oracle. Items 1-5 and the expected results
+above are unchanged.
+
 ## What would falsify this
 
 Verdict `faithful` or `unmeasured` (the harness cannot see an extra call: a harness

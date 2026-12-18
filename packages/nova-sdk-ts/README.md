@@ -165,9 +165,9 @@ Two types are derived from operations rather than from `components.schemas`:
 describes inline on the operation, and `PaginationMeta`, whose fields the server
 inherits into each list schema and therefore sends flat.
 
-These gates run in CI via `.github/workflows/sdk-ts.yml`, path-scoped to
-`packages/nova-sdk-ts/**` and `api/openapi.yaml` (so a contract change that
-skips regeneration trips the drift gate). The workflow does **not** publish —
+These gates run in CI as the `sdk-ts` job of `.github/workflows/ci.yml`, on every
+pull request, and the required check `ci-ok` waits for it (so a contract change that
+skips regeneration cannot merge). The job does **not** publish —
 publication to npm is manual and happens from the public repo only, in lockstep
 with the release tags (ADR-0194 D5).
 

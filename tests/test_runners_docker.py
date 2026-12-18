@@ -10,6 +10,7 @@ import os
 import shutil
 import subprocess
 import sys
+import warnings
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
@@ -624,10 +625,21 @@ def _require_live_docker_daemon() -> None:
     if shutil.which("docker") is None:
         pytest.skip("docker CLI not available; skipping live smoke")
     ok, reason = DockerRunner().supports()
-    if not ok:
-        from _docker_image import container_start_failed
+    if ok:
+        return
+    # ``supports()`` gives ``docker info`` 5 s, which a busy runner can miss: try once
+    # more with longer, and keep what docker said.
+    from _docker_image import container_start_failed, run_docker
 
-        container_start_failed("docker CLI probe", reason)
+    try:
+        again = run_docker("info", "--format", "{{.ServerVersion}}", timeout=30, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        stderr = getattr(exc, "stderr", None) or b""
+        container_start_failed("docker CLI probe", f"{reason}; again: {exc} {stderr!r}")
+    if again.returncode != 0:
+        said = again.stderr.strip()
+        container_start_failed("docker CLI probe", f"{reason}; again: exit {again.returncode}: {said}")
+    warnings.warn(f"docker probe passed only on the second try: {reason}", stacklevel=2)
 
 
 @pytest.fixture
@@ -644,12 +656,33 @@ class TestLiveSmokeProbe:
         monkeypatch.setattr(_docker_image, "docker_daemon_answers", lambda: True)
         monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
         monkeypatch.setattr(DockerRunner, "supports", lambda _self: (False, "probe timed out"))
+        retry = subprocess.CompletedProcess([], 1, "", "Cannot connect: socket is busy")
+        monkeypatch.setattr(_docker_image, "run_docker", lambda *a, **k: retry)
         # BaseException, then the exact type: a skip raised here must fail this test,
         # not skip it.
         with pytest.raises(BaseException) as caught:  # noqa: PT011
             _require_live_docker_daemon()
         assert caught.type is pytest.fail.Exception
         assert "probe timed out" in str(caught.value)
+        assert "socket is busy" in str(caught.value)
+
+    def test_a_probe_that_only_missed_its_5_seconds_gets_one_longer_try(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import _docker_image
+
+        seen: list[int] = []
+
+        def answer(*args: str, timeout: int, **kwargs: object) -> subprocess.CompletedProcess:
+            seen.append(timeout)
+            return subprocess.CompletedProcess([], 0, "29.0.0\n", "")
+
+        monkeypatch.setattr(shutil, "which", lambda _name: "/usr/bin/docker")
+        monkeypatch.setattr(DockerRunner, "supports", lambda _self: (False, "probe timed out"))
+        monkeypatch.setattr(_docker_image, "run_docker", answer)
+        with pytest.warns(UserWarning, match="probe timed out"):
+            _require_live_docker_daemon()
+        assert seen == [30]
 
 
 @pytest.mark.usefixtures("live_docker_daemon")

@@ -42,6 +42,8 @@ check tell the user it may notify whatever their event or alert settings point a
   or any command that deletes, rewrites or publishes. A replay in `mocked` mode re-runs the
   agent; a redaction rewrites the capsule and breaks its seal. If the user wants one, say what
   it would change and ask first.
+- Never add `--write` to `nova validate`: with `--schemas` it stores its verdicts in the
+  `tool-calls.jsonl` of an unsealed capsule, which changes the evidence.
 - Never ask the server for, or paste, prompt or response bodies, tool arguments, the command
   line, host names or absolute paths. The server withholds them (`withheld_fields`); do not
   look for them in the capsule files either.

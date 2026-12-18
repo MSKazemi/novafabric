@@ -141,6 +141,9 @@ _READERS = {
 _ALLOWED = {
     ("src/novafabric/spec/validator.py", "load", "_UniqueKeyLoader"),
     ("src/novafabric/support_bundle/_collect.py", "compose", "BoundedSafeLoader"),
+    ("src/novafabric/capsule/_unseal.py", "compose", "BoundedSafeLoader"),
+    # reads parser events only, to count values before anything is built
+    ("src/novafabric/diff/_shape.py", "parse", "BoundedSafeLoader"),
 }
 
 

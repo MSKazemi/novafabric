@@ -28,6 +28,22 @@ _FINGERPRINT_DOMAIN: Final[bytes] = b"novafabric/serve/token-fingerprint/v1\x00"
 #: an audit log and far too few to help reconstruct one.
 FINGERPRINT_HEX_LEN: Final[int] = 12
 
+#: Headers a reverse proxy adds. Their presence means the TCP peer is the proxy, not
+#: the caller, so a loopback peer proves nothing about where the request came from.
+#: Beyond the client-address headers: ``Via`` (Squid, Varnish, RFC 9110 §7.6.3),
+#: ``X-Forwarded-Host``/``-Server`` (Apache ``mod_proxy``), ``X-Forwarded-Proto``/
+#: ``-Port`` (Traefik, Envoy, cloud load balancers). A proxy that adds none of them
+#: (nginx ``proxy_pass`` defaults) is NOT detected.
+PROXY_HEADERS: Final[tuple[str, ...]] = (
+    "forwarded", "x-forwarded-for", "x-real-ip", "via",
+    "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-forwarded-server",
+)
+
+
+def oidc_configured() -> bool:
+    """True when the environment configures OIDC: what ``nova serve`` calls server mode."""
+    return bool(os.environ.get("NOVA_OIDC_ISSUER") or os.environ.get("NOVA_OIDC_CLIENT_ID"))
+
 
 def token_fingerprint(token: str) -> str:
     """Return a stable, non-reversible identifier for *token*.

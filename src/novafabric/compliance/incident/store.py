@@ -32,6 +32,7 @@ from novafabric._sqlite_util import connect_sqlite
 from novafabric.compliance.incident.models import (
     Incident,
     IncidentNotFoundError,
+    IncidentStaleError,
     IncidentStatus,
 )
 
@@ -133,18 +134,59 @@ class IncidentStore:
         return incident
 
     def transition(
-        self, incident_id: str, new_status: IncidentStatus, at: datetime | None = None
+        self,
+        incident_id: str,
+        new_status: IncidentStatus,
+        at: datetime | None = None,
+        *,
+        expected: IncidentStatus | None = None,
+        actor: str | None = None,
     ) -> Incident:
-        """Apply a forward-only lifecycle transition and persist it."""
-        updated = self.get(incident_id).transitioned(new_status, at=at)
-        return self.save(updated)
+        """Apply a forward-only lifecycle transition and persist it.
+
+        The write happens only if the stored record is still the one read here, and, when
+        *expected* is given, only if its status is the one the caller saw. Otherwise
+        :class:`IncidentStaleError` is raised and nothing is written.
+        """
+        current, read = self._read(incident_id)
+        if expected is not None and current.status is not expected:
+            raise IncidentStaleError(
+                f"incident {incident_id} is {current.status.value}, not {expected.value}: "
+                "read it again"
+            )
+        return self._replace(current.transitioned(new_status, at=at, actor=actor), read)
 
     def attach_attestation(
-        self, incident_id: str, ref: str, at: datetime | None = None
+        self,
+        incident_id: str,
+        ref: str,
+        at: datetime | None = None,
+        *,
+        actor: str | None = None,
     ) -> Incident:
         """Attach a ReperformanceAttestation reference (audited event)."""
-        updated = self.get(incident_id).with_attestation(ref, at=at)
-        return self.save(updated)
+        current, read = self._read(incident_id)
+        return self._replace(current.with_attestation(ref, at=at, actor=actor), read)
+
+    def _replace(self, updated: Incident, read: str) -> Incident:
+        """Write *updated* only over the record it was derived from."""
+        conn = self._require_conn()
+        cur = conn.execute(
+            """
+            UPDATE incidents
+            SET title = ?, status = ?, severity = ?, occurred_at = ?,
+                aware_at = ?, raw_json = ?
+            WHERE id = ? AND raw_json = ?
+            """,
+            (*_row_of(updated)[1:], updated.id, read),
+        )
+        if cur.rowcount == 0:
+            conn.rollback()
+            raise IncidentStaleError(
+                f"incident {updated.id} was changed by someone else: read it again"
+            )
+        conn.commit()
+        return updated
 
     # ------------------------------------------------------------------
     # Read
@@ -152,12 +194,16 @@ class IncidentStore:
 
     def get(self, incident_id: str) -> Incident:
         """Return the incident or raise :class:`IncidentNotFoundError`."""
+        return self._read(incident_id)[0]
+
+    def _read(self, incident_id: str) -> tuple[Incident, str]:
+        """The incident and the stored text it was read from."""
         row = self._require_conn().execute(
             "SELECT raw_json FROM incidents WHERE id = ?", (incident_id,)
         ).fetchone()
         if row is None:
             raise IncidentNotFoundError(incident_id)
-        return Incident.model_validate_json(row[0])
+        return Incident.model_validate_json(row[0]), str(row[0])
 
     def list_all(self) -> list[Incident]:
         """All incidents, newest occurrence first."""

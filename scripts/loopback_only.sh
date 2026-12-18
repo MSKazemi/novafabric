@@ -21,7 +21,8 @@ fi
 if unshare --user --map-root-user --net ip link set lo up >/dev/null 2>&1; then
   # shellcheck disable=SC2016
   exec unshare --user --map-root-user --net -- bash -euc \
-    "$prepare"'exec unshare --user --map-user="$1" --map-group="$2" -- "${@:3}"' \
+    "$prepare"'echo "loopback_only: isolated with unshare" >&2
+exec unshare --user --map-user="$1" --map-group="$2" -- "${@:3}"' \
     loopback_only "$uid" "$gid" "$@"
 fi
 # A host that restricts unprivileged user namespaces (GitHub's runners): use sudo to make
@@ -33,5 +34,6 @@ if ! sudo -n unshare --net true >/dev/null 2>&1; then
 fi
 # shellcheck disable=SC2016
 exec sudo -n unshare --net -- bash -euc \
-  "$prepare"'exec setpriv --reuid="$1" --regid="$2" --init-groups -- "${@:3}"' \
+  "$prepare"'echo "loopback_only: isolated with sudo -n unshare" >&2
+exec setpriv --reuid="$1" --regid="$2" --init-groups -- "${@:3}"' \
   loopback_only "$uid" "$gid" "$@"

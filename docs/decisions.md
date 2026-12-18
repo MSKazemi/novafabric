@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**314 decisions recorded** — **297** accepted · **14** proposed · **3** superseded.
+**315 decisions recorded** — **298** accepted · **14** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -347,3 +347,4 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0330` | Helm chart keeps its data volumes on uninstall | accepted | 2026-12-07 |
 | `ADR-0331` | Console frontend stays on Astro + React | proposed | 2026-12-11 |
 | `ADR-0336` | nova assure verdicts: no pass on presence, opt-in --require, integrity check | accepted | 2026-12-12 |
+| `ADR-0338` | Redaction of a sealed capsule: refused unless the seal is removed on the record | accepted | 2026-12-18 |

@@ -265,10 +265,10 @@ def test_02_the_current_ci_only_decision_accepts_the_real_v0_109_0_commit() -> N
 
 
 #: The checks that exist today, with `ci`'s job list as the v0.109.0 commit had it: `ci.yml`
-#: gained `golden-capsule` (#225), `browser-gates` (#421) and `ci-ok` later, and REAL_JOBS
+#: gained `golden-capsule` (#225), `browser-gates` (#421), `sdk-ts` and `ci-ok` later, and REAL_JOBS
 #: records the real run, so the replay drops those jobs from the spec instead of inventing job
 #: records the run never had.
-_JOBS_ADDED_AFTER_V0_109_0 = frozenset({"golden-capsule", "browser-gates", "ci-ok"})
+_JOBS_ADDED_AFTER_V0_109_0 = frozenset({"golden-capsule", "browser-gates", "sdk-ts", "ci-ok"})
 HIST = tuple(
     dataclasses.replace(
         s, required_jobs=tuple(j for j in s.required_jobs if j not in _JOBS_ADDED_AFTER_V0_109_0)

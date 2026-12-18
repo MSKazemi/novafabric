@@ -68,7 +68,9 @@ locally as below:
 - **`golden-capsule`** — builds the wheel, installs it into a clean venv and runs from it
   the EvidenceLab walkthrough (zero-key, then `--profile signed-offline --require-verified`),
   the replay-fidelity oracles in `tests/replay/fidelity`, and one test that mocked replay of
-  a default-level capsule never reports success. It also runs
+  a default-level capsule never reports success. It adds up the replay-fidelity tests' own
+  durations (`scripts/check_corpus_budget.py`): a warning at five minutes, a failure at seven
+  and a half. It also runs
   `tests/test_golden_capsule_compat.py` against the sealed capsule pairs committed under
   `tests/fixtures/golden-capsule/` (`v0.109.0-evidence-lab` was written by the released
   0.109.0 wheel from PyPI): the installed `nova` must still validate, verify offline (pinned
@@ -88,6 +90,9 @@ locally as below:
   against a real `nova serve` (`npm run test:live`).
 - **`integration`** — the testcontainers tier (`uv run pytest tests/integration` with
   Docker available; CI installs with `--all-extras`).
+- **`sdk-ts`** — the TypeScript SDK in `packages/nova-sdk-ts`: type check, vitest, the check that
+  `src/types.gen.ts` still matches `api/openapi.yaml` (`npm run check:drift`), and ESM and CommonJS
+  consumption of the built package.
 - **`ci-ok`** — runs after all of the above, even when one of them failed, and fails unless every
   one of them concluded `success` or `skipped`. It checks out nothing and runs no tests of its own:
   it is the single, stable check name that `main` requires: since 2026-12-06 a ruleset refuses a
@@ -403,9 +408,17 @@ Registry metadata draft. `tests/docs/test_mcp_registry_draft.py` fails until it 
 `pyproject.toml`. Nothing publishes that file; a registry listing is a separate, manual step
 ([checklist](integrations/mcp-registry-checklist.md)).
 
+The pages and metadata files that state the current release move with it too: `README.md`
+(`Beta: vx.y.z.` and the `@software` citation entry), `llms.txt` (two statements),
+`CITATION.cff` (`version`, `date-released`) and `publiccode.yml` (`softwareVersion`,
+`releaseDate`). `tests/docs/test_release_metadata_is_consistent.py` and
+`tests/docs/test_publiccode_yml.py` fail until the versions match.
+
 If the dashboard API changed since the last release, check its contract version too:
-`uv run python scripts/check_api_contract.py` must pass. Anything added needs a MINOR bump of
-`API_CONTRACT_VERSION`, anything removed or changed in meaning a MAJOR one; the steps are in
+`uv run python scripts/check_api_contract.py` must pass. It sees additions and removals only.
+A changed success shape or a removed field is a MAJOR bump of `API_CONTRACT_VERSION`; an addition,
+or a refusal moving from a `200` body to a `4xx` status with a changelog migration note, is a MINOR
+one. Check the second case by reading the release's changelog. The steps are in
 [API reference, "Dashboard API contract version"](api-reference.md#dashboard-api-contract-version).
 The tag you push becomes the baseline the next release is compared with.
 
@@ -417,7 +430,7 @@ Check before tagging: `git cat-file -e HEAD:.github/workflows/release-image.yml`
 
 ```bash
 git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yaml \
-    integrations/mcp-registry/server.json
+    integrations/mcp-registry/server.json README.md llms.txt CITATION.cff publiccode.yml
 git commit -m "chore: release vx.y.z"
 git tag vx.y.z
 git push origin main --tags
@@ -446,6 +459,13 @@ There is no manual step: pushing the tag runs `.github/workflows/release.yml`, w
 creates the GitHub Release from `docs/releases/<tag>.md`. Write that file **before**
 tagging — its first H1 becomes the release title and the rest the body; the tag run
 fails if the file is missing.
+
+The same job attaches the offline browser verifier from the tagged commit:
+`bundle-verifier.html` and `bundle-verifier.html.sha256` (`<hex>  bundle-verifier.html`, checked
+with `sha256sum -c`), never replacing an asset already there. When both are attached already, the job
+fails unless both the attached page and its `.sha256` match the page at the tag. **Planned for v0.114.0**: no release
+carries them yet, and the hash file is not signed
+([browser verifier](browser-verifier/README.md#get-the-page-and-check-it)).
 
 ## 9. After publication: the release check (experimental)
 

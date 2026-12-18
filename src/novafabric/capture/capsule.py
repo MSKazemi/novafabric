@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from novafabric._capsule_fs import open_capsule_file_for_write, replace_capsule_file
 from novafabric.capture._jsonable import json_default, to_jsonable
@@ -11,7 +13,15 @@ from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._tool_scope import mark_nested
 from novafabric.capture.log_level import validate_severity_fields
 
+if TYPE_CHECKING:
+    from novafabric.capture._content_policy import RunContentPolicy
+
 _SEPARATORS = (",", ":")
+
+_log = logging.getLogger(__name__)
+
+#: Distinct omission reasons counted per writer; the reasons are fixed strings.
+_MAX_OMISSION_REASONS = 16
 
 
 def _dumps(record: dict) -> str:  # type: ignore[type-arg]
@@ -41,7 +51,9 @@ class CapsuleWriter:
     never written through. A writer added later inherits this by default.
     """
 
-    def __init__(self, run_id: str, base_dir: Path) -> None:
+    def __init__(
+        self, run_id: str, base_dir: Path, *, content_policy: RunContentPolicy | None = None
+    ) -> None:
         # Guard against an empty/blank run_id: ``base_dir / "" == base_dir`` would
         # write capsule files (model-calls.jsonl, tool-calls.jsonl, …) directly
         # into the capsule store root instead of an isolated ``<run_id>/`` subdir,
@@ -56,6 +68,65 @@ class CapsuleWriter:
         # Set as an in-process capsule is finalised; a late callback writes nothing.
         self._appends_sealed = False
         self._sealed = False
+        # Internal and experimental (capture/_content_policy.py): fixed for the life
+        # of this writer. ``None`` is the legacy policy: records are written as the
+        # hooks built them, and nothing below is imported or run.
+        self._content_policy = (
+            None if content_policy is None or content_policy.is_legacy else content_policy
+        )
+        self._omissions: dict[str, int] = {}
+        self._omissions_lock = CaptureLock()
+
+    @property
+    def content_policy(self) -> RunContentPolicy:
+        """This run's content policy (internal); the legacy policy unless one was given."""
+        if self._content_policy is not None:
+            return self._content_policy
+        from novafabric.capture._content_policy import LEGACY_CONTENT_POLICY
+
+        return LEGACY_CONTENT_POLICY
+
+    def content_omission_counts(self) -> dict[str, int]:
+        """Model-call records whose content was omitted, by fixed reason (a copy).
+
+        Internal accounting, logged at DEBUG; not part of ``capture-health.json``.
+        """
+        with self._omissions_lock:
+            # Only a container is touched: a copy is taken even without the lock.
+            return dict(self._omissions)
+
+    def _project_model_call(self, record: dict) -> dict:  # type: ignore[type-arg]
+        """*record* as this run's content policy allows it to be stored.
+
+        Raises only ``ContentProjectionError`` (a fixed message), which the hook's
+        fail-open guard counts as a dropped record.
+        """
+        from novafabric.capture._content_projection import (
+            REASON_PROJECTION_FAILED,
+            apply_content_policy,
+        )
+
+        assert self._content_policy is not None
+        projected, omitted = apply_content_policy(record, self._content_policy)
+        if omitted is not None:
+            with self._omissions_lock:
+                first = omitted not in self._omissions
+                if not first or len(self._omissions) < _MAX_OMISSION_REASONS:
+                    self._omissions[omitted] = self._omissions.get(omitted, 0) + 1
+            # Internal accounting only: not written to capture-health.json.
+            _log.debug(
+                "capture: model-call content and commitments omitted (%s)",
+                omitted,
+                extra={"nova_event": "capture.content_omitted", "reason": omitted},
+            )
+            if first and omitted == REASON_PROJECTION_FAILED:
+                # Once per run; the count above keeps the rest. No exception text.
+                _log.warning(
+                    "capture: a model-call record could not be projected; its content "
+                    "and commitments were omitted and the workload continues",
+                    extra={"nova_event": "capture.content_projection_failed"},
+                )
+        return projected
 
     def _seal_appends(self) -> None:
         """Take no more records; finalisation may still rewrite whole files."""
@@ -114,6 +185,9 @@ class CapsuleWriter:
         if self._appends_sealed:
             return  # before the media pass below, which writes files of its own
         validate_severity_fields(record)
+        if self._content_policy is not None:
+            # Before every step below: the media pass writes files of its own.
+            record = self._project_model_call(record)
         # ADR-0306 D3: inside a record.tool boundary, mark the record as nested.
         mark_nested(record)
         # ADR-0125: rewrite inline base64 media in the messages to

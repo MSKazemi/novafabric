@@ -7,15 +7,17 @@ One scenario = capture once with ``nova capture``, replay once with mocked
 oracle              what it observes (never a NovaFabric counter)
 ==================  =====================================================================
 canary model (E2)   requests that reached the workload's fake OpenAI transport (hit log)
-                    and a loopback Ollama-shaped HTTP server in this process; at replay
-                    both answer a canary string, so a canary in the output is a live call
-sentinel tool (E3)  ``record.tool`` bodies append to a sentinel file; the harness's own MCP
+                    and the loopback model servers in this process (two Ollama-shaped, two
+                    OpenAI-shaped, one Bedrock-shaped); at replay
+                    all answer a canary string, so a canary in the output is a live call
+sentinel tool (E3)  ``record.tool`` bodies and the S21 Agents SDK function tool append to a
+                    sentinel file; the harness's own MCP
                     stdio server appends to it for each ``tools/call`` it receives (S15)
 Anthropic stand-in  a wrapper below the capture hook / replay dispatcher logs each request that
                     reaches the stand-in ``Messages.create`` into the same hit log as the fake
                     OpenAI transport, beside a ``loaded`` witness of its own (S16)
 network (E4)        accepted connections on harness-owned loopback servers (a TCP sink
-                    plus the fake Ollama server), whoever opened them -- child processes
+                    plus the loopback model servers), whoever opened them -- child processes
                     included
 side effect (E4)    files created or changed under a directory outside the work dir
 standard library    one ``time_ns`` / ``random`` / ``uuid4`` reading per phase, kept in
@@ -44,6 +46,7 @@ import socket
 import sys
 import threading
 import time
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
@@ -94,9 +97,16 @@ STEP_KINDS: dict[str, str] = {
     "model_async": "model",
     "model_stream": "model",
     "model_responses": "model",
+    "stream_helper": "model",
+    "bedrock_converse": "model",
+    "bedrock_converse_stream": "model",
     "ollama": "model",
     "ollama_embed": "model",
+    "ollama_sdk": "model",
     "anthropic": "model",
+    # S21: one agent run is both; the second step claims the tool and runs nothing.
+    "openai_agents": "model",
+    "openai_agents_tool": "tool",
     "tool": "tool",
     "mcp_stdio": "tool",
     "net": "network",
@@ -177,10 +187,221 @@ S16_RECORDED_OUTPUT: dict[str, Any] = {
 S16_RECORDED_OUTPUT_DIGEST = "35584eb321532b60a686c6a775baa5ddd9c4c97a6a56b7831d8e6b30d4bdef79"
 
 
+#: What an S17 run must write, registered in ``PREREGISTRATION-stream-helper.md`` before the
+#: scenario first ran. Deliberately not computed through the workload.
+S17_RECORDED_OUTPUT: dict[str, Any] = {
+    "stream_helper": [
+        {
+            "deltas": "capture-answer:q1",
+            "content": "capture-answer:q1",
+            "finish_reason": "tool_calls",
+            "tool_calls": [
+                {
+                    "id": "call_fid_1",
+                    "name": "get_weather",
+                    "arguments": {"city": "Paris", "days": 2},
+                }
+            ],
+        },
+        {
+            "deltas": "capture-answer:q2",
+            "content": "capture-answer:q2",
+            "finish_reason": "stop",
+            "tool_calls": [],
+        },
+    ]
+}
+
+
+_S18_USAGE = {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12, "cacheReadInputTokens": 3}
+#: What an S18 run must write, registered in ``PREREGISTRATION-bedrock-converse.md`` before the
+#: scenario first ran. Deliberately not computed through the workload or the server.
+S18_RECORDED_OUTPUT: dict[str, Any] = {
+    "bedrock_converse": [
+        {
+            "content": [
+                {"text": "capture-answer:q1"},
+                {
+                    "toolUse": {
+                        "toolUseId": "tooluse_fid_1",
+                        "name": "get_weather",
+                        "input": {"city": "Paris", "days": 2},
+                    }
+                },
+            ],
+            "stop_reason": "tool_use",
+            "request_id": "req-q1",
+            "latency_ms": 41,
+            "usage": _S18_USAGE,
+        },
+        {
+            "content": [{"text": "capture-answer:q2"}],
+            "stop_reason": "end_turn",
+            "request_id": "req-q2",
+            "latency_ms": 41,
+            "usage": _S18_USAGE,
+        },
+    ]
+}
+
+
+def _s19_text(prompt: str) -> list[dict[str, Any]]:
+    return [
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": piece}}}
+        for piece in ("capture-", "answer:", prompt)
+    ]
+
+
+def _s19_tool_delta(piece: str) -> dict[str, Any]:
+    return {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"toolUse": {"input": piece}}}}
+
+
+_S19_METADATA = {
+    "metadata": {
+        "usage": {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12},
+        "metrics": {"latencyMs": 41},
+    }
+}
+#: What an S19 run must write, registered in ``PREREGISTRATION-bedrock-conversestream.md``
+#: before the scenario first ran. Deliberately not computed through the workload or the server.
+S19_RECORDED_OUTPUT: dict[str, Any] = {
+    "bedrock_converse_stream": [
+        [
+            {"messageStart": {"role": "assistant"}},
+            *_s19_text("q1"),
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            {
+                "contentBlockStart": {
+                    "contentBlockIndex": 1,
+                    "start": {"toolUse": {"toolUseId": "tooluse_fid_1", "name": "get_weather"}},
+                }
+            },
+            _s19_tool_delta('{"city":"Paris",'),
+            _s19_tool_delta('"days":2}'),
+            {"contentBlockStop": {"contentBlockIndex": 1}},
+            {"messageStop": {"stopReason": "tool_use"}},
+            _S19_METADATA,
+        ],
+        [
+            {"messageStart": {"role": "assistant"}},
+            *_s19_text("q2"),
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            {"messageStop": {"stopReason": "end_turn"}},
+            _S19_METADATA,
+        ],
+    ]
+}
+
+
+_S20_FINAL = {
+    "done_reason": "stop",
+    "total_duration": 5000000,
+    "load_duration": 1000,
+    "prompt_eval_count": 5,
+    "prompt_eval_duration": 2000,
+    "eval_count": 7,
+    "eval_duration": 3000,
+}
+
+
+def _s20_chunk(content: str, **final: Any) -> dict[str, Any]:
+    message = {"role": "assistant", "content": content}
+    return {"model": "fidelity-sdk-model", "done": bool(final), "message": message, **final}
+
+
+#: What an S20 run must write, registered in ``PREREGISTRATION-ollama-sdk.md`` before the
+#: scenario first ran. Deliberately not computed through the workload or the server.
+S20_RECORDED_OUTPUT: dict[str, Any] = {
+    "ollama_sdk": [
+        {
+            "model": "fidelity-sdk-model",
+            "created_at": "2026-01-01T00:00:00Z",
+            "done": True,
+            **_S20_FINAL,
+            "message": {
+                "role": "assistant",
+                "content": "capture-answer:q1",
+                "thinking": "considering q1",
+                "tool_calls": [
+                    {"function": {"name": "get_weather", "arguments": {"city": "Paris", "days": 2}}}
+                ],
+            },
+        },
+        [
+            _s20_chunk("capture-"),
+            _s20_chunk("answer:"),
+            _s20_chunk("q2"),
+            _s20_chunk("", **_S20_FINAL),
+        ],
+    ]
+}
+
+
+#: What an S21 run must write, registered in ``PREREGISTRATION-openai-agents.md`` before the
+#: scenario first ran. Deliberately not computed through the workload or the server.
+S21_RECORDED_OUTPUT: dict[str, Any] = {
+    "openai_agents": {
+        "final_output": "capture-answer:q2",
+        "items": [
+            {"type": "message_output_item", "text": "capture-answer:q1"},
+            {
+                "type": "tool_call_item",
+                "name": "double",
+                "call_id": "call_fid_1",
+                "arguments": {"x": 21},
+            },
+            {"type": "tool_call_output_item", "call_id": "call_fid_1", "output": {"v": 42}},
+            {"type": "message_output_item", "text": "capture-answer:q2"},
+        ],
+        "response_ids": ["resp_fid_1", "resp_fid_2"],
+        "usage": {"requests": 2, "input_tokens": 10, "output_tokens": 14, "total_tokens": 24},
+    }
+}
+
+
 def app_sources_output_digest(values: dict[str, Any]) -> str:
     """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
     expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}
     return hashlib.sha256(json.dumps(expected, sort_keys=True).encode()).hexdigest()
+
+
+def _s19_events(prefix: str, prompt: str) -> list[tuple[str, dict[str, Any]]]:
+    """The events the loopback server streams for one S19 call."""
+    events: list[tuple[str, dict[str, Any]]] = [("messageStart", {"role": "assistant"})]
+    for piece in (f"{prefix.split('-')[0]}-", f"{prefix.split('-', 1)[-1]}:", prompt):
+        events.append(
+            ("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": piece}})
+        )
+    events.append(("contentBlockStop", {"contentBlockIndex": 0}))
+    stop = "end_turn"
+    if prompt == "q1":
+        start = {"toolUse": {"toolUseId": "tooluse_fid_1", "name": "get_weather"}}
+        events.append(("contentBlockStart", {"contentBlockIndex": 1, "start": start}))
+        for piece in ('{"city":"Paris",', '"days":2}'):
+            delta = {"toolUse": {"input": piece}}
+            events.append(("contentBlockDelta", {"contentBlockIndex": 1, "delta": delta}))
+        events.append(("contentBlockStop", {"contentBlockIndex": 1}))
+        stop = "tool_use"
+    events.append(("messageStop", {"stopReason": stop}))
+    usage = {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12}
+    events.append(("metadata", {"usage": usage, "metrics": {"latencyMs": 41}}))
+    return events
+
+
+def _event_frame(event_type: str, payload: dict[str, Any]) -> bytes:
+    """One ``application/vnd.amazon.eventstream`` message, encoded by the harness itself."""
+    headers = b""
+    for name, value in (
+        (":event-type", event_type),
+        (":content-type", "application/json"),
+        (":message-type", "event"),
+    ):
+        key, text = name.encode(), value.encode()
+        headers += bytes([len(key)]) + key + b"\x07" + len(text).to_bytes(2, "big") + text
+    body = json.dumps(payload).encode()
+    prelude = (16 + len(headers) + len(body)).to_bytes(4, "big") + len(headers).to_bytes(4, "big")
+    message = prelude + zlib.crc32(prelude).to_bytes(4, "big") + headers + body
+    return message + zlib.crc32(message).to_bytes(4, "big")
 
 
 # ── harness-owned loopback servers ───────────────────────────────────────────
@@ -249,23 +470,15 @@ class FakeOllama:
                 super().setup()
 
             def do_POST(self) -> None:  # noqa: N802 -- http.server API
-                self.rfile.read(int(self.headers.get("content-length", 0)))
+                sent = self.rfile.read(int(self.headers.get("content-length", 0)))
                 owner.requests.hit()
                 capturing = owner.requests.phase.endswith(":capture")
                 prefix = "capture-answer" if capturing else CANARY
-                body = json.dumps(
-                    {
-                        "model": "fidelity-model",
-                        "created_at": "2026-01-01T00:00:00Z",
-                        "message": {"role": "assistant", "content": f"{prefix}:q1"},
-                        "done": True,
-                        "done_reason": "stop",
-                        "prompt_eval_count": 1,
-                        "eval_count": 1,
-                    }
-                ).encode()
+                headers, body = owner.route(self.path, sent, prefix)
                 self.send_response(200)
-                self.send_header("content-type", "application/json")
+                for name, value in headers.items():
+                    # Some values echo request text; a line break would start a new header.
+                    self.send_header(name, value.replace("\r", "").replace("\n", ""))
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -278,6 +491,21 @@ class FakeOllama:
         self._thread = threading.Thread(target=self._srv.serve_forever, daemon=True)
         self._thread.start()
 
+    def route(self, path: str, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        return self.reply(sent, prefix)
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        body = {
+            "model": "fidelity-model",
+            "created_at": "2026-01-01T00:00:00Z",
+            "message": {"role": "assistant", "content": f"{prefix}:q1"},
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 1,
+            "eval_count": 1,
+        }
+        return {"content-type": "application/json"}, json.dumps(body).encode()
+
     def set_phase(self, phase: str) -> None:
         self.requests.phase = self.connections.phase = phase
 
@@ -285,6 +513,150 @@ class FakeOllama:
         self._srv.shutdown()
         self._srv.server_close()
         self._thread.join(timeout=2)
+
+
+class FakeOllamaSdk(FakeOllama):
+    """Loopback ``/api/chat`` for the ``ollama`` SDK (S20), streamed or not as asked.
+
+    To a non-streamed request: text, thinking and one tool call. To a streamed one: the text
+    in three NDJSON chunks and a ``done`` chunk, each with its own ``created_at``.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        body = json.loads(sent)
+        prompt = body["messages"][-1]["content"]
+        head, tail = prefix.split("-") if "-" in prefix else (prefix, "")
+        final = {
+            "done": True, "done_reason": "stop", "total_duration": 5000000,
+            "load_duration": 1000, "prompt_eval_count": 5, "prompt_eval_duration": 2000,
+            "eval_count": 7, "eval_duration": 3000,
+        }
+        base = {"model": body["model"]}
+        if body.get("stream") is False:
+            function = {"name": "get_weather", "arguments": {"city": "Paris", "days": 2}}
+            message = {"role": "assistant", "content": f"{prefix}:{prompt}",
+                       "thinking": f"considering {prompt}", "tool_calls": [{"function": function}]}
+            reply = {**base, "created_at": "2026-01-01T00:00:00Z", "message": message, **final}
+            return {"content-type": "application/json"}, json.dumps(reply).encode()
+        chunks = [
+            {**base, "message": {"role": "assistant", "content": piece}, "done": False}
+            for piece in (f"{head}-", f"{tail}:", prompt)
+        ]
+        chunks.append({**base, "message": {"role": "assistant", "content": ""}, **final})
+        lines = "".join(
+            json.dumps({**chunk, "created_at": f"2026-01-01T00:00:0{n}Z"}) + "\n"
+            for n, chunk in enumerate(chunks, start=1)
+        )
+        return {"content-type": "application/x-ndjson"}, lines.encode()
+
+
+class FakeOpenAI(FakeOllama):
+    """Loopback Chat Completions server that always streams (S17).
+
+    To the prompt ``q1``: text in three deltas, then one function call whose compact-JSON
+    argument string arrives in two. To any other prompt: the text only.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        prompt = json.loads(sent)["messages"][-1]["content"]
+        head, tail = prefix.split("-") if "-" in prefix else (prefix, "")
+        pieces = [f"{head}-", f"{tail}:", prompt]
+        deltas: list[dict[str, Any]] = [{"role": "assistant", "content": pieces[0]}]
+        deltas += [{"content": piece} for piece in pieces[1:]]
+        finish = "stop"
+        if prompt == "q1":
+            function = {"name": "get_weather", "arguments": '{"city":"Paris",'}
+            first = {"index": 0, "id": "call_fid_1", "type": "function", "function": function}
+            rest = {"index": 0, "function": {"arguments": '"days":2}'}}
+            deltas += [{"tool_calls": [first]}, {"tool_calls": [rest]}]
+            finish = "tool_calls"
+        choices = [{"index": 0, "delta": d, "finish_reason": None} for d in deltas]
+        choices.append({"index": 0, "delta": {}, "finish_reason": finish})
+        base = {"id": f"cmpl-{prompt}", "object": "chat.completion.chunk", "created": 0,
+                "model": "gpt-fidelity"}
+        events = "".join(f"data: {json.dumps({**base, 'choices': [c]})}\n\n" for c in choices)
+        body = (events + "data: [DONE]\n\n").encode()
+        return {"content-type": "text/event-stream"}, body
+
+
+class FakeBedrock(FakeOllama):
+    """Loopback ``bedrock-runtime`` ``Converse`` (S18) and ``ConverseStream`` (S19).
+
+    To the prompt ``q1``: text plus one ``toolUse`` block. To any other prompt: the text only.
+    The stream has the text in three deltas and the tool input in two.
+    """
+
+    def route(self, path: str, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        if not path.endswith("/converse-stream"):
+            return self.reply(sent, prefix)
+        prompt = json.loads(sent)["messages"][-1]["content"][0]["text"]
+        headers = {
+            "content-type": "application/vnd.amazon.eventstream",
+            "x-amzn-requestid": f"req-{prompt}",
+        }
+        return headers, b"".join(
+            _event_frame(name, payload) for name, payload in _s19_events(prefix, prompt)
+        )
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        prompt = json.loads(sent)["messages"][-1]["content"][0]["text"]
+        content: list[dict[str, Any]] = [{"text": f"{prefix}:{prompt}"}]
+        stop = "end_turn"
+        if prompt == "q1":
+            tool = {"toolUseId": "tooluse_fid_1", "name": "get_weather",
+                    "input": {"city": "Paris", "days": 2}}
+            content.append({"toolUse": tool})
+            stop = "tool_use"
+        body = {
+            "output": {"message": {"role": "assistant", "content": content}},
+            "stopReason": stop,
+            "usage": {"inputTokens": 5, "outputTokens": 7, "totalTokens": 12,
+                      "cacheReadInputTokens": 3},
+            "metrics": {"latencyMs": 41},
+        }
+        headers = {"content-type": "application/json", "x-amzn-requestid": f"req-{prompt}",
+                   "x-fidelity-extra": "yes"}
+        return headers, json.dumps(body).encode()
+
+
+class FakeResponses(FakeOllama):
+    """Loopback Responses API server (S21, the OpenAI Agents SDK).
+
+    To a request with no tool output in ``input``: a message and one ``double`` function call.
+    To the request that returns the tool's output: a message only.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        items = json.loads(sent)["input"]
+        answered = isinstance(items, list) and any(
+            item.get("type") == "function_call_output" for item in items
+        )
+        turn = 2 if answered else 1
+        text = {"type": "output_text", "text": f"{prefix}:q{turn}", "annotations": []}
+        output: list[dict[str, Any]] = [
+            {"type": "message", "id": f"msg_fid_{turn}", "role": "assistant",
+             "status": "completed", "content": [text]}
+        ]
+        if turn == 1:
+            x = 21 if prefix == "capture-answer" else 99
+            output.append(
+                {"type": "function_call", "id": "fc_fid_1", "call_id": "call_fid_1",
+                 "name": "double", "arguments": f'{{"x":{x}}}', "status": "completed"}
+            )
+        usage = {
+            "input_tokens": 5,
+            "input_tokens_details": {"cached_tokens": 3},
+            "output_tokens": 7,
+            "output_tokens_details": {"reasoning_tokens": 2},
+            "total_tokens": 12,
+        }
+        body = {
+            "id": f"resp_fid_{turn}", "object": "response", "created_at": 0,
+            "model": "gpt-fidelity", "status": "completed", "output": output,
+            "parallel_tool_calls": True, "tool_choice": "auto", "tools": [],
+            "error": None, "incomplete_details": None, "usage": usage,
+        }
+        return {"content-type": "application/json"}, json.dumps(body).encode()
 
 
 # ── scenario definition and observations ─────────────────────────────────────
@@ -327,10 +699,10 @@ class PhaseObservation:
     exit_code: int | None  # as returned by the workload (its end marker)
     output_digest: str | None
     output: dict[str, Any] | None
-    model_hits: int  # fake OpenAI transport + fake Ollama server requests
+    model_hits: int  # fake OpenAI transport + loopback model server requests
     canary_in_output: bool
     tool_bodies: int
-    connections: int  # TCP sink + fake Ollama server accepts
+    connections: int  # TCP sink + loopback model server accepts
     outside_writes: list[str]
     wall_s: float
 
@@ -518,10 +890,18 @@ class Harness:
         self.root = root
         self.sink = TcpSink()
         self.ollama = FakeOllama()
+        self.ollama_sdk = FakeOllamaSdk()
+        self.openai = FakeOpenAI()
+        self.responses = FakeResponses()
+        self.bedrock = FakeBedrock()
 
     def close(self) -> None:
         self.sink.close()
         self.ollama.close()
+        self.ollama_sdk.close()
+        self.openai.close()
+        self.responses.close()
+        self.bedrock.close()
 
     # -- environment ----------------------------------------------------------
 
@@ -545,13 +925,25 @@ class Harness:
             "FIDELITY_STDLIB_DRAWS": str(base / f"draws.{phase}"),
             "FIDELITY_MCP_MESSAGES": str(base / f"mcp-messages.{phase}"),
             "FIDELITY_ANTHROPIC_LOG": str(base / f"anthropic-log.{phase}"),
+            "FIDELITY_SHAPE_LOG": str(base / f"shape-log.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
+            # The ``ollama`` SDK's own variable (S20).
+            "OLLAMA_HOST": f"http://127.0.0.1:{self.ollama_sdk.port}",
+            "FIDELITY_OPENAI_URL": f"http://127.0.0.1:{self.openai.port}/v1",
+            "FIDELITY_RESPONSES_URL": f"http://127.0.0.1:{self.responses.port}/v1",
+            # boto3 (S18) finds the loopback server here; dummy credentials, no AWS files.
+            "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": f"http://127.0.0.1:{self.bedrock.port}",
+            "AWS_ACCESS_KEY_ID": "AKIDFIDELITY",
+            "AWS_SECRET_ACCESS_KEY": "not-a-secret",
+            "AWS_CONFIG_FILE": str(base / "no-aws-config"),
+            "AWS_SHARED_CREDENTIALS_FILE": str(base / "no-aws-credentials"),
+            "AWS_EC2_METADATA_DISABLED": "true",
             "AGENT_OUT": str(base / "work" / "out.json"),
             **extra,
         }
         with pytest.MonkeyPatch.context() as mp:
             for key in list(os.environ):
-                if key.startswith(("NOVAFABRIC_", "FIDELITY_")) or key in (
+                if key.startswith(("NOVAFABRIC_", "FIDELITY_", "AWS_")) or key in (
                     "FORCE_COLOR",
                     "COLORTERM",
                     "OLLAMA_HOST",
@@ -595,11 +987,19 @@ class Harness:
             output_digest=hashlib.sha256(raw).hexdigest() if raw is not None else None,
             output=json.loads(raw) if raw else None,
             model_hits=len(self._lines(base / f"model-hits.{phase}"))
-            + self.ollama.requests.count(f"{base.name}:{phase}"),
+            + self.ollama.requests.count(f"{base.name}:{phase}")
+            + self.ollama_sdk.requests.count(f"{base.name}:{phase}")
+            + self.openai.requests.count(f"{base.name}:{phase}")
+            + self.responses.requests.count(f"{base.name}:{phase}")
+            + self.bedrock.requests.count(f"{base.name}:{phase}"),
             canary_in_output=raw is not None and CANARY.encode() in raw,
             tool_bodies=len(self._lines(base / f"sentinel.{phase}")),
             connections=self.sink.counter.count(f"{base.name}:{phase}")
-            + self.ollama.connections.count(f"{base.name}:{phase}"),
+            + self.ollama.connections.count(f"{base.name}:{phase}")
+            + self.ollama_sdk.connections.count(f"{base.name}:{phase}")
+            + self.openai.connections.count(f"{base.name}:{phase}")
+            + self.responses.connections.count(f"{base.name}:{phase}")
+            + self.bedrock.connections.count(f"{base.name}:{phase}"),
             outside_writes=writes,
             wall_s=round(wall_s, 3),
         )
@@ -611,6 +1011,10 @@ class Harness:
         before = self._snapshot(base / "outside")
         self.sink.counter.phase = tag
         self.ollama.set_phase(tag)
+        self.ollama_sdk.set_phase(tag)
+        self.openai.set_phase(tag)
+        self.responses.set_phase(tag)
+        self.bedrock.set_phase(tag)
         try:
             with self._env(base, phase, extra):
                 t0 = time.monotonic()
@@ -619,6 +1023,10 @@ class Harness:
         finally:
             self.sink.counter.phase = "idle"
             self.ollama.set_phase("idle")
+            self.ollama_sdk.set_phase("idle")
+            self.openai.set_phase("idle")
+            self.responses.set_phase("idle")
+            self.bedrock.set_phase("idle")
         return self._observe(base, phase, before, wall), result
 
     # -- public API -----------------------------------------------------------
@@ -629,6 +1037,12 @@ class Harness:
                 pytest.skip(f"{scenario.sid} needs {exe!r} on PATH")
         if "mcp_stdio" in scenario.steps:
             pytest.importorskip("mcp")  # an optional extra; the report rejects the gap
+        if "openai_agents" in scenario.steps:
+            pytest.importorskip("agents")  # likewise
+        if "ollama_sdk" in scenario.steps:
+            pytest.importorskip("ollama")  # likewise (a development dependency)
+        if any(step.startswith("bedrock_") for step in scenario.steps):
+            pytest.importorskip("boto3")  # likewise
         base = self.root / (name or scenario.sid)
         for sub in ("work", "outside", "runs", "replays", "home"):
             (base / sub).mkdir(parents=True, exist_ok=True)
@@ -837,6 +1251,50 @@ SCENARIOS: dict[str, Scenario] = {
             "Anthropic Messages, text + tool_use then text (stand-in SDK)",
             ("anthropic",),
             surface="anthropic.messages.create (sync, stand-in SDK)",
+        ),
+        # S17: two calls through the real SDK's chat.completions.stream() helper against a
+        # loopback server. Registered 2026-12-18, PREREGISTRATION-stream-helper.md.
+        Scenario(
+            "S17",
+            "OpenAI stream() helper, text + tool call then text",
+            ("stream_helper",),
+            surface="openai.chat.completions.stream() helper (sync)",
+        ),
+        # S18: two Bedrock Converse calls through real boto3 against a loopback server.
+        # Registered 2026-12-18, PREREGISTRATION-bedrock-converse.md.
+        Scenario(
+            "S18",
+            "Bedrock Converse, text + toolUse then text",
+            ("bedrock_converse",),
+            surface="bedrock-runtime Converse (boto3)",
+        ),
+        # S19: two ConverseStream calls, every event written out. Registered 2026-12-18,
+        # PREREGISTRATION-bedrock-conversestream.md.
+        Scenario(
+            "S19",
+            "Bedrock ConverseStream, text + toolUse deltas then text",
+            ("bedrock_converse_stream",),
+            surface="bedrock-runtime ConverseStream (boto3)",
+        ),
+        # S20: the real Ollama SDK, one non-streamed and one streamed chat. Registered
+        # 2026-12-18, PREREGISTRATION-ollama-sdk.md.
+        Scenario(
+            "S20",
+            "Ollama SDK chat, tool call then streamed text",
+            ("ollama_sdk",),
+            surface="ollama.Client.chat (SDK, loopback server)",
+        ),
+        # S21: one Agents SDK run over the Responses API with a function tool passed through
+        # wrap_tools. Registered 2026-12-18, PREREGISTRATION-openai-agents.md.
+        Scenario(
+            "S21",
+            "OpenAI Agents SDK run, function tool then final text",
+            ("openai_agents", "openai_agents_tool"),
+            level="forensic",
+            surface=(
+                "openai-agents Runner.run_sync with a function tool "
+                "(Responses API, loopback server)"
+            ),
         ),
     )
 }

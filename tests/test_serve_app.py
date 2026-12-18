@@ -586,7 +586,7 @@ def test_diff_returns_200_with_model_dump(
             return {"run_a_id": _FIXTURE_RUN_ID, "diffs": []}
 
     class _FakeEngine:
-        def compare(self, cdir_a: object, cdir_b: object) -> _FakeReport:
+        def compare(self, cdir_a: object, cdir_b: object, **_: object) -> _FakeReport:
             return _FakeReport()
 
     monkeypatch.setattr(diff_engine_mod, "DiffEngine", _FakeEngine)
@@ -1202,7 +1202,7 @@ def test_diff_endpoint_exposes_summary_and_has_changes(
     from novafabric.diff._report import DiffReport
 
     class _FakeEngine:
-        def compare(self, cdir_a: object, cdir_b: object) -> DiffReport:
+        def compare(self, cdir_a: object, cdir_b: object, **_: object) -> DiffReport:
             return DiffReport(
                 run_a_id=_FIXTURE_RUN_ID,
                 run_b_id=_FIXTURE_RUN_ID,
@@ -1235,7 +1235,7 @@ def test_diff_endpoint_surfaces_skipped_malformed_lines(
     from novafabric.diff._report import DiffReport
 
     class _FakeEngine:
-        def compare(self, cdir_a: object, cdir_b: object) -> DiffReport:
+        def compare(self, cdir_a: object, cdir_b: object, **_: object) -> DiffReport:
             report = DiffReport(run_a_id=_FIXTURE_RUN_ID, run_b_id=_FIXTURE_RUN_ID)
             report.skipped_malformed_lines["b"]["tool_calls"] = 3
             return report

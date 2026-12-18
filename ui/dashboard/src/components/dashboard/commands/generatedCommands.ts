@@ -2873,7 +2873,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "track",
         "label": "--track",
         "type": "text",
-        "hint": "Migration track: 'metadata' (MetadataStore tier, default — unchanged behavior) or 'registry' (the registry/server DB the server lifespan opens and `nova backup --profile pg` dumps; ADR-0211 D5).",
+        "hint": "Migration track: 'metadata' (MetadataStore tier, default — unchanged behavior) or 'registry' (the registry/server DB the server lifespan opens and `nova backup create --profile pg` dumps; ADR-0211 D5).",
         "flag": "--track",
         "defaultValue": "metadata"
       }
@@ -5944,6 +5944,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Permit export when redaction-proof.json contains unsafe_skips entries.",
         "flag": "--allow-unsafe-skips"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule, or one whose .seal was deleted, still exports. A seal that fails verification is always refused. This does not make `nova verify` check the seal inside the bundle.",
+        "flag": "--require-seal"
       },
       {
         "key": "timestamp",
@@ -13520,6 +13527,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Private key (PEM) for --tls-cert; must be chmod 600. Also NOVA_TLS_KEY_PATH.",
         "flag": "--tls-key"
+      },
+      {
+        "key": "max-diff-calls",
+        "label": "--max-diff-calls",
+        "type": "number",
+        "hint": "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a loopback bind, 100000 on a shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+        "flag": "--max-diff-calls"
+      },
+      {
+        "key": "max-diff-bytes",
+        "label": "--max-diff-bytes",
+        "type": "number",
+        "hint": "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files; a larger one is refused with 413. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a loopback bind, 60000000 on a shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+        "flag": "--max-diff-bytes"
       }
     ],
     "docsPath": "/docs/cli-reference/",

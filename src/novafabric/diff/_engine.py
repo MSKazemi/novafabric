@@ -4,8 +4,12 @@ import hashlib
 import json
 import os
 import stat
+import sys
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Literal
 
 import yaml
 
@@ -15,6 +19,13 @@ from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
 from novafabric.diff._report import DiffReport
+from novafabric.diff._shape import (
+    YAML_VALUE_WEIGHT,
+    TooDeepError,
+    TooManyValuesError,
+    scan_json_line,
+    scan_yaml,
+)
 from novafabric.diff._wire import is_generic_wire, wire_request_view, wire_response_view
 
 
@@ -55,7 +66,212 @@ def _placeholders(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
     return out
 
 
-def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
+#: The record files a comparison parses, and so what its read limits count.
+_CALL_FILES = ("model-calls.jsonl", "tool-calls.jsonl")
+_READ_CHUNK = 1 << 20
+
+
+@dataclass(frozen=True)
+class ReadLimits:
+    """The most one comparison may read and parse of two runs."""
+
+    #: Lines of ``model-calls.jsonl`` and ``tool-calls.jsonl`` that hold something.
+    max_records: int = sys.maxsize
+    #: Bytes of those files.
+    max_bytes: int = sys.maxsize
+    #: Values parsed from those files and the two manifests (:mod:`._shape`).
+    max_values: int = sys.maxsize
+    #: Levels of nesting in any of them.
+    max_depth: int = sys.maxsize
+    #: Bytes of each ``capsule.yaml`` and ``env.lock``.
+    max_manifest_bytes: int = sys.maxsize
+
+
+Measure = Literal["records", "bytes", "values", "depth", "manifest_bytes"]
+
+
+class ComparisonTooLargeError(Exception):
+    """What two runs hold exceeds a :class:`ReadLimits`."""
+
+    def __init__(
+        self, measure: Measure, limit: int, found: int | None = None, file: str | None = None
+    ) -> None:
+        super().__init__(f"the comparison exceeds the {measure} limit of {limit}")
+        self.measure = measure
+        self.limit = limit
+        #: The size of the two runs, when it was established before reading stopped.
+        self.found = found
+        #: The manifest file, for ``manifest_bytes``.
+        self.file = file
+
+
+@contextmanager
+def _call_file(capsule: Path, name: str) -> Iterator[BinaryIO | None]:
+    """A record file opened without following a link; ``None`` when it is absent.
+
+    Raises:
+        CapsuleFileError: the file exists but cannot be read.
+    """
+    path = capsule / name
+    try:
+        handle = open_capsule_file(capsule, name, operation="nova diff")
+    except FileNotFoundError:
+        yield None
+        return
+    except CapsuleEntryError as exc:
+        raise CapsuleFileError(path, f"cannot be read ({exc}); a link is never followed") from exc
+    except OSError as exc:
+        raise _unreadable(path, exc) from exc
+    with handle:
+        try:
+            yield handle
+        except OSError as exc:
+            raise _unreadable(path, exc) from exc
+
+
+def call_record_bytes(capsule: Path) -> int:
+    """The size of the capsule's record files as they stand."""
+    total = 0
+    for name in _CALL_FILES:
+        with _call_file(capsule, name) as handle:
+            if handle is not None:
+                total += os.fstat(handle.fileno()).st_size
+    return total
+
+
+def count_call_records(capsule: Path, *, max_bytes: int | None = None) -> int:
+    """Lines of the capsule's record files that hold something, without parsing them.
+
+    Read a piece at a time, so that neither a large file nor one endless line is
+    held in memory.
+
+    Raises:
+        ComparisonTooLargeError: more than *max_bytes* were there to read.
+        CapsuleFileError: a record file exists but cannot be read.
+    """
+    count = read = 0
+    for name in _CALL_FILES:
+        with _call_file(capsule, name) as handle:
+            if handle is None:
+                continue
+            holds_something = False
+            while chunk := handle.read(_READ_CHUNK):
+                read += len(chunk)
+                if max_bytes is not None and read > max_bytes:
+                    raise ComparisonTooLargeError("bytes", max_bytes)
+                # As _read_jsonl splits: \n, \r\n and a bare carriage return end a line.
+                for part in chunk.splitlines(keepends=True):
+                    holds_something = holds_something or bool(part.strip())
+                    if part.endswith((b"\n", b"\r")):
+                        count += holds_something
+                        holds_something = False
+            count += holds_something
+    return count
+
+
+def check_read_limits(capsule_a: Path, capsule_b: Path, limits: ReadLimits) -> None:
+    """Refuse an oversize pair before anything of it is loaded.
+
+    The sizes are looked at first, which reads nothing. This is a check of the
+    files as they stand; :meth:`DiffEngine.compare` holds the same limits on
+    what it then reads, so a file that grows in between does not get past them.
+
+    Raises:
+        ComparisonTooLargeError: the two runs exceed one of *limits*.
+        CapsuleFileError: a record file exists but cannot be read.
+    """
+    size = call_record_bytes(capsule_a) + call_record_bytes(capsule_b)
+    if size > limits.max_bytes:
+        raise ComparisonTooLargeError("bytes", limits.max_bytes, size)
+    records = sum(
+        count_call_records(capsule, max_bytes=limits.max_bytes)
+        for capsule in (capsule_a, capsule_b)
+    )
+    if records > limits.max_records:
+        raise ComparisonTooLargeError("records", limits.max_records, records)
+
+
+class _ReadBudget:
+    """What one comparison may still read and parse."""
+
+    def __init__(self, limits: ReadLimits) -> None:
+        self._limits = limits
+        self._bytes_left = limits.max_bytes
+        self._records_left = limits.max_records
+        self._values_left = limits.max_values
+        #: Scanning costs time, so it is skipped when there is nothing to hold it to.
+        self._scans = min(limits.max_values, limits.max_depth) < sys.maxsize
+
+    def read(self, path: Path) -> bytes:
+        """The file's bytes (empty when it is absent), never more than is left."""
+        pieces: list[bytes] = []
+        with _call_file(path.parent, path.name) as handle:
+            if handle is None:
+                return b""
+            # One byte past what is left shows that there is more.
+            while piece := handle.read(min(_READ_CHUNK, self._bytes_left + 1)):
+                self._bytes_left -= len(piece)
+                if self._bytes_left < 0:
+                    raise ComparisonTooLargeError("bytes", self._limits.max_bytes)
+                pieces.append(piece)
+        return b"".join(pieces)
+
+    def take_records(self, count: int) -> None:
+        self._records_left -= count
+        if self._records_left < 0:
+            raise ComparisonTooLargeError("records", self._limits.max_records)
+
+    def check_line(self, line: bytes) -> None:
+        """Count a record line's values, before it is parsed."""
+        if not self._scans:
+            return
+        try:
+            self._values_left -= scan_json_line(line, self._values_left, self._limits.max_depth)
+        except TooManyValuesError:
+            raise ComparisonTooLargeError("values", self._limits.max_values) from None
+        except TooDeepError:
+            raise ComparisonTooLargeError("depth", self._limits.max_depth) from None
+
+    def read_manifest(self, capsule: Path, name: str) -> bytes:
+        """``capsule.yaml`` or ``env.lock``, within its size and value limits.
+
+        Raises:
+            FileNotFoundError: there is no such file.
+            CapsuleEntryError: it is a link or not a regular file.
+            ComparisonTooLargeError: it is over a limit; nothing was built from it.
+        """
+        most = self._limits.max_manifest_bytes
+        with open_capsule_file(capsule, name, operation="nova diff") as handle:
+            data = handle.read(-1 if most == sys.maxsize else most + 1)
+        if len(data) > most:
+            raise ComparisonTooLargeError("manifest_bytes", most, file=name)
+        if self._scans:
+            self._check_manifest(data)
+        return data
+
+    def _check_manifest(self, data: bytes) -> None:
+        try:
+            text = data.decode("utf-8")
+            values = scan_yaml(
+                text, self._values_left // YAML_VALUE_WEIGHT, self._limits.max_depth
+            )
+        except (UnicodeDecodeError, yaml.YAMLError):
+            return  # not parsable: the caller reads it and says what is wrong
+        except TooManyValuesError:
+            raise ComparisonTooLargeError("values", self._limits.max_values) from None
+        except TooDeepError:
+            raise ComparisonTooLargeError("depth", self._limits.max_depth) from None
+        self._values_left -= values * YAML_VALUE_WEIGHT
+
+
+def manifest_reader(limits: ReadLimits) -> Callable[[Path, str], bytes]:
+    """A reader of one run's manifest that holds it to *limits*."""
+    return _ReadBudget(limits).read_manifest
+
+
+def _read_jsonl(
+    path: Path, budget: _ReadBudget | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """Records of a capsule JSONL file, and how many non-blank lines were skipped.
 
     A line is skipped when it is not UTF-8, not JSON, or JSON that is not an
@@ -71,23 +287,35 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
     """
     records: list[dict[str, Any]] = []
     skipped = 0
-    try:
-        data = read_capsule_file(path.parent, path.name, operation="nova diff")
-    except FileNotFoundError:
-        return records, skipped
-    except CapsuleEntryError as exc:
-        # A link or special file is never followed: the side cannot be compared.
-        raise CapsuleFileError(
-            path, f"cannot be read ({exc}); a link is never followed"
-        ) from exc
-    except OSError as exc:
-        raise _unreadable(path, exc) from exc
-    for raw in data.splitlines():
+    if budget is None:
+        try:
+            data = read_capsule_file(path.parent, path.name, operation="nova diff")
+        except FileNotFoundError:
+            return records, skipped
+        except CapsuleEntryError as exc:
+            # A link or special file is never followed: the side cannot be compared.
+            raise CapsuleFileError(
+                path, f"cannot be read ({exc}); a link is never followed"
+            ) from exc
+        except OSError as exc:
+            raise _unreadable(path, exc) from exc
+    else:
+        data = budget.read(path)
+    lines = data.splitlines()
+    del data  # the lines are copies: the file is not also kept whole
+    if budget is not None:
+        budget.take_records(sum(1 for raw in lines if raw.strip()))
+    for index, raw in enumerate(lines):
+        lines[index] = b""  # released once parsed, so both are not held at once
         if not raw.strip():
             continue
+        if budget is not None:
+            budget.check_line(raw)
         try:
             record = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
+        except (ValueError, RecursionError):
+            # Not UTF-8, not JSON, a number too long to convert, or nested too
+            # deeply to parse: unreadable, like any other.
             skipped += 1
             continue
         if isinstance(record, dict):
@@ -157,7 +385,7 @@ def _output_files(capsule: Path) -> dict[str, Path]:
     return found
 
 
-def _load_yaml(path: Path) -> dict[str, Any]:
+def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     """A capsule YAML file as a mapping; ``{}`` when it is absent or empty.
 
     Raises:
@@ -165,7 +393,11 @@ def _load_yaml(path: Path) -> dict[str, Any]:
             not YAML, or its top level is not a mapping.
     """
     try:
-        text = read_capsule_file(path.parent, path.name, operation="nova diff").decode("utf-8")
+        if budget is None:
+            raw = read_capsule_file(path.parent, path.name, operation="nova diff")
+        else:
+            raw = budget.read_manifest(path.parent, path.name)
+        text = raw.decode("utf-8")
     except FileNotFoundError:
         return {}
     except CapsuleEntryError as exc:
@@ -178,6 +410,8 @@ def _load_yaml(path: Path) -> dict[str, Any]:
         data = _bounded_yaml.safe_load(text)
     except _bounded_yaml.YamlLimitError as exc:
         raise CapsuleFileError(path, str(exc)) from exc
+    except RecursionError as exc:
+        raise CapsuleFileError(path, "nests too deeply to parse") from exc
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
@@ -261,17 +495,76 @@ NOT_COMPARABLE_UNAVAILABLE = "digest unavailable"
 NOT_COMPARABLE_ONE_SIDE = "content digests on one side only"
 
 
+#: Extension of a natively captured record projected by its run's content policy
+#: (``capture/_content_projection.py``; internal, experimental).
+_NATIVE_CONTENT_EXT = "io.novafabric.content"
+
+
+def _native_withheld_block(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The projection block of a native record whose content was not stored, else ``None``.
+
+    The block is trusted only when the record really holds no messages and no
+    choices; a record that says "not stored" over stored content is compared by
+    that content, like any other record.
+    """
+    block = _extension(record, _NATIVE_CONTENT_EXT)
+    if (
+        isinstance(block, dict)
+        and block.get("content_stored") is False
+        and record.get("gen_ai.request.messages") == []
+        and record.get("gen_ai.response.choices") == []
+    ):
+        return block
+    return None
+
+
 def _withholds_content(record: dict[str, Any]) -> bool:
-    """True when OTLP ingest withheld some of *record*'s content (kept only its digest)."""
+    """True when *record*'s content was withheld (only its digests, if any, were kept)."""
     withheld = record.get(_CONTENT_WITHHELD)
-    return isinstance(withheld, dict) and bool(withheld)
+    if isinstance(withheld, dict) and bool(withheld):
+        return True
+    return _native_withheld_block(record) is not None
+
+
+def _native_digests(block: dict[str, Any]) -> dict[str, object]:
+    """Field -> digest block of a native projection block.
+
+    The block's version is part of the key id, so commitments of two versions are
+    never compared. A block without commitments yields one unusable entry, and
+    so does a block without the commitment to its other withheld fields (stop
+    sequences, error detail, extensions, ...), which the record no longer holds.
+    """
+    key_id = block.get("key_id")
+    if "omitted" in block or not isinstance(key_id, str) or not key_id:
+        return {"native.content": None}
+    scoped = f"{key_id}/v{block.get('version')}"
+
+    def entry(digest: object) -> dict[str, object]:
+        return {"key_id": scoped, "digest": digest}
+
+    found: dict[str, object] = {"native.withheld": entry(block.get("withheld_digest"))}
+    for kind in ("messages", "choices"):
+        items = block.get(kind)
+        for i, item in enumerate(items if isinstance(items, list) else []):
+            item = item if isinstance(item, dict) else {}
+            found[f"native.{kind}.{i}"] = entry(item.get("digest"))
+            calls = item.get("tool_calls")
+            for j, call in enumerate(calls if isinstance(calls, list) else []):
+                digest = call.get("arguments_digest") if isinstance(call, dict) else None
+                found[f"native.{kind}.{i}.tool_calls.{j}"] = entry(digest)
+        total = block.get(f"{kind}_total")
+        if isinstance(total, int):
+            # Items past the described ones cannot be compared.
+            found[f"native.{kind}.total"] = None
+    return found
 
 
 def _content_digests(record: dict[str, Any]) -> dict[str, object] | None:
-    """Field -> digest block of an OTLP-ingested record; ``None`` when it has none."""
+    """Field -> digest block of a record whose content was withheld; ``None`` when it has none."""
     withheld = record.get(_CONTENT_WITHHELD)
     stored = record.get(_CONTENT_DIGESTS)
-    if not isinstance(withheld, dict) and not isinstance(stored, dict):
+    native = _native_withheld_block(record)
+    if not isinstance(withheld, dict) and not isinstance(stored, dict) and native is None:
         return None
     found: dict[str, object] = {}
     if isinstance(withheld, dict):
@@ -279,6 +572,8 @@ def _content_digests(record: dict[str, Any]) -> dict[str, object] | None:
             found[name] = shape.get("digest") if isinstance(shape, dict) else None
     if isinstance(stored, dict):
         found.update(stored)
+    if native is not None:
+        found.update(_native_digests(native))
     return found
 
 
@@ -338,34 +633,43 @@ class DiffEngine:
     what changed, was added or was removed (:class:`DiffReport`).
     """
 
-    def compare(self, capsule_a: Path, capsule_b: Path) -> DiffReport:
+    def compare(
+        self, capsule_a: Path, capsule_b: Path, *, limits: ReadLimits | None = None
+    ) -> DiffReport:
         """Structural diff of two capsules.
 
+        *limits* bounds what is read and parsed of the two runs; without it, as
+        for ``nova diff``, there is no bound.
+
         Raises:
+            ComparisonTooLargeError: the two runs exceed *limits*.
             CapsuleFileError: a record stream, an ``outputs/`` entry,
                 ``capsule.yaml`` or ``env.lock`` exists but cannot be read, or
                 one of the last two is malformed, so the capsules cannot be
                 compared.
         """
-        manifest_a = _load_yaml(capsule_a / "capsule.yaml")
-        manifest_b = _load_yaml(capsule_b / "capsule.yaml")
+        budget = None if limits is None else _ReadBudget(limits)
+        manifest_a = _load_yaml(capsule_a / "capsule.yaml", budget)
+        manifest_b = _load_yaml(capsule_b / "capsule.yaml", budget)
         run_a_id = manifest_a.get("run_id", str(capsule_a))
         run_b_id = manifest_b.get("run_id", str(capsule_b))
 
         report = DiffReport(run_a_id=run_a_id, run_b_id=run_b_id)
 
-        self._diff_env(capsule_a, capsule_b, report)
-        model_calls = self._diff_model_calls(capsule_a, capsule_b, report)
-        tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report)
+        self._diff_env(capsule_a, capsule_b, report, budget)
+        model_calls = self._diff_model_calls(capsule_a, capsule_b, report, budget)
+        tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
         self._diff_outputs(capsule_a, capsule_b, report)
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
 
         return report
 
-    def _diff_env(self, capsule_a: Path, capsule_b: Path, report: DiffReport) -> None:
-        env_a = _load_yaml(capsule_a / "env.lock")
-        env_b = _load_yaml(capsule_b / "env.lock")
+    def _diff_env(
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
+    ) -> None:
+        env_a = _load_yaml(capsule_a / "env.lock", budget)
+        env_b = _load_yaml(capsule_b / "env.lock", budget)
         # Equal documents establish "no environment change" whatever their shape.
         if env_a == env_b:
             return
@@ -383,13 +687,13 @@ class DiffEngine:
                 })
 
     def _diff_model_calls(
-        self, capsule_a: Path, capsule_b: Path, report: DiffReport
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
     ) -> StreamComparison:
         calls_a, report.skipped_malformed_lines["a"]["model_calls"] = _read_jsonl(
-            capsule_a / "model-calls.jsonl"
+            capsule_a / "model-calls.jsonl", budget
         )
         calls_b, report.skipped_malformed_lines["b"]["model_calls"] = _read_jsonl(
-            capsule_b / "model-calls.jsonl"
+            capsule_b / "model-calls.jsonl", budget
         )
         # ADR-0305: align logical calls only. The wire hook's transport records
         # (one per HTTP attempt under an SDK call) are not calls: pairing them
@@ -484,13 +788,13 @@ class DiffEngine:
         )
 
     def _diff_tool_calls(
-        self, capsule_a: Path, capsule_b: Path, report: DiffReport
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
     ) -> StreamComparison:
         calls_a, report.skipped_malformed_lines["a"]["tool_calls"] = _read_jsonl(
-            capsule_a / "tool-calls.jsonl"
+            capsule_a / "tool-calls.jsonl", budget
         )
         calls_b, report.skipped_malformed_lines["b"]["tool_calls"] = _read_jsonl(
-            capsule_b / "tool-calls.jsonl"
+            capsule_b / "tool-calls.jsonl", budget
         )
         pairs = align_tool_calls(calls_a, calls_b)
 

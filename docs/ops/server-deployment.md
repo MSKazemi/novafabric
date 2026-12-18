@@ -388,6 +388,9 @@ issuance and rotation stay with your PKI (rotation = replace files, restart);
 NovaFabric never operates a CA. The reverse-proxy posture remains fully
 supported — pick one termination point, not both.
 
+For `nova serve` behind a proxy: if the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
+(`nova server` has no diff route.)
+
 ---
 
 ## Scenario 5 — Kubernetes (Helm)
@@ -700,7 +703,9 @@ in the chart. On a database an earlier chart or image migrated, the first Metada
 run moves its stamp to `alembic_version_metadata` once
 ([upgrade guide §4b](upgrade-guide.md#4b-the-metadatastore-version-table-and-the-one-time-stamp-move)).
 Ansible itself runs on your controller; it is not a NovaFabric dependency. TLS
-certificates, a reverse proxy and where backup sets are kept are also yours. The README
+certificates, firewalling and where backup sets are kept are also yours. The role can put
+nginx in front of the loopback server with your certificate (opt-in, experimental:
+[TLS reverse proxy](../../deploy/ansible/README.md#tls-reverse-proxy-opt-in)). The README
 lists every variable, the recovery steps and the rollback (restore the pre-upgrade set,
 then install the older release; an older release alone refuses the newer schema).
 

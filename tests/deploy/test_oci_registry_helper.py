@@ -6,6 +6,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import _docker_image
 import pytest
 
 from . import _oci_registry as oci
@@ -16,7 +17,7 @@ def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     exe = tmp_path / "docker"
     exe.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = ok ]; then echo fine; exit 0; fi\n'
+        'if [ "$1" = ok ] || [ "$1" = image ]; then echo fine; exit 0; fi\n'
         "echo 'ERROR: failed to solve: registry 127.0.0.1:5000 refused' >&2\n"
         "exit 3\n"
     )
@@ -44,7 +45,7 @@ def test_a_successful_call_returns_its_output(fake_docker: Path) -> None:
 
 
 def test_a_long_stderr_is_cut_to_its_end() -> None:
-    err = oci.DockerCommandError(1, "docker buildx build", "", "x" * 10_000 + "THE END")
+    err = _docker_image.DockerCommandError(1, "docker buildx build", "", "x" * 10_000 + "THE END")
     msg = str(err)
     assert msg.endswith("THE END")
     assert len(msg) < 10_000
@@ -69,6 +70,7 @@ def _scripted_docker(
     exe = bin_dir / "docker"
     exe.write_text(
         "#!/bin/sh\n"
+        '[ "$1" = image ] && exit 0\n'  # the image is local: not one of the calls under test
         f'echo "$*" >> "{log}"\n'
         'case "$1" in\n'
         "  run)\n"
@@ -113,17 +115,17 @@ def test_a_port_race_on_every_attempt_fails_with_its_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = _scripted_docker(tmp_path, monkeypatch, ["race", "race", "race", "ok"])
-    with pytest.raises(oci.DockerCommandError) as info:
+    with pytest.raises(_docker_image.DockerCommandError) as info:
         oci._run_registry()
     assert "address already in use" in str(info.value)
-    assert len(_calls(log)) == oci._REGISTRY_ATTEMPTS
+    assert len(_calls(log)) == _docker_image._START_ATTEMPTS
 
 
 def test_any_other_failure_is_not_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = _scripted_docker(tmp_path, monkeypatch, ["other", "ok"])
-    with pytest.raises(oci.DockerCommandError) as info:
+    with pytest.raises(_docker_image.DockerCommandError) as info:
         oci._run_registry()
     assert "pull access denied" in str(info.value)
     assert len(_calls(log)) == 1
@@ -133,7 +135,7 @@ def test_a_registry_already_started_is_removed_when_the_second_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     log = _scripted_docker(tmp_path, monkeypatch, ["ok", "other"])
-    with pytest.raises(oci.DockerCommandError):
+    with pytest.raises(_docker_image.DockerCommandError):
         oci.start_registries()
     calls = _calls(log)
     assert calls[-1] == "rm -f cid1"
@@ -153,8 +155,17 @@ def test_a_builder_that_does_not_bootstrap_leaves_nothing_behind(
 ) -> None:
     log = _scripted_docker(tmp_path, monkeypatch, ["ok", "ok"], fail_bootstrap=True)
     monkeypatch.setattr(oci, "_wait_ready", lambda _host: None)
-    with pytest.raises(oci.DockerCommandError):
+    with pytest.raises(_docker_image.DockerCommandError):
         oci.start_registries()
     calls = _calls(log)
     assert calls[-3:-1] == ["rm -f cid1", "rm -f cid2"]
     assert calls[-1].startswith("buildx rm --force release-image-test-")
+
+
+def test_the_nats_helper_names_stderr_too(fake_docker: Path) -> None:
+    """The hub tests start their servers through this one; a bare exit 125 said nothing."""
+    from .test_hpc_hub_auth import _docker
+
+    with pytest.raises(subprocess.CalledProcessError) as info:
+        _docker("run", "-d", "nats:test", image="nats:test")
+    assert "registry 127.0.0.1:5000 refused" in str(info.value)

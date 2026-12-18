@@ -264,7 +264,37 @@ Anthropic Messages — its `status` is `success`, and it has at least one record
 choice. Each surface has its own queue, in recorded order; a sync, async or
 `stream=True` call to a surface takes the next record from that queue, and a
 streamed call gets the record back as the chunk or event stream the SDK would
-have produced (ADR-0304). (Every SDK call is also recorded by the `httpx` wire
+have produced (ADR-0304).
+
+**A served stream's content and tool-call argument strings are checked, piece by
+piece** (experimental). For OpenAI Chat Completions, the Responses API and Anthropic
+Messages, capture records where each content and tool-call argument string was cut and
+how the argument string was written (compact or spaced JSON, escaped or literal
+non-ASCII): lengths and a name, no content
+(`extensions["io.novafabric.stream_fragments"]`). Replay serves those strings cut the
+same way, and the `stream_bytes` check of the fidelity verdict says whether it could.
+Not reproduced, and reported as a difference: any other argument formatting, more than
+one content or argument string in one chunk, several text blocks or messages in one
+reply, and interleaved choices or tool calls.
+
+**Not checked**, so `stream_bytes` can be equal while these differ:
+
+- chunks and events that carry no content or argument string (a role-only first chunk,
+  for example), an empty string sent beside another, and every other field of a chunk
+  or event (ids, timestamps, usage);
+- Anthropic `thinking`, signature and citation content;
+- Ollama and Bedrock streams: they are served as described below, with boundaries kept
+  where capture recorded them and the bytes encoded again.
+
+A capsule recorded before stream cuts were kept, and that holds a streamed call,
+now reads `not_compared`, so `--require-faithful` exits `4` for it; record it
+again to compare. The reason is printed and written to `replay_result.yaml`
+(`fidelity.reason` and the `stream_bytes` note). There is no option to restore the
+earlier verdict. A stream of more than 20000 fragments (one fragment is one content
+or argument string in one chunk) also reads `not_compared`: capture does not keep
+its cuts, so recording it again does not change that.
+
+(Every SDK call is also recorded by the `httpx` wire
 hook, once per HTTP attempt, with no choices; since ADR-0305 those records are
 marked `transport`, and they are never served or counted. See
 [Model-call record roles](run-capsule.md#model-call-record-roles).)
@@ -380,6 +410,61 @@ at the SDK method and is never claimed again by the generic wire engine on its w
 Before this, such a call bypassed serving: its record stayed unconsumed (a strict replay
 failed with `model_calls_unconsumed`) and `--permissive` reported `model_calls_live: 0`.
 
+**A model call the capture never recorded** (**experimental**). A request no seam claims
+reaches the workload's transport unchanged. When it is a `POST` to a `host:port` the
+capsule recorded a model call to (the records' `endpoint`), or to a host the URL registry
+classifies as a provider the capsule recorded calls for (the Anthropic hook records no
+`endpoint`, so `api.anthropic.com` is known only this way), not a metadata request and not
+already counted above the seam, replay counts it in `model_calls_live` (named in the replay
+capsule with the surface `HTTP request to a recorded model host`), so the `live_calls` check
+fails and the verdict is never `faithful`. A strict replay also records the divergence
+`unrecorded_model_call` and fails; `--permissive` counts it only. The request is not
+refused, as an `unserved_network` attempt is not, so the workload runs as it would. This
+closes a gap where a workload made every recorded call, then one more to the same host
+through an `httpx.MockTransport` or a loopback server — no socket past loopback, outcome
+unchanged — and the replay read `success` and `faithful`. A missing call is unchanged:
+`model_calls_unconsumed`. An extra call through the SDK method was already refused
+(`model_queue_exhausted`). Hosts are compared exactly, as `host:port` with case, a trailing
+dot and punycode normalised; a registry entry must be the request's host, never a substring of
+the URL, so a look-alike host (`api.anthropic.com.proxy.example`) or a host in the query string
+does not count. The rule is per host, not per path: any `POST` to such a host counts (an
+Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and control-plane
+requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
+plane). A user URL-registry entry is used as a host only: a `substring` entry with a path
+(`proxy.example/openai`) or a leading dot (`.example.com`) names no host here, so a request
+it alone classifies is not counted. Limits:
+
+- counted: requests to a host named by a recorded call, or to a host of a provider the
+  capsule recorded;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule
+  did not record, clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET`
+  requests, and a redirect from an unrecorded first hop (each hop is judged on its own; the
+  hop to a recorded host is counted);
+- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
+  reaches no transport at all.
+
+**An incomplete event log** (**experimental**). Replay scores a run from the event log the
+replayed process writes, and a write never raises into the workload. Each line carries its
+writer's id and a per-writer sequence number (`log_writer`, `log_seq`). Each writer also
+keeps a ledger beside the log (`<log>.<pid>.<writer>.ledger`): opened at its first event in a
+process, then rewritten in place, after each line is written or fails, with the first and
+last number it tried to write. The rewrite needs no new space and no permission on the log,
+and the engine needs no later line to see a loss. Any of these is the divergence
+`event_log_incomplete` under every policy, so the `divergence` check fails and the verdict is
+never `faithful`; a strict replay fails:
+
+- a number the ledger holds that the log lacks, or a gap in one process's numbers;
+- numbered lines whose writer left no ledger (it could not be created);
+- a ledger that does not read: empty (its first write failed), torn or malformed.
+
+Before this a lost line was simply missing: a lost `model_live` read as no live call. An
+event log from before the numbering (no `log_seq`, no ledgers) is judged as before. Limits:
+the ledger follows the line, so a process killed between a failed line and its ledger
+update hides that one line; a writer that can write neither a line nor its ledger leaves no
+trace (its process is then missing from the log, which the observation checks already
+refuse as evidence); on a copy-on-write file system the rewrite in place may itself need
+space.
+
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it
 (`gen_ai.system: aws.bedrock`), and it now records the response too: the text
@@ -408,7 +493,10 @@ capsule recorded a Bedrock call to, is answered from that API's queue, in
 recorded order, and never reaches the network; botocore parses the served bytes
 with its own parser (an event stream for `ConverseStream`, re-encoded from the
 recorded events). Serving is positional, so a request signed with other
-credentials or at another time is served the same. A recorded HTTP error is
+credentials or at another time is served the same. Of the response headers only
+`date`, `content-type`, `content-length`, `connection`, `x-amzn-requestid` and
+`x-amzn-errortype` are recorded and served, so any other header in
+`ResponseMetadata.HTTPHeaders` is absent on replay. A recorded HTTP error is
 served back with its status and body: botocore raises the same `ClientError`, and
 a throttle botocore retried at capture is retried the same way at replay,
 reaching the recorded success. An exhausted queue, a `ConverseStream` call where
@@ -778,6 +866,7 @@ what the capsule recorded:
 | `tool_result_echo` | results checked | results matched (the D10 echo check; `null` when nothing was checked) |
 | `observation` (required) | — | `equal: true` when the launched program is a Python interpreter or script the replay can hook **and** that process itself reported its dispatcher, network observer and child-process observer installed; otherwise `null`, with the reason in `note` (see [what `faithful` covers](#what-faithful-covers-the-supported-scope)) |
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
+| `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (**advisory**, experimental) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched; `note` names the differing calls and fields, never a value |
 
 **`faithful` does not mean the replay sent the same prompts.** Served responses
@@ -802,7 +891,7 @@ The verdict, in this order:
 |---|---|
 | `failed` | the replayed command did not run to completion: refused before it ran (`status: aborted`, no checks), timed out, could not be launched, or the replay dispatcher could not be installed |
 | `diverged` | any computed check is unequal (the failing ones are named), except the advisory `stdout_sha256`, `stderr_sha256` and `file_writes_not_recorded`: reported with `advisory: true`, never in the verdict |
-| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence` — could not be computed: the capsule did not record the exit code or stdout; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
+| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, and `stream_bytes` when a streamed call was served — could not be computed: the capsule did not record the exit code, stdout or the pieces of a served stream; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
 | `faithful` | every required comparison was made and passed within [the supported scope](#what-faithful-covers-the-supported-scope): every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched process replay observed, with something compared |
 
 #### What `faithful` covers (the supported scope)

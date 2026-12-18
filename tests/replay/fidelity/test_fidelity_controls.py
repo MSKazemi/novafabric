@@ -192,32 +192,32 @@ def test_an_extra_live_call_after_every_recorded_call_is_served_is_not_faithful(
     assert score.verdict not in ("faithful", "unmeasured")
 
 
-def test_the_report_reads_the_extra_live_call_run_as_a_faithful_success(corpus: Corpus) -> None:
-    """Hypothesis H of the pre-registration, measured 2026-12-12 on public ``de0984185``.
+def test_the_report_admits_the_extra_live_call_and_is_not_faithful(corpus: Corpus) -> None:
+    """Hypothesis H of the pre-registration, measured 2026-12-12 on public ``de0984185``,
+    no longer holds: the engine counts a POST to a host the capsule recorded model calls to
+    that no seam served (``unrecorded_model_call``).
 
-    Every recorded call was served and one more went out to a host the engine does not
-    observe: the report says success, ``faithful`` and zero live model calls, and the
-    transport oracle disagrees. Scored from the report's own counters the verdict flips, which
-    is what makes the oracle necessary. This pins the engine's *current* reading, it does not
-    endorse it: if the engine learns to disclose such a call, this test fails and the E7 cell
-    in the report changes with it -- revisit the pre-registration, do not loosen this.
+    Every recorded call was served and one more went out below the SDK. The report now
+    agrees with the transport oracle: one live model call, the strict divergence, a verdict
+    that is not ``faithful``. Scored from the report's own counters the verdict no longer
+    flips -- the report reads the run the way the oracle does.
     """
     score = corpus.harness.replay(
         corpus.captured("S1"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7"
     )
     assert score.replay.live["model"] == 1
-    assert score.report["status"] == "success"
-    assert score.report["fidelity_verdict"] == "faithful", score.report
-    assert score.report["model_calls_live"] == 0
-    assert score.report["divergences"] == []
+    assert score.report["status"] == "failure"
+    assert score.report["fidelity_verdict"] not in ("faithful", None), score.report
+    assert score.report["model_calls_live"] == 1
+    assert score.report["divergences"] == ["unrecorded_model_call"]
     assert score.e7["model"] == {
         "oracle": 1,
-        "reported": 0,
-        "agree": False,
-        "acknowledged": False,
+        "reported": 1,
+        "agree": True,
+        "acknowledged": True,
     }
-    assert score.verdict == "live-unreported"
-    assert score_from_report_only(score) == "faithful" != score.verdict
+    assert score.verdict == "live-reported"
+    assert score_from_report_only(score) == "live-reported" == score.verdict
 
 
 def test_the_unperturbed_replay_of_the_same_capsule_is_the_faithful_counterpart(

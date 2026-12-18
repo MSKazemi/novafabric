@@ -184,6 +184,9 @@ export interface RunSummary {
   /** #273: present (true) only when the capture stopped before its final manifest
    *  (`metadata.capture_incomplete`); absent means not flagged, never "verified". */
   capture_incomplete?: boolean;
+  /** Present (true) only when the capsule carries a seal; redaction is then refused. */
+  sealed?: boolean;
+  unsealed?: boolean;
 }
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
@@ -942,8 +945,23 @@ export interface StatsResult {
 
 // ---------- Capsule verify result (v0.26.5) ----------
 
+/** One entry of unseal-record.json. The file is unsigned: it explains, it proves nothing. */
+export interface UnsealEvent {
+  unsealed_at: string;
+  unsealed_by: string;
+  reason: string;
+  command: string;
+  seal_moved_to: string;
+}
+
 export interface CapsuleVerifyResult {
   sealed: boolean;
+  // Set when the seal was removed on purpose (`nova redact --force-unseal`); never verified.
+  unsealed?: boolean;
+  /** A removed seal that unseal-record.json does not explain. */
+  inconsistent?: boolean;
+  unseal?: UnsealEvent | null;
+  kept_seals?: string[];
   configured: boolean | null;
   capsule_id?: string;
   signature_ok?: boolean;
@@ -1350,6 +1368,8 @@ export interface IncidentTransition {
   from_value: string | null;
   to_value: string;
   at: string;
+  /** Token fingerprint or `cli`; absent on older entries. */
+  actor?: string | null;
 }
 
 export interface IncidentView {
@@ -2597,8 +2617,9 @@ export const api = {
     postJson<{ ok: boolean; incident?: IncidentView; error?: string }>('/api/incidents', args),
   incidentGet: (id: string) =>
     request<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}`),
-  incidentTransition: (id: string, to_status: string) =>
-    postJson<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/transition`, { to_status }),
+  // from_status is the status on screen: the server refuses (409) if it has moved.
+  incidentTransition: (id: string, to_status: string, from_status: string) =>
+    postJson<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/transition`, { to_status, from_status }),
   incidentExport: (id: string, fmt: 'aim' | 'nis2' = 'aim') =>
     request<{ ok: boolean; format: string; report: Record<string, unknown>; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/export`, { fmt }),
 

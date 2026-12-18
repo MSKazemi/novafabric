@@ -287,7 +287,7 @@ SERVE = Flow(
         Node("client", 22, 230, 130, 104, "Client",
              ("Bearer header", "(SSE: ?token=)", "browser / curl"), "cap"),
         Node("host", 182, 230, 140, 104, "Host guard",
-             ("middleware", "Host must be", "localhost"), "rep"),
+             ("middleware", "Host: loopback", "or listed"), "rep"),
         Node("resolve", 352, 230, 176, 104, "resolve_scope",
              ("server token → admin", "issued token → its", "scope · unknown → defer"), "seal"),
         Node("table", 558, 230, 176, 104, "ROUTE_SCOPES",
@@ -329,8 +329,8 @@ SERVE = Flow(
              "cli/serve.py · serve/tenancy.py:assert_multi_tenant_ready · STORE_TENANCY",
              "experimental", "start", "seal"),
         Step(("client", "host", "hostdeny"), ("r1", "hd"),
-             "Every HTTP request first meets the Host guard: a Host header that is not "
-             "localhost gets 403 host_not_localhost.",
+             "Every HTTP request first meets the Host guard: a Host neither loopback "
+             "nor listed gets 403 host_not_localhost.",
              "<p>This is the DNS-rebinding defence. It is middleware, so it runs before any "
              "dependency, and it does not write an audit record.</p>",
              "serve/app.py:host_header_guard · serve/auth.py:is_localhost_host",

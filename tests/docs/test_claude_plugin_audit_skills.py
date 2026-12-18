@@ -9,9 +9,10 @@ with no network, no model API and no Claude Code binary:
   here, not in a user's session);
 * every tool the skills name is declared ``readOnlyHint`` by the server;
 * the only ``nova`` commands either skill runs are ``validate``, ``verify`` and ``mcp``
-  (an allowlist, so a new destructive subcommand cannot slip past a denylist); a fenced
-  block holds nothing else, and an inline mention of any other command sits in a sentence
-  that forbids it (``--help`` aside);
+  (an allowlist, so a new destructive subcommand cannot slip past a denylist), with
+  ``mcp`` limited to ``mcp serve`` and without ``--write``, which rewrites a capsule; a
+  fenced block holds nothing else and chains nothing on, and an inline mention of any other
+  command or of ``--write`` sits in a sentence that forbids it (``--help`` aside);
 * the debug skill's error table names exactly the codes the server can return;
 * each skill separates recorded evidence, derived inference and unknown or unsupported
   operations, and the audit skill carries the tamper-negative and zero-call examples;
@@ -55,6 +56,12 @@ _TABLE_ROW = re.compile(r"^\|\s*`([a-z_]+)`\s*\|\s*([^|]*)\|", re.M)
 _FENCED = re.compile(r"^```[^\n]*\n(.*?)^```", re.M | re.S)
 _NOVA_CMD = re.compile(r"(?<![\w/.-])nova\s+([a-z][a-z0-9-]*)(\s+--help\b)?")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n\s*\n")
+#: ``nova mcp`` has other subcommands; the skills use only the evidence server.
+_OTHER_MCP = re.compile(r"(?<![\w/.-])nova\s+mcp\s+(?!serve\b)([a-z][a-z0-9-]*)(\s+--help\b)?")
+#: An allowed command with this option rewrites the capsule (``validate --schemas --write``).
+_WRITE_OPTION = re.compile(r"(?<![\w-])--write(?![\w-])")
+#: A second command, or a redirection, after an allowed one.
+_SHELL_JOIN = re.compile(r"[;&|`]|\$\(|(?:^|\s)\d?>")
 
 
 def skill_text(name: str) -> str:
@@ -88,7 +95,13 @@ def mutating_problems(text: str) -> list[str]:
             if not line or line.startswith("#"):
                 continue
             match = _NOVA_CMD.match(line)
-            if not match or match.group(1) not in ALLOWED_COMMANDS:
+            if (
+                not match
+                or match.group(1) not in ALLOWED_COMMANDS
+                or _OTHER_MCP.search(line)
+                or _WRITE_OPTION.search(line)
+                or _SHELL_JOIN.search(line)
+            ):
                 problems.append(f"fenced block runs {line.split()[0]!r}: {line[:60]}")
     for sentence in _SENTENCE.split(_FENCED.sub("", text)):
         plain = sentence.replace("*", "")
@@ -97,6 +110,13 @@ def mutating_problems(text: str) -> list[str]:
                 continue
             if not REFUSAL.search(plain):
                 problems.append(f"`nova {command}` mentioned without forbidding it")
+        if REFUSAL.search(plain):
+            continue
+        for command, help_flag in _OTHER_MCP.findall(plain):
+            if not help_flag:
+                problems.append(f"`nova mcp {command}` mentioned without forbidding it")
+        if _WRITE_OPTION.search(plain):
+            problems.append("`--write` mentioned without forbidding it")
     return problems
 
 
@@ -181,6 +201,32 @@ def test_a_mutating_command_is_reported() -> None:
     assert mutating_problems("```bash\nnova verify <dir>\n```") == []
 
 
+def test_an_allowed_command_that_writes_or_chains_is_reported() -> None:
+    for line in (
+        "nova validate --schemas --write <dir>",
+        "nova mcp scan",
+        "nova verify <dir> && rm -rf <dir>",
+        "nova verify <dir>; nova redact <dir>",
+        "nova verify <dir> > <dir>/capsule.yaml",
+    ):
+        assert mutating_problems(f"```bash\n{line}\n```") != [], line
+    assert mutating_problems("Run `nova validate --schemas --write <dir>` first.") == [
+        "`--write` mentioned without forbidding it"
+    ]
+    assert mutating_problems("Run `nova mcp scan` first.") == [
+        "`nova mcp scan` mentioned without forbidding it"
+    ]
+    assert mutating_problems("Never add `--write` to `nova validate`.") == []
+    assert mutating_problems("```bash\nnova mcp serve --scope <dir>\n```") == []
+    assert mutating_problems("```bash\nnova validate --schemas <dir>\n```") == []
+
+
+@pytest.mark.parametrize("name", SKILL_NAMES)
+def test_skill_forbids_the_option_that_rewrites_a_capsule(name: str) -> None:
+    text = skill_text(name)
+    assert "Never add `--write` to `nova validate`" in text
+
+
 def test_a_missing_part_is_reported() -> None:
     assert part_problems("**Recorded evidence** and **Derived inference** only") == [
         "missing the 'Unknown or unsupported' part"
@@ -251,3 +297,24 @@ def test_a_readme_that_omits_a_skill_or_tool_is_reported() -> None:
     assert readme_problems(good.replace("## Using it to audit and debug", "## Other")) == [
         "the README has no section on the audit and debug skills"
     ]
+
+
+def test_the_readme_records_the_trigger_run_including_what_did_not_trigger() -> None:
+    """A recorded manual session: the page is checked, Claude Code itself is not needed."""
+    flat = " ".join(README.read_text(encoding="utf-8").split())
+    for needle in (
+        "Claude Code 2.1.352",
+        "novafabric 0.113.0",
+        "`--plugin-dir`",
+        '"why won\'t this capsule verify: <name>" | invoked no skill',
+        "in a new session",
+        '"why won\'t this capsule verify" | invoked `novafabric-debug`',
+        '"instrument my agent with NovaFabric" | invoked `novafabric-instrument`',
+        '"deploy NovaFabric" | invoked `novafabric-deploy`',
+        "were not tried",
+        "Not exercised",
+        "novafabric 0.3.1",
+        "Skills (4)",
+    ):
+        assert needle in flat, needle
+    assert "Skills (2)" not in flat

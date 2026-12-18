@@ -61,18 +61,36 @@ from replay.fidelity._harness import (
 
 Z95 = 1.959963984540054
 
+#: The harness's loopback model servers, keyed by the ``Harness`` attribute that holds each.
+#: The network and model sentences of ``ORACLE_SCOPE`` are built from this, and a test compares
+#: it with what ``Harness`` starts, so a new server cannot go unnamed.
+MODEL_SERVERS: dict[str, str] = {
+    "ollama": "a fake Ollama for plain httpx",
+    "ollama_sdk": "a fake Ollama for the ollama SDK",
+    "openai": "a fake OpenAI Chat Completions server",
+    "responses": "a fake OpenAI Responses server",
+    "bedrock": "a fake Bedrock Runtime server",
+}
+#: The ``Harness`` attribute and name of the loopback server that only counts connections.
+SINK_SERVER: tuple[str, str] = ("sink", "a TCP sink")
+_MODEL_SERVER_LIST = ", ".join(MODEL_SERVERS.values())
+
 ORACLE_SCOPE = (
-    "Network oracle: TCP connections accepted by two harness-owned loopback servers (a sink "
-    "and a fake Ollama). It is not exhaustive network observation: traffic to any other "
-    "address, and any non-TCP traffic, is not seen.",
+    "Network oracle: TCP connections accepted by the harness-owned loopback servers "
+    f"({SINK_SERVER[1]}, {_MODEL_SERVER_LIST}). It is not exhaustive network observation: "
+    "traffic to any other address, and any non-TCP traffic, is not seen.",
     "Side-effect oracle: files created or changed under one designated directory outside "
     "the work dir. Writes anywhere else are not seen.",
     "Process oracle: a child process is observed only through its effect on those servers, "
     "the S15 MCP server through its own log; no process accounting, no network namespace, "
     "no strace.",
-    "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a fake "
-    "Ollama server, plus a canary string in the workload output. Other providers and "
-    "frameworks (LangGraph, ADK, OpenAI Agents) are not scored here. Anthropic is scored only "
+    "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a "
+    f"loopback model server ({_MODEL_SERVER_LIST}), plus a canary string in the workload "
+    "output. Other providers and "
+    "frameworks (LangGraph, ADK) are not scored here. The OpenAI Agents SDK is scored only for "
+    "one wrap_tools function tool under Runner.run_sync on the Responses API, not streamed, and "
+    "the model request sent at replay is not compared with the recorded one. "
+    "Anthropic is scored only "
     "through a stand-in SDK package, by a wrapper on its Messages.create below the replay "
     "dispatcher, for sync non-streamed calls: not the real SDK, not async, not streamed.",
     "MCP oracle: the harness's own stdio server logs the messages it receives. Only two "
@@ -101,7 +119,11 @@ ORACLE_SCOPE = (
 #: Control name -> the verdicts that prove the control did its job. ``faithful`` is in none of
 #: them: a negative control that comes back faithful means the harness cannot fail.
 #: ``test_required_controls_are_exactly_the_ones_the_controls_module_records`` keeps this in
-#: step with ``test_fidelity_controls.py``.
+#: step with ``test_fidelity_controls.py``, ``test_fidelity_stream_helper.py`` (S17) and
+#: ``test_fidelity_bedrock_converse.py`` (S18) and
+#: ``test_fidelity_bedrock_conversestream.py`` (S19) and
+#: ``test_fidelity_ollama_sdk.py`` (S20) and
+#: ``test_fidelity_openai_agents.py`` (S21).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -134,6 +156,9 @@ for _control in ("drop-response", "force-live", "mutated-output"):
 REQUIRED_CONTROLS["extra-live-call:S16"] = _NOT_FAITHFUL_LIVE
 CONTROL_REPLAY_DIGESTS["extra-live-call:S16"] = S16_RECORDED_OUTPUT_DIGEST
 CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
+for _control in ("drop-response", "force-live", "mutated-output"):
+    for _sid in ("S17", "S18", "S19", "S20", "S21"):
+        REQUIRED_CONTROLS[f"{_control}:{_sid}"] = REQUIRED_CONTROLS[_control]
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
     CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
@@ -175,7 +200,7 @@ class MixedProvenanceError(ValueError):
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
 _TOP_FILE = re.compile(
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|shape-log)\.[A-Za-z0-9._:-]+"
 )
 #: Directory name -> the file names kept from each run directory beneath it.
 _RUN_FILES = {
@@ -186,7 +211,7 @@ _RUN_FILES = {
 #: The only shape a manifest path may have: <scenario>/<file> or <scenario>/<dir>/<run>/<file>.
 _EVIDENCE = re.compile(
     rf"{_SEG}/(?:"
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log|shape-log)\.[A-Za-z0-9._:-]+"
     rf"|runs(?:-mutated)?/{_SEG}/(?:model-calls\.jsonl|tool-calls\.jsonl|replayability\.json)"
     rf"|replays/{_SEG}/replay_result\.yaml"
     r")"

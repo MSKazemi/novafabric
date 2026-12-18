@@ -402,3 +402,36 @@ def test_batch_import_records_the_refusal_in_its_receipt(tmp_path: Path) -> None
     details = {r.capsule_id: r.detail for r in outcome.receipt.members}
     assert REFUSED in (details["run-a"] or "")
     assert details["run-b"] is None
+
+
+@pytest.mark.parametrize("digests", ["", "evidence_digests:\n  trace.jsonl: {}\n"])
+def test_unsealing_refuses_a_manifest_over_the_limit(tmp_path: Path, digests: str) -> None:
+    from novafabric.capsule._unseal import UnsealError, _cut_digests
+
+    capsule = _capsule(tmp_path)
+    with (capsule / "capsule.yaml").open("a") as handle:
+        handle.write(digests)
+    before = (capsule / "capsule.yaml").read_bytes()
+
+    with pytest.raises(UnsealError, match="YAML document refused"):
+        _cut_digests(capsule)
+
+    assert (capsule / "capsule.yaml").read_bytes() == before
+
+
+@pytest.mark.parametrize("name", ["capsule.yaml", "env.lock"])
+def test_a_diff_with_read_limits_keeps_both_refusals(tmp_path: Path, name: str) -> None:
+    from novafabric.diff._engine import (
+        CapsuleFileError,
+        ComparisonTooLargeError,
+        DiffEngine,
+        ReadLimits,
+    )
+
+    capsule = _capsule(tmp_path, refused=(name,))
+
+    with pytest.raises(CapsuleFileError, match="YAML document refused"):
+        DiffEngine().compare(capsule, capsule, limits=ReadLimits(max_values=1_000_000))
+    with pytest.raises(ComparisonTooLargeError) as too_large:
+        DiffEngine().compare(capsule, capsule, limits=ReadLimits(max_manifest_bytes=10))
+    assert too_large.value.measure == "manifest_bytes"
