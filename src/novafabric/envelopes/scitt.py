@@ -76,7 +76,8 @@ class StatementVerification:
 def _open_bundle(path: Path) -> Iterator[BinaryIO]:
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-    except OSError as exc:
+    # ValueError: a name the system cannot express (embedded NUL, lone surrogate).
+    except (OSError, ValueError) as exc:
         raise ScittError(f"cannot open the Evidence Bundle {path}: {exc}") from exc
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
