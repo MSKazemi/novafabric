@@ -810,6 +810,9 @@ API: `GET /api/alerts/recent` rows carry three additive, nullable fields: `capsu
 (`{path, reason, stream, divergent_files}`); see
 [Monitoring](ops/monitoring.md) (§ “Dashboard read endpoint”).
 **Exact or lower-bound counts** *(experimental)*. The **recent alerts**, **critical** and **delivery failures** tiles show a plain number only when the bounded read is provably complete (`truncated: false` and a `total` below the 100 requested); otherwise they read *at least N* (critical and failures say *of the N shown*) and a note names why — never a truncated count as the total.
+
+**Source and time range of the tiles** *(experimental)*. A line under the tiles names the request behind them (`GET /api/alerts/recent?limit=100`) and the range the rows cover, computed from the rows themselves in UTC: *Shows all N alerts the server holds, from … to …* when the read is provably complete (same proof as the counts), otherwise *Shows the N alerts returned … Alerts outside this range may exist and are not listed.* An empty feed reads *the server read all of its alert logs and found none* only with that proof; without it the line says *not a confirmed zero*. A row whose timestamp cannot be read is left out of the range and counted in the line. This is a read-only description of the current page; a range filter, a per-metric drill-down on the other operations views (Ops, Infra) and a real-service keyboard journey are **planned**, not built. Covered by `tests/unit/triage-alert-window.test.tsx`.
+
 **What this alert points to** *(experimental, second slice)*. For an alert, the panel lists
 four references, each either a link to another view of this dashboard or a sentence naming
 the id the alert does not carry:

@@ -10,7 +10,7 @@ import { refusalText } from '../../../lib/freshness';
 import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
 import TriagePanel from '../triage/TriagePanel';
 import { alertTriage } from '../triage/triageModel';
-import { alertCounts } from '../triage/alertCounts';
+import { alertCounts, alertWindow } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
@@ -145,6 +145,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   // Issue #276: the feed is a bounded read — a count is exact only when the
   // server's answer proves nothing was left unread, otherwise "at least N".
   const counts = useMemo(() => (data ? alertCounts(data, ALERTS_LIMIT) : null), [data]);
+  const windowInfo = useMemo(() => (data ? alertWindow(data, ALERTS_LIMIT) : null), [data]);
   const shownCaption = counts && !counts.critical.exact ? `of the ${counts.shown} shown` : undefined;
 
   return (
@@ -205,6 +206,14 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
               tone={counts.failed.n ? 'text-[var(--color-status-failure)]' : undefined}
             />
           </div>
+        )}
+        {windowInfo && (
+          <p
+            data-testid="alert-source"
+            className="text-[11px] font-mono text-[var(--color-text-muted)]"
+          >
+            Source: <code>GET /api/alerts/recent?limit={ALERTS_LIMIT}</code>. {windowInfo.text}
+          </p>
         )}
         {counts && counts.reasons.length > 0 && (
           <p

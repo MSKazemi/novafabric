@@ -84,3 +84,60 @@ export function alertCounts(data: AlertsFeed, limit: number): AlertCounts {
     reasons,
   };
 }
+
+/** What the rows on the Alerts tab cover, in words (issue #276, experimental). */
+export interface AlertWindow {
+  /** Rows the server returned. */
+  count: number;
+  /** Oldest and newest readable row timestamp, UTC `YYYY-MM-DDTHH:MM:SSZ`; null when none is readable. */
+  oldest: string | null;
+  newest: string | null;
+  /** True only when the server proved it read everything (same proof as the counts). */
+  complete: boolean;
+  text: string;
+}
+
+function utc(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function alerts(n: number): string {
+  return n === 1 ? '1 alert' : `${n} alerts`;
+}
+
+/**
+ * The time range the returned rows cover, and whether alerts outside it may exist. Derived from
+ * the rows and the same completeness proof as {@link alertCounts}; nothing is assumed about the
+ * server's ordering, and an empty feed is a confirmed zero only when that proof holds.
+ */
+export function alertWindow(data: AlertsFeed, limit: number): AlertWindow {
+  const rows = data.alerts;
+  const complete = alertCounts(data, limit).reasons.length === 0;
+  const times = rows.map((r) => Date.parse(r.timestamp)).filter((t) => !Number.isNaN(t));
+  const unreadable = rows.length - times.length;
+  const oldest = times.length ? utc(Math.min(...times)) : null;
+  const newest = times.length ? utc(Math.max(...times)) : null;
+
+  const parts: string[] = [];
+  if (rows.length === 0) {
+    parts.push(
+      complete
+        ? 'No alerts: the server read all of its alert logs and found none.'
+        : 'No alerts were returned, but the server did not prove it read all of its alert logs, so this is not a confirmed zero.',
+    );
+  } else if (oldest === null) {
+    parts.push(`No timestamp could be read on the ${alerts(rows.length)} returned, so no time range is shown.`);
+  } else {
+    parts.push(
+      complete
+        ? `Shows all ${alerts(rows.length)} the server holds, from ${oldest} to ${newest} (UTC).`
+        : `Shows the ${alerts(rows.length)} returned, from ${oldest} to ${newest} (UTC). Alerts outside this range may exist and are not listed.`,
+    );
+    if (unreadable > 0) {
+      parts.push(
+        `${alerts(unreadable)} ${unreadable === 1 ? 'has' : 'have'} a timestamp that could not be read and ${unreadable === 1 ? 'is' : 'are'} outside this range.`,
+      );
+    }
+  }
+  return { count: rows.length, oldest, newest, complete, text: parts.join(' ') };
+}
