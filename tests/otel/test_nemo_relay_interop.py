@@ -6,7 +6,7 @@ oracle is ``expected-ledger.json``, written by hand from the scenario: it does
 not come from the producer or the importer. No test imports ``nemo_relay``.
 
 Most tests pin what the current mapping keeps and what it loses, so that a change
-in either is deliberate. The two ``xfail(strict=True)`` tests state behaviour the
+in either is deliberate. The ``xfail(strict=True)`` test states behaviour the
 importer does not have yet: it records something the ledger says did not happen.
 Sealing, offline verification and tampering for these exports are covered in
 ``test_ingest_seal_roundtrip.py``.
@@ -273,7 +273,6 @@ def test_openinference_import_records_only_the_model_calls_that_happened() -> No
     assert len(result.model_calls) == len(LEDGER["model_calls"])
 
 
-@pytest.mark.xfail(strict=True, reason="status is success unless the span says error")
 def test_a_span_without_an_end_time_is_not_recorded_as_success() -> None:
     payload = _export("gen_ai")
     span = _tool_span(payload, "call-ok")
@@ -281,7 +280,8 @@ def test_a_span_without_an_end_time_is_not_recorded_as_success() -> None:
     span["status"] = {}
     result = ingest_otlp_json(payload)
     (record,) = [r for r in result.tool_calls if r["gen_ai.tool.call.id"] == "call-ok"]
-    assert record["status"] != "success"
+    assert record["status"] == "error"
+    assert record["error"]["type"] == "OTLPOutcomeUnknown"
 
 
 def test_full_projection_maps_to_nothing() -> None:
@@ -345,6 +345,7 @@ def test_two_spans_that_disagree_about_one_call_are_both_recorded() -> None:
     payload = _export("gen_ai")
     twin = copy.deepcopy(_tool_span(payload, "call-fail"))
     twin["status"] = {"code": 1}
+    twin["attributes"] = [a for a in twin["attributes"] if a["key"] != "error.type"]
     _spans(payload).append(twin)
     result = ingest_otlp_json(payload)
     assert reconcile(result)["conflicting"] == ["call-fail"]

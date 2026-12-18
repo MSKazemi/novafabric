@@ -345,7 +345,7 @@ timestamp the ingest time is only the importing machine's clock.
   out leaves no trace. Compare against the exporter's own count if that matters.
 - Any check of value types: a wrong-typed attribute (say, a text token count) is
   stored as sent, and `nova validate` accepts the capsule. Calls stay in the order
-  sent, and a span without timestamps is recorded as `success` with no times.
+  sent.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
@@ -367,7 +367,8 @@ pass `tracingOptions: { hideInput: true, hideOutput: true }` to the run to keep 
   and `metadata.otlp.agent_name`
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
-call's `status` (`success` unless the span says error), `gen_ai.operation.name` when
+call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
+`gen_ai.operation.name` when
 inferred from an OpenInference span kind (retriever and reranker spans become `embeddings`)
 or defaulted to `chat`, `tool_name` when taken from the span name, call counts and
 `lineage.jsonl`.
@@ -391,7 +392,9 @@ of what the export reported.
 | In the export | In the capsule |
 |---|---|
 | A span is missing | Its call is absent. Nothing reports the gap |
-| A span with no status, or no end time | `status: success`. The record schemas have no "unknown" status, so this does **not** show the operation succeeded |
+| Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. The run is `partial`; `metadata.otlp.status_reasons` says `span_error` |
+| A span with no end time | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. The run is `partial` (`span_end_missing`) |
+| A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | The same span twice | Two calls. Span ids are not stored, so nothing is deduplicated |
 | Spans out of order | The same calls, written in export order |
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
