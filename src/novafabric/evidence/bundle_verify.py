@@ -745,7 +745,7 @@ ARCHIVE_OPEN_ERRORS: Final[tuple[type[BaseException], ...]] = (
 def _member_digest(zf: zipfile.ZipFile, name: str) -> str | None:
     """``sha256:`` of a member, or None when it cannot be read.
 
-    None, never a marker string: a manifest could declare the marker as the digest.
+    None, never a string: nothing a manifest declares may equal it.
     """
     digest = hashlib.sha256()
     try:
