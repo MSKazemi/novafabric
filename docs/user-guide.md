@@ -408,7 +408,7 @@ of what the export reported.
 | In the export | In the capsule |
 |---|---|
 | A span is missing | Its call is absent. Nothing reports the gap |
-| Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. The run is `partial`; `metadata.otlp.status_reasons` says `span_error` |
+| Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered; `metadata.otlp.status_reasons` says `span_error` |
 | A span with no end time | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. The run is `partial` (`span_end_missing`) |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | The same span twice | Two calls. Span ids are not stored, so nothing is deduplicated |
