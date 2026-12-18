@@ -297,3 +297,17 @@ def test_server_export_answers_409_only_when_asked_and_400_for_a_non_boolean(
 
     allowed = client.post("/v0/evidence", json={"run_id": capsule.name})
     assert allowed.status_code in (200, 202), allowed.text
+
+
+def test_the_server_request_model_and_the_checked_in_spec_list_the_flag() -> None:
+    pytest.importorskip("fastapi")
+    import yaml
+
+    from novafabric.server.schemas import EvidenceExportRequest
+
+    assert EvidenceExportRequest.model_fields["require_seal"].default is False
+    spec = yaml.safe_load((Path(__file__).resolve().parents[2] / "api" / "openapi.yaml").read_text())
+    body = spec["paths"]["/v0/evidence"]["post"]["requestBody"]["content"]["application/json"]["schema"]
+    props = body["properties"]
+    assert props["require_seal"]["type"] == "boolean"
+    assert props["require_seal"]["default"] is False
