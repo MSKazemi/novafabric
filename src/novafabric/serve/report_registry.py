@@ -110,6 +110,8 @@ class ReportSpec:
     filter_keys: tuple[str, ...] = ()
     required_filters: tuple[str, ...] = ()
     chart: ReportChartSpec | None = field(default=None)
+    # Caveats that travel with the rows (JSON ``notes``, HTML/PDF export).
+    notes: Callable[[], list[str]] | None = None
 
     def catalog_entry(self) -> dict[str, Any]:
         return {
@@ -277,6 +279,7 @@ REPORTS: dict[str, ReportSpec] = {
             run=lambda cd, db, f: _reports.report_alert_digest(
                 _f(f, "from"), _f(f, "to")
             ),
+            notes=_reports.alert_digest_notes,
             # Delivered vs failed are genuine values of severity_or_outcome
             # on the delivery rows; emitted rows are outside this chart, which
             # is why the title says "deliveries", not "alerts".

@@ -53,7 +53,8 @@ footer { margin-top: 2.5rem; font-size: .8rem; opacity: .75; }
 read-only artifact over local run data, <strong>not</strong> a live monitor.
 NovaFabric produces evidence that supports compliance workflows; it does not
 certify compliance.</p>
-
+{% for note in notes %}<p class="notice">{{ note }}</p>
+{% endfor %}
 {% if filters %}<h2>Filters</h2>
 <table>
 {% for key, value in filters.items() %}<tr><th>{{ key }}</th>
@@ -101,6 +102,7 @@ def render_report_html(
     generated_at: str = "",
     generator: str = "nova serve",
     row_cap: int = DEFAULT_ROW_CAP,
+    notes: list[str] | None = None,
 ) -> str:
     """Render a report as one self-contained HTML page."""
     total = len(rows)
@@ -116,6 +118,8 @@ def render_report_html(
         "generated_at": generated_at,
         "generator": generator,
     }
+    if notes:
+        payload["notes"] = notes
     # JSON-escape "<" (u003c) so the embedded payload can never close the
     # <script> block early; it stays valid JSON. Same rule as trend/html.py.
     report_json = json.dumps(payload, ensure_ascii=False, default=str).replace(
@@ -135,5 +139,6 @@ def render_report_html(
         chart_title=chart_title,
         generated_at=generated_at,
         generator=generator,
+        notes=notes or [],
         report_json=Markup(report_json),
     )
