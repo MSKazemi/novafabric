@@ -58,9 +58,18 @@ def _capture(
     captured = json.loads(env["out"].read_text())
     hits = env["side"].read_text().splitlines()
     assert len(hits) == len(plan), hits
+    # Keep what the fake server received, for tests that check it independently.
+    env["side"].with_name("side.capture.log").write_text("\n".join(hits) + "\n")
     env["out"].unlink()
     env["side"].unlink()
     return capsule, captured
+
+
+def _server_saw(env: dict[str, Path]) -> list[dict[str, Any]]:
+    """Requests the fake loopback Ollama server received during the capture, read from
+    the server's own log (written by the server process, not by the code under test)."""
+    path = env["side"].with_name("side.capture.log")
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
 def _replay(
@@ -248,16 +257,34 @@ def test_a_record_without_a_response_is_never_served_empty(
     assert not env["side"].exists() or env["side"].read_text().splitlines() == []
 
 
-# ── real SDK paths (test extras; skipped when not installed) ─────────────────
+# ── real SDK paths (``ollama`` and ``langchain-ollama``, dev group) ──────────
 # Defaults checked here: the ``ollama`` SDK sends ``"stream": false`` unless
-# ``stream=True``; ``langchain_ollama`` always streams.
+# ``stream=True``; ``langchain_ollama`` always streams. Both packages are declared
+# test-only dependencies, so a missing one is an error, never a skip.
+#
+# The fake server is an in-process stdlib server bound to 127.0.0.1 on an ephemeral
+# port; no real Ollama and no external network. Two checks do not rely on the code
+# under test: the requests the server itself logged, and the exact answers the
+# workload observed, written out below as literals.
+
+_FAKE_SERVER_BASE = {"peer": "127.0.0.1", "model": "fake-model"}
+_HI_CHAT = [{"role": "user", "content": "hi"}]
+_SDK_OPTIONS = {"temperature": 0.0, "seed": 1}
+_WEATHER = {"function": {"name": "get_weather", "arguments": {"city": "capture-answer"}}}
+
+
+def _request(path: str, *, stream: bool, tools: list[str], options: dict[str, Any]) -> dict[str, Any]:
+    chat = path == "/api/chat"
+    return {**_FAKE_SERVER_BASE, "path": path, "stream": stream, "tools": tools,
+            "options": options, "messages": _HI_CHAT if chat else None,
+            "prompt": None if chat else "hi"}
 
 
 @pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
 def test_the_ollama_sdk_round_trips(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, asynchronous: bool
 ) -> None:
-    pytest.importorskip("ollama")
+    import ollama  # noqa: F401  -- a declared dev dependency; absent means a broken env
     plan: list[dict[str, Any]] = [
         {"client": "ollama", "op": "chat", "stream": False},
         {"client": "ollama", "op": "chat", "stream": True},
@@ -267,6 +294,21 @@ def test_the_ollama_sdk_round_trips(
     ]
     plan = [{**step, "async": asynchronous} for step in plan]
     capsule, captured = _capture(env, monkeypatch, plan)
+    # What the server received, per its own log: the SDK's wire requests, in order.
+    assert _server_saw(env) == [
+        _request("/api/chat", stream=False, tools=[], options=_SDK_OPTIONS),
+        _request("/api/chat", stream=True, tools=[], options=_SDK_OPTIONS),
+        _request("/api/generate", stream=False, tools=[], options=_SDK_OPTIONS),
+        _request("/api/generate", stream=True, tools=[], options=_SDK_OPTIONS),
+        _request("/api/chat", stream=False, tools=["get_weather"], options=_SDK_OPTIONS),
+    ]
+    # What the workload observed, exactly (the server numbers its answers 1..5).
+    assert captured == [
+        {"content": f"capture-answer #{n}", "tool_calls": [], "done_reason": "stop",
+         "eval_count": 3 + n, "done": True}
+        for n in (1, 2, 3, 4)
+    ] + [{"content": "", "tool_calls": [_WEATHER], "done_reason": "stop",
+          "eval_count": 8, "done": True}]
     records = _records(capsule)
     assert ["nova.streaming" in r for r in records] == [False, True, False, True, False]
     assert records[4]["gen_ai.response.choices"][0]["message"]["tool_calls"][0]["name"] == (
@@ -280,15 +322,24 @@ def test_the_ollama_sdk_round_trips(
 def test_langchain_ollama_round_trips(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, asynchronous: bool
 ) -> None:
-    pytest.importorskip("langchain_ollama")
+    import langchain_ollama  # noqa: F401  -- a declared dev dependency; absent means a broken env
     plan = [
         {"client": "langchain", "op": "chat", "async": asynchronous},
         {"client": "langchain", "op": "chat", "tools": True, "async": asynchronous},
         {"client": "langchain", "op": "generate", "async": asynchronous},
     ]
     capsule, captured = _capture(env, monkeypatch, plan)
-    assert captured[1]["tool_calls"] == [
-        {"name": "get_weather", "args": {"city": "capture-answer"}}
+    # The server's own log: langchain_ollama streams every call and sets only temperature.
+    lc_options = {"temperature": 0.0}
+    assert _server_saw(env) == [
+        _request("/api/chat", stream=True, tools=[], options=lc_options),
+        _request("/api/chat", stream=True, tools=["get_weather"], options=lc_options),
+        _request("/api/generate", stream=True, tools=[], options=lc_options),
+    ]
+    assert captured == [
+        {"content": "capture-answer #1", "tool_calls": []},
+        {"content": "", "tool_calls": [{"name": "get_weather", "args": {"city": "capture-answer"}}]},
+        {"content": "capture-answer #3"},
     ]
     records = _records(capsule)
     # langchain_ollama streams every call, so each record is folded from NDJSON.

@@ -449,6 +449,12 @@ dev = [
     # declared in .license-policy.toml as a test-only dependency (ADR-0024).
     "langchain-core>=1.8.3",
     "langgraph>=1.2.23",
+    # ollama + langchain-ollama (both MIT) — Tier A under ADR-0024. Dev group only, not a
+    # user extra: they let the real Ollama SDK / LangChain client paths in
+    # tests/replay/test_ollama_replay_e2e.py run against an in-process loopback fake
+    # server, instead of being skipped for want of the package.
+    "ollama>=0.6.5",
+    "langchain-ollama>=1.2.0",
     # prometheus-client (Apache-2.0) — optional metrics instrumentation.
     "prometheus-client>=0.26.0",
     # Phase 5 — MetadataStore (ADR-0040) dev tooling
