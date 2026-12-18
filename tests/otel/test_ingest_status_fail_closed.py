@@ -264,3 +264,37 @@ def test_a_guardrail_span_is_not_recorded_as_a_model_call() -> None:
     result = ingest_otlp_json(export(agent(), guard))
     assert result.model_calls == []
     assert result.unclassified_spans == 1
+
+
+@pytest.mark.parametrize(
+    "code",
+    [pytest.param(True, id="bool"), pytest.param(False, id="false"),
+     pytest.param(2.0, id="float"), pytest.param(None, id="null")],
+)
+def test_a_status_code_of_the_wrong_type_is_unknown(code: Any, tmp_path: Path) -> None:
+    """``True == 1`` and ``2.0 == 2`` in Python: neither is a defined code."""
+    payload = export(agent(), chat(status={"code": code}))
+    (call,) = ingest_otlp_json(payload).model_calls
+    assert call["status"] == "partial"
+    assert call["error"]["type"] == "OTLPOutcomeUnknown"
+    manifest = manifest_of(payload, tmp_path)
+    assert manifest["status"] == "partial"
+    assert reasons(manifest) == ["span_status_unrecognised"]
+
+
+@pytest.mark.parametrize(("level", "stored"), [(None, False), ("forensic", True)])
+def test_a_status_message_reaches_the_capsule_files_only_when_content_is_stored(
+    level: str | None, stored: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if level is None:
+        monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
+    else:
+        monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
+    failed = tool(status={"code": 2, "message": "CANARY-STATUS-MESSAGE"})
+    result = ingest_otlp_json(export(agent(), failed))
+    capsule, _ = write_ingest_capsule_finalized(result, tmp_path)
+
+    files = [p for p in capsule.rglob("*") if p.is_file()]
+    assert files
+    found = any(b"CANARY-STATUS-MESSAGE" in p.read_bytes() for p in files)
+    assert found is stored

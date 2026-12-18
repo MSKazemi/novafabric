@@ -113,6 +113,7 @@ from novafabric.otel.content_gate import (
 )
 from novafabric.otel.genai_emitter import (
     MAPPING_VERSION,
+    OUTCOME_ATTR,
     SEVERITY_NUMBER_ATTR,
     SEVERITY_TEXT_ATTR,
 )
@@ -194,6 +195,7 @@ _MARKER_KEYS = frozenset({
     "novafabric.mapping_version",
     "novafabric.semconv_maturity",
     "novafabric.content.truncated",
+    OUTCOME_ATTR,
 })
 
 #: ``log_level_source`` recorded when an inbound OTel severity decided the level.
@@ -228,7 +230,7 @@ GUARDRAIL_OPERATION = "guardrail"
 
 #: ``status.code`` values OTLP defines (number or enum name); ``None`` is unset.
 _STATUS_CODES: frozenset[Any] = frozenset({
-    None, 0, 1, 2, "0", "1", "2",
+    0, 1, 2, "0", "1", "2",
     "STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR",
 })
 #: ``Span.flags`` bits meaning "the parent's remoteness is known, and it is remote":
@@ -333,25 +335,35 @@ def _iso(nanos: int) -> str | None:
     return None if dt is None else dt.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _is_error(status: Any) -> bool:
-    if not isinstance(status, dict):
-        return False
-    return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
-
-
 def _status_recognised(status: Any) -> bool:
+    """True when *status* is absent, unset or carries a code OTLP defines."""
     if status is None:
         return True
     if not isinstance(status, dict):
         return False
-    code = status.get("code")
-    return isinstance(code, (int, str, type(None))) and code in _STATUS_CODES
+    if "code" not in status:
+        return True
+    code = status["code"]
+    # type(), not isinstance: True == 1 and 2.0 == 2 would read as defined codes.
+    return type(code) in (int, str) and code in _STATUS_CODES
 
 
-def _unknown_outcome(status: Any, start: int, end: int) -> list[str]:
-    """Reason codes for why a span does not say how its operation ended."""
+def _is_error(status: Any) -> bool:
+    if not isinstance(status, dict) or not _status_recognised(status):
+        return False
+    return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
+
+
+def _unknown_outcome(status: Any, start: int, end: int, declared: Any) -> list[str]:
+    """Reason codes for why a span does not say how its operation ended.
+
+    *declared* is the span's :data:`OUTCOME_ATTR` value, if any. It can only
+    keep a span from ``success``, never make one successful.
+    """
     reasons: list[str] = []
-    if not _status_recognised(status):
+    if declared == "partial":
+        reasons.append("span_partial")
+    if not _status_recognised(status) or declared not in (None, "partial", "success"):
         reasons.append("span_status_unrecognised")
     if utc_from_nanos(end) is None:
         reasons.append("span_end_missing")
@@ -480,7 +492,9 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                     # OTel sets error.type on an operation that ended in an error.
                     "error": status_error or bool(attributes.get("error.type")),
                     "status_error": status_error,
-                    "unknown": _unknown_outcome(status, start, end),
+                    "unknown": _unknown_outcome(
+                        status, start, end, attributes.get(OUTCOME_ATTR)
+                    ),
                     "status_message": (
                         str(status.get("message", "")) if isinstance(status, dict) else ""
                     ),

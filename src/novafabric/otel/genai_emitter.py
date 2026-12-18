@@ -127,6 +127,17 @@ def _severity_attributes(record: dict[str, Any]) -> dict[str, Any]:
     return {SEVERITY_NUMBER_ATTR: severity.number, SEVERITY_TEXT_ATTR: severity.text}
 
 
+#: Span attribute saying that the outcome recorded for a run or call was
+#: ``partial``. OTel has no such span status, so without it an importer reads the
+#: unset status as success.
+OUTCOME_ATTR = "novafabric.outcome"
+
+
+def _outcome_attributes(value: Any) -> dict[str, Any]:
+    """:data:`OUTCOME_ATTR` for a ``partial`` outcome; empty otherwise."""
+    return {OUTCOME_ATTR: value} if value == "partial" else {}
+
+
 def _status_fields(value: Any, failures: tuple[str, ...]) -> dict[str, Any]:
     """The span ``status`` for a recorded outcome; empty (OTel *unset*) otherwise.
 
@@ -224,6 +235,7 @@ def emit_spans(
         )
     ]
     spans[0].update(_status_fields(manifest.get("status"), _RUN_FAILURES))
+    spans[0]["attributes"].update(_outcome_attributes(manifest.get("status")))
 
     # LLM client spans (Stable semconv) from model-calls.jsonl -- one span per
     # logical call (ADR-0305: transport records are wire attempts, not calls).
@@ -245,6 +257,7 @@ def emit_spans(
         attrs.setdefault("gen_ai.operation.name", "chat")
         attrs["novafabric.semconv_maturity"] = _MATURITY_STABLE
         attrs.update(_severity_attributes(rec))
+        attrs.update(_outcome_attributes(rec.get("status")))
         messages = bridge_messages(rec.get("gen_ai.request.messages"), enabled=capture_content)
         if messages is not None:
             attrs["gen_ai.request.messages"] = messages
