@@ -87,6 +87,8 @@ def _span(
         "name": "s",
         "traceId": "t" * 32,
         "spanId": "s" * 16,
+        "startTimeUnixNano": "1000000000",
+        "endTimeUnixNano": "2000000000",
         "attributes": [
             {"key": k, "value": _any_value(v)} for k, v in {**base, **(attrs or {})}.items()
         ],
