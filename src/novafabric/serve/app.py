@@ -92,6 +92,7 @@ from novafabric.serve.download_tickets import (
     TicketInvalidError,
 )
 from novafabric.serve.http_cache import conditional_json
+from novafabric.serve.json_stream import streamed_json_response
 from novafabric.serve.pagination import clamp_limit, decode_keyset, encode_keyset
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
@@ -3450,11 +3451,11 @@ def create_app(
 
     register_otlp_logs_route(app, capsule_dir=capsule_dir, verify_token=verify_token)
 
-    @app.get("/api/diff", dependencies=[Depends(verify_token)])
+    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
     async def diff_runs(
         run_a: str = Query(...),
         run_b: str = Query(...),
-    ) -> dict[str, Any]:
+    ) -> dict[str, Any] | StreamingResponse:
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
         try:
@@ -3487,7 +3488,8 @@ def create_app(
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
-        return response
+        # Sent in chunks: a long comparison is tens of megabytes (#270).
+        return await streamed_json_response(response)
 
     # ---------- audit log ----------
 
