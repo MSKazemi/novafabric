@@ -37,6 +37,7 @@ from novafabric._capsule_fs import (
     read_capsule_text,
     replace_capsule_file,
 )
+from novafabric._safe_path import fsync_dir
 from novafabric.capsule._manifest_write import (
     MANIFEST_NAME,
     SEAL_DIR_NAME,
@@ -343,6 +344,7 @@ def _unseal_locked(
     )
     events = previous.events if previous else []
     os.rename(capsule_dir / SEAL_DIR_NAME, capsule_dir / moved_to)
+    fsync_dir(capsule_dir)
     # Only now is there something to record. A crash in between leaves a kept seal
     # that no record names, which `nova verify` reports.
     try:
@@ -351,6 +353,7 @@ def _unseal_locked(
         failed = f"{UNSEAL_RECORD_NAME} cannot be written ({type(exc).__name__})"
         try:
             os.rename(capsule_dir / moved_to, capsule_dir / SEAL_DIR_NAME)
+            fsync_dir(capsule_dir)
         except OSError:
             raise PartlyUnsealedError(
                 f"{failed} and {SEAL_DIR_NAME}/ could not be put back",
