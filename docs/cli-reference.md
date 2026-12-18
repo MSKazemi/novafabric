@@ -3818,11 +3818,12 @@ Options:
 - `--mark-unsafe-skip FINDING_ID` (with `--rationale`) — record a user-acknowledged false positive. The capsule's existing `unsafe_skips` are preserved across re-scans by default.
 - `--clear-unsafe-skips` — drop all `unsafe_skips` before writing.
 - `--review` — interactive triage (requires a TTY; v0.4 stub: exits 2 if no TTY, full triage UI **planned**).
+- `--force-unseal` — rewrite a **sealed** capsule anyway. Without it a capsule with a `.seal/` directory is refused (exit `2`) and nothing is changed, because the seal holds one SHA-256 per evidence file and a rewrite of `redaction-proof.json` (or of a file the scan redacts) makes `nova verify` fail. With it, the seal no longer matches and a warning says so. `POST /api/runs/{run_id}/redact` has no override: it answers `409` for a sealed capsule. Works today; earlier releases rewrote a sealed capsule silently.
 
 `unsafe_skips` block `nova export-evidence` unless `--allow-unsafe-skips` is passed.
 
 Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, or missing `--rationale`),
-`2` (usage error, including an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
+`2` (usage error, including a sealed capsule without `--force-unseal`, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
 with a findings list; nothing is changed).
 
 ---

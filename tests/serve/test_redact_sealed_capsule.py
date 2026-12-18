@@ -1,0 +1,64 @@
+"""``POST /api/runs/{run_id}/redact`` refuses a sealed capsule and changes nothing.
+
+Rewriting ``redaction-proof.json`` (or a file the scan redacts) would break the
+seal, which holds one SHA-256 per evidence file. The route has no override; the
+operator uses ``nova redact --force-unseal`` on purpose.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from novafabric.serve.app import create_app  # noqa: E402
+
+TOKEN = "test-token-1234567890abcdef"
+HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
+
+
+def _snapshot(cap: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(cap)): p.read_bytes() for p in cap.rglob("*") if p.is_file()}
+
+
+def _post(tmp_path: Path, cap: Path):  # type: ignore[no-untyped-def]
+    app = create_app(
+        token=TOKEN, capsule_dir=cap.parent, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with TestClient(app) as client:
+        return client.post("/api/runs/run-1/redact", headers=HEADERS, json={"confirmed": True})
+
+
+def _capsule(tmp_path: Path, *, sealed: bool) -> Path:
+    cap = tmp_path / "runs" / "run-1"
+    cap.mkdir(parents=True)
+    (cap / "capsule.yaml").write_text("run_id: run-1\n")
+    (cap / "redaction-proof.json").write_text(
+        json.dumps({"findings": [], "unsafe_skips": [], "proof_id": "original"})
+    )
+    (cap / "trace.jsonl").write_text(json.dumps({"k": "AKIA" + "ABCDEFGHIJKLMNOP"}) + "\n")
+    if sealed:
+        (cap / ".seal").mkdir()
+        (cap / ".seal" / "manifest.dsse").write_text("{}")
+    return cap
+
+
+def test_a_sealed_capsule_is_refused_with_409_and_nothing_is_written(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, sealed=True)
+    before = _snapshot(cap)
+    response = _post(tmp_path, cap)
+    assert response.status_code == 409, response.text
+    assert "sealed" in response.json()["detail"]
+    assert _snapshot(cap) == before
+
+
+def test_an_unsealed_capsule_is_still_rescanned(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, sealed=False)
+    response = _post(tmp_path, cap)
+    assert response.status_code == 200, response.text
+    assert json.loads((cap / "redaction-proof.json").read_text())["proof_id"] != "original"

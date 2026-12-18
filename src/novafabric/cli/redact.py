@@ -20,6 +20,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
 from novafabric.capture.secrets import (
     _RULES,
     _VALID_STRATEGIES,
@@ -233,6 +234,20 @@ def _read_proof(path: Path) -> dict[str, Any]:
     return proof
 
 
+#: Why a sealed capsule is not rescanned: the seal holds one SHA-256 per evidence file,
+#: and a rescan replaces ``redaction-proof.json`` and any file it redacts.
+SEALED_REFUSAL = (
+    "capsule is sealed: a rescan rewrites redaction-proof.json (and any file it "
+    "redacts), so the seal in .seal/ would no longer match and `nova verify` would "
+    f"fail. Nothing was changed. Pass {FORCE_UNSEAL_FLAG} to rewrite it anyway."
+)
+#: Printed after a forced rewrite of a sealed capsule.
+SEALED_REWRITTEN_WARNING = (
+    f"WARNING: a SEALED capsule was rewritten ({FORCE_UNSEAL_FLAG}). The seal in "
+    ".seal/ no longer matches and `nova verify` will now fail; re-issue the seal."
+)
+
+
 def _is_usable_proof(proof: dict[str, Any]) -> bool:
     findings = proof.get("findings")
     return (
@@ -333,11 +348,22 @@ def redact_cmd(
         "--review",
         help="Interactive triage of findings (requires a TTY). Stub in v0.4.",
     ),
+    force_unseal: bool = typer.Option(
+        False,
+        FORCE_UNSEAL_FLAG,
+        help=(
+            "Rewrite a sealed capsule anyway. The seal then no longer matches and "
+            "`nova verify` fails until the capsule is sealed again."
+        ),
+    ),
 ) -> None:
     """Re-scan a capsule and redact any detected secrets.
 
     Matches the built-in credential rules (API keys and tokens) and rewrites
     redaction-proof.json, which carries a chain hash and no signature.
+
+    A sealed capsule is refused (exit 2) and left untouched: the rewrite would
+    break its seal. --force-unseal rewrites it anyway.
 
     Scope: single capsule.
 
@@ -357,6 +383,11 @@ def redact_cmd(
     if mark_unsafe_skip and not rationale:
         console.print("[red]✗[/red] --mark-unsafe-skip requires --rationale")
         raise typer.Exit(code=1)
+
+    sealed = is_sealed(capsule_dir)
+    if sealed and not force_unseal:
+        console.print(f"[red]✗[/red] {escape(SEALED_REFUSAL)}")
+        raise typer.Exit(code=2)
 
     overrides = _parse_overrides(list(strategy_override))
     metadata_only = (
@@ -400,6 +431,8 @@ def redact_cmd(
             f"[green]✓[/green] proof updated: {proof_path.name} "
             f"(unsafe_skips={len(proof.get('unsafe_skips', []))})"
         )
+        if sealed:
+            console.print(f"[bold red]{escape(SEALED_REWRITTEN_WARNING)}[/bold red]")
         return
 
     # Re-scan path: run scanner with optional overrides; carry over unsafe_skips.
@@ -449,3 +482,5 @@ def redact_cmd(
         f"[green]✓[/green] re-redacted {capsule_dir.name}: "
         f"{total} findings, {skip_count} unsafe_skips"
     )
+    if sealed:
+        console.print(f"[bold red]{escape(SEALED_REWRITTEN_WARNING)}[/bold red]")

@@ -4521,10 +4521,29 @@ def create_app(
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.capsule._manifest_write import is_sealed
             from novafabric.capture.secrets import SecretScannerV0
-            from novafabric.cli.redact import _read_proof, _run_id_for_capsule, _write_proof
+            from novafabric.cli.redact import (
+                SEALED_REFUSAL,
+                _read_proof,
+                _run_id_for_capsule,
+                _write_proof,
+            )
         except ImportError as e:
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+
+        # A rescan replaces redaction-proof.json (and any file it redacts), which
+        # breaks a seal. No override here: `nova redact --force-unseal` is deliberate.
+        if is_sealed(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: capsule is sealed",
+            )
+            raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
