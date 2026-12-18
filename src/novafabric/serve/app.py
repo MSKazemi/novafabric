@@ -2623,6 +2623,8 @@ def create_app(
             # where that output has one, so a check that did not run reads as
             # "not established" instead of being folded into a pass.
             **_per_check_fields(report),
+            # Off the event loop: it hashes the proof and lists inputs/.
+            **await asyncio.to_thread(_evidence_facts, cdir),
         }
 
     @app.get("/api/assets", dependencies=[Depends(verify_token)])
@@ -12068,6 +12070,62 @@ def _per_check_fields(report: Any) -> dict[str, Any]:
         "special_entries": list(report.special_entries),
         # As `nova verify --json`: null, not [], when the per-file check did not run.
         "not_covered_by_seal": list(binding.unlisted) if binding.digests_present else None,
+    }
+
+
+def _evidence_facts(cdir: Path) -> dict[str, Any]:
+    """Redaction proof, recorded inputs and completeness of one capsule (#271).
+
+    Counts and one digest only, never content. No link is followed, and a file
+    that cannot be read is said to be unusable rather than empty.
+    """
+    import hashlib  # noqa: PLC0415
+
+    from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
+    from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        incomplete_capsule_kind,
+        incomplete_capsule_message,
+    )
+
+    def _bytes(name: str) -> bytes | None:
+        try:
+            return read_capsule_file(cdir, name, operation="nova serve")
+        except (CapsuleEntryError, OSError):
+            return None
+
+    proof_path = cdir / "redaction-proof.json"
+    present = os.path.lexists(proof_path)
+    raw = _bytes(proof_path.name) if present else None
+    findings: Any = None
+    skips: Any = []
+    if raw is not None:
+        try:
+            proof = json.loads(raw)
+            findings = proof.get("findings")
+            skips = proof.get("unsafe_skips", [])
+        except (ValueError, AttributeError):
+            findings = None
+    usable = isinstance(findings, list) and isinstance(skips, list)
+
+    assets: int | None = 0
+    if os.path.lexists(cdir / "assets.jsonl"):
+        lines = _bytes("assets.jsonl")
+        assets = None if lines is None else sum(1 for line in lines.splitlines() if line.strip())
+    inputs = 0
+    for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
+        inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
+
+    kind = incomplete_capsule_kind(cdir)
+    return {
+        "redaction_proof": {
+            "present": present,
+            "usable": usable,
+            "sha256": None if raw is None else f"sha256:{hashlib.sha256(raw).hexdigest()}",
+            "findings_total": len(findings) if usable else None,
+            "unsafe_skips": len(skips) if usable else None,
+        },
+        "recorded_inputs": {"input_files": inputs, "asset_records": assets},
+        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
     }
 
 

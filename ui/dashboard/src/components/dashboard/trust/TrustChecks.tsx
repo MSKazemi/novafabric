@@ -5,8 +5,8 @@
  * performs, each with its status in words, the reason, what it looked at, and
  * the `nova verify` command an auditor runs offline to check it independently.
  * The status is always text (icons are decorative), the list is an ordered
- * list of labelled articles, and the verdict never reads stronger than the
- * weakest check. The summary (copy or download) is the shareable form: it uses
+ * list of articles named by check and status, and the verdict never reads
+ * stronger than the weakest check. The summary (copy or download) is the shareable form: it uses
  * `<capsule_dir>` and `<local path>` in place of this host's paths, and carries
  * no access token. The JSON download (./safeExport.ts) is the machine-readable
  * copy: check names, statuses, digests and versions only, labelled as a copy of
@@ -154,10 +154,12 @@ export default function TrustChecks({
   const verdict = trustVerdict(result, checks, { captureIncomplete });
   const summary = trustSummary(runId, result, captureIncomplete);
   const summaryNoteId = `${headingId}-summary-note`;
+  const verdictId = `${headingId}-verdict`;
 
   return (
     <section
       aria-labelledby={headingId}
+      aria-describedby={verdictId}
       data-testid="trust-checks"
       className="rounded border border-[var(--color-border)] bg-[var(--color-bg)] p-3 space-y-3"
     >
@@ -166,7 +168,7 @@ export default function TrustChecks({
           <h4 id={headingId} className="text-xs font-medium text-[var(--color-text)]">
             Every check, one by one
           </h4>
-          <p data-testid="trust-verdict" className={clsx('text-xs font-medium', VERDICT_TEXT[verdict.tone])}>
+          <p id={verdictId} data-testid="trust-verdict" className={clsx('text-xs font-medium', VERDICT_TEXT[verdict.tone])}>
             {verdict.headline}
           </p>
           <p className="text-[10px] text-[var(--color-text-muted)]">{verdict.detail}</p>
@@ -226,17 +228,18 @@ export default function TrustChecks({
       <ol className="space-y-2" aria-label="Verification checks">
         {checks.map((c) => {
           const nameId = `${headingId}-${c.id}`;
+          const statusId = `${nameId}-status`;
           return (
             <li key={c.id}>
               <article
-                aria-labelledby={nameId}
+                aria-labelledby={`${nameId} ${statusId}`}
                 data-testid={`trust-check-${c.id}`}
                 data-status={c.status}
                 className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-2.5 space-y-1.5"
               >
                 <div className="flex items-baseline justify-between gap-2 flex-wrap">
                   <h5 id={nameId} className="text-xs text-[var(--color-text)]">{c.name}</h5>
-                  <span className={clsx('text-xs font-medium whitespace-nowrap', STATUS_TEXT[c.status])}>
+                  <span id={statusId} className={clsx('text-xs font-medium whitespace-nowrap', STATUS_TEXT[c.status])}>
                     <span aria-hidden="true">{STATUS_ICON[c.status]} </span>
                     {STATUS_WORDS[c.status]}
                   </span>
@@ -252,6 +255,10 @@ export default function TrustChecks({
                       ))}
                     </ul>
                   </dd>
+                  <dt className="text-[var(--color-text-faint)]">How it was checked</dt>
+                  <dd className="text-[var(--color-text-muted)] break-words">{c.method}</dd>
+                  <dt className="text-[var(--color-text-faint)]">What it does not show</dt>
+                  <dd className="text-[var(--color-text-muted)] break-words">{c.limitation}</dd>
                   <dt className="text-[var(--color-text-faint)]">In --json output</dt>
                   <dd className="min-w-0 break-all font-mono text-[10px] text-[var(--color-text-muted)]">
                     {c.jsonFields.length > 0 ? c.jsonFields.join(', ') : 'none'}

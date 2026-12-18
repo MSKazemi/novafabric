@@ -150,7 +150,7 @@ function sealHeadline(r: CapsuleVerifyResult, checks: readonly Check[]): Integri
     // `nova verify` exits 0 while some checks rest on nothing the verifier trusts:
     // the headline must not read as if every check passed (issue #271).
     if (tone !== 'partial') return { kind: 'verified', text: 'Seal verified' };
-    return buildTrustChecks(r).some(c => c.status === 'not_established')
+    return buildTrustChecks(r).some(c => c.status === 'not_established' && !c.coverageGap)
       ? { kind: 'partial', text: 'Seal verified by nova verify’s default rules — not every check is established (see each check below)' }
       : { kind: 'partial', text: 'Seal verified, but not every file in the capsule is covered by it (see below)' };
   }
