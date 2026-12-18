@@ -35,8 +35,8 @@ dry run works today).
   and `ci.yml`'s job list changes, so requiring only `ci-ok` keeps that setting stable. The rule
   binds the maintainer too: there is no admin bypass, because automation that merges with the
   maintainer's token would otherwise bypass it silently. To land an emergency fix without CI, a
-  maintainer disables the ruleset in the repository settings and enables it again afterwards. No
-  procedure for recording or reviewing such an override is defined.
+  maintainer disables the ruleset in the repository settings and enables it again afterwards; how
+  to record and undo that is in [Emergency override of the main ruleset](#emergency-override-of-the-main-ruleset).
 - **No approving review is required.** Neither ruleset requires a pull request or a review, and
   `.github/CODEOWNERS` requests a review without enforcing it. The repository has one maintainer
   ([MAINTAINERS](../MAINTAINERS.md)) and GitHub does not let an author approve their own pull request,
@@ -80,6 +80,38 @@ which decides the cases below.
 `MSKazemi/novafabric`. If the repository were renamed or transferred without updating those
 conditions, every job would be skipped, and a skipped required check passes. A rename or transfer
 must update them without a window in which no job runs.
+
+## Emergency override of the main ruleset
+
+This is a manual procedure that works today; no workflow performs or checks it. Rulesets are a
+repository setting, so only the repository owner and people with administrator permission on the
+repository can change them ([MAINTAINERS](../MAINTAINERS.md) lists one maintainer). The rulesets
+themselves are not stored in the repository: the settings to restore are the ones described in
+"What actually gates what" above.
+
+- **`bypass_actors` stays empty.** The override is a temporary edit of the ruleset itself, never a
+  standing bypass: "main: ci-ok required" has no bypass actors before an override and has none after
+  it. Do not add an actor to make an override easier; disable the ruleset, land the fix, enable it
+  again.
+- **Every change is recorded.** GitHub keeps the change history of a ruleset in the repository
+  settings and the repository audit log. In addition, whoever overrides adds a dated line to the
+  override log below, or, when the fix goes through a pull request, states in that pull request what
+  was disabled, why, and when it was enabled again. Nothing enforces this; reviewing it is manual.
+  An RFC to record each override in an issue is a draft ([RFC-0002](rfcs/RFC-0002-required-checks-and-review.md),
+  **planned**, not accepted).
+- **How to restore it.** Set the ruleset's enforcement back to active, then verify three things:
+  the rule list from `repos/MSKazemi/novafabric/rules/branches/main` again contains the required
+  check `ci-ok` from GitHub Actions and the `non_fast_forward` and `deletion` rules; `bypass_actors`
+  of "main: ci-ok required" is still empty; and a test on a throwaway branch behaves: push one
+  trivial commit to a new branch, open a pull request from it into `main`, and confirm `ci-ok`
+  reports on it and that merging is blocked until it passes. Then close the pull request and delete
+  the branch. Do not test by pushing to `main`.
+
+### Override log
+
+| Date | What was disabled | Why | Enabled again |
+|---|---|---|---|
+| none recorded | | | |
 
 ## Workflow matrix
 
@@ -397,6 +429,18 @@ so they are listed for review instead of fixed.
 
 Release and publish workflows were audited separately; findings are tracked privately.
 
+## Where releases are built and published
+
+Releases are built and published only by this repository's CI (works today): `release.yml`,
+`publish-pypi.yml`, `release-image.yml` and `publish-chart.yml` start on a `v*` tag, first wait for a
+green `ci.yml` run on that commit, and run their jobs only when `github.repository` is
+`MSKazemi/novafabric`. The PyPI upload uses trusted publishing: the `pypi` environment mints a
+short-lived OIDC token, and no PyPI token is stored. Images and the chart go to GHCR with the
+workflow's own token; the optional Docker Hub copy uses a secret of this repository and is skipped
+when it is not set. No other repository holds publishing credentials or runs release workflows, and
+mirrors are source-only: a mirror that carries the same workflow files skips every job, which
+`tests/docs/test_publishing_jobs_are_repo_guarded.py` enforces for every job that publishes.
+
 ## Guards that keep this true
 
 | Guard | What it fails on |
@@ -411,4 +455,5 @@ Release and publish workflows were audited separately; findings are tracked priv
 | `tests/docs/test_build_inputs_are_pinned.py` | A tag-pinned action in any workflow or composite action, a Dockerfile image without tag and digest, an unverified or piped-to-shell download, an empty checksum `ARG`, an unversioned `uvx` or `go install`, an `npm install`, a composite action outside Dependabot's reach, a `setup-uv` step without an exact `version:` or with one that differs from the image's uv, a tag-only `services:`/`container:`/`docker run` image, an unbounded `[build-system] requires` (#220) |
 | `tests/test_check_api_contract.py` | The `lint` job no longer running `scripts/check_api_contract.py` or no longer checking out full history (the guard needs the release tags); the guard itself letting a removal pass without a MAJOR bump or an addition without a bump (#263) |
 | `tests/docs/test_ci_ok_and_scheduled_alerts.py` | `ci-ok` not needing every other `ci.yml` job, missing `if: always()`, or passing a `failure`/`cancelled` result; `scheduled-run-alerts.yml` watching a list that differs from the scheduled workflows minus Scorecard, acting on non-scheduled runs, writing beyond `issues` or from more than its job, or pasting an expression into its script; both scripts are run against stubbed inputs |
+| `tests/docs/test_ci_emergency_override_documented.py` | This page losing the "Emergency override of the main ruleset" or "Where releases are built and published" section, or no longer naming `bypass_actors`, `ci-ok` and the sentence about publishing credentials |
 | `tests/docs/test_merge_gate_contract.py` | `ci-ok` renamed, matrixed or reported by a second job; `ci.yml` not starting on every pull request; a `ci.yml` job that can be skipped or can hide a failure; a gate workflow that needs a secret or write token on a dependency update, or runs outside the public repository; an audit job name the release manifest no longer finds; the unit suite no longer running the license or link gate; a missing check-state row or an incomplete path-filter list on this page |
