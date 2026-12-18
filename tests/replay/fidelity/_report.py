@@ -54,6 +54,7 @@ from replay.fidelity._harness import (
     APP_SOURCES_RECORDED,
     REPLAY_BUDGET_S,
     S1_RECORDED_OUTPUT_DIGEST,
+    S16_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
     app_sources_output_digest,
 )
@@ -71,7 +72,9 @@ ORACLE_SCOPE = (
     "no strace.",
     "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a fake "
     "Ollama server, plus a canary string in the workload output. Other providers and "
-    "frameworks (Anthropic, LangGraph, ADK, OpenAI Agents) are not scored here.",
+    "frameworks (LangGraph, ADK, OpenAI Agents) are not scored here. Anthropic is scored only "
+    "through a stand-in SDK package, by a wrapper on its Messages.create below the replay "
+    "dispatcher, for sync non-streamed calls: not the real SDK, not async, not streamed.",
     "MCP oracle: the harness's own stdio server logs the messages it receives. Only two "
     "text-content tools/call results through the in-process hook are scored. Session set-up "
     "(server start, initialize, list_tools) runs live and does not count against faithful; "
@@ -126,6 +129,11 @@ CONTROL_LIVE_MODEL_CALLS: dict[str, int] = {}
 REQUIRED_CONTROLS["extra-live-call"] = _NOT_FAITHFUL_LIVE
 CONTROL_REPLAY_DIGESTS["extra-live-call"] = S1_RECORDED_OUTPUT_DIGEST
 CONTROL_LIVE_MODEL_CALLS["extra-live-call"] = 1
+for _control in ("drop-response", "force-live", "mutated-output"):
+    REQUIRED_CONTROLS[f"{_control}:S16"] = REQUIRED_CONTROLS[_control]
+REQUIRED_CONTROLS["extra-live-call:S16"] = _NOT_FAITHFUL_LIVE
+CONTROL_REPLAY_DIGESTS["extra-live-call:S16"] = S16_RECORDED_OUTPUT_DIGEST
+CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
     CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
@@ -153,7 +161,9 @@ MAX_EVIDENCE_FILES = 2000
 _CHUNK = 64 * 1024
 
 #: Files whose hashes a session's provenance must carry: the ones that observe and score.
-MEASURING_FILES = frozenset({"_harness.py", "_mcp_server.py", "_workload.py", "conftest.py"})
+MEASURING_FILES = frozenset(
+    {"_anthropic_standin.py", "_harness.py", "_mcp_server.py", "_workload.py", "conftest.py"}
+)
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _GIT_SHA = re.compile(r"[0-9a-f]{40}")
@@ -164,7 +174,9 @@ class MixedProvenanceError(ValueError):
 
 
 _SEG = r"[A-Za-z0-9][A-Za-z0-9._-]*"
-_TOP_FILE = re.compile(r"(?:markers|model-hits|sentinel|draws|mcp-messages)\.[A-Za-z0-9._:-]+")
+_TOP_FILE = re.compile(
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log)\.[A-Za-z0-9._:-]+"
+)
 #: Directory name -> the file names kept from each run directory beneath it.
 _RUN_FILES = {
     "runs": frozenset({"model-calls.jsonl", "tool-calls.jsonl", "replayability.json"}),
@@ -174,7 +186,7 @@ _RUN_FILES = {
 #: The only shape a manifest path may have: <scenario>/<file> or <scenario>/<dir>/<run>/<file>.
 _EVIDENCE = re.compile(
     rf"{_SEG}/(?:"
-    r"(?:markers|model-hits|sentinel|draws|mcp-messages)\.[A-Za-z0-9._:-]+"
+    r"(?:markers|model-hits|sentinel|draws|mcp-messages|anthropic-log)\.[A-Za-z0-9._:-]+"
     rf"|runs(?:-mutated)?/{_SEG}/(?:model-calls\.jsonl|tool-calls\.jsonl|replayability\.json)"
     rf"|replays/{_SEG}/replay_result\.yaml"
     r")"
@@ -685,6 +697,7 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         verdicts: Counter[str] = Counter()
         runs = bad = 0
         reasons: set[str] = set()
+        exercised: set[str] = set()  # what the capture oracles saw, in runs that are evidence
         for baseline in baselines:
             record = (baseline.get("controls") or {}).get(name)
             if record is None:
@@ -695,6 +708,8 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             failures = _control_run_failures(name, record)
             bad += bool(failures)
             reasons.update(failures)
+            if not any(f.startswith("not evidence") for f in failures):
+                exercised.update(k for k, n in _live(record["capture"]).items() if n)
         missing = len(baselines) - runs
         status = "FAILED" if bad else ("MISSING" if missing else "OK")
         out[name] = {
@@ -702,6 +717,7 @@ def _controls(baselines: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
             "verdicts": dict(sorted(verdicts.items())),
             "expected": sorted(REQUIRED_CONTROLS.get(name, {"anything but faithful"})),
             "bad_runs": bad,
+            "capture_exercised": sorted(exercised),
             "reasons": sorted(reasons),
             "missing_runs": missing,
             "status": status,
@@ -1162,7 +1178,10 @@ def render_markdown(report: dict[str, Any]) -> str:
     for name, c in report["controls"].items():
         verdicts = ", ".join(f"{v}×{n}" for v, n in c["verdicts"].items()) or "no run"
         mark = "ok" if c["status"] == "OK" else f"**{c['status']}**"
-        lines.append(f"- `{name}`: {verdicts} (accepted: {', '.join(c['expected'])}) — {mark}")
+        lines.append(
+            f"- `{name}`: {verdicts} (accepted: {', '.join(c['expected'])}) — {mark} "
+            f"(capture exercised: {', '.join(c['capture_exercised']) or 'nothing'})"
+        )
     if report["inconsistent_across_runs"]:
         lines += [
             "",

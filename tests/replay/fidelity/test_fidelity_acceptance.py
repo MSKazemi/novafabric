@@ -260,10 +260,11 @@ def test_provenance_of_another_harness_is_not_evidence_grade(
 def _claims(name: str) -> tuple[str, ...]:
     sid = {"tool-not-served": "S3", "changed-source:clock": "S14"}.get(name, "S1")
     sid = "S15" if name.endswith(":S15") else sid
+    sid = "S16" if name.endswith(":S16") else sid
     if name == "calls-nothing":
         return ()
     if name == "report-only:S6b":
-        return ("model", "side_effects")
+        return ("model",)
     return SCENARIOS[sid].claims
 
 
@@ -471,6 +472,11 @@ _BUDGET = _set("replay.wall_s", 100.0)  # over the replay budget: diverged with 
             ),
             "no file side effect was observed",
         ),
+        (
+            "report-only:S6b",
+            _consistently("report-only:S6b", _set("capture.outside_writes", ["ledger.txt"])),
+            "the recording itself wrote a file",
+        ),
     ],
 )
 def test_a_control_must_show_its_own_failure(name: str, mutate: Mutation, reason: str) -> None:
@@ -529,6 +535,16 @@ def test_a_control_must_show_its_own_failure(name: str, mutate: Mutation, reason
             "not the registered replay output",
         ),
         (
+            "extra-live-call:S16",
+            _consistently("extra-live-call:S16", _set("replay.output_digest", "e" * 64)),
+            "not the registered replay output",
+        ),
+        (
+            "extra-live-call:S16",
+            _consistently("extra-live-call:S16", _set("replay.model_hits", 2)),
+            "not the one extra model call",
+        ),
+        (
             "extra-live-call",
             _consistently("extra-live-call", _set("replay.model_hits", 2)),
             "not the one extra model call",
@@ -574,12 +590,16 @@ def test_an_unlisted_control_that_really_scores_faithful_still_fails() -> None:
         ("tool-not-served", ("model", "tool")),
         ("changed-source:uuid", ("model",)),
         ("extra-live-call", ("model",)),
+        ("extra-live-call:S16", ("model",)),
+        ("drop-response:S16", ("model",)),
+        ("force-live:S16", ("model",)),
+        ("mutated-output:S16", ("model",)),
         ("drop-tool-record:S15", ("tool",)),
         ("extra-live-tool:S15", ("tool",)),
         ("mutated-output:S15", ("tool",)),
         ("structured-content:S15", ("tool",)),
         ("calls-nothing", ()),
-        ("report-only:S6b", ("model", "side_effects")),
+        ("report-only:S6b", ("model",)),
         ("surprise", None),
     ],
 )

@@ -22,6 +22,7 @@ from replay.fidelity._harness import (
     CANARY,
     REPLAY_BUDGET_S,
     S1_RECORDED_OUTPUT_DIGEST,
+    S16_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
     PhaseObservation,
     Scenario,
@@ -260,6 +261,7 @@ def _good_provenance(**over: Any) -> dict[str, Any]:
         "machine": "x86_64",
         "dependencies": {"openai": "1", "httpx": "1", "pytest": "1", "pyyaml": "1"},
         "fixture_sha256": {
+            "_anthropic_standin.py": "f" * 64,
             "_harness.py": "a" * 64,
             "_mcp_server.py": "d" * 64,
             "_workload.py": "b" * 64,
@@ -274,7 +276,7 @@ def _control_entry(name: str) -> dict[str, Any]:
     """A control record, evidence included, as ``test_fidelity_controls._record`` writes it."""
     kind, _, arg = name.partition(":")
     sid = {"tool-not-served": "S3", "changed-source": "S14"}.get(kind, "S1")
-    sid = "S15" if arg == "S15" else sid
+    sid = arg if arg in ("S15", "S16") else sid
     claims = SCENARIOS[sid].claims
     cap = _capture_for(sid)
     rep: dict[str, Any] = {}
@@ -334,12 +336,14 @@ def _control_entry(name: str) -> dict[str, Any]:
         rep = {"output_digest": _report.CONTROL_REPLAY_DIGESTS[name]}
         counters = {"fidelity_verdict": "diverged"}
     elif kind == "extra-live-call":
-        cap = dataclasses.replace(cap, output_digest=S1_RECORDED_OUTPUT_DIGEST)
-        rep = {"output_digest": S1_RECORDED_OUTPUT_DIGEST, "model_hits": 1}
+        recorded = _report.CONTROL_REPLAY_DIGESTS[name]
+        assert recorded == (S16_RECORDED_OUTPUT_DIGEST if arg == "S16" else S1_RECORDED_OUTPUT_DIGEST)
+        cap = dataclasses.replace(cap, output_digest=recorded)
+        rep = {"output_digest": recorded, "model_hits": 1}
     else:
         assert name == "report-only:S6b", name
-        claims = ("model", "side_effects")
-        cap = dataclasses.replace(cap, outside_writes=["ledger.txt"])
+        # S6b's file step runs only at replay: the recording writes no file at all.
+        claims = ("model",)
         rep = {"outside_writes": ["ledger.replay.txt"]}
     replay = _obs(**rep)
     report = _counters(cap, replay, **counters)
@@ -571,6 +575,15 @@ def test_a_control_without_oracle_data_is_left_out_of_the_control_matrix() -> No
     assert _report.build([base])["e7_confusion_controls"] == {}
 
 
+def test_the_replay_only_write_control_shows_no_recorded_side_effect() -> None:
+    """S6b writes its file only at replay, so its capture exercised the model call and no more."""
+    report = _report.build([_complete_baseline()])
+    control = report["controls"]["report-only:S6b"]
+    assert control["status"] == "OK", control["reasons"]
+    assert control["capture_exercised"] == ["model"]
+    assert "(capture exercised: model)" in _report.render_markdown(report)
+
+
 def test_the_report_states_the_scope_of_its_oracles() -> None:
     report = _report.build([_baseline(_summary("S1"))])
     scope = " ".join(report["oracle_scope"]).lower()
@@ -657,6 +670,27 @@ def test_a_session_without_the_mcp_stdio_scenario_is_rejected() -> None:
     report = _report.build([baseline])
     assert report["ok"] is False, "a session with no MCP stdio run was accepted"
     assert "session 0: registered scenario(s) missing: S15" in report["problems"]
+
+
+def test_a_session_without_the_anthropic_stand_in_scenario_is_rejected() -> None:
+    """S16 is registered, so not observing it is never a pass."""
+    baseline = _complete_baseline()
+    baseline["scenarios"].pop("S16", None)
+    report = _report.build([baseline])
+    assert report["ok"] is False, "a session with no Anthropic stand-in run was accepted"
+    assert "session 0: registered scenario(s) missing: S16" in report["problems"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["drop-response:S16", "extra-live-call:S16", "force-live:S16", "mutated-output:S16"],
+)
+def test_a_session_without_an_anthropic_stand_in_control_is_rejected(name: str) -> None:
+    baseline = _complete_baseline()
+    baseline["controls"].pop(name, None)
+    report = _report.build([baseline])
+    assert report["ok"] is False
+    assert name in report["required_controls_missing"]
 
 
 @pytest.mark.parametrize(
