@@ -1,4 +1,4 @@
-"""Per-surface E1-E7 report from retained fidelity baselines (issue #59).
+"""Per-surface E1-E7 report from retained fidelity baselines.
 
 Input is one or more ``NOVA_FIDELITY_BASELINE`` JSON files written by a corpus session
 (``conftest.py``), each the oracle observations of every scenario and control that ran.

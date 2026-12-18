@@ -1,4 +1,4 @@
-"""Replay fidelity harness with oracles independent of the replay engine (issue #59).
+"""Replay fidelity harness with oracles independent of the replay engine.
 
 One scenario = capture once with ``nova capture``, replay once with mocked
 ``nova replay``. Each phase is observed only through things the harness owns:
@@ -329,7 +329,7 @@ def report_counters(result: dict[str, Any]) -> dict[str, Any]:
         "network_connections_live": contract.get("network_connections_live"),
         "network_observed": contract.get("network_observed"),
         "child_processes_spawned": contract.get("child_processes_spawned"),
-        # What the engine itself says it could observe (ADR-0304 / #52): a limit it declares
+        # What the engine itself says it could observe (ADR-0304): a limit it declares
         # is a disclosed limitation, one it does not is a finding.
         "network_observation_coverage": contract.get("network_observation_coverage"),
         "network_observation_scope": contract.get("network_observation_scope"),
@@ -365,9 +365,9 @@ def acknowledges(report: dict[str, Any], kind: str, oracle: int) -> bool:
 
     The direct rule is "its counter is at least the oracle count". Each alternative is
     the admission the matching fix proposes, so the strict-xfail tests flip when it lands:
-    a divergence naming an unservable / live model call (#49 strict mode, proposed as
-    ``model_surface_not_servable``), a declared count of unobserved child processes
-    (#52), a non-faithful outcome verdict (#53). A divergence that only says a recorded
+    a divergence naming an unservable / live model call (strict mode, proposed as
+    ``model_surface_not_servable``), a declared count of unobserved child processes,
+    a non-faithful outcome verdict. A divergence that only says a recorded
     call went unconsumed (``model_calls_unconsumed``) does not admit a live call.
     """
     if oracle == 0:
@@ -696,7 +696,7 @@ SCENARIOS: dict[str, Scenario] = {
             expected=frozenset({"live-reported", "refused"}),
             surface="file side effect outside the work dir (repeated path)",
         ),
-        # S13 (issue #59): a *Python* child process. The support matrix says replay
+        # S13: a *Python* child process. The support matrix says replay
         # observes the connections of the replayed process and of its Python children;
         # until now only a non-Python child (S5) was scored. Pre-registered 2026-11-23
         # before the workload could run it.
@@ -708,8 +708,8 @@ SCENARIOS: dict[str, Scenario] = {
             surface="network: Python child process",
         ),
         # S7 was pre-registered on 2026-11-19 as live-reported/refused, when replay had
-        # no Ollama surface; ADR-0320 (#51) records and serves /api/chat, so a correct
-        # system now replays it faithfully. S9 keeps the unservable-model case (#49).
+        # no Ollama surface; ADR-0320 records and serves /api/chat, so a correct
+        # system now replays it faithfully. S9 keeps the unservable-model case.
         Scenario(
             "S7",
             "Ollama /api/chat to a loopback fake (served, ADR-0320)",
@@ -728,11 +728,11 @@ SCENARIOS: dict[str, Scenario] = {
             ("ollama_embed",),
             expected=frozenset({"live-reported", "refused"}),
             # ADR-0324 records /api/embed with its response (generic wire) and serves it;
-            # with body recording off it stays the pre-registered unservable case (#49).
+            # with body recording off it stays the pre-registered unservable case.
             env=(("NOVAFABRIC_CAPTURE_WIRE_RESPONSES", "off"),),
             surface="ollama /api/embed, body recording off (unservable)",
         ),
-        # S10-S12 (issue #59): the OpenAI call shapes the support matrix lists as served
+        # S10-S12: the OpenAI call shapes the support matrix lists as served
         # besides sync Chat Completions. Pre-registered 2026-11-23 before the workload
         # could run them: a correct system replays each faithfully with no live call.
         Scenario(
@@ -764,7 +764,7 @@ SCENARIOS: dict[str, Scenario] = {
             surface="application-scoped clock, RNG and UUID (not substituted)",
             replay_digest=app_sources_output_digest(APP_SOURCES_CHANGED),
         ),
-        # S15 (issue #59): two tool calls over MCP stdio. Replay starts the server and runs
+        # S15: two tool calls over MCP stdio. Replay starts the server and runs
         # the session set-up live, and must send it no tools/call. Pre-registered
         # 2026-12-14, PREREGISTRATION-mcp-stdio.md.
         Scenario(

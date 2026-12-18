@@ -1,4 +1,4 @@
-"""A broken seal says why, in a stable machine-readable code (private issue #90).
+"""A broken seal says why, in a stable machine-readable code.
 
 ``capsule_seal_status`` answers ``invalid`` for an edited evidence file, a broken
 signature and a substituted ``.seal`` alike; a refusal or audit finding could only say

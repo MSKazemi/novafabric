@@ -1,4 +1,4 @@
-"""The per-surface fidelity report cannot overstate (issue #59).
+"""The per-surface fidelity report cannot overstate.
 
 These tests need no capture and no network: they feed ``_report`` and ``classify``
 synthetic observations (built from the harness's own dataclasses, so the JSON shape is

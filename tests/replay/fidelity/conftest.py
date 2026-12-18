@@ -1,4 +1,4 @@
-"""Session-scoped corpus for the replay fidelity tests (issue #59).
+"""Session-scoped corpus for the replay fidelity tests.
 
 Each scenario is captured and replayed once per session, on first use, so ``-k S3``
 runs only S3. Set ``NOVA_FIDELITY_BASELINE=<path>`` to write a JSON summary of every

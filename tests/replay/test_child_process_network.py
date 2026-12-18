@@ -1,4 +1,4 @@
-"""ADR-0319 amendment (#52 part 2): network from child processes of a mocked replay.
+"""ADR-0319 amendment (part 2): network from child processes of a mocked replay.
 
 Found 2026-11-20 (AWS real-workload experiment, workload ``log_mcp``): a LangChain
 agent that starts an MCP stdio server as a child (``{"command": sys.executable,

@@ -1,4 +1,4 @@
-"""ADR-0320 (issue #51): Ollama ``/api/chat`` and ``/api/generate`` calls are
+"""ADR-0320: Ollama ``/api/chat`` and ``/api/generate`` calls are
 recorded with their response at capture and served by mocked replay.
 
 Each test captures a real agent process (raw ``httpx`` to an in-process fake Ollama

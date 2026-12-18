@@ -1,4 +1,4 @@
-"""Replay fidelity corpus S1-S8, scored by independent oracles (issue #59).
+"""Replay fidelity corpus S1-S8, scored by independent oracles.
 
 Each scenario carries a pre-registered set of acceptable verdicts
 (``_harness.SCENARIOS``). Where current code does not meet it, the test encodes the
@@ -142,7 +142,7 @@ def test_s6_report_names_the_repeated_file(corpus: Corpus) -> None:
 
 
 def test_s9_unserved_ollama_call_is_refused_before_anything_runs(corpus: Corpus) -> None:
-    """#49 (ADR-0319): a recorded model call replay cannot serve makes strict replay refuse.
+    """ADR-0319: a recorded model call replay cannot serve makes strict replay refuse.
 
     Baseline 2026-11-19 (then S7, Ollama /api/chat before ADR-0320 served it): the oracle
     saw one live hit with the canary in the output while the report said 0 live model calls.
@@ -218,7 +218,7 @@ def test_s15_replay_starts_the_mcp_server_but_sends_it_no_tool_call(corpus: Corp
 def test_report_does_not_claim_zero_live_model_calls_when_the_oracle_saw_one(
     corpus: Corpus,
 ) -> None:
-    """#49: either nothing ran live (refused), or the report admits the live call."""
+    """Either nothing ran live (refused), or the report admits the live call."""
     score = corpus.score("S9")
     assert score.replay.live["model"] == 0 or score.acknowledged["model"], score.report
     assert score.verdict in ("refused", "live-reported")

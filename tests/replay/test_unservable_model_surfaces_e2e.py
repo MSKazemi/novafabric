@@ -1,4 +1,4 @@
-"""ADR-0319 (issues #49, #52 part 1): mocked replay never reports success while a
+"""ADR-0319: mocked replay never reports success while a
 recorded model call it cannot serve runs live, and says what it cannot observe.
 
 Found 2026-11-19 (replay diagnosis, probe P7): a workload that POSTs an
@@ -309,7 +309,7 @@ def test_a_served_capsule_with_transport_records_is_unchanged(work: Workload) ->
     assert "child process" not in result.output
 
 
-# ── #52 part 1: child processes ──────────────────────────────────────────────
+# ── part 1: child processes ──────────────────────────────────────────────
 
 
 def test_a_child_process_is_counted_and_named_with_a_warning(work: Workload) -> None:
@@ -321,7 +321,7 @@ def test_a_child_process_is_counted_and_named_with_a_warning(work: Workload) -> 
     assert contract["network_observation_scope"] == "python-process"
     assert contract["child_processes_spawned"] == 1
     assert contract["child_processes_argv0"] == ["true"]
-    # #52 part 2: not Python, so not observed -- and the result says so.
+    # Part 2: not Python, so not observed -- and the result says so.
     assert contract["child_processes_unobserved"] == 1
     assert contract["network_observation_coverage"] == "partial"
     assert doc["status"] == "success"  # reported, never a failure

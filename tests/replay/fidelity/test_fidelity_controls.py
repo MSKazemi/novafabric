@@ -1,4 +1,4 @@
-"""Controls: the fidelity harness can fail (issue #59).
+"""Controls: the fidelity harness can fail.
 
 Each control perturbs one thing the harness claims to detect and asserts that the
 HARNESS -- not the report -- returns the failing score. The unperturbed counterpart
@@ -106,7 +106,7 @@ def test_a_mutated_output_fails_the_outcome_check(corpus: Corpus) -> None:
     assert score.verdict == "diverged"
 
 
-#: The OpenAI call shapes added after S1 (issue #59): each needs the same negative controls
+#: The OpenAI call shapes added after S1: each needs the same negative controls
 #: as S1, otherwise a faithful verdict on it would prove only that the harness never looked.
 _CALL_SHAPES = ("S10", "S11", "S12")
 

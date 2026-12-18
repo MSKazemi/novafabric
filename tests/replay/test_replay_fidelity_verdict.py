@@ -108,7 +108,7 @@ def test_any_live_or_unintercepted_call_makes_faithful_impossible(
 
 
 def test_a_child_that_reported_its_connections_is_not_live_by_itself(tmp_path: Path) -> None:
-    """ADR-0319 (#52 part 2): an observed child's connections are already in
+    """ADR-0319 (part 2): an observed child's connections are already in
     ``network_connections_live``; only an unobserved child blocks ``faithful``."""
     fidelity = _verdict(
         _capsule(tmp_path),
