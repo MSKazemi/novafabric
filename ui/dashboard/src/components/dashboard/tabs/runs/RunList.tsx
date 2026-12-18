@@ -22,6 +22,7 @@ import { writeResumeItem } from '../HomeTab';
 import type { RunAction, RunCostEntry, ValidationState } from './types';
 import { extractScenario } from './types';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
+import { SEALED_REDACT_REASON } from './SealedRedact';
 
 export interface RunListProps {
   visibleRuns: RunSummary[];
@@ -419,8 +420,9 @@ export default function RunList({
                       )}
                       <button
                         onClick={() => onAction(r, 'redact')}
-                        title="Re-scan & rewrite redaction-proof.json"
-                        className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium"
+                        disabled={r.sealed === true}
+                        title={r.sealed ? SEALED_REDACT_REASON : 'Re-scan & rewrite redaction-proof.json'}
+                        className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                       >redact</button>
                       <button
                         onClick={() => onShowSecrets(r)}

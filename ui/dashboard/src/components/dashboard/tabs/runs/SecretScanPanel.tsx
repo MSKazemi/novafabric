@@ -6,6 +6,7 @@ import { clsx } from 'clsx';
 import type { RedactionProof } from '../../../../lib/api';
 import { Loading } from '../../helpers';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
+import { SEALED_REDACT_REASON } from './SealedRedact';
 
 export default function SecretScanPanel({
   runId: _runId,
@@ -13,6 +14,7 @@ export default function SecretScanPanel({
   proof,
   loading,
   error,
+  sealed = false,
   onRunRedact,
 }: {
   runId: string;
@@ -20,6 +22,8 @@ export default function SecretScanPanel({
   proof: RedactionProof | null;
   loading: boolean;
   error: string | null;
+  /** The capsule carries a seal: the redact buttons are disabled. */
+  sealed?: boolean;
   onRunRedact: () => void;
 }) {
   if (loading) return <Loading />;
@@ -40,10 +44,12 @@ export default function SecretScanPanel({
             </p>
             <button
               onClick={onRunRedact}
-              className="px-3 py-1.5 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-medium"
+              disabled={sealed}
+              className="px-3 py-1.5 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-medium disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Run redact now
             </button>
+            {sealed && <p className="text-[10px] text-[var(--color-text-muted)]">{SEALED_REDACT_REASON}</p>}
           </>
         )}
       </div>
@@ -194,10 +200,12 @@ export default function SecretScanPanel({
       </div>
 
       {/* Re-run action */}
-      <div className="flex justify-end">
+      <div className="flex items-center justify-end gap-3 flex-wrap">
+        {sealed && <p className="text-[10px] text-[var(--color-text-muted)]">{SEALED_REDACT_REASON}</p>}
         <button
           onClick={onRunRedact}
-          className="px-3 py-1.5 text-[10px] rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-mono uppercase tracking-wider"
+          disabled={sealed}
+          className="px-3 py-1.5 text-[10px] rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-mono uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed"
         >
           Re-scan &amp; rewrite proof
         </button>

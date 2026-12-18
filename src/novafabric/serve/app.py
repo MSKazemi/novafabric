@@ -85,6 +85,7 @@ from novafabric.serve.capsule_loader import (
     load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
+    mark_sealed,
 )
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
@@ -1644,6 +1645,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_sealed(page)
                 else:
                     summaries = list_run_summaries(capsule_dir)
                     if since:
@@ -2043,7 +2045,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": mark_capture_incomplete(page),
+                        "items": mark_sealed(mark_capture_incomplete(page)),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -2328,10 +2330,33 @@ def create_app(
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
         if not seal_dir.exists():
+            from novafabric.capsule._unseal import UnsealError, read_unseal_record
+
+            try:
+                record = read_unseal_record(cdir)
+            except UnsealError as exc:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": str(exc),
+                    "not_covered_by_seal": None,
+                }
+            if record is None:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                    "not_covered_by_seal": None,
+                }
             return {
                 "sealed": False,
+                "unsealed": True,
                 "configured": None,
-                "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                "unseal": record.events[-1].model_dump(),
+                "message": (
+                    "The seal was removed on purpose; this capsule is not verified. "
+                    "See unseal-record.json."
+                ),
                 "not_covered_by_seal": None,
             }
 
@@ -4533,7 +4558,7 @@ def create_app(
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
 
         # A rescan replaces redaction-proof.json (and any file it redacts), which
-        # breaks a seal. No override here: `nova redact --force-unseal` is deliberate.
+        # the seal binds. No override here: unsealing is a deliberate CLI step.
         if is_sealed(cdir):
             audit.append(
                 action="redact",

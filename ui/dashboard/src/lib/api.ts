@@ -184,6 +184,8 @@ export interface RunSummary {
   /** #273: present (true) only when the capture stopped before its final manifest
    *  (`metadata.capture_incomplete`); absent means not flagged, never "verified". */
   capture_incomplete?: boolean;
+  /** Present (true) only when the capsule carries a seal; redaction is then refused. */
+  sealed?: boolean;
 }
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------

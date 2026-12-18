@@ -27,6 +27,7 @@ from novafabric._capsule_incomplete import (
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture.record_roles import split_model_calls
 
 _log = logging.getLogger(__name__)
@@ -201,6 +202,20 @@ UNPARSED_LINES_FIELD = "unparsed_lines"
 CAPTURE_INCOMPLETE_FIELD = "capture_incomplete"
 
 
+#: Additive optional field of a run summary: present (and ``true``) only for a
+#: capsule carrying a seal, so the console can disable actions that rewrite it.
+SEALED_FIELD = "sealed"
+
+
+def mark_sealed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add ``sealed: true`` to each row whose capsule has a ``.seal``. Never raises."""
+    for row in rows:
+        path = row.get("capsule_path")
+        if isinstance(path, str) and path and is_sealed(Path(path)):
+            row[SEALED_FIELD] = True
+    return rows
+
+
 def mark_capture_incomplete(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Add ``capture_incomplete: true`` to each row whose capsule carries the marker.
 
@@ -308,7 +323,7 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     summary = _summary_fields(capsule_dir, m)
     if capture_incomplete_note(m) is not None:
         summary[CAPTURE_INCOMPLETE_FIELD] = True
-    return summary
+    return mark_sealed([summary])[0]
 
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:

@@ -351,6 +351,7 @@ def verify_cmd(
                 raise typer.Exit(code=1)
             console.print(f"[red]✗[/red] {incomplete}", soft_wrap=True)
             raise typer.Exit(code=1)
+        _report_unsealed_on_purpose(capsule_dir, json_out=json_out)
         if json_out:
             _emit_json(
                 {
@@ -405,6 +406,70 @@ def _capture_incomplete_message(capsule_dir: Path) -> str | None:
 
     kind = incomplete_capsule_kind(capsule_dir)
     return None if kind is None else incomplete_capsule_message(kind)
+
+
+def _report_unsealed_on_purpose(capsule_dir: Path, *, json_out: bool) -> None:
+    """Say that the seal was removed on purpose, and exit 1; return when it was not.
+
+    The record is unsigned: it explains why there is no seal and verifies nothing.
+    """
+    from novafabric.capsule._unseal import (  # noqa: PLC0415
+        UnsealError,
+        read_unseal_record,
+    )
+
+    try:
+        record = read_unseal_record(capsule_dir)
+    except UnsealError as exc:
+        error = f"capsule is not sealed, and {exc}"
+        if json_out:
+            _emit_json(
+                {
+                    "capsule": capsule_dir.name,
+                    "valid": False,
+                    "sealed": False,
+                    "identity_trust": "none",
+                    "not_covered_by_seal": None,
+                    "error": error,
+                }
+            )
+        else:
+            console.print(f"[red]✗[/red] {escape(error)}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
+    if record is None:
+        return
+    event = record.events[-1]
+    if json_out:
+        _emit_json(
+            {
+                "capsule": capsule_dir.name,
+                "valid": False,
+                "sealed": False,
+                "unsealed": True,
+                "identity_trust": "none",
+                "not_covered_by_seal": None,
+                "unseal": event.model_dump(),
+                "error": (
+                    "capsule is unsealed: its seal was removed on purpose "
+                    "(see unseal-record.json)"
+                ),
+            }
+        )
+    else:
+        console.print(
+            f"⊘ UNSEALED: the NovaSeal seal of {capsule_dir.name} was removed on "
+            "purpose; this capsule is not verified.\n"
+            f"  Unsealed by: {event.unsealed_by}\n"
+            f"  Unsealed at: {event.unsealed_at}\n"
+            f"  Reason: {event.reason}\n"
+            "  Seal before removal: verified\n"
+            f"  Old seal kept at: {event.seal_moved_to}/ (not checked)\n"
+            "  unseal-record.json is not signed: it says what was done and proves nothing.",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+    raise typer.Exit(code=1)
 
 
 def _emit_json(payload: dict[str, Any]) -> None:

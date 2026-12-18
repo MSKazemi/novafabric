@@ -57,6 +57,40 @@ def test_a_sealed_capsule_is_refused_with_409_and_nothing_is_written(tmp_path: P
     assert _snapshot(cap) == before
 
 
+def _get(tmp_path: Path, cap: Path, method: str, url: str):  # type: ignore[no-untyped-def]
+    app = create_app(
+        token=TOKEN, capsule_dir=cap.parent, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with TestClient(app) as client:
+        return client.request(method, url, headers=HEADERS)
+
+
+@pytest.mark.parametrize("sealed", [True, False])
+def test_the_run_list_says_which_runs_are_sealed(tmp_path: Path, sealed: bool) -> None:
+    """The dashboard disables its redact button from this field."""
+    cap = _capsule(tmp_path, sealed=sealed)
+    [row] = _get(tmp_path, cap, "GET", "/api/runs").json()["runs"]
+    assert row.get("sealed", False) is sealed
+
+
+def test_verify_reports_a_recorded_unseal(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, sealed=False)
+    event = {
+        "unsealed_at": "2026-12-18T05:00:00Z",
+        "unsealed_by": "alice",
+        "reason": "leaked key",
+        "command": "nova redact",
+        "seal_moved_to": ".seal.unsealed-20261218T050000Z",
+        "seal_verified_before_removal": True,
+    }
+    (cap / "unseal-record.json").write_text(json.dumps({"events": [event]}))
+    data = _get(tmp_path, cap, "POST", "/api/runs/run-1/verify").json()
+    assert (data["sealed"], data["unsealed"]) == (False, True)
+    assert data["unseal"]["reason"] == "leaked key"
+    assert "removed on purpose" in data["message"]
+    assert data["not_covered_by_seal"] is None
+
+
 def test_an_unsealed_capsule_is_still_rescanned(tmp_path: Path) -> None:
     cap = _capsule(tmp_path, sealed=False)
     response = _post(tmp_path, cap)
