@@ -6,7 +6,8 @@ a stdlib ``http.server`` thread that answers Ollama ``/api/chat`` and
 ``OLLAMA_BASE_URL`` at it, and runs the steps in ``AGENT_PLAN``. The server's
 answers carry ``OLLAMA_CANNED``, so a capture and a replay run with different
 values show who answered; every request the server receives is appended to
-``AGENT_SIDE``. What the agent observed goes to ``AGENT_OUT`` (a JSON list).
+``AGENT_SIDE`` as one JSON line (path, peer address, model, stream flag, tool names,
+options, prompt or messages). What the agent observed goes to ``AGENT_OUT`` (a JSON list).
 
 Plan steps: ``{"op": "chat" | "generate", "stream": bool, "async": bool,
 "tools": bool, "abandon": bool, "client": "raw" | "ollama" | "langchain",
@@ -58,8 +59,15 @@ def _answer(path, body):
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))) or b"{}")
+        # One JSON line per request the server actually received: what a test checks
+        # independently of anything the code under test reports about itself.
+        seen = {"path": self.path, "peer": self.client_address[0], "model": body.get("model"),
+                "stream": body.get("stream"), "tools": [t["function"]["name"]
+                                                       for t in body.get("tools") or []],
+                "options": body.get("options"), "prompt": body.get("prompt"),
+                "messages": body.get("messages")}
         with open(SIDE, "a") as fh:
-            fh.write(f"hit {self.path}\n")
+            fh.write(json.dumps(seen) + "\n")
         objects = _answer(self.path, body)
         self.send_response(200)
         if body.get("stream") is False:
