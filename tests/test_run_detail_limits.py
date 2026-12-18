@@ -528,7 +528,9 @@ def test_a_file_that_grows_past_the_paged_bound_is_refused_not_cut_short(
 # ---------- a run that changes between the two passes over its model calls ----------
 
 
-@pytest.mark.parametrize("change", ["appended", "rewritten", "replaced"])
+@pytest.mark.parametrize(
+    "change", ["rewritten", "rewritten_longer", "truncated", "replaced"]
+)
 def test_a_run_changed_between_the_two_passes_is_409(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
@@ -539,12 +541,13 @@ def test_a_run_changed_between_the_two_passes_is_409(
     def between_passes(records: Any) -> Any:
         before = path.stat()
         other = _lines([_model(i + 5) for i in range(5)])  # the same size
-        if change == "appended":
-            with path.open("a") as out:
-                out.write(_lines([_model(9)]))
-        elif change == "rewritten":
+        if change == "rewritten":
             path.write_text(other)
             os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        elif change == "rewritten_longer":
+            path.write_text(other + _lines([_model(3)]))
+        elif change == "truncated":
+            os.truncate(path, before.st_size // 2)
         else:
             fresh = tmp_path / "fresh.jsonl"
             fresh.write_text(other)
@@ -556,6 +559,32 @@ def test_a_run_changed_between_the_two_passes_is_409(
     response = _get(tmp_path, f"{URL}?limit=2")
     assert response.status_code == 409, response.text
     assert response.json()["detail"] == "Not shown: run changed while reading, retry."
+
+
+@pytest.mark.parametrize("during", ["first_pass", "between_passes"])
+def test_a_run_appended_to_while_it_is_read_still_returns_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during: str
+) -> None:
+    """As a running capture does. The page is of the file as the read began."""
+    cap = _capsule(tmp_path, {"model-calls.jsonl": _lines([_model(i) for i in range(5)])})
+    name = "role_projection" if during == "first_pass" else "classify_model_calls"
+    real = getattr(run_detail_read, name)
+    appended: list[bool] = []
+
+    def append_once(value: Any) -> Any:
+        if not appended:
+            appended.append(True)
+            with (cap / "model-calls.jsonl").open("a") as out:
+                out.write(_lines([_model(9)]))
+        return real(value)
+
+    monkeypatch.setattr(run_detail_read, "_CHUNK", 64)  # several reads of the file
+    monkeypatch.setattr(run_detail_read, name, append_once)
+    response = _get(tmp_path, f"{URL}?offset=3&limit=10")
+    assert appended and response.status_code == 200, response.text
+    body = response.json()
+    assert [r["model_call_id"] for r in body["model_calls"]] == ["mc-3", "mc-4"]
+    assert body["page"]["totals"]["model_calls"] == 5
 
 
 # ---------- one record as large as the byte limit ----------

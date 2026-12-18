@@ -465,9 +465,10 @@ A refusal says whether to ask for pages or for a smaller page.
 
 A paged read takes record files of at most ten times the byte limit (600,000,000 bytes by default on
 a shared server). A larger run is refused with 413 and is read with `nova diff`. A page is never cut
-short to fit a limit: the request is refused. A paged read of a run whose model-call file changes
-while it is read is answered **409**; ask again. A server reads one bounded or paged run detail at a
-time, and other such requests wait.
+short to fit a limit: the request is refused. A paged read of a run that is still being captured
+shows the model calls there were when the read began. One whose model-call file is rewritten or
+replaced while it is read is answered **409**; ask again. A server reads one bounded or paged run
+detail at a time, and other such requests wait.
 
 The manifest, value and depth limits also apply, on every route, when a run is looked up by the
 `run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
