@@ -157,6 +157,23 @@ def test_not_a_zip_oversize_sealed_and_repeat_are_refused(tmp_path: Path) -> Non
         import_eval_archive(source, tmp_path / "c3")
 
 
+def test_sealed_capsule_is_left_untouched_and_an_unsealed_one_imports(tmp_path: Path) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: r\n", encoding="utf-8")
+    (capsule / ".seal").mkdir()
+    before = sorted(capsule.rglob("*"))
+    with pytest.raises(InspectLogError, match="sealed"):
+        import_eval_archive(source, capsule)
+    assert sorted(capsule.rglob("*")) == before
+
+    (capsule / ".seal").rmdir()
+    report = import_eval_archive(source, capsule)
+    assert report.ledger_path.is_file()
+    assert (capsule / "scores.jsonl").is_file()
+
+
 def _zstd_zip(name: str, data: bytes, compressed: bytes) -> bytes:
     """A one-member ZIP using method 93, which Python before 3.14 cannot write."""
     raw, crc = name.encode(), zlib.crc32(data)

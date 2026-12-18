@@ -65,6 +65,41 @@ def test_import_inspect_writes_scores_record_and_facet(tmp_path: Path) -> None:
     assert json.loads(facets[0].read_text())["name"] == "hello-dataset"
 
 
+def _tree(root: Path) -> dict[str, bytes | None]:
+    """Every path under *root*, with file bytes, so a new directory shows too."""
+    return {
+        str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
+        for p in root.rglob("*")
+    }
+
+
+def test_import_inspect_refuses_a_sealed_capsule_and_writes_nothing(tmp_path: Path) -> None:
+    cap = tmp_path / "capsule"
+    (cap / ".seal").mkdir(parents=True)
+    (cap / "capsule.yaml").write_text("run_id: sealed-run\n", encoding="utf-8")
+    before = _tree(cap)
+    result = runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "sealed" in result.output
+    assert "Imported" not in result.output
+    assert _tree(cap) == before
+
+
+def test_import_inspect_into_an_existing_unsealed_capsule(tmp_path: Path) -> None:
+    cap = tmp_path / "capsule"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: open-run\n", encoding="utf-8")
+    result = runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(read_scores(cap / SCORES_FILENAME)) == 7
+    assert (cap / IMPORT_RECORD_PATH).is_file()
+    assert (cap / "capsule.yaml").read_text(encoding="utf-8") == "run_id: open-run\n"
+
+
 def test_import_inspect_invalid_log_fails(tmp_path: Path) -> None:
     result = runner.invoke(
         app,

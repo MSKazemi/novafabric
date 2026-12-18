@@ -56,10 +56,13 @@ def import_inspect_cmd(
     "omitted" and not copied when they can hold prompts, outputs or other free
     text. None is silently dropped. A conformance summary is printed.
 
+    A sealed capsule is refused and nothing is written; import before sealing.
+
     \b
     Examples:
       nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
     """
+    from novafabric.capsule._manifest_write import is_sealed
     from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
     from novafabric.eval.inspect_interop import (
         IMPORT_RECORD_PATH,
@@ -67,6 +70,10 @@ def import_inspect_cmd(
         import_inspect_log,
     )
     from novafabric.eval.scores import SCORES_FILENAME, append_score
+
+    # Files added after sealing are outside the seal's digests (as for .eval).
+    if is_sealed(capsule):
+        raise typer.BadParameter(f"{capsule} is sealed; import before sealing")
 
     try:
         result = import_inspect_log(log)

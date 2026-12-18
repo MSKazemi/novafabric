@@ -7990,6 +7990,10 @@ nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
 nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 ```
 
+**Import before sealing** (works today): `import-inspect` refuses a sealed capsule (a `.seal/`
+directory is present), exits 2 and writes nothing. Files added after sealing would be outside what
+the seal covers.
+
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
 Inspect `"C"`/`"I"` verdict strings stay `categorical` (no lossy coercion), numbers become `numeric`,
 booleans `boolean`; `model_graded_*` scorers map to `source: judge`, everything else to `source: code`.
