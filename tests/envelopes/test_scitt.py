@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import sys
 import zipfile
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives.serialization import (
+    Encoding,
+    PublicFormat,
+    load_pem_public_key,
+)
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -16,6 +23,7 @@ from novafabric.envelopes import _cbor
 from novafabric.envelopes.scitt import (
     ALG_EDDSA,
     CONTENT_TYPE,
+    MAX_STATEMENT_BYTES,
     STATEMENT_TYPE,
     ScittError,
     sign_evidence_bundle,
@@ -316,3 +324,197 @@ def test_any_other_payload_type_is_refused(
     statement = _with_payload_type(built, payload_type)
     with pytest.raises(ScittError, match="not an Evidence Bundle reference"):
         verify_signed_statement(statement, public_pem=built[1].public_pem)
+
+
+@pytest.mark.parametrize(
+    ("issuer", "subject", "match"),
+    [
+        (_ISSUER, "", "subject must not be empty"),
+        ("\udcff", None, "valid UTF-8"),
+        (_ISSUER, "\udcff", "valid UTF-8"),
+        ("a" * MAX_STATEMENT_BYTES, None, "larger than"),
+    ],
+    ids=["empty-subject", "surrogate-issuer", "surrogate-subject", "oversize"],
+)
+def test_signing_refuses_claims_it_could_not_honour(
+    built: tuple[Path, LocalSigner], issuer: str, subject: str | None, match: str
+) -> None:
+    bundle, signer = built
+    with pytest.raises(ScittError, match=match):
+        sign_evidence_bundle(bundle, signer, issuer=issuer, subject=subject)
+
+
+def _damaged(bundle: Path, out: Path, *, how: str) -> Path:
+    """A copy of *bundle* that ``zipfile`` rejects with something other than BadZipFile."""
+    raw = bytearray(bundle.read_bytes())
+    with zipfile.ZipFile(bundle) as zf:
+        target = next(i.filename for i in zf.infolist() if i.filename != "manifest.json")
+    entry = raw.find(b"PK\x01\x02")
+    while raw[entry + 46 : entry + 46 + len(target)] != target.encode():
+        entry = raw.find(b"PK\x01\x02", entry + 4)
+    if how == "encrypted":
+        raw[entry + 8] |= 1  # general purpose bit 0
+    else:
+        raw[entry + 6] = 99  # "version needed to extract"
+    out.write_bytes(bytes(raw))
+    return out
+
+
+@pytest.mark.parametrize("how", ["encrypted", "future-version"])
+def test_an_archive_zipfile_cannot_read_is_a_scitt_error(
+    built: tuple[Path, LocalSigner], tmp_path: Path, how: str
+) -> None:
+    bundle, signer = built
+    bad = _damaged(bundle, tmp_path / "bad.zip", how=how)
+    with pytest.raises(ScittError, match="not a verifiable"):
+        sign_evidence_bundle(bad, signer, issuer=_ISSUER)
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    with pytest.raises(ScittError, match="not a verifiable"):
+        verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=bad)
+
+
+# ── each remaining check of the verifier, one statement per check ──────────────
+
+
+def _resigned(
+    built: tuple[Path, LocalSigner],
+    *,
+    header: dict[int, object] | None = None,
+    drop: int | None = None,
+    reference: dict[str, object] | None = None,
+    unprotected: dict[int, object] | None = None,
+    tag: int = 18,
+) -> bytes:
+    """A real statement with one thing changed, signed again by the trusted key."""
+    bundle, signer = built
+    real = _cbor.decode(sign_evidence_bundle(bundle, signer, issuer=_ISSUER, subject="s"))
+    fields = {**_cbor.decode(real.value[0]), **(header or {})}
+    if drop is not None:
+        del fields[drop]
+    protected = _cbor.encode(fields)
+    payload = json.dumps({**json.loads(real.value[2]), **(reference or {})}).encode()
+    signature = signer.sign(_cbor.encode(["Signature1", protected, b"", payload]))
+    return _cbor.encode(_cbor.Tag(tag, [protected, unprotected or {}, payload, signature]))
+
+
+@pytest.mark.parametrize(
+    ("change", "match"),
+    [
+        ({"tag": 98}, "not a tagged COSE_Sign1"),
+        ({"drop": 15}, "CWT Claims header"),
+        ({"header": {15: {1: _ISSUER}}}, "text iss and sub"),
+        ({"header": {15: {1: "", 2: "s"}}}, "text iss and sub"),
+        ({"drop": 4}, "kid header"),
+        ({"header": {4: "text-kid"}}, "kid header"),
+        ({"header": {3: "application/json"}}, "unexpected content type"),
+        ({"header": {1: -7}}, "unsupported COSE algorithm"),
+    ],
+)
+def test_a_validly_signed_statement_is_still_checked(
+    built: tuple[Path, LocalSigner], change: dict[str, object], match: str
+) -> None:
+    with pytest.raises(ScittError, match=match):
+        verify_signed_statement(_resigned(built, **change), public_pem=built[1].public_pem)
+
+
+@pytest.mark.parametrize(
+    ("statement", "match"),
+    [
+        (_cbor.encode([b"", {}, b"", b""]), "not a tagged"),
+        (_cbor.encode(_cbor.Tag(18, [b"", {}, b""])), "four elements"),
+        (_cbor.encode(_cbor.Tag(18, [{}, {}, b"", b""])), "malformed COSE_Sign1 headers"),
+        (_cbor.encode(_cbor.Tag(18, [b"", {}, None, b""])), "detached"),
+        (_cbor.encode(_cbor.Tag(18, [b"", {}, "text", b""])), "payload or signature"),
+        (_cbor.encode(_cbor.Tag(18, [b"", {}, b"", b""])), "malformed protected header"),
+        (_cbor.encode(_cbor.Tag(18, [b"\x00", {}, b"", b""])), "not a map"),
+    ],
+)
+def test_each_envelope_shape_is_refused_for_its_own_reason(
+    built: tuple[Path, LocalSigner], statement: bytes, match: str
+) -> None:
+    with pytest.raises(ScittError, match=match):
+        verify_signed_statement(statement, public_pem=built[1].public_pem)
+
+
+def test_an_unusable_public_key_is_a_scitt_error(built: tuple[Path, LocalSigner]) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    with pytest.raises(ScittError, match="unusable public key"):
+        verify_signed_statement(statement, public_pem=b"not a key")
+
+
+def test_the_signed_manifest_hash_must_match_the_bundle(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    bundle, signer = built
+    statement = _resigned(built, reference={"manifest_hash": "sha256:" + "0" * 64})
+    with pytest.raises(ScittError, match="manifest hash"):
+        verify_signed_statement(statement, public_pem=signer.public_pem, bundle_path=bundle)
+
+
+def test_a_validly_signed_statement_over_the_size_limit_is_refused(
+    built: tuple[Path, LocalSigner],
+) -> None:
+    # Padded in the unprotected header, so only the size bound can refuse it.
+    padded = _resigned(built, unprotected={394: [b"x" * MAX_STATEMENT_BYTES]})
+    with pytest.raises(ScittError, match="larger than"):
+        verify_signed_statement(padded, public_pem=built[1].public_pem)
+
+
+def test_receipts_are_counted_and_never_verified(built: tuple[Path, LocalSigner]) -> None:
+    signer = built[1]
+    two = _resigned(built, unprotected={394: [b"not a receipt", b"nor this"]})
+    assert verify_signed_statement(two, public_pem=signer.public_pem).unverified_receipts == 2
+    odd = _resigned(built, unprotected={394: 7})
+    assert verify_signed_statement(odd, public_pem=signer.public_pem).unverified_receipts == 0
+
+
+def _der_fingerprint(public_pem: bytes) -> str:
+    """The bundle's key fingerprint: over the DER key, unlike ``kid`` (over the PEM)."""
+    der = load_pem_public_key(public_pem).public_bytes(
+        Encoding.DER, PublicFormat.SubjectPublicKeyInfo
+    )
+    return "sha256:" + hashlib.sha256(der).hexdigest()
+
+
+def test_the_payload_lists_what_the_bundle_holds(built: tuple[Path, LocalSigner]) -> None:
+    bundle, signer = built
+    statement = sign_evidence_bundle(bundle, signer, issuer=_ISSUER)
+    payload = verify_signed_statement(statement, public_pem=signer.public_pem).payload
+    with zipfile.ZipFile(bundle) as zf:
+        manifest = json.loads(zf.read("manifest.json"))
+    subjects = manifest["subject"]
+    subjects = subjects if isinstance(subjects, list) else [subjects]
+    assert payload == {
+        "type": STATEMENT_TYPE,
+        "bundle_id": manifest["bundle_id"],
+        "bundle_sha256": "sha256:" + hashlib.sha256(bundle.read_bytes()).hexdigest(),
+        "manifest_hash": manifest["manifest_hash"],
+        "subjects": [
+            {"run_id": s["run_id"], "capsule_hash": s["capsule_hash"]} for s in subjects
+        ],
+        "bundle_signer_fingerprints": [_der_fingerprint(signer.public_pem)],
+        "bundle_members_signed": True,
+    }
+
+
+def test_a_bundle_that_fails_its_own_recipe_is_never_signed(
+    built: tuple[Path, LocalSigner], tmp_path: Path
+) -> None:
+    bundle, signer = built
+    added = tmp_path / "added.zip"
+    added.write_bytes(bundle.read_bytes())
+    with zipfile.ZipFile(added, "a") as zf:
+        zf.writestr("extra.txt", "not in the manifest")
+    with pytest.raises(ScittError, match="does not verify"):
+        sign_evidence_bundle(added, signer, issuer=_ISSUER)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_a_named_pipe_is_refused_without_blocking(
+    built: tuple[Path, LocalSigner], tmp_path: Path
+) -> None:
+    pipe = tmp_path / "pipe.zip"
+    os.mkfifo(pipe)
+    with pytest.raises(ScittError, match="not a regular file"):
+        sign_evidence_bundle(pipe, built[1], issuer=_ISSUER)
