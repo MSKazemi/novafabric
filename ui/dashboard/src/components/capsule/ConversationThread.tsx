@@ -115,9 +115,9 @@ function ModelBubble({
             {/* Cache indicator */}
             {data.cacheHit != null && (
               <span className={clsx(
-                'text-[9px] px-1 py-px rounded',
+                'text-2xs px-1 py-px rounded',
                 data.cacheHit
-                  ? 'bg-[color-mix(in_oklab,#10b981_15%,transparent)] text-[#10b981]'
+                  ? 'bg-[var(--color-success-tint)] text-[var(--color-status-success)]'
                   : 'bg-[var(--color-bg-sunken)] text-[var(--color-text-faint)]',
               )}>
                 {data.cacheHit ? 'cached' : 'no cache'}
