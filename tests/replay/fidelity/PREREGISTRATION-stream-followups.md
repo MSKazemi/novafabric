@@ -59,3 +59,19 @@ divergence `stream_mismatch`: verdict `diverged`, the server receives no request
 
 Ids, timestamps and other fields of SDK chunks that carry text; recorded values changed
 after capture; the generic wire surface; the async helpers.
+
+## Amendments after review, before their code
+
+Registered after the code above was written and reviewed, in a commit of its own.
+
+- **B, padding.** Bedrock puts a random padding field, `p`, in its event payloads. It is
+  noise, so both sides are compared without it: a padded stream reads `faithful`, and the
+  served body differs from the server's only by that field. Control: the same padded stream
+  with one more field replay does not serve reads `not_compared`.
+- **D, records that do not say.** Only a record that says its response was not a stream
+  diverges when asked to stream. Capture now says so for non-streamed OpenAI Chat
+  Completions, Responses, Anthropic Messages and Ollama calls. A record made before that
+  says nothing: it is served as asked, with no divergence, and reads `not_compared`.
+  A failed call is not marked either way.
+- **Verdict detail.** `stream_bytes` compares where a stream was cut and how it was laid
+  out, not the values in it, and its note says so whenever the check is reported.
