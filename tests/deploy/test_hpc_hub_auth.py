@@ -433,6 +433,7 @@ class Conn:
         self.info: dict[str, Any] = json.loads(body)
         if ca is not None:
             context = ssl.create_default_context(cafile=str(ca))
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             if cert is not None:
                 context.load_cert_chain(str(cert), str(cert.with_suffix(".key")))
             self.sock = context.wrap_socket(self.sock, server_hostname="localhost")
