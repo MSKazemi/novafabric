@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from typing import Annotated, Any, Optional
@@ -332,7 +333,8 @@ def verify_cmd(
         raise typer.Exit(code=1)
 
     seal_dir = capsule_dir / ".seal"
-    if not seal_dir.exists():
+    # lexists: a dangling `.seal` link is verified (and fails), never "not sealed".
+    if not os.path.lexists(seal_dir):
         incomplete = _capture_incomplete_message(capsule_dir)
         if incomplete is not None:
             # Not "seal it next time": the capture stopped before its last write.
@@ -525,8 +527,6 @@ def _verify_capsule_dir(
     """Verify one sealed capsule directory (local backend) and print the report."""
 
     # Load signing profile for Merkle DB location
-    import os
-
     if seal_config:
         os.environ["NOVAFABRIC_SEAL_CONFIG"] = seal_config
 

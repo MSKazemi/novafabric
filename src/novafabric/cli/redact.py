@@ -7,7 +7,7 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
 import yaml
@@ -25,6 +25,7 @@ from novafabric.capsule._unseal import (
     PartlyUnsealedError,
     UnsealError,
     UnsealEvent,
+    finish_unseal,
     unseal_capsule,
 )
 from novafabric.capture.secrets import (
@@ -250,18 +251,28 @@ SEALED_REFUSAL = (
 )
 
 
+def _warn(message: str) -> None:
+    console.print(f"[yellow]warning[/yellow]: {escape(message)}", soft_wrap=True)
+
+
+def _partly_unsealed(exc: PartlyUnsealedError) -> NoReturn:
+    console.print(
+        "[yellow]⊘ UNSEALED, nothing redacted[/yellow]: the seal was removed "
+        f"(kept at {escape(exc.seal_moved_to)}/), then {escape(str(exc))}. "
+        f"{escape(exc.advice)}",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=2)
+
+
 def _unseal(capsule_dir: Path, reason: str) -> UnsealEvent:
     """Remove the seal right before the first write; exit 2 when it cannot be done."""
     try:
-        event = unseal_capsule(capsule_dir, reason=reason, command="nova redact")
-    except PartlyUnsealedError as exc:
-        console.print(
-            "[yellow]⊘ UNSEALED, nothing redacted[/yellow]: the seal was removed "
-            f"(kept at {escape(exc.seal_moved_to)}/), then {escape(str(exc))}. Fix "
-            "the cause and run `nova redact` again.",
-            soft_wrap=True,
+        event = unseal_capsule(
+            capsule_dir, reason=reason, command="nova redact", warn=_warn
         )
-        raise typer.Exit(code=2) from None
+    except PartlyUnsealedError as exc:
+        _partly_unsealed(exc)
     except (UnsealError, OSError) as exc:
         console.print(f"[red]✗[/red] not unsealed: {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2) from None
@@ -271,6 +282,23 @@ def _unseal(capsule_dir: Path, reason: str) -> UnsealEvent:
         soft_wrap=True,
     )
     return event
+
+
+def _finish_unseal(capsule_dir: Path) -> None:
+    """Before the first write to an unsealed capsule: finish an interrupted unseal."""
+    try:
+        kept = finish_unseal(capsule_dir, command="nova redact", warn=_warn)
+    except PartlyUnsealedError as exc:
+        _partly_unsealed(exc)
+    except (UnsealError, OSError) as exc:
+        console.print(f"[red]✗[/red] nothing redacted: {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    if kept is not None:
+        console.print(
+            "[yellow]⊘[/yellow] finished the earlier unseal: evidence_digests is "
+            f"kept in {escape(kept)}",
+            soft_wrap=True,
+        )
 
 
 def _is_usable_proof(proof: dict[str, Any]) -> bool:
@@ -470,6 +498,8 @@ def redact_cmd(
         if sealed:
             assert rationale is not None  # guarded above
             _unseal(capsule_dir, rationale)
+        else:
+            _finish_unseal(capsule_dir)
         _write_proof(proof_path, proof)
         console.print(
             f"[green]✓[/green] proof updated: {proof_path.name} "
@@ -487,6 +517,8 @@ def redact_cmd(
     if sealed:
         assert rationale is not None  # guarded above
         _unseal(capsule_dir, rationale)
+    else:
+        _finish_unseal(capsule_dir)
 
     scanner = SecretScannerV0(
         capsule_dir=capsule_dir,

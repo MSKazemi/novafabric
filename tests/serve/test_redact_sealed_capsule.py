@@ -106,3 +106,50 @@ def test_verify_reports_a_removed_seal_with_no_record(tmp_path: Path) -> None:
     assert data["kept_seals"] == [".seal.unsealed-20261218T050000Z"]
     assert data["unseal"] is None
     assert "does not explain" in data["message"]
+
+
+def test_verify_never_calls_a_dangling_seal_link_unsealed(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, sealed=False)
+    (cap / ".seal").symlink_to("nowhere")
+    app = create_app(
+        token=TOKEN, capsule_dir=cap.parent, db_path=tmp_path / "registry.db", static_dir=None
+    )
+    with TestClient(app) as client:
+        response = client.post("/api/runs/run-1/verify", headers=HEADERS)
+    assert response.status_code == 403, response.text
+    assert "symlink" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("leftover", [True, False], ids=["unfinished", "finished"])
+def test_an_unfinished_unseal_is_refused_until_the_cli_finishes_it(
+    tmp_path: Path, leftover: bool
+) -> None:
+    """The server must not redact over digests that still describe the sealed bytes."""
+    cap = _capsule(tmp_path, sealed=False)
+    kept = ".seal.unsealed-20261218T050000Z"
+    (cap / kept).mkdir()
+    event = {
+        "unsealed_at": "2026-12-18T05:00:00Z",
+        "unsealed_by": "alice",
+        "reason": "leaked key",
+        "command": "nova redact",
+        "seal_moved_to": kept,
+        "seal_verified_before_removal": True,
+    }
+    (cap / "unseal-record.json").write_text(json.dumps({"events": [event]}))
+    if leftover:
+        (cap / "capsule.yaml").write_text(
+            "run_id: run-1\nevidence_digests:\n  trace.jsonl:\n    sha256: x\n"
+        )
+    before = _snapshot(cap)
+
+    response = _post(tmp_path, cap)
+
+    if not leftover:  # nothing left to finish: a capsule sealed without digests
+        assert response.status_code == 200, response.text
+        return
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == (
+        "an earlier unseal did not finish; run `nova redact` on this capsule to finish it"
+    )
+    assert _snapshot(cap) == before

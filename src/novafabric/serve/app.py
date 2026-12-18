@@ -2410,7 +2410,7 @@ def create_app(
 
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
-        if not seal_dir.exists():
+        if not os.path.lexists(seal_dir):
             from novafabric.capsule._unseal import UnsealError, unseal_state
 
             try:
@@ -4681,6 +4681,7 @@ def create_app(
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
             from novafabric.capsule._manifest_write import is_sealed
+            from novafabric.capsule._unseal import has_unfinished_unseal
             from novafabric.capture.secrets import SecretScannerV0
             from novafabric.cli.redact import (
                 SEALED_REFUSAL,
@@ -4703,6 +4704,25 @@ def create_app(
                 error="refused: capsule is sealed",
             )
             raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
+
+        # Digests of the sealed bytes are still in capsule.yaml; only the CLI
+        # finishes that, so nothing is redacted over them here.
+        if has_unfinished_unseal(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: an earlier unseal did not finish",
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "an earlier unseal did not finish; run `nova redact` on this "
+                    "capsule to finish it"
+                ),
+            )
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
