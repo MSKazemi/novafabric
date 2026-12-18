@@ -85,12 +85,13 @@ async def _get(
     token: str | None = TOKEN,
     spec_version: str = "2.3",
     on_first_chunk: Callable[[], Awaitable[None]] | None = None,
+    into: Answer | None = None,
 ) -> Answer:
     """One ``GET /api/diff`` spoken to the app in ASGI, as a server would.
 
     With *on_first_chunk* the client runs it while the body is still being sent
     and then goes away: an ``http.disconnect`` message (ASGI 2.3), or a failing
-    ``send`` (ASGI 2.4).
+    ``send`` (ASGI 2.4). *into* keeps what arrived when the app raises.
     """
     sent = {"host": "127.0.0.1:4321", **(headers or {})}
     if token:
@@ -109,7 +110,7 @@ async def _get(
         "client": ("127.0.0.1", 50000),
         "server": ("127.0.0.1", 4321),
     }
-    answer = Answer()
+    answer = into if into is not None else Answer()
     gone = asyncio.Event()
     asked = False
 
@@ -313,21 +314,23 @@ def test_a_failed_comparison_frees_its_place(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, status: int
 ) -> None:
     app = _app(tmp_path, max_diff_concurrency=1)
+    failed = Answer()
 
-    async def scenario() -> tuple[int, int]:
+    async def scenario() -> int:
         with monkeypatch.context() as broken:
 
             def fail(*_: object, **__: object) -> None:
                 raise failure
 
             broken.setattr(DiffEngine, "compare", fail)
-            answer = Answer()
             # An unhandled error is re-raised to the server after the 500.
             with contextlib.suppress(RuntimeError):
-                answer = await _get(app)
-        return answer.status or 500, (await _get(app)).status
+                await _get(app, into=failed)
+        return (await _get(app)).status
 
-    assert asyncio.run(scenario()) == (status, 200)
+    after = asyncio.run(scenario())
+
+    assert (failed.status, after) == (status, 200)
 
 
 def test_a_refused_comparison_frees_its_place(tmp_path: Path) -> None:
@@ -355,21 +358,22 @@ def test_the_place_is_held_while_streaming_and_freed_when_the_client_goes_away(
     monkeypatch.setattr(json_stream, "CHUNK_BYTES", 64)
     app = _app(tmp_path, max_diff_concurrency=1)
     during: list[int] = []
+    abandoned = Answer()
 
     async def another() -> None:
         during.append((await _get(app)).status)
 
-    async def scenario() -> tuple[Answer, Answer]:
-        abandoned = Answer()
+    async def scenario() -> Answer:
         # ASGI 2.4 reports the lost client to the server as an exception.
         with contextlib.suppress(Exception):
-            abandoned = await _get(app, spec_version=spec_version, on_first_chunk=another)
-        return abandoned, await _get(app)
+            await _get(app, spec_version=spec_version, on_first_chunk=another, into=abandoned)
+        return await _get(app)
 
-    abandoned, after = asyncio.run(scenario())
+    after = asyncio.run(scenario())
 
     assert during == [503]
-    assert abandoned.chunks <= 1, "the whole body was sent"
+    received, whole = len(abandoned.body), int(abandoned.headers["content-length"])
+    assert 0 < received < whole, "the client did not go away in the middle of the body"
     assert after.status == 200
     assert len(after.body) == int(after.headers["content-length"])
     assert after.chunks > 2
