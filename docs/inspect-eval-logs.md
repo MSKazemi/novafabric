@@ -28,6 +28,10 @@ byte_identical = export_eval_archive(capsule, Path("roundtrip.eval"))
 | `results` block, other score and header fields | ledger, secrets masked | ledger, secrets masked |
 | Inputs, targets, messages, events, outputs, attachments | **not copied**, named in the ledger | stored unchanged with the archive |
 
+The ledger lists each member as `mapped`, `not-mapped` (kept only with `include_content=True`) or
+`superseded` (a repeated name; the last one is used). `_journal/start.json` is `mapped` only when no
+`header.json` exists, and the ledger records `complete: false` in that case.
+
 The ledger is `extensions/org.inspect/eval-import.json`; the preserved archive is
 `extensions/org.inspect/source.eval`. Only `include_content=True` is lossless.
 

@@ -306,6 +306,11 @@ def import_eval_archive(
             else:
                 entry["status"] = "not-mapped"
 
+    if header is not None:
+        # The start journal only stands in for a missing header; beside one it maps nothing.
+        for entry in members:
+            if entry["name"] == _START and entry["status"] == "mapped":
+                entry["status"] = "not-mapped"
     head = header if header is not None else start
     if head is None:
         raise InspectLogError(f"{src}: neither {_HEADER} nor {_START} — not an Inspect log")
