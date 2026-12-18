@@ -385,7 +385,7 @@ command and the snapshot's date.
 | `requirements.txt` | Hashed pins for every dependency **and** the NovaFabric wheel itself, for `pip install --require-hashes` |
 | `bundle-info.json` | NovaFabric version, extras, target Python version / platform tags, source commit, `uv.lock` SHA-256, `uv`/`pip` versions. No host name, user name or path |
 | `SHA256SUMS` | The same digests in `sha256sum -c` format |
-| `verify_airgap_bundle.py` | The offline verifier (standard library only) |
+| `verify_airgap_bundle.py` | A copy of the offline verifier (standard library only); run the one you brought across yourself (§8.2) |
 | `INSTALL.txt` | The commands below, for an enclave without these docs |
 | `charts/novafabric-<version>.tgz` | Only with `--helm-chart`: the chart archive, byte for byte. `bundle-info.json` records its name, version, `appVersion` and SHA-256 under `chart` (`null` without one) |
 | `images/novafabric-<version>-linux-<arch>.tar` | Only with `--image-archive`: the `docker save` archive, byte for byte. `bundle-info.json` records its tag, config digest, image manifest digest, OS, architecture and SHA-256 under `image` (`null` without one) |
@@ -395,8 +395,12 @@ command and the snapshot's date.
 
 The builder refuses to add the signing key as a member, whether as the key
 file itself or as the same key under another name or in another encoding
-(PEM, DER, OpenSSH or raw). A passphrase-encrypted copy cannot be recognised,
-so keep encrypted key backups off the transfer media yourself.
+(PEM, DER, OpenSSH or raw). Every member, whatever its size, is searched for the
+key's raw bytes and its PKCS#8 PEM body, so a key pasted into a log, a config
+file or a JSON string is refused too; other encodings are recognised only in a
+file of up to 1 MiB that parses as a key. A passphrase-encrypted copy cannot be
+recognised, and compressed members (wheels, the chart, image layers) are not
+unpacked, so keep key backups out of everything you bundle.
 
 The builder also refuses a `--member` whose source is a symbolic link, or whose
 in-bundle name is absolute or holds a `..`, `.` or empty component, a NUL or a
@@ -407,12 +411,16 @@ name, the manifest's paths, sizes and payload type).
 
 ### 8.2 Verify and install (isolated host)
 
-Bring the **public** key across separately from the bundle (another medium,
-or compare its SHA-256 fingerprint over a second channel); a key that travels
-inside the bundle proves nothing.
+Bring two files across separately from the bundle (another medium, or compare
+their SHA-256 over a second channel):
+
+- the **public** key; a key that travels inside the bundle proves nothing;
+- `scripts/verify_airgap_bundle.py` from the checkout you built with. The bundle
+  holds a copy for convenience, but a substituted bundle holds a substituted
+  copy that can print `OK` for anything. Do not run it before something you
+  trust has verified the bundle.
 
 ```bash
-tar -xf novafabric-airgap.tar verify_airgap_bundle.py
 python3 verify_airgap_bundle.py --bundle novafabric-airgap.tar \
     --public-key airgap-signing.pub.pem --extract-to ./nova-airgap
 
@@ -507,6 +515,8 @@ when all of these hold, and otherwise names each problem and exits `1`:
 - no member is present that the manifest does not list, no name appears twice,
   and every entry is a regular file (links and devices are refused);
 - no path is absolute or contains `..`;
+- nothing but zero padding follows the last entry the tar reader listed, so no
+  file hides behind the end-of-archive marker or a damaged header;
 - `SHA256SUMS`, when present, agrees with the signed manifest line for line.
 
 `--extract-to` first creates the target directory exclusively (it refuses one
@@ -517,6 +527,17 @@ created. The wheels you install are therefore the bytes that were verified.
 On a failure, an interrupt or a failed move, nothing is left behind, and a
 target that someone else wrote into meanwhile is left alone. `--integrity-only` (instead of `--public-key`) checks hashes
 only: it catches corruption in transit, not a substituted bundle, and says so.
+
+What verification covers, and what it does not:
+
+| Check | Status |
+|---|---|
+| Manifest signature, and each member's presence, SHA-256 and size, with no network | **experimental**, works today |
+| Install, `nova capture`, `nova validate` and `helm template` with networking disabled | **experimental**: the `airgap-bundle` CI job, core install, CPython 3.12, Linux x86_64 and aarch64 |
+| Running the verifier itself inside that network-disabled namespace | **planned**; it uses only the standard library and `openssl`, and CI runs it just before the namespace |
+| One multi-architecture OCI image in a single bundle | **planned**; today one image per architecture, one bundle each |
+| The chart as an OCI registry artifact | **planned**; today the `.tgz` that `helm package` writes |
+| A registry push or an install into a cluster | **planned**; not tested |
 
 ### 8.3 Limits
 

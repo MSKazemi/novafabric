@@ -811,10 +811,10 @@ def install_text(
         )
     return (
         f"NovaFabric air-gap bundle ({target})\n\n"
-        "1. Verify with the public key you received out of band (never one\n"
-        "   shipped inside this bundle), extracting only verified bytes:\n\n"
-        "   tar -xf <bundle>.tar verify_airgap_bundle.py\n"
-        "   python3 verify_airgap_bundle.py --bundle <bundle>.tar \\\n"
+        "1. Verify with the public key and verify_airgap_bundle.py you received\n"
+        "   out of band, not from this bundle (a substituted bundle carries its\n"
+        "   own verifier and key), extracting only verified bytes:\n\n"
+        "   python3 <trusted>/verify_airgap_bundle.py --bundle <bundle>.tar \\\n"
         "       --public-key <trusted>.pub.pem --extract-to ./nova-airgap\n\n"
         "2. Install with the index disabled and every hash enforced:\n\n"
         "   python3 -m venv ./nova-venv\n"

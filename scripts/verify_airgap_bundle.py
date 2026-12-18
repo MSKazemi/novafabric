@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Verify a NovaFabric air-gap bundle fully offline, before anything is installed.
 
-Standard library only: this file is shipped inside every closure bundle
-(``scripts/build_airgap_bundle.py --closure-wheel``) and must run on a host
-where neither NovaFabric nor any of its dependencies is installed yet.
+Standard library only: this file must run on a host where neither NovaFabric
+nor any of its dependencies is installed yet. A copy is shipped inside every
+closure bundle (``scripts/build_airgap_bundle.py --closure-wheel``), but a
+substituted bundle carries a substituted copy: run the one you brought across
+with the public key.
 
 What it checks (ADR-0249; the format is ``novafabric.export_blob.airgap``):
 
@@ -15,7 +17,8 @@ What it checks (ADR-0249; the format is ``novafabric.export_blob.airgap``):
 3. every member's SHA-256 and size; a member listed but absent, a member
    present but not listed (an unsigned stowaway), a duplicated name, a
    non-regular tar entry (link, device, directory) or an unsafe path
-   (absolute, ``..``) each fail, by name;
+   (absolute, ``..``) each fail, by name; so does anything but zero padding
+   after the last entry the tar reader listed;
 4. when the bundle carries ``SHA256SUMS``, that it agrees line for line with
    the signed manifest.
 
@@ -251,6 +254,19 @@ def _check_manifest_shape(manifest: Any) -> list[str]:
     return errors
 
 
+def _has_trailing_data(tar: tarfile.TarFile) -> bool:
+    """Whether anything but zero padding follows the last entry *tar* listed.
+
+    ``tarfile`` stops, without an error, at the end-of-archive marker or at a
+    header it cannot read. Bytes after that point are in no manifest, yet
+    another tool (``tar --ignore-zeros``) would extract them.
+    """
+    fobj = tar.fileobj
+    assert fobj is not None
+    fobj.seek(tar.offset)
+    return any(c.count(0) != len(c) for c in iter(lambda: fobj.read(_CHUNK), b""))
+
+
 # ── the verifier ────────────────────────────────────────────────────────────
 
 
@@ -291,6 +307,12 @@ def verify_bundle(
                         f"member {info.name!r} is not a regular file (links, devices and "
                         "directories are refused)"
                     )
+            if _has_trailing_data(tar):
+                last = repr(infos[-1].name) if infos else "none"
+                report.errors.append(
+                    f"{bundle.name!r} has data after its last readable entry ({last}): hidden "
+                    "or damaged entries are not covered by the signed manifest"
+                )
             for required in (MANIFEST_NAME, ENVELOPE_NAME):
                 if required not in by_name:
                     report.errors.append(f"bundle is missing {required}")
