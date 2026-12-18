@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Second-run idempotence check for the single-host Ansible role (#235).
 #
-# Status: EXPERIMENTAL, written but never run in CI at the time of writing.
+# Status: EXPERIMENTAL. The recap check has passed on test VMs; the preservation check
+# below is newer and has not been run on a VM yet.
 #
 # Starts a systemd-capable container, applies deploy/ansible/site.yml to it twice,
 # and fails unless the PLAY RECAP of the SECOND run reports changed=0 and failed=0
-# (and unreachable=0) for every host. Container-specific settings are passed with
-# --extra-vars on the command line; the role itself is not modified.
+# (and unreachable=0) for every host. It then fails unless the second run also kept
+# what an operator cares about: a marker file planted in the data home, the token the
+# server generated on first start, the secrets file, and the service's main PID (a
+# restart would give a new one); and unless /readyz still answers. Container-specific
+# settings are passed with --extra-vars on the command line; the role itself is not
+# modified. Paths below are the role's defaults.
 #
 # Usage: deploy/ansible/ci/idempotence.sh            (needs docker, uv on PATH)
 #   NOVAFABRIC_VERSION  release to install (default 0.111.0)
@@ -43,6 +48,30 @@ parse_recap() {
   ' "$1"
 }
 
+# snapshot_state -> key=value lines, run in the container. Fails (nonzero) when a file is
+# missing, so a missing token never compares equal to a missing token.
+snapshot_state() {
+  docker exec "$name" bash -c '
+    set -eo pipefail
+    echo "server_token=$(sha256sum /var/lib/novafabric/home/.server-token | cut -d" " -f1)"
+    echo "secrets_env=$(sha256sum /etc/novafabric/secrets.env | cut -d" " -f1)"
+    echo "marker=$(sha256sum /var/lib/novafabric/home/idempotence-marker | cut -d" " -f1)"
+    echo "main_pid=$(systemctl show --property MainPID --value novafabric.service)"
+  '
+}
+
+# compare_state BEFORE AFTER -> exit 0 only when both snapshots carry a value for every
+# key (two equally empty snapshots prove nothing) and are identical. Prints the diff.
+compare_state() {
+  local key
+  for key in server_token secrets_env marker; do
+    grep -Eq "^${key}=[0-9a-f]{64}$" "$1" || { echo "snapshot lacks a value for ${key}" >&2; return 1; }
+  done
+  # MainPID is 0 when the unit is not running
+  grep -Eq '^main_pid=[1-9][0-9]*$' "$1" || { echo "snapshot lacks a value for main_pid" >&2; return 1; }
+  diff -u "$1" "$2" >&2
+}
+
 docker run -d --name "$name" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
   "$image" >/dev/null
@@ -76,8 +105,12 @@ run_play() {
 
 echo "== run 1: converge"
 run_play | tee "$workdir/run1.log"
+docker exec "$name" bash -c \
+  "echo keep-$$ >/var/lib/novafabric/home/idempotence-marker && chown novafabric:novafabric /var/lib/novafabric/home/idempotence-marker"
+snapshot_state >"$workdir/state1.txt"
 echo "== run 2: must change nothing"
 run_play | tee "$workdir/run2.log"
+snapshot_state >"$workdir/state2.txt"
 
 if parse_recap "$workdir/run2.log"; then
   echo "idempotent: second run reported changed=0 failed=0"
@@ -86,3 +119,12 @@ else
   sed -n '/^PLAY RECAP/,$p' "$workdir/run2.log" >&2
   exit 1
 fi
+
+if compare_state "$workdir/state1.txt" "$workdir/state2.txt"; then
+  echo "preserved: marker, server token, secrets file and service PID unchanged"
+else
+  echo "NOT preserved: the second run changed state it must keep" >&2
+  exit 1
+fi
+docker exec "$name" curl -fsS --max-time 10 http://127.0.0.1:7433/readyz >/dev/null
+echo "ready: /readyz answers after the second run"
