@@ -237,7 +237,8 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       const refused: string[] = [];
       const records = async (id: string) => held[id] ?? await api.getRun(id).catch((e: unknown) => {
         const { status, detail } = classifyRunLookupError(e);
-        if (status === 413) refused.push(`Run ${id}: ${detail}`);
+        // Too large for the server, or changed while it was read: both say so.
+        if (status === 413 || status === 409) refused.push(`Run ${id}: ${detail}`);
         return null;
       });
       const ca = await records(runA);

@@ -133,6 +133,17 @@ describe('the run records the Diff tab asks for', () => {
     expect(screen.queryByText(message, { exact: false })).toBeNull();
   });
 
+  it('says that a run changed while its records were read', async () => {
+    const message = 'Not shown: run changed while reading, retry.';
+    getRunMock.mockImplementation(async (id: string) => {
+      if (id === 'RUN-A') throw new ServeApiError(409, message);
+      return capsule(id);
+    });
+    render(<DiffTab />);
+    compare('RUN-A', 'RUN-B');
+    expect(await screen.findByText(message, { exact: false })).toHaveTextContent('RUN-A');
+  });
+
   it('asks for no records for the N-run cards, which show none', async () => {
     render(<DiffTab initialIds={['RUN-A', 'RUN-B', 'RUN-C']} />);
     await waitFor(() => expect(screen.getAllByText('no differences')).toHaveLength(2));

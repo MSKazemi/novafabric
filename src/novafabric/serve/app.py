@@ -2313,7 +2313,10 @@ def create_app(
                 ComparisonTooLargeError,
                 ReadLimits,
             )
-            from novafabric.serve.run_detail_read import RunRead  # noqa: PLC0415
+            from novafabric.serve.run_detail_read import (  # noqa: PLC0415
+                RunChangedError,
+                RunRead,
+            )
 
             limits = ReadLimits() if bounds is None else ReadLimits(*bounds)
             read = RunRead(limits, offset, limit)
@@ -2334,6 +2337,9 @@ def create_app(
                     exc.measure, exc.limit, exc.found, run_id, file=exc.file, paged=paged
                 )
                 raise HTTPException(status_code=413, detail=message) from exc
+            except RunChangedError as exc:
+                detail_text = "Not shown: run changed while reading, retry."
+                raise HTTPException(status_code=409, detail=detail_text) from exc
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 

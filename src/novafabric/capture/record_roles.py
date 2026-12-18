@@ -171,10 +171,13 @@ def _parse_ts(value: Any) -> datetime | None:
 
 
 def _request_key(record: Mapping[str, Any]) -> str:
+    """Equal for equal requests. Unescaped, which keeps a long request of
+    non-ASCII text several times smaller."""
     return json.dumps(
         [record.get("gen_ai.request.model"), record.get("gen_ai.request.messages")],
         sort_keys=True,
         default=str,
+        ensure_ascii=False,
     )
 
 

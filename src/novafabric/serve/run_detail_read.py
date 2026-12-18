@@ -75,6 +75,15 @@ def _parse(line: bytes) -> dict[str, Any] | None:
     return record if isinstance(record, dict) else None
 
 
+class RunChangedError(Exception):
+    """A record file changed between the two reads of it."""
+
+
+def _state(status: os.stat_result) -> tuple[int, int, int]:
+    """What differs when a file has been appended to, rewritten or replaced."""
+    return status.st_ino, status.st_size, status.st_mtime_ns
+
+
 class RunRead:
     """One request's read of one run."""
 
@@ -133,7 +142,9 @@ class RunRead:
                 parts.append(part)
                 size += len(part)
                 if part.endswith((b"\n", b"\r")):
-                    line = b"".join(parts).rstrip(b"\r\n")
+                    # Stripped before joining, so a long line is not copied twice.
+                    parts[-1] = part.rstrip(b"\r\n")
+                    line = b"".join(parts)
                     parts, size = [], 0
                     if len(line) > most:
                         raise ComparisonTooLargeError("bytes", most)
@@ -142,6 +153,7 @@ class RunRead:
                 elif size > most:
                     raise ComparisonTooLargeError("bytes", most)
         line = b"".join(parts)
+        parts = []
         if line.strip():
             yield line
 
@@ -184,7 +196,12 @@ class RunRead:
 
         A record's role depends on the others, so for a page the file is read
         twice: once keeping of each record only what its role depends on, then
-        for the page's records.
+        for the page's records. The second read goes by line number, so it holds
+        only for the file the first one read.
+
+        Raises:
+            RunChangedError: the file was appended to, rewritten or replaced
+                while it was read.
         """
         if not self.paged:
             records, skipped = self.records(capsule_dir, _MODEL_CALLS)
@@ -197,6 +214,7 @@ class RunRead:
         totals = [0, 0]  # logical, transport
         with _record_file(capsule_dir, _MODEL_CALLS) as handle:
             if handle is not None:
+                first = _state(os.fstat(handle.fileno()))
                 for number, line in enumerate(self._lines(handle)):
                     # Bounds what is held of every record, so of the file not the page.
                     self._budget.take_records(1)
@@ -216,6 +234,7 @@ class RunRead:
                 del slim
                 if wanted:
                     self._second_read(handle, wanted)
+                    _check_unchanged(capsule_dir / _MODEL_CALLS, handle, first)
         self.totals["model_calls"], self.totals["transport_model_calls"] = totals
         _log_skipped(capsule_dir, _MODEL_CALLS, skipped)
         return logical, transport, skipped
@@ -231,6 +250,16 @@ class RunRead:
                 into.append(record)
             if number == last:
                 return
+
+
+def _check_unchanged(path: Path, handle: BinaryIO, first: tuple[int, int, int]) -> None:
+    """Raise unless the open file, and the file now at *path*, are as *first*."""
+    try:
+        now = _state(os.lstat(path))
+    except OSError as exc:
+        raise RunChangedError(path.name) from exc
+    if now != first or _state(os.fstat(handle.fileno())) != first:
+        raise RunChangedError(path.name)
 
 
 def _log_skipped(capsule_dir: Path, name: str, skipped: int) -> None:

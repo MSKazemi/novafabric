@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import time
 import tracemalloc
@@ -522,3 +523,66 @@ def test_a_file_that_grows_past_the_paged_bound_is_refused_not_cut_short(
     with pytest.raises(ComparisonTooLargeError) as refused:
         capsule_loader.load_full_capsule(cap, read.manifest, read.records, read.model_calls)
     assert (refused.value.measure, refused.value.limit) == ("run_bytes", 5_000)
+
+
+# ---------- a run that changes between the two passes over its model calls ----------
+
+
+@pytest.mark.parametrize("change", ["appended", "rewritten", "replaced"])
+def test_a_run_changed_between_the_two_passes_is_409(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    cap = _capsule(tmp_path, {"model-calls.jsonl": _lines([_model(i) for i in range(5)])})
+    path = cap / "model-calls.jsonl"
+    real = run_detail_read.classify_model_calls
+
+    def between_passes(records: Any) -> Any:
+        before = path.stat()
+        other = _lines([_model(i + 5) for i in range(5)])  # the same size
+        if change == "appended":
+            with path.open("a") as out:
+                out.write(_lines([_model(9)]))
+        elif change == "rewritten":
+            path.write_text(other)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+        else:
+            fresh = tmp_path / "fresh.jsonl"
+            fresh.write_text(other)
+            os.utime(fresh, ns=(before.st_atime_ns, before.st_mtime_ns))
+            os.replace(fresh, path)
+        return real(records)
+
+    monkeypatch.setattr(run_detail_read, "classify_model_calls", between_passes)
+    response = _get(tmp_path, f"{URL}?limit=2")
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "Not shown: run changed while reading, retry."
+
+
+# ---------- one record as large as the byte limit ----------
+
+
+@pytest.mark.parametrize("limit", [1, None], ids=["paged", "unpaged"])
+def test_one_record_near_the_byte_limit_is_read_in_bounded_memory(
+    tmp_path: Path, limit: int | None
+) -> None:
+    """Text held at four bytes a character, the worst text measured (ADR-0339)."""
+    most = 4_000_000
+    record = _model(0)
+    record["gen_ai.request.messages"] = [
+        {"role": "user", "content": "\U0001F600" * ((most - 1_000) // 4)}
+    ]
+    line = json.dumps(record, ensure_ascii=False) + "\n"
+    assert most - 1_000 < len(line.encode()) <= most
+    cap = _capsule(tmp_path, {"model-calls.jsonl": line})
+    read = run_detail_read.RunRead(ReadLimits(max_bytes=most), 0, limit)
+    tracemalloc.start()
+    try:
+        read.check_size(cap)
+        detail = capsule_loader.load_full_capsule(
+            cap, read.manifest, read.records, read.model_calls
+        )
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(detail["model_calls"]) == 1
+    assert peak < 6 * most, f"{peak:,} bytes held for a record of {most:,}"

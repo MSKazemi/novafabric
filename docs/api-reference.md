@@ -459,12 +459,15 @@ same defaults and settings, and answers **413**:
 
 With `limit` or `offset` the files are read a line at a time, so a run above these limits can be
 read in pages. The page is what is kept, with a fixed-size summary of each model call, which is
-needed to tell model calls from transport records. A paged read takes record files of at most ten
-times the byte limit (600,000,000 bytes by default on a shared server); a larger run is refused with
-413 and read with `nova diff`. A page is never cut short to fit a limit: the request is refused. A server reads one bounded or paged run detail at a time; other requests wait. Then **bytes** and **values** count the records of the page
-(and each single record on its own), and **records** counts the run's model-call records, all of
-which are looked at to tell model calls from transport records. A refusal says whether to ask for
-pages or for a smaller page.
+needed to tell model calls from transport records. Then **bytes** and **values** count the records of
+the page (and each single record on its own), and **records** counts the run's model-call records.
+A refusal says whether to ask for pages or for a smaller page.
+
+A paged read takes record files of at most ten times the byte limit (600,000,000 bytes by default on
+a shared server). A larger run is refused with 413 and is read with `nova diff`. A page is never cut
+short to fit a limit: the request is refused. A paged read of a run whose model-call file changes
+while it is read is answered **409**; ask again. A server reads one bounded or paged run detail at a
+time, and other such requests wait.
 
 The manifest, value and depth limits also apply, on every route, when a run is looked up by the
 `run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
