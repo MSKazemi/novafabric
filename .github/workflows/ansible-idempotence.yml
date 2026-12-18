@@ -11,8 +11,20 @@ name: ansible-idempotence
 # ansible-core runs through uvx at an exact version, as an external GPL-3.0
 # command-line tool: never imported by novafabric, never in pyproject.toml or uv.lock.
 # The static lint job lives in ansible.yml.
+# Also checks that the second run kept a planted data-home marker, the server-generated
+# token, the secrets file and the service's main PID, and that /readyz still answers.
+# The base image is a closed choice: Ubuntu 24.04 (the default) or Debian 13. The script
+# checked both on 2026-12-18 on test VMs, not through this workflow.
 on:
   workflow_dispatch:
+    inputs:
+      image:
+        description: Systemd base image the playbook is applied to
+        type: choice
+        options:
+          - jrei/systemd-ubuntu:24.04
+          - jrei/systemd-debian:13
+        default: jrei/systemd-ubuntu:24.04
 
 permissions:
   contents: read
@@ -43,4 +55,6 @@ jobs:
           version: "0.13.15"  # keep equal to the uv stage in deploy/docker/Dockerfile
 
       - name: Apply the play twice and require changed=0
+        env:
+          IDEMPOTENCE_IMAGE: ${{ inputs.image }}
         run: bash deploy/ansible/ci/idempotence.sh

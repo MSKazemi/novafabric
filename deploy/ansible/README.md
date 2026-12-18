@@ -2,9 +2,10 @@
 
 **Status: experimental.** The role installs and runs `nova server start` (server mode,
 itself experimental) on one Linux host. CI runs `ansible-lint` (production profile) and
-`ansible-playbook --syntax-check` on every change under `deploy/ansible/`. CI does not
-yet install it on a real host or check that a second run changes nothing (no Molecule
-job yet). Read the tasks before you run them; they are short on purpose.
+`ansible-playbook --syntax-check` on every change under `deploy/ansible/`. A manual
+CI job ([`ansible-idempotence.yml`](../../docs/ops/ansible-idempotence.md)) installs it
+twice in a systemd container and checks that the second run changes nothing; it has passed on
+test VMs but is manual-only, and there is no Molecule job. Read the tasks before you run them; they are short on purpose.
 
 This is separate from [`deploy/hpc/ansible/`](../hpc/ansible/install.yml), which
 deploys Slurm prolog/epilog scripts and is unchanged.
@@ -49,7 +50,7 @@ reverse proxy, firewalling, and where backup sets go after they are written.
 - Target: systemd (the role runs `systemd-run --wait --pipe`) and Python 3.12 or newer
   (the role checks this). The default OS package
   list (`python3`, `python3-venv`, `python3-packaging`, `acl`) uses Debian/Ubuntu names. The
-  role is written for Ubuntu 24.04 and Debian 13; neither has been run in CI yet. On other
+  role is written for Ubuntu 24.04 and Debian 13; the idempotence script checked both in containers on 2026-12-18, which is not a support promise. On other
   distributions, override `novafabric_os_packages` and `novafabric_python`.
 - Postgres backend: a database you run, and `pg_dump`/`pg_restore` on the host (backups,
   including the pre-upgrade one, use `--profile pg` by default). The role installs no Postgres and has
@@ -85,8 +86,8 @@ start and keeps it at `/var/lib/novafabric/home/.server-token` (mode 0600). Unde
 systemd only its fingerprint is logged; read the file to get the token.
 
 Run the playbook again whenever you like. Every task is written to converge: with
-unchanged inputs a re-run should report no changes and not restart the service (CI does
-not check this on a host yet). The migrations run on every run; at head they change
+unchanged inputs a re-run should report no changes and not restart the service (the manual
+idempotence job checks this in a container; it is not run on pull requests). The migrations run on every run; at head they change
 nothing and report `ok`. `nova db upgrade` prints the same lines whether or not it
 applied a revision, so the role decides "changed" from a record of the release and
 backend the last completed migration ran for (`/var/lib/novafabric/.ansible-migrated`).

@@ -660,8 +660,9 @@ listening on the Unix socket alone. Provide OIDC config as a mounted `server.yam
 
 ## Scenario 7 — Single host under systemd (Ansible role)
 
-**Status: experimental.** CI lints the role and syntax-checks its playbooks; it does
-not yet install it on a host or check that a re-run changes nothing.
+**Status: experimental.** CI lints the role and syntax-checks its playbooks. A manual
+job installs it twice in a systemd container and checks that the re-run changes nothing
+(see [the idempotence check](ansible-idempotence.md)); no job runs on pull requests yet.
 
 For a VM or on-premises server without Kubernetes,
 [`deploy/ansible/`](../../deploy/ansible/README.md) installs `nova server start` with
