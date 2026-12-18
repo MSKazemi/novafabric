@@ -13527,6 +13527,20 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Private key (PEM) for --tls-cert; must be chmod 600. Also NOVA_TLS_KEY_PATH.",
         "flag": "--tls-key"
+      },
+      {
+        "key": "max-diff-calls",
+        "label": "--max-diff-calls",
+        "type": "number",
+        "hint": "Largest comparison GET /api/diff answers, in model-call and tool-call records of both runs together; a larger one is refused with 413. Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a loopback bind, 100000 on a shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+        "flag": "--max-diff-calls"
+      },
+      {
+        "key": "max-diff-bytes",
+        "label": "--max-diff-bytes",
+        "type": "number",
+        "hint": "Largest comparison GET /api/diff answers, in bytes of both runs' model-call and tool-call files; a larger one is refused with 413. Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a loopback bind, 60000000 on a shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+        "flag": "--max-diff-bytes"
       }
     ],
     "docsPath": "/docs/cli-reference/",
