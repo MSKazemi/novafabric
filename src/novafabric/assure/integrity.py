@@ -42,24 +42,26 @@ def check_integrity(capsule_dir: Path) -> tuple[IntegrityState, list[str]]:
 def uncovered_evidence(capsule_dir: Path) -> Callable[[Path, str], bool]:
     """``f(capsule_dir, name)``: True when the capsule's seal does not cover *name*.
 
-    Nothing is uncovered in an unsealed capsule. A seal that names no file (made
-    before per-file digests, or unreadable) covers only ``capsule.yaml``. Never
-    raises: a comparison that cannot run covers nothing.
+    Nothing is uncovered in an unsealed capsule. A readable seal made before
+    per-file digests covers only ``capsule.yaml``; a broken seal covers nothing.
+    Never raises: a comparison that cannot run covers nothing.
     """
     try:
         from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
             capsule_digest_binding,
             files_not_covered,
+            seal_is_broken,
         )
 
         binding = capsule_digest_binding(capsule_dir)
         excluded = None if binding is None else files_not_covered(binding)
         names_files = binding is not None and binding.digests_present
+        broken = binding is not None and seal_is_broken(binding)
     except Exception:  # noqa: BLE001 — a check that cannot run is not a match
-        excluded, names_files = frozenset(), False
+        excluded, names_files, broken = frozenset(), False, True
 
     def _uncovered(root: Path, name: str) -> bool:
-        if excluded is None or name == "capsule.yaml":
+        if excluded is None or (name == "capsule.yaml" and not broken):
             return False
         if not names_files:
             return os.path.lexists(root / name)

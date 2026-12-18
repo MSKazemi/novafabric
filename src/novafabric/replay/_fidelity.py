@@ -410,6 +410,10 @@ def _rules_hash(proof: dict[str, Any] | None) -> Any:
     return None
 
 
+class _UncoveredProof(dict[str, Any]):
+    """A proof its capsule's seal does not cover: readable, never relied on."""
+
+
 def load_proof(capsule_dir: Path) -> dict[str, Any] | None:
     """``redaction-proof.json`` as a mapping, or ``None`` when absent/unreadable."""
     try:
@@ -424,7 +428,13 @@ def load_proof(capsule_dir: Path) -> dict[str, Any] | None:
         proof = json.loads(data)
     except ValueError:
         return None
-    return proof if isinstance(proof, dict) else None
+    if not isinstance(proof, dict):
+        return None
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    return _UncoveredProof(proof) if redaction_proof_not_covered(capsule_dir) else proof
 
 
 def _stream_check(
@@ -444,6 +454,13 @@ def _stream_check(
     if rep is None:
         return FidelityCheck(name, None, rec, None, replayed.note, normalizer)
     note = recorded.note
+    if isinstance(recorded_proof, _UncoveredProof) or isinstance(replayed_proof, _UncoveredProof):
+        return FidelityCheck(
+            name, None, rec, rep,
+            "a redaction proof is not covered by its capsule's seal, so whether this "
+            "stream was redacted, and by which rules, is not established",
+            normalizer,
+        )
     if recorded.redacted or replayed.redacted:
         if _rules_hash(recorded_proof) != _rules_hash(replayed_proof):
             return FidelityCheck(

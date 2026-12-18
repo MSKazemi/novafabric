@@ -3776,7 +3776,7 @@ Performs 10 deterministic checks against capsule artifacts, and compares a seale
 
 Releases up to v0.107.0 read LLM02, LLM04 and LLM07 from fields no capsule carries (`secrets_found`, `tokens.input`, a `level: DEBUG` record with a `system_prompt` key), so the three passed for every capsule.
 
-A check never reports PASS on evidence the capsule's seal does not cover (a file added or changed after sealing, or any file besides `capsule.yaml` under a seal made before `evidence_digests`): it reports SKIP, insufficient evidence. A FAIL or WARN stays. `--require` of such a check exits `1`.
+A check never reports PASS on evidence the capsule's seal does not cover (a file added or changed after sealing, or any file besides `capsule.yaml` under a seal made before `evidence_digests`): it reports SKIP, insufficient evidence. A FAIL or WARN stays. `--require` of such a check exits `1`. A broken seal (unreadable, empty or not an envelope, or a manifest that is not the signed one) covers nothing. So on a capsule sealed before `evidence_digests`, every check that reads a file other than `capsule.yaml` (of LLM02 to LLM05 and LLM07 to LLM09, those whose file the capsule holds) reports SKIP. The coverage check compares file digests; it is **not signature verification**. Only `nova verify` with trust anchors proves who sealed a capsule.
 
 Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 no longer reads the proof. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
 
@@ -6727,7 +6727,9 @@ A member whose `redaction-proof.json` records `unsafe_skips` refuses the whole b
 (redaction never ran), one that is not valid JSON (a torn write), or one that is not a JSON
 object. `--allow-unsafe-skips` overrides both. Releases up to v0.107.0 read a missing or
 truncated proof as "0 unsafe skips" and exported the capsule.
-A proof the member's seal does not cover refuses the batch the same way. The manifest lists, under
+A proof the member's seal does not cover refuses the batch the same way. A member whose `.seal`
+fails verification refuses the batch (exit 2) even with `--allow-unsafe-skips`, as
+`nova export-evidence` does. The manifest lists, under
 `extensions["dev.novafabric.seal_coverage"]`, each member waived that way (`LLM02`,
 `skipped (unsafe)`) and each member sealed before per-file digests, and `nova export-blob` prints
 them. That list is informational: it is **not covered by the manifest signature**. `nova verify`

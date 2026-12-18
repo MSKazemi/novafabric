@@ -373,10 +373,16 @@ def _seal_coverage_record(capsule_dir: Path) -> dict[str, str] | None:
         PRE_DIGEST_SEAL_NOTE,
         PROOF_NOT_COVERED_REASON,
         SKIPPED_UNSAFE,
+        capsule_digest_binding,
         redaction_proof_not_covered,
+        seal_is_broken,
         seal_predates_file_digests,
     )
 
+    # A new export refuses a broken seal; an older batch can still hold one.
+    binding = capsule_digest_binding(capsule_dir)
+    if binding is not None and seal_is_broken(binding):
+        return {"note": "the seal is broken; nothing it names is covered"}
     # At export, only reached uncovered when the operator passed allow_unsafe_skips.
     if redaction_proof_not_covered(capsule_dir):
         return {"check": "LLM02", "result": SKIPPED_UNSAFE, "reason": PROOF_NOT_COVERED_REASON}
@@ -442,13 +448,21 @@ def export_batch(
     member whose ``redaction-proof.json`` records ``unsafe_skips`` — or that has
     no usable proof at all — refuses the whole batch unless *allow_unsafe_skips*
     is set: exporting distributes the capsule bytes, so an incompletely-redacted
-    capsule must not leave quietly.
+    capsule must not leave quietly. A member whose ``.seal`` fails verification
+    refuses the batch (:class:`CapsuleSealInvalidError`), waived or not.
     """
     members: list[ExportMember] = []
     seen: dict[str, tuple[str, Path]] = {}  # capsule_id -> first (content_hash, dir)
     payloads: dict[str, bytes] = {}
     coverage: dict[str, dict[str, str]] = {}  # content_hash -> seal coverage record
+    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        seal_is_valid_or_refuse,
+    )
+
     for capsule_dir in selection.capsule_dirs:
+        # As the Evidence Bundle does: a seal that is present and fails is refused,
+        # waived or not. Unsealed is allowed.
+        seal_is_valid_or_refuse(capsule_dir)
         try:
             skips = _check_unsafe_skips(capsule_dir)
         except RedactionProofError as exc:

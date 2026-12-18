@@ -488,6 +488,14 @@ export function trustVerdict(
 ): TrustVerdict {
   const sealed = sealVerdict(r, checks);
   const verdict = opts.captureIncomplete && sealed.tone !== 'failed' ? CAPTURE_INCOMPLETE_VERDICT : sealed;
+  // Absent (an older server) or null (not checked) is not "every file is covered".
+  if (r.sealed !== false && r.not_covered_by_seal == null && verdict.tone === 'passed') {
+    return {
+      tone: 'neutral',
+      headline: 'No verdict: the server did not report which files the seal covers.',
+      detail: 'Run nova verify on the capsule to see the files the seal does not cover.',
+    };
+  }
   const files = r.sealed === false ? [] : r.not_covered_by_seal ?? [];
   if (files.length === 0) return verdict;
   const count = `${files.length} ${files.length === 1 ? 'file is' : 'files are'} not covered by the seal`;

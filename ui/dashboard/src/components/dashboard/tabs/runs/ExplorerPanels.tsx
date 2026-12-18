@@ -142,9 +142,11 @@ export function integrityHeadline(
 }
 
 function sealHeadline(r: CapsuleVerifyResult, checks: readonly Check[]): IntegrityHeadline {
-  const tone = trustVerdict(r, buildTrustChecks(r)).tone;
+  const verdict = trustVerdict(r, buildTrustChecks(r));
+  const tone = verdict.tone;
   const componentFailed = checks.some(c => c.ok === false);
   if (r.valid === true && !componentFailed && tone !== 'failed') {
+    if (tone === 'neutral') return { kind: 'no-verdict', text: verdict.headline };
     // `nova verify` exits 0 while some checks rest on nothing the verifier trusts:
     // the headline must not read as if every check passed (issue #271).
     if (tone !== 'partial') return { kind: 'verified', text: 'Seal verified' };

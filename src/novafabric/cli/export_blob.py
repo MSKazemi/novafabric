@@ -171,6 +171,7 @@ def export_blob_cmd(
       # Explicit signing key + save the public key for the recipient
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.evidence.signing import LocalSigner
     from novafabric.export_blob.destinations import (
         DestinationError,
@@ -230,7 +231,12 @@ def export_blob_cmd(
             worm=worm_intent,
             allow_unsafe_skips=allow_unsafe_skips,
         )
-    except (UnsafeSkipsExportError, CapsulePackLinkError, DuplicateCapsuleIdError) as exc:
+    except (
+        UnsafeSkipsExportError,
+        CapsulePackLinkError,
+        DuplicateCapsuleIdError,
+        CapsuleSealInvalidError,
+    ) as exc:
         # A capsule holding a symlink is refused like an unsafe-skips one:
         # nothing is written, and re-running will not change the answer.
         err_console.print(f"[red]Export refused:[/red] {exc}")

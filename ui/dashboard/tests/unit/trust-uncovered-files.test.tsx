@@ -41,6 +41,20 @@ describe('a file the seal does not cover', () => {
     expect(run({}).verdict.headline).toBe('Every check passed.');
   });
 
+  it.each([undefined, null])('gives no verdict when the server reports %s', (value) => {
+    const { verdict, result } = run({ not_covered_by_seal: value });
+    expect(verdict.tone).toBe('neutral');
+    expect(verdict.headline).toBe('No verdict: the server did not report which files the seal covers.');
+    expect(trustSummary('r1', result)).not.toContain('Every check passed');
+    expect(integrityHeadline(result, []).kind)
+      .toBe('no-verdict');
+  });
+
+  it('keeps a failure a failure when coverage is not reported', () => {
+    const { verdict } = run({ not_covered_by_seal: undefined, valid: false });
+    expect(verdict.tone).toBe('failed');
+  });
+
   it.each([
     'redaction-proof.json', 'outputs/added.txt', 'inputs/added.txt', 'assets.jsonl',
     'model-calls.jsonl', 'compliance/report.json',

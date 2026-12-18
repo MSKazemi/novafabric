@@ -4715,6 +4715,14 @@ def create_app(
             data: dict[str, Any] = _json.loads(
                 read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
             )
+            from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+                redaction_proof_not_covered,
+            )
+
+            # Set last, so a proof cannot claim it for itself.
+            data["proof_not_covered_by_seal"] = await asyncio.to_thread(
+                redaction_proof_not_covered, cdir
+            )
             return data
         except Exception as e:  # noqa: BLE001
             raise HTTPException(

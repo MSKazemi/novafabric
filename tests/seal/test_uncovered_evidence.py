@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -25,6 +26,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.assure.checker import AssuranceChecker
 from novafabric.capture.finalize import evidence_digests
 from novafabric.capture.orchestrator import CaptureOrchestrator
@@ -165,7 +167,14 @@ def test_every_check_names_every_file_it_reads(
         read.add(path.name)
         return real(path, **kwargs)
 
+    real_yaml = module.read_yaml_mapping
+
+    def yaml_spy(path: Path, *args: Any, **kwargs: Any) -> Any:
+        read.add(path.name)
+        return real_yaml(path, *args, **kwargs)
+
     monkeypatch.setattr(module, "read_required_capsule_member", spy)
+    monkeypatch.setattr(module, "read_yaml_mapping", yaml_spy)
     for check in module.ALL_CHECKS:
         read.clear()
         check.run(capsule)
@@ -571,3 +580,137 @@ def test_an_export_of_a_covered_seal_carries_no_note(tmp_path: Path) -> None:
     predicate = _bundle(out)[1]["attestations/run.intoto.json"]["predicate"]
     assert "seal_coverage" not in predicate and "redaction_check" not in predicate
     assert _export_blob(_other(tmp_path, "covered"), tmp_path).extensions is None
+
+
+# -- every reader of the proof ------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ("covered", "unnamed"))
+def test_the_served_proof_views_say_when_the_proof_is_not_covered(
+    tmp_path: Path, how: str
+) -> None:
+    capsule = _capsule(tmp_path, how)
+    uncovered = how != "covered"
+    raw = _served(capsule, "GET", "redaction-proof")
+    assert raw["proof_not_covered_by_seal"] is uncovered
+
+    xray = _served(capsule, "GET", "redaction-xray")
+    reasons = [f["reason"] for f in xray["masking_failures"]]
+    assert reasons == (["proof_not_covered_by_seal"] if uncovered else [])
+
+
+def test_replay_does_not_compare_streams_on_an_uncovered_proof(tmp_path: Path) -> None:
+    from novafabric.replay._fidelity import StreamDigest, _stream_check, load_proof
+
+    covered, uncovered = _other(tmp_path, "covered"), _other(tmp_path, "unnamed")
+    redacted = StreamDigest("sha256:" + "0" * 64, redacted=True)
+    plain = StreamDigest("sha256:" + "0" * 64)
+
+    def equal(side: Any, recorded: Path, replayed: Path) -> bool | None:
+        proofs = load_proof(recorded), load_proof(replayed)
+        return _stream_check("stdout", side, side, *proofs).equal
+
+    assert equal(redacted, covered, covered) is True
+    for pair in ((uncovered, covered), (covered, uncovered), (uncovered, uncovered)):
+        assert equal(redacted, *pair) is None
+        # A proof that could have been emptied cannot say "not redacted" either.
+        assert equal(plain, *pair) is None
+
+
+# -- a broken seal covers nothing and is not an old one -----------------------
+
+BROKEN = ("garbage", "empty", "missing", "not-a-directory")
+
+
+def _broken(tmp_path: Path, how: str) -> Path:
+    capsule = _capsule(tmp_path, "covered")
+    dsse = capsule / ".seal" / "manifest.dsse"
+    if how == "garbage":
+        dsse.write_bytes(b"not an envelope")
+    elif how == "empty":
+        dsse.write_bytes(b"")
+    else:
+        dsse.unlink()
+    if how == "not-a-directory":
+        shutil.rmtree(capsule / ".seal")
+        (capsule / ".seal").write_text("x")
+    return capsule
+
+
+def _assert_no_reader_counts_the_proof(capsule: Path, tmp_path: Path) -> None:
+    from novafabric.compliance.euaiact import _proof_presence
+    from novafabric.trust.capsule_flags import flags_from_capsule
+
+    try:
+        assert _checks(capsule)["LLM02"][0] != "pass"
+    except CapsuleEntryError:
+        pass  # assure refuses the capsule outright
+    flags = flags_from_capsule(capsule)
+    assert (flags["secret_scan_clean"], flags["redaction_coverage"]) != (True, 1.0)
+    assert _proof_presence(capsule) != "present"
+    with pytest.raises(Exception):  # noqa: B017, PT011 — refused, whatever it is called
+        _export_blob(capsule, tmp_path)
+    out = tmp_path / "bundle.zip"
+    argv = ["export-evidence", str(capsule), "--key", str(_key(tmp_path)), "-o", str(out)]
+    assert runner.invoke(app, argv).exit_code != 0
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("how", BROKEN)
+def test_a_broken_seal_covers_nothing(tmp_path: Path, how: str) -> None:
+    from novafabric.trust.novaseal.capsule_verify import (
+        redaction_proof_not_covered,
+        seal_predates_file_digests,
+    )
+
+    capsule = _broken(tmp_path, how)
+    assert redaction_proof_not_covered(capsule) is True
+    assert seal_predates_file_digests(capsule) is False
+    assert not any(status == "pass" for status, _ in _checks(capsule).values())
+    _assert_no_reader_counts_the_proof(capsule, tmp_path)
+
+
+@pytest.mark.parametrize("how", ("garbage", "changed-manifest"))
+def test_export_blob_refuses_a_broken_seal_even_when_waived(tmp_path: Path, how: str) -> None:
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+
+    if how == "garbage":
+        capsule = _broken(tmp_path, how)
+    else:
+        capsule = _capsule(tmp_path, "covered")
+        manifest = (capsule / "capsule.yaml").read_text()
+        (capsule / "capsule.yaml").write_text(manifest + "extra: 1\n")
+    with pytest.raises(CapsuleSealInvalidError):
+        _export_blob(capsule, tmp_path, allow_unsafe_skips=True)
+    assert not (tmp_path / "blobs").exists()
+
+    out = tmp_path / "cli-blobs"
+    argv = ["export-blob", "--dest", str(out), "-c", str(capsule), "--key", str(_key(tmp_path))]
+    result = runner.invoke(app, [*argv, "--allow-unsafe-skips"])
+    assert result.exit_code == 2, result.output
+    assert not (out / "export-manifest.json").exists()
+
+
+@pytest.mark.parametrize("how", ("covered", "unnamed"))
+def test_a_proof_replaced_by_a_link_is_counted_by_no_reader(tmp_path: Path, how: str) -> None:
+    from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
+
+    capsule = _capsule(tmp_path, how)
+    target = tmp_path / "elsewhere.json"
+    target.write_bytes((capsule / PROOF).read_bytes())
+    (capsule / PROOF).unlink()
+    (capsule / PROOF).symlink_to(target)
+    assert redaction_proof_not_covered(capsule) is True
+    _assert_no_reader_counts_the_proof(capsule, tmp_path)
+
+
+# -- a seal from before per-file digests, in assure ---------------------------
+
+
+def test_assure_skips_every_file_check_on_a_pre_digest_seal(tmp_path: Path) -> None:
+    covered = _checks(_other(tmp_path, "covered"))
+    old = _checks(_pre_digest(tmp_path))
+    changed = {k for k in covered if covered[k][0] != old[k][0]}
+    assert all(covered[k][0] == "pass" and old[k][0] == "skip" for k in changed)
+    assert {"LLM02", "LLM03"} <= changed
+    assert old["LLM10"][0] == "pass"  # reads capsule.yaml only

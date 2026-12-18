@@ -668,21 +668,37 @@ PROOF_NOT_COVERED_REASON = "redaction proof is not covered by the seal"
 SKIPPED_UNSAFE = "skipped (unsafe)"
 
 
+def seal_is_broken(binding: CapsuleBinding) -> bool:
+    """No digest list and the comparison failed: a broken seal, never an old one.
+
+    Unreadable, empty or garbage envelope, or a manifest that is not the signed one.
+    Such a seal covers nothing.
+    """
+    return not binding.digests_present and not binding.ok
+
+
 def seal_predates_file_digests(capsule_dir: Path) -> bool:
-    """True when the capsule is sealed and its seal names no file digests."""
+    """True for a readable seal that names no file digests (made before them)."""
     binding = capsule_digest_binding(capsule_dir)
-    return binding is not None and not binding.digests_present
+    return binding is not None and not binding.digests_present and not seal_is_broken(binding)
 
 
 def redaction_proof_not_covered(capsule_dir: Path) -> bool:
     """True when the capsule's seal does not cover its ``redaction-proof.json``.
 
-    The proof was added or changed after sealing, so no reader may count it as
-    evidence. False for an unsealed capsule, and for a seal made before per-file
-    digests, which names no file at all. Never raises.
+    The proof was added, changed or replaced by a link after sealing, or the seal
+    is broken: no reader may count it as evidence. False for an unsealed capsule,
+    and for a readable seal made before per-file digests. This compares digests;
+    it does not verify signatures. Never raises.
     """
     binding = capsule_digest_binding(capsule_dir)
-    return binding is not None and "redaction-proof.json" in files_not_covered(binding)
+    if binding is None:
+        return False
+    return (
+        seal_is_broken(binding)
+        or (capsule_dir / "redaction-proof.json").is_symlink()
+        or "redaction-proof.json" in files_not_covered(binding)
+    )
 
 
 def _file_digest(capsule_dir: Path, rel: str) -> str:
