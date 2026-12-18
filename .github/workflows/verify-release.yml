@@ -16,7 +16,8 @@ name: Verify published release
 #      (releases before the chart was signed have no signature of their own);
 #      from the first release built with chart signing, its keyless cosign
 #      signature and attestation from publish-chart.yml at that tag and commit;
-#      and the image it deploys is the image checked above.
+#      and every reference it renders to this project's image resolves to the
+#      digest checked above.
 #    It writes `release-manifest.json` (scripts/release_manifest.py) from the
 #    downloaded files and the image digest, and re-verifies it. When the release
 #    already carries a manifest, it checks that manifest's signature and checks
@@ -261,6 +262,7 @@ jobs:
           TAG: ${{ steps.release.outputs.tag }}
           GIT_SHA: ${{ steps.source.outputs.git_sha }}
           IMAGE: ${{ steps.release.outputs.image }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
           CHART: ${{ steps.release.outputs.chart }}
         run: |
           set -euo pipefail
@@ -290,18 +292,31 @@ jobs:
           grep -Ev '^(version|appVersion):' chart.yaml > chart-cmp/published.meta
           diff chart-cmp/source.meta chart-cmp/published.meta
           # Every container image the chart renders: ours must be exactly the image
-          # checked above, and at least one must be ours.
+          # checked above, by digest, and at least one must be ours. A reference by tag
+          # is resolved now; a digest it pins must be the checked one.
           helm template nova "$chart" --set postgres.auth.password=render-only > rendered.yaml
-          python3 - "$IMAGE" "$VERSION" rendered.yaml <<'PY'
-          import re, sys
-          image, version, path = sys.argv[1:4]
+          python3 - "$IMAGE" "$VERSION" rendered.yaml "$IMAGE_DIGEST" <<'PY'
+          import json, re, subprocess, sys
+          image, version, path, checked = sys.argv[1:5]
           expected = f"{image}:{version}"
           refs = re.findall(r'^\s*(?:-\s+)?image:\s*"?([^"\s]+)"?\s*$', open(path, encoding="utf-8").read(), re.M)
           ours = [r for r in refs if r.split("@")[0].rsplit(":", 1)[0] == image]
-          wrong = [r for r in ours if r != expected]
+          wrong = [r for r in ours if r.split("@")[0] != expected and not r.startswith(f"{image}@")]
           if not ours or wrong:
               sys.exit(f"chart deploys {sorted(set(refs))}; expected {expected} for every {image} container")
-          print(f"chart deploys {expected} in {len(ours)} container(s); other images: {sorted(set(refs) - set(ours))}")
+          for ref in sorted(set(ours)):
+              digest = ref.partition("@")[2]
+              if not digest:
+                  command = ["docker", "buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest}}"]
+                  try:
+                      answer = subprocess.run(command, check=True, capture_output=True, text=True, timeout=120)
+                      digest = json.loads(answer.stdout)["digest"]
+                  except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+                      sys.exit(f"cannot read the digest of {ref}, which the chart deploys: {exc}")
+              if digest != checked:
+                  sys.exit(f"the chart deploys {ref} as {digest}, not the checked image {checked}")
+              print(f"chart deploys {ref}: the checked image {checked}")
+          print(f"{len(ours)} container(s) run it; other images: {sorted(set(refs) - set(ours))}")
           PY
           # Signature and provenance (experimental). publish-chart.yml signs and attests the
           # chart from the release in FIRST_SIGNED_CHART_VERSION on. From there a missing or
