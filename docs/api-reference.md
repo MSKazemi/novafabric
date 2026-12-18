@@ -454,7 +454,8 @@ read; it is not queued, so send it again. A request counts until its response ha
 client has disconnected. A local server has no default limit (local or shared is decided as above),
 and `nova diff` has none. Set it with `nova serve --max-diff-concurrency` or
 `NOVA_SERVE_MAX_DIFF_CONCURRENCY`, honoured on both. The memory figures above are for one
-comparison: size a shared server for as many as this limit.
+comparison: size a shared server for as many as this limit. The dashboard's comparison of several
+runs sends one request at a time and, on this 503, asks again after the time `Retry-After` names.
 
 Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
 ([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).

@@ -327,10 +327,16 @@ export interface RedactionProof {
 }
 
 export class ServeApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public retryAfterS?: number) {
     super(message);
     this.name = 'ServeApiError';
   }
+}
+
+/** `Retry-After` in whole seconds; undefined when absent or given as a date. */
+function retryAfterSeconds(headers: Headers | undefined): number | undefined {
+  const value = headers?.get('retry-after')?.trim();
+  return value && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
 /**
@@ -459,7 +465,7 @@ async function request<T>(
     } catch {
       /* ignore */
     }
-    throw new ServeApiError(res.status, message);
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers));
   }
   return res.json() as Promise<T>;
 }
