@@ -151,7 +151,7 @@ func defineFlags(fs *flag.FlagSet) *options {
 	fs.IntVar(&o.maxEvents, "max-events", 1000, "Max events read and published per drain pass")
 	createStream, _ := strconv.ParseBool(os.Getenv("NOVAFABRIC_SPOOL_CREATE_STREAM"))
 	fs.BoolVar(&o.createStream, "create-stream", createStream,
-		"Create or update --stream on the --nats server to cover <subject-prefix>.>. Only for a single server "+
+		"Create --stream on the --nats server, or add <subject-prefix>.> to an existing one (its limits are kept; change them with `nats stream edit`). Only for a single server "+
 			"that is the destination, never a leaf node (env NOVAFABRIC_SPOOL_CREATE_STREAM)")
 	hubDomain, set := os.LookupEnv("NOVAFABRIC_SPOOL_HUB_DOMAIN")
 	if !set {
