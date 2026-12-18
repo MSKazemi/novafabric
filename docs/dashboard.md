@@ -831,7 +831,8 @@ three questions without leaving the page:
   `nova incident status <id>`, `nova verify <capsule-dir> --json` and
   `nova export-evidence <capsule-dir> --output <run>-evidence.zip` per linked run,
   `nova diff <run-a> <run-b> --json` (two linked runs) and
-  `nova incident export <id> --format aim`. A run's capsule directory is filled in once the run
+  `nova incident export <id> --format aim`. That export is the one that changes the record: if
+  the incident is open, it also moves it to `reported`, which cannot be undone. A run's capsule directory is filled in once the run
   loads; until then — or for a seal alert raised before the failed directory was recorded — a
   visible `<capsule-dir-of-…>` placeholder stands in. **Nothing is
   executed from the panel** — it issues no POST unless you submit the incident form below, and every command and flag is checked against
