@@ -20,6 +20,7 @@ import {
 import { Loading } from './helpers';
 import { usePolling } from '../../lib/usePolling';
 import { useServerReachable } from '../../lib/useServerReachable';
+import { recallDiffPair } from '../../lib/diffUrlState';
 import { ToastProvider, useToast } from '../../lib/ToastContext';
 import { ignoreSingleKeyShortcut, isTypingTarget, keyboardHelpOpen, singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 
@@ -176,6 +177,9 @@ function DashboardInner() {
 
   // Set by a connect from the form, so a slower startup attempt does not report over it.
   const connectedByHand = useRef(false);
+
+  // Reduce the diff session entry to its two ids at start, whichever tab opens.
+  useEffect(() => { recallDiffPair(); }, []);
 
   // Initial connect / token-from-URL
   useEffect(() => {
