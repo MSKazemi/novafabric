@@ -57,7 +57,7 @@ export const VERSION = {
   service: 'nova-serve',
   version: 'e2e-fixture',
   build_sha: 'unknown',
-  api_contract: '1.0',
+  api_contract: '1.1',
   capabilities: [
     'alerts', 'analytics', 'backup_status', 'dashboards', 'doctor_extras', 'evidence',
     'evidence_cart', 'forensics_timeline', 'holds', 'incidents', 'knowledge_graph', 'lineage',
@@ -167,6 +167,7 @@ export function defaultRoutes(): RouteTable {
     '/api/health': { body: HEALTH },
     '/api/version': { body: VERSION },
     '/api/runs': { body: RUNS_LIST },
+    '/api/stream-ticket': { body: { ticket: 'e2e-ticket', stream: 'runs', expires_in: 30 } },
     '/api/runs/search': { body: runSearchPage() },
     '/api/stats': { body: STATS },
     '/api/holds': { body: HOLDS },

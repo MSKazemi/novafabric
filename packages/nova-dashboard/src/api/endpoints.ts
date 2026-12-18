@@ -1,20 +1,21 @@
 /**
  * Endpoint URLs the topology viewer calls.
  *
- * HTTP endpoints carry no token: {@link authFetch} sends it as an `Authorization`
- * header. The three transports that cannot set a header keep `?token=`:
+ * No URL carries the serve token. HTTP requests send it as an `Authorization`
+ * header ({@link authFetch}). Three transports cannot set a header, so each
+ * connection asks for a single-use ticket first ({@link mintStreamTicket}) and
+ * puts that in the query:
  *
- *   - the TDP WebSocket `/topology/stream` (browsers cannot set headers on a
- *     WebSocket handshake; the server reads the query token only),
- *   - the metrics `EventSource` `/metrics/stream` (`EventSource` has no header API), and
- *   - the TV-5 WebSocket `/api/tv5/ws` (same reason; the server closes the socket
- *     with 4401 without the token — review go-collector-ts-packages-08).
+ *   - the TDP WebSocket `/topology/stream`,
+ *   - the metrics `EventSource` `/metrics/stream`, and
+ *   - the TV-5 WebSocket `/api/tv5/ws`.
  *
- * This is the only module that may put the token into a URL; a source guard in
- * `test/auth/serve-token.test.ts` enforces that.
+ * A source guard in `test/auth/serve-token.test.ts` fails on a token in a URL.
  *
  * @see ../auth/serveToken.ts
  */
+
+import { authFetch } from "../auth/serveToken.js";
 
 export interface PageLocation {
   protocol: string;
@@ -34,19 +35,29 @@ export function clusterListUrl(loc: PageLocation): string {
   return `${loc.origin}/topology/cluster-list`;
 }
 
-/** Header-less transport: keeps the token in the query. */
-export function topologyStreamWsUrl(token: string, loc: PageLocation): string {
+export type StreamName = "topology" | "metrics" | "tv5";
+
+/** A single-use ticket for one connection to `stream`; the token goes in a header. */
+export async function mintStreamTicket(token: string, stream: StreamName): Promise<string> {
+  const res = await authFetch(token, "/api/stream-ticket", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ stream }),
+  });
+  if (!res.ok) throw new Error(`stream ticket: HTTP ${res.status}`);
+  return ((await res.json()) as { ticket: string }).ticket;
+}
+
+export function topologyStreamWsUrl(ticket: string, loc: PageLocation): string {
   const proto = loc.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${loc.host}/topology/stream?token=${encodeURIComponent(token)}`;
+  return `${proto}//${loc.host}/topology/stream?ticket=${encodeURIComponent(ticket)}`;
 }
 
-/** Header-less transport (`EventSource`): keeps the token in the query. */
-export function metricsSseUrl(token: string, loc: PageLocation): string {
-  return `${loc.origin}/metrics/stream?token=${encodeURIComponent(token)}`;
+export function metricsSseUrl(ticket: string, loc: PageLocation): string {
+  return `${loc.origin}/metrics/stream?ticket=${encodeURIComponent(ticket)}`;
 }
 
-/** Header-less transport (TV-5 WebSocket): keeps the token in the query. */
-export function tv5WsUrl(token: string, loc: { protocol: string; host: string }): string {
+export function tv5WsUrl(ticket: string, loc: { protocol: string; host: string }): string {
   const protocol = loc.protocol === "https:" ? "wss:" : "ws:";
-  return `${protocol}//${loc.host}/api/tv5/ws?token=${encodeURIComponent(token)}`;
+  return `${protocol}//${loc.host}/api/tv5/ws?ticket=${encodeURIComponent(ticket)}`;
 }

@@ -165,8 +165,12 @@ never calls that code, so the variable has no effect on it. The same is true of
 
 - Each pass reads up to `--max-events` events and publishes them one by one. Each publish
   waits up to 5 s for an acknowledgement and accepts it only from `--stream`, in the domain
-  `--hub-domain` when one is set. What it guarantees is that stream's configuration: with the
-  HPC hub reference config and file storage, the event has been flushed to the hub's disk.
+  `--hub-domain` when one is set, and only on the reply subject of that publish: its inbox
+  and 128 random bits drawn for it. An acknowledgement another node has the hub send to the
+  inbox does not count; root on the node, or whoever holds the leaf node's local password or
+  key, can still forge one (`deploy/hpc/README.md` §1). What it guarantees is that stream's
+  configuration: with the HPC hub reference config and file storage, the event has been
+  flushed to the hub's disk.
 - The checkpoint advances only after every event in the pass is acknowledged. If one is not
   (the hub is unreachable, the stream is missing or full, the subject is refused, or another
   stream answered), the process exits `1` without advancing it. After a restart the spool

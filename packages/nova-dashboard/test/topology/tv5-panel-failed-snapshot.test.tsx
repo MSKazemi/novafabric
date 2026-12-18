@@ -45,6 +45,7 @@ beforeEach(() => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
+      if (url === "/api/stream-ticket") return json({ ticket: "one-time" });
       if (url.endsWith("/api/tv5/windows")) return json([{ windowId: "w1", timestamp: 1, tier: "fine" }]);
       const id = decodeURIComponent(url.split("/api/tv5/snapshot/")[1] ?? "");
       const r = snapshots[id];

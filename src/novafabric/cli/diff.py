@@ -128,8 +128,10 @@ def _variant_group(capsule: Path) -> str:
     """
     import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     try:
-        manifest = yaml.safe_load(
+        manifest = _bounded_yaml.safe_load(
             read_capsule_member_or_none(capsule / "capsule.yaml", operation="nova diff") or ""
         )
     except (OSError, yaml.YAMLError):

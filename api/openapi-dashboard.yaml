@@ -1290,6 +1290,39 @@ components:
           type: boolean
       title: SemanticReplayRequest
       type: object
+    StreamTicketRequest:
+      description: Which stream the ticket is for.
+      properties:
+        stream:
+          enum:
+          - runs
+          - metrics
+          - topology
+          - tv5
+          title: Stream
+          type: string
+      required:
+      - stream
+      title: StreamTicketRequest
+      type: object
+    StreamTicketResponse:
+      description: A ticket for one connection to one stream.
+      properties:
+        expires_in:
+          title: Expires In
+          type: integer
+        stream:
+          title: Stream
+          type: string
+        ticket:
+          title: Ticket
+          type: string
+      required:
+      - ticket
+      - stream
+      - expires_in
+      title: StreamTicketResponse
+      type: object
     UsageBreakdownRequest:
       description: '``{usage_totals: {...}}`` (or a bare usage-totals map) — ``nova cost usage-breakdown``.'
       properties:
@@ -1536,7 +1569,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.113.0
-  x-nova-api-contract: '1.0'
+  x-nova-api-contract: '1.1'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
@@ -4940,6 +4973,24 @@ paths:
           title: Run B
           type: string
       - in: query
+        name: limit
+        required: false
+        schema:
+          anyOf:
+          - maximum: 10000
+            minimum: 1
+            type: integer
+          - type: 'null'
+          title: Limit
+      - in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          title: Offset
+          type: integer
+      - in: query
         name: token
         required: false
         schema:
@@ -6359,6 +6410,10 @@ paths:
                 title: Response Api Incidents Transition Api Incidents  Incident Id  Transition Post
                 type: object
           description: Successful Response
+        '404':
+          description: No incident has this id.
+        '409':
+          description: The incident moved, or the move is not allowed from its state.
         '422':
           content:
             application/json:
@@ -9645,7 +9700,14 @@ paths:
 
         the stream ends: it must reconnect and reload its run list.
 
-        The token is validated inline (SSE cannot use streaming + Depends easily).'
+        The token is validated inline (SSE cannot use streaming + Depends easily).
+
+
+        ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
+
+        in the URL; ``?token=`` is deprecated. The stream ends when the issued
+
+        token behind it is revoked.'
       parameters:
       - in: query
         name: token
@@ -9655,6 +9717,14 @@ paths:
           - type: string
           - type: 'null'
           title: Token
+      - in: query
+        name: ticket
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ticket
       - in: header
         name: authorization
         required: false
@@ -9784,6 +9854,24 @@ paths:
         schema:
           title: Run Id
           type: string
+      - in: query
+        name: limit
+        required: false
+        schema:
+          anyOf:
+          - maximum: 10000
+            minimum: 1
+            type: integer
+          - type: 'null'
+          title: Limit
+      - in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          title: Offset
+          type: integer
       - in: query
         name: token
         required: false
@@ -11797,6 +11885,58 @@ paths:
           description: Validation Error
       summary: Storage Validate Endpoint
       x-nova-contract: pending
+  /api/stream-ticket:
+    post:
+      description: 'Mint a single-use ticket for one live stream.
+
+
+        Pass it as ``?ticket=`` to the stream: once, within ``expires_in``
+
+        seconds. ``runs`` and ``metrics`` streams end when the issued token that
+
+        minted the ticket is revoked. ``topology`` and ``tv5`` need the server
+
+        token (403 otherwise).'
+      operationId: dashboardMintStreamTicket
+      parameters:
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      - in: header
+        name: authorization
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StreamTicketRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StreamTicketResponse'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Mint Stream Ticket
+      tags:
+      - streams
   /api/validate-spec:
     post:
       description: Validate an asset YAML spec without registering — mirrors `nova validate <spec>`.

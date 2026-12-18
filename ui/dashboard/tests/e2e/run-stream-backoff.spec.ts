@@ -54,6 +54,9 @@ class FakeEventSource {
   emitMessage(data: string): void { this.onmessage?.({ data }); }
 }
 
+/** A ready ticket: the connection opens without a server. */
+const ticket = () => 'ticket-1';
+
 test.describe('openManagedRunStream reconnect (D2b)', () => {
   test.beforeEach(() => {
     FakeEventSource.instances = [];
@@ -64,7 +67,7 @@ test.describe('openManagedRunStream reconnect (D2b)', () => {
   test('reports connection state and reconnects after a hard failure', async () => {
     const status: boolean[] = [];
     const runs: unknown[] = [];
-    const handle = openManagedRunStream((r) => runs.push(r), (connected) => status.push(connected));
+    const handle = openManagedRunStream((r) => runs.push(r), (connected) => status.push(connected), { ticket });
 
     expect(FakeEventSource.instances).toHaveLength(1);
     const es0 = FakeEventSource.instances[0];
@@ -95,7 +98,7 @@ test.describe('openManagedRunStream reconnect (D2b)', () => {
 
   test('malformed events are ignored without throwing', () => {
     const runs: unknown[] = [];
-    const handle = openManagedRunStream((r) => runs.push(r));
+    const handle = openManagedRunStream((r) => runs.push(r), undefined, { ticket });
     const es = FakeEventSource.instances[0];
     expect(() => es.emitMessage('{not json')).not.toThrow();
     expect(runs).toHaveLength(0);

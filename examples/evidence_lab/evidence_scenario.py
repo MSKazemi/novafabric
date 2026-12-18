@@ -24,6 +24,8 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from novafabric import _bounded_yaml
+
 #: The only API key the example will ever send. A real key in the environment is
 #: refused, never forwarded, so a misconfigured run cannot spend money or leak.
 DUMMY_API_KEY = "sk-evidencelab-local-dummy"
@@ -266,7 +268,7 @@ def load_scenario(directory: Path, variant: str = BASE_VARIANT) -> Scenario:
         raise EvidenceLabError("E_VARIANT_UNKNOWN", f"{variant!r} is not one of {list(VARIANTS)}")
     manifest_path = directory / "scenario.yaml"
     try:
-        raw = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError, UnicodeDecodeError) as exc:
         raise EvidenceLabError(
             "E_MANIFEST_INVALID", f"cannot read {manifest_path.name}: {exc}"

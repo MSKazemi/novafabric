@@ -111,9 +111,11 @@ def build_report_export_router(
                         "Content-Disposition": f'attachment; filename="{rid}.csv"'
                     },
                 )
-            return JSONResponse(
-                {"columns": columns, "rows": rows, "count": len(rows)}
-            )
+            payload: dict[str, Any] = {"columns": columns, "rows": rows, "count": len(rows)}
+            notes = spec.notes() if spec.notes else []
+            if notes:
+                payload["notes"] = notes
+            return JSONResponse(payload)
 
         # Literal paths, registered before /{report_id}/export below.
         router.get(f"/api/reports/{rid}", name=f"report_{rid.replace('-', '_')}")(
@@ -151,6 +153,7 @@ def build_report_export_router(
             chart_title=spec.chart.title if (spec.chart and chart_svg) else None,
             filters=filters,
             generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            notes=spec.notes() if spec.notes else None,
         )
         if format == "html":
             return HTMLResponse(

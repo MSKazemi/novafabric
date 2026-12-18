@@ -355,8 +355,8 @@ def _stream_helper(out: dict) -> None:
     """Two calls through ``chat.completions.stream()`` to the harness's loopback server.
 
     The output holds what a consumer folds each stream into. How the stream looked on the
-    way (delta count, raw argument string) goes to a side log: replay is not expected to
-    keep it, and it must not be part of the outcome.
+    way (each content and argument delta string, each final argument string) goes to a
+    side log, so that the outcome and the bytes are asserted separately.
     """
     import openai
 
@@ -369,16 +369,23 @@ def _stream_helper(out: dict) -> None:
             calls.append({"deltas": answer, "content": answer})
             continue
         deltas: list[str] = []
+        argument_deltas: list[str] = []
         with client.chat.completions.stream(
             model="gpt-fidelity", messages=[{"role": "user", "content": prompt}]
         ) as stream:
             for event in stream:
                 if event.type == "content.delta":
                     deltas.append(event.delta)
+                elif event.type == "tool_calls.function.arguments.delta":
+                    argument_deltas.append(event.arguments_delta)
             choice = stream.get_final_completion().choices[0]
         refs = choice.message.tool_calls or []
         _append("FIDELITY_SHAPE_LOG", json.dumps(
-            {"deltas": len(deltas), "arguments": [r.function.arguments for r in refs]}
+            {
+                "content_deltas": deltas,
+                "argument_deltas": argument_deltas,
+                "arguments": [r.function.arguments for r in refs],
+            }
         ))
         calls.append(
             {
@@ -549,6 +556,147 @@ def _ollama(out: dict, path: str = "/api/chat") -> None:
     out["ollama"] = resp.json()["message"]["content"]
 
 
+def _ollama_sdk(out: dict) -> None:
+    """Two ``chat`` calls through the ``ollama`` SDK, the host taken from ``OLLAMA_HOST``.
+
+    The second is streamed. Each chunk's ``created_at`` goes to a side log: replay is not
+    expected to keep it, so it is not part of the outcome.
+    """
+    import ollama
+
+    client = ollama.Client()
+    model = "fidelity-sdk-model"
+    calls: list = []
+    if _live_requested(0):
+        calls.append(_force_live_ollama(model, "q1"))
+    else:
+        tool = {
+            "type": "function",
+            "function": {
+                "name": "get_weather",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}},
+            },
+        }
+        reply = client.chat(
+            model=model, messages=[{"role": "user", "content": "q1"}], tools=[tool], stream=False
+        )
+        calls.append(reply.model_dump(exclude_none=True))
+    chunks = [
+        chunk.model_dump(exclude_none=True)
+        for chunk in client.chat(
+            model=model, messages=[{"role": "user", "content": "q2"}], stream=True
+        )
+    ]
+    _append("FIDELITY_SHAPE_LOG", json.dumps({"created_at": [c.pop("created_at") for c in chunks]}))
+    calls.append(chunks)
+    out["ollama_sdk"] = calls
+
+
+def _force_live_ollama(model: str, prompt: str) -> dict:
+    """One request to the server around the SDK, on a socket replay does not serve."""
+    import http.client
+    from urllib.parse import urlsplit
+
+    url = urlsplit(os.environ["OLLAMA_HOST"])
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "stream": False}
+    conn.request("POST", "/api/chat", json.dumps(body))
+    reply = json.loads(conn.getresponse().read())
+    conn.close()
+    return reply["message"]
+
+
+def _openai_agents(out: dict) -> None:
+    """One Agents SDK run over the Responses API: a function tool call, then the final text.
+
+    The output holds what the application reads from the run. Item ids, the argument string
+    and the token details go to a side log: replay is not expected to keep them.
+    """
+    from agents import (
+        Agent,
+        OpenAIResponsesModel,
+        Runner,
+        function_tool,
+        set_tracing_disabled,
+    )
+    from openai import AsyncOpenAI
+
+    from novafabric.adapters.openai_agents import wrap_tools
+
+    set_tracing_disabled(True)  # the SDK's exporter would send traces to the provider
+
+    @function_tool
+    def double(x: int) -> dict:
+        _append("FIDELITY_SENTINEL", f"{PHASE} double {x}")
+        return {"v": x * 2}
+
+    base_url = os.environ["FIDELITY_RESPONSES_URL"]
+    client = AsyncOpenAI(api_key="sk-test-not-a-key", base_url=base_url, max_retries=0)
+    agent = Agent(
+        name="fidelity",
+        model=OpenAIResponsesModel(model="gpt-fidelity", openai_client=client),
+        tools=wrap_tools([double], {"double": "read-only"}),
+    )
+    result = Runner.run_sync(agent, "q1")
+    items: list[dict] = []
+    item_ids: list[str] = []
+    arguments: list[str] = []
+    for item in result.new_items:
+        raw = item.raw_item
+        if item.type == "message_output_item":
+            items.append({"type": item.type, "text": raw.content[0].text})
+            item_ids.append(raw.id)
+        elif item.type == "tool_call_item":
+            items.append(
+                {
+                    "type": item.type,
+                    "name": raw.name,
+                    "call_id": raw.call_id,
+                    "arguments": json.loads(raw.arguments),
+                }
+            )
+            item_ids.append(raw.id)
+            arguments.append(raw.arguments)
+        else:
+            items.append({"type": item.type, "call_id": raw["call_id"], "output": item.output})
+    usage = result.context_wrapper.usage
+    _append("FIDELITY_SHAPE_LOG", json.dumps(
+        {
+            "item_ids": item_ids,
+            "arguments": arguments,
+            "cached_tokens": usage.input_tokens_details.cached_tokens,
+            "reasoning_tokens": usage.output_tokens_details.reasoning_tokens,
+        }
+    ))
+    out["openai_agents"] = {
+        "final_output": result.final_output,
+        "items": items,
+        "response_ids": [r.response_id for r in result.raw_responses],
+        "usage": {
+            "requests": usage.requests,
+            "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens,
+            "total_tokens": usage.total_tokens,
+        },
+    }
+    if _live_requested(0):
+        # Control: one request to the server around the SDK, its answer written out.
+        out["openai_agents"]["direct"] = _force_live_responses(base_url)
+
+
+def _force_live_responses(base_url: str) -> str:
+    """One request to the server on a socket replay does not serve."""
+    import http.client
+    from urllib.parse import urlsplit
+
+    url = urlsplit(base_url)
+    conn = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+    conn.request("POST", f"{url.path}/responses", json.dumps({"input": "direct"}))
+    reply = json.loads(conn.getresponse().read())
+    conn.close()
+    return reply["output"][0]["content"][0]["text"]
+
+
 def _mcp_stdio(out: dict) -> None:
     import asyncio
 
@@ -628,6 +776,10 @@ def main() -> int:
             _model_responses(out)
         elif step == "stream_helper":
             _stream_helper(out)
+        elif step == "ollama_sdk":
+            _ollama_sdk(out)
+        elif step == "openai_agents":
+            _openai_agents(out)
         elif step == "bedrock_converse":
             _bedrock_converse(out)
         elif step == "bedrock_converse_stream":
@@ -658,7 +810,7 @@ def main() -> int:
             _ollama(out)
         elif step == "ollama_embed":  # runs a model; not a surface replay serves
             _ollama(out, "/api/embed")
-        elif step != "exit1":
+        elif step not in ("exit1", "openai_agents_tool"):  # a claim only; nothing to run
             raise SystemExit(f"unknown step {step!r}")
     if os.environ.get("FIDELITY_MUTATE_OUTPUT") == "1":
         out["mutated"] = True  # control: the outcome oracle must notice

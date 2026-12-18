@@ -1,0 +1,164 @@
+"""How large a comparison ``GET /api/diff`` answers (issue #270).
+
+A shared server refuses a comparison above any of five configurable limits. They
+are on by default except on a server only this machine reaches, which like
+``nova diff`` has a limit only when one is set.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sys
+from collections.abc import Mapping
+
+from novafabric.serve.auth import PROXY_HEADERS, oidc_configured
+
+logger = logging.getLogger(__name__)
+
+# Both runs together. Chosen so that a comparison inside both limits stayed under
+# 512 MB of server memory at every record size and text measured
+# (docs/ops/dashboard-scale.md): records decide for small ones, bytes for large
+# ones and for text that Python holds at four bytes a character.
+DEFAULT_MAX_DIFF_CALLS = 100_000
+DEFAULT_MAX_DIFF_BYTES = 60_000_000
+ENV_MAX_DIFF_CALLS = "NOVA_SERVE_MAX_DIFF_CALLS"
+ENV_MAX_DIFF_BYTES = "NOVA_SERVE_MAX_DIFF_BYTES"
+
+# Limits on what is parsed: the number of values, how deeply they nest, and the
+# two manifests. novafabric.diff._shape says how a value is
+# counted. The value default admits 100,000 small records; it is measured in
+# docs/ops/dashboard-scale.md.
+DEFAULT_MAX_DIFF_VALUES = 2_400_000
+DEFAULT_MAX_DIFF_DEPTH = 100
+DEFAULT_MAX_DIFF_MANIFEST_BYTES = 4_000_000
+ENV_MAX_DIFF_VALUES = "NOVA_SERVE_MAX_DIFF_VALUES"
+ENV_MAX_DIFF_DEPTH = "NOVA_SERVE_MAX_DIFF_DEPTH"
+ENV_MAX_DIFF_MANIFEST_BYTES = "NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES"
+
+#: What was set explicitly, in the order of ``ReadLimits``' fields.
+Configured = tuple[int | None, int | None, int | None, int | None, int | None]
+
+
+def _limit(explicit: int | None, env: str, default: int, shared: bool) -> int | None:
+    if explicit is not None:
+        return explicit
+    raw = os.environ.get(env, "").strip()
+    if not raw:
+        return default if shared else None
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if value < 1:
+        # Somebody meant to set a limit, so it is not dropped to none.
+        logger.warning("%s=%r is not a positive whole number; using %d", env, raw, default)
+        return default
+    return value
+
+
+def max_diff_calls(explicit: int | None = None, *, shared: bool = True) -> int | None:
+    """The record limit: *explicit* (``--max-diff-calls``), else the environment.
+
+    With neither set, the default on a *shared* server and ``None`` on a local one.
+    """
+    return _limit(explicit, ENV_MAX_DIFF_CALLS, DEFAULT_MAX_DIFF_CALLS, shared)
+
+
+def max_diff_bytes(explicit: int | None = None, *, shared: bool = True) -> int | None:
+    """The byte limit: *explicit* (``--max-diff-bytes``), else the environment."""
+    return _limit(explicit, ENV_MAX_DIFF_BYTES, DEFAULT_MAX_DIFF_BYTES, shared)
+
+
+def max_diff_values(explicit: int | None = None, *, shared: bool = True) -> int | None:
+    """The value limit: *explicit* (``--max-diff-values``), else the environment."""
+    return _limit(explicit, ENV_MAX_DIFF_VALUES, DEFAULT_MAX_DIFF_VALUES, shared)
+
+
+def max_diff_depth(explicit: int | None = None, *, shared: bool = True) -> int | None:
+    """The nesting limit: *explicit* (``--max-diff-depth``), else the environment."""
+    return _limit(explicit, ENV_MAX_DIFF_DEPTH, DEFAULT_MAX_DIFF_DEPTH, shared)
+
+
+def max_diff_manifest_bytes(explicit: int | None = None, *, shared: bool = True) -> int | None:
+    """The size limit of ``capsule.yaml``/``env.lock`` (``--max-diff-manifest-bytes``)."""
+    return _limit(
+        explicit, ENV_MAX_DIFF_MANIFEST_BYTES, DEFAULT_MAX_DIFF_MANIFEST_BYTES, shared
+    )
+
+
+def is_shared_server(*, loopback_bind: bool, listed_hosts: bool = False) -> bool:
+    """True unless only this machine reaches the server.
+
+    It is shared when it binds beyond loopback, has OIDC configured, or lists a
+    host name (``--allowed-host``): a listed name is one other machines use. A
+    token does not tell the two apart: ``nova serve`` always requires one.
+    """
+    return not loopback_bind or listed_hosts or oidc_configured()
+
+
+def read_bounds(
+    configured: Configured, *, shared: bool, headers: Mapping[str, str]
+) -> tuple[int, int, int, int, int] | None:
+    """The bounds of one request, as ``ReadLimits`` takes them; ``None`` for none.
+
+    *configured* is what was set explicitly. A request carrying a proxy header gets
+    the defaults too: its caller is not provably on this machine.
+    """
+    bounds = configured
+    if shared or any(header in headers for header in PROXY_HEADERS):
+        defaults = (
+            DEFAULT_MAX_DIFF_CALLS, DEFAULT_MAX_DIFF_BYTES, DEFAULT_MAX_DIFF_VALUES,
+            DEFAULT_MAX_DIFF_DEPTH, DEFAULT_MAX_DIFF_MANIFEST_BYTES,
+        )
+        calls, size, values, depth, manifest = (
+            default if value is None else value
+            for value, default in zip(configured, defaults, strict=True)
+        )
+        return calls, size, values, depth, manifest
+    if all(bound is None for bound in bounds):
+        return None
+    calls, size, values, depth, manifest = (
+        sys.maxsize if bound is None else bound for bound in bounds
+    )
+    return calls, size, values, depth, manifest
+
+
+def too_large_detail(
+    measure: str,
+    limit: int,
+    found: int | None,
+    run_a: str,
+    run_b: str | None = None,
+    file: str | None = None,
+) -> str:
+    """What a 413 says: which limit, what exceeds it, and what still works.
+
+    Without *run_b* it is the detail of one run (``GET /api/runs/{run_id}``).
+    """
+    runs = "these two runs" if run_b else "this run"
+    size = f"{found:,}" if found is not None else f"more than {limit:,}"
+    if measure == "bytes":
+        what = f"the model-call and tool-call files of {runs} hold {size} bytes"
+        setting = ("--max-diff-bytes", ENV_MAX_DIFF_BYTES)
+    elif measure == "values":
+        what = f"the files of {runs} hold too many values to parse"
+        setting = ("--max-diff-values", ENV_MAX_DIFF_VALUES)
+    elif measure == "depth":
+        what = f"a value in the files of {runs} is nested too deeply"
+        setting = ("--max-diff-depth", ENV_MAX_DIFF_DEPTH)
+    elif measure == "manifest_bytes":
+        what = f"the {file} of {'one of these runs' if run_b else 'this run'} is larger"
+        what += " than is read here"
+        setting = ("--max-diff-manifest-bytes", ENV_MAX_DIFF_MANIFEST_BYTES)
+    else:
+        what = f"{runs} hold {size} model-call and tool-call records"
+        setting = ("--max-diff-calls", ENV_MAX_DIFF_CALLS)
+    unit = {"manifest_bytes": "bytes", "depth": "levels"}.get(measure, measure)
+    command = f"nova diff {run_a} {run_b}" if run_b else "nova diff"
+    reads = "compares them" if run_b else "reads runs"
+    return (
+        f"Not {'compared' if run_b else 'shown'}: {what}, above the API limit of "
+        f"{limit:,} {unit} (nova serve {setting[0]}, or {setting[1]}). "
+        f"`{command}` {reads} without a limit."
+    )

@@ -119,6 +119,8 @@ class SystemCardGenerator:
     def _load_manifest(self, capsule_dir: Path) -> dict[str, Any]:
         import yaml
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
         text = read_required_capsule_member(
             capsule_dir / "capsule.yaml", operation="compliance export"
         )
@@ -128,7 +130,7 @@ class SystemCardGenerator:
                 f"{capsule_dir} has no capsule.yaml; refusing to sign a card for an unknown run"
             )
         try:
-            data = yaml.safe_load(text)
+            data = _bounded_yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise SystemCardError(
                 f"{capsule_dir}/capsule.yaml is not valid YAML; refusing to sign a card from it"

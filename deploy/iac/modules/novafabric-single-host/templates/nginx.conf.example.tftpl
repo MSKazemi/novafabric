@@ -18,6 +18,8 @@ server {
 
     location / {
         proxy_pass http://${listen_host}:${port};
+        # `nova server` does not check Host. The `nova serve` dashboard does: if you
+        # point this at it, set NOVAFABRIC_SERVE_ALLOWED_HOSTS to the public name.
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;

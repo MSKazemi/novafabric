@@ -69,6 +69,29 @@ novafabric_health_retries: 30
 novafabric_health_delay: 2
 novafabric_health_validate_certs: true
 
+# --- TLS reverse proxy (opt-in, experimental) ------------------------------------------
+# nginx (BSD-2-Clause) from the distribution's packages, terminating TLS on this host in
+# front of the loopback server. Needs novafabric_host 127.0.0.1 and no native TLS. You
+# provide the certificate and key on the target; the role never requests or renews one.
+novafabric_proxy_enabled: false
+novafabric_proxy_packages: [nginx]
+novafabric_proxy_server_name: ""      # the name clients use and the certificate covers
+novafabric_proxy_listen_address: "0.0.0.0"   # IPv4, or a bracketed IPv6 address
+novafabric_proxy_port: 443
+novafabric_proxy_tls_cert_path: ""    # certificate chain (PEM) on the target
+novafabric_proxy_tls_key_path: ""     # private key (PEM) on the target: root, 0600 or 0400
+# Strict-Transport-Security (one year, this host name only). Off: browsers remember it, so
+# turn it on only once clients trust your certificate. The role does not judge that.
+novafabric_proxy_hsts_enabled: false
+# nginx refuses larger request bodies. 256m is the server's default capsule upload bound
+# (ingest.max_upload_bytes); raise both together.
+novafabric_proxy_max_body_size: 256m
+# Written and removed by this role only: do not put a hand-written site at this path.
+novafabric_proxy_conf_path: "/etc/nginx/conf.d/{{ novafabric_service_name }}-ansible.conf"
+# How the role tells an nginx it installed (stopped again with the proxy) from yours.
+novafabric_proxy_nginx_bin: /usr/sbin/nginx
+novafabric_proxy_marker_path: /etc/nginx/novafabric-installed-nginx
+
 # --- Backups -----------------------------------------------------------------------
 # Before a different novafabric_version replaces an installed one, take a backup set
 # with the installed release (same command and directory as the timer), then stop the

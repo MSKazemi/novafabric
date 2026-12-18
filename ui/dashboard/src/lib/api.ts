@@ -184,6 +184,9 @@ export interface RunSummary {
   /** #273: present (true) only when the capture stopped before its final manifest
    *  (`metadata.capture_incomplete`); absent means not flagged, never "verified". */
   capture_incomplete?: boolean;
+  /** Present (true) only when the capsule carries a seal; redaction is then refused. */
+  sealed?: boolean;
+  unsealed?: boolean;
 }
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
@@ -944,8 +947,23 @@ export interface StatsResult {
 
 // ---------- Capsule verify result (v0.26.5) ----------
 
+/** One entry of unseal-record.json. The file is unsigned: it explains, it proves nothing. */
+export interface UnsealEvent {
+  unsealed_at: string;
+  unsealed_by: string;
+  reason: string;
+  command: string;
+  seal_moved_to: string;
+}
+
 export interface CapsuleVerifyResult {
   sealed: boolean;
+  // Set when the seal was removed on purpose (`nova redact --force-unseal`); never verified.
+  unsealed?: boolean;
+  /** A removed seal that unseal-record.json does not explain. */
+  inconsistent?: boolean;
+  unseal?: UnsealEvent | null;
+  kept_seals?: string[];
   configured: boolean | null;
   capsule_id?: string;
   signature_ok?: boolean;
@@ -1008,18 +1026,13 @@ export interface OpenLineageExportResult {
 
 // ---------- B-3: SSE stream helper ----------
 
-/** Open an SSE stream to /api/runs/stream. Returns the EventSource. Close it to stop. */
-export function openRunStream(onRun: (run: RunSummary) => void): EventSource {
-  const { token, base } = getCfg();
-  const url = `${base}/api/runs/stream?token=${encodeURIComponent(token ?? '')}`;
-  const es = new EventSource(url);
-  es.onmessage = (ev) => {
-    try {
-      const run = JSON.parse(ev.data) as RunSummary;
-      onRun(run);
-    } catch { /* ignore malformed event */ }
-  };
-  return es;
+/**
+ * A single-use ticket for one connection to the run stream. `EventSource` cannot
+ * send a header, so the URL carries the ticket and the token stays out of it.
+ */
+export async function mintRunStreamTicket(signal?: AbortSignal): Promise<string> {
+  const body = await postJson<{ ticket: string }>('/api/stream-ticket', { stream: 'runs' }, signal);
+  return body.ticket;
 }
 
 export interface RunStreamHandle {
@@ -1056,7 +1069,16 @@ export interface RunStreamStatus {
    * server refuses is one more audited denial). Optional: absent means not refused.
    */
   refused?: string | null;
+  /**
+   * The server has no stream-ticket route (HTTP 404 or 405), so it is older
+   * than this console and sends it no live updates. Retrying goes on, and a
+   * ticket or an open clears it. Optional: absent means false.
+   */
+  unsupported?: boolean;
 }
+
+/** What the run list shows while `unsupported`. */
+export const LIVE_UPDATES_UNSUPPORTED = 'Live updates need server >= 0.114.0';
 
 /** How long the refusal probe of a failed handshake may take (ms). */
 export const RUN_STREAM_PROBE_TIMEOUT_MS = 10_000;
@@ -1173,10 +1195,14 @@ export function openManagedRunStream(
     random?: () => number;
     /** Why a handshake failed: the server's reason on a 403, else null (tests inject one). */
     probe?: (signal: AbortSignal) => Promise<string | null>;
+    /** The ticket for the next connection; a plain string connects at once (tests). */
+    ticket?: (signal: AbortSignal) => string | Promise<string>;
   } = {},
 ): RunStreamHandle {
-  const { token, base } = getCfg();
-  const url = `${base}/api/runs/stream?token=${encodeURIComponent(token ?? '')}`;
+  const { base } = getCfg();
+  const requestTicket = opts.ticket ?? mintRunStreamTicket;
+  /** The ticket request in flight, aborted by close(). */
+  let minting: AbortController | null = null;
   const random = opts.random ?? Math.random;
   const probe = opts.probe ?? ((signal: AbortSignal) => probeRunStreamRefusal(RUN_STREAM_PROBE_TIMEOUT_MS, signal));
   let es: EventSource | null = null;
@@ -1189,6 +1215,8 @@ export function openManagedRunStream(
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** The reason the last handshake was refused (HTTP 403); null otherwise. */
   let refused: string | null = null;
+  /** True while the server has no ticket route. */
+  let unsupported = false;
   /** The last reported state, so a late probe result can be re-reported as is. */
   let lastConnected = false;
   let lastRetryInMs: number | null = null;
@@ -1211,6 +1239,7 @@ export function openManagedRunStream(
     lastRetryInMs = retryInMs;
     onStatus?.(connected, {
       connected, reconnected, attempt, retryInMs, waitingForNetwork, waitingForVisible, refused,
+      unsupported,
     });
   };
 
@@ -1270,8 +1299,39 @@ export function openManagedRunStream(
     if (hadFailure && deferWhileHidden()) return;
     waitingForVisible = false;
     stopProbe(); // a newer handshake: the last one's probe no longer matters
-    const current = new EventSource(url);
     const id = ++handshake;
+    const ctl = new AbortController();
+    const got = requestTicket(ctl.signal); // single use: one per connection
+    if (typeof got === 'string') {
+      openSource(id, got);
+      return;
+    }
+    minting = ctl;
+    const deadline = setTimeout(() => ctl.abort(), RUN_STREAM_PROBE_TIMEOUT_MS);
+    const settle = (): boolean => {
+      clearTimeout(deadline);
+      if (minting !== ctl) return false;
+      minting = null;
+      return !closed && id === handshake;
+    };
+    void got.then(
+      (value) => { if (settle()) openSource(id, value); },
+      (err: unknown) => {
+        if (!settle()) return;
+        hadFailure = true;
+        attempt += 1;
+        if (err instanceof ServeApiError) {
+          if (err.status === 403) refused = err.message;
+          if (err.status === 404 || err.status === 405) unsupported = true;
+        }
+        scheduleRetry();
+      },
+    );
+  }
+
+  function openSource(id: number, ticket: string): void {
+    unsupported = false;
+    const current = new EventSource(`${base}/api/runs/stream?ticket=${encodeURIComponent(ticket)}`);
     es = current;
     current.onopen = () => {
       if (closed || es !== current) return;
@@ -1288,8 +1348,9 @@ export function openManagedRunStream(
     };
     current.onerror = () => {
       if (closed || es !== current) return;
-      // A handshake that never opened may have been refused; a drop after an
-      // open was not (the server checks the token only at the handshake).
+      // A handshake that never opened may have been refused. After a drop of an
+      // open stream (the server ends it when the token is revoked), the next
+      // ticket request says why.
       const neverOpened = openedAt === null;
       if (openedAt !== null && Date.now() - openedAt >= RUN_STREAM_BACKOFF.stableMs) attempt = 0;
       openedAt = null;
@@ -1305,7 +1366,7 @@ export function openManagedRunStream(
   }
 
   const onOnline = (): void => {
-    if (closed || !waitingForNetwork || es || timer) return;
+    if (closed || !waitingForNetwork || es || timer || minting) return;
     waitingForNetwork = false;
     // Jitter the first attempt so tabs that come back online together do not stampede.
     const delay = jitteredBackoffDelay(1, random);
@@ -1315,7 +1376,7 @@ export function openManagedRunStream(
   if (typeof window !== 'undefined') window.addEventListener('online', onOnline);
 
   const onVisibility = (): void => {
-    if (closed || !waitingForVisible || pageHidden() || es || timer) return;
+    if (closed || !waitingForVisible || pageHidden() || es || timer || minting) return;
     waitingForVisible = false;
     // Jittered, like onOnline: tabs revealed together must not stampede.
     const delay = jitteredBackoffDelay(1, random);
@@ -1329,6 +1390,8 @@ export function openManagedRunStream(
   return {
     close(): void {
       closed = true;
+      minting?.abort();
+      minting = null;
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       if (timer) { clearTimeout(timer); timer = null; }
@@ -1352,6 +1415,8 @@ export interface IncidentTransition {
   from_value: string | null;
   to_value: string;
   at: string;
+  /** Token fingerprint or `cli`; absent on older entries. */
+  actor?: string | null;
 }
 
 export interface IncidentView {
@@ -2599,8 +2664,9 @@ export const api = {
     postJson<{ ok: boolean; incident?: IncidentView; error?: string }>('/api/incidents', args),
   incidentGet: (id: string) =>
     request<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}`),
-  incidentTransition: (id: string, to_status: string) =>
-    postJson<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/transition`, { to_status }),
+  // from_status is the status on screen: the server refuses (409) if it has moved.
+  incidentTransition: (id: string, to_status: string, from_status: string) =>
+    postJson<{ ok: boolean; incident?: IncidentView; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/transition`, { to_status, from_status }),
   incidentExport: (id: string, fmt: 'aim' | 'nis2' = 'aim') =>
     request<{ ok: boolean; format: string; report: Record<string, unknown>; error?: string }>(`/api/incidents/${encodeURIComponent(id)}/export`, { fmt }),
 

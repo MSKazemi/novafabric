@@ -141,6 +141,8 @@ export default function ReportsTab() {
   const [filterValues, setFilterValues] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<Record<string, unknown>[] | null>(null);
   const [columns, setColumns] = useState<string[]>([]);
+  // Caveats the server sends with the rows (#276: the alert digest with alerting off).
+  const [notes, setNotes] = useState<string[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [chartSpecs, setChartSpecs] = useState<Record<string, ReportChartSpec | null>>({});
@@ -174,6 +176,7 @@ export default function ReportsTab() {
     setFilterValues({});
     setRows(null);
     setColumns([]);
+    setNotes([]);
     setError(null);
     setVerdict(null);
   }, []);
@@ -188,8 +191,10 @@ export default function ReportsTab() {
         rows: Record<string, unknown>[];
         count: number;
         aggregate?: AggregateVerdict;
+        notes?: string[];
       };
       if (ticket !== latestRun.current) return;
+      setNotes(result.notes ?? []);
       setColumns(result.columns);
       setRows(result.rows);
       setVerdict(result.aggregate ?? null);
@@ -370,11 +375,22 @@ export default function ReportsTab() {
           {loading && (
             <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
           )}
+          {!loading && notes.length > 0 && (
+            <div
+              role="note"
+              aria-label="About these rows"
+              className="mb-3 rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-xs text-[var(--color-text-muted)]"
+            >
+              {notes.map(n => <p key={n}>{n}</p>)}
+            </div>
+          )}
           {!loading && verdict && !verdict.computable && (
             <AggregateRefusal verdict={verdict} testId="report-refusal" />
           )}
           {!loading && rows !== null && rows.length === 0 && !(verdict && !verdict.computable) && (
-            <p className="text-xs text-[var(--color-text-faint)]">No data matches the current filters.</p>
+            <p className="text-xs text-[var(--color-text-faint)]">
+              {notes.length > 0 ? 'No rows.' : 'No data matches the current filters.'}
+            </p>
           )}
           {!loading && rows !== null && rows.length > 0 && (
             <>

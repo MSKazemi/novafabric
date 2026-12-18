@@ -35,6 +35,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_file
 from novafabric.capsule.ulid_util import is_valid_ulid, new_ulid
 from novafabric.eval.significance import wilson_interval
@@ -310,7 +311,7 @@ class SafetyCaseCompiler:
         manifest = capsule_dir / "capsule.yaml"
         if manifest.exists():
             try:
-                data = yaml.safe_load(
+                data = _bounded_yaml.safe_load(
                     read_capsule_file(capsule_dir, "capsule.yaml", operation="safety case")
                 )
             except yaml.YAMLError as exc:

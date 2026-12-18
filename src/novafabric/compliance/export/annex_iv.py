@@ -24,8 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_text
 
 from ._seal_guard import CapsuleSealInvalidError, seal_is_valid_or_refuse
@@ -104,7 +103,7 @@ def _seal_failure(capsule_dir: Path) -> str | None:
 
 def _load_mapping() -> list[dict[str, Any]]:
     with open(_MAPPING_PATH) as f:
-        data = yaml.safe_load(f)
+        data = _bounded_yaml.safe_load(f)
     result: list[dict[str, Any]] = data["elements"]
     return result
 
@@ -204,7 +203,7 @@ class AnnexIVExporter:
         self._mapping: list[dict[str, Any]] = _load_mapping()
         if mapping_path is not None:
             with open(mapping_path) as f:
-                self._mapping = yaml.safe_load(f)["elements"]
+                self._mapping = _bounded_yaml.safe_load(f)["elements"]
 
     def build_annex_iv_document(
         self,
@@ -296,7 +295,7 @@ class AnnexIVExporter:
                 "Ensure the capsule directory is valid."
             )
         # Never through a link or into a FIFO: a refused manifest is a named error.
-        data = yaml.safe_load(
+        data = _bounded_yaml.safe_load(
             read_capsule_text(capsule_dir, "capsule.yaml", operation="compliance export")
         )
         if not isinstance(data, dict):

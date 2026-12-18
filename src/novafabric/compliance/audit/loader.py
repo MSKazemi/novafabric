@@ -22,6 +22,8 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
+from novafabric import _bounded_yaml
+
 from .engine import KNOWN_EVIDENCE_TYPES
 from .models import Control, ControlProfile, EvidenceRequirement
 
@@ -98,7 +100,7 @@ def _resolve_path(profile_id_or_path: str) -> Path:
 def _parse_profile_yaml(path: Path) -> ControlProfile:
     try:
         with open(path, encoding="utf-8") as f:
-            data = yaml.safe_load(f)
+            data = _bounded_yaml.safe_load(f)
     except yaml.YAMLError as exc:
         raise ProfileValidationError(path, f"not valid YAML ({exc})") from exc
     except RecursionError as exc:

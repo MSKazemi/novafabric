@@ -32,6 +32,11 @@ export type DeltaHandler = (event: TdpDeltaEvent) => void;
 export type MetricHandler = (event: MetricSummaryEvent) => void;
 export type ClusterFetcher = (token: string) => Promise<Uint8Array>;
 export type ExpandHandler = (clusterId: number, nodesBatch: Uint8Array, edgesBatch: Uint8Array) => void;
+/**
+ * A stream's address: fixed, or asked for again before every connection (a
+ * single-use ticket in the URL cannot be reused).
+ */
+export type StreamUrl = string | (() => Promise<string>);
 
 export class TDPClient {
   private ws: WebSocket | null = null;
@@ -40,6 +45,10 @@ export class TDPClient {
   private backoffMs = INITIAL_BACKOFF_MS;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  private sseBackoffMs = INITIAL_BACKOFF_MS;
+  private sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Bumped by connect/disconnect: an address that arrives late opens nothing. */
+  private generation = 0;
 
   private deltaHandlers: DeltaHandler[] = [];
   private metricHandlers: MetricHandler[] = [];
@@ -53,20 +62,27 @@ export class TDPClient {
 
   /**
    * Open WS + SSE connections.
-   * @param wsUrl   e.g. "ws://127.0.0.1:4321/topology/stream?token=..."
-   * @param sseUrl  e.g. "http://127.0.0.1:4321/metrics/stream?token=..."
+   * @param wsUrl   e.g. "ws://127.0.0.1:4321/topology/stream?ticket=...", or a
+   *                function that resolves to a fresh one
+   * @param sseUrl  e.g. "http://127.0.0.1:4321/metrics/stream?ticket=...", likewise
    */
-  connect(wsUrl: string, sseUrl: string): void {
+  connect(wsUrl: StreamUrl, sseUrl: StreamUrl): void {
     this.closed = false;
+    this.generation += 1;
     this._connectWs(wsUrl);
     this._connectSse(sseUrl);
   }
 
   disconnect(): void {
     this.closed = true;
+    this.generation += 1;
     if (this.reconnectTimer !== null) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
+    }
+    if (this.sseReconnectTimer !== null) {
+      clearTimeout(this.sseReconnectTimer);
+      this.sseReconnectTimer = null;
     }
     this.ws?.close();
     this.sse?.close();
@@ -112,7 +128,28 @@ export class TDPClient {
     return false;
   }
 
-  private _connectWs(wsUrl: string): void {
+  private _connectWs(source: StreamUrl): void {
+    this._withUrl(source, (url) => this._openWs(url, source), () => this._scheduleReconnect(source));
+  }
+
+  /** Call `open` with the address, or `fail` when it cannot be had. */
+  private _withUrl(source: StreamUrl, open: (url: string) => void, fail: () => void): void {
+    if (typeof source === "string") {
+      open(source);
+      return;
+    }
+    const generation = this.generation;
+    source().then(
+      (url) => {
+        if (generation === this.generation) open(url);
+      },
+      () => {
+        if (generation === this.generation) fail();
+      },
+    );
+  }
+
+  private _openWs(wsUrl: string, source: StreamUrl): void {
     const ws = new WebSocket(wsUrl, ["nova-tdp-v1"]);
     this.ws = ws;
 
@@ -138,7 +175,7 @@ export class TDPClient {
       // Frames still owed by the old socket never arrive.
       this._pendingExpands = [];
       if (!this.closed) {
-        this._scheduleReconnect(wsUrl);
+        this._scheduleReconnect(source);
       }
     };
 
@@ -239,21 +276,36 @@ export class TDPClient {
     }
   }
 
-  private _scheduleReconnect(wsUrl: string): void {
+  private _scheduleReconnect(source: StreamUrl): void {
     const jitter = Math.random() * 0.2 * this.backoffMs;
     const delay = Math.min(this.backoffMs + jitter, MAX_BACKOFF_MS);
     this.backoffMs = Math.min(this.backoffMs * 2, MAX_BACKOFF_MS);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (!this.closed) this._connectWs(wsUrl);
+      if (!this.closed) this._connectWs(source);
     }, delay);
   }
 
-  private _connectSse(sseUrl: string): void {
+  private _connectSse(source: StreamUrl): void {
+    this._withUrl(source, (url) => this._openSse(url, source), () => this._scheduleSseReconnect(source));
+  }
+
+  private _scheduleSseReconnect(source: StreamUrl): void {
+    if (this.closed) return;
+    const delay = this.sseBackoffMs;
+    this.sseBackoffMs = Math.min(this.sseBackoffMs * 2, MAX_BACKOFF_MS);
+    this.sseReconnectTimer = setTimeout(() => {
+      this.sseReconnectTimer = null;
+      if (!this.closed) this._connectSse(source);
+    }, delay);
+  }
+
+  private _openSse(sseUrl: string, source: StreamUrl): void {
     const sse = new EventSource(sseUrl);
     this.sse = sse;
 
     sse.onmessage = (ev) => {
+      this.sseBackoffMs = INITIAL_BACKOFF_MS;
       try {
         const event = JSON.parse(ev.data as string) as MetricSummaryEvent;
         for (const h of this.metricHandlers) h(event);
@@ -263,7 +315,12 @@ export class TDPClient {
     };
 
     sse.onerror = () => {
-      // EventSource reconnects automatically via Last-Event-ID
+      // With a fixed address EventSource reconnects by itself. A ticket is used
+      // up, so that one is closed and reopened with a new ticket.
+      if (typeof source === "string" || this.sse !== sse) return;
+      sse.close();
+      this.sse = null;
+      this._scheduleSseReconnect(source);
     };
   }
 }

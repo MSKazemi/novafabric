@@ -60,6 +60,10 @@ class IncidentTransitionError(ValueError):
     """Raised on a backward or unknown lifecycle transition."""
 
 
+class IncidentStaleError(IncidentTransitionError):
+    """Raised when the incident changed after the state the caller read."""
+
+
 class StatusTransition(BaseModel):
     """One audited lifecycle event (status change or attestation attach)."""
 
@@ -67,6 +71,9 @@ class StatusTransition(BaseModel):
     from_value: str | None = None
     to_value: str
     at: datetime
+    #: Who made the change: the dashboard token's fingerprint, as in its audit log, or
+    #: ``cli``. ``None`` on entries written before the field existed.
+    actor: str | None = None
 
 
 def new_incident_id() -> str:
@@ -143,7 +150,10 @@ class Incident(BaseModel):
         return self.aware_at if self.aware_at is not None else self.occurred_at
 
     def transitioned(
-        self, new_status: IncidentStatus, at: datetime | None = None
+        self,
+        new_status: IncidentStatus,
+        at: datetime | None = None,
+        actor: str | None = None,
     ) -> "Incident":
         """Return a copy in *new_status*; forward-only, audited.
 
@@ -160,18 +170,23 @@ class Incident(BaseModel):
             from_value=self.status.value,
             to_value=new_status.value,
             at=stamp,
+            actor=actor,
         )
         return self.model_copy(
             update={"status": new_status, "history": [*self.history, record]}
         )
 
     def with_attestation(
-        self, ref: str, at: datetime | None = None
+        self, ref: str, at: datetime | None = None, actor: str | None = None
     ) -> "Incident":
         """Attach a re-performance attestation reference (audited event)."""
         stamp = _require_utc(at or datetime.now(timezone.utc), "at")
         record = StatusTransition(
-            kind="attestation", from_value=self.attestation_ref, to_value=ref, at=stamp
+            kind="attestation",
+            from_value=self.attestation_ref,
+            to_value=ref,
+            at=stamp,
+            actor=actor,
         )
         return self.model_copy(
             update={"attestation_ref": ref, "history": [*self.history, record]}

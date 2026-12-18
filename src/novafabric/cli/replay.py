@@ -13,7 +13,7 @@ from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.replay._engine import ReplayEngine
 from novafabric.replay._errors import ReplayOverrideUnenforceableError
-from novafabric.replay._fidelity import REQUIRED_CHECKS
+from novafabric.replay._fidelity import REQUIRED_CHECKS, REQUIRED_WHEN_PRESENT
 from novafabric.replay._fidelity import VERDICT_FAILED as FIDELITY_FAILED
 from novafabric.replay._fidelity import VERDICT_FAITHFUL as FIDELITY_FAITHFUL
 from novafabric.replay._flags import ReplayFlags
@@ -776,7 +776,8 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     advisory = [str(c.get("name")) for c in checks if c.get("equal") is False and c.get("advisory")]
     uncompared = [
         str(c.get("name")) for c in checks
-        if c.get("equal") is None and c.get("name") in REQUIRED_CHECKS
+        if c.get("equal") is None
+        and c.get("name") in REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
     ]
     line = f"  fidelity: {verdict}"
     if differs:

@@ -38,6 +38,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     CapsuleSpecialFileError,
@@ -63,7 +64,7 @@ def _load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
             f"capsule.yaml not found in {capsule_dir}. Is this a valid capsule directory?"
         )
     try:
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:
         # yaml.YAMLError is not a ValueError: it escaped the documented contract
         # (and `nova export-c2pa`'s handler) as a traceback.

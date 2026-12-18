@@ -282,6 +282,8 @@ def read_chart(chart: Path) -> dict[str, str]:
 
     import yaml
 
+    from novafabric import _bounded_yaml
+
     wanted = f"{PROJECT_NAME}/Chart.yaml"
     raw: bytes | None = None
     try:
@@ -319,7 +321,9 @@ def read_chart(chart: Path) -> dict[str, str]:
     if raw is None:
         raise ClosureError(f"--helm-chart {chart.name} has no {wanted}")
     try:
-        meta = yaml.safe_load(raw.decode("utf-8"))
+        meta = _bounded_yaml.safe_load(raw.decode("utf-8"))
+    except _bounded_yaml.YamlLimitError as exc:
+        raise ClosureError(f"--helm-chart {chart.name}: {wanted}: {exc}") from exc
     except (UnicodeDecodeError, yaml.YAMLError, ValueError, RecursionError) as exc:
         # ValueError: PyYAML turns an integer of over 4300 digits into an error, not YAML.
         raise ClosureError(f"--helm-chart {chart.name}: {wanted} is not valid YAML") from exc

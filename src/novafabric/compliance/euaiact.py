@@ -47,6 +47,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
 
 #: Log-retention floor: Art. 19(1) (providers) and Art. 26(6) (deployers) — logs
@@ -254,7 +255,7 @@ class EuAiActExporter:
                 manifest_path, operation="compliance export"
             )
             try:
-                meta: dict[str, Any] = yaml.safe_load(manifest_text or "") or {}
+                meta: dict[str, Any] = _bounded_yaml.safe_load(manifest_text or "") or {}
             except yaml.YAMLError:
                 meta = None  # type: ignore[assignment]
             if not isinstance(meta, dict):

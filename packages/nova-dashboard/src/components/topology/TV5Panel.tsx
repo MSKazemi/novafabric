@@ -8,7 +8,7 @@ import { OrbitControls, Text } from "@react-three/drei";
 import { TimeSlider } from "./TimeSlider.js";
 import { useTV5Store } from "./tv5Store.js";
 import { authFetch } from "../../auth/serveToken.js";
-import { tv5WsUrl } from "../../api/endpoints.js";
+import { mintStreamTicket, tv5WsUrl } from "../../api/endpoints.js";
 import { LABEL_FONT_URL } from "./labelFont.js";
 import { createLoadSequencer, fetchTv5Snapshot, snapshotFailureText } from "./snapshotLoad.js";
 
@@ -256,30 +256,41 @@ export function TV5Panel({ token }: { token: string }) {
 
   // WebSocket connection for live updates
   useEffect(() => {
-    const ws = new WebSocket(tv5WsUrl(token, location));
-    ws.onopen = () => {
-      setWsConnected(true);
-      ws.send(JSON.stringify({ type: "subscribe", topologyId: "default" }));
-    };
-    ws.onmessage = (e) => {
-      try {
-        const msg = JSON.parse(e.data as string) as {
-          type: string;
-          windowId?: string;
-        };
-        if (msg.type === "snapshot" && msg.windowId) {
-          // Only auto-load if we are in live mode (no window pinned)
-          if (selectedWindowId === null) {
-            void loadSnapshot(msg.windowId);
+    let ws: WebSocket | null = null;
+    let cancelled = false;
+    const open = (url: string) => {
+      if (cancelled) return;
+      const socket = new WebSocket(url);
+      ws = socket;
+      socket.onopen = () => {
+        setWsConnected(true);
+        socket.send(JSON.stringify({ type: "subscribe", topologyId: "default" }));
+      };
+      socket.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data as string) as {
+            type: string;
+            windowId?: string;
+          };
+          if (msg.type === "snapshot" && msg.windowId) {
+            // Only auto-load if we are in live mode (no window pinned)
+            if (selectedWindowId === null) {
+              void loadSnapshot(msg.windowId);
+            }
           }
+        } catch {
+          // ignore malformed messages
         }
-      } catch {
-        // ignore malformed messages
-      }
+      };
+      socket.onclose = () => setWsConnected(false);
     };
-    ws.onclose = () => setWsConnected(false);
+    mintStreamTicket(token, "tv5").then(
+      (ticket) => open(tv5WsUrl(ticket, location)),
+      () => setWsConnected(false),
+    );
     return () => {
-      ws.close();
+      cancelled = true;
+      ws?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedWindowId]);

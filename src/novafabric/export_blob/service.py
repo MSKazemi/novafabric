@@ -37,6 +37,7 @@ from typing import Any
 import yaml
 from cryptography.hazmat.primitives import serialization
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.capture._ulid import new_ulid
 from novafabric.evidence.intoto import dsse_pae, dsse_sign_payload
@@ -123,7 +124,9 @@ def _capsule_created_at(capsule_dir: Path) -> datetime | None:
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="export-blob")
     try:
-        meta = yaml.safe_load(text or "")
+        meta = _bounded_yaml.safe_load(text or "")
+    except _bounded_yaml.YamlLimitError:
+        raise
     except yaml.YAMLError:
         return None
     if not isinstance(meta, dict):
@@ -265,6 +268,8 @@ def select_capsules(
                     created = _capsule_created_at(child)
                 except CapsuleRequiredFileError as exc:
                     raise ExportSelectionError(str(exc)) from exc
+                except _bounded_yaml.YamlLimitError as exc:
+                    raise ExportSelectionError(f"capsule {child.name}: {exc}") from exc
                 if created is None:
                     log.warning(
                         "capsule %s has no parseable created_at; "

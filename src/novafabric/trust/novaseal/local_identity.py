@@ -432,8 +432,10 @@ def _configured_merkle_db(config: Path) -> Optional[str]:
     """``merkle_db`` as written in *config*, or None (absent, unreadable, not YAML)."""
     import yaml  # noqa: PLC0415
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     try:
-        raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(config.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError):
         return None
     value = raw.get("merkle_db") if isinstance(raw, dict) else None
@@ -654,9 +656,10 @@ def _config_load_error(path: Path) -> Optional[str]:
 
 def _profile_name(path: Path) -> Optional[str]:
     try:
-        import yaml
 
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        raw = _bounded_yaml.safe_load(path.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 — description only
         return None
     if isinstance(raw, dict):

@@ -149,7 +149,16 @@ from novafabric.replay._policy import (
 from novafabric.replay._process_observer import ProcessObserver
 from novafabric.replay._request_compare import compare_request
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
+from novafabric.replay._stream_bytes import StreamPlan
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
+from novafabric.replay._unrecorded_model_call import (
+    UNRECORDED_MODEL_SURFACE,
+    model_host,
+    recorded_model_hosts,
+    recorded_model_systems,
+    registry_model_system,
+    unrecorded_model_call_divergence,
+)
 from novafabric.replay._wire_serve import (
     GENERIC_WIRE_QUEUE,
     WireResponse,
@@ -359,12 +368,15 @@ def _mock_openai_response(stored: dict[str, Any]) -> Any:
 
 
 def _openai_chat_chunks(
-    stored: dict[str, Any], *, include_usage: bool, partial: bool = False
+    stored: dict[str, Any], *, include_usage: bool, partial: bool = False,
+    plan: StreamPlan | None = None,
 ) -> list[Any]:
     """A recorded Chat Completions response as the chunk stream ``stream=True`` yields.
 
-    Per choice: the role and full content in one delta, one delta per tool
-    call (id, name and full arguments), then the finish reason. A usage chunk
+    Per choice: the role and content, then each tool call (id and name with the
+    first of its arguments), cut as *plan* recorded (a capsule without the
+    fragments: one delta for the content, one per tool call), then the finish
+    reason. A usage chunk
     (``choices: []``) closes the stream when the request asked for it.
     ``partial`` (a stream that raised part-way): the delivered content only --
     no finish-reason or usage chunk, which capture cannot tell were delivered.
@@ -377,32 +389,44 @@ def _openai_chat_chunks(
         "created": 0,
         "model": stored.get("gen_ai.response.model", ""),
     }
+    plan = plan if plan is not None else StreamPlan(stored)
     chunks: list[dict[str, Any]] = []
+
+    def emit(index: int, delta: dict[str, Any]) -> None:
+        chunks.append({**base, "choices": [
+            {"index": index, "delta": delta, "finish_reason": None}
+        ]})
+
     for c in _choices(stored):
         index = int(c.get("index", 0) or 0)
         message = c.get("message") if isinstance(c.get("message"), dict) else {}
         assert isinstance(message, dict)
         delta: dict[str, Any] = {"role": message.get("role", "assistant")}
-        if isinstance(message.get("content"), str):
-            delta["content"] = message["content"]
-        chunks.append({**base, "choices": [
-            {"index": index, "delta": delta, "finish_reason": None}
-        ]})
+        content = message.get("content")
+        rest: list[str] = []
+        if isinstance(content, str):
+            pieces = plan.pieces(index, None, content)
+            if pieces:
+                delta["content"], rest = pieces[0], pieces[1:]
+        emit(index, delta)
+        for piece in rest:
+            emit(index, {"content": piece})
         refs = [r for r in message.get("tool_calls") or [] if _well_formed_ref(r)]
         for position, ref in enumerate(refs):
-            chunks.append({**base, "choices": [{
-                "index": index,
-                "delta": {"tool_calls": [{
-                    "index": position,
-                    "id": ref.get("id", ""),
-                    "type": "function",
-                    "function": {
-                        "name": ref["name"],
-                        "arguments": _arguments_json(ref.get("arguments")),
-                    },
-                }]},
-                "finish_reason": None,
+            arguments = plan.arguments(index, position, ref.get("arguments"))
+            if arguments is None:
+                arguments = _arguments_json(ref.get("arguments"))
+            pieces = plan.pieces(index, position, arguments) or [""]
+            emit(index, {"tool_calls": [{
+                "index": position,
+                "id": ref.get("id", ""),
+                "type": "function",
+                "function": {"name": ref["name"], "arguments": pieces[0]},
             }]})
+            for piece in pieces[1:]:
+                emit(index, {"tool_calls": [
+                    {"index": position, "function": {"arguments": piece}}
+                ]})
         finish = _delivered_finish(c)
         if not partial and finish is not None:
             chunks.append({**base, "choices": [{
@@ -510,11 +534,13 @@ _RESPONSES_TERMINAL_EVENT = {
 }
 
 
-def _responses_events(stored: dict[str, Any], *, partial: bool = False) -> list[Any]:
+def _responses_events(
+    stored: dict[str, Any], *, partial: bool = False, plan: StreamPlan | None = None
+) -> list[Any]:
     """A recorded Responses API call as the event stream ``stream=True`` yields.
 
     ``response.created`` → per output item: ``output_item.added``, its content
-    (one text delta, or one arguments delta) and ``output_item.done`` →
+    (text or arguments deltas, cut as *plan* recorded) and ``output_item.done`` →
     ``response.completed`` (or ``response.incomplete`` / ``response.failed``)
     carrying the full response. ``partial`` (a stream that raised part-way, or
     that never delivered a terminal event): a text item stops after its delta --
@@ -525,7 +551,19 @@ def _responses_events(stored: dict[str, Any], *, partial: bool = False) -> list[
     delivered events, before any terminal event.
     """
     payload = _responses_payload(stored)
+    plan = plan if plan is not None else StreamPlan(stored)
+    message = _choices(stored)[0].get("message") if _choices(stored) else None
+    refs = [
+        r for r in (message.get("tool_calls") if isinstance(message, dict) else None) or []
+        if _well_formed_ref(r)
+    ]
+    calls = [item for item in payload["output"] if item["type"] == "function_call"]
+    for position, (item, ref) in enumerate(zip(calls, refs, strict=True)):
+        arguments = plan.arguments(0, position, ref.get("arguments"))
+        if arguments is not None:
+            item["arguments"] = arguments
     seq = iter(range(1_000_000))
+    tool = iter(range(len(calls)))  # position among the recorded tool calls
     events: list[dict[str, Any]] = [{
         "type": "response.created", "sequence_number": next(seq),
         "response": {**payload, "status": "in_progress", "output": [],
@@ -542,9 +580,12 @@ def _responses_events(stored: dict[str, Any], *, partial: bool = False) -> list[
                 {"type": "response.content_part.added", "sequence_number": next(seq),
                  "item_id": item["id"], "output_index": index, "content_index": 0,
                  "part": part},
+            ]
+            events += [
                 {"type": "response.output_text.delta", "sequence_number": next(seq),
                  "item_id": item["id"], "output_index": index, "content_index": 0,
-                 "delta": text, "logprobs": []},
+                 "delta": piece, "logprobs": []}
+                for piece in plan.pieces(0, None, text)
             ]
             if partial:
                 continue
@@ -557,13 +598,19 @@ def _responses_events(stored: dict[str, Any], *, partial: bool = False) -> list[
                  "part": {**part, "text": text}},
             ]
         else:
+            position = next(tool)
             events += [
                 {"type": "response.output_item.added", "sequence_number": next(seq),
                  "output_index": index,
                  "item": {**item, "arguments": "", "status": "in_progress"}},
+            ]
+            events += [
                 {"type": "response.function_call_arguments.delta",
                  "sequence_number": next(seq), "item_id": item["id"],
-                 "output_index": index, "delta": item["arguments"]},
+                 "output_index": index, "delta": piece}
+                for piece in plan.pieces(0, position, item["arguments"])
+            ]
+            events += [
                 {"type": "response.function_call_arguments.done",
                  "sequence_number": next(seq), "item_id": item["id"],
                  "output_index": index, "name": item["name"],
@@ -679,15 +726,19 @@ def _mock_anthropic_response(stored: dict[str, Any]) -> Any:
     return built
 
 
-def _anthropic_events(stored: dict[str, Any], *, partial: bool = False) -> list[Any]:
+def _anthropic_events(
+    stored: dict[str, Any], *, partial: bool = False, plan: StreamPlan | None = None
+) -> list[Any]:
     """A recorded Messages call as the raw event stream ``stream=True`` yields.
 
     ``partial`` (a stream that raised part-way): the blocks that carry
     delivered content, each closed except the last (blocks stream one after
     another), and no ``message_delta`` / ``message_stop``.
     """
+    plan = plan if plan is not None else StreamPlan(stored)
     message = _mock_anthropic_response(stored)
     blocks = list(message.content)
+    position = -1  # of the tool_use block among the recorded tool calls
     if partial:
         blocks = [b for b in blocks if b.type == "tool_use" or b.text]
     events: list[dict[str, Any]] = [{
@@ -705,14 +756,22 @@ def _anthropic_events(stored: dict[str, Any], *, partial: bool = False) -> list[
             # An argument string cut off mid-stream was kept verbatim under
             # "_unparsed"; _arguments_json serves it back as it was delivered.
             has_content = bool(block.input)
-            delta = {"type": "input_json_delta", "partial_json": _arguments_json(block.input)}
+            position += 1
+            arguments = plan.arguments(0, position, block.input)
+            if arguments is None:
+                arguments = _arguments_json(block.input)
+            tool, sent, kind, field = position, arguments, "input_json_delta", "partial_json"
         else:
             start = {"type": "text", "text": ""}
             has_content = bool(block.text)
-            delta = {"type": "text_delta", "text": block.text}
+            tool, sent, kind, field = None, block.text, "text_delta", "text"
         events.append({"type": "content_block_start", "index": index, "content_block": start})
         if has_content or not partial:
-            events.append({"type": "content_block_delta", "index": index, "delta": delta})
+            events += [
+                {"type": "content_block_delta", "index": index,
+                 "delta": {"type": kind, field: piece}}
+                for piece in plan.pieces(0, tool, sent)
+            ]
         if not partial or index < len(blocks) - 1:
             events.append({"type": "content_block_stop", "index": index})
     if not partial:
@@ -831,6 +890,7 @@ def _include_usage(kwargs: dict[str, Any]) -> bool:
 def build_served_response(
     queue: str, stored: dict[str, Any], *, stream: bool, asynchronous: bool,
     kwargs: dict[str, Any] | None = None, error: BaseException | None = None,
+    plan: StreamPlan | None = None,
 ) -> Any:
     """The object a served call returns: a response, or a recorded stream.
 
@@ -852,12 +912,12 @@ def build_served_response(
     if partial and isinstance(streaming, dict) and not streaming.get("chunk_count"):
         items: list[Any] = []
     elif queue == "openai.responses":
-        items = _responses_events(stored, partial=partial or _unfinished(stored))
+        items = _responses_events(stored, partial=partial or _unfinished(stored), plan=plan)
     elif queue == "anthropic":
-        items = _anthropic_events(stored, partial=partial or _unfinished(stored))
+        items = _anthropic_events(stored, partial=partial or _unfinished(stored), plan=plan)
     else:
         items = _openai_chat_chunks(
-            stored, include_usage=_include_usage(kwargs or {}), partial=partial
+            stored, include_usage=_include_usage(kwargs or {}), partial=partial, plan=plan,
         )
     if asynchronous:
         return _AsyncReplayStream(items, error)
@@ -1061,6 +1121,17 @@ class MockModelDispatcher:
         self._unserved_systems = frozenset(
             not_servable_by_system(model_calls if isinstance(model_calls, list) else [])
         ) - {UNKNOWN_SYSTEM}
+        #: ``{host:port: gen_ai.system}`` of every endpoint the capsule recorded a
+        #: model call to: a POST to one that no seam serves is a model call the
+        #: capture never saw (:meth:`_count_unrecorded_live`).
+        self._recorded_model_hosts = recorded_model_hosts(
+            model_calls if isinstance(model_calls, list) else []
+        )
+        #: The providers (``gen_ai.system``) the capsule recorded calls for: a POST
+        #: the URL registry classifies as one of them counts the same way.
+        self._recorded_model_systems = recorded_model_systems(
+            model_calls if isinstance(model_calls, list) else []
+        )
         #: The patched transport request methods (``HTTPTransport.handle_request``
         #: and friends): a client transport that resolves to one needs no wrapper.
         self._seam_functions: tuple[Any, ...] = ()
@@ -1170,7 +1241,8 @@ class MockModelDispatcher:
         url = str(request.url)
         if self._wire_claims(url):
             return GENERIC_WIRE_QUEUE
-        self._count_unserved_live(url)
+        if not self._count_unserved_live(url):
+            self._count_unrecorded_live(str(getattr(request, "method", "") or ""), url)
         return None
 
     def transport_answer(
@@ -1329,7 +1401,7 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not claimed
             return False
 
-    def _count_unserved_live(self, url: str) -> None:
+    def _count_unserved_live(self, url: str) -> bool:
         """Count a request no seam serves as a live model call when it goes to a
         ``gen_ai.system`` whose recorded calls replay cannot serve (ADR-0319): a
         generic-wire record captured without its response, an Ollama ``/api/embed``.
@@ -1338,21 +1410,60 @@ class MockModelDispatcher:
         (c09, ``model_calls_live_undercount``). Every request is counted, retries
         included; a metadata request (Ollama ``/api/tags``, the Bedrock control
         plane) runs no model and is not. A request already counted above this seam
-        (``handled_upstream``) is never counted again. Never raises."""
+        (``handled_upstream``) is never counted again. Whether it was counted.
+        Never raises."""
         if not self._unserved_systems or is_handled_upstream():
-            return
+            return False
         try:
             system = str(self._registry.gen_ai_system(url))
             if system not in self._unserved_systems or is_metadata_call(
                 {"gen_ai.system": system, "endpoint": url}
             ):
-                return
+                return False
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not counted
-            return
+            return False
         self._events.emit(
             "model_live", provider=QUEUE_PROVIDER[GENERIC_WIRE_QUEUE],
             surface=MODEL_SURFACES[GENERIC_WIRE_QUEUE], system=system,
         )
+        return True
+
+    def _count_unrecorded_live(self, method: str, url: str) -> None:
+        """Count a POST no seam served, to a host the capsule recorded a model call
+        to or one the URL registry classifies as a provider the capsule recorded
+        calls for, as a live model call -- one the capture never recorded
+        (``_unrecorded_model_call``). Under the strict policy it is also the
+        divergence ``unrecorded_model_call``; the request still runs, so the check
+        never changes the workload. A metadata request is not counted, nor one
+        already counted above this seam. Never raises."""
+        if not (self._recorded_model_hosts or self._recorded_model_systems) or (
+            is_handled_upstream()
+        ):
+            return
+        try:
+            if method.upper() != "POST":
+                return
+            host = model_host(url)
+            if host is None:
+                return
+            system = self._recorded_model_hosts.get(host)
+            if system is None:
+                system = registry_model_system(self._registry, url)
+                if system is None or system not in self._recorded_model_systems:
+                    return
+            if is_metadata_call({"gen_ai.system": system, "endpoint": url}):
+                return
+        except Exception:  # noqa: BLE001 -- an unclassifiable request is not counted
+            return
+        self._events.emit(
+            "model_live", provider=system, surface=UNRECORDED_MODEL_SURFACE,
+            system=system, host=host, unrecorded=True,
+        )
+        divergence = unrecorded_model_call_divergence(
+            divergence_policy=self._policy, host=host, method=method
+        )
+        if divergence is not None:
+            self._events.emit("divergence", policy=self._policy, **divergence)
 
     def _wire_urllib3_url(self, pool: Any, url: Any) -> str | None:
         if not self._wire_active:
@@ -1655,10 +1766,18 @@ class MockModelDispatcher:
         record, error = self._take(
             queue, stream=stream, asynchronous=asynchronous, request=kwargs
         )
-        return build_served_response(
+        plan = StreamPlan(record) if stream and record else None
+        response = build_served_response(
             queue, record, stream=stream, asynchronous=asynchronous, kwargs=kwargs,
-            error=error,
+            error=error, plan=plan,
         )
+        outcome = plan.outcome() if plan is not None else None
+        if outcome is not None:
+            self._events.emit(
+                "stream_served", queue=queue, bytes=outcome,
+                model_call_id=record.get("model_call_id"),
+            )
+        return response
 
     def _next_response(self, queue: str) -> Any:
         """Serve the next recorded response, non-streaming (pre-ADR-0304 entry)."""

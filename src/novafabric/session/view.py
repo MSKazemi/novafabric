@@ -17,6 +17,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.session.manifest import (
     MemberRun,
@@ -134,7 +135,7 @@ def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None
 
     resolved = ResolvedMember(member=member, status="ok", capsule_dir=str(found))
     try:
-        capsule: dict[str, Any] = yaml.safe_load(
+        capsule: dict[str, Any] = _bounded_yaml.safe_load(
             read_capsule_member_or_none(found / "capsule.yaml", operation="session view")
             or ""
         )

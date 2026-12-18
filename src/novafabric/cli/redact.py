@@ -7,18 +7,26 @@ import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import typer
-import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import (
     read_capsule_text_or_none,
     read_required_capsule_member,
     replace_capsule_file,
+)
+from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, is_sealed
+from novafabric.capsule._unseal import (
+    PartlyUnsealedError,
+    UnsealError,
+    UnsealEvent,
+    finish_unseal,
+    unseal_capsule,
 )
 from novafabric.capture.secrets import (
     _RULES,
@@ -233,6 +241,66 @@ def _read_proof(path: Path) -> dict[str, Any]:
     return proof
 
 
+#: Why a sealed capsule is not rescanned: the seal holds one SHA-256 per evidence file,
+#: and a rescan replaces ``redaction-proof.json`` and any file it redacts.
+SEALED_REFUSAL = (
+    "capsule is sealed: a rescan rewrites redaction-proof.json (and any file it "
+    "redacts), which the seal in .seal/ binds. Nothing was changed. To redact it "
+    f"anyway, run `nova redact <capsule> {FORCE_UNSEAL_FLAG} --rationale <why>`: "
+    "the seal is removed, kept under a new name, and the capsule is recorded as unsealed."
+)
+
+
+def _warn(message: str) -> None:
+    console.print(f"[yellow]warning[/yellow]: {escape(message)}", soft_wrap=True)
+
+
+def _partly_unsealed(exc: PartlyUnsealedError) -> NoReturn:
+    console.print(
+        "[yellow]⊘ UNSEALED, nothing redacted[/yellow]: the seal was removed "
+        f"(kept at {escape(exc.seal_moved_to)}/), then {escape(str(exc))}. "
+        f"{escape(exc.advice)}",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=2)
+
+
+def _unseal(capsule_dir: Path, reason: str) -> UnsealEvent:
+    """Remove the seal right before the first write; exit 2 when it cannot be done."""
+    try:
+        event = unseal_capsule(
+            capsule_dir, reason=reason, command="nova redact", warn=_warn
+        )
+    except PartlyUnsealedError as exc:
+        _partly_unsealed(exc)
+    except (UnsealError, OSError) as exc:
+        console.print(f"[red]✗[/red] not unsealed: {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    console.print(
+        f"[yellow]⊘ UNSEALED[/yellow]: the seal was removed and kept at "
+        f"{escape(event.seal_moved_to)}/; unseal-record.json says who, when and why.",
+        soft_wrap=True,
+    )
+    return event
+
+
+def _finish_unseal(capsule_dir: Path) -> None:
+    """Before the first write to an unsealed capsule: finish an interrupted unseal."""
+    try:
+        kept = finish_unseal(capsule_dir, command="nova redact", warn=_warn)
+    except PartlyUnsealedError as exc:
+        _partly_unsealed(exc)
+    except (UnsealError, OSError) as exc:
+        console.print(f"[red]✗[/red] nothing redacted: {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
+    if kept is not None:
+        console.print(
+            "[yellow]⊘[/yellow] finished the earlier unseal: evidence_digests is "
+            f"kept in {escape(kept)}",
+            soft_wrap=True,
+        )
+
+
 def _is_usable_proof(proof: dict[str, Any]) -> bool:
     findings = proof.get("findings")
     return (
@@ -282,7 +350,7 @@ def _parse_overrides(items: list[str]) -> dict[str, str]:
 
 def _run_id_for_capsule(capsule_dir: Path) -> str:
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
-    manifest = yaml.safe_load(
+    manifest = _bounded_yaml.safe_load(
         read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova redact") or ""
     )
     run_id = manifest.get("run_id") if isinstance(manifest, dict) else None
@@ -333,11 +401,23 @@ def redact_cmd(
         "--review",
         help="Interactive triage of findings (requires a TTY). Stub in v0.4.",
     ),
+    force_unseal: bool = typer.Option(
+        False,
+        FORCE_UNSEAL_FLAG,
+        help=(
+            "Redact a sealed capsule: remove its seal first (kept under a new name, "
+            "never deleted) and record it, so `nova verify` reports the capsule as "
+            "unsealed. Requires --rationale."
+        ),
+    ),
 ) -> None:
     """Re-scan a capsule and redact any detected secrets.
 
     Matches the built-in credential rules (API keys and tokens) and rewrites
     redaction-proof.json, which carries a chain hash and no signature.
+
+    A sealed capsule is refused (exit 2) and left untouched. --force-unseal
+    with --rationale removes the seal, records why, then redacts.
 
     Scope: single capsule.
 
@@ -358,12 +438,32 @@ def redact_cmd(
         console.print("[red]✗[/red] --mark-unsafe-skip requires --rationale")
         raise typer.Exit(code=1)
 
+    sealed = is_sealed(capsule_dir)
+    if sealed and not force_unseal:
+        console.print(f"[red]✗[/red] {escape(SEALED_REFUSAL)}", soft_wrap=True)
+        raise typer.Exit(code=2)
+    if sealed and not rationale:
+        console.print(
+            "[red]✗[/red] --force-unseal requires --rationale (why the seal is removed)"
+        )
+        raise typer.Exit(code=1)
+
     overrides = _parse_overrides(list(strategy_override))
     metadata_only = (
         not overrides
         and not review
         and (clear_unsafe_skips or mark_unsafe_skip)
     )
+    if mark_unsafe_skip and not metadata_only:
+        # A re-scan issues new finding_ids, so no id given now can be in its proof.
+        # Refused here: scanning first would rewrite files (and unseal) for nothing.
+        console.print(
+            f"[red]✗[/red] finding_id {escape(', '.join(mark_unsafe_skip))} not present "
+            "in re-scan proof: a re-scan issues new finding_ids. Mark findings without "
+            "--strategy-override or --review. Nothing was changed.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
 
     if metadata_only:
         if not os.path.lexists(proof_path):
@@ -395,6 +495,11 @@ def redact_cmd(
                     "decided_at": now,
                 })
         proof = recompute_chain_hash(proof)
+        if sealed:
+            assert rationale is not None  # guarded above
+            _unseal(capsule_dir, rationale)
+        else:
+            _finish_unseal(capsule_dir)
         _write_proof(proof_path, proof)
         console.print(
             f"[green]✓[/green] proof updated: {proof_path.name} "
@@ -409,6 +514,12 @@ def redact_cmd(
         prior = _read_proof(proof_path)
         prior_unsafe_skips = list(prior.get("unsafe_skips", []))
 
+    if sealed:
+        assert rationale is not None  # guarded above
+        _unseal(capsule_dir, rationale)
+    else:
+        _finish_unseal(capsule_dir)
+
     scanner = SecretScannerV0(
         capsule_dir=capsule_dir,
         run_id=run_id,
@@ -418,28 +529,6 @@ def redact_cmd(
 
     if prior_unsafe_skips:
         proof["unsafe_skips"] = prior_unsafe_skips
-
-    if mark_unsafe_skip:
-        assert rationale is not None
-        existing_ids = {f["finding_id"] for f in proof["findings"]}
-        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        for fid in mark_unsafe_skip:
-            if fid not in existing_ids:
-                console.print(
-                    f"[red]✗[/red] finding_id {fid} not present in re-scan proof; "
-                    "run `nova scan-secrets` to inspect new finding_ids."
-                )
-                raise typer.Exit(code=1)
-            rule_id = next(
-                f["rule_id"] for f in proof["findings"] if f["finding_id"] == fid
-            )
-            proof.setdefault("unsafe_skips", []).append({
-                "finding_id": fid,
-                "rule_id": rule_id,
-                "rationale": rationale,
-                "decided_by": "cli",
-                "decided_at": now,
-            })
 
     proof = recompute_chain_hash(proof)
     _write_proof(proof_path, proof)

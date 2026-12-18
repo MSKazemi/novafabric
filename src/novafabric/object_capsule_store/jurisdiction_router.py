@@ -34,8 +34,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric.object_capsule_store.worm.base import WormAdapter, WormPutResult
 from novafabric.trust.tenant_keys import tenant_from_object_key
 
@@ -247,7 +246,7 @@ def load_jurisdiction_config(path: "Path") -> tuple[dict[str, str], "ResidencyPo
     """
     from novafabric.compliance.sovereignty import ResidencyPolicy
 
-    raw = yaml.safe_load(path.read_text()) or {}
+    raw = _bounded_yaml.safe_load(path.read_text()) or {}
     if not isinstance(raw, dict):
         raise ValueError(f"jurisdiction config {path} must be a mapping")
     tenants = raw.get("tenants") or {}

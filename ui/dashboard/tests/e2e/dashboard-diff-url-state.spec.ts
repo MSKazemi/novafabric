@@ -142,3 +142,44 @@ test('swapping writes the run ids to the URL query', async ({ page }) => {
   expect(params.get('run_a')).toBe('run-002');
   expect(params.get('run_b')).toBe('run-001');
 });
+
+test('coming back to the tab asks the server again; web storage holds the run ids only', async ({ page }) => {
+  let diffCalls = 0;
+  let refuse = false;
+  const content = 'PROMPT-CONTENT-7f3a';
+  await mockApi(page);
+  // Registered after mockApi, so these answer the two requests the Diff tab makes.
+  await page.route((url) => url.pathname === '/api/diff', (route) => {
+    diffCalls += 1;
+    return refuse
+      ? route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ detail: 'run belongs to another tenant' }) })
+      : route.fulfill({ contentType: 'application/json', body: JSON.stringify(diffBody('run-001', 'run-002')) });
+  });
+  await page.route((url) => /^\/api\/runs\/run-00[12]$/.test(url.pathname), (route) => route.fulfill({
+    contentType: 'application/json',
+    body: JSON.stringify({
+      run_id: 'run-001', trace: [], tool_calls: [],
+      model_calls: [{ model_call_id: 'MC-1', 'gen_ai.request.messages': [{ role: 'user', content }] }],
+    }),
+  }));
+  await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');
+  await expect(cliFor(page, 'run-001', 'run-002')).toBeVisible();
+
+  const stored = await page.evaluate(() => JSON.stringify({ ...sessionStorage }));
+  expect(stored).not.toContain(content);
+  expect(await page.evaluate(() => JSON.parse(sessionStorage.getItem('nova_diff_last') ?? 'null')))
+    .toEqual({ fromId: 'run-001', toId: 'run-002' });
+  expect(page.url()).not.toContain(content);
+
+  // Leave the tab, lose access, come back: the refusal is shown, not the earlier report.
+  const before = diffCalls;
+  await gotoDashboard(page, 'tab=home');
+  refuse = true;
+  await gotoDashboard(page, 'tab=diff');
+  await expect(
+    page.getByRole('alert').filter({ hasText: 'Access refused (run belongs to another tenant)' }),
+  ).toBeVisible();
+  expect(diffCalls).toBeGreaterThan(before);
+  await expect(page.getByTestId('aligned-diff')).toHaveCount(0);
+  await expect(page.getByText('Trace comparison')).toHaveCount(0);
+});

@@ -271,9 +271,12 @@ def capsule_manifest_to_provo(capsule_dir: str | Path) -> Graph:
     if capsule_text is None:
         return g
     try:
-        import yaml
 
-        manifest = yaml.safe_load(capsule_text) or {}
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        manifest = _bounded_yaml.safe_load(capsule_text) or {}
+    except _bounded_yaml.YamlLimitError:
+        raise
     except Exception:
         return g
     if not isinstance(manifest, dict):

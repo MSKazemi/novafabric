@@ -44,7 +44,7 @@ The dashboard's Connect panel shows `Could not connect: …`, or `curl` reports
 | **The `serve` extra is not installed.** | `nova doctor --check-extras` shows `✗ serve` | `pip install 'novafabric[serve]'` (adds FastAPI and uvicorn) |
 | `Refusing to bind to <host> without --insecure.` (exit 2) | `--host` is not a loopback address | Keep the default `127.0.0.1`. Pass `--insecure` only when you really need another interface, and put TLS in front of it |
 | `Connection refused` on `127.0.0.1:4321` | Is the process running? Does its `Listening:` line show the URL you typed? | Start it, or pass the URL it printed. If the port is taken, start it with `--port <n>` and use that port in the Connect panel |
-| HTTP 403 `{"error": "host_not_localhost", …}` | You reached the server under a name other than `127.0.0.1`, `localhost` or `[::1]`. Every request with another `Host` header is refused as a DNS-rebinding defence | Open it as `http://127.0.0.1:<port>`. For an SSH tunnel, forward to a local port and browse to `localhost` |
+| HTTP 403 `{"error": "host_not_localhost", …}` | You reached the server under a name other than `127.0.0.1`, `localhost`, `[::1]` or a [listed host](../cli-reference.md#allowed-hosts). Every request with another `Host` header is refused as a DNS-rebinding defence | Open it as `http://127.0.0.1:<port>`. For an SSH tunnel, forward to a local port and browse to `localhost`. Behind a reverse proxy that keeps the public name, list that name: `--allowed-host nova.example.org` or `NOVAFABRIC_SERVE_ALLOWED_HOSTS` |
 
 `/api/health`, `/livez` and `/readyz` need no token. If `curl` gets JSON from one of
 them, the server is up and the problem is the token (next section).

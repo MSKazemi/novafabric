@@ -74,7 +74,9 @@ x86-64) that was running other work at the time (load 3 to 9), CPython 3.12, Nod
 headless Chromium, 2026-12-18. "Calls" means model calls **and** tool calls per run; records are
 small, so these show growth with the number of calls, not with the size of their content.
 
-**Server** (in-process, so without network time):
+**Engine and API** (in-process, so without network time; measured before the responses were
+streamed and before the limits below, with peak memory that includes the in-process
+client's copy of each body):
 
 | Calls per run | Shape | Diff engine | `GET /api/diff` | Response | `GET /api/runs/{id}` | Peak memory |
 |---|---|---|---|---|---|---|
@@ -87,9 +89,46 @@ small, so these show growth with the number of calls, not with the size of their
 of calls when both runs called the same tools in the same order: 5.1 s at 10,000, 19 s at 20,000,
 97 s at 40,000 (100,000 was not run; about 10 minutes by that growth). The engine now takes the
 equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
-tool sequences differ by even one call.
+tool sequences differ by even one call. On a shared server the comparison limits bound how large that case can
+be.
 
-**Browser** (the Diff tab, responses mocked; one pair in 100 changed unless said). "Before" is
+**Server memory for one comparison, inside the shared-server default record and byte limits** (one request in its own process,
+the client keeping no body; both runs together; "emoji" means every text holds one, which makes
+Python keep it at four bytes a character):
+
+| Records | Bytes per record | Record files | Text | `GET /api/diff` peak | The diff, then both run details |
+|---|---|---|---|---|---|
+| 100,000 | 0.2 KB | 19 MB | ASCII | 271 MB | 271 MB |
+| 100,000 | 0.6 KB | 59 MB | ASCII | 336 MB | 336 MB |
+| 98,000 | 0.6 KB | 58 MB | emoji | 413 MB | 428 MB |
+| 34,800 | 1.7 KB | 59 MB | ASCII | 216 MB | 239 MB |
+| 34,800 | 1.7 KB | 59 MB | emoji | 367 MB | 455 MB |
+| 9,400 | 6.2 KB | 58 MB | ASCII | 176 MB | 228 MB |
+| 9,400 | 6.2 KB | 58 MB | emoji | 338 MB | 419 MB |
+| 1,960 | 30 KB | 59 MB | ASCII | 165 MB | 241 MB |
+| 1,960 | 30 KB | 59 MB | emoji | 333 MB | 430 MB |
+
+A [shared server](../api-reference.md#long-runs-paging-and-the-comparison-limits) refuses above
+100,000 records or 60,000,000 bytes (413) by default; a refused request peaked at 87 MB. A local
+server has no limit unless one is set. To compare long agent runs on a shared server, raise the
+byte limit (and the record and value limits as the runs need) and size its memory from this table.
+
+A shared server also limits the values, nesting depth and manifest size it parses
+([the limits and how to set them](../api-reference.md#long-runs-paging-and-the-comparison-limits)).
+The table was measured before the value limit existed. The value limit counts structure, not text:
+the generated records here hold about 22 values each, so 100,000 of them use about 2,200,000 of the
+2,400,000 default values and the rows above stay inside it only for records of that shape. Runs whose
+records hold more fields or nested arguments get 413 from the value limit first; raise
+`--max-diff-values` for them.
+
+**The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
+78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it
+and `nova diff` compares it. With
+`--max-diff-calls 400000 --max-diff-bytes 80000000 --max-diff-values 9000000` the diff and both run
+details peaked at 825 MB. The 100,000-call figures on this page were taken with the limits out of the way.
+
+**Browser** (the Diff tab, responses mocked, so no server limit applies: from a real server the
+100,000-call rows need the limits raised as above; one pair in 100 changed unless said). "Before" is
 the dashboard without the bounded lists and the row window:
 
 | Calls per run | Mounted elements | JS heap | Render after the responses | Longest task | One "Next difference" |

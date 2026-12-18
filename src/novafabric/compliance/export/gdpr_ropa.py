@@ -234,9 +234,10 @@ class GDPRRoPAExporter:
         )
         if text is None:
             return {}
-        import yaml  # already in core deps
 
-        return yaml.safe_load(text) or {}
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        return _bounded_yaml.safe_load(text) or {}
 
     def _derive_personal_data_categories(self, capsule_dir: Path) -> list[str]:
         """Infer personal data categories from the redaction manifest.

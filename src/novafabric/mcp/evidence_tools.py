@@ -53,6 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     is_capsule_regular_file,
@@ -789,10 +790,12 @@ class EvidenceScope:
         try:
             manifest = read_capsule_manifest(directory, operation=_OPERATION)
         except CapsuleManifestError as exc:
+            reason = "a link, special file, over-size or not a mapping"
+            if isinstance(exc.__cause__, YamlLimitError):
+                reason = str(exc.__cause__)  # names the limit, never a path or a value
             raise EvidenceToolError(
                 CAPSULE_UNREADABLE,
-                f"the capsule manifest {exc.rel} is present but cannot be used "
-                "(a link, special file, over-size or not a mapping)",
+                f"the capsule manifest {exc.rel} is present but cannot be used ({reason})",
             ) from None
         if manifest is None:
             raise EvidenceToolError(CAPSULE_UNREADABLE, "the capsule has no manifest")

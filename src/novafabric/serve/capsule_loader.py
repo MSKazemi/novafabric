@@ -16,17 +16,21 @@ import logging
 import os
 import stat
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, iter_capsule_dirs, read_capsule_file
 from novafabric._capsule_incomplete import (
     _MAX_MANIFEST_BYTES,
     capture_incomplete_note,
     manifest_marks_incomplete,
 )
+from novafabric.capsule._manifest_write import is_sealed
+from novafabric.capsule._unseal import has_kept_seal
 from novafabric.capture.record_roles import split_model_calls
 
 _log = logging.getLogger(__name__)
@@ -101,10 +105,17 @@ class ManifestFormatError(yaml.YAMLError, ValueError):
     """
 
 
-def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
+#: Reads the named manifest file of a capsule, raising what ``read_capsule_file`` does.
+ManifestReader = Callable[[Path, str], bytes]
+
+
+def load_capsule_manifest(
+    capsule_dir: Path, read: ManifestReader | None = None
+) -> dict[str, Any]:
     """Parse capsule.yaml and return its dict.
 
-    An empty manifest is ``{}``.
+    An empty manifest is ``{}``. *read* replaces the plain file read, for a caller
+    that bounds it.
 
     Raises:
         FileNotFoundError: missing, or not a regular file (a link is never followed).
@@ -112,7 +123,10 @@ def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
             UTF-8, nests too deeply, or is valid YAML but not a mapping.
     """
     try:
-        raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+        if read is None:
+            raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+        else:
+            raw = read(capsule_dir, "capsule.yaml")
     except CapsuleEntryError as exc:
         # A linked or special manifest is unreadable, never followed.
         raise FileNotFoundError(
@@ -125,7 +139,7 @@ def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
     except UnicodeDecodeError:
         raise ManifestFormatError(f"capsule.yaml in {capsule_dir} is not UTF-8") from None
     try:
-        manifest = yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load(text)
     except RecursionError:
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} nests too deeply to parse"
@@ -199,6 +213,26 @@ UNPARSED_LINES_FIELD = "unparsed_lines"
 #: ``true``) only for a capsule whose capture stopped part way, so a run whose
 #: manifest says ``status: success`` is not shown as a finished success.
 CAPTURE_INCOMPLETE_FIELD = "capture_incomplete"
+
+
+#: Additive optional field of a run summary: present (and ``true``) only for a
+#: capsule carrying a seal, so the console can disable actions that rewrite it.
+SEALED_FIELD = "sealed"
+UNSEALED_FIELD = "unsealed"
+
+
+def mark_sealed(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Add ``sealed: true`` to each row whose capsule has a ``.seal``, else
+    ``unsealed: true`` where a seal was removed from it. Never raises."""
+    for row in rows:
+        path = row.get("capsule_path")
+        if not isinstance(path, str) or not path:
+            continue
+        if is_sealed(Path(path)):
+            row[SEALED_FIELD] = True
+        elif has_kept_seal(Path(path)):
+            row[UNSEALED_FIELD] = True
+    return rows
 
 
 def mark_capture_incomplete(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -308,7 +342,7 @@ def summarize_manifest(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     summary = _summary_fields(capsule_dir, m)
     if capture_incomplete_note(m) is not None:
         summary[CAPTURE_INCOMPLETE_FIELD] = True
-    return summary
+    return mark_sealed([summary])[0]
 
 
 def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
@@ -376,9 +410,11 @@ def _list_dir_files(capsule_dir: Path, subdir: str) -> list[dict[str, Any]]:
     return sorted(files, key=lambda x: x["name"])
 
 
-def load_full_capsule(capsule_dir: Path) -> dict[str, Any]:
+def load_full_capsule(
+    capsule_dir: Path, read_manifest: ManifestReader | None = None
+) -> dict[str, Any]:
     """Manifest + every parsed sub-file. Used by /api/runs/{run_id}."""
-    manifest = load_capsule_manifest(capsule_dir)
+    manifest = load_capsule_manifest(capsule_dir, read_manifest)
     # ADR-0305: ``model_calls`` holds one record per logical call; the wire
     # hook's transport records (HTTP attempts under an SDK call) are kept,
     # additively, under ``transport_model_calls``.

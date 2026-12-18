@@ -5,8 +5,9 @@ import stat
 from pathlib import Path
 from typing import Literal
 
-import yaml
 from pydantic import BaseModel
+
+from novafabric import _bounded_yaml
 
 #: A retention policy is a few hundred bytes; anything past this is refused.
 MAX_POLICY_BYTES = 1 << 20
@@ -74,7 +75,7 @@ class RetentionPolicy(BaseModel):
             RetentionPolicyFileError: not a regular file, or too large.
             UnicodeDecodeError, yaml.YAMLError, pydantic.ValidationError: invalid content.
         """
-        data = yaml.safe_load(_read_policy_text(path))
+        data = _bounded_yaml.safe_load(_read_policy_text(path))
         return cls.model_validate(data)
 
 
