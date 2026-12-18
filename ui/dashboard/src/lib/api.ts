@@ -250,6 +250,8 @@ export interface FullCapsule {
   assets: Array<Record<string, unknown>>;
   inputs: CapsuleFileMeta[];
   outputs: CapsuleFileMeta[];
+  /** Record lines the server could not read, per file; absent when all were read. */
+  unparsed_lines?: Record<string, number>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
 }

@@ -37,6 +37,11 @@ export function diffFailureMessage(e: unknown, what: string): string {
   return detail;
 }
 
+/** Lines of a run's `trace.jsonl` the server left out of its records. */
+function unreadTraceLines(capsule: FullCapsule): number {
+  return capsule.unparsed_lines?.['trace.jsonl'] ?? 0;
+}
+
 function ExitDot({ exitCode }: { exitCode: number | null }) {
   const ok = exitCode === 0 || exitCode === null;
   return <span className={clsx('inline-block w-2 h-2 rounded-full shrink-0', ok ? 'bg-[var(--color-status-success)]' : 'bg-[var(--color-status-failure)]')} />;
@@ -535,6 +540,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
                   traceA={capsuleA.trace}
                   traceB={capsuleB.trace}
                   runDiffers={runDiffers}
+                  unreadLines={unreadTraceLines(capsuleA) + unreadTraceLines(capsuleB)}
                 />
               </div>
             </div>
