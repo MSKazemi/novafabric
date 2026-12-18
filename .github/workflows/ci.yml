@@ -479,7 +479,7 @@ jobs:
             exit 1
           fi
 
-      - name: Replay fidelity corpus stays within five minutes
+      - name: Replay fidelity corpus time budget
         # The corpus tests' own durations, run serially. A report without them fails.
         run: python3 scripts/check_corpus_budget.py "$RUNNER_TEMP/fidelity-junit.xml"
 

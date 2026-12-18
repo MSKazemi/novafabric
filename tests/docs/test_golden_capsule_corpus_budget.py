@@ -12,11 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The replay-fidelity corpus must run in CI in under five minutes, serially.
+"""The replay-fidelity corpus has a five-minute target for its serial run in CI.
 
 The corpus grows one scenario at a time, so without a check it would pass the budget unnoticed.
 ``scripts/check_corpus_budget.py`` adds up the corpus tests' own durations from the JUnit report
-of the ``golden-capsule`` oracle step. The other tests that share that step do not count.
+of the ``golden-capsule`` oracle step. It warns at the target and fails at 1.5 times it, so
+runner speed alone does not turn CI red. The other tests that share that step do not count.
 """
 
 from __future__ import annotations
@@ -34,7 +35,7 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "check_corpus_budget.py"
 ORACLE_STEP = "Replay fidelity oracles and the default-level replay limitation"
-BUDGET_STEP = "Replay fidelity corpus stays within five minutes"
+BUDGET_STEP = "Replay fidelity corpus time budget"
 REPORT = '"$RUNNER_TEMP/fidelity-junit.xml"'
 CORPUS = "tests.replay.fidelity.test_fidelity_corpus"
 OTHER = "tests.test_golden_capsule_compat"
@@ -55,18 +56,36 @@ def _report(tmp_path: Path, *cases: tuple[str, str]) -> Path:
     return path
 
 
-def test_a_corpus_under_five_minutes_passes(tmp_path: Path) -> None:
-    report = _report(tmp_path, (CORPUS, "150.0"), (CORPUS, "149.9"))
-    assert _script().main([str(report)]) == 0
-
-
-@pytest.mark.parametrize("last", ["150.0", "400.0"])
-def test_a_corpus_of_five_minutes_or_more_fails(
-    tmp_path: Path, last: str, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    ("seconds", "exit_code", "annotation"),
+    [
+        (299.9, 0, None),
+        (300.0, 0, "::warning::"),
+        (449.9, 0, "::warning::"),
+        (450.0, 1, "::error::"),
+        (900.0, 1, "::error::"),
+    ],
+)
+def test_it_warns_at_five_minutes_and_fails_at_seven_and_a_half(
+    seconds: float,
+    exit_code: int,
+    annotation: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
-    report = _report(tmp_path, (CORPUS, "150.0"), (CORPUS, last))
+    script = _script()
+    monkeypatch.setattr(script, "corpus_seconds", lambda _report: (3, seconds))
+    assert script.main([str(tmp_path / "junit.xml")]) == exit_code
+    out = capsys.readouterr().out
+    found = [mark for mark in ("::warning::", "::error::") if mark in out]
+    assert found == ([annotation] if annotation else []), out
+
+
+def test_the_durations_of_the_corpus_tests_are_added_up(tmp_path: Path) -> None:
+    report = _report(tmp_path, (CORPUS, "150.0"), (CORPUS, "300.0"))
+    assert _script().corpus_seconds(report) == (2, 450.0)
     assert _script().main([str(report)]) == 1
-    assert "::error::" in capsys.readouterr().out
 
 
 def test_tests_outside_the_corpus_do_not_count(tmp_path: Path) -> None:

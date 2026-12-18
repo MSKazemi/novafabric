@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when the replay fidelity corpus takes five minutes or more.
+"""Warn when the replay fidelity corpus takes five minutes, fail at seven and a half.
 
 Reads the JUnit XML report of the CI step that runs ``tests/replay/fidelity`` and adds up the
 corpus tests' own durations (setup, call and teardown). Other tests in the same report do not
@@ -19,7 +19,13 @@ from pathlib import Path
 
 #: pytest's JUnit ``classname`` is the dotted module path, so this selects the corpus.
 CORPUS_PREFIX = "tests.replay.fidelity."
-BUDGET_S = 300.0
+#: Two levels, so runner speed alone does not turn CI red. Measured 2026-12-18 for the whole
+#: oracle step, corpus and compatibility tests: 164-275 s over 24 runs on GitHub runners,
+#: 193 s on a c7i.8xlarge VM with three more scenarios.
+#: At ``WARN_S`` the corpus has outgrown its five-minute target: an annotation, not a failure.
+WARN_S = 300.0
+#: 1.5 times the target: the job fails.
+FAIL_S = 450.0
 
 
 class CorpusBudgetError(Exception):
@@ -54,11 +60,14 @@ def main(argv: list[str] | None = None) -> int:
     except CorpusBudgetError as exc:
         print(f"::error::{exc}")
         return 1
-    summary = f"{count} replay fidelity tests took {seconds:.1f}s; the budget is {BUDGET_S:.0f}s"
-    if seconds >= BUDGET_S:
+    summary = (
+        f"{count} replay fidelity tests took {seconds:.1f}s; "
+        f"warning at {WARN_S:.0f}s, failure at {FAIL_S:.0f}s"
+    )
+    if seconds >= FAIL_S:
         print(f"::error::{summary}")
         return 1
-    print(summary)
+    print(f"::warning::{summary}" if seconds >= WARN_S else summary)
     return 0
 
 

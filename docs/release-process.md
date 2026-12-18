@@ -68,8 +68,9 @@ locally as below:
 - **`golden-capsule`** — builds the wheel, installs it into a clean venv and runs from it
   the EvidenceLab walkthrough (zero-key, then `--profile signed-offline --require-verified`),
   the replay-fidelity oracles in `tests/replay/fidelity`, and one test that mocked replay of
-  a default-level capsule never reports success. The job fails if the replay-fidelity tests,
-  run serially, take five minutes or more in total (`scripts/check_corpus_budget.py`). It also runs
+  a default-level capsule never reports success. It adds up the replay-fidelity tests' own
+  durations (`scripts/check_corpus_budget.py`): a warning at five minutes, a failure at seven
+  and a half. It also runs
   `tests/test_golden_capsule_compat.py` against the sealed capsule pairs committed under
   `tests/fixtures/golden-capsule/` (`v0.109.0-evidence-lab` was written by the released
   0.109.0 wheel from PyPI): the installed `nova` must still validate, verify offline (pinned
