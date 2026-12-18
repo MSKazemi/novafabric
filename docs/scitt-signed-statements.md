@@ -47,12 +47,16 @@ Payload (JSON):
 
 | Field | Source |
 |---|---|
-| `type` | `https://novafabric.io/scitt/evidence-bundle-reference/v0` |
+| `type` | `https://novafabric.ai/scitt/evidence-bundle-reference/v0` |
 | `bundle_id`, `manifest_hash` | the bundle's `manifest.json` |
 | `bundle_sha256` | digest of the bundle ZIP file |
 | `subjects[]` | `run_id` and `capsule_hash` of each Run Capsule in the bundle |
 | `bundle_signer_fingerprints` | keys that signed the bundle's own attestations |
 | `bundle_members_signed` | whether the bundle's members statement covers every member |
+
+The `type` value is an identifier compared as a string; nothing fetches it. v0.111.0 and the
+releases after it that wrote `https://novafabric.io/scitt/evidence-bundle-reference/v0` signed
+that spelling: verification still accepts it, and new statements no longer use it.
 
 **By reference only** (never in the statement): prompts, model responses, tool calls, inputs,
 outputs, environment, lineage and every other capsule file. A Transparency Service that registers
@@ -66,7 +70,7 @@ A statement is made only for a bundle that passes its own verification recipe.
 
 `verify_signed_statement` requires a tagged COSE_Sign1 message within the size limit, `alg` -19 or
 -8, no `crit` entry it does not understand, text `iss` and `sub`, a `kid`, a valid signature under
-your public key, this content type and this payload `type`. With `bundle_path` it also compares the
+your public key, this content type and this payload `type` (or the earlier spelling above). With `bundle_path` it also compares the
 bundle's digest and manifest hash.
 
 It does **not** compare `kid` with your key, compare `bundle_id` or `subjects[]` with the bundle, or

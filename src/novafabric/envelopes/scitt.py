@@ -28,14 +28,16 @@ from novafabric.envelopes import _cbor
 from novafabric.evidence.bundle_verify import (
     DEFAULT_MAX_MEMBERS,
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
-    BundleArchiveError,
     BundleVerification,
     verify_bundle_archive,
 )
 from novafabric.evidence.signing import verify_with_pem
 
 #: ``type`` of the JSON payload.
-STATEMENT_TYPE = "https://novafabric.io/scitt/evidence-bundle-reference/v0"
+STATEMENT_TYPE = "https://novafabric.ai/scitt/evidence-bundle-reference/v0"
+#: ``type`` signed by v0.111.0 and the releases after it that wrote the ``.io`` spelling.
+#: Accepted by verification so those statements keep verifying; never written.
+EARLIER_STATEMENT_TYPE = "https://novafabric.io/scitt/evidence-bundle-reference/v0"
 #: COSE ``content type`` (header 3) of that payload.
 CONTENT_TYPE = "application/vnd.novafabric.evidence-bundle-reference+json"
 
@@ -98,7 +100,9 @@ def _check_bundle(path: Path) -> tuple[str, BundleVerification]:
                     max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
                     max_members=DEFAULT_MAX_MEMBERS,
                 )
-        except (zipfile.BadZipFile, BundleArchiveError) as exc:
+        # zipfile and its decompressors raise many unrelated types for a damaged or
+        # unsupported archive (RuntimeError for an encrypted member, OSError, ...).
+        except Exception as exc:
             raise ScittError(f"{path} is not a verifiable Evidence Bundle: {exc}") from exc
     if not outcome.ok:
         raise ScittError(
@@ -147,26 +151,35 @@ def sign_evidence_bundle(
     bundle's URN. The bundle must pass its own verification recipe first.
 
     Raises:
-        ScittError: empty issuer or subject, an unsupported algorithm, or a
-            bundle that cannot be read or does not verify.
+        ScittError: an issuer or subject that is empty or not valid UTF-8, an
+            unsupported algorithm, a bundle that cannot be read or does not
+            verify, or a statement too large to be verified.
     """
     if not issuer:
         raise ScittError("issuer must not be empty")
+    if subject == "":
+        raise ScittError("subject must not be empty")
     if algorithm not in (ALG_ED25519, ALG_EDDSA):
         raise ScittError(f"unsupported COSE algorithm {algorithm}")
     reference = _reference_payload(Path(bundle_path))
     sub = subject or f"urn:novafabric:evidence-bundle:{reference['bundle_id']}"
-    protected = _cbor.encode(
-        {
-            _ALG: algorithm,
-            _CTY: CONTENT_TYPE,
-            _KID: str(signer.keyid).encode("utf-8"),
-            _CWT_CLAIMS: {_ISS: issuer, _SUB: sub},
-        }
-    )
+    try:
+        protected = _cbor.encode(
+            {
+                _ALG: algorithm,
+                _CTY: CONTENT_TYPE,
+                _KID: str(signer.keyid).encode("utf-8"),
+                _CWT_CLAIMS: {_ISS: issuer, _SUB: sub},
+            }
+        )
+    except UnicodeEncodeError as exc:
+        raise ScittError("issuer and subject must be valid UTF-8 text") from exc
     payload = json.dumps(reference, sort_keys=True, separators=(",", ":")).encode("utf-8")
     signature = signer.sign(_sig_structure(protected, payload))
-    return _cbor.encode(_cbor.Tag(_COSE_SIGN1_TAG, [protected, {}, payload, signature]))
+    statement = _cbor.encode(_cbor.Tag(_COSE_SIGN1_TAG, [protected, {}, payload, signature]))
+    if len(statement) > MAX_STATEMENT_BYTES:
+        raise ScittError(f"the statement would be larger than {MAX_STATEMENT_BYTES} bytes")
+    return statement
 
 
 def _parse(statement: bytes) -> tuple[bytes, dict[Any, Any], bytes, bytes]:
@@ -243,7 +256,10 @@ def verify_signed_statement(
         reference = json.loads(payload)
     except (ValueError, RecursionError) as exc:  # deep nesting is not a ValueError
         raise ScittError("the payload is not JSON") from exc
-    if not isinstance(reference, dict) or reference.get("type") != STATEMENT_TYPE:
+    if not isinstance(reference, dict) or reference.get("type") not in (
+        STATEMENT_TYPE,
+        EARLIER_STATEMENT_TYPE,
+    ):
         raise ScittError("the payload is not an Evidence Bundle reference")
     if bundle_path is not None:
         digest, outcome = _check_bundle(Path(bundle_path))
