@@ -204,6 +204,8 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const [capsuleA, setCapsuleA] = useState<FullCapsule | null>(null);
   const [capsuleB, setCapsuleB] = useState<FullCapsule | null>(null);
   const [traceExpanded, setTraceExpanded] = useState(false);
+  // Why a run's records are missing beside a comparison that was answered.
+  const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
   const [runSearch, setRunSearch] = useState('');
   const [autoRun, setAutoRun] = useState(false);
   const didAutoRunRef = useRef(false);
@@ -231,15 +233,23 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const runDiff = useCallback(async (runA: string, runB: string, held: Record<string, FullCapsule | null> = {}) => {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
-    setRawDiff(null);
+    setRawDiff(null); setRecordsNotice(null);
     try {
       const r = await api.diff(runA, runB);
       // Each run's records can be tens of megabytes (#270): asked for only once
       // the comparison is answered (a refused one needs none), one run at a
       // time, once per run.
-      const records = async (id: string) => held[id] ?? await api.getRun(id).catch(() => null);
+      const refused: string[] = [];
+      const records = async (id: string) => held[id] ?? await api.getRun(id).catch((e: unknown) => {
+        const { status, detail } = classifyRunLookupError(e);
+        // Too large for the server, or changed while it was read: both say so.
+        if (status === 413 || status === 409) refused.push(`Run ${id}: ${detail}`);
+        return null;
+      });
       const ca = await records(runA);
       const cb = runB === runA ? ca : await records(runB);
+      const notice = refused.length ? refused.join(' ') : null;
+      setRecordsNotice(notice);
       const adapted = adaptDiffReport(r);
       setReport(adapted);
       setShownPair({ a: runA, b: runB });
@@ -504,6 +514,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       )}
 
       {error && <ErrorBox message={error} />}
+      {report && recordsNotice && <ErrorBox message={recordsNotice} />}
       {report && rawDiff != null && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
           {/* The capsules feed the selected pair's field detail (#270, third slice). */}

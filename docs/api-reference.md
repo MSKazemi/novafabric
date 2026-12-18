@@ -428,7 +428,8 @@ optional: absent when every line parsed).
   that of the whole comparison, as is `report.first_divergence`.
 - A paged response adds `"page": {"offset": …, "limit": …, "totals": {"<list>": <count>}}`.
 
-Paging only changes what is sent.
+On a diff, paging only changes what is sent. On a run it also changes what is read and what the
+limits below count.
 
 **Approximate alignment** *(works today)*. When the two runs are too long to align exactly,
 `GET /api/diff` answers 200 with `approximate_alignment`, a list of the affected streams
@@ -455,7 +456,33 @@ the two runs exceed any of these limits:
 each `{` and `[` outside a string counts two and each `,` and `:` one. In `capsule.yaml` and
 `env.lock` each value counts eight.
 
-`GET /api/runs/{run_id}` can answer 413 under the same limits.
+**Run detail** *(works today)*. `GET /api/runs/{run_id}` holds one run to the same limits, with the
+same defaults and settings, and answers **413**:
+
+| Limit | Counts, for one run |
+|---|---|
+| Records | non-blank lines of `model-calls.jsonl` and `tool-calls.jsonl` |
+| Bytes | bytes of `trace.jsonl`, `model-calls.jsonl`, `tool-calls.jsonl`, `lineage.jsonl` and `assets.jsonl` |
+| Values | those files and `capsule.yaml` |
+| Depth | levels of nesting in any of them |
+| Manifest bytes | `capsule.yaml` |
+
+With `limit` or `offset` the files are read a line at a time, so a run above these limits can be
+read in pages. The page is what is kept, with a fixed-size summary of each model call, which is
+needed to tell model calls from transport records. Then **bytes** and **values** count the records of
+the page (and each single record on its own), and **records** counts the run's model-call records.
+A refusal says whether to ask for pages or for a smaller page.
+
+A paged read takes record files of at most ten times the byte limit (600,000,000 bytes by default on
+a shared server). A larger run is refused with 413 and is read with `nova diff`. A page is never cut
+short to fit a limit: the request is refused. A paged read of a run that is still being captured
+shows the model calls there were when the read began. One whose model-call file is rewritten or
+replaced while it is read is answered **409**; ask again. A server reads one bounded or paged run
+detail at a time, and other such requests wait.
+
+The manifest, value and depth limits also apply, on every route, when a run is looked up by the
+`run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
+that lookup, so such a run is found by its directory name only.
 
 A server is **local** when it binds `127.0.0.1`, `localhost` or `::1`, OIDC is not configured and
 no host is listed: like `nova diff`, it then has only the limits you set, and each applies on its own. It is
