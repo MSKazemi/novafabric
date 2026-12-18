@@ -26,9 +26,11 @@ BYTES_OTHER_BYTES = "other_bytes"
 _Key = tuple[int, "int | None"]
 
 
-def _streamed_at_capture(record: dict[str, Any], extensions: dict[str, Any]) -> bool:
+def streamed_at_capture(record: dict[str, Any]) -> bool:
+    """Whether the recorded call returned a stream."""
+    extensions = record.get("extensions")
     return isinstance(record.get("nova.streaming"), dict) or bool(
-        extensions.get("io.novafabric.streaming")
+        isinstance(extensions, dict) and extensions.get("io.novafabric.streaming")
     )
 
 
@@ -57,7 +59,7 @@ class StreamPlan:
     def __init__(self, record: dict[str, Any]) -> None:
         extensions = record.get("extensions")
         extensions = extensions if isinstance(extensions, dict) else {}
-        self._streamed = _streamed_at_capture(record, extensions)
+        self._streamed = streamed_at_capture(record)
         self._lengths: dict[_Key, list[int]] = {}
         self._styles: dict[_Key, str | None] = {}
         self._recorded: list[tuple[int, int | None, int]] | None = None

@@ -68,7 +68,8 @@ def _install(records: list[dict[str, Any]], events: Path, policy: str = "fail") 
 
 
 def test_served_in_order_counted_and_never_on_the_network(events: Path) -> None:
-    records = [_record("ollama.chat", "one"), _record("ollama.generate", "two")]
+    streamed = {"nova.streaming": {"streamed": True, "chunk_count": 1, "first_token_ms": 1}}
+    records = [_record("ollama.chat", "one"), _record("ollama.generate", "two", **streamed)]
     with _install(records, events):
         chat = httpx.post(f"{HOST}/api/chat", json={"model": "m", "stream": False})
         with httpx.stream("POST", f"{HOST}/api/generate", json={"model": "m"}) as r:

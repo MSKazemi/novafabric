@@ -495,10 +495,11 @@ def test_s17_permissive_lets_an_unsupported_surface_run_live_and_counts_it(
 def test_s14_s16_served_surfaces_share_the_contract(agent: Agent) -> None:
     """Async, streamed and Responses API calls are counted, exhausted and
     reported exactly like sync chat calls (synthetic capsule, no capture)."""
+    streamed = {"nova.streaming": {"streamed": True, "chunk_count": 1, "first_token_ms": 1}}
     records = [
         openai_record("a", surface="openai.chat.completions"),
-        openai_record("b", surface="openai.chat.completions"),
-        openai_record("c", surface="openai.responses"),
+        {**openai_record("b", surface="openai.chat.completions"), **streamed},
+        {**openai_record("c", surface="openai.responses"), **streamed},
     ]
     plan = [{"op": "async_chat"}, {"op": "stream_chat"}, {"op": "stream_responses"},
             {"op": "async_chat", "catch": True}]

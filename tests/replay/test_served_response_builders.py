@@ -195,7 +195,8 @@ def test_installed_dispatcher_serves_stream_async_and_responses(openai_client: A
     import openai
 
     events = Events()
-    recs = [record("a"), record("b"), record("c", surface="openai.responses")]
+    streamed = {"nova.streaming": {"streamed": True, "chunk_count": 1, "first_token_ms": 1}}
+    recs = [{**record("a"), **streamed}, record("b"), record("c", surface="openai.responses")]
     d = MockModelDispatcher(recs, events=events)  # type: ignore[arg-type]
     d.install()
     try:

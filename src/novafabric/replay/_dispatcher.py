@@ -124,6 +124,7 @@ from novafabric.replay._errors import (
     ReplayRecordedModelError,
     ReplayRecordedToolError,
     ReplayRecordMalformedError,
+    ReplayStreamMismatchError,
     ReplayToolRecordNotServableError,
     ReplayToolUnmatchedError,
     ReplayUnsupportedSurfaceError,
@@ -156,7 +157,7 @@ from novafabric.replay._policy import (
 from novafabric.replay._process_observer import ProcessObserver
 from novafabric.replay._request_compare import compare_request
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
-from novafabric.replay._stream_bytes import StreamPlan, body_outcome
+from novafabric.replay._stream_bytes import StreamPlan, body_outcome, streamed_at_capture
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._wire_serve import (
     GENERIC_WIRE_QUEUE,
@@ -1867,6 +1868,18 @@ class MockModelDispatcher:
             self._index[queue] += 1
             self._global_index += 1
             return {}, None
+        # A generic-wire request is matched and served by the record's own framing.
+        if (queue != GENERIC_WIRE_QUEUE and _choices(record)
+                and stream != streamed_at_capture(record)):
+            asked, got = ("a stream", "a response") if stream else ("a response", "a stream")
+            _report_divergence(self._events, self._policy, ReplayStreamMismatchError(
+                f"call #{idx + 1} to {surface} asks for {asked}; the recorded call "
+                f"returned {got}; "
+                + ("serving it as asked" if self._policy == "warn" else "refusing to serve it"),
+                provider=provider,
+                call_index=idx,
+                model_call_id=record.get("model_call_id"),
+            ))
         self._index[queue] += 1
         self._global_index += 1
         self._events.emit(
