@@ -504,14 +504,14 @@ def test_an_unchanged_defensible_policy_still_purges(
 def test_a_deeply_nested_policy_at_the_prompt_fails_closed_with_its_code(
     ws: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """yaml.safe_load raises RecursionError on deep nesting; it is a policy that
-    cannot be read, not a generic re-check failure."""
+    """The loader refuses deep nesting; it is a policy that cannot be read, not a
+    generic re-check failure."""
     path = _policy(ws / "cwd", opt_in=True)
 
     payload = _apply_after(ws, monkeypatch, lambda: path.write_text("[" * 5000))
     assert _cap(ws, "cap-yaml").is_dir() and _cap(ws, "cap-json").is_dir()
     reasons = {r["reason"] for r in payload["held"]}
-    assert reasons == {f"retention_policy_unavailable: {path}: RecursionError"}
+    assert reasons == {f"retention_policy_unavailable: {path}: YamlDepthError"}
 
 
 def test_a_deeply_nested_policy_refuses_the_plan_without_a_traceback(ws: Path) -> None:

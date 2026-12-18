@@ -1536,7 +1536,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.113.0
-  x-nova-api-contract: '1.0'
+  x-nova-api-contract: '1.1'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
@@ -4940,6 +4940,24 @@ paths:
           title: Run B
           type: string
       - in: query
+        name: limit
+        required: false
+        schema:
+          anyOf:
+          - maximum: 10000
+            minimum: 1
+            type: integer
+          - type: 'null'
+          title: Limit
+      - in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          title: Offset
+          type: integer
+      - in: query
         name: token
         required: false
         schema:
@@ -6359,6 +6377,10 @@ paths:
                 title: Response Api Incidents Transition Api Incidents  Incident Id  Transition Post
                 type: object
           description: Successful Response
+        '404':
+          description: No incident has this id.
+        '409':
+          description: The incident moved, or the move is not allowed from its state.
         '422':
           content:
             application/json:
@@ -9784,6 +9806,24 @@ paths:
         schema:
           title: Run Id
           type: string
+      - in: query
+        name: limit
+        required: false
+        schema:
+          anyOf:
+          - maximum: 10000
+            minimum: 1
+            type: integer
+          - type: 'null'
+          title: Limit
+      - in: query
+        name: offset
+        required: false
+        schema:
+          default: 0
+          minimum: 0
+          title: Offset
+          type: integer
       - in: query
         name: token
         required: false

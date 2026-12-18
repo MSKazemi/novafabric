@@ -21,6 +21,7 @@ import yaml
 from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
+from novafabric import _bounded_yaml
 from novafabric.server.saml import SamlConfig
 
 logger = logging.getLogger(__name__)
@@ -737,7 +738,7 @@ def _load_explicit_file(path: Path) -> dict[str, Any]:
         reason = exc.strerror or type(exc).__name__
         raise ServerConfigFileError(f"server config {path} is not readable ({reason})") from exc
     try:
-        raw = yaml.safe_load(text)
+        raw = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise ServerConfigFileError(
             f"server config {path} is not valid YAML "
@@ -870,7 +871,7 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
         path = config_path or _DEFAULT_CONFIG_PATH
         if not path.exists():
             return ServerConfig()
-        raw = yaml.safe_load(path.read_text()) or {}
+        raw = _bounded_yaml.safe_load(path.read_text()) or {}
     if isinstance(raw, Mapping):
         # Warn, do not refuse: an unknown key is ignored today and refusing it now
         # would stop servers whose files carry a stray key (review server item 1).

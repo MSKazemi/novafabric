@@ -25,6 +25,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric._paths import nova_home
 from novafabric._safe_path import atomic_write_bytes
@@ -368,7 +369,7 @@ def add_member(
     if not manifest_file.is_file():
         raise NotACapsuleError(f"{capsule_dir} has no capsule.yaml — not a Run Capsule")
     try:
-        capsule = yaml.safe_load(
+        capsule = _bounded_yaml.safe_load(
             read_capsule_file(capsule_dir, "capsule.yaml", operation="a session").decode("utf-8")
         )
     except CapsuleEntryError as exc:

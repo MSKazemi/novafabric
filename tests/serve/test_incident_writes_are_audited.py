@@ -130,7 +130,7 @@ def test_a_refused_backward_transition_is_audited_as_an_error(client: TestClient
     url = f"/api/incidents/{incident_id}/transition"
     client.post(url, headers=AUTH_HEADERS, json={"to_status": "closed"})
     r = client.post(url, headers=AUTH_HEADERS, json={"to_status": "reported"})
-    assert r.json()["ok"] is False
+    assert r.status_code == 409
 
     transitions = [r for r in _incident_records() if r["action"] == "incident_transition"]
     assert [t["result"] for t in transitions] == ["ok", "error"]
@@ -229,3 +229,43 @@ def test_the_list_is_never_reused_across_credentials(client: TestClient) -> None
     )
     assert other.status_code == 200
     assert other.json()["open_access"]["permitted"] is False
+
+
+def _transition(client: TestClient, incident_id: str, **body: object) -> object:
+    return client.post(
+        f"/api/incidents/{incident_id}/transition", headers=AUTH_HEADERS, json=body
+    )
+
+
+def test_a_transition_from_a_state_that_has_moved_is_a_409(client: TestClient) -> None:
+    incident_id = _open(client).json()["incident"]["id"]  # type: ignore[attr-defined]
+    first = _transition(client, incident_id, to_status="reported", from_status="open")
+    assert first.status_code == 200, first.text  # type: ignore[attr-defined]
+
+    second = _transition(client, incident_id, to_status="closed", from_status="open")
+    assert second.status_code == 409  # type: ignore[attr-defined]
+    assert "is reported, not open" in second.json()["detail"]  # type: ignore[attr-defined]
+    held = client.get(f"/api/incidents/{incident_id}", headers=AUTH_HEADERS).json()
+    assert held["incident"]["status"] == "reported"
+    transitions = [r for r in _incident_records() if r["action"] == "incident_transition"]
+    assert [t["result"] for t in transitions] == ["ok", "error"]
+
+
+def test_an_unknown_incident_is_a_404(client: TestClient) -> None:
+    r = _transition(client, "inc-000000000000", to_status="reported")
+    assert r.status_code == 404  # type: ignore[attr-defined]
+
+
+def test_an_unknown_from_status_is_a_422(client: TestClient) -> None:
+    incident_id = _open(client).json()["incident"]["id"]  # type: ignore[attr-defined]
+    r = _transition(client, incident_id, to_status="reported", from_status="archived")
+    assert r.status_code == 422  # type: ignore[attr-defined]
+
+
+def test_the_history_names_the_actor_the_audit_log_names(client: TestClient) -> None:
+    incident_id = _open(client).json()["incident"]["id"]  # type: ignore[attr-defined]
+    r = _transition(client, incident_id, to_status="reported")
+    (entry,) = r.json()["incident"]["history"]  # type: ignore[attr-defined]
+    (record,) = [x for x in _incident_records() if x["action"] == "incident_transition"]
+    assert entry["actor"] == record["actor_token_fp"]
+    assert SERVER_TOKEN not in json.dumps(entry)

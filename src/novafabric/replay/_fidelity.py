@@ -92,6 +92,7 @@ from novafabric.capture.file_effects import (
     resolve_recorded_path,
     scope_rule,
 )
+from novafabric.capture.hooks._stream_fragments import MAX_FRAGMENTS
 from novafabric.pii.envelope import TOKEN_RE
 from novafabric.replay._contract import (
     MODEL_SURFACES,
@@ -105,6 +106,12 @@ from novafabric.replay._contract import (
     tool_surface,
 )
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
+from novafabric.replay._stream_bytes import (
+    BYTES_DIFFER,
+    BYTES_EXACT,
+    BYTES_TOO_LONG,
+    BYTES_UNRECORDED,
+)
 from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
 
 VERDICT_FAITHFUL = "faithful"
@@ -124,6 +131,10 @@ NORMALIZATION_NONE = "none"
 REQUIRED_CHECKS: tuple[str, ...] = (
     "exit_code", "stdout_normalized_sha256", "file_effects", "observation", "outcome_evidence",
 )
+
+#: Checks reported only when they apply, and then required like the ones above:
+#: ``stream_bytes``, when a streamed call was served from the capsule.
+REQUIRED_WHEN_PRESENT: tuple[str, ...] = ("stream_bytes",)
 
 #: ``finding`` of the ``file_effects`` check: every recorded file effect was compared
 #: and matched; the complete record lists none; one differs; or the observation of
@@ -260,9 +271,8 @@ class Fidelity:
 
     @property
     def uncompared_checks(self) -> list[str]:
-        return [
-            c.name for c in self.checks if c.equal is None and c.name in REQUIRED_CHECKS
-        ]
+        required = REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
+        return [c.name for c in self.checks if c.equal is None and c.name in required]
 
     def as_dict(self) -> dict[str, Any]:
         normalizers = sorted({c.normalizer for c in self.checks if c.normalizer})
@@ -1142,6 +1152,39 @@ def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
     )
 
 
+def stream_bytes_check(events: list[dict[str, Any]]) -> FidelityCheck | None:
+    """Did the served streams carry the recorded content and tool-call argument
+    strings, piece by piece? ``None`` when no streamed call was served. ``recorded``
+    counts the streams served, ``replayed`` those that did."""
+    outcomes = [ev.get("bytes") for ev in events if ev.get("event") == "stream_served"]
+    if not outcomes:
+        return None
+    differing = outcomes.count(BYTES_DIFFER)
+    unrecorded = outcomes.count(BYTES_UNRECORDED)
+    too_long = outcomes.count(BYTES_TOO_LONG)
+    notes = []
+    if differing:
+        notes.append(
+            f"{differing} served stream(s) differ from the recorded one in their content "
+            "or tool-call argument strings, compared piece by piece"
+        )
+    if unrecorded:
+        notes.append(
+            f"{unrecorded} served stream(s) could not be compared: recorded before stream "
+            "chunks were kept, or by a recorder that does not keep them; re-record to compare"
+        )
+    if too_long:
+        notes.append(
+            f"{too_long} served stream(s) could not be compared: more than {MAX_FRAGMENTS} "
+            "fragments, which capture does not keep, so re-recording does not help"
+        )
+    equal = False if differing else None if unrecorded or too_long else True
+    return FidelityCheck(
+        "stream_bytes", equal, len(outcomes), outcomes.count(BYTES_EXACT),
+        "; ".join(notes) or None,
+    )
+
+
 def _adapter_outcome_check(
     recorded_exit: int, events: list[dict[str, Any]], process_exit: int | None
 ) -> FidelityCheck:
@@ -1257,6 +1300,9 @@ def compute_fidelity(
     checks.append(_sequence_check("model_call_sequence", *model_sequences(model_calls, events)))
     checks.append(tool_sequence_check(model_calls, tool_calls, events))
     checks.append(model_request_check(events))
+    stream_bytes = stream_bytes_check(events)
+    if stream_bytes is not None:
+        checks.append(stream_bytes)
     checks.append(FidelityCheck(
         "divergence", not report.diverged, 0, len(report.divergences), report.divergence_reason
     ))
@@ -1278,4 +1324,6 @@ def compute_fidelity(
         fidelity.verdict = VERDICT_DIVERGED
     elif fidelity.uncompared_checks:
         fidelity.verdict = VERDICT_NOT_COMPARED
+        if stream_bytes is not None and stream_bytes.equal is None:
+            fidelity.reason = stream_bytes.note
     return fidelity

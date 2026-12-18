@@ -370,6 +370,8 @@ def _capsule_facts(capsule_dir: Path) -> tuple[str, list[str], list[str]]:
 
     import yaml as _yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     run_id = capsule_dir.name
     tags: list[str] = []
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
@@ -378,7 +380,9 @@ def _capsule_facts(capsule_dir: Path) -> tuple[str, list[str], list[str]]:
         capsule_dir / "capsule.yaml", operation="annotations"
     )
     try:
-        manifest = _yaml.safe_load(manifest_text or "")
+        manifest = _bounded_yaml.safe_load(manifest_text or "")
+    except _bounded_yaml.YamlLimitError:
+        raise
     except _yaml.YAMLError:
         manifest = None
     if isinstance(manifest, dict):

@@ -27,6 +27,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 
 __all__ = [
@@ -99,7 +100,7 @@ def parse_manifest_bytes(name: str, raw: bytes) -> object:
     """
     text = raw.decode("utf-8")
     try:
-        return json.loads(text) if name.endswith(".json") else yaml.safe_load(text)
+        return json.loads(text) if name.endswith(".json") else _bounded_yaml.safe_load(text)
     except RecursionError:
         raise ValueError(f"{name} is nested too deeply to parse") from None
 

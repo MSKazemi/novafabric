@@ -422,12 +422,14 @@ def extract_docs(
         if filename == "capsule.yaml":
             import yaml  # noqa: PLC0415 — heavy import kept off module load
 
+            from novafabric import _bounded_yaml  # noqa: PLC0415
+
             try:
                 manifest_text = read_capsule_member_or_none(path, operation="the content index")
                 if manifest_text is None:  # a link or special file: never followed
                     skipped += 1
                     continue
-                manifest = yaml.safe_load(manifest_text) or {}
+                manifest = _bounded_yaml.safe_load(manifest_text) or {}
             except (OSError, yaml.YAMLError):
                 skipped += 1
                 continue

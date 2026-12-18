@@ -34,6 +34,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import open_capsule_file, read_capsule_text, replace_capsule_file
 from novafabric.capture import secrets as _secrets
 from novafabric.capture._ulid import new_ulid
@@ -261,7 +262,7 @@ class MaskingPipeline:
         # Text that is not valid JSON raises, and the caller masks it as text.
         as_json = filename.endswith(".json")
         raw = read_capsule_text(root, filename, operation=_FILE_OPERATION)
-        obj = json.loads(raw) if as_json else yaml.safe_load(raw)
+        obj = json.loads(raw) if as_json else _bounded_yaml.safe_load(raw)
         if not isinstance(obj, (dict, list)):
             return
 

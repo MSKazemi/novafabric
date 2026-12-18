@@ -15,13 +15,16 @@
  * Critical and delivery-failure counts are taken over the rows shown; when the
  * feed holds more than it shows (or the total is a lower bound) they are lower
  * bounds too. A truncated count is never presented as the total.
+ *
+ * With `alerting_configured: false` the server's built-in sources record no
+ * alert at all (ADR-0192 D3), so no count is exact and a zero reads "unknown".
  */
 import type { AlertRow } from '../../../lib/api';
 
 export interface CountValue {
   n: number;
   exact: boolean;
-  /** `"12"` when exact, `"at least 12"` otherwise. */
+  /** `"12"` when exact, `"at least 12"` otherwise; `"unknown"` for a zero nothing could have recorded. */
   text: string;
 }
 
@@ -34,6 +37,8 @@ export interface AlertCounts {
   shown: number;
   /** Why the counts are lower bounds, in words; empty when every count is exact. */
   reasons: string[];
+  /** The server said no alert endpoint is configured. */
+  alertingOff: boolean;
 }
 
 /** The fields of an `/api/alerts/recent` answer this module reads (`truncated` is additive). */
@@ -41,10 +46,15 @@ export interface AlertsFeed {
   alerts: AlertRow[];
   total?: unknown;
   truncated?: unknown;
+  alerting_configured?: unknown;
 }
 
-function count(n: number, exact: boolean): CountValue {
-  return { n, exact, text: exact ? String(n) : `at least ${n}` };
+export const ALERTING_OFF_REASON =
+  'no alert endpoint is configured on this server, so its alert sources record nothing';
+
+function count(n: number, exact: boolean, alertingOff: boolean): CountValue {
+  if (exact) return { n, exact, text: String(n) };
+  return { n, exact, text: alertingOff && n === 0 ? 'unknown' : `at least ${n}` };
 }
 
 export function isFailedDelivery(row: AlertRow): boolean {
@@ -58,7 +68,8 @@ export function alertCounts(data: AlertsFeed, limit: number): AlertCounts {
     typeof data.total === 'number' && Number.isInteger(data.total) && data.total >= shown ? data.total : null;
   const n = total ?? shown;
 
-  const reasons: string[] = [];
+  const alertingOff = data.alerting_configured === false;
+  const reasons: string[] = alertingOff ? [ALERTING_OFF_REASON] : [];
   if (data.truncated === true) {
     reasons.push('the server read only the newest part of its alert logs, so older alerts were not counted');
   } else if (data.truncated !== false) {
@@ -77,11 +88,12 @@ export function alertCounts(data: AlertsFeed, limit: number): AlertCounts {
   const critical = rows.filter((r) => r.severity === 'critical').length;
   const failed = rows.filter(isFailedDelivery).length;
   return {
-    recent: count(n, complete),
-    critical: count(critical, complete && shown === n),
-    failed: count(failed, complete && shown === n),
+    recent: count(n, complete, alertingOff),
+    critical: count(critical, complete && shown === n, alertingOff),
+    failed: count(failed, complete && shown === n, alertingOff),
     shown,
     reasons,
+    alertingOff,
   };
 }
 
@@ -112,7 +124,8 @@ function alerts(n: number): string {
  */
 export function alertWindow(data: AlertsFeed, limit: number): AlertWindow {
   const rows = data.alerts;
-  const complete = alertCounts(data, limit).reasons.length === 0;
+  const { reasons, alertingOff } = alertCounts(data, limit);
+  const complete = reasons.length === 0;
   const times = rows.map((r) => Date.parse(r.timestamp)).filter((t) => !Number.isNaN(t));
   const unreadable = rows.length - times.length;
   const oldest = times.length ? utc(Math.min(...times)) : null;
@@ -123,7 +136,9 @@ export function alertWindow(data: AlertsFeed, limit: number): AlertWindow {
     parts.push(
       complete
         ? 'No alerts: the server read all of its alert logs and found none.'
-        : 'No alerts were returned, but the server did not prove it read all of its alert logs, so this is not a confirmed zero.',
+        : alertingOff
+          ? 'No alerts were returned, but no alert endpoint is configured, so none may have been recorded: this is not a confirmed zero.'
+          : 'No alerts were returned, but the server did not prove it read all of its alert logs, so this is not a confirmed zero.',
     );
   } else if (oldest === null) {
     parts.push(`No timestamp could be read on the ${alerts(rows.length)} returned, so no time range is shown.`);

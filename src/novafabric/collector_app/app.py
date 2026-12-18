@@ -87,7 +87,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, FailFast, Field, ValidationError, field_validator
 
-from novafabric.serve.auth import is_localhost_host, token_matches
+from novafabric.serve.auth import PROXY_HEADERS, is_localhost_host, token_matches
 from novafabric.serve.body_limits import read_body_capped
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 from novafabric.server.schemas import request_body
@@ -102,17 +102,6 @@ DEFAULT_TENANT: Final[str] = "default"
 #: Largest ``POST /capsule`` body read, in bytes; ``413`` past it. The same 16 MiB
 #: bound ``nova serve`` puts on OTLP ingest (``genai_ingest.MAX_OTLP_TRACES_BYTES``).
 MAX_BODY_BYTES: Final[int] = 16 * 1024 * 1024
-
-#: Headers a reverse proxy adds. Their presence means the TCP peer is the proxy, not
-#: the caller, so a loopback peer proves nothing about where the request came from.
-#: Beyond the client-address headers: ``Via`` (Squid, Varnish, RFC 9110 §7.6.3),
-#: ``X-Forwarded-Host``/``-Server`` (Apache ``mod_proxy``), ``X-Forwarded-Proto``/
-#: ``-Port`` (Traefik, Envoy, cloud load balancers). A proxy that adds none of them
-#: (nginx ``proxy_pass`` defaults) is NOT detected -- see the module docstring.
-_PROXY_HEADERS: Final[tuple[str, ...]] = (
-    "forwarded", "x-forwarded-for", "x-real-ip", "via",
-    "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port", "x-forwarded-server",
-)
 
 
 # ---------------------------------------------------------------------------
@@ -262,7 +251,7 @@ def _is_local_request(request: Request) -> bool:
         return False
     if not is_localhost_host(request.headers.get("host")):
         return False
-    return not any(h in request.headers for h in _PROXY_HEADERS)
+    return not any(h in request.headers for h in PROXY_HEADERS)
 
 
 def _make_auth_dependency(

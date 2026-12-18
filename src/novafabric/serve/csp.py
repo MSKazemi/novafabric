@@ -25,10 +25,10 @@ What the policy allows and why:
   would load code with ``importScripts(blob:…)``), so no ``blob:`` worker is needed.
 * ``connect-src``: the page's own origin plus any port on ``127.0.0.1`` and
   ``localhost`` over HTTP(S) and WebSocket (:data:`CONNECT_SOURCES`). The connect
-  screen accepts a server URL other than the page's origin, but every ``nova serve``
-  answers only a loopback ``Host`` (the DNS-rebinding guard), so a loopback server on
-  another port is the only other place the dashboard can reach. Requests to any other
-  host are refused by the browser.
+  screen accepts a server URL other than the page's origin, but a loopback server on
+  another port is the only other place allowed here. Requests to any other host are
+  refused by the browser. A page served under a listed host (ADR-0340) reaches its
+  own server through ``'self'``.
 * ``style-src 'self' 'unsafe-inline'``: Astro inlines small stylesheets as
   ``<style>`` and components set ``style=`` attributes. Styles cannot run script.
 * ``img-src 'self' data: blob:``: the chart PNG export draws an SVG ``blob:`` URL.

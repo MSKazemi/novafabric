@@ -383,12 +383,10 @@ def test_a_value_the_parser_rejects_gives_no_report(
         {"model_calls__jsonl": _jsonl({**CALL, "gen_ai.usage.input_tokens": 10**4000})},
         {"model_calls__jsonl": _jsonl({**CALL, "gen_ai.request.messages": 5})},
         {"model_calls__jsonl": _jsonl({**CALL, "gen_ai.response.choices": 5})},
-        {"replay__yaml": "mode: &a [*a]\n"},
         {"replay__yaml": "mode: !!binary /w==\n"},
         {"replay__yaml": 'mode: "[/]"\n'},
         {"capsule__yaml": _manifest(run_id="[/x]")},
         {"capsule__yaml": _manifest() + "novafabric_version: !!binary /w==\n"},
-        {"capsule__yaml": _manifest(tool_call_count=60) + "mutating_tool_count: &m [*m]\n"},
     ],
 )
 @pytest.mark.parametrize("fmt", ["json", "rich"])
@@ -397,6 +395,22 @@ def test_a_hostile_value_never_raises(tmp_path: Path, files: dict[str, str], fmt
     result = CliRunner().invoke(app, ["assure", str(cap), "--format", fmt])
     assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
     assert result.exit_code in (0, 1)
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        {"replay__yaml": "mode: &a [*a]\n"},
+        {"capsule__yaml": _manifest(tool_call_count=60) + "mutating_tool_count: &m [*m]\n"},
+    ],
+)
+def test_a_recursive_alias_makes_the_file_unusable(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    result = CliRunner().invoke(app, ["assure", str(_capsule(tmp_path, **files))])
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 2
+    assert "YAML document refused" in " ".join(result.output.split())
 
 
 @pytest.mark.parametrize("value", [float("inf"), 10**400])

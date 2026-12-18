@@ -46,7 +46,7 @@ Ten accepted-but-unbuilt ADR slices, all **experimental**, none changing `schema
 | ADR | Slice | Surface | Still open |
 |---|---|---|---|
 | 0070 §1/§5 | Offline RFC 3161 TSA trust chain | `nova verify --tsa-ca-bundle`, `tsa_ca_certs:` | online CRL fetch/cache, PSS signatures |
-| 0150 P3 | Consent receipts, handoffs, acted-on-behalf; `nova consent withdraw` (v0.103.0) | `nova consent record\|withdraw\|show\|verify\|attest\|verify-attestation`, `nova hitl handoff list`, `nova hitl acted-as` | inclusion of the consent attestation in `nova evidence export` bundles (the sidecar `nova consent attest\|verify-attestation` itself shipped in v0.103.0, experimental) |
+| 0150 P3 | Consent receipts, handoffs, acted-on-behalf; `nova consent withdraw` (v0.103.0) | `nova consent record\|withdraw\|show\|verify\|attest\|verify-attestation`, `nova hitl handoff list`, `nova hitl acted-as` | inclusion of the consent attestation in `nova export-evidence` bundles (the sidecar `nova consent attest\|verify-attestation` itself shipped in v0.103.0, experimental) |
 | 0159 NF-280 | CAT-style lifecycle trail | `nova export-cat` | trade lifecycle (needs NF-273 facet) |
 | 0162 P3 | Sim2real, teleop, timing | `nova embodied sim2real\|teleop\|timing` | NF-309 device identity |
 | 0163 P3 | A2A payment chain, agreement, invoice | `nova settlement chain` | bind/show/verify/reconcile/finality CLIs |
@@ -844,7 +844,7 @@ None block v1.0; all are prerequisites for v1.1+ cluster-scale use.
 | **Scale-S3** | ✅ **Shipped v0.36.0** — `CapsuleWatcher` with pluggable `PollingBackend` (default) and `WatchdogBackend` (inotify/FSEvents; `pip install novafabric[watch]`); `nova ingest-capsule` CLI (single / `--all` / `--watch` / background in `nova serve`); `NOVA_WATCHER_BACKEND` + `NOVA_WATCHER_INTERVAL` env vars; `nova serve` delegates startup indexing to `CapsuleWatcher`. | Scale-S1 | `nova ingest-capsule <run_id>` indexes one capsule; background watcher indexes new capsules within 3 s SLA; `WatchdogBackend` SLA test in `tests/test_capsule_watcher.py` |
 | **Scale-S4** | ✅ **Shipped v0.38.0** — `PostgresMerkleLog` (psycopg3); `open_merkle_log()` URI-dispatch factory; `verify_consistency()` with a sampled entry re-hash (the root pass is always full); `[seal-postgres]` extra; CLI `--db` default now honors `NOVAFABRIC_SEAL_DB_PATH` at invocation time. | NovaSeal at > 1M log entries | **Closed — latency criterion withdrawn (ADR-0268, owner decision 2026-10-09).** The original p99 < 200 ms at 1M entries was never met and is no longer a target: `nova seal log verify` keeps recomputing the Merkle root from every stored leaf hash, which is the guarantee, and the cost is documented instead — measured ~1.9 s at 1M entries end to end (CI runner + Postgres 16), 1361 ms of it in-process Python SHA-256. A sub-200 ms path would need a weaker check (sampled leaves against a signed tree head) and is not planned. Backend selection via `NOVAFABRIC_SEAL_DB_PATH=postgresql://...` works as specified. |
 
-See [Storage Architecture](docs/architecture.md#production-storage-stack-polyglot-persistence) and [Dashboard Scale Characteristics](docs/dashboard.md#scale-characteristics-and-known-limits) for the full technical context.
+See [Cluster-scale migration](docs/ops/cluster-scale-migration.md) and [Dashboard Scale Characteristics](docs/dashboard.md#scale-characteristics-and-known-limits) for the full technical context.
 
 ---
 

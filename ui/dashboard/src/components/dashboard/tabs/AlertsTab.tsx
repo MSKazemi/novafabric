@@ -10,7 +10,7 @@ import { refusalText } from '../../../lib/freshness';
 import PollFreshnessIndicator from '../../ui/PollFreshnessIndicator';
 import TriagePanel from '../triage/TriagePanel';
 import { alertTriage } from '../triage/triageModel';
-import { alertCounts, alertWindow } from '../triage/alertCounts';
+import { ALERTING_OFF_REASON, alertCounts, alertWindow, type CountValue } from '../triage/alertCounts';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../lib/investigationContext';
 
 // Operational alerts feed (ADR-0192). Reads /api/alerts/recent — the
@@ -146,7 +146,10 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
   // server's answer proves nothing was left unread, otherwise "at least N".
   const counts = useMemo(() => (data ? alertCounts(data, ALERTS_LIMIT) : null), [data]);
   const windowInfo = useMemo(() => (data ? alertWindow(data, ALERTS_LIMIT) : null), [data]);
-  const shownCaption = counts && !counts.critical.exact ? `of the ${counts.shown} shown` : undefined;
+  const shownCaption = (value: CountValue) => {
+    if (value.text === 'unknown') return 'alerting is off';
+    return value.exact ? undefined : `of the ${counts?.shown ?? 0} shown`;
+  };
 
   return (
     <TabShell
@@ -154,7 +157,7 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
       icon="alerts"
       subtitle="Operational alerts (quota, rate-limit, policy, drift, seal, backup) and their delivery outcomes"
       cli={['nova audit-log export', 'nova events emit']}
-      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192). The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked unverified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
+      help="Read-only feed from the hash-chained audit log + ops.* events. Configure outbound delivery server-side with NOVA_ALERTS_* (Slack/PagerDuty/email/webhook). Alerting is OFF by default (ADR-0192), and while it is off the built-in sources record no alert, so an empty feed is not an all-clear. The feed is a bounded read of the newest log entries: a count is exact only when the server reports it read everything, otherwise it reads “at least N” and says why. Triage (per row, experimental) opens a read-only panel: the run the alert source recorded — or “no run linked” — links to the run, its Events and Integrity views when the alert carries a run id (each missing id is named), a timeline, and copyable next commands; it runs nothing. Its one action, Open incident from this alert, opens the incident form with the claimed run prefilled and marked unverified (needs the operate scope; audited). Acknowledge, silence and assign are not offered here — they belong to your alert receiver. The words next to the pause button say how current the table is (live, paused, update failed, offline); a failed refresh keeps the last good rows and retries with growing delays, but a refusal (HTTP 403) clears them and says access was refused."
       actions={
         <>
           <PollFreshnessIndicator tracker={query.tracker} intervalMs={ALERTS_POLL_MS} subject="Alerts" />
@@ -170,9 +173,10 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
     >
       <div className="space-y-4">
         {data && !data.alerting_configured && (
-          <div className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]">
-            Outbound alerting is not configured — events are recorded locally but not delivered.
-            Set a <code>NOVA_ALERTS_*</code> endpoint to route Slack/PagerDuty/email/webhook.
+          <div data-testid="alerting-off" className="rounded border border-[color-mix(in_oklab,var(--color-status-pending)_35%,transparent)] bg-[var(--color-pending-tint)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]">
+            No alert endpoint is configured on this server. NovaFabric’s built-in sources record no alert
+            without one, not even locally, so an empty feed does not mean nothing failed. Set a{' '}
+            <code>NOVA_ALERTS_*</code> endpoint here and for the commands that should raise alerts.
           </div>
         )}
         {data && query.error && (
@@ -191,18 +195,18 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             <StatTile
               label="recent alerts"
               value={counts.recent.text}
-              caption={counts.recent.exact ? undefined : 'lower bound'}
+              caption={counts.recent.text === 'unknown' ? 'alerting is off' : counts.recent.exact ? undefined : 'lower bound'}
             />
             <StatTile
               label="critical"
               value={counts.critical.text}
-              caption={shownCaption}
+              caption={shownCaption(counts.critical)}
               tone={counts.critical.n ? 'text-[var(--color-status-failure)]' : undefined}
             />
             <StatTile
               label="delivery failures"
               value={counts.failed.text}
-              caption={shownCaption}
+              caption={shownCaption(counts.failed)}
               tone={counts.failed.n ? 'text-[var(--color-status-failure)]' : undefined}
             />
           </div>
@@ -221,8 +225,12 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
             aria-label="Why the counts are lower bounds"
             className="rounded border border-[var(--color-border)] bg-[var(--color-bg-raised)] px-3 py-2 text-[11px] font-mono text-[var(--color-text-muted)]"
           >
-            Counts are lower bounds: {counts.reasons.join('; ')}. Export the audit log
-            (<code>nova audit-log export</code>) for the full history.
+            Counts are lower bounds: {counts.reasons.join('; ')}.
+            {counts.reasons.some((r) => r !== ALERTING_OFF_REASON) && (
+              <>
+                {' '}Export the audit log (<code>nova audit-log export</code>) for the full history.
+              </>
+            )}
           </p>
         )}
         <DataTable
@@ -253,9 +261,9 @@ export default function AlertsTab({ onInvestigate }: AlertsTabProps = {}) {
           )}
           empty={
             <p className="text-[11px] font-mono text-[var(--color-text-faint)] py-4">
-              No operational alerts recorded. Alerts appear here when a quota breach, sustained
-              rate-limiting, policy violation, drift detection, seal-verify failure, or backup failure
-              fires (ADR-0192).
+              {counts?.alertingOff
+                ? 'No alerts in the logs this server reads. With no alert endpoint configured, sources record none.'
+                : 'No operational alerts recorded. Alerts appear here when a quota breach, sustained rate-limiting, policy violation, drift detection, seal-verify failure, or backup failure fires (ADR-0192).'}
             </p>
           }
           footer={

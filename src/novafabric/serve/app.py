@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
@@ -42,6 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, FailFast
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleLinkError,
@@ -67,9 +69,10 @@ from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import aibom_state
+from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
 from novafabric.serve.auth import (
     extract_bearer,
-    is_localhost_host,
+    oidc_configured,
     token_fingerprint,
     token_matches,
 )
@@ -85,14 +88,31 @@ from novafabric.serve.capsule_loader import (
     load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
+    mark_sealed,
 )
+from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
+from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
+from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
+from novafabric.serve.diff_limits import max_diff_depth as resolve_max_diff_depth
+from novafabric.serve.diff_limits import (
+    max_diff_manifest_bytes as resolve_max_diff_manifest_bytes,
+)
+from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
     TicketInvalidError,
 )
 from novafabric.serve.http_cache import conditional_json
-from novafabric.serve.pagination import clamp_limit, decode_keyset, encode_keyset
+from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.pagination import (
+    MAX_PAGE_ITEMS,
+    clamp_limit,
+    decode_keyset,
+    encode_keyset,
+    page_items,
+    page_lists,
+)
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
@@ -352,6 +372,12 @@ class _RunEventBus:
 # world-writable directory, so readers must pair it with
 # _owned_by_current_user() before trusting its contents.
 _DEFAULT_COLLECTOR_HEALTH = "/tmp/novafabric-collector-health.json"  # noqa: S108
+
+
+#: The record lists of a run detail that ``limit``/``offset`` slice (issue #270).
+_RUN_RECORD_LISTS = (
+    "trace", "model_calls", "transport_model_calls", "tool_calls", "lineage", "assets",
+)
 
 
 def _max_file_response_bytes() -> int:
@@ -861,6 +887,13 @@ def create_app(
     topology_enabled: bool = False,
     topology_louvain_resolution: float | None = None,
     extra_routers: Sequence[APIRouter] = (),
+    max_diff_calls: int | None = None,
+    max_diff_bytes: int | None = None,
+    loopback_bind: bool = False,
+    max_diff_values: int | None = None,
+    max_diff_depth: int | None = None,
+    max_diff_manifest_bytes: int | None = None,
+    allowed_hosts: Sequence[str] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -878,6 +911,10 @@ def create_app(
     registration order — that route permanently shadows the real landing page
     the caller is about to mount. Callers that mount static themselves must
     pass ``True`` so the placeholder is never registered.
+
+    ``allowed_hosts`` are the ``Host`` names answered beside the loopback ones
+    (ADR-0340); ``None`` reads ``NOVAFABRIC_SERVE_ALLOWED_HOSTS``. A value that is
+    not one host name or IP address raises ``AllowedHostError``.
 
     ``csp_static_dir`` is the directory whose inline-script hashes the
     Content-Security-Policy allows (issue #278). It defaults to ``static_dir``; a
@@ -1036,6 +1073,8 @@ def create_app(
         # is unchanged (D4): the .serve-token holds `admin`.
         dependencies=[Depends(build_authz_dependency(token))],
     )
+    # Read by the HTTP guard below and by every WebSocket route (TV-5 included).
+    app.state.allowed_hosts = resolve_allowed_hosts(allowed_hosts)
 
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
@@ -1086,12 +1125,16 @@ def create_app(
             detail = "a capsule file is not a regular file (a FIFO, socket or device); refused"
         return JSONResponse(status_code=422, content={"detail": detail})
 
+    @app.exception_handler(YamlLimitError)
+    async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
     # ---------- middleware ----------
 
     @app.middleware("http")
     async def host_header_guard(request: Request, call_next):  # type: ignore[no-untyped-def]
-        # DNS-rebinding defence: only allow localhost hosts.
-        if not is_localhost_host(request.headers.get("host")):
+        # DNS-rebinding defence: only loopback names and listed hosts (ADR-0340).
+        if not is_allowed_host(request.headers.getlist("host"), app.state.allowed_hosts):
             return JSONResponse(
                 status_code=403,
                 content={"error": "host_not_localhost", "host": request.headers.get("host")},
@@ -1128,6 +1171,18 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    # What was set explicitly; the defaults are added per request (ADR-0339). The
+    # caller says whether it binds loopback only; unsaid means shared.
+    diff_configured = (
+        resolve_max_diff_calls(max_diff_calls, shared=False),
+        resolve_max_diff_bytes(max_diff_bytes, shared=False),
+        resolve_max_diff_values(max_diff_values, shared=False),
+        resolve_max_diff_depth(max_diff_depth, shared=False),
+        resolve_max_diff_manifest_bytes(max_diff_manifest_bytes, shared=False),
+    )
+    diff_shared = is_shared_server(
+        loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+    )
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -1644,6 +1699,7 @@ def create_app(
                     # The cache holds no metadata: flag a capture that stopped part
                     # way from its capsule (additive capture_incomplete field).
                     mark_capture_incomplete(page)
+                    mark_sealed(page)
                 else:
                     summaries = list_run_summaries(capsule_dir)
                     if since:
@@ -2043,7 +2099,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": mark_capture_incomplete(page),
+                        "items": mark_sealed(mark_capture_incomplete(page)),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -2203,8 +2259,17 @@ def create_app(
             "outputs": [],
         }
 
-    @app.get("/api/runs/{run_id}", dependencies=[Depends(verify_token)])
-    async def get_run(run_id: str) -> dict[str, Any]:
+    @app.get(
+        "/api/runs/{run_id}",
+        dependencies=[Depends(verify_token)],
+        response_model=dict[str, Any],
+    )
+    async def get_run(
+        request: Request,
+        run_id: str,
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any] | StreamingResponse:
         try:
             cdir = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
@@ -2215,7 +2280,30 @@ def create_app(
                 if degraded is not None:
                     return degraded
             raise
-        return load_full_capsule(cdir)
+        # The manifest is held to what a comparison holds it to (ADR-0339).
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        # Imported whether or not a limit applies: the except clause below names it.
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+            manifest_reader,
+        )
+
+        read_manifest = None
+        if bounds is not None:
+            read_manifest = manifest_reader(ReadLimits(*bounds))
+        try:
+            detail = load_full_capsule(cdir, read_manifest)
+        except ComparisonTooLargeError as exc:
+            message = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_id, file=exc.file
+            )
+            raise HTTPException(status_code=413, detail=message) from exc
+        # Opt-in: without the parameters the response is the whole capsule.
+        if limit is not None or offset:
+            detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
+        # Sent in chunks: a long run's records are tens of megabytes (#270).
+        return await streamed_json_response(detail)
 
     @app.get(
         "/api/runs/{run_id}/file/{filepath:path}",
@@ -2327,11 +2415,45 @@ def create_app(
 
         cdir = _resolve_sealed_capsule(run_id, capsule_dir)
         seal_dir = cdir / ".seal"
-        if not seal_dir.exists():
+        if not os.path.lexists(seal_dir):
+            from novafabric.capsule._unseal import UnsealError, unseal_state
+
+            try:
+                state = unseal_state(cdir)
+            except UnsealError as exc:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": str(exc),
+                    "not_covered_by_seal": None,
+                }
+            if state is None:
+                return {
+                    "sealed": False,
+                    "configured": None,
+                    "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                    "not_covered_by_seal": None,
+                }
+            if state.unexplained or state.event is None:
+                return {
+                    "sealed": False,
+                    "unsealed": True,
+                    "inconsistent": True,
+                    "configured": None,
+                    "unseal": None,
+                    "kept_seals": list(state.unexplained),
+                    "message": f"{state.unexplained_message}. This capsule is not verified.",
+                    "not_covered_by_seal": None,
+                }
             return {
                 "sealed": False,
+                "unsealed": True,
                 "configured": None,
-                "message": "No .seal/ directory — capsule was not sealed with NovaSeal.",
+                "unseal": state.event.model_dump(),
+                "message": (
+                    "The seal was removed on purpose; this capsule is not verified. "
+                    "See unseal-record.json."
+                ),
                 "not_covered_by_seal": None,
             }
 
@@ -3450,21 +3572,41 @@ def create_app(
 
     register_otlp_logs_route(app, capsule_dir=capsule_dir, verify_token=verify_token)
 
-    @app.get("/api/diff", dependencies=[Depends(verify_token)])
+    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
     async def diff_runs(
+        request: Request,
         run_a: str = Query(...),
         run_b: str = Query(...),
-    ) -> dict[str, Any]:
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any] | StreamingResponse:
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
         try:
-            from novafabric.diff._engine import CapsuleFileError, DiffEngine
+            from novafabric.diff._engine import (
+                CapsuleFileError,
+                ComparisonTooLargeError,
+                DiffEngine,
+                ReadLimits,
+                check_read_limits,
+            )
         except (ImportError, ModuleNotFoundError):
             raise HTTPException(status_code=501, detail="diff engine unavailable")
         engine = DiffEngine()
         # Capsule reads + structural diff off the event loop (B4).
         try:
-            report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b)
+            bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+            limits = None if bounds is None else ReadLimits(*bounds)
+            # Refuses an oversize pair before anything is loaded; the engine then
+            # holds the same limits on what it reads, so growth does not pass them.
+            if limits is not None:
+                await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
+            report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
+        except ComparisonTooLargeError as exc:
+            detail = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file
+            )
+            raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
             # fault but input that cannot be compared (ADR-0303 Am. 2).
@@ -3487,7 +3629,29 @@ def create_app(
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
-        return response
+            if limit is not None or offset:
+                # Slices what is sent; every count above is of the whole comparison.
+                sliced = replace(
+                    report,
+                    model_call_pairs=page_items(report.model_call_pairs, offset, limit),
+                    tool_call_pairs=page_items(report.tool_call_pairs, offset, limit),
+                )
+                response["report"] = sliced
+                for stream, pairs in (
+                    ("model_calls", sliced.model_call_pairs),
+                    ("tool_calls", sliced.tool_call_pairs),
+                ):
+                    response["sections"][stream]["pairs"] = pairs
+                response["page"] = {
+                    "offset": offset,
+                    "limit": limit,
+                    "totals": {
+                        "model_calls": len(report.model_call_pairs),
+                        "tool_calls": len(report.tool_call_pairs),
+                    },
+                }
+        # Sent in chunks: a long comparison is tens of megabytes (#270).
+        return await streamed_json_response(response)
 
     # ---------- audit log ----------
 
@@ -4521,10 +4685,49 @@ def create_app(
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
         try:
+            from novafabric.capsule._manifest_write import is_sealed
+            from novafabric.capsule._unseal import has_unfinished_unseal
             from novafabric.capture.secrets import SecretScannerV0
-            from novafabric.cli.redact import _read_proof, _run_id_for_capsule, _write_proof
+            from novafabric.cli.redact import (
+                SEALED_REFUSAL,
+                _read_proof,
+                _run_id_for_capsule,
+                _write_proof,
+            )
         except ImportError as e:
             raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+
+        # A rescan replaces redaction-proof.json (and any file it redacts), which
+        # the seal binds. No override here: unsealing is a deliberate CLI step.
+        if is_sealed(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: capsule is sealed",
+            )
+            raise HTTPException(status_code=409, detail=SEALED_REFUSAL)
+
+        # Digests of the sealed bytes are still in capsule.yaml; only the CLI
+        # finishes that, so nothing is redacted over them here.
+        if has_unfinished_unseal(cdir):
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: an earlier unseal did not finish",
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "an earlier unseal did not finish; run `nova redact` on this "
+                    "capsule to finish it"
+                ),
+            )
 
         # The proof is bound to the capsule's own run id, as `nova redact` does:
         # the URL segment is the directory name, which may have been renamed.
@@ -4603,7 +4806,8 @@ def create_app(
         import json as _json
 
         import jsonschema  # type: ignore[import-untyped]
-        import yaml as _yaml
+
+        from novafabric import _bounded_yaml  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
 
@@ -4632,7 +4836,7 @@ def create_app(
                 if filename.endswith(".json"):
                     data = _json.loads(text)
                 else:
-                    data = _yaml.safe_load(text)
+                    data = _bounded_yaml.safe_load(text)
                 jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
             except jsonschema.ValidationError as exc:
                 errors.append(f"{filename}: {exc.message}")
@@ -5095,19 +5299,17 @@ def create_app(
         """
         from novafabric.server import rbac_store
 
-        oidc_configured = bool(
-            os.environ.get("NOVA_OIDC_ISSUER") or os.environ.get("NOVA_OIDC_CLIENT_ID")
-        )
+        oidc = oidc_configured()
         assignments = rbac_store.list_assignments()
         enriched = [
-            {**row, "effective_now": not oidc_configured} for row in assignments
+            {**row, "effective_now": not oidc} for row in assignments
         ]
         return {
-            "server_mode": oidc_configured,
+            "server_mode": oidc,
             "roles": enriched,
             "message": (
                 ""
-                if oidc_configured
+                if oidc
                 else (
                     "Role management requires server mode with OIDC configured"
                     " (NOVA_OIDC_ISSUER, NOVA_OIDC_CLIENT_ID) for assignments to"
@@ -5418,8 +5620,12 @@ def create_app(
         )
         import yaml as _yaml
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
         try:
-            manifest: Any = _yaml.safe_load(manifest_text or "")
+            manifest: Any = _bounded_yaml.safe_load(manifest_text or "")
+        except _bounded_yaml.YamlLimitError:
+            raise
         except (_yaml.YAMLError, ValueError, RecursionError):  # ValueError: bad date
             manifest = None
         if not isinstance(manifest, dict):
@@ -9621,8 +9827,8 @@ def create_app(
     @app.get("/api/governance/vocabularies", dependencies=[Depends(verify_token)])
     async def governance_vocabularies_endpoint() -> dict[str, Any]:
         """List vocabulary versions — nova classify list-vocabularies."""
-        import yaml as _yaml  # noqa: PLC0415
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
         from novafabric.governance.classifier import (  # noqa: PLC0415
             _DEFAULT_VOCAB_DIR,
         )
@@ -9634,7 +9840,7 @@ def create_app(
                     continue
                 for vocab_file in sorted(framework_dir.glob("*.yaml")):
                     try:
-                        meta = _yaml.safe_load(vocab_file.read_text())
+                        meta = _bounded_yaml.safe_load(vocab_file.read_text())
                         version = meta.get("version", "?")
                         reference = meta.get("reference", meta.get("regulation", ""))
                     except Exception:  # noqa: BLE001
@@ -10037,9 +10243,10 @@ def create_app(
                     continue
                 run_id = cap_dir.name
                 try:
-                    import yaml as _yaml
 
-                    manifest = _yaml.safe_load(
+                    from novafabric import _bounded_yaml  # noqa: PLC0415
+
+                    manifest = _bounded_yaml.safe_load(
                         read_capsule_text(cap_dir, "capsule.yaml", operation="nova serve")
                     )
                     status = "success" if manifest.get("exit_code", 1) == 0 else "failed"
@@ -10187,7 +10394,7 @@ def create_app(
             # WebSocket scope bypasses the HTTP host-guard middleware and the
             # verify_token HTTP dependency, so enforce both inline before accept:
             # token auth + the DNS-rebinding localhost host check.
-            if not is_localhost_host(websocket.headers.get("host")):
+            if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
                 await websocket.close(code=4403)
                 return
             ws_token = websocket.query_params.get("token")
@@ -10684,7 +10891,13 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="reading an incident")}
 
-    @app.post("/api/incidents/{incident_id}/transition")
+    @app.post(
+        "/api/incidents/{incident_id}/transition",
+        responses={
+            404: {"description": "No incident has this id."},
+            409: {"description": "The incident moved, or the move is not allowed from its state."},
+        },
+    )
     async def api_incidents_transition(
         incident_id: str,
         body: dict[str, Any] = Body(...),
@@ -10708,18 +10921,31 @@ def create_app(
             )
             raise HTTPException(status_code=422, detail=f"invalid status {to_status!r}")
         args = {"incident_id": incident_id, "to_status": target.value}
+        expected: IncidentStatus | None = None
+        if body.get("from_status") is not None:
+            try:
+                expected = IncidentStatus(str(body["from_status"]).lower())
+            except ValueError:
+                _audit_incident(
+                    action="incident_transition", args=args, actor_fp=actor_fp,
+                    incident_id=incident_id, error="invalid from_status",
+                )
+                raise HTTPException(status_code=422, detail="invalid from_status")
         try:
             with IncidentStore() as store:
-                inc = store.get(incident_id)
-                from_status = inc.status.value
-                updated = store.save(inc.transitioned(target))
+                updated = store.transition(
+                    incident_id, target, expected=expected, actor=actor_fp
+                )
         except (IncidentNotFoundError, IncidentTransitionError) as exc:
-            # NovaFabric's own messages: an unknown id or a refused transition.
+            # A refusal, in NovaFabric's own words: an unknown id (404), or a move the
+            # incident's current state does not allow (409).
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
                 incident_id=incident_id, error=str(exc),
             )
-            return {"ok": False, "error": str(exc)}
+            if isinstance(exc, IncidentNotFoundError):
+                raise HTTPException(status_code=404, detail="no such incident")
+            raise HTTPException(status_code=409, detail=str(exc))
         except Exception as exc:  # noqa: BLE001
             _audit_incident(
                 action="incident_transition", args=args, actor_fp=actor_fp,
@@ -10734,7 +10960,7 @@ def create_app(
             args=args,
             actor_fp=actor_fp,
             incident_id=incident_id,
-            prior={"status": from_status},
+            prior={"status": updated.history[-1].from_value},
             current={"status": updated.status.value},
         )
         return {"ok": True, "incident": _incident_view(updated)}

@@ -11,6 +11,10 @@ name: pip-audit
 #   - Exceptions go through .pip-audit-waivers.toml (id, justification,
 #     expiry); an EXPIRED waiver fails the job by construction.
 #
+# Every pull request to main reports this check, so that it can be required. It
+# audits only when the pull request changes a dependency manifest or lockfile (or
+# the audit itself); see scripts/audit_scope.py. Every other run always audits.
+#
 # This extends — does not replace — Scorecard (posture) and CodeQL (our own
 # code): pip-audit scans what we consume.
 on:
@@ -19,10 +23,9 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # Weekly re-audit — newly published advisories must surface even when
-    # the lockfile has not changed. Tuesdays 06:30 UTC (Scorecard runs
-    # Mondays at the same time).
-    - cron: "30 6 * * 2"
+    # Daily re-audit — newly published advisories must surface even when
+    # the lockfile has not changed. 06:30 UTC.
+    - cron: "30 6 * * *"
   # Allow a manual run from the Actions tab (e.g. to confirm a waiver).
   workflow_dispatch:
 
@@ -51,21 +54,33 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 1
+          fetch-depth: 2  # the pull request's merge commit and both of its parents
           persist-credentials: false
 
+      - name: Decide whether this change needs an audit
+        # On a pull request, only a change to a dependency manifest, a lockfile or the audit
+        # itself is audited; every other event always is. Fails when the changed files cannot
+        # be listed. Every later step runs unless this says `false` (RFC-0002 D1).
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: python3 scripts/audit_scope.py --ecosystem python --event "$EVENT_NAME"
+
       - name: Install uv
+        if: steps.scope.outputs.audit != 'false'
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.13.15"  # keep equal to the uv stage in deploy/docker/Dockerfile
           enable-cache: true
 
       - name: Set up Python (matches requires-python in pyproject.toml)
+        if: steps.scope.outputs.audit != 'false'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
 
       - name: Export the locked dependency set
+        if: steps.scope.outputs.audit != 'false'
         # --all-extras: audit the full resolved environment (dev group
         # included by default), not just top-level pins (ADR-0186).
         # --no-emit-project: skip novafabric itself — it is what we ship,
@@ -77,6 +92,7 @@ jobs:
         run: uv export --frozen --all-extras --no-emit-project --no-hashes -o requirements-audit.txt
 
       - name: Run pip-audit against the locked set
+        if: steps.scope.outputs.audit != 'false'
         # --no-deps: the export is already a complete pinned closure, so no
         # resolution (and no package installation) is needed.
         # pip-audit exits non-zero when it finds anything; the severity +
@@ -92,6 +108,7 @@ jobs:
           test -s pip-audit-report.json
 
       - name: Severity + waiver gate
+        if: steps.scope.outputs.audit != 'false'
         # Blocks on HIGH/CRITICAL (or undeterminable severity); an expired
         # or malformed waiver in .pip-audit-waivers.toml also fails here.
         run: |
@@ -109,7 +126,7 @@ jobs:
         # !cancelled(): run even when the root gate above failed, so a run with
         # a blocking root finding still reports the example lock's verdict. The
         # job still fails if either gate fails (a failed step fails the job).
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
         # --no-emit-package novafabric: the example takes novafabric from the
         # working tree as an editable path dependency (`-e ../../`), which
         # pip-audit cannot look up; its dependencies are still exported.
@@ -119,7 +136,7 @@ jobs:
           -o requirements-audit-example-plugin.txt
 
       - name: Run pip-audit against the example plugin's locked set
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
         run: |
           uvx --from "pip-audit==2.10.1" pip-audit -r requirements-audit-example-plugin.txt --no-deps \
             --format json --output pip-audit-report-example-plugin.json \
@@ -127,7 +144,7 @@ jobs:
           test -s pip-audit-report-example-plugin.json
 
       - name: Severity + waiver gate (example plugin)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
         run: |
           python3 scripts/pip_audit_gate.py \
             --report pip-audit-report-example-plugin.json \
@@ -135,7 +152,7 @@ jobs:
 
       # The CI-only MCP SDK 2.x client (#244) has its own hash-locked list.
       - name: Run pip-audit against the CI MCP client's locked set
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
         run: |
           uvx --from "pip-audit==2.10.1" pip-audit -r .github/tools/mcp-client/requirements.txt \
             --disable-pip --format json --output pip-audit-report-mcp-client.json \
@@ -143,14 +160,14 @@ jobs:
           test -s pip-audit-report-mcp-client.json
 
       - name: Severity + waiver gate (CI MCP client)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.scope.outputs.audit != 'false' }}
         run: |
           python3 scripts/pip_audit_gate.py \
             --report pip-audit-report-mcp-client.json \
             --waivers .pip-audit-waivers.toml
 
       - name: Upload audit report
-        if: always()
+        if: ${{ always() && steps.scope.outputs.audit != 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pip-audit-${{ github.sha }}

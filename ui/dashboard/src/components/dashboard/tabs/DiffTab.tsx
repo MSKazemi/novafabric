@@ -10,14 +10,13 @@ import {
   buildAlignedComparison,
   comparisonVerdict,
   describeDivergence,
-  slimDiffResponse,
   type ComparisonVerdictKind,
 } from '../../diff/alignedComparison';
 import { ErrorBox } from '../helpers';
 import { runLabel, shortTs } from '../../../lib/runUtils';
 import { SuggestInput } from '../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { useDiffPairUrl } from '../../../lib/diffUrlState';
+import { forgetDiffPair, recallDiffPair, rememberDiffPair, useDiffPairUrl } from '../../../lib/diffUrlState';
 import { refusalText } from '../../../lib/freshness';
 import { classifyRunLookupError } from '../../../lib/investigationContext';
 
@@ -156,8 +155,6 @@ export function adaptDiffReport(raw: unknown): DiffReport {
   };
 }
 
-const DIFF_SESSION_KEY = 'nova_diff_last';
-
 interface MultiDiffResult {
   runId: string;
   report: DiffReport | null;
@@ -166,7 +163,6 @@ interface MultiDiffResult {
   error: string | null;
   busy: boolean;
   expanded: boolean;
-  capsule: FullCapsule | null;
 }
 
 // ---- component ----
@@ -208,73 +204,62 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const [autoRun, setAutoRun] = useState(false);
   const didAutoRunRef = useRef(false);
   const [multiResults, setMultiResults] = useState<MultiDiffResult[] | null>(null);
+  // The baseline the N-run cards were computed against; the A field may change after.
+  const [multiBaseline, setMultiBaseline] = useState('');
   // The raw `/api/diff` response, for the aligned A/B view (issue #270). It is shown
   // only beside `report`, so every place that clears `report` hides it too.
   const [rawDiff, setRawDiff] = useState<unknown>(null);
 
+  // Back on this tab: run the last comparison again. Only its two ids were kept,
+  // so what is shown is what the server answers now.
   useEffect(() => {
+    const stored = recallDiffPair();
     // A pair already in the URL wins over the last session's pair.
-    if (initialIds?.length || pairRef.current.a || pairRef.current.b) return;
-    try {
-      const raw = sessionStorage.getItem(DIFF_SESSION_KEY);
-      if (!raw) return;
-      const stored = JSON.parse(raw) as { fromId: string; toId: string; result: DiffReport; capsuleA: FullCapsule | null; capsuleB: FullCapsule | null; raw?: unknown };
-      if (stored.fromId) setA(stored.fromId);
-      if (stored.toId) setB(stored.toId);
-      if (stored.result) { setReport(stored.result); setShownPair({ a: stored.fromId, b: stored.toId }); }
-      if (stored.capsuleA) setCapsuleA(stored.capsuleA);
-      if (stored.capsuleB) setCapsuleB(stored.capsuleB);
-      if (stored.raw) setRawDiff(stored.raw);
-    } catch { /* ignore */ }
+    if (!stored || initialIds?.length || pairRef.current.a || pairRef.current.b) return;
+    setA(stored.a);
+    setB(stored.b);
+    setAutoRun(true);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const runDiff = useCallback(async (runA: string, runB: string) => {
+  // `held` are records already on screen (a swap would read them again otherwise).
+  const runDiff = useCallback(async (runA: string, runB: string, held: Record<string, FullCapsule | null> = {}) => {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
     setRawDiff(null);
     try {
-      const [r, ca, cb] = await Promise.all([
-        api.diff(runA, runB),
-        api.getRun(runA).catch(() => null),
-        api.getRun(runB).catch(() => null),
-      ]);
+      const r = await api.diff(runA, runB);
+      // Each run's records can be tens of megabytes (#270): asked for only once
+      // the comparison is answered (a refused one needs none), one run at a
+      // time, once per run.
+      const records = async (id: string) => held[id] ?? await api.getRun(id).catch(() => null);
+      const ca = await records(runA);
+      const cb = runB === runA ? ca : await records(runB);
       const adapted = adaptDiffReport(r);
       setReport(adapted);
       setShownPair({ a: runA, b: runB });
       setRawDiff(r);
       if (ca) setCapsuleA(ca);
       if (cb) setCapsuleB(cb);
-      const saved = { fromId: runA, toId: runB, result: adapted, capsuleA: ca ?? null, capsuleB: cb ?? null };
-      try {
-        // Only what the aligned view reads (issue #270), not a second full copy.
-        sessionStorage.setItem(DIFF_SESSION_KEY, JSON.stringify({ ...saved, raw: slimDiffResponse(r) }));
-      } catch {
-        // Over quota (QuotaExceededError): still keep the main diff; the aligned
-        // view then reappears after the next Diff instead of on restore.
-        try { sessionStorage.setItem(DIFF_SESSION_KEY, JSON.stringify(saved)); } catch {
-          // Never leave the previous pair's entry to be restored as this one.
-          try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
-        }
-      }
+      rememberDiffPair({ a: runA, b: runB });
     } catch (e) {
       // The report, aligned view and capsules were cleared above, so a refusal or a
       // missing run is shown alone, never next to a diff or a verdict.
       setError(diffFailureMessage(e, 'both runs'));
+      forgetDiffPair();
     } finally { setBusy(false); }
   }, []);
 
   const runMultiDiff = useCallback(async (baseline: string, comparisons: string[]) => {
+    setMultiBaseline(baseline);
     setMultiResults(comparisons.map(id => ({
-      runId: id, report: null, raw: null, error: null, busy: true, expanded: true, capsule: null,
+      runId: id, report: null, raw: null, error: null, busy: true, expanded: true,
     })));
     const settled = await Promise.allSettled(
       comparisons.map(async (cId) => {
-        const [r, cap] = await Promise.all([
-          api.diff(baseline, cId),
-          api.getRun(cId).catch(() => null),
-        ]);
-        return { report: adaptDiffReport(r), raw: r as unknown, capsule: cap };
+        // The cards show no run records, so none are asked for.
+        const r = await api.diff(baseline, cId);
+        return { report: adaptDiffReport(r), raw: r as unknown };
       })
     );
     setMultiResults(prev => {
@@ -282,7 +267,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       return prev.map((item, i) => {
         const res = settled[i];
         if (res.status === 'fulfilled') {
-          return { ...item, busy: false, report: res.value.report, raw: res.value.raw, capsule: res.value.capsule };
+          return { ...item, busy: false, report: res.value.report, raw: res.value.raw };
         }
         return { ...item, busy: false, error: diffFailureMessage(res.reason, 'both runs') };
       });
@@ -346,12 +331,12 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     setBoth(nextA, nextB);
     setError(null);
     if (report && nextA && nextB) {
-      runDiff(nextA, nextB);
+      runDiff(nextA, nextB, { [a]: capsuleA, [b]: capsuleB });
       return;
     }
     setReport(null);
-    try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
-  }, [a, b, report, runDiff, setBoth]);
+    forgetDiffPair();
+  }, [a, b, report, capsuleA, capsuleB, runDiff, setBoth]);
 
   // Back/Forward (or any URL change) to a different pair drops the report of the old one.
   useEffect(() => {
@@ -362,7 +347,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     setCapsuleA(null);
     setCapsuleB(null);
     setError(null);
-    try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
+    forgetDiffPair();
   }, [a, b, report, shownPair]);
 
   const pairs = runs ? suggestPairs(runs) : [];
@@ -385,7 +370,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
                 N-run comparison — {multiResults.length + 1} runs
               </p>
               <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
-                Baseline: <code className="text-[var(--color-accent)]">{a.slice(0, 16)}…</code>
+                Baseline: <code className="text-[var(--color-accent)]">{multiBaseline.slice(0, 16)}…</code>
                 {' · '}{multiResults.length} run{multiResults.length !== 1 ? 's' : ''} compared against it
               </p>
             </div>
@@ -400,7 +385,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
           {multiResults.map((m, idx) => (
             <MultiDiffCard
               key={m.runId}
-              baseline={a}
+              baseline={multiBaseline}
               result={m}
               onToggle={() => setMultiResults(prev => prev?.map((x, i) => i === idx ? { ...x, expanded: !x.expanded } : x) ?? null)}
             />
@@ -412,7 +397,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
         <SuggestInput
           aria-label="Run A"
           value={a}
-          onChange={v => { setA(v); setReport(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
+          onChange={v => { setA(v); setReport(null); forgetDiffPair(); }}
           suggestions={runs?.map(r => r.run_id) ?? []}
           placeholder="run_a"
           className={`${FIELD_EDGE} w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
@@ -421,7 +406,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
         <SuggestInput
           aria-label="Run B"
           value={b}
-          onChange={v => { setB(v); setReport(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
+          onChange={v => { setB(v); setReport(null); forgetDiffPair(); }}
           suggestions={runs?.map(r => r.run_id) ?? []}
           placeholder="run_b"
           className={`${FIELD_EDGE} w-full rounded-md bg-[var(--color-bg)] px-3 py-2 font-mono text-sm focus:outline-none`}
@@ -456,7 +441,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
               const quiet = selected ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-text-faint)]';
               return (
               <button key={i} type="button"
-                onClick={() => { setBoth(ra.run_id, rb.run_id); setReport(null); setError(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
+                onClick={() => { setBoth(ra.run_id, rb.run_id); setReport(null); setError(null); forgetDiffPair(); }}
                 className={clsx(
                   'w-full text-left flex items-center gap-2 px-3 py-2 rounded border text-xs font-mono transition-colors',
                   selected
@@ -495,9 +480,9 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
                 <ExitDot exitCode={r.exit_code} />
                 <span className="flex-1 truncate text-[var(--color-text-muted)]" title={r.run_id}>{runLabel(r)}</span>
                 <span className="text-[var(--color-text-faint)] text-[10px] shrink-0">{shortTs(r.created_at)}</span>
-                <button type="button" onClick={() => { setA(r.run_id); setReport(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
+                <button type="button" onClick={() => { setA(r.run_id); setReport(null); forgetDiffPair(); }}
                   className={clsx('px-1.5 py-0.5 rounded text-[10px] border transition-colors shrink-0', a === r.run_id ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]')}>A</button>
-                <button type="button" onClick={() => { setB(r.run_id); setReport(null); sessionStorage.removeItem(DIFF_SESSION_KEY); }}
+                <button type="button" onClick={() => { setB(r.run_id); setReport(null); forgetDiffPair(); }}
                   className={clsx('px-1.5 py-0.5 rounded text-[10px] border transition-colors shrink-0', b === r.run_id ? 'border-[var(--color-accent)] bg-[var(--color-accent)] text-[var(--color-accent-fg)]' : 'border-[var(--color-border)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]')}>B</button>
               </div>
             ))}
@@ -519,7 +504,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       )}
 
       {/* Trace diff graph — appears after a successful diff */}
-      {capsuleA && capsuleB && (
+      {report && shownPair && capsuleA && capsuleB && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] overflow-hidden">
           <button
             onClick={() => setTraceExpanded(e => !e)}
@@ -532,8 +517,8 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
             <div className="px-5 pb-5 border-t border-[var(--color-border)]">
               <div className="pt-4">
                 <TraceDiffGraph
-                  runAId={a}
-                  runBId={b}
+                  runAId={shownPair.a}
+                  runBId={shownPair.b}
                   traceA={capsuleA.trace}
                   traceB={capsuleB.trace}
                   modelCallsA={capsuleA.model_calls}

@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
 from pydantic import BaseModel, FailFast, Field
 from starlette.concurrency import run_in_threadpool
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_capsule_member_or_none,
@@ -428,7 +429,7 @@ def _unpack_and_publish(
                 zf, ingest.manifest_member(names), limits
             )
             try:
-                manifest = yaml.safe_load(manifest_bytes)
+                manifest = _bounded_yaml.safe_load(manifest_bytes)
             except (yaml.YAMLError, ValueError, RecursionError) as exc:
                 raise BadRequestError(f"capsule.yaml is invalid YAML: {exc}")
             if not isinstance(manifest, dict):
@@ -1028,7 +1029,7 @@ def _load_manifest(cdir: Path) -> dict[str, Any]:
         ) from exc
     if text is None:
         raise NotFoundError(f"capsule.yaml not found in {cdir}")
-    raw = yaml.safe_load(text)
+    raw = _bounded_yaml.safe_load(text)
     return dict(raw) if raw else {}
 
 
@@ -1058,7 +1059,7 @@ def _collect_summaries(capsule_dir: Path) -> list[dict[str, Any]]:
             capsule_text = (
                 read_capsule_member_or_none(yaml_path, operation="nova server") or ""
             )
-            manifest = yaml.safe_load(capsule_text) or {}
+            manifest = _bounded_yaml.safe_load(capsule_text) or {}
             summaries.append(_capsule_summary(manifest))
         except Exception:  # noqa: BLE001
             pass

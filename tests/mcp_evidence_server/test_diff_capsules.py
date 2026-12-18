@@ -259,13 +259,14 @@ def test_mapping_order_and_non_string_keys_do_not_break_the_comparison(runs: Pat
     assert "usage_totals" in scope.diff_capsules("a", "c")["fields"]["different"]
 
 
-def test_a_self_referencing_alias_is_not_compared_and_does_not_crash(runs: Path) -> None:
+def test_a_self_referencing_alias_makes_the_capsule_unreadable(runs: Path) -> None:
     for name in ("a", "b"):
         (runs / name).mkdir()
         (runs / name / "capsule.yaml").write_text("run_id: r\nusage_totals: &x [*x]\n")
-    fields = EvidenceScope.from_paths([runs]).diff_capsules("a", "b")["fields"]
-    assert fields["not_compared"] == ["usage_totals"]
-    assert "usage_totals" not in fields["same"] and "usage_totals" not in fields["different"]
+    with pytest.raises(EvidenceToolError) as info:
+        EvidenceScope.from_paths([runs]).diff_capsules("a", "b")
+    assert info.value.code == "capsule_unreadable"
+    assert "YAML document refused" in info.value.message
 
 
 @pytest.mark.parametrize("capsule_b", ["missing", "r"])

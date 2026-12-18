@@ -11,6 +11,8 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from novafabric._bounded_yaml import YamlLimitError
+
 
 def error_response(
     status_code: int,
@@ -148,6 +150,10 @@ async def forbidden_error_handler(request: Request, exc: ForbiddenError) -> JSON
     return error_response(403, exc.code, str(exc))
 
 
+async def yaml_limit_handler(request: Request, exc: YamlLimitError) -> JSONResponse:
+    return error_response(422, "yaml_document_refused", str(exc))
+
+
 def register_handlers(app: Any) -> None:
     """Attach all custom exception handlers to a FastAPI app instance."""
     app.add_exception_handler(NotFoundError, not_found_handler)
@@ -157,3 +163,4 @@ def register_handlers(app: Any) -> None:
     app.add_exception_handler(PreconditionFailedError, precondition_failed_handler)
     app.add_exception_handler(BadRequestError, bad_request_handler)
     app.add_exception_handler(ForbiddenError, forbidden_error_handler)
+    app.add_exception_handler(YamlLimitError, yaml_limit_handler)

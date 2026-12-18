@@ -29,8 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
 from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_FILE,
@@ -445,5 +444,5 @@ class NIS2Exporter:
         text = read_required_capsule_member(
             capsule_dir / "capsule.yaml", operation="compliance export"
         )
-        data = yaml.safe_load(text) if text is not None else None
+        data = _bounded_yaml.safe_load(text) if text is not None else None
         return data if isinstance(data, dict) else {}

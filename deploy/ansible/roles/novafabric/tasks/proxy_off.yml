@@ -1,0 +1,35 @@
+---
+# Used when the proxy is off, when publishing it fails, and by uninstall.yml. It acts only
+# while this role's site exists, so an nginx you use later for something else is left alone.
+
+- name: Look for the NovaFabric nginx site
+  ansible.builtin.stat:
+    path: "{{ novafabric_proxy_conf_path }}"
+  register: novafabric_proxy_site
+
+- name: Look for the record that this role installed nginx
+  ansible.builtin.stat:
+    path: "{{ novafabric_proxy_marker_path }}"
+  register: novafabric_proxy_mark
+
+- name: Look for the nginx binary
+  ansible.builtin.stat:
+    path: "{{ novafabric_proxy_nginx_bin }}"
+  register: novafabric_proxy_binary
+
+# Before the site is removed: if stopping fails, the next run tries again.
+- name: Stop and disable the nginx this role installed
+  ansible.builtin.systemd_service:
+    name: nginx.service
+    state: stopped
+    enabled: false
+  when:
+    - novafabric_proxy_site.stat.exists
+    - novafabric_proxy_mark.stat.exists
+    - novafabric_proxy_binary.stat.exists
+
+- name: Remove the NovaFabric nginx site
+  ansible.builtin.file:
+    path: "{{ novafabric_proxy_conf_path }}"
+    state: absent
+  notify: Reload nginx

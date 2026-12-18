@@ -653,6 +653,19 @@ class ReportSourceUnreadableError(HTTPException):
         super().__init__(status_code=503, detail=f"{source} unreadable: {ref_text}")
 
 
+ALERTING_OFF_NOTE = (
+    "No alert endpoint (NOVA_ALERTS_*) is configured on this server. Built-in sources "
+    "record no alert without one, so an empty or short digest does not mean nothing failed."
+)
+
+
+def alert_digest_notes() -> list[str]:
+    """What a reader of the alert digest must know before trusting its row count."""
+    from novafabric.events.alerts import load_alerts_config_from_env
+
+    return [] if load_alerts_config_from_env().enabled else [ALERTING_OFF_NOTE]
+
+
 def report_alert_digest(
     from_ts: str | None = None,
     to_ts: str | None = None,

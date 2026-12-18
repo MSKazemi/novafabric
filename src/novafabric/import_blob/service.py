@@ -39,6 +39,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Literal
 
+from novafabric import _bounded_yaml
 from novafabric._paths import default_capsule_dir, nova_home
 from novafabric._safe_path import (
     PathEscapeError,
@@ -219,7 +220,9 @@ def _staged_parent_run_id(staged_dir: Path) -> str | None:
     import yaml  # noqa: PLC0415
 
     try:
-        meta = yaml.safe_load((staged_dir / "capsule.yaml").read_text(encoding="utf-8"))
+        meta = _bounded_yaml.safe_load((staged_dir / "capsule.yaml").read_text(encoding="utf-8"))
+    except _bounded_yaml.YamlLimitError:
+        raise
     except (OSError, ValueError, RecursionError, yaml.YAMLError):
         return None
     if not isinstance(meta, dict):
@@ -573,7 +576,13 @@ def import_batch(
                         record.detail = str(exc)
                         shutil.rmtree(staged_dir, ignore_errors=True)
                         continue
-                    parent_of[capsule_id] = _staged_parent_run_id(staged_dir)
+                    try:
+                        parent_of[capsule_id] = _staged_parent_run_id(staged_dir)
+                    except _bounded_yaml.YamlLimitError as exc:
+                        # Imported byte for byte like any unreadable manifest;
+                        # the receipt says that readers will refuse it.
+                        parent_of[capsule_id] = None
+                        record.detail = f"capsule.yaml: {exc}"
                     staged.append(capsule_id)
 
                 # Atomic renames, parents before children (spec §Edge cases).

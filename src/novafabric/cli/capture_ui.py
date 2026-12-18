@@ -33,6 +33,7 @@ import typer
 import yaml
 from rich.console import Console
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.capture.ui import KEYSTROKE_RESIDUAL_RISK
 from novafabric.cli._markup import safe
@@ -67,7 +68,7 @@ def _capsule_manifest(capsule: Path) -> dict[str, Any]:
         err_console.print(f"[red]capsule.yaml not found in[/red] {safe(capsule)}")
         raise typer.Exit(2)
     try:
-        data = yaml.safe_load(capsule_text)
+        data = _bounded_yaml.safe_load(capsule_text)
     except (OSError, yaml.YAMLError) as exc:
         err_console.print(f"[red]Could not read capsule.yaml:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc

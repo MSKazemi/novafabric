@@ -10,9 +10,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 from novafabric import __version__ as NF_VERSION
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     CapsuleSpecialFileError,
@@ -626,7 +625,7 @@ class EvidenceBundleBuilder:
         capsule_dir = capsule_dir or self._capsule_dir
         capsule_hash = _capsule_hash(capsule_dir)
 
-        manifest_yaml = yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml"))
+        manifest_yaml = _bounded_yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml"))
         run_id = manifest_yaml["run_id"]
 
         proof = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
@@ -763,7 +762,7 @@ class EvidenceBundleBuilder:
         signatures: list[dict[str, Any]],
     ) -> dict[str, Any]:
         copy = staging / "run-capsule"
-        manifest_yaml = yaml.safe_load(_capsule_text(copy, "capsule.yaml"))
+        manifest_yaml = _bounded_yaml.safe_load(_capsule_text(copy, "capsule.yaml"))
         run_id = manifest_yaml["run_id"]
         capsule_hash = _capsule_hash(copy)
 
@@ -883,7 +882,7 @@ def _set_member_run_ids(capsule_dirs: Sequence[Path]) -> list[str]:
     """
     run_ids: list[str] = []
     for capsule_dir in capsule_dirs:
-        raw = yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml")).get("run_id")
+        raw = _bounded_yaml.safe_load(_capsule_text(capsule_dir, "capsule.yaml")).get("run_id")
         try:
             run_id = require_path_segment(str(raw) if raw is not None else "", "run_id")
         except UnsafePathSegmentError as exc:
