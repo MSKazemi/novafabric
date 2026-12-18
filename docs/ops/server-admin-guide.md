@@ -221,7 +221,7 @@ run more than one organization unless you pass
 
 **Status: experimental** — shipped by
 [ADR-0206](../decisions.md). The normative contract is
-specified in the maintainers' private `design/` tree and is not published.
+specified in the maintainers' internal design notes and is not published.
 
 **Ingest indexing failures (experimental):** after a capsule ZIP has been
 published, metadata registration and the runs-cache update are best-effort.
