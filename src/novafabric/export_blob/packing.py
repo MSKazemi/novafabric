@@ -35,7 +35,7 @@ from pathlib import Path
 
 import yaml
 
-from novafabric import _capsule_fs
+from novafabric import _bounded_yaml, _capsule_fs
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     read_capsule_file,
@@ -66,7 +66,7 @@ def capsule_identifier(capsule_dir: Path) -> str:
     )
     if capsule_text is not None:
         try:
-            meta = yaml.safe_load(capsule_text)
+            meta = _bounded_yaml.safe_load(capsule_text)
         except yaml.YAMLError:
             meta = None
         if isinstance(meta, dict) and meta.get("run_id"):

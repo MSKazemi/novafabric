@@ -34,8 +34,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from _docker_image import container_start_failed
-from deploy._oci_registry import DockerCommandError, _run_registry
+from _docker_image import DockerCommandError, container_start_failed
+from deploy._oci_registry import _run_registry
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "release_image.py"
 INDEX = "application/vnd.oci.image.index.v1+json"

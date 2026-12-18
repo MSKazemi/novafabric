@@ -15,6 +15,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._paths import default_replays_dir
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
@@ -211,7 +212,7 @@ def _load_capsule(capsule_dir: Path) -> dict[str, Any]:
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova replay")
     if text is None:
         raise ValueError(f"capsule.yaml not found in {capsule_dir}")
-    return yaml.safe_load(text) or {}
+    return _bounded_yaml.safe_load(text) or {}
 
 
 def _load_replay_policy(capsule_dir: Path) -> dict[str, Any]:
@@ -219,7 +220,7 @@ def _load_replay_policy(capsule_dir: Path) -> dict[str, Any]:
     text = read_required_capsule_member(capsule_dir / "replay.yaml", operation="nova replay")
     if text is None:
         return {"schema_version": "0.1.0"}
-    return yaml.safe_load(text) or {}
+    return _bounded_yaml.safe_load(text) or {}
 
 
 def _load_env_lock(capsule_dir: Path) -> Any:
@@ -232,7 +233,9 @@ def _load_env_lock(capsule_dir: Path) -> Any:
     if text is None:
         return {}
     try:
-        value = yaml.safe_load(text)
+        value = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError:
+        raise
     except (yaml.YAMLError, ValueError):
         return text
     return {} if value is None else value

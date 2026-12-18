@@ -290,10 +290,16 @@ gcloud compute ssh --zone <zone> --tunnel-through-iap novafabric -- -L 4321:loca
 The dashboard listens on `127.0.0.1:4321`. To serve other users, terminate TLS
 in a reverse proxy on the VM (the examples in
 `/etc/novafabric/reverse-proxy/` point at port 7433; change it to 4321) and
-only then name `client_cidrs`. That dashboard runs in a container and binds
-`0.0.0.0` inside it, so its [comparison limits](../api-reference.md#long-runs-paging-and-the-comparison-limits) are on
+only then name `client_cidrs`. The examples pass the public `Host` header on,
+and the dashboard answers only loopback names until you
+[list that host](../cli-reference.md#allowed-hosts) (**experimental**): put
+`NOVAFABRIC_SERVE_ALLOWED_HOSTS=<public name>` in the bundle's `.env` and
+recreate the service.
+
+That dashboard runs in a container and binds `0.0.0.0` inside it, so its
+[comparison limits](../api-reference.md#long-runs-paging-and-the-comparison-limits) are on
 whatever the proxy sends. For a `nova serve` run on loopback without a container:
-if the proxy runs on the same host and does not add a forwarding header, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
+if the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](../api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
 
 **Replacing the VM** with this stack on the data disk is not covered. The new
 VM's first boot starts the host-installed server again, and systemd changes the

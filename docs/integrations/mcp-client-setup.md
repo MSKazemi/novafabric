@@ -49,7 +49,16 @@ no model and no API key involved:
 | Plain JSON-RPC over a pipe, started as `nova mcp serve --scope DIR` | **verified** | `initialize` (protocol `2025-11-25`) and `tools/list`: the five tools `list_capsules`, `get_capsule_summary`, `diff_capsules`, `get_capsule_lineage`, `verify_capsule`. The process exited 0 when stdin closed. |
 | MCP Python SDK 1.30.0 (`stdio_client` + `ClientSession`), started as `python -m novafabric.mcp.evidence_server --scope DIR` | **verified** | Negotiated `2025-11-25`, listed the five tools (each `readOnlyHint: true`), called `list_capsules`, `get_capsule_summary`, `verify_capsule` on both capsules, `diff_capsules` on the pair (`created_at`, `duration_ms`, `finished_at` and `run_id` differ) and `get_capsule_lineage` on one (0 edges). This is the script under [Any other stdio client](#any-other-stdio-client). |
 
-Claude Code was run later the same day, against the released package: see
+The same day, against the released `v0.113.0` wheel (SHA-256 as in the GitHub Release's
+`release-manifest.json`), installed offline into a new environment:
+
+| Client | Result | What was exercised |
+|---|---|---|
+| Plain JSON-RPC over a pipe, `nova mcp serve --scope DIR` | **verified** | `initialize` (`serverInfo.version` `0.113.0`), `tools/list` and calls to all five tools, none an error. |
+| MCP Python SDK 1.30.0 (`stdio_client` + `ClientSession`) | **verified** | The script under [Any other stdio client](#any-other-stdio-client), over two sealed capsules. |
+| MCP Python SDK 2.3.0 (`Client` over stdio) | **verified** | Negotiated `2026-07-28` in `auto` mode and `2025-11-25` in `legacy` mode, listed five tools, called `verify_capsule`, and got a refusal for `../signed`. |
+
+Claude Code was run later the same day, against the package from PyPI: see
 [Claude Code](#claude-code).
 
 ## Before you configure any client
@@ -193,8 +202,10 @@ stdin. A client that can start a command with arguments can use it. It accepts p
 also `2026-07-28`, which has no handshake. See
 [Protocol versions](mcp-evidence-server.md#protocol-versions).
 
-This is the client used for the "MCP Python SDK" rows above (the SDK is not a NovaFabric
-dependency; install `mcp` wherever you run the client). It calls all five tools:
+This is the client used for the "MCP Python SDK 1.30.0" rows above. The SDK is not a NovaFabric
+dependency; install the 1.x line wherever you run the client, with `pip install "mcp>=1.30,<2"`.
+SDK 2.x renamed the result attributes (`protocol_version`, `structured_content`), so this script
+fails on it. It calls all five tools:
 
 ```python
 import asyncio

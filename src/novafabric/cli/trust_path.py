@@ -47,6 +47,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.federation.facet import FederationError
@@ -128,7 +129,7 @@ def _read_manifest(capsule: str) -> tuple[Path, dict[str, Any]]:
     if text is None:
         raise _InputError(f"Could not read {_MANIFEST_NAME}: not found in {capsule_dir}")
     try:
-        manifest = yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise _InputError(f"Could not read {_MANIFEST_NAME}: {exc}") from exc
     if not isinstance(manifest, dict):

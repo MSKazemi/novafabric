@@ -50,8 +50,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.capture.log_level import InvalidLogLevelError, to_otel_severity
 from novafabric.capture.record_roles import logical_model_calls
@@ -194,7 +193,7 @@ def emit_spans(
             capsule_text = (
                 read_capsule_member_or_none(manifest_path, operation="GenAI emitter") or ""
             )
-            loaded = yaml.safe_load(capsule_text) or {}
+            loaded = _bounded_yaml.safe_load(capsule_text) or {}
             # A manifest that is not a mapping carries no run fields; reading one
             # as a dict would raise below and lose every span, not just the root's.
             manifest = loaded if isinstance(loaded, dict) else {}

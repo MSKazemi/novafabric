@@ -89,9 +89,10 @@ client's copy of each body):
 of calls when both runs called the same tools in the same order: 5.1 s at 10,000, 19 s at 20,000,
 97 s at 40,000 (100,000 was not run; about 10 minutes by that growth). The engine now takes the
 equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
-tool sequences differ by even one call.
+tool sequences differ by even one call. On a shared server the comparison limits bound how large that case can
+be.
 
-**Server memory for one comparison, inside the shared-server default limits** (one request in its own process,
+**Server memory for one comparison, inside the shared-server default record and byte limits** (one request in its own process,
 the client keeping no body; both runs together; "emoji" means every text holds one, which makes
 Python keep it at four bytes a character):
 
@@ -110,19 +111,24 @@ Python keep it at four bytes a character):
 A [shared server](../api-reference.md#long-runs-paging-and-the-comparison-limits) refuses above
 100,000 records or 60,000,000 bytes (413) by default; a refused request peaked at 87 MB. A local
 server has no limit unless one is set. To compare long agent runs on a shared server, raise the
-byte limit and size its memory from this table.
+byte limit (and the record and value limits as the runs need) and size its memory from this table.
 
 A shared server also limits the values, nesting depth and manifest size it parses
 ([the limits and how to set them](../api-reference.md#long-runs-paging-and-the-comparison-limits)).
+The table was measured before the value limit existed. The value limit counts structure, not text:
+the generated records here hold about 22 values each, so 100,000 of them use about 2,200,000 of the
+2,400,000 default values and the rows above stay inside it only for records of that shape. Runs whose
+records hold more fields or nested arguments get 413 from the value limit first; raise
+`--max-diff-values` for them.
 
 The table is for one request. A shared server answers at most 2 comparisons at once by default
 (`--max-diff-concurrency`; a further one is a 503), so size its memory for that many.
 
-**The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records
-and 78 MB with these small records, so the shared-server default refuses it and `nova diff`
-compares it. With
-`--max-diff-calls 400000 --max-diff-bytes 80000000` the diff and both run details peaked at
-825 MB. The 100,000-call figures on this page were taken with the limits out of the way.
+**The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
+78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it
+and `nova diff` compares it. With
+`--max-diff-calls 400000 --max-diff-bytes 80000000 --max-diff-values 9000000` the diff and both run
+details peaked at 825 MB. The 100,000-call figures on this page were taken with the limits out of the way.
 
 **Browser** (the Diff tab, responses mocked, so no server limit applies: from a real server the
 100,000-call rows need the limits raised as above; one pair in 100 changed unless said). "Before" is

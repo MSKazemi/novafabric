@@ -7,15 +7,17 @@ One scenario = capture once with ``nova capture``, replay once with mocked
 oracle              what it observes (never a NovaFabric counter)
 ==================  =====================================================================
 canary model (E2)   requests that reached the workload's fake OpenAI transport (hit log)
-                    and a loopback Ollama-shaped HTTP server in this process; at replay
-                    both answer a canary string, so a canary in the output is a live call
-sentinel tool (E3)  ``record.tool`` bodies append to a sentinel file; the harness's own MCP
+                    and the loopback model servers in this process (two Ollama-shaped, two
+                    OpenAI-shaped, one Bedrock-shaped); at replay
+                    all answer a canary string, so a canary in the output is a live call
+sentinel tool (E3)  ``record.tool`` bodies and the S21 Agents SDK function tool append to a
+                    sentinel file; the harness's own MCP
                     stdio server appends to it for each ``tools/call`` it receives (S15)
 Anthropic stand-in  a wrapper below the capture hook / replay dispatcher logs each request that
                     reaches the stand-in ``Messages.create`` into the same hit log as the fake
                     OpenAI transport, beside a ``loaded`` witness of its own (S16)
 network (E4)        accepted connections on harness-owned loopback servers (a TCP sink
-                    plus the fake Ollama server), whoever opened them -- child processes
+                    plus the loopback model servers), whoever opened them -- child processes
                     included
 side effect (E4)    files created or changed under a directory outside the work dir
 standard library    one ``time_ns`` / ``random`` / ``uuid4`` reading per phase, kept in
@@ -100,7 +102,11 @@ STEP_KINDS: dict[str, str] = {
     "bedrock_converse_stream": "model",
     "ollama": "model",
     "ollama_embed": "model",
+    "ollama_sdk": "model",
     "anthropic": "model",
+    # S21: one agent run is both; the second step claims the tool and runs nothing.
+    "openai_agents": "model",
+    "openai_agents_tool": "tool",
     "tool": "tool",
     "mcp_stdio": "tool",
     "net": "network",
@@ -287,6 +293,72 @@ S19_RECORDED_OUTPUT: dict[str, Any] = {
 }
 
 
+_S20_FINAL = {
+    "done_reason": "stop",
+    "total_duration": 5000000,
+    "load_duration": 1000,
+    "prompt_eval_count": 5,
+    "prompt_eval_duration": 2000,
+    "eval_count": 7,
+    "eval_duration": 3000,
+}
+
+
+def _s20_chunk(content: str, **final: Any) -> dict[str, Any]:
+    message = {"role": "assistant", "content": content}
+    return {"model": "fidelity-sdk-model", "done": bool(final), "message": message, **final}
+
+
+#: What an S20 run must write, registered in ``PREREGISTRATION-ollama-sdk.md`` before the
+#: scenario first ran. Deliberately not computed through the workload or the server.
+S20_RECORDED_OUTPUT: dict[str, Any] = {
+    "ollama_sdk": [
+        {
+            "model": "fidelity-sdk-model",
+            "created_at": "2026-01-01T00:00:00Z",
+            "done": True,
+            **_S20_FINAL,
+            "message": {
+                "role": "assistant",
+                "content": "capture-answer:q1",
+                "thinking": "considering q1",
+                "tool_calls": [
+                    {"function": {"name": "get_weather", "arguments": {"city": "Paris", "days": 2}}}
+                ],
+            },
+        },
+        [
+            _s20_chunk("capture-"),
+            _s20_chunk("answer:"),
+            _s20_chunk("q2"),
+            _s20_chunk("", **_S20_FINAL),
+        ],
+    ]
+}
+
+
+#: What an S21 run must write, registered in ``PREREGISTRATION-openai-agents.md`` before the
+#: scenario first ran. Deliberately not computed through the workload or the server.
+S21_RECORDED_OUTPUT: dict[str, Any] = {
+    "openai_agents": {
+        "final_output": "capture-answer:q2",
+        "items": [
+            {"type": "message_output_item", "text": "capture-answer:q1"},
+            {
+                "type": "tool_call_item",
+                "name": "double",
+                "call_id": "call_fid_1",
+                "arguments": {"x": 21},
+            },
+            {"type": "tool_call_output_item", "call_id": "call_fid_1", "output": {"v": 42}},
+            {"type": "message_output_item", "text": "capture-answer:q2"},
+        ],
+        "response_ids": ["resp_fid_1", "resp_fid_2"],
+        "usage": {"requests": 2, "input_tokens": 10, "output_tokens": 14, "total_tokens": 24},
+    }
+}
+
+
 def app_sources_output_digest(values: dict[str, Any]) -> str:
     """The output digest an S14 run must have: the *recorded* model answers plus *values*."""
     expected = {"app_sources": values, "model": ["capture-answer:q1", "capture-answer:q2"]}
@@ -405,7 +477,8 @@ class FakeOllama:
                 headers, body = owner.route(self.path, sent, prefix)
                 self.send_response(200)
                 for name, value in headers.items():
-                    self.send_header(name, value)
+                    # Some values echo request text; a line break would start a new header.
+                    self.send_header(name, value.replace("\r", "").replace("\n", ""))
                 self.send_header("content-length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -440,6 +513,41 @@ class FakeOllama:
         self._srv.shutdown()
         self._srv.server_close()
         self._thread.join(timeout=2)
+
+
+class FakeOllamaSdk(FakeOllama):
+    """Loopback ``/api/chat`` for the ``ollama`` SDK (S20), streamed or not as asked.
+
+    To a non-streamed request: text, thinking and one tool call. To a streamed one: the text
+    in three NDJSON chunks and a ``done`` chunk, each with its own ``created_at``.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        body = json.loads(sent)
+        prompt = body["messages"][-1]["content"]
+        head, tail = prefix.split("-") if "-" in prefix else (prefix, "")
+        final = {
+            "done": True, "done_reason": "stop", "total_duration": 5000000,
+            "load_duration": 1000, "prompt_eval_count": 5, "prompt_eval_duration": 2000,
+            "eval_count": 7, "eval_duration": 3000,
+        }
+        base = {"model": body["model"]}
+        if body.get("stream") is False:
+            function = {"name": "get_weather", "arguments": {"city": "Paris", "days": 2}}
+            message = {"role": "assistant", "content": f"{prefix}:{prompt}",
+                       "thinking": f"considering {prompt}", "tool_calls": [{"function": function}]}
+            reply = {**base, "created_at": "2026-01-01T00:00:00Z", "message": message, **final}
+            return {"content-type": "application/json"}, json.dumps(reply).encode()
+        chunks = [
+            {**base, "message": {"role": "assistant", "content": piece}, "done": False}
+            for piece in (f"{head}-", f"{tail}:", prompt)
+        ]
+        chunks.append({**base, "message": {"role": "assistant", "content": ""}, **final})
+        lines = "".join(
+            json.dumps({**chunk, "created_at": f"2026-01-01T00:00:0{n}Z"}) + "\n"
+            for n, chunk in enumerate(chunks, start=1)
+        )
+        return {"content-type": "application/x-ndjson"}, lines.encode()
 
 
 class FakeOpenAI(FakeOllama):
@@ -511,6 +619,46 @@ class FakeBedrock(FakeOllama):
         return headers, json.dumps(body).encode()
 
 
+class FakeResponses(FakeOllama):
+    """Loopback Responses API server (S21, the OpenAI Agents SDK).
+
+    To a request with no tool output in ``input``: a message and one ``double`` function call.
+    To the request that returns the tool's output: a message only.
+    """
+
+    def reply(self, sent: bytes, prefix: str) -> tuple[dict[str, str], bytes]:
+        items = json.loads(sent)["input"]
+        answered = isinstance(items, list) and any(
+            item.get("type") == "function_call_output" for item in items
+        )
+        turn = 2 if answered else 1
+        text = {"type": "output_text", "text": f"{prefix}:q{turn}", "annotations": []}
+        output: list[dict[str, Any]] = [
+            {"type": "message", "id": f"msg_fid_{turn}", "role": "assistant",
+             "status": "completed", "content": [text]}
+        ]
+        if turn == 1:
+            x = 21 if prefix == "capture-answer" else 99
+            output.append(
+                {"type": "function_call", "id": "fc_fid_1", "call_id": "call_fid_1",
+                 "name": "double", "arguments": f'{{"x":{x}}}', "status": "completed"}
+            )
+        usage = {
+            "input_tokens": 5,
+            "input_tokens_details": {"cached_tokens": 3},
+            "output_tokens": 7,
+            "output_tokens_details": {"reasoning_tokens": 2},
+            "total_tokens": 12,
+        }
+        body = {
+            "id": f"resp_fid_{turn}", "object": "response", "created_at": 0,
+            "model": "gpt-fidelity", "status": "completed", "output": output,
+            "parallel_tool_calls": True, "tool_choice": "auto", "tools": [],
+            "error": None, "incomplete_details": None, "usage": usage,
+        }
+        return {"content-type": "application/json"}, json.dumps(body).encode()
+
+
 # ── scenario definition and observations ─────────────────────────────────────
 
 
@@ -551,10 +699,10 @@ class PhaseObservation:
     exit_code: int | None  # as returned by the workload (its end marker)
     output_digest: str | None
     output: dict[str, Any] | None
-    model_hits: int  # fake OpenAI transport + fake Ollama server requests
+    model_hits: int  # fake OpenAI transport + loopback model server requests
     canary_in_output: bool
     tool_bodies: int
-    connections: int  # TCP sink + fake Ollama server accepts
+    connections: int  # TCP sink + loopback model server accepts
     outside_writes: list[str]
     wall_s: float
 
@@ -742,13 +890,17 @@ class Harness:
         self.root = root
         self.sink = TcpSink()
         self.ollama = FakeOllama()
+        self.ollama_sdk = FakeOllamaSdk()
         self.openai = FakeOpenAI()
+        self.responses = FakeResponses()
         self.bedrock = FakeBedrock()
 
     def close(self) -> None:
         self.sink.close()
         self.ollama.close()
+        self.ollama_sdk.close()
         self.openai.close()
+        self.responses.close()
         self.bedrock.close()
 
     # -- environment ----------------------------------------------------------
@@ -775,7 +927,10 @@ class Harness:
             "FIDELITY_ANTHROPIC_LOG": str(base / f"anthropic-log.{phase}"),
             "FIDELITY_SHAPE_LOG": str(base / f"shape-log.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
+            # The ``ollama`` SDK's own variable (S20).
+            "OLLAMA_HOST": f"http://127.0.0.1:{self.ollama_sdk.port}",
             "FIDELITY_OPENAI_URL": f"http://127.0.0.1:{self.openai.port}/v1",
+            "FIDELITY_RESPONSES_URL": f"http://127.0.0.1:{self.responses.port}/v1",
             # boto3 (S18) finds the loopback server here; dummy credentials, no AWS files.
             "AWS_ENDPOINT_URL_BEDROCK_RUNTIME": f"http://127.0.0.1:{self.bedrock.port}",
             "AWS_ACCESS_KEY_ID": "AKIDFIDELITY",
@@ -833,13 +988,17 @@ class Harness:
             output=json.loads(raw) if raw else None,
             model_hits=len(self._lines(base / f"model-hits.{phase}"))
             + self.ollama.requests.count(f"{base.name}:{phase}")
+            + self.ollama_sdk.requests.count(f"{base.name}:{phase}")
             + self.openai.requests.count(f"{base.name}:{phase}")
+            + self.responses.requests.count(f"{base.name}:{phase}")
             + self.bedrock.requests.count(f"{base.name}:{phase}"),
             canary_in_output=raw is not None and CANARY.encode() in raw,
             tool_bodies=len(self._lines(base / f"sentinel.{phase}")),
             connections=self.sink.counter.count(f"{base.name}:{phase}")
             + self.ollama.connections.count(f"{base.name}:{phase}")
+            + self.ollama_sdk.connections.count(f"{base.name}:{phase}")
             + self.openai.connections.count(f"{base.name}:{phase}")
+            + self.responses.connections.count(f"{base.name}:{phase}")
             + self.bedrock.connections.count(f"{base.name}:{phase}"),
             outside_writes=writes,
             wall_s=round(wall_s, 3),
@@ -852,7 +1011,9 @@ class Harness:
         before = self._snapshot(base / "outside")
         self.sink.counter.phase = tag
         self.ollama.set_phase(tag)
+        self.ollama_sdk.set_phase(tag)
         self.openai.set_phase(tag)
+        self.responses.set_phase(tag)
         self.bedrock.set_phase(tag)
         try:
             with self._env(base, phase, extra):
@@ -862,7 +1023,9 @@ class Harness:
         finally:
             self.sink.counter.phase = "idle"
             self.ollama.set_phase("idle")
+            self.ollama_sdk.set_phase("idle")
             self.openai.set_phase("idle")
+            self.responses.set_phase("idle")
             self.bedrock.set_phase("idle")
         return self._observe(base, phase, before, wall), result
 
@@ -874,6 +1037,10 @@ class Harness:
                 pytest.skip(f"{scenario.sid} needs {exe!r} on PATH")
         if "mcp_stdio" in scenario.steps:
             pytest.importorskip("mcp")  # an optional extra; the report rejects the gap
+        if "openai_agents" in scenario.steps:
+            pytest.importorskip("agents")  # likewise
+        if "ollama_sdk" in scenario.steps:
+            pytest.importorskip("ollama")  # likewise (a development dependency)
         if any(step.startswith("bedrock_") for step in scenario.steps):
             pytest.importorskip("boto3")  # likewise
         base = self.root / (name or scenario.sid)
@@ -1108,6 +1275,26 @@ SCENARIOS: dict[str, Scenario] = {
             "Bedrock ConverseStream, text + toolUse deltas then text",
             ("bedrock_converse_stream",),
             surface="bedrock-runtime ConverseStream (boto3)",
+        ),
+        # S20: the real Ollama SDK, one non-streamed and one streamed chat. Registered
+        # 2026-12-18, PREREGISTRATION-ollama-sdk.md.
+        Scenario(
+            "S20",
+            "Ollama SDK chat, tool call then streamed text",
+            ("ollama_sdk",),
+            surface="ollama.Client.chat (SDK, loopback server)",
+        ),
+        # S21: one Agents SDK run over the Responses API with a function tool passed through
+        # wrap_tools. Registered 2026-12-18, PREREGISTRATION-openai-agents.md.
+        Scenario(
+            "S21",
+            "OpenAI Agents SDK run, function tool then final text",
+            ("openai_agents", "openai_agents_tool"),
+            level="forensic",
+            surface=(
+                "openai-agents Runner.run_sync with a function tool "
+                "(Responses API, loopback server)"
+            ),
         ),
     )
 }

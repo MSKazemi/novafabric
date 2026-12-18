@@ -1662,6 +1662,41 @@ the divergence `unserved_network` and fails the replay (`✗ unserved network: �
 counts are report-only, except that an unobserved child keeps the fidelity verdict from `faithful`. Up to v0.108.0 a child whose
 environment was stripped was not observed and the replay reported `0` connections for it.
 
+**A model call the capture never recorded** (experimental). A `POST` sent through an `httpx`/`httpx2`
+client to a `host:port` the capsule recorded a model call to, or to a host the URL registry classifies
+as a provider the capsule recorded calls for (`api.anthropic.com` for a capsule of Anthropic calls,
+whose records name no endpoint), which no seam served from the capsule
+(for example one more request below the SDK after every recorded call was served), is counted in
+`replay_contract.model_calls_live`, so the fidelity verdict is never `faithful` and
+`--require-faithful` exits `4`. In a strict replay it is also the divergence `unrecorded_model_call`
+and the replay fails; `--permissive` counts it only. The request still runs: the check does not
+change what the workload sees. Hosts are compared exactly (`host:port`, case, a trailing dot and
+punycode normalised), never as a substring of the URL. The rule is per host, not per path: any `POST`
+to such a host counts (an Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and
+control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
+plane). Limits:
+
+- counted: requests to a host named by a recorded call, or to a host of a provider the capsule
+  recorded;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule did not
+  record (its recorded calls name no host; a non-loopback request is still `unserved_network`),
+  clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET` requests, and a redirect from
+  an unrecorded first hop (each hop is judged on its own; the hop to a recorded host is counted);
+- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
+  reaches no transport at all.
+
+Before this, such a replay read `status: success`, `model_calls_live: 0` and `faithful`.
+
+**An incomplete replay event log** (experimental). The replayed process writes what replay did to an
+event log, and never lets a failed write reach the workload. Each line now carries its writer and a
+sequence number, and each writer keeps a small ledger file beside the log, opened at its first event
+and rewritten in place, after each line, with the numbers it tried to write. A number the log lacks
+(the last one too, with the log never writable again), numbered lines with no ledger, or a ledger that
+does not read (empty, torn) is the divergence `event_log_incomplete` under every policy, so the verdict
+is not `faithful` (a strict replay fails). Before this, a lost line was silently missing, so a lost
+live call read as none. An event log from before the numbering is judged as before. Limit: the ledger
+follows the line, so a process killed between a failed line and its ledger update hides that line.
+
 **Per-tool overrides** (experimental, since v0.105.0, ADR-0306). A capsule's `replay.yaml`
 `tool_overrides` (`{tool_name, allow}`, or the legacy `action: replay|refuse`) are
 enforced inside the replayed `mocked` process on both intercepted surfaces. A restriction
@@ -1689,6 +1724,17 @@ whose `#!` line names one, not started with `-I`, `-E` or `-S` (a shell, `env` o
 not recognised); that process reported its observers installed (`observation` check); and recorded
 stdout, the content of a file written again or a served call was compared (`outcome_evidence`
 check; stderr does not count). A zero count of live calls is never enough by itself.
+**A streamed call's content and tool-call argument strings are compared, piece by
+piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses API and
+Anthropic Messages): a difference makes the verdict `diverged`. Not checked: chunks
+that carry no such string (a role-only first chunk, for example) and every other field
+of a chunk; Anthropic `thinking`, signature and citation content; and Ollama and Bedrock
+streams (boundaries are kept where capture recorded them, the bytes are encoded again).
+A capsule captured by an earlier version did not record the pieces, so replaying a
+streamed call from it reads `not_compared` (`--require-faithful` exits `4`); capture the
+run again to compare it. A stream of more than 20000 fragments (one fragment is one
+content or argument string in one chunk) also reads `not_compared`, and capturing it
+again does not change that.
 **An unchecked required comparison never passes:** every file the recorded run wrote, renamed or
 removed must be compared (or the complete record must list none). The verdict is `not_compared`
 when the capsule has no usable file-effects record (captured by an older release or an SDK adapter,
@@ -3818,11 +3864,57 @@ Options:
 - `--mark-unsafe-skip FINDING_ID` (with `--rationale`) — record a user-acknowledged false positive. The capsule's existing `unsafe_skips` are preserved across re-scans by default.
 - `--clear-unsafe-skips` — drop all `unsafe_skips` before writing.
 - `--review` — interactive triage (requires a TTY; v0.4 stub: exits 2 if no TTY, full triage UI **planned**).
+- `--force-unseal` (with `--rationale`) — redact a **sealed** capsule (works today). See below.
+
+**Sealed capsules.** The seal holds one SHA-256 per evidence file, so a capsule with a `.seal/`
+directory is refused (exit `2`) and nothing is changed. `POST /api/runs/{run_id}/redact` answers
+`409`, the run list marks such runs `sealed: true`, and the dashboard disables its redact buttons.
+Earlier releases rewrote a sealed capsule in place, after which `nova verify` failed.
+
+```bash
+nova redact <capsule> --force-unseal --rationale "a newer rule found a key"
+```
+
+This removes the seal and then redacts:
+
+- `.seal/` is renamed to `.seal.unsealed-<UTC time>/`; nothing is deleted.
+- `unseal-record.json` records who, when, why and where the old seal is. It is written after the
+  rename, so it never describes a removal that did not happen.
+- `evidence_digests` is removed from `capsule.yaml`; the removed block is kept byte for byte as
+  `.seal.unsealed-<UTC time>/evidence_digests.removed.yaml`, named in the record and by
+  `nova verify`. The record's `evidence_digests_offset` is the byte offset the block was at. A
+  manifest it cannot be cut out of cleanly is refused (exit `2`).
+- `nova verify` then exits `1` and reports the capsule as `UNSEALED`, with the record
+  (`--json`: `"sealed": false, "unsealed": true`).
+- Deleting or purging the capsule still needs the sealed-capsule override.
+- If a step fails after the rename, the command says `UNSEALED, nothing redacted`, exits `2` and
+  says what to do. Usually that is to run `nova redact` again (no flag needed): it first moves the
+  left-over `evidence_digests` out of `capsule.yaml`. If the seal could not be recorded or put
+  back, it names the directory to rename to `.seal/`. Until then
+  `POST /api/runs/{run_id}/redact` answers `409`.
+- Only one command at a time can remove a capsule's seal; a second one is refused (exit `2`).
+  Where the filesystem cannot lock a directory, the command warns and goes on.
+
+**The record is not tamper-evident by itself.** It is unsigned, and anyone who can write the
+capsule can edit or delete it. `nova verify` reports a `.seal.unsealed-*` directory that no record
+names as `UNSEALED (inconsistent)` and exits `1`. Deleting the record and the kept directories
+together leaves a capsule that looks never sealed, so keep a copy elsewhere if you need proof.
+
+To check the old seal, work on a copy: insert the kept block back into `capsule.yaml` at
+`evidence_digests_offset`, rename the kept directory to `.seal/` without that block file, and run
+`nova verify`. It passes only if the sealed files are unchanged, so a file that the redaction
+rewrote has to be restored from your own backup first.
+
+`--mark-unsafe-skip` cannot be combined with `--strategy-override` or `--review` (exit `1`,
+nothing changed): a re-scan issues new `finding_id`s.
+
+A seal that already fails verification is not removed (exit `2`): run `nova verify` first. The kept
+seal holds a copy of the manifest as it was sealed; `nova redact` does not rescan `capsule.yaml`.
 
 `unsafe_skips` block `nova export-evidence` unless `--allow-unsafe-skips` is passed.
 
-Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, or missing `--rationale`),
-`2` (usage error, including an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
+Exit codes: `0` (proof written), `1` (missing proof, unknown `finding_id`, or missing `--rationale`, also with `--force-unseal`),
+`2` (usage error, including a sealed capsule without `--force-unseal`, one whose seal cannot be removed, a failure after the seal was removed, an unknown rule id or strategy, or an existing `redaction-proof.json` that is not a regular file holding a proof
 with a findings list; nothing is changed).
 
 ---
@@ -4580,7 +4672,7 @@ file cannot be written (missing parent directory, a directory at that path, no p
 
 Notes:
 - Deadlines anchor at `--aware-at` (fallback `--occurred-at`): 15 days standard (Art. 73(2)), 10 days death (Art. 73(4)), 2 days widespread infringement / critical infrastructure (Art. 73(3)). Classification keywords `death`, `widespread`, `critical_infrastructure` select the stricter clocks; an empty classification emits all candidates (fail-informative).
-- Lifecycle is forward-only `open → reported → closed`; `export` transitions an open incident to `reported`. A wrongly-opened incident is closed, never deleted.
+- Lifecycle is forward-only `open → reported → closed`; `export` transitions an open incident to `reported` (history actor `cli`); if someone else changed it meanwhile, the report is still written and the status is left as they set it. A wrongly-opened incident is closed, never deleted.
 - `attestation_ref` can reference an ADR-0087 re-performance attestation (post-incident replay evidence).
 - The export computes deadlines against the current UTC time. From Python, `build_aim_report`, `build_dora_report` and `build_nis2_report_from_incident` refuse a naive `now` with `ValueError`, like `DeadlineClock.compute`: a naive value is never read as the host's local time.
 
@@ -5082,8 +5174,8 @@ predicate's own digests, and every attested receipt against the capsule. Exit `0
 invalid (bad signature or structure, a receipt edited since attestation, a withdrawal removed
 or moved, a consent dropped, or a statement that covers no receipt or names no `run_id`,
 which `attest` never writes); `3` stale (not tampered, but a consent was withdrawn or recorded
-or the capsule root changed after attestation — re-attest). Not yet included in `nova
-evidence export` bundles: store the sidecar next to the bundle. The signing key's trust
+or the capsule root changed after attestation — re-attest). Not yet included in
+`nova export-evidence` bundles: store the sidecar next to the bundle. The signing key's trust
 (who holds it) is outside this check.
 
 Every output carries the notice that NovaFabric records the receipt and does not assert the
@@ -10991,10 +11083,36 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--max-diff-values N` | none on a local server, `2400000` on a shared one (env `NOVA_SERVE_MAX_DIFF_VALUES`) | Most values `GET /api/diff` parses for one comparison, counted before parsing ([how](api-reference.md#long-runs-paging-and-the-comparison-limits)); more is a 413. |
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |
+| `--allowed-host NAME` | none (env `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, comma-separated) | Also answer requests whose `Host` header is this name or IP address; repeatable ([Allowed hosts](#allowed-hosts), **experimental**). |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |
 
-**Behind a reverse proxy.** If the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
+**Behind a reverse proxy.** If the proxy runs on the same host, does not add a forwarding header and no host is listed, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (the `--max-diff-*` options or their `NOVA_SERVE_MAX_DIFF_*` variables), because the server then treats requests as local.
+
+#### Allowed hosts
+
+**Experimental.** `nova serve` answers requests whose `Host` header is `127.0.0.1`, `localhost` or
+`[::1]`, and refuses the rest with 403 `host_not_localhost` (the DNS-rebinding defence). To reach
+it under another name, typically through a reverse proxy that keeps the public `Host`, list it:
+
+```bash
+nova serve --experimental --allowed-host nova.example.org
+NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org,10.0.0.7 nova serve --experimental
+```
+
+- The match is exact, on the name without the port, ignoring case. There are no wildcards:
+  `a.nova.example.org` and `nova.example.org.` (trailing dot) are other names.
+- A value is one host name or IP address, without scheme, port or path. Write an IPv6 address with
+  or without brackets, and a non-ASCII name in its `xn--` form. A bad value stops the start (exit 2).
+- `--allowed-host`, when given, replaces the environment variable. Loopback names stay answered.
+- It applies to every route, the static dashboard, the event streams and the WebSockets alike.
+  `X-Forwarded-Host` and `Forwarded` are never read, and a request with two `Host` headers is refused.
+- Listing a host makes the server a shared one, so the
+  [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits) are on by default.
+  It changes no other check: the token is still required, no cross-origin access is added, and a
+  non-loopback `--host` still needs `--insecure`.
+- The connect screen suggests `http://127.0.0.1:4321`; open `/dashboard/?token=<token>` on the
+  public name, or enter that URL as the server there.
 
 **Authentication.** The server binds `127.0.0.1`, validates the `Host` header, and requires a
 session token on every `/api/*` request (the probes `GET /api/health`, `/livez`, and

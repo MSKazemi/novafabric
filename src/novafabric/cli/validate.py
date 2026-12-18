@@ -7,10 +7,10 @@ from pathlib import Path
 
 import jsonschema  # type: ignore[import-untyped]
 import typer
-import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     find_capsule_special_entries,
@@ -79,7 +79,7 @@ def _emit_capsule_validated(capsule_dir: Path, errors: list[str]) -> None:
 
         ref = capsule_dir.name
         try:
-            manifest = yaml.safe_load(
+            manifest = _bounded_yaml.safe_load(
                 read_capsule_member_or_none(capsule_dir / "capsule.yaml", operation="nova validate")
                 or ""
             )
@@ -121,7 +121,7 @@ def _validate_artifacts(
             continue
         try:
             schema = _load_schema(schema_name)
-            data = json.loads(text) if filename.endswith(".json") else yaml.safe_load(text)
+            data = json.loads(text) if filename.endswith(".json") else _bounded_yaml.safe_load(text)
             jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
         except jsonschema.ValidationError as exc:
             errors.append(f"{filename}: {exc.message}")
@@ -139,7 +139,7 @@ def _capture_tamper_error(capsule_dir: Path) -> str | None:
     """
     try:
         text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova validate")
-        manifest = yaml.safe_load(text or "")
+        manifest = _bounded_yaml.safe_load(text or "")
     except Exception:  # noqa: BLE001 — a bad manifest is reported by the schema check
         return None
     metadata = manifest.get("metadata") if isinstance(manifest, dict) else None
@@ -359,7 +359,7 @@ def _validate_capsule(capsule_dir: Path) -> None:
             console.print(f"[red]✗[/red] {safe(err)}")
         raise typer.Exit(code=1)
 
-    manifest = yaml.safe_load(
+    manifest = _bounded_yaml.safe_load(
         read_required_capsule_member(capsule_dir / "capsule.yaml", operation="nova validate")
         or ""
     )
@@ -390,7 +390,7 @@ def _validate_replay(replay_dir: Path) -> None:
             console.print(f"[red]✗[/red] {safe(err)}")
         raise typer.Exit(code=1)
 
-    result = yaml.safe_load(
+    result = _bounded_yaml.safe_load(
         read_required_capsule_member(
             replay_dir / "replay_result.yaml", operation="nova validate"
         )

@@ -19,7 +19,8 @@ from fastapi import (
 )
 from fastapi.responses import Response
 
-from novafabric.serve.auth import extract_bearer, is_localhost_host, token_matches
+from novafabric.serve.allowed_hosts import is_allowed_host
+from novafabric.serve.auth import extract_bearer, token_matches
 from novafabric.serve.authz import Scope, resolve_scope, satisfies
 
 if TYPE_CHECKING:
@@ -135,7 +136,8 @@ def make_tv5_router(
         # WebSocket scope bypasses the app's host_header_guard middleware, so the
         # DNS-rebinding check must be replicated here; browsers cannot set headers
         # on WS connects, so the token arrives as a query parameter.
-        if not is_localhost_host(websocket.headers.get("host")):
+        allowed: frozenset[str] = getattr(websocket.app.state, "allowed_hosts", frozenset())
+        if not is_allowed_host(websocket.headers.getlist("host"), allowed):
             await websocket.close(code=4403)
             return
         ws_token = websocket.query_params.get("token")

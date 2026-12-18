@@ -132,7 +132,7 @@ describe('capabilityState', () => {
   });
 
   it('a name newer than the server\'s API contract is unknown, not missing', () => {
-    const d = diagnoseContract(ok({ capabilities: without('alerts') }));
+    const d = diagnoseContract(ok({ api_contract: '1.0', capabilities: without('alerts') }));
     expect(capabilityState(d, 'alerts', '1.1')).toEqual({ state: 'unknown' });
     expect(capabilityState(d, 'alerts', '2.0')).toEqual({ state: 'unknown' });
     expect(capabilityState(d, 'alerts', '1.0').state).toBe('not-served');

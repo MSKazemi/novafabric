@@ -527,9 +527,10 @@ def _merkle_uri_from_config(config_path: Path) -> tuple[Optional[str], Optional[
     if not config_path.is_file():
         return None, None
     try:
-        import yaml
 
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        raw = _bounded_yaml.safe_load(config_path.read_text(encoding="utf-8"))
     except Exception as exc:  # noqa: BLE001 — malformed config never breaks a backup
         return None, f"{config_path.name} cannot be read ({type(exc).__name__})"
     if raw is not None and not isinstance(raw, dict):
@@ -543,9 +544,10 @@ def _seal_config_files(config_path: Path) -> list[Path]:
     """novaseal.yaml plus the key/cert files it points at (when local)."""
     files = [config_path]
     try:
-        import yaml
 
-        raw = yaml.safe_load(config_path.read_text())
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        raw = _bounded_yaml.safe_load(config_path.read_text())
     except Exception:  # noqa: BLE001 — a malformed yaml still gets backed up itself
         return files
     if isinstance(raw, dict):

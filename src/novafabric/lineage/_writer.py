@@ -5,8 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member, replace_capsule_file
 from novafabric.lineage._facets import attach_column_facets, facets_from_tool_calls
 from novafabric.lineage._types import LineageEdge, default_emitter
@@ -155,7 +154,9 @@ class LineageWriter:
         if capsule_text is None:
             return []
         try:
-            manifest: Any = yaml.safe_load(capsule_text) or {}
+            manifest: Any = _bounded_yaml.safe_load(capsule_text) or {}
+        except _bounded_yaml.YamlLimitError:
+            raise
         except Exception:
             return []
         outputs = manifest.get("outputs") if isinstance(manifest, dict) else None
@@ -221,7 +222,9 @@ class LineageWriter:
         if capsule_text is None:
             return None
         try:
-            manifest: Any = yaml.safe_load(capsule_text) or {}
+            manifest: Any = _bounded_yaml.safe_load(capsule_text) or {}
+        except _bounded_yaml.YamlLimitError:
+            raise
         except Exception:
             return None
         if not isinstance(manifest, dict):

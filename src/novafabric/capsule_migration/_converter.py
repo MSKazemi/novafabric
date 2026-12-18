@@ -15,6 +15,7 @@ from typing import Any, Callable
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     copy_capsule_tree,
@@ -222,7 +223,7 @@ class CapsuleMigrator:
                 rule="capsule directory must contain capsule.yaml",
                 spec_section="Run Capsule v1 spec §Structure",
             )
-        data = _read_mapping(capsule_yaml, yaml.safe_load)
+        data = _read_mapping(capsule_yaml, _bounded_yaml.safe_load)
         version = data.get("schema_version", "")
         if version == TARGET_VERSION:
             raise CapsuleMigrationError(
@@ -259,7 +260,7 @@ class CapsuleMigrator:
     # ── Per-format bumpers ────────────────────────────────────────────────────
 
     def _bump_yaml_version(self, path: Path) -> bool:
-        data = _read_mapping(path, yaml.safe_load)
+        data = _read_mapping(path, _bounded_yaml.safe_load)
         if data.get("schema_version") != SOURCE_VERSION:
             return False
         data["schema_version"] = TARGET_VERSION
@@ -314,7 +315,7 @@ class CapsuleMigrator:
     def _write_migration_edge(self, source: Path, output: Path) -> str:
         capsule_yaml = output / "capsule.yaml"
         with open(capsule_yaml) as f:
-            capsule = yaml.safe_load(f)
+            capsule = _bounded_yaml.safe_load(f)
         run_id: str = (capsule or {}).get("run_id", new_ulid())
 
         # Both endpoints are the same run in two formats (ADR-0034 §6). The source

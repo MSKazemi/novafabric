@@ -46,6 +46,7 @@ from pydantic import BaseModel, ValidationError
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.preservation.anchor import PreservationError, PreservationFacet
@@ -211,7 +212,7 @@ def _load_facet(capsule: str | None, facet_path: Path | None) -> PreservationFac
     if text is None:
         raise _InputError(f"capsule {capsule_dir.name} has no capsule.yaml")
     try:
-        manifest = yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise _InputError(f"cannot parse capsule.yaml in {capsule_dir}: {exc}") from exc
     facets = manifest.get("facets") if isinstance(manifest, dict) else None

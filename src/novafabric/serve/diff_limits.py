@@ -95,12 +95,14 @@ def max_diff_manifest_bytes(explicit: int | None = None, *, shared: bool = True)
     )
 
 
-def is_shared_server(*, loopback_bind: bool) -> bool:
-    """True unless only this machine reaches the server and no OIDC is configured.
+def is_shared_server(*, loopback_bind: bool, listed_hosts: bool = False) -> bool:
+    """True unless only this machine reaches the server.
 
-    A token does not tell the two apart: ``nova serve`` always requires one.
+    It is shared when it binds beyond loopback, has OIDC configured, or lists a
+    host name (``--allowed-host``): a listed name is one other machines use. A
+    token does not tell the two apart: ``nova serve`` always requires one.
     """
-    return not loopback_bind or oidc_configured()
+    return not loopback_bind or listed_hosts or oidc_configured()
 
 
 def _defaults_apply(shared: bool, headers: Mapping[str, str]) -> bool:

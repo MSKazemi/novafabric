@@ -12,6 +12,9 @@ client would actually install and start:
   given a default;
 - the install line the guides print (``uvx novafabric mcp serve --scope DIR``) is the one the draft
   launches, and the description claims only verbs that are tools of the server;
+- the draft validates against a vendored copy of the schema it names, and has no field the schema
+  does not declare;
+- the listing carries the server's maturity label;
 - the README carries the ``mcp-name:`` ownership marker the registry looks for in the PyPI
   description, and the marker survives the build hook that rewrites that description.
 """
@@ -19,20 +22,25 @@ client would actually install and start:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import re
 import tomllib
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
+from jsonschema import Draft7Validator, FormatChecker
 from typer.testing import CliRunner
 
 REPO = Path(__file__).resolve().parents[2]
 DRAFT = REPO / "integrations" / "mcp-registry" / "server.json"
 SCHEMA_URL = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+SCHEMA_COPY = REPO / "tests" / "fixtures" / "mcp_registry" / "server.schema.2025-12-11.json"
+SCHEMA_SHA256 = "3fba09590c99f61735d234822279f4223fab9e300c0a81e81c91ab62a4114de0"
 
 
 def _draft() -> dict[str, Any]:
@@ -69,6 +77,98 @@ def _server_options() -> dict[str, argparse.Action]:
 
 def test_the_draft_names_the_schema_it_was_checked_against() -> None:
     assert _draft()["$schema"] == SCHEMA_URL
+
+
+def _schema() -> dict[str, Any]:
+    data = json.loads(SCHEMA_COPY.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    return data
+
+
+def _schema_errors(document: dict[str, Any]) -> list[str]:
+    validator = Draft7Validator(_schema(), format_checker=FormatChecker())
+    return [f"{error.json_path}: {error.message}" for error in validator.iter_errors(document)]
+
+
+def test_the_vendored_schema_is_the_published_one_the_draft_names() -> None:
+    assert hashlib.sha256(SCHEMA_COPY.read_bytes()).hexdigest() == SCHEMA_SHA256
+    assert _schema()["$id"] == SCHEMA_URL == _draft()["$schema"]
+    Draft7Validator.check_schema(_schema())
+
+
+def test_the_draft_validates_against_the_schema() -> None:
+    assert _schema_errors(_draft()) == []
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"description": "x" * 101},
+        {"name": "novafabric"},  # no namespace
+        {"version": None},
+        {"packages": [{"registryType": "pypi", "identifier": "novafabric"}]},  # no transport
+        {"packages": [{"registryType": "pypi", "identifier": "n", "transport": {"type": "x"}}]},
+    ],
+)
+def test_the_schema_check_is_not_vacuous(change: dict[str, Any]) -> None:
+    assert _schema_errors({**_draft(), **change})
+
+
+def _resolve(node: dict[str, Any], value: Any) -> Iterator[dict[str, Any]]:
+    """``node`` and every schema it composes that applies to ``value``."""
+    if "$ref" in node:
+        yield from _resolve(_schema()["definitions"][node["$ref"].rsplit("/", 1)[1]], value)
+        return
+    yield node
+    for part in node.get("allOf", []):
+        yield from _resolve(part, value)
+    for branch in node.get("anyOf", []):
+        # A union of named definitions (argument, transport) is told apart by ``type``.
+        parts = list(_resolve(branch, value))
+        allowed = [
+            e for p in parts for e in p.get("properties", {}).get("type", {}).get("enum", [])
+        ]
+        if isinstance(value, dict) and value.get("type") in allowed:
+            yield from parts
+
+
+def _undeclared(value: Any, node: dict[str, Any], path: str) -> Iterator[str]:
+    """Keys the schema does not declare. It allows them, so a misspelt field would validate."""
+    parts = list(_resolve(node, value))
+    if isinstance(value, dict):
+        declared = {k: v for part in parts for k, v in part.get("properties", {}).items()}
+        for key, child in value.items():
+            if key not in declared:
+                yield f"{path}.{key}"
+            else:
+                yield from _undeclared(child, declared[key], f"{path}.{key}")
+    elif isinstance(value, list):
+        items = next(part["items"] for part in parts if "items" in part)
+        for index, child in enumerate(value):
+            yield from _undeclared(child, items, f"{path}[{index}]")
+
+
+def test_every_field_of_the_draft_is_one_the_schema_declares() -> None:
+    assert list(_undeclared(_draft(), _schema(), "$")) == []
+
+
+def test_the_field_name_check_is_not_vacuous() -> None:
+    draft = _draft()
+    draft["websiteURL"] = draft.pop("websiteUrl")
+    draft["packages"][0]["transport"]["url"] = "https://example.org"  # not a stdio field
+    draft["packages"][0]["packageArguments"][2]["required"] = True
+    assert _schema_errors(draft) == []  # the schema itself lets all three through
+    assert list(_undeclared(draft, _schema(), "$")) == [
+        "$.packages[0].transport.url",
+        "$.packages[0].packageArguments[2].required",
+        "$.websiteURL",
+    ]
+
+
+def test_the_listing_carries_the_server_s_maturity_label() -> None:
+    reference = (REPO / "docs" / "integrations" / "mcp-evidence-server.md").read_text("utf-8")
+    assert "**Status: experimental**" in reference, "the label changed: update the draft too"
+    assert re.search(r"\bexperimental\b", _draft()["description"], re.IGNORECASE)
 
 
 def test_the_version_is_the_package_version() -> None:

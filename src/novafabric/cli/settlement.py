@@ -42,6 +42,7 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 
 console = Console(soft_wrap=True)
@@ -140,7 +141,7 @@ def _load_block(capsule: str | None, facet_path: Path | None) -> dict[str, Any]:
         raise _InputError(str(exc)) from exc
     manifest_text = _read_bounded(capsule_dir / "capsule.yaml", "capsule manifest")
     try:
-        manifest = yaml.safe_load(manifest_text)
+        manifest = _bounded_yaml.safe_load(manifest_text)
     # PyYAML's int constructor hits the same digit limit (ValueError), and its
     # composer recurses per nesting level (RecursionError).
     except (yaml.YAMLError, ValueError, RecursionError) as exc:

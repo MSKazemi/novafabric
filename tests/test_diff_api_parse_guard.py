@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -252,6 +253,24 @@ def test_run_detail_refuses_the_same_manifest(tmp_path: Path) -> None:
     assert _get(tmp_path, "/api/runs/run-b", max_diff_values=500).status_code == 413
 
 
+@pytest.mark.parametrize("loopback", [True, False], ids=["local", "shared"])
+def test_run_detail_maps_an_entry_refused_while_loading_to_422(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, loopback: bool
+) -> None:
+    """A file that stops being a regular file after the top-level check is 422, never a 500."""
+    import novafabric.serve.app as serve_app
+    from novafabric._capsule_fs import CapsuleSpecialFileError
+
+    def swapped(*args: Any, **kwargs: Any) -> Any:
+        raise CapsuleSpecialFileError("tool-calls.jsonl is not a regular file")
+
+    _capsule(tmp_path, "run-a")
+    monkeypatch.setattr(serve_app, "load_full_capsule", swapped)
+    response = _get(tmp_path, "/api/runs/run-a", loopback_bind=loopback)
+    assert response.status_code == 422, response.text
+    assert "not a regular file" in response.json()["detail"]
+
+
 # ---------- on a shared server, off on a local one, explicit honoured ----------
 
 
@@ -296,6 +315,46 @@ def test_the_value_default_admits_the_record_cap_of_small_records() -> None:
     }
     pair = sum(scan_json_line(json.dumps(r).encode(), ANY, ANY) for r in (model, tool))
     assert 50_000 * pair <= diff_limits.DEFAULT_MAX_DIFF_VALUES
+
+
+def test_nested_objects_count_toward_the_depth(tmp_path: Path) -> None:
+    depth = 5
+    line = '{"arguments":' + '{"k":' * (depth - 1) + "1" + "}" * (depth - 1) + "}\n"
+    _pair(tmp_path, tools=line)
+    assert _get(tmp_path, max_diff_depth=depth).status_code == 200
+    response = _get(tmp_path, max_diff_depth=depth - 1)
+    assert response.status_code == 413
+    assert "--max-diff-depth" in response.json()["detail"]
+
+
+def test_a_report_within_every_limit_equals_the_unguarded_report(tmp_path: Path) -> None:
+    runs = tmp_path / "runs"
+    for name, reply in (("run-a", "first"), ("run-b", "second")):
+        model = {
+            "model_call_id": f"MC-{name}", "parent_span_id": "root", "gen_ai.system": "openai",
+            "gen_ai.request.model": "model-x", "started_at": "2026-01-01T00:00:00Z",
+            "gen_ai.request.messages": [{"role": "user", "content": {"parts": [["step"]]}}],
+            "gen_ai.response.choices": [{"index": 0, "message": {"content": reply}}],
+        }
+        tool = {
+            "tool_call_id": f"TC-{name}", "tool_name": "search", "arguments": {"q": {"n": [1]}},
+            "result": reply, "status": "success",
+        }
+        cap = _capsule(
+            tmp_path, name, tools=json.dumps(tool) + "\n",
+            manifest=f"run_id: {name}\ntags: [a, b]\n", env="python:\n  version: '3.12'\n",
+        )
+        (cap / "model-calls.jsonl").write_text(json.dumps(model) + "\n")
+    limits = ReadLimits(
+        max_records=10, max_bytes=ANY, max_values=10_000, max_depth=20,
+        max_manifest_bytes=10_000,
+    )
+    guarded = DiffEngine().compare(runs / "run-a", runs / "run-b", limits=limits)
+    unguarded = DiffEngine().compare(runs / "run-a", runs / "run-b")
+    assert guarded.has_changes
+    assert json.dumps(asdict(guarded), sort_keys=True, default=str) == json.dumps(
+        asdict(unguarded), sort_keys=True, default=str
+    )
 
 
 def test_the_engine_raises_within_the_limits_it_is_given(tmp_path: Path) -> None:

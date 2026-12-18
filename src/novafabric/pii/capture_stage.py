@@ -58,6 +58,7 @@ from typing import Any, Literal, overload
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     is_capsule_regular_file,
     open_capsule_file,
@@ -369,7 +370,7 @@ class SubjectEnvelopeStage:
             as_json = filename.endswith(".json")
             data, file_mode = _read(root, filename)
             raw = data.decode("utf-8")
-            obj = json.loads(raw) if as_json else yaml.safe_load(raw)
+            obj = json.loads(raw) if as_json else _bounded_yaml.safe_load(raw)
             if isinstance(obj, str):
                 # A file that parses to one bare string (the capsule is untrusted by
                 # now: a rewritten env.lock, say) used to be skipped unscanned, so

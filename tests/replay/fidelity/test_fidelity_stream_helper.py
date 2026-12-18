@@ -1,20 +1,22 @@
 """S17: the OpenAI ``chat.completions.stream()`` helper, scored against a loopback server.
 
 Registered in ``PREREGISTRATION-stream-helper.md``. The corpus test scores the verdict; these
-pin the registered output, what replay does not keep, and that the oracle can fail.
+pin the registered output, the served stream bytes, and that the oracle can fail.
 """
 
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import yaml
 
 pytest.importorskip("openai")
 pytest.importorskip("httpx")
 
-from replay.fidelity._harness import S17_RECORDED_OUTPUT, Corpus  # noqa: E402
+from replay.fidelity._harness import S17_RECORDED_OUTPUT, Corpus, Score  # noqa: E402
 from replay.fidelity.test_fidelity_controls import _record  # noqa: E402
 
 pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity")]
@@ -36,18 +38,67 @@ def test_s17_capture_and_replay_write_the_registered_output(corpus: Corpus) -> N
     assert len(records) == 2
 
 
-def test_s17_replay_keeps_neither_chunk_boundaries_nor_argument_bytes(corpus: Corpus) -> None:
-    """A limitation, not a goal: if replay starts keeping either, update this and S17's record."""
+def _expected_shape() -> list[dict]:
+    return [
+        {
+            "content_deltas": ["capture-", "answer:", "q1"],
+            "argument_deltas": ['{"city":"Paris",', '"days":2}'],
+            "arguments": ['{"city":"Paris","days":2}'],
+        },
+        {"content_deltas": ["capture-", "answer:", "q2"], "argument_deltas": [], "arguments": []},
+    ]
+
+
+def _replay_with_fidelity(
+    corpus: Corpus, name: str, alter: Callable[[Path], None] | None = None
+) -> tuple[Score, dict]:
+    """One S17 replay of its own, with the ``fidelity`` block of its result."""
+    captured = corpus.captured("S17")
+    replays = captured.base / "replays"
+    before = set(replays.iterdir())
+    score = corpus.harness.replay(captured, mutate_capsule=alter, name=name)
+    (made,) = set(replays.iterdir()) - before
+    return score, yaml.safe_load((made / "replay_result.yaml").read_text())["fidelity"]
+
+
+def _stream_bytes(fidelity: dict) -> tuple:
+    (check,) = [c for c in fidelity["checks"] if c["name"] == "stream_bytes"]
+    return check["equal"], check["recorded"], check["replayed"]
+
+
+def test_s17_replay_serves_the_recorded_bytes(corpus: Corpus) -> None:
+    """Registered in ``PREREGISTRATION-stream-bytes.md``."""
     base = corpus.captured("S17").base
-    corpus.score("S17")
-    assert _shape_log(base, "capture") == [
-        {"deltas": 3, "arguments": ['{"city":"Paris","days":2}']},
-        {"deltas": 3, "arguments": []},
-    ]
-    assert _shape_log(base, "replay") == [
-        {"deltas": 1, "arguments": ['{"city": "Paris", "days": 2}']},
-        {"deltas": 1, "arguments": []},
-    ]
+    score, fidelity = _replay_with_fidelity(corpus, "bytes-S17")
+    assert _shape_log(base, "capture") == _expected_shape()
+    assert _shape_log(base, "replay-bytes-S17") == _expected_shape()
+    assert fidelity["verdict"] == "faithful", fidelity
+    assert _stream_bytes(fidelity) == (True, 2, 2)
+    assert score.replay.model_hits == 0 and score.replay.live == _NONE_LIVE
+
+
+@pytest.mark.parametrize(
+    ("name", "equal", "verdict"),
+    [("no-cuts", None, "not_compared"), ("other-style", False, "diverged")],
+)
+def test_s17_bytes_that_cannot_be_served_are_not_faithful(
+    corpus: Corpus, name: str, equal: bool | None, verdict: str
+) -> None:
+    def alter(capsule: Path) -> None:
+        path = capsule / "model-calls.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines()]
+        for record in records:
+            if name == "no-cuts":
+                del record["extensions"]["io.novafabric.stream_fragments"]
+                continue
+            for style in record["extensions"]["io.novafabric.stream_fragments"]["argument_styles"]:
+                style[2] = "spaced"
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+
+    score, fidelity = _replay_with_fidelity(corpus, f"{name}-S17", alter)
+    assert _stream_bytes(fidelity)[0] is equal
+    assert fidelity["verdict"] == verdict, fidelity
+    assert score.replay.model_hits == 0 and score.replay.live == _NONE_LIVE
 
 
 def test_s17_a_recording_without_the_second_reply_is_not_faithful(corpus: Corpus) -> None:

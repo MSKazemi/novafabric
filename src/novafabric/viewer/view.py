@@ -25,6 +25,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.lineage._types import node_ref_from_edge_dict
@@ -208,7 +209,7 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any] | None:
     except UnicodeDecodeError as exc:
         raise CapsuleViewError(f"capsule.yaml in {capsule_dir} is not UTF-8 text") from exc
     try:
-        loaded = yaml.safe_load(text)
+        loaded = _bounded_yaml.safe_load(text)
     except yaml.YAMLError as exc:
         raise CapsuleViewError(f"capsule.yaml in {capsule_dir} is not valid YAML") from exc
     return loaded if isinstance(loaded, dict) else None
