@@ -102,8 +102,6 @@ _STOP_TO_CANONICAL: dict[str, str] = {
     "content_filtered": "content_filter",
 }
 _REQUEST_EXTRAS = ("system", "toolConfig", "additionalModelRequestFields")
-#: Bedrock's anti-side-channel padding field on stream event payloads: random
-#: characters, never recorded.
 
 
 def _path(url: str) -> str:

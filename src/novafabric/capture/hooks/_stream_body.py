@@ -24,7 +24,8 @@ from typing import Any
 from novafabric.capture.hooks._aws_eventstream import Decoder, Message
 
 STREAM_BODY_EXT = "io.novafabric.stream_body"
-#: The random padding field of a Bedrock event payload: noise, neither kept nor signed.
+#: Bedrock's anti-side-channel padding field on stream event payloads: random
+#: characters, neither recorded nor signed.
 PADDING_FIELD = "p"
 
 #: Style name to ``json.dumps`` separators, ``ensure_ascii`` and whether ``<``,
