@@ -75,5 +75,6 @@ test('a server without stream tickets is named, and the list stays', async ({ pa
   await page.goto('/dashboard?tab=runs');
 
   await expect(page.getByText('Live updates need server >= 0.114.0')).toBeVisible();
+  await expect(page.getByText(/reconnecting/)).toHaveCount(0);
   await expect(page.getByText('python job_1.py')).toBeVisible();
 });

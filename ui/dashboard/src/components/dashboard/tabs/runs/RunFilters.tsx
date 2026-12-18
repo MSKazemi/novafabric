@@ -72,6 +72,9 @@ export default function RunFilters({
   filterScope = 'node',
   applyFilter,
 }: RunFiltersProps) {
+  // With no stream on this server "reconnecting…" would mislead: the notice says
+  // why instead. Being offline or refused is still said.
+  const noticeOnly = Boolean(liveNotice) && !liveTracker?.browserOffline && !liveTracker?.refused;
   return (
     <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
       <div className="flex items-center justify-between">
@@ -83,7 +86,7 @@ export default function RunFilters({
         </h3>
         <div className="flex items-center gap-2">
           {/* The filter bar's results come from a one-shot query, not the stream: no freshness claim. */}
-          {liveTracker && !filterActive && (
+          {liveTracker && !filterActive && !noticeOnly && (
             <FreshnessIndicator tracker={liveTracker} subject="Runs list" />
           )}
           {!liveTracker && liveConnected && (
