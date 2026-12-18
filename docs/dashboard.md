@@ -1074,6 +1074,24 @@ full-graph view stays legible at scale. Clusters whose only member is a single
 agent (e.g. runs with no captured model calls) are collapsed into one "misc"
 super-node rather than scattered as visual noise.
 
+**Without WebGL** *(works today)*. The Cluster, Call-graph and 3D views draw with WebGL.
+A browser that gives the page no WebGL context does not draw them. This happens when
+WebGL is turned off, the machine has no usable GPU driver, or the driver is
+blocklisted. The page then opens on the **Table** view with a plain notice saying the
+graph views need WebGL. The Table and Treemap views work as usual. The three WebGL
+views are disabled, and each says why in its title. The page checks this once when
+it opens. If the graph renderer fails to start even though a context was available,
+the page falls back the same way rather than going blank. With WebGL, nothing changes.
+
+**On a server without `--topology`** *(works today)*. `nova serve` mounts the topology
+routes only with `--topology`. Started without it, it still serves the `/topology/`
+page, but every topology route answers HTTP 404. The page then says live topology is
+not enabled on this server and gives the command to enable it on the server host:
+`nova serve --experimental --topology`. The dashboard's **Topology** button already
+explains this before opening anything when the server's `/api/version` says
+`topology` is not served. The page covers the other ways in: a bookmark, a typed URL,
+or a server whose capability list could not be read.
+
 **Token handling** *(issue #278; works today in the topology viewer and the dashboard
 bundled with `nova serve`, since v0.110.0)*. When the viewer is served on the same origin as
 the dashboard (the bundled case: `nova serve` serves both), the **Topology** button
