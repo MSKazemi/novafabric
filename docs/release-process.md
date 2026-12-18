@@ -148,9 +148,12 @@ reports `unknown`:
 - **After publication** — `verify-release.yml` installs the published wheel, runs the published image
   and pulls the chart, and requires each to report the tagged commit.
 
-`nova --version` prints `novafabric X.Y.Z (build <commit>)` and `/api/version` reports `build_sha`.
-A source checkout, or any build made without a commit (for example a plain `docker build`), is
-unstamped and reports `unknown`: the commit is never guessed. The airgap bundle's wheel and chart are
+`nova --version` prints `novafabric X.Y.Z (build <commit>)` for a stamped build, and `/api/version`
+reports `build_sha` with `build_sha_source: "stamp"`. An installed wheel or image made without a
+commit (for example a plain `docker build`) is unstamped and says `unknown`. A source checkout shows
+its git commit labelled as not a release build (`novafabric X.Y.Z (git <commit>, not a release
+build)`, `build_sha_source: "git"`); the release checks accept only a stamp, so that form fails them.
+The commit is never guessed. The airgap bundle's wheel and chart are
 not stamped yet (**planned**).
 
 ### The image gate: scan the candidate before any production tag exists (experimental)

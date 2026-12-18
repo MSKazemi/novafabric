@@ -6,7 +6,8 @@ which commit it came from. These commands are the release workflows' gate: each 
 when an artifact reports ``unknown``, no commit, or a commit other than ``--sha``.
 
 * ``wheel PATH``           the wheel carries ``novafabric/_build_info.py`` with a commit.
-* ``version-output``       ``nova --version`` text (stdin or ``--text``) names a commit.
+* ``version-output``       ``nova --version`` text (stdin or ``--text``) names a stamped build
+                           commit; a source checkout's "git <sha>, not a release build" fails.
 * ``stamp-chart CHART``    write the commit into ``Chart.yaml`` before ``helm package``.
 * ``chart PATH.tgz``       the packaged chart carries a commit.
 
@@ -29,6 +30,8 @@ ANNOTATION = "novafabric.io/build-sha"
 
 _STAMP_LINE = re.compile(r'^BUILD_SHA\s*=\s*"([^"\n]*)"\s*$', re.MULTILINE)
 _VERSION_LINE = re.compile(r"^novafabric (\S+) \(build (\S+)\)$")
+# A source checkout's git commit: shown, but labelled as not a release build.
+_GIT_LINE = re.compile(r"^novafabric (\S+) \(git (\S+), not a release build\)$")
 _ANNOTATION_LINE = re.compile(
     rf'^(?P<indent>[ \t]+){re.escape(ANNOTATION)}:[ \t]*"?(?P<value>[^"\s]*)"?[ \t]*$',
     re.MULTILINE,
@@ -67,6 +70,11 @@ def check_wheel(path: Path, expected: str | None) -> str:
 
 def check_version_output(text: str, expected: str | None, version: str | None) -> str:
     match = _VERSION_LINE.fullmatch(text.strip())
+    if match is None and _GIT_LINE.fullmatch(text.strip()):
+        raise StampError(
+            "`nova --version` shows a source checkout's git commit, not a release build: "
+            "the artifact carries no stamp"
+        )
     if match is None:
         raise StampError(
             f"`nova --version` printed {text.strip()!r}, not 'novafabric X (build SHA)'"

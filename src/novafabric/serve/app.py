@@ -1400,6 +1400,7 @@ def create_app(
     # /livez + /readyz probe endpoints (unauthenticated, like /api/health) and
     # /metrics behind the existing serve token. /api/health above is unchanged
     # as the compatibility alias. Helpers shared with the server app.
+    from novafabric.buildinfo import detect_build_sha_source  # noqa: PLC0415
     from novafabric.server.observability import (  # noqa: PLC0415
         CHECK_SKIPPED,
         check_migrations_sqlite,
@@ -3916,7 +3917,10 @@ def create_app(
     # the mounted routes per request, so flag-dependent routes report truthfully.
     app.include_router(
         build_version_contract_router(
-            verify_token, package_version=_get_version, build_sha=detect_git_sha
+            verify_token,
+            package_version=_get_version,
+            build_sha=detect_git_sha,
+            build_sha_source=detect_build_sha_source,
         )
     )
 

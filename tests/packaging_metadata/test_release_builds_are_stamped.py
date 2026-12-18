@@ -133,6 +133,8 @@ def test_the_wheel_stamp_is_read_as_text_never_run(tmp_path: Path) -> None:
     [
         (f"novafabric 0.114.0 (build {SHA})", True),
         (f"novafabric 0.114.0 (build {SHA})\n", True),
+        # A source checkout's git commit is not a release build, whichever commit it names.
+        (f"novafabric 0.114.0 (git {SHA}, not a release build)", False),
         ("novafabric 0.114.0 (build unknown)", False),
         ("novafabric 0.114.0", False),  # a build that predates stamping
         (f"novafabric 0.114.0 (build {OTHER})", False),
@@ -143,6 +145,12 @@ def test_the_wheel_stamp_is_read_as_text_never_run(tmp_path: Path) -> None:
 def test_version_output_must_name_the_commit(text: str, ok: bool) -> None:
     argv = ["version-output", "--text", text, "--sha", SHA, "--version", "0.114.0"]
     assert (check.main(argv) == 0) is ok
+
+
+def test_the_git_form_is_refused_with_its_own_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    text = f"novafabric 0.114.0 (git {SHA}, not a release build)"
+    assert check.main(["version-output", "--text", text, "--sha", SHA]) == 1
+    assert "not a release build" in capsys.readouterr().err
 
 
 def _chart_text(sha: str | None) -> str:

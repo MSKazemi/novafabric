@@ -9,7 +9,7 @@ from typer.core import TyperGroup
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
-from novafabric.buildinfo import detect_build_sha
+from novafabric.buildinfo import detect_build
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
 from novafabric.cli.a2a_card import app as a2a_card_app
@@ -182,9 +182,10 @@ def _get_version() -> str:
 
 def _version_callback(value: bool) -> None:
     if value:
-        # The build is the commit the wheel was stamped with, "unknown" for an unstamped
-        # build. One line, so `awk '{print $2}'` still reads the version.
-        typer.echo(f"novafabric {_get_version()} (build {detect_build_sha()})")
+        # "build <sha>" only for a stamped release build; a source checkout's git commit is
+        # labelled as not a release build; otherwise "build unknown". One line, so
+        # `awk '{print $2}'` still reads the version.
+        typer.echo(f"novafabric {_get_version()} ({detect_build().describe()})")
         # stdout stays one line for scripts; the invitation is stderr, terminal only.
         if sys.stderr.isatty() and hint_enabled():
             typer.echo(VERSION_INVITE, err=True)

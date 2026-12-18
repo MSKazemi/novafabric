@@ -64,7 +64,7 @@ from typing import TYPE_CHECKING, Any
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
-from novafabric.buildinfo import detect_build_sha
+from novafabric.buildinfo import detect_build, detect_build_sha
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -790,9 +790,13 @@ def build_version_payload(
     features: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Structured build/deployment identity per the spec's /v0/version table."""
+    build = detect_build()
     return {
         "version": _package_version(),
-        "git_sha": detect_git_sha(),
+        "git_sha": build.sha,
+        # Additive: "stamp" (release build or NOVA_BUILD_SHA), "git" (a source checkout,
+        # not a release build) or "unknown".
+        "build_sha_source": build.source,
         "schema_revision": schema_revision,
         "extras": detect_extras(),
         "features": features or {},

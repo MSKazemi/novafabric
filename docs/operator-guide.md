@@ -1187,7 +1187,7 @@ request.
 | `NOVAFABRIC_SERVER_SELF_TRACING` | `false` | Emit NovaFabric's own OTel spans |
 | `NOVAFABRIC_SERVER_SELF_TRACING_ENDPOINT` | — | OTLP destination for those spans |
 | `NOVAFABRIC_SERVER_METRICS_EXEMPT` | `false` | Exempt `/metrics` from auth |
-| `NOVA_BUILD_SHA` | — | Build SHA reported in observability output, `nova --version` and `/api/version`. Overrides the commit stamped into a release build; leave it unset to report the stamp |
+| `NOVA_BUILD_SHA` | — | Build SHA reported in observability output, `nova --version` and `/api/version` (as a stamp, `build_sha_source: "stamp"`). Overrides the commit stamped into a release build; leave it unset to report the stamp |
 | `NOVA_COLLECTOR_METRICS_URL` | `http://localhost:9464/metrics` | Where the dashboard scrapes collector metrics |
 
 ### Cluster collector receiver (`collector_app`)

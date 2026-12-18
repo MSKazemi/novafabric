@@ -122,12 +122,49 @@ def test_a_source_tree_without_dot_git_says_unknown(
     assert buildinfo.detect_build_sha() == "unknown"
 
 
+def _fake_git(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _layout(monkeypatch, tmp_path, src_layout=True, dot_git=True)
+
+    def fake_run(argv: list[str], **_k: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, stdout=SHA + "\n", stderr="")
+
+    monkeypatch.setattr(buildinfo.subprocess, "run", fake_run)
+
+
+def test_the_source_of_each_outcome(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _layout(monkeypatch, tmp_path / "a", src_layout=False, dot_git=False)
+    assert buildinfo.detect_build() == (buildinfo.UNKNOWN, "unknown")
+    _fake_git(monkeypatch, tmp_path / "b")
+    monkeypatch.setattr(buildinfo, "_git_sha_cache", None)
+    assert buildinfo.detect_build() == (SHA, "git")
+    _stamp(monkeypatch, "abcdef1")
+    assert buildinfo.detect_build() == ("abcdef1", "stamp")
+    monkeypatch.setenv("NOVA_BUILD_SHA", "cafebabe1234567")
+    assert buildinfo.detect_build() == ("cafebabe1234567", "stamp"), "the override counts as a stamp"
+
+
 def test_the_observability_helper_reports_the_same_build(monkeypatch: pytest.MonkeyPatch) -> None:
     from novafabric.server.observability import build_version_payload, detect_git_sha
 
     _stamp(monkeypatch, SHA)
     assert detect_git_sha() == SHA
-    assert build_version_payload(schema_revision="x")["git_sha"] == SHA
+    payload = build_version_payload(schema_revision="x")
+    assert payload["git_sha"] == SHA
+    assert payload["build_sha_source"] == "stamp"
+
+
+def test_v0_version_labels_a_source_checkout_and_an_unstamped_install(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from novafabric.server.observability import build_version_payload
+
+    _fake_git(monkeypatch, tmp_path / "src")
+    payload = build_version_payload(schema_revision="x")
+    assert (payload["git_sha"], payload["build_sha_source"]) == (SHA, "git")
+    _layout(monkeypatch, tmp_path / "site", src_layout=False, dot_git=False)
+    monkeypatch.setattr(buildinfo, "_git_sha_cache", None)
+    payload = build_version_payload(schema_revision="x")
+    assert (payload["git_sha"], payload["build_sha_source"]) == ("unknown", "unknown")
 
 
 def test_nova_version_prints_the_version_and_the_build(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -137,6 +174,16 @@ def test_nova_version_prints_the_version_and_the_build(monkeypatch: pytest.Monke
     lines = result.output.strip().splitlines()
     assert len(lines) == 1, "stdout stays one line for scripts"
     assert lines[0].endswith(f"(build {SHA})"), lines[0]
+
+
+def test_nova_version_of_a_source_checkout_is_labelled_not_a_release_build(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _fake_git(monkeypatch, tmp_path)
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip().endswith(f"(git {SHA}, not a release build)"), result.output
+    assert "(build " not in result.output
 
 
 def test_nova_version_of_an_unstamped_build_says_unknown(
