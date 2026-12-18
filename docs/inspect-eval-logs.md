@@ -56,3 +56,8 @@ uncompressed, 256 MiB per member). Zstandard-compressed members need Python 3.14
 
 Foreign scores are not NovaFabric evaluations: importing and signing a log shows what the file
 contained, not that the run happened as it describes.
+
+Header configuration written by hand (`task_args`, `solver_args`, `model_args`,
+`model_generate_config`, `metadata`, `scorers`) and a sample's `error`, `files`, `setup` and
+`sandbox` are named in the ledger and not copied into it, in either mode. With
+`include_content=True` they remain in the preserved archive.
