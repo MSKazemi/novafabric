@@ -68,8 +68,6 @@ export interface LiveTracker {
   resyncing: boolean;
   /** The last reload failed; the list shows older data. */
   syncFailed: boolean;
-  /** The browser reports no network (`navigator.onLine === false`). */
-  browserOffline: boolean;
   /**
    * The last reload or stream handshake was refused (HTTP 403) and the list was
    * cleared. Cleared by the next outcome of any other kind (a reload, an open
@@ -86,9 +84,7 @@ export type LiveEvent =
   | { type: 'resync-started'; at: number }
   | { type: 'stream-open'; at: number; reconnected?: boolean }
   | { type: 'stream-message'; at: number }
-  | { type: 'stream-down'; at: number }
-  | { type: 'browser-offline'; at: number }
-  | { type: 'browser-online'; at: number };
+  | { type: 'stream-down'; at: number };
 
 export type LivePhase =
   | 'connecting'
@@ -106,13 +102,12 @@ export const INITIAL_LIVE_TRACKER: LiveTracker = {
   downSince: null,
   resyncing: false,
   syncFailed: false,
-  browserOffline: false,
   refused: false,
 };
 
 /** True while the list is both streamed and reloaded since the last gap. */
 function isCurrent(s: LiveTracker): boolean {
-  return s.streamOpen && !s.resyncing && !s.syncFailed && !s.browserOffline;
+  return s.streamOpen && !s.resyncing && !s.syncFailed;
 }
 
 export function reduceLive(s: LiveTracker, e: LiveEvent): LiveTracker {
@@ -148,22 +143,12 @@ export function reduceLive(s: LiveTracker, e: LiveEvent): LiveTracker {
         streamOpen: false,
         downSince: s.downSince ?? e.at,
       };
-    case 'browser-offline':
-      return {
-        ...s,
-        currentAt: isCurrent(s) ? e.at : s.currentAt,
-        browserOffline: true,
-        downSince: s.downSince ?? e.at,
-      };
-    case 'browser-online':
-      return { ...s, browserOffline: false, downSince: s.streamOpen ? null : s.downSince };
     default:
       return s;
   }
 }
 
 export function livePhase(s: LiveTracker, now: number): LivePhase {
-  if (s.browserOffline) return 'offline';
   if (s.refused) return 'refused';
   if (s.streamOpen) {
     if (s.resyncing) return 'resyncing';

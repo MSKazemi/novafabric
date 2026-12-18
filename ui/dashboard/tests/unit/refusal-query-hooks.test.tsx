@@ -177,10 +177,4 @@ describe('Runs-list freshness on a refusal', () => {
     expect(livePhase(reduceLive(s, { type: 'stream-open', at: 4, reconnected: true }), 5)).toBe('resyncing');
     expect(livePhase(reduceLive(s, { type: 'sync-failed', at: 4 }), 5)).not.toBe('refused');
   });
-
-  it('offline wins over refused (the browser has no network at all)', () => {
-    let s = reduceLive(INITIAL_LIVE_TRACKER, { type: 'refused', at: 1 });
-    s = reduceLive(s, { type: 'browser-offline', at: 2 });
-    expect(livePhase(s, 3)).toBe('offline');
-  });
 });

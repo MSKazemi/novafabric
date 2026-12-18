@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric.query.parser import validate_query_object
 from novafabric.views.errors import ViewExistsError, ViewNotFoundError, ViewParseError
 from novafabric.views.model import SavedView, is_valid_view_id
@@ -74,7 +75,7 @@ def _parse_view_file(path: Path) -> SavedView:
         if path.suffix.lower() == ".json":
             obj = json.loads(text)
         else:
-            obj = yaml.safe_load(text)
+            obj = _bounded_yaml.safe_load(text)
     except (json.JSONDecodeError, yaml.YAMLError) as exc:
         raise ViewParseError(f"view file {path} is not valid JSON/YAML: {exc}") from exc
     # Both parsers raise a plain ValueError for an integer past Python's

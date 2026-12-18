@@ -1,5 +1,7 @@
 # NovaFabric Console 2.0 — GUI/UX modernization plan
 
+**Maintainer direction 2026-12-18** (recorded on issue #262, which stays open for the decision record and the remaining evidence): keep the Astro static shell with the React, TypeScript and Tailwind dashboard, and the topology view as a separate Vite application. Console 2.0 is built in steps on that code. The comparison spikes between an Astro and a React/Vite shell were waived and are **NOT_RUN**; they did not pass or fail. The note below is the earlier position, kept for history.
+
 **Architecture decision reopened 2026-11-22:** the owner welcomes a major frontend redesign. `Astro + React` is a measured baseline, **not a mandatory final architecture**. Compare a React/Vite replacement shell and unified topology experience in the maintainers' architecture and versioning study (tracked in issues #262/#263/#264); retain Python runtime, CLI and evidence contracts. This note supersedes any categorical “do not rewrite Astro” language below.
 
 **Status:** proposed, design-only. **Reviewed:** 2026-11-21, Europe/Rome. **Base reviewed:** `main` at `4f89480c2de83f0f51003cb096db58b9904a4ce5`. Refresh the base and re-audit before implementing. Not a release commitment.
@@ -45,6 +47,25 @@ Sources: [dashboard README](../ui/dashboard/README.md), [user guide](dashboard.m
 | Accessibility | Playwright + axe, manual keyboard/screen-reader | target WCAG 2.2 AA |
 | Component docs | lightweight inventory first, Storybook only if justified | Tier-A license gate |
 | Desktop | defer Tauri | web and offline packaging first |
+
+## Graph libraries: React Flow 13 review record
+
+**Status:** works today. Reviewed 2026-12-18 against the source and the lock files.
+
+| View | Library |
+|---|---|
+| Lineage tab (at most 240 drawn nodes) | React Flow, `@xyflow/react` 13 (locked 13.0.3), with `@dagrejs/dagre` for layout |
+| Topology application (`/topology/`) | Sigma.js 3 with Graphology; a Three.js 3D view that is experimental and not the default |
+
+The move from React Flow 12.12.0 to 13 was made on 2026-11-23 (pull request #297).
+
+| Question | What is known |
+|---|---|
+| License | MIT for `@xyflow/react` and `@xyflow/system` in the lock file; the repository's license-policy check passed on the upgrade |
+| API changes that reached our code | `colorMode` became `forceColorMode`, and a numeric `fitView` padding is now read as pixels, so both paddings are written as `'8%'` (`LineageGraph.tsx`) |
+| Layout | Compared once on the showcase lineage page: the fitted graph was unchanged (84.0% of the container width against 83.5%) |
+| Bundle size, 12 against 13 | **NOT_RUN**: the bundle budget was added after the upgrade |
+| Heap and frame rate, 12 against 13 | **NOT_RUN**. The Lineage budgets in `ui/dashboard/browser-budget.json` were measured on 13 only, and frame rate is not measured at all |
 
 ## Information architecture
 

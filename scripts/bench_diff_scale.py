@@ -13,7 +13,9 @@ Shapes (1 pair in 100 differs in its response or result):
 - ``sparse``: every call is distinct, the easy case for alignment;
 - ``loop``: every tool call has the same name and arguments (a polling agent);
 - ``churn``: no tool call's arguments are equal between the runs (a temp path or
-  a timestamp in the arguments), three tool names.
+  a timestamp in the arguments), three tool names;
+- ``churn-drop``: ``churn``, and run B lacks the tool call in the middle, so the
+  two tool sequences differ by one call.
 
 Nothing here reads or writes a NovaFabric home: everything stays in the temporary
 directory, which is removed at the end.
@@ -32,7 +34,7 @@ from typing import Any
 
 import yaml
 
-SHAPES = ("sparse", "loop", "churn")
+SHAPES = ("sparse", "loop", "churn", "churn-drop")
 TOOL_NAMES = ("search", "read_file", "run_tests")
 _TOKEN = "bench-token-0123456789abcdef"
 
@@ -53,7 +55,7 @@ def _tool_call(i: int, side: str, shape: str) -> dict[str, Any]:
     arguments: dict[str, object]
     if shape == "loop":
         name, arguments = "poll", {"job": "one"}
-    elif shape == "churn":
+    elif shape.startswith("churn"):
         name, arguments = TOOL_NAMES[i % len(TOOL_NAMES)], {"path": f"/tmp/{side}/{i}"}
     else:
         name, arguments = TOOL_NAMES[i % len(TOOL_NAMES)], {"n": i}
@@ -74,7 +76,14 @@ def write_capsule(root: Path, run_id: str, side: str, calls: int, shape: str) ->
     (cap / "env.lock").write_text(yaml.safe_dump({"python": {"version": "3.12.3"}}))
     for filename, records in (
         ("model-calls.jsonl", (_model_call(i, side) for i in range(calls))),
-        ("tool-calls.jsonl", (_tool_call(i, side, shape) for i in range(calls))),
+        (
+            "tool-calls.jsonl",
+            (
+                _tool_call(i, side, shape)
+                for i in range(calls)
+                if not (shape == "churn-drop" and side == "b" and i == calls // 2)
+            ),
+        ),
     ):
         with (cap / filename).open("w") as handle:
             for record in records:
@@ -100,6 +109,7 @@ def measure(root: Path, calls: int, shape: str, *, api: bool = True) -> dict[str
     out["engine_seconds"] = round(time.perf_counter() - started, 3)
     out["model_call_pairs"] = len(report.model_call_pairs)
     out["tool_call_pairs"] = len(report.tool_call_pairs)
+    out["approximate_alignment"] = report.approximate_alignment
     out["engine_peak_rss_mb"] = _peak_rss_mb()
     del report
 

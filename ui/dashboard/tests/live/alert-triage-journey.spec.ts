@@ -144,7 +144,11 @@ test.describe('live alert → evidence journey', () => {
       await back();
 
       // The only write in the whole journey is the verify the operator asked for.
-      expect(writes).toEqual([`POST /api/runs/${runId}/verify`]);
+      // A stream ticket changes nothing: the Runs view asks for one per visit (four
+      // here), and more than that would be a stream that keeps reconnecting.
+      const ticket = 'POST /api/stream-ticket';
+      expect(writes.filter((w) => w !== ticket)).toEqual([`POST /api/runs/${runId}/verify`]);
+      expect(writes.filter((w) => w === ticket).length).toBeLessThanOrEqual(4);
     });
   }
 });

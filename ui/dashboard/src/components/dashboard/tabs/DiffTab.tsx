@@ -1,12 +1,14 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
+import { askWhenFree } from '../../../lib/askWhenFree';
 import type { RunSummary, FullCapsule } from '../../../lib/api';
 import type { DiffReport } from '../../../lib/fixtures';
 import { DiffSection } from '../../replay/ReplayViewer';
 import TraceDiffGraph from '../../diff/TraceDiffGraph';
 import AlignedDiffView from '../../diff/AlignedDiffView';
 import {
+  approximateStreamsOf,
   buildAlignedComparison,
   comparisonVerdict,
   describeDivergence,
@@ -122,6 +124,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
   const summary = canonical && typeof canonical.changed === 'number'
     ? { changed: canonical.changed, added: canonical.added ?? 0, removed: canonical.removed ?? 0 }
     : derived;
+  const approximate = approximateStreamsOf(wrapper.approximate_alignment ?? r.approximate_alignment);
   const sectionCounts = ((wrapper.sections as Record<string, Record<string, number>> | undefined) ?? {}).model_calls;
 
   return {
@@ -129,6 +132,7 @@ export function adaptDiffReport(raw: unknown): DiffReport {
     run_a_id: String(r.run_a_id ?? wrapper.run_a_id ?? ''),
     run_b_id: String(r.run_b_id ?? wrapper.run_b_id ?? ''),
     summary,
+    ...(approximate.length > 0 ? { approximate_alignment: approximate } : {}),
     sections: {
       environment: { changes: envChanges.map(c => ({ field: c.field, before: c.before, after: c.after, severity: c.severity ?? 'minor' })) },
       model_calls: {
@@ -209,6 +213,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   // The raw `/api/diff` response, for the aligned A/B view (issue #270). It is shown
   // only beside `report`, so every place that clears `report` hides it too.
   const [rawDiff, setRawDiff] = useState<unknown>(null);
+  const runDiffers = useMemo(() => rawDiff != null && buildAlignedComparison(rawDiff).hasChanges, [rawDiff]);
 
   // Back on this tab: run the last comparison again. Only its two ids were kept,
   // so what is shown is what the server answers now.
@@ -250,32 +255,40 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     } finally { setBusy(false); }
   }, []);
 
+  // Counts the N-run comparisons started or dismissed, so that a superseded one
+  // sends no further request and writes no result.
+  const multiRunRef = useRef(0);
+  const dropMultiRun = useCallback(() => {
+    multiRunRef.current += 1;
+    setMultiResults(null);
+  }, []);
+  useEffect(() => () => { multiRunRef.current += 1; }, []);
+
+  // One comparison at a time: a server limits how many it answers at once (#270).
   const runMultiDiff = useCallback(async (baseline: string, comparisons: string[]) => {
+    const mine = ++multiRunRef.current;
+    const wanted = () => multiRunRef.current === mine;
     setMultiBaseline(baseline);
     setMultiResults(comparisons.map(id => ({
       runId: id, report: null, raw: null, error: null, busy: true, expanded: true,
     })));
-    const settled = await Promise.allSettled(
-      comparisons.map(async (cId) => {
+    for (const [index, cId] of comparisons.entries()) {
+      if (!wanted()) return;
+      let done: Partial<MultiDiffResult>;
+      try {
         // The cards show no run records, so none are asked for.
-        const r = await api.diff(baseline, cId);
-        return { report: adaptDiffReport(r), raw: r as unknown };
-      })
-    );
-    setMultiResults(prev => {
-      if (!prev) return null;
-      return prev.map((item, i) => {
-        const res = settled[i];
-        if (res.status === 'fulfilled') {
-          return { ...item, busy: false, report: res.value.report, raw: res.value.raw };
-        }
-        return { ...item, busy: false, error: diffFailureMessage(res.reason, 'both runs') };
-      });
-    });
+        const r = await askWhenFree(() => api.diff(baseline, cId), wanted);
+        done = { report: adaptDiffReport(r), raw: r };
+      } catch (e) {
+        done = { error: diffFailureMessage(e, 'both runs') };
+      }
+      if (!wanted()) return;
+      setMultiResults(prev => prev?.map((item, i) => (i === index ? { ...item, ...done, busy: false } : item)) ?? null);
+    }
   }, []);
 
   useEffect(() => {
-    setMultiResults(null);
+    dropMultiRun();
     setRunsError(null);
     api.listRuns().then(r => {
       const sorted = [...r.runs].sort((x, y) => (y.created_at ?? '').localeCompare(x.created_at ?? ''));
@@ -376,7 +389,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
             </div>
             <button
               type="button"
-              onClick={() => setMultiResults(null)}
+              onClick={dropMultiRun}
               className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] hover:text-[var(--color-text)] border border-[var(--color-border)] rounded px-2 py-1"
             >
               ← 2-run mode
@@ -521,8 +534,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
                   runBId={shownPair.b}
                   traceA={capsuleA.trace}
                   traceB={capsuleB.trace}
-                  modelCallsA={capsuleA.model_calls}
-                  modelCallsB={capsuleB.model_calls}
+                  runDiffers={runDiffers}
                 />
               </div>
             </div>

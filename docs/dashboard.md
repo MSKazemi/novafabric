@@ -23,11 +23,32 @@ The panel's first paragraph depends on what the request returned:
 
 The limit is 30 seconds for the health check the Admin tab's `nova doctor` button and the Ops tab's diagnostics, and 5 minutes for the token check, which reads the run list and can be slow on a large store. A failed check or request always takes precedence over a missing optional extra, and a server that does not report extras is treated as unknown, never as missing. On the Admin tab the panel takes keyboard focus when it appears, and **Escape** returns focus to the `nova doctor` button.
 
-The panel offers two **copy-only** commands: `nova doctor` to inspect the local installation and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
+The panel offers two **copy-only** commands: `nova doctor` (run without a flag it runs no check and only prints a hint naming the `--check-*` flags, so add one, for example `nova doctor --check-extras`) and `nova support-bundle` to write an experimental diagnostics archive to the **local filesystem**. Clicking **Copy** does not run either command, read diagnostic files or upload anything. The second command remains **CLI-only**, not a dashboard action. You must paste and execute it in a terminal yourself. The CLI chooses an output filename in your current directory unless you supply `--output`.
 
 The support bundle uses an allowlisted, redacted file set, but **inspect its contents (including optional logs) before choosing to share it**. The dashboard never shares it automatically. A support bundle is troubleshooting material, not a Run Capsule, Evidence Bundle, verification result, or guarantee that every possible secret has been removed.
 
 This guidance works locally and needs no additional server endpoint, cloud account or telemetry. Connectivity, authentication and failure states are still determined by the existing server and session checks.
+
+### What each support surface reads and does *(checked against the source, 2026-12-18)*
+
+| Surface | When it asks the server | What it holds | What it can do |
+|---|---|---|---|
+| Connect form (`ConnectPanel.tsx`) | on **Connect**, and at page load with a saved session: `GET /api/health`, then `GET /api/runs` to test the token | the error message and its kind (401, 403, timeout or other) | shows the handoff panel. It runs no health check |
+| Admin tab, **System Diagnostics** (`DoctorPanel.tsx`) | `GET /api/doctor`, only when you press `nova doctor` | that answer, until the next press or until you leave the panel | shows the checks and, on a failure or a missing extra, the handoff panel |
+| Ops tab (`OpsTab.tsx`) | `GET /api/doctor` and `GET /api/ops/daemon-status` when the tab opens and on **Refresh** | those two answers, while the tab is open | the same, plus a separate **Flush JWKS cache** action |
+| "Not available here" notices (`lib/capabilities.ts`) | `GET /api/doctor`, shared by every panel that needs it | only the `extras` list, in memory, re-read after 30 seconds when the window regains focus | names the extra to install. It reads no check result |
+| Command registry | never for these two commands | nothing | `nova doctor` is listed with the Ops tab as its panel; `nova support-bundle` is **CLI-only** |
+| CLI `nova doctor` | does not contact the dashboard server | nothing | runs only the checks you name with `--check-*` flags ([CLI reference](cli-reference.md#nova-doctor---check-extras---check-storage---check-scheduler---check-tokens---check-server---check-cves)) |
+| CLI `nova support-bundle` *(experimental)* | does not contact the dashboard server | writes one local `.tar.gz` | allowlisted, redacted files; its `doctor.json` is the storage report of `nova doctor --check-storage`, not the dashboard's list of checks |
+
+No health result is written to browser storage, and there is no shared health-check store: the
+two panels that show checks each keep their own copy, and the only shared copy is the list of
+extras. **The dashboard's checks are not the CLI's.** `GET /api/doctor` runs its own list
+(capsule directory, registry database, lineage store, OPA binary, seal log, knowledge-graph store,
+Python version, tenancy posture, an informational GDPR/WORM setting), so a green panel says
+nothing about a `nova doctor --check-*` result, and the reverse. The route is a `GET` with the
+`read` scope, but it opens the registry and lineage databases and can create them when they do
+not exist yet.
 
 ## First-run guide and capture-command builder (experimental)
 
@@ -540,6 +561,18 @@ integrity (no workload tampering recorded) and no links or special files. Each r
   | **Not established** | the check did not run, the server did not report it, or it rests on nothing the verifier trusts: a self-asserted signer (no CA bundle), no timestamp token (the *timestamp token* row: the capsule claims no time), an unanchored timestamp, no sealer log, a seal made before `evidence_digests`, a binding or capture-record check whose signature did not verify (the payload it compares with is not shown to be the signed one), an unsealed capsule |
   | **Not applicable** | the row has nothing to judge — used only for *trusted time* when there is no timestamp token (the token row itself reads not established), and for the sealer's log when inclusion failed before any log was consulted |
 
+  These four are the only row statuses *(works today)*. Other wording you may expect maps onto
+  them like this; the dashboard does not show the words in the left column:
+
+  | If you are looking for | The Trust Center shows |
+  |---|---|
+  | *Verified* | **Passed** on a row. A verified signature does not make the signer row pass |
+  | *Invalid* | **Failed** |
+  | *Unknown* (the server did not say) | **Not established**, with the reason |
+  | *Not configured* (no CA bundle, no TSA trust anchor, no sealer's log) | **Not established**, with the reason naming what is missing |
+  | *Partial* | no row is partial: the verdict above the list reads **Partially established** |
+  | *Not supported* | no such status. A field an older server does not send reads **Not established**. **Not applicable** is different: there is nothing to judge |
+
 - the **reason**, **what it looked at** (capsule files such as `.seal/manifest.dsse`,
   `.seal/manifest.dsse.tsr`, `.seal/log-entry.json`, the signed `evidence_digests`, the
   anchors on the verifying host), and
@@ -1046,9 +1079,11 @@ dashboard opened in the cross-origin case may still be in the browser's own hist
 list. Every HTTP request the viewer
 makes (`/topology/clusters`, `/topology/cluster-edges`, `/topology/cluster-list`,
 `/api/tv5/windows`, `/api/tv5/snapshot/{id}`) sends `Authorization: Bearer <token>`
-with no token in the URL. Three connections still carry `?token=`, because a
-browser cannot set a header on them: the WebSocket `/topology/stream`, the TV-5
-WebSocket `/api/tv5/ws`, and the `EventSource` metrics stream `/metrics/stream`.
+with no token in the URL. A browser cannot set a header on the WebSocket
+`/topology/stream`, the TV-5 WebSocket `/api/tv5/ws` or the `EventSource` metrics stream
+`/metrics/stream`, so the viewer asks for a single-use
+[stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) before each
+connection and puts that in the URL.
 
 ---
 
@@ -1305,7 +1340,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last because the token may travel in `?token=` and must not leak to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup.
 - **Script and connection policy** *(works today, issue #278)*. Every response except the Swagger UI page also carries `default-src 'self'`, `script-src 'self' 'unsafe-eval' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. `'unsafe-eval'` is there because the run inspector validates a capsule in the browser with Ajv, which compiles schemas with `Function(…)`; nothing else in the bundle needs it, and the topology viewer's pages (`/topology/…`) are served without it. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` (Swagger UI, which loads its script from a CDN) keeps the base policy only.
 - **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` from the address bar when it starts. It now does that even if saving the token fails. The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
-- **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, so the token is not part of those request URLs. Two cases cannot set a header and still send `?token=`: the `/api/runs/stream` event stream (`EventSource`), and the **Topology** button when the server is on another origin than the page, which opens `/topology/?token=…` in a new tab (on the same origin it opens `/topology/` with no token; see the topology viewer's token handling above). A cross-origin Topology tab still puts the token into the browser history. The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes other than the two event streams ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if new dashboard code puts a token into any other URL.
+- **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). One case still sends `?token=`: the **Topology** button when the server is on another origin than the page, which opens `/topology/?token=…` in a new tab (on the same origin it opens `/topology/` with no token; see the topology viewer's token handling above). A cross-origin Topology tab still puts the token into the browser history. The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes other than the two event streams, where it is now deprecated ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if new dashboard code puts a token into any other URL.
 - **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. The start-up panel still prints the dashboard URL with its token, because that is how you open the dashboard. If `nova serve` runs where stdout is collected (a container or a systemd journal), that log holds the token. Read it from `$NOVAFABRIC_HOME/.serve-token` instead, and treat the collected log as a secret.
 - **Scope-based authorization** *(experimental, v0.102.0, ADR-0228).* Authentication alone used to grant every endpoint: one token, and `DELETE /api/runs/{run_id}`, `POST /api/compliance/pii/erase` and `POST /api/admin/roles` were all reachable with it. Each route now carries one of four scopes and a credential is checked against it:
 
@@ -1529,6 +1564,7 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 
 **Experimental** (implemented; the layout may change). After a two-run diff (the **Diff** button, a Runs-tab compare, or a `?run_a=…&run_b=…` link), the Diff tab shows an **Aligned comparison** panel above the structural diff. Everything in it comes from `GET /api/diff`, which runs the same diff engine as `nova diff`; the browser does not re-diff anything.
 
+- **Approximate alignment** *(works today)*. When the engine reached its alignment work limit (long runs that differ; see [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b)), this panel and the structural diff below both say `Alignment approximate` and name the calls affected, and an N-run card adds `approximate` to its badge. Which calls are paired, and the counts, may then differ from an exact alignment. A comparison the server marks `complete: false` (for example an approximate one that lists no difference, or content that cannot be compared) is shown as **incomplete**, never as `no differences`.
 - **Pairs in alignment order.** One table for model calls and one for tool calls. Each row is one aligned pair from the engine, numbered from 0, with its verdict in words: `Changed`, `Added in B` (only run B has the call), `Removed in B` (only run A has it), or `Unchanged`. Colour is never the only signal. **What differs** lists the engine's flags: `request`, `response`, `provider`, `params` (with the parameter names) for model calls; `arguments`, `result`, `status` (with both statuses) for tool calls. The tables show record ids, tool names and statuses only, never a prompt, response, argument or result.
 - **First divergence.** The panel names the earliest changed, added or removed call exactly as `nova diff` prints it (`Step N: model call changed (response)`), with each run's step and record id, and says how steps were counted: by `started_at` across model and tool calls, or per stream when a call has no `started_at`. The matching row is highlighted, marked `First divergence` and scrolled into view. **Go to first divergence** moves keyboard focus to that row (screen readers hear it as the current step).
 - **When it cannot say.** If the server sends no first divergence (a `nova serve` older than this field), or sends one this view cannot read, the panel shows **Not derivable** instead. If the divergence names no unique record id, no row is highlighted. If the calls agree but the environment or outputs differ, it says so and points to the structural diff below. If the engine skipped malformed record lines, the comparison is marked **incomplete** and is never called identical.
@@ -1588,6 +1624,15 @@ design target, not a measured result. When the server has no collector-status ro
 "Collector status is not reported by this server" instead of checking forever. Any other
 failed read (a server error, a network failure) is reported as a failed check; after a good check,
 the card keeps the last status and says it is from the last successful check.
+
+A health file is only what the collector last wrote. When its write time, or its
+`last_heartbeat`, is more than 120 seconds old, the Infrastructure card and the Storage tab say
+**Stale** with the age of the last update instead of **Detected**. They say **Unknown** when the
+age cannot be told: `last_heartbeat` is present but is not an ISO-8601 time with a zone, or a time
+is more than 5 seconds in the future. If the collector's metrics
+endpoint answers, its live values are shown instead of the old file. A value the collector did not
+report is shown as not available, never as `0`. The count from the metrics endpoint is shown as
+**Events processed (total)**; **Events/sec** is filled only by a health file that reports a rate.
 
 ---
 
@@ -1987,7 +2032,7 @@ grow only when you press **Load more**, and both stop at a display limit (below)
 | `live` | The stream is open and the list has been loaded since the last gap. New runs appear automatically. |
 | `reconnecting…` · `last updated 2 min ago` | The stream dropped. The dashboard is retrying; the list is not updating meanwhile. |
 | `reconnected — refreshing…` | The stream is back and the list is reloading (see below). Not yet current. |
-| `offline — showing data from HH:MM` | The browser reports no network, or the stream has been down for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
+| `offline — showing data from HH:MM` | The server has not answered the stream for 30 s or more. The list shows what was loaded before, and the time it was last known to be current. |
 | `update failed — showing data from HH:MM` | Reloading the list failed while the stream was open. Press **↻ refresh** to retry. |
 | `Access refused (…)` in place of the list | The server refused a reload, a **Load more** page or the live stream's handshake with HTTP 403. The runs listed so far are **cleared**: the list and this header are replaced by the refusal, the server's reason and a **Retry** button. The stream keeps reconnecting with backoff; its next open reloads the list, and any successful load restores it. |
 | `Loading runs failed (…)` above the list | A reload or a **Load more** page failed (not a refusal). The runs already listed stay; the line goes away when a reload or a retried page answers. |
@@ -2017,8 +2062,9 @@ Reconnects use capped exponential backoff with jitter: 1 s, 2 s, 4 s, … up to
 reconnect at the same moment. The backoff resets only after a connection has
 stayed up for 10 s or delivered a run, so a server that accepts and drops at once
 cannot cause a reconnect loop, and at most one connection is open per list.
-While the browser reports it is offline no attempt is made; the next one follows
-its `online` event. While the browser tab is hidden no reconnect attempt is made
+The browser's own offline flag is not used: it is set on a machine with only
+loopback, where `nova serve` is reachable. Only failed requests to the server
+count; a returning network merely brings the next retry forward. While the browser tab is hidden no reconnect attempt is made
 either (an open connection stays open); the next attempt follows within about a
 second of the tab becoming visible again. The server holds at most 64 undelivered
 runs per connection. A client that falls further behind (a burst of captures, a
@@ -2038,8 +2084,8 @@ or reload, and until a load succeeds, runs that stream still pushes are dropped
 rather than shown under the refusal.
 
 **Polled panels.** Polling (shared `usePolling` hook) pauses while the browser
-tab is hidden or the browser reports it is offline, and refreshes at once when
-the tab is visible or the network is back. A refresh that returns a promise is
+tab is hidden, and refreshes at once when the tab is visible or the network is
+back. It does not pause when the browser reports no network. A refresh that returns a promise is
 awaited before the next one is scheduled, so a slow server never has two
 requests from the same panel in flight; a refresh still unanswered after the
 poll interval (at least 30 s) counts as failed, so a request that never answers
@@ -2061,7 +2107,6 @@ button (it refreshes every 15 s):
 | `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
 | `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
-| `offline — showing data from HH:MM` | The browser reports no network. Refreshing resumes when it is back. |
 | `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 instead ends the session and returns to the connect screen. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 

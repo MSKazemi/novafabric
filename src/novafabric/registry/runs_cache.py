@@ -162,7 +162,8 @@ def index_runs(
     in the cache are scanned — making subsequent calls O(new_runs).
     A capsule whose ``capsule.yaml`` is unreadable, not a mapping, or holds a
     value SQLite cannot store is skipped with a logged warning; it never stops
-    the rest of the scan.
+    the rest of the scan. One whose ``capsule.yaml`` is over the byte limit is
+    listed with status ``unreadable``.
 
     One row per run_id, and the first capsule seen for it keeps the row: a
     later capsule whose ``capsule.yaml`` claims the same run_id is skipped,
@@ -177,7 +178,7 @@ def index_runs(
 
     from novafabric.serve.capsule_loader import (  # noqa: PLC0415
         discover_capsule_dirs,
-        load_capsule_manifest,
+        load_manifest_for_index,
     )
 
     # run_id -> the row's stored capsule_path. Resolved (a stat) only for a
@@ -206,7 +207,7 @@ def index_runs(
         # every pass, so no capsule after it was ever listed. Skipped, and
         # named in the log; the capsule is still on disk for `nova verify`.
         try:
-            m = load_capsule_manifest(d)
+            m = load_manifest_for_index(d)
         except FileNotFoundError:
             continue
         except (OSError, ValueError, RecursionError, yaml.YAMLError) as exc:

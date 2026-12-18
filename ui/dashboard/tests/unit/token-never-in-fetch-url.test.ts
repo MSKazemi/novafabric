@@ -156,7 +156,6 @@ function tokenInUrlSites(text: string): string[] {
  * (shrink the list when a transport moves to a header).
  */
 const ALLOWED: Record<string, { count: number; why: string }> = {
-  'lib/api.ts': { count: 2, why: 'EventSource for /api/runs/stream (plain and managed reconnecting stream)' },
   'components/dashboard/TopologyLauncher.tsx': { count: 1, why: 'new tab on the separate /topology/ viewer' },
 };
 

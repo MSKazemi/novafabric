@@ -33,6 +33,7 @@ import socket
 import subprocess
 import time
 from collections.abc import Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -814,9 +815,12 @@ def test_an_over_size_manifest_is_refused(runs: Path, monkeypatch: pytest.Monkey
     assert (is_error, payload["error"]["code"]) == (True, "capsule_unreadable")
 
 
-def test_a_yaml_alias_bomb_is_bounded_not_expanded(runs: Path) -> None:
-    """A few KiB of anchors once expanded to n**3 values (and seconds to minutes of work)."""
-    n = 60
+def test_a_yaml_alias_bomb_is_bounded_not_expanded(
+    runs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Aliases that the loader accepts are still cut to the response budget."""
+    monkeypatch.setattr(evidence_tools, "_Budget", partial(evidence_tools._Budget, nodes=200))
+    n = 20
     leaf = ", ".join(f"k{i}: 1" for i in range(n))
     mid = ", ".join(f"k{i}: *a" for i in range(n))
     top = ", ".join(f"k{i}: *b" for i in range(n))

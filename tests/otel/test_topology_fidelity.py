@@ -94,6 +94,8 @@ def _nested_capsule(root: Path) -> Path:
         row: dict[str, Any] = {
             "parent_span_id": _sid(parent) if parent else None,
             "status": "error" if failed else "success",
+            "started_at": "2026-07-07T10:40:00Z",
+            "finished_at": "2026-07-07T10:40:01Z",
         }
         if kind == "agent":
             row.update(span_id=_sid(number), name=name)

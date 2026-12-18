@@ -13,6 +13,7 @@ from typing import Any, BinaryIO, Literal
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
@@ -406,7 +407,9 @@ def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     except UnicodeDecodeError as exc:
         raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
     try:
-        data = yaml.safe_load(text)
+        data = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError as exc:
+        raise CapsuleFileError(path, str(exc)) from exc
     except RecursionError as exc:
         raise CapsuleFileError(path, "nests too deeply to parse") from exc
     except yaml.YAMLError as exc:
@@ -659,6 +662,8 @@ class DiffEngine:
         self._diff_outputs(capsule_a, capsule_b, report)
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
+        if report.approximate_alignment and report.first_divergence is not None:
+            report.first_divergence["approximate_alignment"] = True
 
         return report
 
@@ -696,7 +701,11 @@ class DiffEngine:
         # (one per HTTP attempt under an SDK call) are not calls: pairing them
         # too reported one changed prompt as two changed pairs.
         logical_a, logical_b = logical_model_calls(calls_a), logical_model_calls(calls_b)
-        pairs = align_model_calls(logical_a, logical_b)
+        pairs = align_model_calls(
+            logical_a,
+            logical_b,
+            on_approximate=lambda: report.approximate_alignment.append("model_calls"),
+        )
 
         for a, b in pairs:
             if a is None and b is not None:
@@ -793,7 +802,11 @@ class DiffEngine:
         calls_b, report.skipped_malformed_lines["b"]["tool_calls"] = _read_jsonl(
             capsule_b / "tool-calls.jsonl", budget
         )
-        pairs = align_tool_calls(calls_a, calls_b)
+        pairs = align_tool_calls(
+            calls_a,
+            calls_b,
+            on_approximate=lambda: report.approximate_alignment.append("tool_calls"),
+        )
 
         for a, b in pairs:
             if a is None and b is not None:

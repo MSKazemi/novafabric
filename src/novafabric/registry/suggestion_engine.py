@@ -13,8 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import iter_capsule_dirs, read_capsule_text_or_none
 from novafabric.capture.record_roles import read_logical_model_calls
 
@@ -44,7 +43,7 @@ def _yaml_str(value: str) -> str:
     registered (review replay-lineage-registry-20). Plain-looking values that
     YAML would read as another type (``true``, ``1.0``, ``null``) are quoted too.
     """
-    if value and _YAML_PLAIN.fullmatch(value) and isinstance(yaml.safe_load(value), str):
+    if value and _YAML_PLAIN.fullmatch(value) and isinstance(_bounded_yaml.safe_load(value), str):
         return value
     return json.dumps(value, ensure_ascii=False)
 
@@ -202,11 +201,12 @@ class SuggestionEngine:
         if not manifest_path.exists():
             return []
         try:
-            import yaml
 
             manifest: dict[str, Any] = (
-                yaml.safe_load(_read_stream(capsule_dir, "capsule.yaml")) or {}
+                _bounded_yaml.safe_load(_read_stream(capsule_dir, "capsule.yaml")) or {}
             )
+        except _bounded_yaml.YamlLimitError:
+            raise
         except Exception:
             return []
 

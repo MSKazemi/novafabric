@@ -166,8 +166,9 @@ def test_a_missing_end_time_is_unavailable_not_invented() -> None:
     event = ingest_otlp_json(payload).tool_calls[0]
 
     assert "finished_at" not in event and "duration_ms" not in event
-    # Known limit, documented: the status enum has no "unknown", so UNSET reads as success.
-    assert event["status"] == "success"
+    # The tool-call enum has no "unknown": the error type says the outcome is not known.
+    assert event["status"] == "error"
+    assert event["error"]["type"] == "OTLPOutcomeUnknown"
 
 
 def test_a_duplicated_span_is_counted_twice() -> None:

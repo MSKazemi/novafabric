@@ -36,6 +36,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     list_capsule,
     open_capsule_file,
@@ -75,7 +76,7 @@ def _load_manifest(capsule_dir: Path) -> dict[str, Any]:
     """Load capsule.yaml from *capsule_dir* (or return empty dict if absent)."""
     # Present but unusable (a link, FIFO, directory) raises CapsuleRequiredFileError.
     text = read_required_capsule_member(capsule_dir / "capsule.yaml", operation="compliance export")
-    data = yaml.safe_load(text) if text is not None else None
+    data = _bounded_yaml.safe_load(text) if text is not None else None
     return data if isinstance(data, dict) else {}
 
 
@@ -163,7 +164,9 @@ class BagItExporter:
         if manifest is None or self.data_dir.resolve().name == self.capsule_id:
             return
         try:
-            data = yaml.safe_load(manifest)
+            data = _bounded_yaml.safe_load(manifest)
+        except _bounded_yaml.YamlLimitError:
+            raise
         except yaml.YAMLError:
             return  # a damaged manifest names no other run; it is bagged as it is
         run_id = data.get("run_id") if isinstance(data, dict) else None
@@ -748,7 +751,7 @@ class ISO42001Exporter:
             )
             if capsule_text is None:
                 continue
-            data = yaml.safe_load(capsule_text)
+            data = _bounded_yaml.safe_load(capsule_text)
             if not isinstance(data, dict):
                 continue
             created_at_raw = data.get("created_at", "")

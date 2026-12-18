@@ -62,6 +62,14 @@ REQUIRED_ROWS: frozenset[str] = frozenset({
     "C002.1", "C002.2", "C002.4", "A006.1", "B001",
 })
 
+#: The source file's category keys, as the page prints them.
+CATEGORY_WORDS: dict[str, str] = {
+    "technical": "technical",
+    "operational": "operational",
+    "legal": "legal",
+    "third_party": "third-party testing",
+}
+
 #: IDs a capsule check can test, in the catalog's order.
 CATALOG_IDS: list[str] = ["E015.1", "E015.2", "E015.4", "D003.3", "A006.1"]
 
@@ -212,8 +220,8 @@ def test_the_crosswalk_covers_the_required_ids() -> None:
 
 def test_every_row_rates_its_strength_and_names_a_gap() -> None:
     for cid, cells in _crosswalk_rows().items():
-        assert len(cells) == 5, cid
-        area, _status, record, strength, gap = cells
+        assert len(cells) == 6, cid
+        area, _status, _category, record, strength, gap = cells
         assert len(area) <= 50, (cid, area)  # a short label of ours, not the standard's title
         assert strength.split(":")[0] in {"Strong", "Partial"}, (cid, strength)
         assert record and gap, cid
@@ -228,9 +236,9 @@ def test_the_page_carries_both_disclaimers() -> None:
 
 def test_the_c002_4_and_a006_1_caveats_stay() -> None:
     rows = _crosswalk_rows()
-    assert "open-weight" in rows["C002.4"][4]
-    assert "full prompts and responses" in rows["A006.1"][4]
-    assert "risk" in rows["A006.1"][3]
+    assert "open-weight" in rows["C002.4"][5]
+    assert "full prompts and responses" in rows["A006.1"][5]
+    assert "risk" in rows["A006.1"][4]
 
 
 def test_no_conformance_claims() -> None:
@@ -316,12 +324,12 @@ def test_the_certification_sentence_is_pinned() -> None:
 def test_validate_takes_a_capsule_directory_not_a_run_id() -> None:
     text = _DOC.read_text(encoding="utf-8")
     assert "nova validate <run-id>" not in text
-    assert "`nova validate <capsule-dir>`" in _crosswalk_rows()["E015.1"][2]
+    assert "`nova validate <capsule-dir>`" in _crosswalk_rows()["E015.1"][3]
 
 
 def test_e015_2_is_rated_for_what_its_check_shows() -> None:
     rows = _crosswalk_rows()
-    _area, _status, record, strength, gap = rows["E015.2"]
+    _area, _status, _category, record, strength, gap = rows["E015.2"]
     assert strength.split(":")[0] == "Partial"
     requirements = {
         c.id: [r.evidence_type for r in c.evidence_requirements]
@@ -343,7 +351,7 @@ def test_e015_2_is_rated_for_what_its_check_shows() -> None:
 
 
 def test_e015_4_is_partial_and_states_the_legacy_seal_limit() -> None:
-    _area, _status, record, strength, gap = _crosswalk_rows()["E015.4"]
+    _area, _status, _category, record, strength, gap = _crosswalk_rows()["E015.4"]
     assert strength.split(":")[0] == "Partial"
     # A seal made before evidence digests verifies but does not bind the logs (#318).
     assert "before evidence digests" in gap
@@ -362,7 +370,7 @@ def test_e015_4_catalog_description_warns_that_a_seal_may_not_bind_the_logs() ->
 
 
 def test_a006_1_says_a_redaction_manifest_exists_not_that_data_is_filtered() -> None:
-    _area, _status, record, _strength, gap = _crosswalk_rows()["A006.1"]
+    _area, _status, _category, record, _strength, gap = _crosswalk_rows()["A006.1"]
     assert "redaction manifest exists" in gap
     assert "not that" in gap and "filtered" in gap
     raw = yaml.safe_load(_CATALOG.read_text(encoding="utf-8"))
@@ -467,7 +475,7 @@ def test_every_crosswalk_id_has_a_source_record() -> None:
     assert set(_sources()["ids"]) == set(_crosswalk_rows())
 
 
-def test_the_source_records_hold_ids_and_tier_words_only() -> None:
+def test_the_source_records_hold_the_documented_fields() -> None:
     data = _sources()
     assert set(data) == {"framework", "edition", "released", "accessed", "source", "ids"}
     assert data["framework"] == "AIUC-1"
@@ -475,7 +483,15 @@ def test_the_source_records_hold_ids_and_tier_words_only() -> None:
     assert str(data["source"]).startswith("https://standard.aiuc-1.com/")
     for cid, record in data["ids"].items():
         assert _ID.match(cid), cid
-        assert set(record) == {"requirement_tier", "evidence_tier"}, cid
+        assert set(record) == {
+            "requirement_tier", "evidence_tier", "evidence_category", "paraphrase",
+            "evidence", "strength", "gaps", "deployment_assumptions",
+        }, cid
+        assert record["strength"] in {"strong", "partial"}, cid
+        assert set(record["evidence_category"]) <= set(CATEGORY_WORDS), cid
+        for field in ("evidence_category", "evidence", "gaps", "deployment_assumptions"):
+            assert record[field] and all(isinstance(v, str) and v for v in record[field]), (
+                cid, field)
         assert record["requirement_tier"] in {"mandatory", "optional"}, cid
         assert record["evidence_tier"] in {"mandatory", "supplemental", None}, cid
         # Only a requirement ID (no suffix) has no evidence tier of its own.
@@ -488,6 +504,26 @@ def test_the_page_tier_column_matches_the_source_records() -> None:
     for cid, cells in _crosswalk_rows().items():
         tier = ids[cid]["evidence_tier"]
         assert cells[1] == (tier or "—"), cid
+
+
+def test_the_source_records_and_the_page_rows_agree() -> None:
+    """Area, strength, category and every named record are the same in both files."""
+    ids = _sources()["ids"]
+    for cid, cells in _crosswalk_rows().items():
+        area, _status, category, record, strength, _gap = cells
+        source = ids[cid]
+        assert source["paraphrase"] == area, cid
+        assert source["strength"] == strength.split(":")[0].lower(), cid
+        words = [CATEGORY_WORDS[c] for c in source["evidence_category"]]
+        assert category == " and ".join(words), cid
+        # Each named record is in the row's record cell, so the two cannot drift apart.
+        plain = record.replace("`", "")
+        missing = [e for e in source["evidence"] if e not in plain]
+        assert missing == [], (cid, missing)
+
+
+def test_the_page_does_not_say_a_signature_is_required() -> None:
+    assert "Nothing on this page says that AIUC-1 requires a signature" in _flat(_DOC)
 
 
 def test_the_page_names_the_edition_the_source_and_the_day_it_was_read() -> None:

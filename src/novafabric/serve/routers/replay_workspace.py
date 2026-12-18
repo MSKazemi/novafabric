@@ -362,13 +362,14 @@ def _call_row(stream: Literal["model", "tool"], record: Any) -> CallProvenance |
 
 def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str | None]:
     """Per-call provenance from a mocked replay's capsule, or why there is none."""
-    import yaml  # noqa: PLC0415
+
+    from novafabric import _bounded_yaml  # noqa: PLC0415
 
     try:
         manifest_text = _read_bounded(replay_dir / _REPLAY_CAPSULE_FILE, MAX_RESULT_BYTES)
         if manifest_text is None:
             return [], "absent", 0, None
-        manifest = yaml.safe_load(manifest_text)
+        manifest = _bounded_yaml.safe_load(manifest_text)
         if not isinstance(manifest, dict) or manifest.get("replay_mode") != "mocked":
             # An intervention's counterfactual capsule holds substituted streams,
             # not what the replay served: no per-call provenance to show.
@@ -414,11 +415,13 @@ def _parse_result(path: Path, run_id: str) -> dict[str, Any] | None:
     """
     import yaml  # noqa: PLC0415
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
+
     text = _read_result_text(path, run_id)
     if text is None or run_id not in text:  # cheap filter before parsing
         return None
     try:
-        doc = yaml.safe_load(text)
+        doc = _bounded_yaml.safe_load(text)
     except yaml.YAMLError:
         return None
     if not isinstance(doc, dict) or doc.get("replay_of_run_id") != run_id:
@@ -574,8 +577,8 @@ def _jsonl(text: str | None) -> list[Any]:
 
 def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit | None]:
     """:func:`assess` over the capsule exactly as ``assess_capsule`` runs it, bounded."""
-    import yaml  # noqa: PLC0415
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric.replay._replayability_summary import assess  # noqa: PLC0415
 
     try:
@@ -583,7 +586,7 @@ def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit |
         if not isinstance(manifest, dict):
             return None, "capsule.yaml is not a mapping", None
         policy_text = _read_member(cdir, _REPLAY_POLICY)
-        policy = yaml.safe_load(policy_text) if policy_text else None
+        policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
         summary = assess(
             manifest,
             _jsonl(_read_member(cdir, _MODEL_CALLS)),

@@ -39,6 +39,12 @@ Honesty rules (ADR-0021 §4, ADR-0009):
   under the event's ``otlp.unmapped`` key and enumerated in the result;
   other-namespace span attributes are dropped but their keys are enumerated, and
   so are content keys on a tool or agent span, which no record carries.
+- ``success`` is never recorded for a span that failed or did not finish. A call
+  whose span failed is ``error``; one whose span has no usable end time is
+  ``partial`` (model) or ``error`` (tool, whose schema has no ``partial``) with
+  ``error.type: OTLPOutcomeUnknown``. The run is ``partial``, with fixed codes in
+  ``metadata.otlp.status_reasons``, when this is true of any span in the export,
+  recorded or not.
 - Span, tool and agent names are kept, cut to ``content_gate.MAX_NAME_CHARS``.
 - Every event is stamped with the same ``novafabric.mapping_version`` the
   emitter uses, so consumers can tell which capsule↔OTLP mapping produced it.
@@ -211,6 +217,9 @@ _KNOWN_KEYS = _MODEL_KEYS | _CONTENT_KEYS | _TOOL_KEYS | _AGENT_KEYS | _MARKER_K
 _MODEL_OPERATIONS = frozenset({"chat", "text_completion", "generate_content", "embeddings"})
 _AGENT_OPERATIONS = frozenset({"invoke_agent", "create_agent"})
 
+#: ``error.type`` of a record whose span does not say how the operation ended.
+OUTCOME_UNKNOWN = "OTLPOutcomeUnknown"
+
 
 # ── OTLP JSON decoding ────────────────────────────────────────────────────────
 
@@ -307,6 +316,11 @@ def _is_error(status: Any) -> bool:
     return status.get("code") in (2, "2", "STATUS_CODE_ERROR")
 
 
+def _unknown_outcome(end: int) -> list[str]:
+    """Reason codes for why a span does not say how its operation ended."""
+    return ["span_end_missing"] if utc_from_nanos(end) is None else []
+
+
 def _parse_events(raw: Any) -> list[dict[str, Any]]:
     """Normalize a span's ``events`` for severity lookup (first :data:`MAX_SEVERITY_EVENTS`).
 
@@ -379,8 +393,10 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
     """Flatten an OTLP/HTTP JSON trace export into normalized span dicts.
 
     Pure function. Each returned dict has ``name``, ``trace_id``, ``span_id``,
-    ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``error``,
-    ``status_message``, a decoded ``attributes`` mapping and ``events`` (the
+    ``parent_span_id``, ``start_unix_nano``, ``end_unix_nano``, ``error``
+    (status ``ERROR`` or an ``error.type`` attribute), ``status_error``,
+    ``unknown`` (reason codes, see :func:`_unknown_outcome`), ``status_message``,
+    a decoded ``attributes`` mapping and ``events`` (the
     severity-bearing view of the span's events, see :func:`_parse_events`).
 
     Raises :class:`OTLPIngestError` when the payload is not
@@ -410,18 +426,24 @@ def parse_otlp_json(payload: Any) -> list[dict[str, Any]]:
                 if not isinstance(raw, dict):
                     raise OTLPIngestError("each span must be an object")
                 status = raw.get("status")
+                attributes = _decode_attributes(raw.get("attributes"))
+                end = _to_nanos(raw.get("endTimeUnixNano"))
+                status_error = _is_error(status)
                 spans.append({
                     "name": str(raw.get("name", "")),
                     "trace_id": str(raw.get("traceId", "")),
                     "span_id": str(raw.get("spanId", "")),
                     "parent_span_id": str(raw.get("parentSpanId", "")) or None,
                     "start_unix_nano": _to_nanos(raw.get("startTimeUnixNano")),
-                    "end_unix_nano": _to_nanos(raw.get("endTimeUnixNano")),
-                    "error": _is_error(status),
+                    "end_unix_nano": end,
+                    # OTel sets error.type on an operation that ended in an error.
+                    "error": status_error or bool(attributes.get("error.type")),
+                    "status_error": status_error,
+                    "unknown": _unknown_outcome(end),
                     "status_message": (
                         str(status.get("message", "")) if isinstance(status, dict) else ""
                     ),
-                    "attributes": _decode_attributes(raw.get("attributes")),
+                    "attributes": attributes,
                     "events": _parse_events(raw.get("events")),
                 })
     return spans
@@ -460,6 +482,8 @@ class GenAIIngestResult:
     content_key_id: str | None = None
     #: fixed reason why no digest could be computed; ``None`` when digests were.
     content_digest_unavailable: str | None = None
+    #: fixed codes for why the run cannot be called successful; empty when it can.
+    status_reasons: list[str] = field(default_factory=list)
 
     @property
     def genai_spans(self) -> int:
@@ -467,12 +491,17 @@ class GenAIIngestResult:
         return len(self.model_calls) + len(self.tool_calls) + self.agent_span_count
 
 
-def _base_event(span: dict[str, Any], severity: str | None = None) -> dict[str, Any]:
+def _base_event(
+    span: dict[str, Any], severity: str | None = None, *, incomplete: str = "partial"
+) -> dict[str, Any]:
     """Common capsule-event fields for *span*.
 
     *severity* is the canonical level decoded from inbound OTel severity
     (ADR-0127 P4), if any. It competes with the span-status mapping: the most
     severe wins, span status keeps a tie (spec §Provenance priority).
+
+    *incomplete* is the status for a span that does not say how it ended: the
+    model-call schema has ``partial``, the tool-call schema only ``error``.
     """
     event: dict[str, Any] = {}
     started = _iso(span["start_unix_nano"])
@@ -483,8 +512,9 @@ def _base_event(span: dict[str, Any], severity: str | None = None) -> dict[str, 
         event["finished_at"] = finished
     if span["start_unix_nano"] > 0 and span["end_unix_nano"] >= span["start_unix_nano"]:
         event["duration_ms"] = (span["end_unix_nano"] - span["start_unix_nano"]) // 1_000_000
-    event["status"] = "error" if span["error"] else "success"
-    if span["error"]:
+    event["status"] = "success"
+    if span["status_error"]:
+        event["status"] = "error"
         event["error"] = {
             "type": "OTLPStatusError",
             "message": span["status_message"] or "span reported STATUS_CODE_ERROR",
@@ -492,11 +522,25 @@ def _base_event(span: dict[str, Any], severity: str | None = None) -> dict[str, 
         }
         if span["status_message"]:
             event["status_message"] = span["status_message"]
+    elif span["error"]:
+        event["status"] = "error"
+        event["error"] = {
+            "type": "OTLPErrorType",
+            "message": "span carries error.type",
+            "traceback_ref": None,
+        }
+    elif span["unknown"]:
+        event["status"] = incomplete
+        event["error"] = {
+            "type": OUTCOME_UNKNOWN,
+            "message": "outcome unknown: " + ", ".join(span["unknown"]),
+            "traceback_ref": None,
+        }
     # ADR-0127 inbound mapping: an ERROR span maps to error (OK/UNSET set
     # nothing from the span alone); an inbound OTel severity competes as the
     # adapter source, most severe wins.
     resolved = resolve_log_level(
-        span_status="ERROR" if span["error"] else None, adapter=severity
+        span_status="ERROR" if span["status_error"] else None, adapter=severity
     )
     if resolved is not None:
         event["log_level"] = resolved.value
@@ -597,9 +641,9 @@ def _gate_content(
     """Pass the content attributes *attrs* and the status message through *content*."""
     for key in sorted(attrs):
         content.gate(key, attrs[key], result)
-    # _base_event stores a status message only for an error span.
+    # _base_event stores a status message only for an ERROR status.
     if (
-        span["error"]
+        span["status_error"]
         and span["status_message"]
         and content.gate(STATUS_MESSAGE_FIELD, span["status_message"], result)
     ):
@@ -684,8 +728,13 @@ def ingest_otlp_json(
         content_key_id=digester.key_id,
         content_digest_unavailable=digester.unavailable,
     )
+    reasons: set[str] = set()
     for span in spans:
         result.spans_seen += 1
+        # Every span counts towards the run status, recorded or not.
+        reasons.update(span["unknown"])
+        if span["error"]:
+            reasons.add("span_error")
         attrs = span["attributes"]
         # ADR-0098: translate the OpenInference vocabulary (LangChain,
         # LlamaIndex, CrewAI, Phoenix) into gen_ai.* BEFORE the filter below,
@@ -735,7 +784,7 @@ def ingest_otlp_json(
                 for k, v in attrs.items()
                 if k not in (SEVERITY_NUMBER_ATTR, SEVERITY_TEXT_ATTR)
             }
-        event = _base_event(span, severity)
+        event = _base_event(span, severity, incomplete="error" if kind == "tool" else "partial")
         # The default content mode withholds content and keeps its shape and
         # digest; FULL stores it and lists its digests.
         gate = _EventContent(digester, withhold=mode is not ContentMode.FULL)
@@ -774,6 +823,7 @@ def ingest_otlp_json(
     result.unmapped_keys.sort()
     result.dropped_keys.sort()
     result.withheld_keys.sort()
+    result.status_reasons = sorted(reasons)
     return result
 
 
@@ -922,6 +972,10 @@ def write_ingest_capsule_finalized(
     for record in result.tool_calls:
         writer.append_tool_call({"tool_call_id": new_ulid(), **record})
 
+    reasons = list(result.status_reasons)
+    if not reasons and any(e.get("status", "success") != "success" for e in events):
+        reasons = ["call_not_successful"]  # a result built by hand, not by ingest
+
     root_span_id = new_span_id()
     writer.append_trace_span({
         "span_id": root_span_id,
@@ -930,7 +984,7 @@ def write_ingest_capsule_finalized(
         "started_at": created_at,
         "finished_at": finished_at,
         "duration_ms": duration_ms,
-        "status": "ok",
+        "status": "error" if reasons else "ok",
         "attributes": {
             "capture_level": CAPTURE_LEVEL,
             "spans_seen": result.spans_seen,
@@ -948,7 +1002,6 @@ def write_ingest_capsule_finalized(
     writer.write_text("env.lock", yaml.dump(env_lock, allow_unicode=True))
     writer.write_text("replay.yaml", yaml.dump(minimal_replay_policy(), allow_unicode=True))
 
-    any_error = any(e.get("status") == "error" for e in events)
     metadata = {
         "capture_level": CAPTURE_LEVEL,
         # This machine's clock. created_at/finished_at come from the spans.
@@ -958,6 +1011,8 @@ def write_ingest_capsule_finalized(
         "otlp.spans_ingested": str(result.genai_spans),
         "otlp.spans_skipped": str(result.skipped_spans + result.unclassified_spans),
     }
+    if reasons:
+        metadata["otlp.status_reasons"] = ",".join(reasons)
     if result.agent and result.agent.get("agent_name"):
         metadata["otlp.agent_name"] = bound_name(str(result.agent["agent_name"]))
     if result.content_mode is not None:
@@ -979,7 +1034,7 @@ def write_ingest_capsule_finalized(
         "created_at": created_at,
         "finished_at": finished_at,
         "duration_ms": duration_ms,
-        "status": "partial" if any_error else "success",
+        "status": "partial" if reasons else "success",
         "command": [],  # SDK/ingest-driven run — no argv (schema-sanctioned).
         "capture_mode": "otel-import",
         "novafabric_version": _pkg_version("novafabric"),

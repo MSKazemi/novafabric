@@ -31,6 +31,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric.governance import AISystemRecord, ClassificationResult, RiskTierClassifier
@@ -68,7 +69,7 @@ def _refuse(message: str) -> typer.Exit:
 
 def _load_yaml(text: str | bytes, source: str) -> Any:
     try:
-        return yaml.safe_load(text)
+        return _bounded_yaml.safe_load(text)
     except (yaml.YAMLError, ValueError) as exc:  # ValueError: bad UTF-8, bad date
         mark = getattr(exc, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark is not None else ""
@@ -283,7 +284,7 @@ def list_vocabularies() -> None:
         for vocab_file in sorted(framework_dir.glob("*.yaml")):
             try:
                 with open(vocab_file) as fh:
-                    meta = yaml.safe_load(fh)
+                    meta = _bounded_yaml.safe_load(fh)
                 version = meta.get("version", "?")
                 reference = meta.get("reference", meta.get("regulation", ""))
             except Exception:

@@ -13,6 +13,7 @@ import yaml
 from rich.console import Console
 from rich.markup import escape
 
+from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
 from novafabric.evidence.bundle import (
@@ -80,7 +81,7 @@ def _config_tsa_url() -> str | None:
     if not _CONFIG_FILE.exists():
         return None
     try:
-        config = yaml.safe_load(_CONFIG_FILE.read_text(encoding="utf-8"))
+        config = _bounded_yaml.safe_load(_CONFIG_FILE.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise TsaConfigError(f"cannot read {_CONFIG_FILE}: {exc}") from exc
     if config is None:

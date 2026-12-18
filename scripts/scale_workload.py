@@ -876,7 +876,7 @@ def verify(
     of both content digests, and ``stopped_reason`` says why (the verdict is then
     ``INCOMPLETE``). The home scan still runs.
     """
-    import yaml  # NovaFabric runtime dependency; capsule.yaml is YAML
+    from novafabric import _bounded_yaml
 
     counts: dict[str, int] = dict.fromkeys(
         (
@@ -967,7 +967,7 @@ def verify(
         manifest_path = cap / "capsule.yaml"
         manifest: dict[str, Any] = {}
         if manifest_path.is_file():
-            loaded = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+            loaded = _bounded_yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
             manifest = loaded if isinstance(loaded, dict) else {}
         digests = manifest.get("evidence_digests")
         if manifest.get("run_id") != run_id or not isinstance(digests, dict):
@@ -1195,6 +1195,7 @@ def api_readback(
     import yaml
     from fastapi.testclient import TestClient
 
+    from novafabric import _bounded_yaml
     from novafabric.serve.app import create_app
 
     failures: list[dict[str, Any]] = []
@@ -1213,7 +1214,9 @@ def api_readback(
             fail("api_expected", f"run {index}: {len(capsules)} capsule dirs, cannot be served")
             continue
         try:
-            manifest = yaml.safe_load((capsules[0] / "capsule.yaml").read_text(encoding="utf-8"))
+            manifest = _bounded_yaml.safe_load(
+                (capsules[0] / "capsule.yaml").read_text(encoding="utf-8")
+            )
         except (OSError, yaml.YAMLError):
             manifest = None
         run_id = str(manifest.get("run_id")) if isinstance(manifest, dict) else capsules[0].name

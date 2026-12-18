@@ -15,7 +15,7 @@ and the 3 TV-5 HTTP routes plus both WebSockets in
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 228 HTTP routes. All require a valid auth token except the seven `public` routes: the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 229 HTTP routes. All require a valid auth token except the seven `public` routes: the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -65,15 +65,48 @@ header does not. Each refusal is counted in `nova_query_token_requests_total{app
 on `/metrics` (without `prometheus-client`, one warning is logged at most every ten minutes). A
 request with a `Bearer` header is unaffected; a stray `?token=` next to it is ignored.
 
-The stream routes keep `?token=`, because the browser APIs behind them cannot send a header:
-`GET /api/runs/stream` and `GET /metrics/stream` (Server-Sent Events) and the two WebSockets
-(`/topology/stream`, `/api/tv5/ws`). Page links such as `/dashboard?token=…` and
-`/topology/?token=…` keep working: the page is public and the browser app reads the token from
-the address bar, removes it, and sends it as a header.
+Page links such as `/dashboard?token=…` and `/topology/?token=…` keep working: the page is
+public and the browser app reads the token from the address bar, removes it, and sends it as a
+header. The live streams are covered [below](#live-streams-tickets-and-token-re-checks).
 
 Send `Authorization: Bearer <token>` from scripts and `curl`. For a browser download, which cannot
 send a header, mint a single-use ticket with `POST /api/evidence/{bundle_id}/download-ticket` and
 follow its `download_url` (`?ticket=`, valid once for 60 s, for that bundle only).
+
+### Live streams: tickets and token re-checks
+
+**Works today (experimental).** `GET /api/runs/stream` and `GET /metrics/stream` (Server-Sent
+Events) and the WebSockets `/topology/stream` and `/api/tv5/ws` stay open, and the browser APIs
+behind them cannot send a header. A client opens one with a **stream ticket**:
+
+```bash
+curl -X POST http://127.0.0.1:4321/api/stream-ticket \
+  -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  -d '{"stream": "runs"}'      # runs | metrics | topology | tv5
+# {"ticket": "…", "stream": "runs", "expires_in": 30}
+```
+
+Then connect with `?ticket=<ticket>` (`/api/runs/stream?ticket=…`). A ticket works once, for the
+stream it names, within 30 seconds, on the server process that issued it (tickets are held in
+memory, and `nova serve` runs one process); a used, expired or unknown ticket is **401** (WebSocket close
+`4401`). Ask for a new one before every reconnect. `runs` and `metrics` need a `read` token.
+`topology` and `tv5` need the server token: an issued token gets **403**. A script that can set
+headers can still open the two event streams with `Authorization: Bearer`.
+
+The server re-checks the issued token behind an open event stream every 15 seconds and ends the
+stream when the token is no longer active. A revocation through
+`DELETE /api/admin/tokens/{fingerprint}` on the same server ends it at once. Set the interval with
+`NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0, at most 30). The server token has no record in
+the token store and lasts as long as the server does.
+
+A dashboard connected to a server without `POST /api/stream-ticket` (older than 0.114.0) shows
+"Live updates need server >= 0.114.0" on the Runs list; the list then changes only when reloaded.
+
+**Deprecated:** `?token=` on the four stream routes. It is accepted for one more release, and the
+server logs a warning the first time each route receives it.
+
+The server redacts `token` and `ticket` values in uvicorn's log lines, also when the app runs
+under your own uvicorn with its access log on. A reverse proxy in front keeps its own logs.
 
 The `nova serve` API is outside the `/v0` [Deprecation register](#deprecation-register-adr-0188),
 so this deprecation has no register row or `Sunset` date.
@@ -310,7 +343,7 @@ localhost (close code **4403**) and that the `?token=` query parameter is the se
 cannot set headers on a WebSocket connect. A WebSocket to any other path is closed with code
 **1011**.
 
-## Health & meta  (10)
+## Health & meta  (11)
 
 | Method | Path | Summary |
 |---|---|---|
@@ -320,6 +353,7 @@ cannot set headers on a WebSocket connect. A WebSocket to any other path is clos
 | `GET` | `/api/doctor` | Run diagnostic checks on the NovaFabric installation (nova doctor). |
 | `GET` | `/api/health` | health |
 | `GET` | `/api/openapi.json` | openapi |
+| `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope; `topology` and `tv5` need the server token). See [Live streams](#live-streams-tickets-and-token-re-checks). |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
 | `GET` | `/api/version` | Server `version`, `build_sha`, dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
@@ -396,6 +430,16 @@ optional: absent when every line parsed).
 
 Paging only changes what is sent.
 
+**Approximate alignment** *(works today)*. When the two runs are too long to align exactly,
+`GET /api/diff` answers 200 with `approximate_alignment`, a list of the affected streams
+(`model_calls`, `tool_calls`), beside `summary`, and `report.first_divergence` carries
+`"approximate_alignment": true`. Which calls are paired, and the counts, may then differ from an exact
+alignment. Every response also carries `complete`, a boolean: `has_changes: false` only means that no change
+was found, and `complete` says whether that is conclusive. It is `false` exactly when
+`nova diff --assert-no-regressions` would exit 2 because the comparison establishes no verdict. The top-level key is absent when the alignment is exact; the legacy
+`report.approximate_alignment` is then an empty list. See
+[`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
+
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
 
@@ -448,6 +492,16 @@ text: 100,000 very small records (a model call and a tool call of about 22 value
 reach the value limit before the record limit and get 413; raise `--max-diff-values` with the
 others, and size memory for it.
 
+**Comparisons at once** *(works today)*. A shared server answers at most **2** `GET /api/diff`
+requests at a time. A further one is answered **503** with `Retry-After: 5`, before either run is
+read; it is not queued, so send it again. A request counts while its comparison is being built;
+sending the response does not count. A local server has no default limit (local or shared is decided as above),
+and `nova diff` has none. Set it with `nova serve --max-diff-concurrency` or
+`NOVA_SERVE_MAX_DIFF_CONCURRENCY`, honoured on both. The memory figures above are measured for one
+comparison. For two at once, about twice that is an estimate, not a measurement; a response still
+being sent also holds memory until it is sent. The dashboard's comparison of several
+runs sends one request at a time and, on this 503, asks again after the time `Retry-After` names.
+
 Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
 ([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).
 
@@ -468,6 +522,15 @@ parameter (default `meta`):
   FTS5 operators (`OR`, `NEAR`, `-`, `:`) match literally.
 - `scope=all` — **experimental**: content hits first (with `matches`), then
   metadata hits in the existing newest-first order, deduplicated by `run_id`.
+
+Both content scopes also return `incomplete` and
+`partly_indexed: {"total", "run_ids"}` (at most 20 ids). `incomplete` is `true`
+when a run within the `since`, `until` and `status` filters is only partly in the
+index, over a [limit on one run](user-guide.md#environment-variables), with a
+record cut at the document limit or with one that could not be read: an empty
+`items` then does not mean the text is absent. A run whose `capsule.yaml` is over
+the byte limit has `status: "unreadable"` in the run lists and is reported under
+any filter.
 
 If the host SQLite lacks FTS5, content scopes return a `501` error envelope
 (`{"error": {"code": "fts5_unavailable", …}}`); `scope=meta` is unaffected.
@@ -503,7 +566,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record or byte limit ([long runs](#long-runs-paging-and-the-comparison-limits)) |
+| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |
@@ -653,7 +716,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 |---|---|---|
 | `POST` | `/api/db/upgrade` | Always **501**: migrations are not run over this API. Use `nova db upgrade` on the server host. |
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
-| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. |
+| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A metrics endpoint that answers wins over either. A value that was not reported is `null`; the metrics counter is `events_processed_total`, not a rate. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
 | `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |
@@ -760,7 +823,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/incidents` | Open a new incident (forward-only lifecycle; never deleted). Writes one dashboard audit record (`incident_open`: incident id, severity, run-id count, `current` status; never the title or classification), also for a body the handler refuses (a body FastAPI rejects before the handler, such as a non-object, writes none). |
 | `GET` | `/api/incidents/{incident_id}` | Get one incident with computed Art. 73 deadlines. |
 | `GET` | `/api/incidents/{incident_id}/export` | Export an incident as an OECD-AIM or NIS2 structured report. |
-| `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). Writes one dashboard audit record (`incident_transition`: incident id, target status, `prior` → `current` status), also for a transition the handler refuses. Body: `to_status`, and optionally `from_status`, the status the caller saw: the change is then refused if the incident has moved. A refusal answers 4xx and writes nothing: **409** for a stale or disallowed move, **404** for an unknown incident, **422** for an unknown status value, **403** for a credential without the `operate` scope. Without `from_status` only writes that collide with each other are refused. The incident's `history` entry records the `actor` (the token fingerprint the audit record carries). |
+| `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). Writes one dashboard audit record (`incident_transition`: incident id, target status, `prior` → `current` status), also for a transition the handler refuses. Body: `to_status`, and optionally `from_status`, the status the caller saw: the change is then refused if the incident has moved. A refusal answers 4xx and writes nothing: **409** for a stale or disallowed move, **404** for an unknown incident, **422** for an unknown status value, **403** for a credential without the `operate` scope. **Without `from_status` the call is last-write-wins:** the move is applied to whatever status the incident has now, even if it changed after the caller read it. It stays forward-only, so a move to the current status or an earlier one is refused (409), as is a write that collides with another one in progress. The incident's `history` entry records the `actor` (the token fingerprint the audit record carries). |
 
 ## ingest-capsule  (1)
 

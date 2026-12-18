@@ -137,9 +137,10 @@ def _refuse_if_sealing_uses(root: Path, key_path: Path) -> None:
     if not config.exists():
         return
     try:
-        import yaml
 
-        raw = yaml.safe_load(config.read_text(encoding="utf-8"))
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        raw = _bounded_yaml.safe_load(config.read_text(encoding="utf-8"))
     except Exception:  # noqa: BLE001 — an unreadable config cannot reference the key
         return
     if not isinstance(raw, dict) or not raw.get("key_path"):

@@ -289,7 +289,7 @@ class WatchdogBackend:
         import yaml  # noqa: PLC0415
 
         from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
-        from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
+        from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
 
         inserted = 0
         if self._overflowed.is_set():
@@ -330,7 +330,7 @@ class WatchdogBackend:
             if p.is_symlink() or not is_capsule_regular_file(p, "capsule.yaml"):
                 continue
             try:
-                m = load_capsule_manifest(p)
+                m = load_manifest_for_index(p)
             except FileNotFoundError:
                 if self._awaiting_manifest(p):
                     self._keep_pending(p)
@@ -431,7 +431,7 @@ class CapsuleWatcher:
         import yaml  # noqa: PLC0415
 
         from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
-        from novafabric.serve.capsule_loader import load_capsule_manifest  # noqa: PLC0415
+        from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
 
         p = Path(run_id_or_path)
         if not p.is_absolute():
@@ -443,7 +443,7 @@ class CapsuleWatcher:
         if not p.exists() or not (p / "capsule.yaml").exists():
             return False, False
         try:
-            m = load_capsule_manifest(p)
+            m = load_manifest_for_index(p)
         except (FileNotFoundError, yaml.YAMLError):
             return False, False
 

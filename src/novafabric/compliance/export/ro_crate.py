@@ -183,11 +183,14 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
     )
     if capsule_text is not None:
         try:
-            import yaml
 
-            manifest = yaml.safe_load(capsule_text) or {}
+            from novafabric import _bounded_yaml  # noqa: PLC0415
+
+            manifest = _bounded_yaml.safe_load(capsule_text) or {}
             if isinstance(manifest, dict) and manifest.get("run_id"):
                 run_id = str(manifest["run_id"])
+        except _bounded_yaml.YamlLimitError:
+            raise
         except Exception:  # noqa: BLE001 - a damaged manifest must not fail the export
             pass
 

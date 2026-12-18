@@ -38,7 +38,7 @@ const page = (ids: string[], cursor: string | null = null, total = ids.length) =
 const ids = (n: number, p: string) => Array.from({ length: n }, (_, i) => `${p}${i}`);
 const props = { search: '', statusFilter: 'all' as const, since: '', until: '', refreshTick: 0 };
 const status = (connected: boolean, reconnected = false): RunStreamStatus => ({
-  connected, reconnected, attempt: 0, retryInMs: null, waitingForNetwork: false,
+  connected, reconnected, attempt: 0, retryInMs: null,
 });
 
 describe('useRunSearch live list', () => {
@@ -109,6 +109,18 @@ describe('useRunSearch live list', () => {
     await act(async () => { pushStatus(true, status(true, true)); });
     await waitFor(() => expect(livePhase(result.current.liveTracker, Date.now())).toBe('stale'));
     expect(result.current.runs).toHaveLength(1); // the old data stays visible, labelled
+  });
+
+  it('says why there are no live updates from an older server, and stops saying it on an open', async () => {
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    const { result } = renderHook(() => useRunSearch(props));
+    await waitFor(() => expect(result.current.runs).toHaveLength(1));
+    expect(result.current.liveNotice).toBeNull();
+    act(() => pushStatus(false, { ...status(false), unsupported: true }));
+    expect(result.current.liveNotice).toBe('Live updates need server >= 0.114.0');
+    searchRuns.mockResolvedValueOnce(page(['r1']));
+    await act(async () => { pushStatus(true, { ...status(true, true), unsupported: false }); });
+    expect(result.current.liveNotice).toBeNull();
   });
 
   it('keeps the selected run when the cap would drop it', async () => {

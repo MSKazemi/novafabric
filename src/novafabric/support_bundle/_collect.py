@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric.support_bundle._redact import (
     redact_line,
     redact_private_key_blocks,
@@ -337,10 +338,10 @@ def collect_redacted_config(
         text = data.decode("utf-8")
         # Measured on the node graph, before values are built: a merge key
         # (``<<: *a``) already multiplies while PyYAML constructs the mapping.
-        node = yaml.compose(text, Loader=yaml.SafeLoader)
+        node = yaml.compose(text, Loader=_bounded_yaml.BoundedSafeLoader)
         if node is None or _expands_beyond(node, _MAX_CONFIG_EXPANDED):
             return None
-        raw = yaml.safe_load(text)
+        raw = _bounded_yaml.safe_load(text)
         if not isinstance(raw, dict):
             return None
         scrubbed = scrub_value(redact_value(raw), identity or LocalIdentity.current())

@@ -4,12 +4,14 @@ import { clsx } from 'clsx';
 import { singleKeyShortcutsEnabled } from '../../lib/shortcuts';
 import {
   announceDivergence,
+  approximateNotice,
   buildAlignedComparison,
   describeDivergence,
   describeRow,
   describeTimeline,
   diffCliCommand,
   differenceKeys,
+  isIncomplete,
   verdictLabel,
   type AlignedComparison,
   type AlignedRow,
@@ -109,8 +111,12 @@ function RecordCell({ id, placeholder, status }: { id: string | null; placeholde
 }
 
 function StreamTable({
-  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal,
+  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal, inconclusive, runsDiffer,
 }: {
+  /** True when "no difference listed" does not mean this stream has none. */
+  inconclusive: boolean;
+  /** True when the runs differ somewhere, in this stream or not. */
+  runsDiffer: boolean;
   stream: StreamKey;
   rows: AlignedRow[];
   /** What the table lists, and where its window of `WINDOW_ROWS` starts. */
@@ -177,7 +183,7 @@ function StreamTable({
           {items.length === 0 && (
             <tr>
               <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2 text-[var(--color-text-muted)]">
-                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : 'No differences in this stream.'}
+                {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : inconclusive ? 'No difference listed for this stream; the comparison is incomplete.' : runsDiffer ? 'Every call in this stream is unchanged.' : 'No differences in this stream.'}
               </td>
             </tr>
           )}
@@ -299,6 +305,20 @@ function OverallVerdict({ c }: { c: AlignedComparison }) {
       <p className="text-sm text-[var(--color-status-pending)]">
         Comparison incomplete: {c.skippedLines} record line{c.skippedLines !== 1 ? 's' : ''} could not be read and took no part in it.
         {c.hasChanges ? ' The runs differ in the records that were read.' : ' No difference among the records that were read — that does not make the runs identical.'}
+      </p>
+    );
+  }
+  if (isIncomplete(c) && c.hasChanges) {
+    return (
+      <p className="text-sm text-[var(--color-status-pending)]">
+        Comparison incomplete: the runs differ, and there may be differences that are not listed.
+      </p>
+    );
+  }
+  if (isIncomplete(c)) {
+    return (
+      <p className="text-sm text-[var(--color-status-pending)]">
+        Comparison incomplete: {c.approximateStreams.length > 0 ? 'the alignment is approximate and listed no difference' : 'the server could not establish that the runs agree'} — that does not make the runs identical.
       </p>
     );
   }
@@ -567,7 +587,14 @@ export default function AlignedDiffView({
       </p>
       <p role="status" aria-live="polite" className="sr-only" data-testid="difference-announcement">{announcement}</p>
 
-      <div role="status"><OverallVerdict c={comparison} /></div>
+      <div role="status">
+        <OverallVerdict c={comparison} />
+        {comparison.approximateStreams.length > 0 && (
+          <p className="text-sm text-[var(--color-status-pending)]" data-testid="approximate-alignment">
+            {approximateNotice(comparison.approximateStreams)}
+          </p>
+        )}
+      </div>
 
       <div className="rounded border border-[var(--color-border)] p-3" role="group" aria-label="First divergence">
         <p className="text-[11px] font-semibold uppercase tracking-wide text-[var(--color-text-muted)]">First divergence</p>
@@ -613,7 +640,7 @@ export default function AlignedDiffView({
       </div>
 
       {STREAMS.map(stream => (
-        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} />
+        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} inconclusive={comparison.serverIncomplete || comparison.skippedLines > 0 || comparison.approximateStreams.includes(stream)} runsDiffer={comparison.hasChanges} />
       ))}
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />

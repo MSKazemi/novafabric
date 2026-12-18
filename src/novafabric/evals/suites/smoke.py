@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.evals.result import EvalResult, Metric
 
@@ -61,7 +62,7 @@ class SmokeAdapter:
                     )
                     or ""
                 )
-                data = yaml.safe_load(capsule_text)
+                data = _bounded_yaml.safe_load(capsule_text)
                 run_id = data.get("run_id") if isinstance(data, dict) else None
                 # A key that is present but null, empty or not a string is not a
                 # run id: it passed before and was reported as capsule_id "None".

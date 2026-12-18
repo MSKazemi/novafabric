@@ -1,8 +1,9 @@
 """How large a comparison ``GET /api/diff`` answers (issue #270).
 
-A shared server refuses a comparison above any of five configurable limits. They
-are on by default except on a server only this machine reaches, which like
-``nova diff`` has a limit only when one is set.
+A shared server refuses a comparison above any of five configurable limits, and
+answers a limited number of comparisons at once. These limits are on by default
+except on a server only this machine reaches, which like ``nova diff`` has a
+limit only when one is set.
 """
 
 from __future__ import annotations
@@ -35,6 +36,12 @@ DEFAULT_MAX_DIFF_MANIFEST_BYTES = 4_000_000
 ENV_MAX_DIFF_VALUES = "NOVA_SERVE_MAX_DIFF_VALUES"
 ENV_MAX_DIFF_DEPTH = "NOVA_SERVE_MAX_DIFF_DEPTH"
 ENV_MAX_DIFF_MANIFEST_BYTES = "NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES"
+
+# Comparisons built at once. Further requests are refused, not queued.
+DEFAULT_MAX_DIFF_CONCURRENCY = 2
+ENV_MAX_DIFF_CONCURRENCY = "NOVA_SERVE_MAX_DIFF_CONCURRENCY"
+#: Seconds a refused caller is told to wait (``Retry-After``).
+DIFF_RETRY_AFTER_S = 5
 
 #: What was set explicitly, in the order of ``ReadLimits``' fields.
 Configured = tuple[int | None, int | None, int | None, int | None, int | None]
@@ -97,6 +104,34 @@ def is_shared_server(*, loopback_bind: bool, listed_hosts: bool = False) -> bool
     return not loopback_bind or listed_hosts or oidc_configured()
 
 
+def _defaults_apply(shared: bool, headers: Mapping[str, str]) -> bool:
+    """A proxied request's caller is not provably on this machine."""
+    return shared or any(header in headers for header in PROXY_HEADERS)
+
+
+def max_diff_concurrency(explicit: int | None = None, *, shared: bool = True) -> int | None:
+    """The comparisons at once: *explicit* (``--max-diff-concurrency``), else the environment."""
+    return _limit(explicit, ENV_MAX_DIFF_CONCURRENCY, DEFAULT_MAX_DIFF_CONCURRENCY, shared)
+
+
+def concurrency_bound(
+    configured: int | None, *, shared: bool, headers: Mapping[str, str]
+) -> int | None:
+    """How many comparisons may be in progress when one more is asked for."""
+    if configured is None and _defaults_apply(shared, headers):
+        return DEFAULT_MAX_DIFF_CONCURRENCY
+    return configured
+
+
+def busy_detail(limit: int, run_a: str, run_b: str) -> str:
+    """What the 503 says: which limit, how to set it, and what still works."""
+    return (
+        f"Not compared: the API limit of {limit:,} comparisons at a time is reached "
+        f"(nova serve --max-diff-concurrency, or {ENV_MAX_DIFF_CONCURRENCY}). Try again "
+        f"in a few seconds. `nova diff {run_a} {run_b}` compares them without this limit."
+    )
+
+
 def read_bounds(
     configured: Configured, *, shared: bool, headers: Mapping[str, str]
 ) -> tuple[int, int, int, int, int] | None:
@@ -106,7 +141,7 @@ def read_bounds(
     the defaults too: its caller is not provably on this machine.
     """
     bounds = configured
-    if shared or any(header in headers for header in PROXY_HEADERS):
+    if _defaults_apply(shared, headers):
         defaults = (
             DEFAULT_MAX_DIFF_CALLS, DEFAULT_MAX_DIFF_BYTES, DEFAULT_MAX_DIFF_VALUES,
             DEFAULT_MAX_DIFF_DEPTH, DEFAULT_MAX_DIFF_MANIFEST_BYTES,

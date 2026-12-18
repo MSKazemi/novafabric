@@ -31,6 +31,7 @@ from typing import Any, Literal
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleLinkError,
     CapsuleSpecialFileError,
@@ -147,7 +148,7 @@ def _read_tool_calls(data: bytes) -> tuple[list[dict[str, Any]], int]:
 def _run_id(capsule_dir: Path) -> str | None:
     try:
         raw = read_capsule_file(capsule_dir, "capsule.yaml", max_bytes=MAX_MANIFEST_BYTES)
-        manifest = yaml.safe_load(raw)
+        manifest = _bounded_yaml.safe_load(raw)
     except (
         OSError,
         ValueError,

@@ -93,17 +93,6 @@ describe('reduceLive + livePhase', () => {
     expect(livePhase(s, T0 + 30_000)).toBe('stale');
     expect(reduceLive(s, { type: 'stream-message', at: T0 + 31_000 }).currentAt).toBe(T0);
   });
-
-  it('the browser going offline wins over an open stream', () => {
-    const s = run([
-      { type: 'synced', at: T0 },
-      { type: 'stream-open', at: T0 },
-      { type: 'browser-offline', at: T0 + 10_000 },
-    ]);
-    expect(livePhase(s, T0 + 10_000)).toBe('offline');
-    expect(s.currentAt).toBe(T0 + 10_000);
-    expect(livePhase(reduceLive(s, { type: 'browser-online', at: T0 + 20_000 }), T0 + 20_000)).toBe('live');
-  });
 });
 
 describe('agoText', () => {

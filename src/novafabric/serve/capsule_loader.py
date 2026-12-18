@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, iter_capsule_dirs, read_capsule_file
 from novafabric._capsule_incomplete import (
     _MAX_MANIFEST_BYTES,
@@ -138,7 +139,7 @@ def load_capsule_manifest(
     except UnicodeDecodeError:
         raise ManifestFormatError(f"capsule.yaml in {capsule_dir} is not UTF-8") from None
     try:
-        manifest = yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load(text)
     except RecursionError:
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} nests too deeply to parse"
@@ -150,6 +151,59 @@ def load_capsule_manifest(
             f"capsule.yaml in {capsule_dir} is a YAML {type(manifest).__name__}, not a mapping"
         )
     return manifest
+
+
+#: Largest ``capsule.yaml`` the runs index and the content index parse.
+DEFAULT_INDEX_MAX_MANIFEST_BYTES = _MAX_MANIFEST_BYTES
+#: ``status`` of a listed run whose ``capsule.yaml`` the runs index did not read.
+UNREADABLE_STATUS = "unreadable"
+
+
+class ManifestTooLargeError(Exception):
+    """``capsule.yaml`` is over the byte limit of the indexes."""
+
+
+def index_max_manifest_bytes() -> int:
+    """``NOVA_INDEX_MAX_MANIFEST_KB`` in bytes; the default when unset or unusable."""
+    raw = os.environ.get("NOVA_INDEX_MAX_MANIFEST_KB")
+    if raw:
+        try:
+            return max(1, int(raw)) * 1024
+        except ValueError:
+            pass
+    return DEFAULT_INDEX_MAX_MANIFEST_BYTES
+
+
+def _read_manifest_for_index(capsule_dir: Path, name: str) -> bytes:
+    limit = index_max_manifest_bytes()
+    raw = read_capsule_file(capsule_dir, name, limit=limit + 1, operation=_OPERATION)
+    if len(raw) > limit:
+        raise ManifestTooLargeError(f"{name} is larger than {limit} bytes")
+    return raw
+
+
+def load_manifest_for_index(capsule_dir: Path) -> dict[str, Any]:
+    """:func:`load_capsule_manifest` for the indexes, with a byte limit.
+
+    A manifest over the limit is not parsed. The run is still listed, under its
+    directory name, by the stand-in returned here: status ``unreadable`` and no
+    counts, so it does not read as a run that made no calls.
+    """
+    try:
+        return load_capsule_manifest(capsule_dir, _read_manifest_for_index)
+    except ManifestTooLargeError as exc:
+        _log.warning(
+            "runs index: capsule %s listed as unreadable: %s"
+            " (NOVA_INDEX_MAX_MANIFEST_KB)",
+            capsule_dir.name,
+            exc,
+        )
+        return {
+            "status": UNREADABLE_STATUS,
+            "model_call_count": None,
+            "tool_call_count": None,
+            "mutating_tool_count": None,
+        }
 
 
 def load_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:

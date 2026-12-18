@@ -106,7 +106,7 @@ codes and the tests.
 ## Run it — the walkthrough (D2)
 
 ```sh
-uv sync --all-extras            # or: pip install novafabric openai
+uv sync --all-extras            # or, from this clone: pip install . openai
 python examples/evidence_lab/run.py --scenario service-incident-v1 --output-dir evidence-lab-out
 ```
 

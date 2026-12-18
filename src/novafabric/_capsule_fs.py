@@ -628,6 +628,31 @@ def read_capsule_text_or_none(
         return None
 
 
+def open_capsule_member_or_none(
+    path: Path, *, operation: str = "this operation"
+) -> BinaryIO | None:
+    """:func:`read_capsule_member_or_none` as a binary handle, for reading in pieces.
+
+    ``None`` in the same cases and with the same log events.
+    """
+    try:
+        return open_capsule_file(path.parent, path.name, operation=operation)
+    except FileNotFoundError:
+        return None
+    except CapsuleEntryError as exc:
+        _log.warning(
+            "capsule_file_not_followed",
+            extra={"capsule": str(path.parent), "file": path.name, "reason": str(exc)[:200]},
+        )
+        return None
+    except (NotADirectoryError, IsADirectoryError, PermissionError) as exc:
+        _log.warning(
+            "capsule_file_unreadable",
+            extra={"capsule": str(path.parent), "file": path.name, "reason": type(exc).__name__},
+        )
+        return None
+
+
 def read_capsule_member_or_none(
     path: Path,
     *,

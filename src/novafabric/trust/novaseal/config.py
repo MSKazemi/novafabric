@@ -106,6 +106,8 @@ if TYPE_CHECKING:
 
 try:
     import yaml  # already a runtime dep via capture/orchestrator
+
+    from novafabric import _bounded_yaml  # noqa: PLC0415
 except ImportError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
@@ -256,7 +258,7 @@ def _configured_merkle_db(config_path: Path) -> object:
         return None
     try:
         with open(config_path) as f:
-            raw = yaml.safe_load(f)
+            raw = _bounded_yaml.safe_load(f)
     except Exception:  # noqa: BLE001 — malformed yaml: fall through to the default
         return None
     return raw.get("merkle_db") if isinstance(raw, dict) else None
@@ -305,7 +307,7 @@ def _parse_profile(path: Path) -> SigningProfile:
     if yaml is None:  # pragma: no cover
         raise SealConfigError("PyYAML is required for novaseal config parsing")
     with open(path) as f:
-        raw = yaml.safe_load(f)
+        raw = _bounded_yaml.safe_load(f)
     if not isinstance(raw, dict):
         raise SealConfigError(f"novaseal.yaml must be a YAML mapping: {path}")
     previous_merkle_dbs = _parse_previous_merkle_dbs(raw)
