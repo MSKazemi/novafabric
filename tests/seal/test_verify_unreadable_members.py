@@ -8,6 +8,7 @@ The server's copy of the error list already held both.
 from __future__ import annotations
 
 import io
+import json
 import struct
 import zipfile
 from pathlib import Path
@@ -18,6 +19,7 @@ from tests.seal.test_verify_evidence_bundle import _files, _make_bundle
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.evidence.bundle import _canonical_manifest_hash
 
 runner = CliRunner()
 
@@ -29,6 +31,8 @@ UNREADABLE: dict[str, tuple[int | None, int | None]] = {
     "unknown-method": (None, 99),
     "not-bzip2": (None, zipfile.ZIP_BZIP2),
     "not-lzma": (None, zipfile.ZIP_LZMA),
+    # Zstandard: an unknown method before Python 3.14, a ``ZstdError`` from 3.14.
+    "not-zstd": (None, 93),
 }
 
 
@@ -81,7 +85,34 @@ def test_an_unreadable_member_is_named_and_refused(
     result = _verify(tmp_path, _patched(_intact(tmp_path), member, flags, method))
 
     _assert_refused(result)
-    assert member in result.output
+    if member == "manifest.json":
+        assert "manifest.json is damaged" in result.output
+    else:
+        assert "Evidence Bundle verification FAILED" in result.output
+        assert f"modified: {member}" in result.output
+
+
+def test_a_manifest_cannot_declare_an_unreadable_member_as_its_digest(tmp_path: Path) -> None:
+    """The verifier's "could not read it" answer must never equal a recorded digest."""
+    with zipfile.ZipFile(io.BytesIO(_intact(tmp_path))) as zf:
+        members = {name: zf.read(name) for name in zf.namelist()}
+    manifest = json.loads(members["manifest.json"])
+    del manifest["manifest_hash"]
+    for artifact in manifest["artifacts"]:
+        if artifact["path"] == "README.md":
+            artifact["sha256"] = "unreadable:RuntimeError"
+    manifest["manifest_hash"] = _canonical_manifest_hash(manifest)
+    members["manifest.json"] = json.dumps(manifest).encode()
+    crafted = io.BytesIO()
+    with zipfile.ZipFile(crafted, "w") as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+
+    result = _verify(tmp_path, _patched(crafted.getvalue(), "README.md", 1, None))
+
+    _assert_refused(result)
+    assert "Evidence Bundle verification FAILED" in result.output
+    assert "modified: README.md" in result.output
 
 
 @pytest.mark.parametrize("member", ["manifest.dsse.tsr", "attestations/run.intoto.json"])
@@ -95,7 +126,8 @@ def test_an_unreadable_timestamp_input_is_refused(tmp_path: Path, member: str) -
     )
 
     _assert_refused(result)
-    assert "unreadable" in result.output
+    assert "timestamp input is unreadable" in result.output
+    assert "Evidence Bundle verification FAILED" in result.output
 
 
 def test_an_archive_from_a_newer_zip_version_is_refused(tmp_path: Path) -> None:
