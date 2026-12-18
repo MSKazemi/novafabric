@@ -1868,9 +1868,9 @@ every format. The keys are absent when the alignment is exact. Which calls are p
 changed, added and removed counts, may then differ from an exact alignment. An approximate comparison
 that lists no difference does not establish that the runs agree, so it is treated as incomplete: the
 verdict reads `No differences found in the records that parsed; the comparison is incomplete.` and
-`--assert-no-regressions` exits `2`. With a difference listed it exits `1`. In `json`, `has_changes:
-false` together with `approximate_alignment` means the same, so a CI step that reads the file must
-check both.
+`--assert-no-regressions` exits `2`. With a difference listed it exits `1`. The `json` report and
+`GET /api/diff` then carry `"comparison_incomplete": true` beside `has_changes: false`, so a CI step
+that reads the file must check both.
 
 **Generic-wire calls (ADR-0324).** A call recorded at the HTTP level for a registry model host
 (raw `httpx`/`requests`, no SDK) has no parsed messages or choices. Its request is compared by

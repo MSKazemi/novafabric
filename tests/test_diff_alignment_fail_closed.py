@@ -213,6 +213,7 @@ def test_differing_runs_fail_the_gate_and_say_approximate(
             assert code == 1, case
             assert json.loads(document)["approximate_alignment"], case
             assert json.loads(document)["has_changes"] is True, case
+            assert "comparison_incomplete" not in json.loads(document), case
 
             body = client.get(f"/api/diff?run_a=a{seed}&run_b=b{seed}", headers=HEADERS).json()
             assert body["has_changes"] is True, case
@@ -220,6 +221,38 @@ def test_differing_runs_fail_the_gate_and_say_approximate(
 
 
 # -- approximate, and nothing listed -------------------------------------------
+
+
+def test_requests_differing_only_as_1_and_1_0_in_opposite_order_never_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regression: run B made the two calls the other way round.
+
+    Aligned exactly, that is one added and one removed call. Over the limit the
+    bounded pass pairs them by position, where the engine compares ``1`` and
+    ``1.0`` as equal, so nothing is listed. It must not read as "no changes".
+    """
+    one, other = _model("same", number=1), _model("same", number=1.0)
+    cap_a = _capsule(tmp_path / "a", ([one, other], []))
+    cap_b = _capsule(tmp_path / "b", ([other, one], []))
+
+    monkeypatch.setattr(_align, "MAX_MATCH_WORK", float("inf"))
+    exact = DiffEngine().compare(cap_a, cap_b)
+    assert (exact.added_count, exact.removed_count) == (1, 1)
+    assert _cli(cap_a, cap_b, "text")[0] == 1
+
+    monkeypatch.setattr(_align, "MAX_MATCH_WORK", 0)
+    code, text, err = _cli(cap_a, cap_b, "text")
+    assert code == 2
+    assert NO_DIFF_INCOMPLETE in text
+    assert "No differences found." not in text
+    assert "cannot compare" in err
+    code, document, _ = _cli(cap_a, cap_b, "json")
+    assert code == 2
+    assert json.loads(document)["comparison_incomplete"] is True
+    with _client(tmp_path) as client:
+        body = client.get("/api/diff?run_a=a&run_b=b", headers=HEADERS).json()
+    assert body["comparison_incomplete"] is True
 
 
 def _withheld_runs() -> tuple[Run, Run]:
@@ -268,10 +301,12 @@ def test_approximate_with_nothing_listed_is_incomplete(
     code, document, _ = _cli(cap_a, cap_b, "json")
     assert code == 2
     assert json.loads(document)["approximate_alignment"] == ["model_calls"]
+    assert json.loads(document)["comparison_incomplete"] is True
 
     with _client(tmp_path) as client:
         body = client.get("/api/diff?run_a=a&run_b=b", headers=HEADERS).json()
     assert body["approximate_alignment"] == ["model_calls"]
+    assert body["comparison_incomplete"] is True
 
 
 def test_an_exact_comparison_with_nothing_listed_is_still_complete(tmp_path: Path) -> None:
@@ -280,6 +315,7 @@ def test_an_exact_comparison_with_nothing_listed_is_still_complete(tmp_path: Pat
     report = DiffEngine().compare(cap_a, cap_b)
     assert report.approximate_alignment == []
     assert report.is_complete
+    assert "comparison_incomplete" not in report.as_dict()
     code, out, _ = _cli(cap_a, cap_b, "text")
     assert code == 0
     assert "No differences found." in out

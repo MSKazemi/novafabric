@@ -3582,6 +3582,9 @@ def create_app(
             # Streams too long to align exactly; absent when the alignment is exact.
             if "approximate_alignment" in canonical:
                 response["approximate_alignment"] = canonical["approximate_alignment"]
+            # Approximate with nothing listed: ``has_changes`` false is not a pass.
+            if "comparison_incomplete" in canonical:
+                response["comparison_incomplete"] = True
             if limit is not None or offset:
                 # Slices what is sent; every count above is of the whole comparison.
                 sliced = replace(

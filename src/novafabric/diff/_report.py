@@ -160,6 +160,9 @@ class DiffReport:
         # so an absent key means the alignment is exact.
         if self.approximate_alignment:
             document["approximate_alignment"] = list(self.approximate_alignment)
+        # ``has_changes: false`` alone would read as "the runs agree".
+        if self.approximate_without_changes:
+            document["comparison_incomplete"] = True
         return document
 
     def write(self, output_path: Path) -> None:
