@@ -35,6 +35,8 @@ export interface LiveServer {
   base: string;
   token: string;
   home: string;
+  /** The environment the server and the seeding CLI calls run with (temp paths only). */
+  env: NodeJS.ProcessEnv;
   stop: () => Promise<void>;
 }
 
@@ -46,6 +48,13 @@ export interface StartOptions {
    * capture is sealed (local, self-asserted identity; offline, no TSA).
    */
   seal?: boolean;
+  /**
+   * Configure one alert webhook on a closed loopback port, for the server and for
+   * CLI calls made with `env`: their `ops.*` alerts are then recorded in the
+   * throwaway audit log (as failed deliveries) and listed by the alerts feed.
+   * Without an endpoint the built-in sources record nothing (ADR-0192 D3).
+   */
+  alerts?: boolean;
 }
 
 /** Keep at most this much server output (the tail), so a chatty run stays bounded. */
@@ -213,6 +222,11 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     rmSync(home, { recursive: true, force: true });
   };
   try {
+    if (opts.alerts) {
+      env.NOVA_ALERTS_WEBHOOK = `http://127.0.0.1:${await freePort()}/alerts`;
+      env.NOVA_ALERTS_MAX_RETRIES = '0';
+      env.NOVA_ALERTS_TIMEOUT_S = '2';
+    }
     const job = join(home, 'job.py');
     writeFileSync(job, 'print("live e2e job")\n');
     if (opts.seal) {
@@ -244,7 +258,7 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
     const base = `http://127.0.0.1:${port}`;
     await waitHealthy(base, child, 120_000);
     token = readFileSync(join(home, '.serve-token'), 'utf8').trim();
-    return { base, token, home, stop };
+    return { base, token, home, env, stop };
   } catch (e) {
     await stop();
     throw e;

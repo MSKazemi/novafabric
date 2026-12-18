@@ -74,6 +74,13 @@ test.describe('live nova serve', () => {
     expect(body.aggregate.condition).not.toBe('source_unavailable');
   });
 
+  test('alerts: with no alert endpoint configured, counts read unknown, not zero', async ({ page }) => {
+    await open(page, 'alerts');
+    await expect(page.getByTestId('alerting-off')).toContainText('does not mean nothing failed');
+    await expect(page.getByTestId('alert-counts')).toContainText('unknown');
+    await expect(page.getByTestId('alert-source')).toContainText('not a confirmed zero');
+  });
+
   test('dashboards: empty state names where widgets live', async ({ page }) => {
     await open(page, 'dashboards');
     await expect(page.getByText('No dashboards or widgets installed yet.')).toBeVisible();

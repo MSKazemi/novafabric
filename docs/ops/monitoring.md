@@ -342,7 +342,9 @@ skipped on its own:
 }
 ```
 
-`alerting_configured` reflects whether a `NOVA_ALERTS_*` endpoint is configured.
+`alerting_configured` reflects whether a `NOVA_ALERTS_*` endpoint is configured for the
+server. Built-in sources record no alert in a process without one, so with `false` an empty
+`alerts` list does not mean nothing failed; the dashboard shows such counts as *unknown*.
 
 Each request reads at most the last 8 MiB of each log (`MAX_ALERT_SCAN_BYTES`), as well as at
 most `2 × limit` rows, so a poll never reads a whole large audit log. `truncated` is `true`
