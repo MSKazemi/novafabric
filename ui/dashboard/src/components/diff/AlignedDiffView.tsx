@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { clsx } from 'clsx';
 
 import { singleKeyShortcutsEnabled } from '../../lib/shortcuts';
@@ -16,7 +16,7 @@ import {
   type StreamKey,
   type Verdict,
 } from './alignedComparison';
-import { REVEAL_CHUNK, collapseUnchanged } from './collapseRows';
+import { REVEAL_CHUNK, WINDOW_ROWS, collapseUnchanged, tallyItems, windowStartFor, type WindowItem } from './collapseRows';
 import PairDetail, { type StreamRecords } from './PairDetail';
 
 /**
@@ -30,7 +30,11 @@ import PairDetail, { type StreamRecords } from './PairDetail';
  * record as readable JSON on request (`PairDetail`); the first divergence is
  * announced when a comparison loads.
  * Fourth slice: a long run of unchanged pairs collapses into one row with a button
- * that reveals a bounded chunk (`collapseRows.ts`); differing pairs are never hidden.
+ * that reveals a bounded chunk (`collapseRows.ts`); differing pairs are never folded.
+ * Fifth slice: each table draws at most `WINDOW_ROWS` rows. Rows outside the
+ * window are counted in a row above or below it, the table declares its full
+ * size (`aria-rowcount`), and every differing pair stays reachable: Previous/Next
+ * and the arrow keys move the window to the pair they go to.
  *
  * Read-only. The table is content-free: record ids, the engine's verdict flags
  * and tool names. Record content appears only in a pair's detail, and only
@@ -47,6 +51,42 @@ const VERDICT_TONE: Record<Verdict, string> = {
 };
 
 const STREAM_TITLE: Record<StreamKey, string> = { model_calls: 'Model calls', tool_calls: 'Tool calls' };
+const STREAMS: StreamKey[] = ['model_calls', 'tool_calls'];
+
+const BOUNDARY_BUTTON = 'rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
+
+/** The items of one stream in list order: every differing pair, or also the unchanged ones and their gaps. */
+function streamItems(rows: AlignedRow[], onlyDifferences: boolean, revealed: Record<string, number>): WindowItem[] {
+  return onlyDifferences
+    ? rows.filter(r => r.verdict !== 'unchanged').map(row => ({ kind: 'row' as const, row }))
+    : collapseUnchanged(rows, revealed);
+}
+
+const itemIndex = (items: WindowItem[], key: string) => items.findIndex(i => i.kind === 'row' && i.row.key === key);
+
+/** The row that stands for the pairs above or below the window, with the button that draws them. */
+function BoundaryRow({ side, items, columns, rowIndex, onShow }: {
+  side: 'earlier' | 'later';
+  /** The items outside the window on this side. */
+  items: WindowItem[];
+  columns: number;
+  rowIndex: number;
+  onShow: () => void;
+}) {
+  const { pairs, differing } = tallyItems(items);
+  return (
+    <tr data-boundary={side} aria-rowindex={rowIndex}>
+      <td colSpan={columns} className="border-t border-[var(--color-border)] py-1.5 text-[var(--color-text-muted)]">
+        <button type="button" onClick={onShow} className={BOUNDARY_BUTTON}>
+          {`Show ${Math.min(WINDOW_ROWS, items.length)} ${side} rows`}
+        </button>
+        <span className="ml-2 text-[11px]">
+          {`${pairs} ${side} row${pairs !== 1 ? 's are' : ' is'} not drawn here (${differing} of them differ${differing === 1 ? 's' : ''}).`}
+        </span>
+      </td>
+    </tr>
+  );
+}
 
 function VerdictBadge({ verdict }: { verdict: Verdict }) {
   return (
@@ -69,10 +109,15 @@ function RecordCell({ id, placeholder, status }: { id: string | null; placeholde
 }
 
 function StreamTable({
-  stream, rows, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, revealed, onReveal,
+  stream, rows, items, start, onPage, tableRef, onlyDifferences, rowRef, domId, onRowKeyDown, currentKey, onRowClick, canExpand, expandedKey, renderDetail, onReveal,
 }: {
   stream: StreamKey;
   rows: AlignedRow[];
+  /** What the table lists, and where its window of `WINDOW_ROWS` starts. */
+  items: WindowItem[];
+  start: number;
+  onPage: (stream: StreamKey, start: number) => void;
+  tableRef: (stream: StreamKey, el: HTMLTableElement | null) => void;
   onlyDifferences: boolean;
   rowRef: (key: string, el: HTMLTableRowElement | null) => void;
   domId: (key: string) => string;
@@ -85,23 +130,29 @@ function StreamTable({
   /** The row whose field detail is open beneath it, if any. */
   expandedKey: string | null;
   renderDetail: (row: AlignedRow) => ReactNode;
-  /** Per gap id, how many of its leading unchanged pairs are opened (long traces). */
-  revealed: Record<string, number>;
   onReveal: (gapId: string) => void;
 }) {
-  // A long run of unchanged pairs is one gap row; changed, added and removed pairs
-  // are always rows. "Show only differences" lists no unchanged pair, so no gaps.
-  const shown = useMemo(
-    () => (onlyDifferences
-      ? rows.filter(r => r.verdict !== 'unchanged').map(row => ({ kind: 'row' as const, row }))
-      : collapseUnchanged(rows, revealed)),
-    [rows, onlyDifferences, revealed],
-  );
-  const counts = { changed: 0, added: 0, removed: 0, unchanged: 0 } as Record<Verdict, number>;
-  for (const r of rows) counts[r.verdict] += 1;
+  const counts = useMemo(() => {
+    const c = { changed: 0, added: 0, removed: 0, unchanged: 0 } as Record<Verdict, number>;
+    for (const r of rows) c[r.verdict] += 1;
+    return c;
+  }, [rows]);
+  const earlier = useMemo(() => items.slice(0, start), [items, start]);
+  const shown = useMemo(() => items.slice(start, start + WINDOW_ROWS), [items, start]);
+  const later = useMemo(() => items.slice(start + WINDOW_ROWS), [items, start]);
+  const columns = stream === 'tool_calls' ? 6 : 5;
+  // Position of the next drawn row among all the table's rows, drawn or not.
+  let position = tallyItems(earlier).pairs;
+  const total = onlyDifferences ? rows.length - counts.unchanged : rows.length;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-xs border-collapse">
+      <table
+        ref={el => tableRef(stream, el)}
+        // Focus lands here when the button that held it leaves with its rows.
+        tabIndex={-1}
+        aria-rowcount={total + 1}
+        className="w-full text-xs border-collapse focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
+      >
         <caption className="text-left text-sm font-medium text-[var(--color-text)] mb-1">
           {STREAM_TITLE[stream]}
           <span className="ml-2 text-[11px] font-normal text-[var(--color-text-muted)]">
@@ -110,7 +161,7 @@ function StreamTable({
           </span>
         </caption>
         <thead>
-          <tr className="text-left text-[10px] uppercase tracking-wide text-[var(--color-text-faint)]">
+          <tr aria-rowindex={1} className="text-left text-[10px] uppercase tracking-wide text-[var(--color-text-faint)]">
             <th scope="col" className="py-1 pr-2 font-medium">Pair</th>
             <th scope="col" className="py-1 pr-2 font-medium">Change</th>
             {stream === 'tool_calls' && <th scope="col" className="py-1 pr-2 font-medium">Tool</th>}
@@ -120,7 +171,10 @@ function StreamTable({
           </tr>
         </thead>
         <tbody>
-          {shown.length === 0 && (
+          {earlier.length > 0 && (
+            <BoundaryRow side="earlier" items={earlier} columns={columns} rowIndex={2} onShow={() => onPage(stream, Math.max(0, start - WINDOW_ROWS))} />
+          )}
+          {items.length === 0 && (
             <tr>
               <td colSpan={stream === 'tool_calls' ? 6 : 5} className="py-2 text-[var(--color-text-muted)]">
                 {rows.length === 0 ? `Neither run recorded ${stream === 'model_calls' ? 'a model call' : 'a tool call'}.` : 'No differences in this stream.'}
@@ -128,10 +182,12 @@ function StreamTable({
             </tr>
           )}
           {shown.map(item => {
+            const rowIndex = position + 2;
+            position += item.kind === 'gap' ? item.count : 1;
             if (item.kind === 'gap') {
               const next = Math.min(REVEAL_CHUNK, item.count);
               return (
-                <tr key={item.id} data-gap={item.id}>
+                <tr key={item.id} data-gap={item.id} aria-rowindex={rowIndex}>
                   <td colSpan={stream === 'tool_calls' ? 6 : 5} className="border-t border-[var(--color-border)] py-1.5 text-[var(--color-text-muted)]">
                     <button
                       type="button"
@@ -153,6 +209,7 @@ function StreamTable({
             <Fragment key={row.key}>
             <tr
               id={domId(row.key)}
+              aria-rowindex={rowIndex}
               ref={el => rowRef(row.key, el)}
               // Differing rows take programmatic focus (Previous/Next, ↓/↑, j/k);
               // they stay out of the Tab order so a long diff is not a Tab trap.
@@ -195,6 +252,9 @@ function StreamTable({
             </Fragment>
             );
           })}
+          {later.length > 0 && (
+            <BoundaryRow side="later" items={later} columns={columns} rowIndex={position + 2} onShow={() => onPage(stream, start + WINDOW_ROWS)} />
+          )}
         </tbody>
       </table>
     </div>
@@ -288,9 +348,84 @@ export default function AlignedDiffView({
   const [cursor, setCursor] = useState(-1);
   // Opened parts of long unchanged runs, per stream-scoped gap id; a new comparison starts closed.
   const [revealed, setRevealed] = useState<Record<string, number>>({});
-  const onReveal = useCallback((gapId: string) => {
-    setRevealed(r => ({ ...r, [gapId]: (r[gapId] ?? 0) + REVEAL_CHUNK }));
+  const items = useMemo(() => ({
+    model_calls: streamItems(comparison.rows.model_calls, onlyDifferences, revealed),
+    tool_calls: streamItems(comparison.rows.tool_calls, onlyDifferences, revealed),
+  }), [comparison, onlyDifferences, revealed]);
+  // Where each table's window starts. Until the user moves it, it holds the
+  // first divergence (or starts at the top).
+  const openingStarts = useMemo(() => {
+    const at = (stream: StreamKey) => {
+      if (!targetKey) return 0;
+      const all = streamItems(comparison.rows[stream], onlyDifferences, {});
+      const i = itemIndex(all, targetKey);
+      return i < 0 ? 0 : windowStartFor(0, i, all.length, WINDOW_ROWS);
+    };
+    return { model_calls: at('model_calls'), tool_calls: at('tool_calls') };
+  }, [comparison, onlyDifferences, targetKey]);
+  const [moved, setMoved] = useState<{ of: AlignedComparison; starts: Record<StreamKey, number> } | null>(null);
+  const starts = moved?.of === comparison ? moved.starts : openingStarts;
+  const setStart = useCallback((stream: StreamKey, start: number) => {
+    setMoved({ of: comparison, starts: { ...starts, [stream]: start } });
+  }, [comparison, starts]);
+
+  const tableEls = useRef(new Map<StreamKey, HTMLTableElement>());
+  const tableRef = useCallback((stream: StreamKey, el: HTMLTableElement | null) => {
+    if (el) tableEls.current.set(stream, el); else tableEls.current.delete(stream);
   }, []);
+  // A row asked for before the window holding it is drawn, and the table whose
+  // rows were just swapped: both are dealt with once React has drawn them.
+  const pendingRow = useRef<{ key: string; block: ScrollLogicalPosition } | null>(null);
+  const swappedTable = useRef<StreamKey | null>(null);
+
+  const focusRow = useCallback((el: HTMLTableRowElement, block: ScrollLogicalPosition) => {
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block });
+    el.focus({ preventScroll: true });
+  }, []);
+  /** Move the window to the row if need be, then scroll to it and focus it. */
+  const showRow = useCallback((key: string, block: ScrollLogicalPosition = 'nearest') => {
+    const el = rowEls.current.get(key);
+    if (el) {
+      focusRow(el, block);
+      return;
+    }
+    for (const stream of STREAMS) {
+      const i = itemIndex(items[stream], key);
+      if (i < 0) continue;
+      pendingRow.current = { key, block };
+      setStart(stream, windowStartFor(starts[stream], i, items[stream].length, WINDOW_ROWS));
+    }
+  }, [items, starts, setStart, focusRow]);
+  useLayoutEffect(() => {
+    const wanted = pendingRow.current;
+    const el = wanted ? rowEls.current.get(wanted.key) : undefined;
+    if (wanted && el) {
+      pendingRow.current = null;
+      focusRow(el, wanted.block);
+    }
+    const stream = swappedTable.current;
+    if (stream) {
+      swappedTable.current = null;
+      if (document.activeElement === document.body) tableEls.current.get(stream)?.focus({ preventScroll: true });
+    }
+  });
+
+  const onPage = useCallback((stream: StreamKey, start: number) => {
+    swappedTable.current = stream;
+    setStart(stream, start);
+  }, [setStart]);
+  const onReveal = useCallback((gapId: string) => {
+    for (const stream of STREAMS) {
+      const i = items[stream].findIndex(item => item.kind === 'gap' && item.id === gapId);
+      if (i < 0) continue;
+      swappedTable.current = stream;
+      // Keep the pairs about to be revealed inside the window.
+      if (i + REVEAL_CHUNK >= starts[stream] + WINDOW_ROWS) {
+        setStart(stream, Math.max(0, i - (WINDOW_ROWS - REVEAL_CHUNK - 1)));
+      }
+    }
+    setRevealed(r => ({ ...r, [gapId]: (r[gapId] ?? 0) + REVEAL_CHUNK }));
+  }, [items, starts, setStart]);
   const [announcement, setAnnouncement] = useState('');
   // The differing row whose field detail is open: the first divergence on load.
   const [expandedKey, setExpandedKey] = useState<string | null>(targetKey);
@@ -298,30 +433,30 @@ export default function AlignedDiffView({
   useEffect(() => {
     setCursor(-1);
     setRevealed({});
+    setMoved(null);
     setExpandedKey(targetKey);
     // Say where the runs first diverge as soon as a comparison loads.
     setAnnouncement(fd.kind === 'found' ? announceDivergence(fd.detail) : '');
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [comparison]);
 
-  const reveal = useCallback((focus: boolean) => {
+  const goToFirstDivergence = useCallback(() => {
     if (!targetKey) return;
-    const el = rowEls.current.get(targetKey);
-    if (!el) return;
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    if (focus) {
-      el.focus({ preventScroll: true });
-      // Previous/Next continue from the first divergence.
-      setCursor(diffKeys.indexOf(targetKey));
-      setExpandedKey(targetKey);
-      const row = rowsByKey.get(targetKey);
-      if (row) setAnnouncement(`First divergence: ${pairName(row)} — ${verdictLabel(row.verdict)}.`);
-    }
-  }, [targetKey, diffKeys, rowsByKey]);
+    // Previous/Next continue from the first divergence.
+    setCursor(diffKeys.indexOf(targetKey));
+    setExpandedKey(targetKey);
+    const row = rowsByKey.get(targetKey);
+    if (row) setAnnouncement(`First divergence: ${pairName(row)} — ${verdictLabel(row.verdict)}.`);
+    showRow(targetKey, 'center');
+  }, [targetKey, diffKeys, rowsByKey, showRow]);
 
   // Scroll the first divergent pair into view when a comparison loads. Focus stays
   // where the user left it; "Go to first divergence" moves it on request.
-  useEffect(() => { reveal(false); }, [reveal, comparison]);
+  useEffect(() => {
+    const el = targetKey ? rowEls.current.get(targetKey) : undefined;
+    if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [comparison]);
 
   const goToDifference = useCallback((index: number) => {
     if (diffKeys.length === 0) return;
@@ -335,11 +470,8 @@ export default function AlignedDiffView({
         `Difference ${i + 1} of ${diffKeys.length}: ${pairName(row)} — ${verdictLabel(row.verdict)}${row.isFirstDivergence ? ' (first divergence)' : ''}.`,
       );
     }
-    const el = rowEls.current.get(key);
-    if (!el) return;
-    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-    el.focus({ preventScroll: true });
-  }, [diffKeys, rowsByKey]);
+    showRow(key);
+  }, [diffKeys, rowsByKey, showRow]);
 
   const onRowKeyDown = useCallback((e: ReactKeyboardEvent<HTMLTableRowElement>, key: string) => {
     if (e.target !== e.currentTarget) return;
@@ -390,6 +522,8 @@ export default function AlignedDiffView({
   ), [detailEnabled, recordsA, recordsB, closeDetail]);
 
   const currentKey = cursor >= 0 ? diffKeys[cursor] ?? null : null;
+  // `aria-controls` may only name a row that is on the page.
+  const targetDrawn = STREAMS.some(s => items[s].slice(starts[s], starts[s] + WINDOW_ROWS).some(i => i.kind === 'row' && i.row.key === targetKey));
   const navButton = 'rounded border border-[var(--color-border-strong)] px-2.5 py-1 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-bg-raised)] disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]';
 
   return (
@@ -421,7 +555,7 @@ export default function AlignedDiffView({
             </button>
           </div>
           <label className="flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-            <input type="checkbox" checked={onlyDifferences} onChange={e => setOnlyDifferences(e.target.checked)} />
+            <input type="checkbox" checked={onlyDifferences} onChange={e => { setOnlyDifferences(e.target.checked); setMoved(null); }} />
             Show only differences
           </label>
         </div>
@@ -449,8 +583,8 @@ export default function AlignedDiffView({
             {fd.rowKey ? (
               <button
                 type="button"
-                onClick={() => reveal(true)}
-                aria-controls={domId(fd.rowKey)}
+                onClick={goToFirstDivergence}
+                aria-controls={targetDrawn ? domId(fd.rowKey) : undefined}
                 className="mt-1 rounded border border-[var(--color-accent)] px-2.5 py-1 text-xs font-medium text-[var(--color-accent)] hover:bg-[color-mix(in_oklab,var(--color-accent)_10%,transparent)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
               >
                 Go to first divergence
@@ -478,8 +612,9 @@ export default function AlignedDiffView({
         )}
       </div>
 
-      <StreamTable stream="model_calls" rows={comparison.rows.model_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} revealed={revealed} onReveal={onReveal} />
-      <StreamTable stream="tool_calls" rows={comparison.rows.tool_calls} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} revealed={revealed} onReveal={onReveal} />
+      {STREAMS.map(stream => (
+        <StreamTable key={stream} stream={stream} rows={comparison.rows[stream]} items={items[stream]} start={starts[stream]} onPage={onPage} tableRef={tableRef} onlyDifferences={onlyDifferences} rowRef={rowRef} domId={domId} onRowKeyDown={onRowKeyDown} currentKey={currentKey} onRowClick={onRowClick} canExpand={detailEnabled} expandedKey={expandedKey} renderDetail={renderDetail} onReveal={onReveal} />
+      ))}
 
       <CopyCliCommand runA={comparison.runA} runB={comparison.runB} />
     </section>

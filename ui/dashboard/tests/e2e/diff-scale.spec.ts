@@ -8,8 +8,8 @@
  * store) are printed and attached, never asserted.
  *
  * `NOVA_DIFF_SCALE_CALLS=100000` measures another size and
- * `NOVA_DIFF_SCALE_CHANGED_EVERY=1` another share of changed pairs; the element
- * budget applies to the default share only, since changed pairs are never hidden.
+ * `NOVA_DIFF_SCALE_CHANGED_EVERY=1` another share of changed pairs (every pair:
+ * the case that bounds by the row window, not by the folded unchanged runs).
  */
 import { test, expect, type Page } from '@playwright/test';
 import { gotoDashboard, mockApi } from './fixtures/dashboard';
@@ -21,20 +21,20 @@ const STORE_RUNS = 100_000;
 /** The Diff tab asks for one page of runs; the server's default page is 100. */
 const RUN_PAGE = 100;
 const RENDER_TIMEOUT = 240_000;
-/** Mounted elements for the whole page at the default share of changed pairs. */
-const MAX_ELEMENTS_PER_DIFFERING_PAIR = 60;
 const BASE_ELEMENTS = 2_000;
+/** Mounted elements for the whole page: each table draws a window of rows, however many pairs differ. */
+const MAX_ELEMENTS = 15_000;
 
-const changed = (i: number) => i % CHANGED_EVERY === CHANGED_EVERY >> 1;
+const changed = (i: number, every = CHANGED_EVERY) => i % every === every >> 1;
 const ZERO = { a: { model_calls: 0, tool_calls: 0 }, b: { model_calls: 0, tool_calls: 0 } };
 
-function diffBody() {
+function diffBody(every: number) {
   const model = Array.from({ length: CALLS }, (_, i) => ({
-    changed: changed(i), request_changed: false, response_changed: changed(i),
+    changed: changed(i, every), request_changed: false, response_changed: changed(i, every),
     model_call_id_a: `MC-${i}`, model_call_id_b: `MC-${i}`,
   }));
   const tool = Array.from({ length: CALLS }, (_, i) => ({
-    changed: changed(i), result_changed: changed(i), tool_name: `tool_${i % 9}`,
+    changed: changed(i, every), result_changed: changed(i, every), tool_name: `tool_${i % 9}`,
     tool_call_id_a: `TC-${i}`, tool_call_id_b: `TC-${i}`,
   }));
   const differing = model.filter((p) => p.changed).length;
@@ -74,12 +74,12 @@ const runs = {
   })),
 };
 
-async function routeDiffTab(page: Page): Promise<void> {
+async function routeDiffTab(page: Page, every = CHANGED_EVERY): Promise<void> {
   await mockApi(page);
   // Bodies are built once: a 100,000-call response is about 25 MB.
   const bodies = new Map<string, string>([
     ['/api/runs', JSON.stringify(runs)],
-    ['/api/diff', JSON.stringify(diffBody())],
+    ['/api/diff', JSON.stringify(diffBody(every))],
     ['/api/runs/run-000000', JSON.stringify(capsule('run-000000'))],
     ['/api/runs/run-000001', JSON.stringify(capsule('run-000001'))],
   ]);
@@ -138,20 +138,41 @@ test(`the Diff tab on ${CALLS.toLocaleString('en-US')} model and tool calls per 
   const heap = await heapAfterGc(cdp);
   await cdp.detach();
   const nextDifferenceMs = await interaction(page, '[aria-label="Step through differences"] button:last-of-type', 'click');
+  // A step that moves the window (the first table's next rows), when there is more than one.
+  const later = '[data-boundary="later"] button';
+  const moveWindowMs = (await page.locator(later).count()) > 0 ? await interaction(page, later, 'click') : null;
   // Last: typing another id takes the comparison off the page.
   const keystrokeClearingReportMs = await interaction(page, '[aria-label="Run A"]', 'type');
 
   const differing = Array.from({ length: CALLS }, (_, i) => changed(i)).filter(Boolean).length * 2;
   const body = JSON.stringify({
     callsPerStream: CALLS, changedPairs: differing, storeRuns: STORE_RUNS, elements,
-    jsHeapUsedBytes: heap.heapUsed, ...timing, nextDifferenceMs, keystrokeClearingReportMs,
+    jsHeapUsedBytes: heap.heapUsed, ...timing, nextDifferenceMs, moveWindowMs, keystrokeClearingReportMs,
   });
   await testInfo.attach('diff-scale', { body, contentType: 'application/json' });
   console.log(`diff-scale ${body}`);
 
-  if (CHANGED_EVERY === 100) {
-    expect(elements, 'mounted elements').toBeLessThanOrEqual(BASE_ELEMENTS + differing * MAX_ELEMENTS_PER_DIFFERING_PAIR);
-  }
+  expect(elements, 'mounted elements').toBeLessThanOrEqual(MAX_ELEMENTS);
+});
+
+test(`with every one of ${CALLS.toLocaleString('en-US')} pairs changed, the keyboard reaches the last one in a bounded page`, async ({ page }) => {
+  test.setTimeout(RENDER_TIMEOUT + 60_000);
+  await routeDiffTab(page, 1);
+  await gotoDashboard(page, 'run_a=run-000000&run_b=run-000001');
+  const view = page.getByTestId('aligned-diff');
+  const models = view.getByRole('table', { name: /Model calls/ });
+  await expect(models).toHaveAttribute('aria-rowcount', String(CALLS + 1), { timeout: RENDER_TIMEOUT });
+
+  await view.getByRole('button', { name: 'Next difference' }).click();
+  await page.keyboard.press('End');
+  const last = view.getByRole('table', { name: /Tool calls/ }).locator('tr[data-verdict]').last();
+  await expect(last).toBeFocused();
+  await expect(last).toContainText(`TC-${CALLS - 1}`);
+  await expect(last).toBeInViewport();
+
+  await page.keyboard.press('Home');
+  await expect(models.locator('tr[data-verdict]').first()).toBeFocused();
+  expect(await mountedElements(page), 'mounted elements').toBeLessThanOrEqual(MAX_ELEMENTS);
 });
 
 test(`the run picker on a ${STORE_RUNS.toLocaleString('en-US')}-run store holds one page of runs`, async ({ page }, testInfo) => {

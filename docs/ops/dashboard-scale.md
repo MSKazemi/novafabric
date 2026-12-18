@@ -89,27 +89,34 @@ of calls when both runs called the same tools in the same order: 5.1 s at 10,000
 equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
 tool sequences differ by even one call.
 
-**Browser** (the Diff tab, responses mocked; one pair in 100 changed unless said):
+**Browser** (the Diff tab, responses mocked; one pair in 100 changed unless said). "Before" is
+the dashboard without the bounded lists and the row window:
 
 | Calls per run | Mounted elements | JS heap | Render after the responses | Longest task | One "Next difference" |
 |---|---|---|---|---|---|
 | 10,000, before | 95,549 | 77 MB | 0.44 s | 292 ms | 87 ms |
-| 10,000, now | 6,451 | 17 MB | 0.25 s | 86 ms | 53 ms |
+| 10,000, now | 6,451 | 17 MB | 0.22 s | 77 ms | 34 ms |
+| 10,000, every pair changed, before | 234,024 | 240 MB | 0.87 s | 702 ms | 1,257 ms |
+| 10,000, every pair changed, now | 10,932 | 23 MB | 0.23 s | 68 ms | 45 ms |
 | 100,000, before | 941,549 | 752 MB | 3.0 s | 2.3 s | 1,016 ms |
-| 100,000, now | 36,153 | 130 MB | 1.4 s | 843 ms | 207 ms |
-| 10,000, every pair changed | 234,024 | 240 MB | 0.87 s | 702 ms | 1,257 ms |
+| 100,000, now | 8,684 | 104 MB | 0.91 s | 661 ms | 39 ms |
+| 100,000, every pair changed, now | 10,932 | 131 MB | 0.96 s | 663 ms | 53 ms (74 ms for a step that moves the window) |
 
-The Console programme's candidate target is an interaction within 200 ms. It is met at 10,000
-calls with few changes, **missed slightly at 100,000** (207 ms) and **missed by far when nearly every
-pair changed**, because the aligned table mounts every differing pair. Interaction to Next Paint
-(INP) itself, frame rate and a 100,000-call trace with every pair changed are NOT_RUN.
+Both tables of the aligned view draw at most 300 rows; the rows outside are counted above and
+below them, the table declares its full row count to assistive technology, and Previous/Next and
+the arrow keys reach every differing pair.
+
+The Console programme's candidate target is an interaction within 200 ms, and the steps measured
+here are within it. Loading a 100,000-call comparison still has one task of about 0.66 s. These are
+single timed actions, not Interaction to Next Paint (INP); INP, frame rate and screen-reader
+behaviour with real assistive technology are NOT_RUN.
 
 **Choosing runs on a 100,000-run store:** the Diff tab loads one page (the newest 100 runs), mounts
 about 300 elements and answers a keystroke in the run field in 14 ms. An older run is not offered by
 the picker; type or paste its id.
 
-`tests/e2e/diff-scale.spec.ts` runs in the Chromium gate at 10,000 calls and fails on mounted
-elements only; timings are printed, never asserted.
+`tests/e2e/diff-scale.spec.ts` runs in the Chromium gate at 10,000 calls, with few and with every
+pair changed. It fails on mounted elements and on keyboard reach, never on timings.
 
 ## What the gate does NOT cover (honest limits)
 
