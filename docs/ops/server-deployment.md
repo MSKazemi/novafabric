@@ -427,9 +427,12 @@ NovaFabric ships to three channels from the public repository, each on a `v*` ta
 | **PyPI** | `pypi.org/project/novafabric` | `pip install novafabric` |
 | **Container image (GHCR)** | `ghcr.io/mskazemi/novafabric` | `docker pull ghcr.io/mskazemi/novafabric:<X.Y.Z>` |
 | **Helm chart (GHCR OCI)** | `oci://ghcr.io/mskazemi/charts/novafabric` | `helm install … oci://ghcr.io/mskazemi/charts/novafabric` |
+| **Container image (Docker Hub mirror)** | `docker.io/kazemi/novafabric` | `docker pull kazemi/novafabric:<X.Y.Z>` |
 
-Images are multi-arch (`linux/amd64`, `linux/arm64`). Docker Hub is an optional
-mirror, populated only when a `DOCKERHUB_TOKEN` secret is configured in the
+Images are multi-arch (`linux/amd64`, `linux/arm64`). GHCR is the canonical
+registry: prefer it, since Docker Hub limits how often one address may pull
+without signing in. Docker Hub is an optional mirror that receives the same
+digest after the same scan; it is populated only when a `DOCKERHUB_TOKEN` secret is configured in the
 repository's `release` environment (an environment secret, readable only by the
 release jobs; see the [release process](../release-process.md), "Maintainer settings").
 
