@@ -3,7 +3,7 @@
  * (`approximate_alignment`). Every dashboard surface that shows pairs or counts
  * says so, and says nothing when the alignment is exact.
  */
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { adaptDiffReport } from '@/components/dashboard/tabs/DiffTab';
@@ -25,6 +25,21 @@ function response(streams?: string[]) {
       run_a_id: 'RUN-A', run_b_id: 'RUN-B', env_changes: [], model_call_pairs: [],
       tool_call_pairs: [pair], output_changes: [], first_divergence: null,
       ...(streams ? { approximate_alignment: streams } : {}),
+    },
+  };
+}
+
+/** A response whose one model-call pair is unchanged: nothing is listed. */
+function nothingListed(streams?: string[]) {
+  const pair = { changed: false, model_call_id_a: 'm1', model_call_id_b: 'm2' };
+  return {
+    run_a_id: 'RUN-A',
+    run_b_id: 'RUN-B',
+    has_changes: false,
+    ...(streams ? { approximate_alignment: streams } : {}),
+    report: {
+      run_a_id: 'RUN-A', run_b_id: 'RUN-B', env_changes: [], model_call_pairs: [pair],
+      tool_call_pairs: [], output_changes: [], first_divergence: null,
     },
   };
 }
@@ -55,6 +70,25 @@ describe('approximate alignment', () => {
     expect(screen.getByTestId('approximate-alignment')).toHaveTextContent(
       'Alignment approximate (model calls and tool calls)',
     );
+  });
+
+  it('is incomplete, never "no differences", when nothing is listed', () => {
+    const c = buildAlignedComparison(nothingListed(['model_calls']));
+    expect(comparisonVerdict(c)).toEqual({ kind: 'incomplete', label: 'incomplete · approximate' });
+    expect(c.firstDivergence.kind).toBe('not_derivable');
+
+    const { container } = render(<AlignedDiffView raw={nothingListed(['model_calls'])} />);
+    expect(container).toHaveTextContent('Comparison incomplete');
+    expect(container).not.toHaveTextContent('No differences:');
+    fireEvent.click(screen.getByRole('checkbox', { name: /only differences/i }));
+    expect(container).not.toHaveTextContent('No differences in this stream.');
+    expect(container).not.toHaveTextContent('None in model or tool calls');
+  });
+
+  it('still says "no differences" for an exact comparison with nothing listed', () => {
+    const c = buildAlignedComparison(nothingListed());
+    expect(comparisonVerdict(c)).toEqual({ kind: 'no_differences', label: 'no differences' });
+    expect(c.firstDivergence.kind).toBe('none');
   });
 
   it('says nothing on either view when the alignment is exact', () => {

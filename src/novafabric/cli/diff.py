@@ -301,6 +301,14 @@ def _capsule_diff(
             console.print(format_graph_shape_text(shape), markup=False, highlight=False)
 
     if assert_no_regressions:
+        if report.approximate_without_changes and not report.malformed_line_count:
+            typer.echo(
+                "--assert-no-regressions: cannot compare: the alignment is approximate "
+                "and listed no difference, which does not establish that the runs agree "
+                "(exit 2).",
+                err=True,
+            )
+            raise typer.Exit(code=EXIT_CANNOT_COMPARE)
         # Checked before has_changes: over an incomplete read neither "the runs
         # differ" nor "they do not" is established — a skipped line can be the
         # record that pairs with an added/removed entry (ADR-0303 Am. 1).
@@ -574,7 +582,9 @@ def diff_cmd(
       1  --assert-no-regressions found a difference -- a changed, added or
          removed entry in any section -- or --assert-same-shape found a
          shape change. 1 means nothing else.
-      2  the comparison could not be made: a capsule ref that does not resolve,
+      2  the comparison could not be made: an approximate alignment (two long
+         runs) that listed no difference, under --assert-no-regressions; a
+         capsule ref that does not resolve,
          an unreadable or malformed capsule.yaml or env.lock (with or without
          a gate flag), an asset ref not in the registry, a usage error,
          --environment excluded a capsule, --assert-same-shape could not

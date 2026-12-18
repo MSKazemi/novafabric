@@ -84,8 +84,21 @@ class DiffReport:
         )
 
     @property
+    def approximate_without_changes(self) -> bool:
+        """True when the alignment is approximate and nothing is listed as different.
+
+        A pairing that may not be the exact one cannot establish that two runs
+        agree: another pairing could list an added or removed call.
+        """
+        return bool(self.approximate_alignment) and not self.has_changes
+
+    @property
     def is_complete(self) -> bool:
-        """False when any record line was skipped as malformed.
+        """False when nothing was listed but the comparison cannot establish that.
+
+        That is when any record line was skipped as malformed, or when the
+        alignment is approximate and it found no difference
+        (:attr:`approximate_without_changes`).
 
         ``has_changes`` is computed over the records that parsed. When this is
         False, "no changes" is not established — a skipped line can be the very
@@ -93,7 +106,7 @@ class DiffReport:
         so ``--assert-no-regressions`` exits 2, "cannot compare" (ADR-0303
         Amendment 1), rather than 0 or 1.
         """
-        return self.malformed_line_count == 0
+        return self.malformed_line_count == 0 and not self.approximate_without_changes
 
     def as_dict(self) -> dict[str, Any]:
         document: dict[str, Any] = {

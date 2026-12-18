@@ -223,11 +223,15 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
 
   const skippedLines = countSkipped(wrapper.skipped_malformed_lines ?? report.skipped_malformed_lines);
 
+  const approximateStreams = approximateStreamsOf(wrapper.approximate_alignment ?? report.approximate_alignment);
+
   let firstDivergence: FirstDivergence;
   const fdRaw = 'first_divergence' in report ? report.first_divergence
     : 'first_divergence' in wrapper ? wrapper.first_divergence : undefined;
   if (fdRaw === undefined) {
     firstDivergence = { kind: 'not_derivable', why: 'This server does not report a first divergence; upgrade nova serve, or run the CLI command below.' };
+  } else if (fdRaw === null && !anyRowDiffers && approximateStreams.length > 0) {
+    firstDivergence = { kind: 'not_derivable', why: 'The alignment is approximate, so finding no divergent call does not show that the calls agree.' };
   } else if (fdRaw === null) {
     firstDivergence = anyRowDiffers
       // The engine found no divergent call but lists one: contradictory input.
@@ -253,12 +257,20 @@ export function buildAlignedComparison(raw: unknown, requested?: { runA?: string
     skippedLines,
     environmentChanges,
     outputChanges,
-    approximateStreams: approximateStreamsOf(wrapper.approximate_alignment ?? report.approximate_alignment),
+    approximateStreams,
     differenceCount: differingRows + environmentChanges + outputChanges,
   };
 }
 
 export type ComparisonVerdictKind = 'differs' | 'no_differences' | 'incomplete';
+
+/**
+ * True when nothing listed does not mean nothing differs: record lines were
+ * skipped, or the alignment is approximate and listed no difference.
+ */
+export function isIncomplete(c: AlignedComparison): boolean {
+  return c.skippedLines > 0 || (c.approximateStreams.length > 0 && !c.hasChanges);
+}
 
 /**
  * The comparison's overall verdict in words, for a compact badge (the N-run cards).
@@ -273,8 +285,9 @@ export function comparisonVerdict(c: AlignedComparison): { kind: ComparisonVerdi
   const n = c.differenceCount;
   const counted = n > 0 ? `${n} difference${n !== 1 ? 's' : ''}` : 'differs';
   const differences = c.approximateStreams.length > 0 ? `${counted} · approximate` : counted;
-  if (c.skippedLines > 0) {
-    return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : 'incomplete' };
+  if (isIncomplete(c)) {
+    const nothing = c.approximateStreams.length > 0 ? 'incomplete · approximate' : 'incomplete';
+    return { kind: 'incomplete', label: c.hasChanges ? `${differences} · incomplete` : nothing };
   }
   return c.hasChanges ? { kind: 'differs', label: differences } : { kind: 'no_differences', label: 'no differences' };
 }

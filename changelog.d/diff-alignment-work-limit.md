@@ -9,6 +9,7 @@ section: Changed
   and the result is marked as approximate: which calls are paired, and the changed, added and removed
   counts, may differ from an exact alignment. The JSON report and `GET /api/diff` then carry
   `approximate_alignment` (the streams affected), the text and annotation output, a warning on stderr
-  and the dashboard say so, and `--assert-no-regressions` still exits 1. Some long comparisons that
+  and the dashboard say so. An approximate comparison that lists a difference still makes
+  `--assert-no-regressions` exit 1; one that lists none is reported as incomplete and exits 2. Some long comparisons that
   were exact before are now approximate, for example 100,000 distinct model calls of which 1 in 100
   differ.
