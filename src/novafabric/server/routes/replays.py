@@ -30,7 +30,7 @@ from collections import deque
 from pathlib import Path
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
@@ -39,6 +39,7 @@ from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
 from novafabric.server.rbac import Role, require_role
+from novafabric.server.stream_recheck import guard_stream
 
 router = APIRouter(prefix="/replays", tags=["replays"])
 logger = logging.getLogger(__name__)
@@ -190,10 +191,12 @@ async def cancel_replay(
 
 @router.get("/{replay_id}/events", response_model=None)
 async def replay_events(  # pragma: no cover — SSE streaming; tested in integration tests
+    request: Request,
     replay_id: str,
     last_event_id: str | None = Query(default=None, alias="Last-Event-ID"),
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> StreamingResponse:
+    """Replay progress. The stream ends if the credential stops being accepted."""
     _get_job(replay_id)  # validates existence
 
     async def event_generator() -> Any:
@@ -232,7 +235,7 @@ async def replay_events(  # pragma: no cover — SSE streaming; tested in integr
             polls += 1
 
     return StreamingResponse(
-        event_generator(),
+        guard_stream(request, event_generator(), Role.reader),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
