@@ -15,6 +15,8 @@ import {
   type RunStreamStatus,
 } from '@/lib/api';
 
+const ticket = () => 'ticket-1';
+
 class FakeEventSource {
   static instances: FakeEventSource[] = [];
   onopen: (() => void) | null = null;
@@ -46,7 +48,7 @@ describe('openManagedRunStream: a refused handshake', () => {
   it('reports the refusal, keeps retrying, and clears it when the stream opens', async () => {
     const statuses: RunStreamStatus[] = [];
     const probe = vi.fn(async () => REASON);
-    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe });
+    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe, ticket });
 
     last().fail(); // the handshake never opened
     expect(statuses.at(-1)).toMatchObject({ connected: false, retryInMs: 1000, refused: null });
@@ -73,7 +75,7 @@ describe('openManagedRunStream: a refused handshake', () => {
   it('probes at most once per refusal episode: again only after an open has cleared it', async () => {
     const statuses: RunStreamStatus[] = [];
     const probe = vi.fn(async () => REASON);
-    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe });
+    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe, ticket });
     for (let i = 0; i < 6; i++) {
       last().fail();
       await flush();
@@ -97,7 +99,7 @@ describe('openManagedRunStream: a refused handshake', () => {
   it('a probe that finds no 403 reports nothing new and leaves later failures probe-able', async () => {
     const statuses: RunStreamStatus[] = [];
     const probe = vi.fn(async () => null);
-    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe });
+    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe, ticket });
     last().fail();
     const before = statuses.length;
     await flush();
@@ -116,7 +118,7 @@ describe('openManagedRunStream: a refused handshake', () => {
       signals.push(signal);
       return new Promise<string | null>(() => {});
     });
-    const h = openManagedRunStream(() => {}, () => {}, { random: () => 1, probe });
+    const h = openManagedRunStream(() => {}, () => {}, { random: () => 1, probe, ticket });
     last().fail();
     expect(signals[0].aborted).toBe(false);
     vi.advanceTimersByTime(1000); // the next handshake starts
@@ -127,9 +129,9 @@ describe('openManagedRunStream: a refused handshake', () => {
     expect(signals[1].aborted).toBe(true);
   });
 
-  it('does not probe after a drop of an open stream (the token is checked at the handshake)', async () => {
+  it('does not probe after a drop of an open stream (the next ticket request says why)', async () => {
     const probe = vi.fn(async () => REASON);
-    const h = openManagedRunStream(() => {}, () => {}, { random: () => 1, probe });
+    const h = openManagedRunStream(() => {}, () => {}, { random: () => 1, probe, ticket });
     last().open();
     last().fail();
     await flush();
@@ -141,7 +143,7 @@ describe('openManagedRunStream: a refused handshake', () => {
     const statuses: RunStreamStatus[] = [];
     let answer!: (v: string | null) => void;
     const probe = vi.fn(() => new Promise<string | null>((res) => { answer = res; }));
-    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe });
+    const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, probe, ticket });
     last().fail();
     vi.advanceTimersByTime(1000); // the next handshake starts before the probe answers
     const before = statuses.length;

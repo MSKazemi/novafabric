@@ -539,12 +539,12 @@ def assess_capsule(
     capsule_dir: Path, manifest: Mapping[str, Any], *, operation: str = "replayability"
 ) -> ReplayabilitySummary:
     """:func:`assess` over the capsule's files (and its in-memory *manifest*)."""
-    import yaml
 
+    from novafabric import _bounded_yaml  # noqa: PLC0415
     from novafabric._capsule_fs import read_required_capsule_member
 
     policy_text = read_required_capsule_member(capsule_dir / "replay.yaml", operation=operation)
-    policy = yaml.safe_load(policy_text) if policy_text else None
+    policy = _bounded_yaml.safe_load(policy_text) if policy_text else None
     return assess(
         manifest,
         _read_jsonl(capsule_dir, "model-calls.jsonl", operation),

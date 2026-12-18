@@ -10,6 +10,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 from rich.markup import escape
 
+from novafabric._bounded_yaml import BoundedSafeLoader
 from novafabric.spec.models import AssetSpec, AssetStatus, AssetType, BaseAssetSpec
 
 
@@ -85,8 +86,8 @@ def _hint_for_error(error: Any) -> str | None:
     return None
 
 
-class _UniqueKeyLoader(yaml.SafeLoader):
-    """``SafeLoader`` that refuses a repeated key instead of keeping the last one."""
+class _UniqueKeyLoader(BoundedSafeLoader):
+    """The bounded loader, also refusing a repeated key instead of keeping the last one."""
 
     def compose_mapping_node(self, anchor: Any) -> yaml.MappingNode:
         # Checked on the composed node, before ``<<`` merge keys are expanded:

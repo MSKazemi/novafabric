@@ -26,7 +26,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-import yaml
+from novafabric import _bounded_yaml
 
 from .models import AISystemRecord, AnnotatedItem, ClassificationResult
 
@@ -39,7 +39,7 @@ _OMB_VOCAB = "omb-m24-10/1.0.0.yaml"
 
 def _load_yaml(path: Path) -> dict[str, Any]:
     with open(path) as fh:
-        data = yaml.safe_load(fh)
+        data = _bounded_yaml.safe_load(fh)
     if not isinstance(data, dict):
         raise ValueError(f"Vocabulary file {path} did not parse as a mapping")
     return data

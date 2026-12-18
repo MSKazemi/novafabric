@@ -167,6 +167,7 @@ export function defaultRoutes(): RouteTable {
     '/api/health': { body: HEALTH },
     '/api/version': { body: VERSION },
     '/api/runs': { body: RUNS_LIST },
+    '/api/stream-ticket': { body: { ticket: 'e2e-ticket', stream: 'runs', expires_in: 30 } },
     '/api/runs/search': { body: runSearchPage() },
     '/api/stats': { body: STATS },
     '/api/holds': { body: HOLDS },

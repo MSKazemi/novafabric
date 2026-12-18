@@ -18,6 +18,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric import _bounded_yaml
 from novafabric.safetycase.models import (
     ClaimKind,
     InferenceType,
@@ -122,7 +123,7 @@ def load_template(template_id: str) -> Template:
     if not path.exists():
         raise TemplateError(f"Template file missing for {template_id!r}: {path}")
     try:
-        raw = yaml.safe_load(path.read_text())
+        raw = _bounded_yaml.safe_load(path.read_text())
     except yaml.YAMLError as exc:  # pragma: no cover - defensive
         raise TemplateError(f"Malformed template {template_id!r}: {exc}") from exc
     if not isinstance(raw, dict):

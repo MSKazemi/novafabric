@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric.query.errors import QueryParseError
 from novafabric.query.model import (
     AGGREGATE_FUNCS,
@@ -536,7 +537,7 @@ def load_query_file(path: str | Path) -> dict[str, Any]:
         if file_path.suffix.lower() == ".json":
             obj = json.loads(text)
         else:
-            obj = yaml.safe_load(text)
+            obj = _bounded_yaml.safe_load(text)
     except (json.JSONDecodeError, yaml.YAMLError) as exc:
         raise QueryParseError(f"query file {file_path} is not valid JSON/YAML: {exc}") from exc
     if not isinstance(obj, dict):

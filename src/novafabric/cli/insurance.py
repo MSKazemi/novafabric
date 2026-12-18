@@ -53,6 +53,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from novafabric import _bounded_yaml
 from novafabric.capsule._manifest_write import FORCE_UNSEAL_FLAG, FORCE_UNSEAL_HELP
 
 app = typer.Typer(
@@ -156,7 +157,7 @@ def _read_json(path: Path) -> tuple[Any, bytes]:
 def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     raw = _read_bounded(capsule_dir / _MANIFEST_NAME, MAX_MANIFEST_BYTES)
     try:
-        data = yaml.safe_load(raw)
+        data = _bounded_yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise _InputError(f"could not parse {_MANIFEST_NAME}: {exc}") from exc
     except RecursionError as exc:

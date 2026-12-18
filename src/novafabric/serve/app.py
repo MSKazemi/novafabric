@@ -43,6 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, FailFast
 
 from novafabric import _paths as _nf_paths
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     CapsuleLinkError,
@@ -89,14 +90,25 @@ from novafabric.serve.capsule_loader import (
     mark_capture_incomplete,
     mark_sealed,
 )
-from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
+from novafabric.serve.diff_limits import (
+    DIFF_RETRY_AFTER_S,
+    busy_detail,
+    concurrency_bound,
+    is_shared_server,
+    read_bounds,
+    too_large_detail,
+)
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
+from novafabric.serve.diff_limits import (
+    max_diff_concurrency as resolve_max_diff_concurrency,
+)
 from novafabric.serve.diff_limits import max_diff_depth as resolve_max_diff_depth
 from novafabric.serve.diff_limits import (
     max_diff_manifest_bytes as resolve_max_diff_manifest_bytes,
 )
 from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
+from novafabric.serve.diff_slots import DiffSlots
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -104,6 +116,7 @@ from novafabric.serve.download_tickets import (
 )
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
     clamp_limit,
@@ -129,9 +142,16 @@ from novafabric.serve.routers.query_panel import build_query_panel_router
 from novafabric.serve.routers.replay_workspace import build_replay_workspace_router
 from novafabric.serve.routers.report_export import build_report_export_router
 from novafabric.serve.routers.saved_views import build_saved_views_router
+from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
+from novafabric.serve.stream_auth import (
+    StreamAuth,
+    StreamCredential,
+    StreamRefusedError,
+    recheck_seconds,
+)
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
@@ -888,6 +908,7 @@ def create_app(
     extra_routers: Sequence[APIRouter] = (),
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
+    max_diff_concurrency: int | None = None,
     loopback_bind: bool = False,
     max_diff_values: int | None = None,
     max_diff_depth: int | None = None,
@@ -1124,6 +1145,10 @@ def create_app(
             detail = "a capsule file is not a regular file (a FIFO, socket or device); refused"
         return JSONResponse(status_code=422, content={"detail": detail})
 
+    @app.exception_handler(YamlLimitError)
+    async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": str(exc)})
+
     # ---------- middleware ----------
 
     @app.middleware("http")
@@ -1166,6 +1191,8 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
+    diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
     # caller says whether it binds loopback only; unsaid means shared.
     diff_configured = (
@@ -2159,6 +2186,7 @@ def create_app(
     async def stream_runs(
         t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
+        ticket: str | None = Query(default=None),
     ) -> StreamingResponse:
         """Server-Sent Events stream of new run summaries.
 
@@ -2166,11 +2194,15 @@ def create_app(
         A client that falls more than 64 runs behind gets ``event: resync`` and
         the stream ends: it must reconnect and reload its run list.
         The token is validated inline (SSE cannot use streaming + Depends easily).
+
+        ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
+        in the URL; ``?token=`` is deprecated. The stream ends when the issued
+        token behind it is revoked.
         """
         # The same check as every other route, issued (ADR-0252) tokens included:
         # comparing against the session token alone 401'd them (review serve-14).
         try:
-            verify_token(t, authorization)
+            credential = _open_stream("/api/runs/stream", ticket, t, authorization)
         except HTTPException:
             return StreamingResponse(
                 iter([]),
@@ -2199,7 +2231,7 @@ def create_app(
                 _run_bus.unsubscribe(q)
 
         return StreamingResponse(
-            event_generator(),
+            _stream_auth.guard(event_generator(), credential),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",
@@ -2833,6 +2865,43 @@ def create_app(
             "truncated": total > len(bundles),
         }
         return conditional_json(request, payload, max_age=30)
+
+    # Tickets and token re-checks for the live streams. The log filter is also
+    # installed here, for an app run under uvicorn without ``nova serve``.
+    install_token_redaction()
+    _stream_auth = StreamAuth(token, recheck_s=recheck_seconds())
+    app.state.stream_auth = _stream_auth
+    app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
+
+    def _open_stream(
+        path: str, ticket: str | None, t: str | None, authorization: str | None
+    ) -> StreamCredential:
+        """A stream's credential: the token (header or query), or else a ticket."""
+        bearer = extract_bearer(authorization)
+        if bearer is None and not t and isinstance(ticket, str):
+            try:
+                return _stream_auth.redeem_ticket(ticket, path)
+            except StreamRefusedError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
+                ) from None
+        verify_token(t, authorization)
+        try:
+            credential = _stream_auth.credential_for(bearer or t or "")
+        except StreamRefusedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
+            ) from None
+        if bearer is None:
+            _stream_auth.warn_query_token(path)
+        return credential
+
+    def _metrics_credential(
+        ticket: str | None = Query(default=None),
+        t: str | None = Query(default=None, alias="token"),
+        authorization: str | None = Header(default=None),
+    ) -> StreamCredential:
+        return _open_stream("/metrics/stream", ticket, t, authorization)
 
     # Single-use download tickets: a browser download is a navigation and cannot
     # send a header, so the dashboard mints a ticket (header-authenticated) and
@@ -3567,13 +3636,8 @@ def create_app(
 
     register_otlp_logs_route(app, capsule_dir=capsule_dir, verify_token=verify_token)
 
-    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
-    async def diff_runs(
-        request: Request,
-        run_a: str = Query(...),
-        run_b: str = Query(...),
-        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
-        offset: int = Query(0, ge=0),
+    async def _compare_runs(
+        request: Request, run_a: str, run_b: str, limit: int | None, offset: int
     ) -> dict[str, Any] | StreamingResponse:
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
@@ -3647,6 +3711,27 @@ def create_app(
                 }
         # Sent in chunks: a long comparison is tens of megabytes (#270).
         return await streamed_json_response(response)
+
+    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
+    async def diff_runs(
+        request: Request,
+        run_a: str = Query(...),
+        run_b: str = Query(...),
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any] | StreamingResponse:
+        bound = concurrency_bound(diff_concurrency, shared=diff_shared, headers=request.headers)
+        slot = diff_slots.take(bound)
+        if slot is None:
+            assert bound is not None  # without a limit a place is always given
+            logger.warning("refused a comparison: %d are already in progress", bound)
+            raise HTTPException(
+                status_code=503,
+                detail=busy_detail(bound, run_a, run_b),
+                headers={"Retry-After": str(DIFF_RETRY_AFTER_S)},
+            )
+        # Released when the report is built; sending it takes no place.
+        return await slot.hold(_compare_runs(request, run_a, run_b, limit, offset))
 
     # ---------- audit log ----------
 
@@ -4801,7 +4886,8 @@ def create_app(
         import json as _json
 
         import jsonschema  # type: ignore[import-untyped]
-        import yaml as _yaml
+
+        from novafabric import _bounded_yaml  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
 
@@ -4830,7 +4916,7 @@ def create_app(
                 if filename.endswith(".json"):
                     data = _json.loads(text)
                 else:
-                    data = _yaml.safe_load(text)
+                    data = _bounded_yaml.safe_load(text)
                 jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
             except jsonschema.ValidationError as exc:
                 errors.append(f"{filename}: {exc.message}")
@@ -5273,6 +5359,7 @@ def create_app(
         # at the process umask, so one revoke widened a 0600 file back to 0664.
         if not token_store.revoke(fingerprint):
             raise HTTPException(status_code=404, detail="token not found")
+        _stream_auth.token_revoked()
         audit.append(
             action="revoke_token",
             args={"fingerprint": fingerprint},
@@ -5614,8 +5701,12 @@ def create_app(
         )
         import yaml as _yaml
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
         try:
-            manifest: Any = _yaml.safe_load(manifest_text or "")
+            manifest: Any = _bounded_yaml.safe_load(manifest_text or "")
+        except _bounded_yaml.YamlLimitError:
+            raise
         except (_yaml.YAMLError, ValueError, RecursionError):  # ValueError: bad date
             manifest = None
         if not isinstance(manifest, dict):
@@ -9817,8 +9908,8 @@ def create_app(
     @app.get("/api/governance/vocabularies", dependencies=[Depends(verify_token)])
     async def governance_vocabularies_endpoint() -> dict[str, Any]:
         """List vocabulary versions — nova classify list-vocabularies."""
-        import yaml as _yaml  # noqa: PLC0415
 
+        from novafabric import _bounded_yaml  # noqa: PLC0415
         from novafabric.governance.classifier import (  # noqa: PLC0415
             _DEFAULT_VOCAB_DIR,
         )
@@ -9830,7 +9921,7 @@ def create_app(
                     continue
                 for vocab_file in sorted(framework_dir.glob("*.yaml")):
                     try:
-                        meta = _yaml.safe_load(vocab_file.read_text())
+                        meta = _bounded_yaml.safe_load(vocab_file.read_text())
                         version = meta.get("version", "?")
                         reference = meta.get("reference", meta.get("regulation", ""))
                     except Exception:  # noqa: BLE001
@@ -10233,9 +10324,10 @@ def create_app(
                     continue
                 run_id = cap_dir.name
                 try:
-                    import yaml as _yaml
 
-                    manifest = _yaml.safe_load(
+                    from novafabric import _bounded_yaml  # noqa: PLC0415
+
+                    manifest = _bounded_yaml.safe_load(
                         read_capsule_text(cap_dir, "capsule.yaml", operation="nova serve")
                     )
                     status = "success" if manifest.get("exit_code", 1) == 0 else "failed"
@@ -10386,8 +10478,13 @@ def create_app(
             if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
                 await websocket.close(code=4403)
                 return
-            ws_token = websocket.query_params.get("token")
-            if not ws_token or not _consteq(ws_token, token):
+            try:
+                _stream_auth.open(
+                    "/topology/stream",
+                    token=websocket.query_params.get("token"),
+                    ticket=websocket.query_params.get("ticket"),
+                )
+            except StreamRefusedError:
                 await websocket.close(code=4401)
                 return
 
@@ -10484,10 +10581,12 @@ def create_app(
         # /topology/clusters above.
         @app.get(
             "/metrics/stream",
-            dependencies=[Depends(verify_token)],
             response_model=None,
         )
-        async def metrics_sse_stream(request: Request) -> _StarletteResponse:
+        async def metrics_sse_stream(
+            request: Request,
+            credential: StreamCredential = Depends(_metrics_credential),
+        ) -> _StarletteResponse:
             """SSE metrics stream (FR-21: Last-Event-ID reconnect support)."""
             import time as _t
 
@@ -10520,7 +10619,10 @@ def create_app(
                             return
 
             return StreamingResponse(
-                content=_generate(),  # type: ignore[no-untyped-call]
+                content=_stream_auth.guard(
+                    _generate(),  # type: ignore[no-untyped-call]
+                    credential,
+                ),
                 media_type="text/event-stream",
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )

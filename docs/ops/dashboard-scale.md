@@ -121,6 +121,10 @@ the generated records here hold about 22 values each, so 100,000 of them use abo
 records hold more fields or nested arguments get 413 from the value limit first; raise
 `--max-diff-values` for them.
 
+The table is for one request. A shared server builds at most 2 comparisons at once by default
+(`--max-diff-concurrency`; a further one is a 503). Memory for two at once, about twice a row above,
+is an estimate and was not measured.
+
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
 78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it
 and `nova diff` compares it. With

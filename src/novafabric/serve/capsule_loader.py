@@ -22,6 +22,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, iter_capsule_dirs, read_capsule_file
 from novafabric._capsule_incomplete import (
     _MAX_MANIFEST_BYTES,
@@ -138,7 +139,7 @@ def load_capsule_manifest(
     except UnicodeDecodeError:
         raise ManifestFormatError(f"capsule.yaml in {capsule_dir} is not UTF-8") from None
     try:
-        manifest = yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load(text)
     except RecursionError:
         raise ManifestFormatError(
             f"capsule.yaml in {capsule_dir} nests too deeply to parse"

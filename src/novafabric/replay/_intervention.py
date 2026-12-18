@@ -22,6 +22,8 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
+from novafabric import _bounded_yaml
+
 
 class InterventionError(Exception):
     """Base class for intervention replay errors."""
@@ -144,7 +146,7 @@ def load_intervention_spec(path: Path | None) -> InterventionSpec:
             "intervention mode requires --intervention-file"
         )
     try:
-        raw = yaml.safe_load(path.read_text())
+        raw = _bounded_yaml.safe_load(path.read_text())
     except OSError as exc:
         raise InterventionSpecError(f"cannot read spec file: {exc}") from exc
     except UnicodeDecodeError as exc:

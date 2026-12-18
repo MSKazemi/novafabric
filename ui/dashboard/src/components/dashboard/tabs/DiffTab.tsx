@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
+import { askWhenFree } from '../../../lib/askWhenFree';
 import type { RunSummary, FullCapsule } from '../../../lib/api';
 import type { DiffReport } from '../../../lib/fixtures';
 import { DiffSection } from '../../replay/ReplayViewer';
@@ -250,32 +251,40 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     } finally { setBusy(false); }
   }, []);
 
+  // Counts the N-run comparisons started or dismissed, so that a superseded one
+  // sends no further request and writes no result.
+  const multiRunRef = useRef(0);
+  const dropMultiRun = useCallback(() => {
+    multiRunRef.current += 1;
+    setMultiResults(null);
+  }, []);
+  useEffect(() => () => { multiRunRef.current += 1; }, []);
+
+  // One comparison at a time: a server limits how many it answers at once (#270).
   const runMultiDiff = useCallback(async (baseline: string, comparisons: string[]) => {
+    const mine = ++multiRunRef.current;
+    const wanted = () => multiRunRef.current === mine;
     setMultiBaseline(baseline);
     setMultiResults(comparisons.map(id => ({
       runId: id, report: null, raw: null, error: null, busy: true, expanded: true,
     })));
-    const settled = await Promise.allSettled(
-      comparisons.map(async (cId) => {
+    for (const [index, cId] of comparisons.entries()) {
+      if (!wanted()) return;
+      let done: Partial<MultiDiffResult>;
+      try {
         // The cards show no run records, so none are asked for.
-        const r = await api.diff(baseline, cId);
-        return { report: adaptDiffReport(r), raw: r as unknown };
-      })
-    );
-    setMultiResults(prev => {
-      if (!prev) return null;
-      return prev.map((item, i) => {
-        const res = settled[i];
-        if (res.status === 'fulfilled') {
-          return { ...item, busy: false, report: res.value.report, raw: res.value.raw };
-        }
-        return { ...item, busy: false, error: diffFailureMessage(res.reason, 'both runs') };
-      });
-    });
+        const r = await askWhenFree(() => api.diff(baseline, cId), wanted);
+        done = { report: adaptDiffReport(r), raw: r };
+      } catch (e) {
+        done = { error: diffFailureMessage(e, 'both runs') };
+      }
+      if (!wanted()) return;
+      setMultiResults(prev => prev?.map((item, i) => (i === index ? { ...item, ...done, busy: false } : item)) ?? null);
+    }
   }, []);
 
   useEffect(() => {
-    setMultiResults(null);
+    dropMultiRun();
     setRunsError(null);
     api.listRuns().then(r => {
       const sorted = [...r.runs].sort((x, y) => (y.created_at ?? '').localeCompare(x.created_at ?? ''));
@@ -376,7 +385,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
             </div>
             <button
               type="button"
-              onClick={() => setMultiResults(null)}
+              onClick={dropMultiRun}
               className="shrink-0 text-[10px] font-mono text-[var(--color-text-faint)] hover:text-[var(--color-text)] border border-[var(--color-border)] rounded px-2 py-1"
             >
               ← 2-run mode

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     open_capsule_member_for_write,
     read_required_capsule_member,
@@ -91,7 +92,9 @@ def _read_run_id(capsule_dir: Path) -> str:
         capsule_dir / "capsule.yaml", operation="energy attribution"
     )
     try:
-        loaded = yaml.safe_load(capsule_text or "")
+        loaded = _bounded_yaml.safe_load(capsule_text or "")
+    except _bounded_yaml.YamlLimitError:
+        raise
     except yaml.YAMLError:
         return new_ulid()
     if isinstance(loaded, dict):

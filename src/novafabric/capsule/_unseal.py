@@ -31,6 +31,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleEntryError,
     read_capsule_file,
@@ -251,10 +252,12 @@ def _cut_digests(capsule_dir: Path) -> tuple[str, str, int] | None:
         text = read_capsule_file(capsule_dir, MANIFEST_NAME, operation="unseal").decode(
             "utf-8"
         )
-        manifest = yaml.safe_load(text)
+        manifest = _bounded_yaml.safe_load(text)
         if not isinstance(manifest, dict) or _DIGESTS_KEY not in manifest:
             return None
-        root = yaml.compose(text, Loader=yaml.SafeLoader)
+        root = yaml.compose(text, Loader=_bounded_yaml.BoundedSafeLoader)
+    except _bounded_yaml.YamlLimitError as exc:
+        raise UnsealError(f"{MANIFEST_NAME}: {exc}") from exc
     except (CapsuleEntryError, OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
         raise UnsealError(f"{MANIFEST_NAME} cannot be read ({type(exc).__name__})") from exc
 
@@ -274,7 +277,7 @@ def _cut_digests(capsule_dir: Path) -> tuple[str, str, int] | None:
     rest = text[:start] + text[end:]
     del manifest[_DIGESTS_KEY]
     try:
-        unchanged = yaml.safe_load(rest) == manifest
+        unchanged = _bounded_yaml.safe_load(rest) == manifest
     except yaml.YAMLError as exc:
         raise UnsealError(cut_error) from exc
     if not unchanged:

@@ -216,6 +216,16 @@ def serve_cmd(
             "default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated).",
         ),
     ] = None,
+    max_diff_concurrency: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-concurrency",
+            min=1,
+            help="Most GET /api/diff requests answered at once; a further one is refused "
+            "with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none "
+            "on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
+        ),
+    ] = None,
 ) -> None:
     """Start the local dashboard.
 
@@ -398,6 +408,7 @@ def serve_cmd(
             extra_routers=[tv5_router] if tv5_router is not None else [],
             max_diff_calls=max_diff_calls,
             max_diff_bytes=max_diff_bytes,
+            max_diff_concurrency=max_diff_concurrency,
             loopback_bind=host in LOOPBACK_HOSTS,
             max_diff_values=max_diff_values,
             max_diff_depth=max_diff_depth,

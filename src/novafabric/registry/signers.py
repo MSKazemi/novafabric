@@ -45,6 +45,8 @@ from novafabric.trust.keyring import fingerprint_of, verify_sig
 
 try:
     import yaml
+
+    from novafabric import _bounded_yaml  # noqa: PLC0415
 except ImportError:  # pragma: no cover - PyYAML is a runtime dependency
     yaml = None  # type: ignore[assignment]
 
@@ -317,7 +319,7 @@ def load_signer_trust_list(path: Path | None = None) -> SignerTrustList:
     if yaml is None:  # pragma: no cover
         raise SignerTrustListError("PyYAML is required to read the signer trust list")
     try:
-        raw = yaml.safe_load(resolved.read_text(encoding="utf-8"))
+        raw = _bounded_yaml.safe_load(resolved.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
         # A ValueError, not an OSError: without this it escaped every caller's
         # `except SignerVerificationError` as a traceback.

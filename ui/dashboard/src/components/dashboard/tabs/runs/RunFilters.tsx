@@ -16,6 +16,8 @@ export interface RunFiltersProps {
   visibleCount: number;
   totalApprox: number;
   liveConnected: boolean;
+  /** Why there are no live updates at all, shown in words; null when there are. */
+  liveNotice?: string | null;
   /**
    * Freshness of the streamed list ("live", "reconnecting…", "offline — showing
    * data from HH:MM"). When given it replaces the bare "live" dot.
@@ -49,6 +51,7 @@ export default function RunFilters({
   visibleCount,
   totalApprox,
   liveConnected,
+  liveNotice,
   liveTracker,
   listCap,
   onNavigate,
@@ -69,6 +72,9 @@ export default function RunFilters({
   filterScope = 'node',
   applyFilter,
 }: RunFiltersProps) {
+  // With no stream on this server "reconnecting…" would mislead: the notice says
+  // why instead. Being offline or refused is still said.
+  const noticeOnly = Boolean(liveNotice) && !liveTracker?.browserOffline && !liveTracker?.refused;
   return (
     <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
       <div className="flex items-center justify-between">
@@ -80,7 +86,7 @@ export default function RunFilters({
         </h3>
         <div className="flex items-center gap-2">
           {/* The filter bar's results come from a one-shot query, not the stream: no freshness claim. */}
-          {liveTracker && !filterActive && (
+          {liveTracker && !filterActive && !noticeOnly && (
             <FreshnessIndicator tracker={liveTracker} subject="Runs list" />
           )}
           {!liveTracker && liveConnected && (
@@ -103,6 +109,9 @@ export default function RunFilters({
           <button onClick={refresh} className="text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)]">↻ refresh</button>
         </div>
       </div>
+      {liveNotice && (
+        <p className="text-2xs text-[var(--color-text)]" role="note">{liveNotice}</p>
+      )}
       {listCap?.capped && !filterActive && (
         <p className="text-2xs text-[var(--color-text-muted)]" role="note">
           Showing the latest {listCap.max.toLocaleString()} runs (display limit); older ones drop off as new runs arrive.

@@ -5,8 +5,7 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any
 
-import yaml
-
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
 from novafabric._oneline import one_line
 from novafabric.assure.models import AssuranceResult, CheckStatus
@@ -34,7 +33,9 @@ def read_yaml_mapping(path: Path) -> dict[str, Any]:
     if text is None:
         return {}
     try:
-        raw = yaml.safe_load(text)
+        raw = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError as exc:
+        raise _unparseable(path, str(exc)) from exc
     # Any exception: PyYAML's constructors raise ValueError, KeyError or
     # AttributeError on a bad tagged value, not only YAMLError.
     except Exception as exc:  # noqa: BLE001

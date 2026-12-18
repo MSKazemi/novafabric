@@ -459,9 +459,10 @@ class AIBOMExporter:
         )
         if text is None:
             return {}
-        import yaml
 
-        return yaml.safe_load(text) or {}
+        from novafabric import _bounded_yaml  # noqa: PLC0415
+
+        return _bounded_yaml.safe_load(text) or {}
 
     def _build_model_card(
         self, manifest: dict[str, Any], capsule_dir: Path

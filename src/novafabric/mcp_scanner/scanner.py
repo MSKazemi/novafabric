@@ -6,6 +6,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric.mcp_scanner.models import RiskFinding, ScanReport, ToolRiskSummary
 from novafabric.mcp_scanner.risk_rules import (
     ALL_RULES,
@@ -112,7 +113,7 @@ class RiskScanner:
             raise ManifestError(f"{path.name} cannot be read: {exc.strerror}") from None
         try:
             if path.suffix in {".yaml", ".yml"}:
-                manifest = yaml.safe_load(text)
+                manifest = _bounded_yaml.safe_load(text)
             else:
                 manifest = json.loads(text)
         except (json.JSONDecodeError, yaml.YAMLError) as exc:
