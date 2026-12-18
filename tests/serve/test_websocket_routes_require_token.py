@@ -10,6 +10,7 @@ that ``cli/serve.py`` adds), so a new route without the inline check fails here.
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -93,6 +94,33 @@ def test_every_websocket_route_rejects_a_missing_or_wrong_token(
             with client.websocket_connect(path + query, headers=HOST, subprotocols=SUBPROTOCOLS):
                 pass
         assert info.value.code in (1011, 4401, 4403, 4400), (path, info.value.code)
+
+
+#: What a browser adds to a handshake by itself, here holding the right token. A
+#: page on another site can cause these to be sent; it cannot read the token.
+ATTACHED_BY_THE_BROWSER = {
+    "cookie": f"token={TOKEN}; nova_token={TOKEN}; novafabric.serve-token={TOKEN}",
+    "authorization": "Basic " + base64.b64encode(f"nova:{TOKEN}".encode()).decode(),
+}
+
+
+@pytest.mark.parametrize("header", sorted(ATTACHED_BY_THE_BROWSER))
+def test_no_websocket_route_is_opened_by_what_a_browser_attaches_itself(
+    app: FastAPI, header: str
+) -> None:
+    """Neither socket checks ``Origin``: that holds only while this does (ADR-0340)."""
+    client = TestClient(app)
+    headers = {
+        **HOST,
+        "origin": "https://evil.example.org",
+        header: ATTACHED_BY_THE_BROWSER[header],
+    }
+    for path in _ws_paths(app):
+        with pytest.raises(WebSocketDisconnect) as info:
+            with client.websocket_connect(path, headers=headers, subprotocols=SUBPROTOCOLS):
+                pass
+        expected = 1011 if path == "/anything" else 4401
+        assert info.value.code == expected, (path, info.value.code)
 
 
 def test_the_tv5_websocket_accepts_the_right_token(app: FastAPI) -> None:

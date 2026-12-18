@@ -46,6 +46,7 @@ def _no_cap_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_MAX_DIFF_BYTES, raising=False)
     monkeypatch.delenv("NOVA_OIDC_ISSUER", raising=False)
     monkeypatch.delenv("NOVA_OIDC_CLIENT_ID", raising=False)
+    monkeypatch.delenv("NOVAFABRIC_SERVE_ALLOWED_HOSTS", raising=False)
 
 
 def _lines(records: list[dict[str, Any]]) -> str:
@@ -321,6 +322,26 @@ def test_default_caps_are_on_for_a_request_that_came_through_a_proxy(
         assert client.get(URL, headers={**HEADERS, header: "x"}).status_code == 413
         # Decided per request: a direct one is still unlimited.
         assert client.get(URL, headers=HEADERS).status_code == 200
+
+
+@pytest.mark.usefixtures("small_default")
+@pytest.mark.parametrize("asked_for", ["127.0.0.1:4321", "nova.example.org"])
+def test_default_caps_are_on_when_a_host_is_listed(tmp_path: Path, asked_for: str) -> None:
+    """A listed name is one other machines use, so the server is shared."""
+    with _client(tmp_path, loopback_bind=True, allowed_hosts=["nova.example.org"]) as client:
+        res = client.get(URL, headers={**HEADERS, "host": asked_for})
+    assert res.status_code == 413, res.text
+    assert "--max-diff-calls" in res.json()["detail"]
+
+
+@pytest.mark.usefixtures("small_default")
+def test_default_caps_are_on_when_a_host_is_listed_in_the_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_SERVE_ALLOWED_HOSTS", "nova.example.org")
+    with _client(tmp_path, loopback_bind=True) as client:
+        res = client.get(URL, headers=HEADERS)
+    assert res.status_code == 413, res.text
 
 
 @pytest.mark.parametrize("loopback_bind", [True, False])

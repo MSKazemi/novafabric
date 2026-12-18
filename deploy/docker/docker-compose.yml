@@ -137,6 +137,9 @@ services:
       NOVAFABRIC_AUDIT_LOG_PATH: /data/nova/audit/audit.jsonl
       NOVAFABRIC_KEYRING_DIR: /data/nova/keyring
       NOVAFABRIC_VIEWS_DIR: /data/nova/views
+      # Public host names the dashboard also answers under, for a reverse proxy that
+      # keeps the public Host header. Empty: loopback names only.
+      NOVAFABRIC_SERVE_ALLOWED_HOSTS: ${NOVAFABRIC_SERVE_ALLOWED_HOSTS:-}
       TMPDIR: /data/nova/tmp
       # MetadataStore backend
       NOVAFABRIC_METADATA_BACKEND: postgres

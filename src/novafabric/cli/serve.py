@@ -159,8 +159,9 @@ def serve_cmd(
             min=1,
             help="Largest comparison GET /api/diff answers, in model-call and tool-call "
             "records of both runs together; a larger one is refused with 413. "
-            "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a loopback bind, 100000 on a "
-            "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+            "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a local server, 100000 on a "
+            "shared server (other bind, OIDC, a listed host or a proxied request). "
+            "`nova diff` has no limit.",
         ),
     ] = None,
     max_diff_bytes: Annotated[
@@ -170,8 +171,9 @@ def serve_cmd(
             min=1,
             help="Largest comparison GET /api/diff answers, in bytes of both runs' "
             "model-call and tool-call files; a larger one is refused with 413. "
-            "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a loopback bind, 60000000 on a "
-            "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+            "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a local server, 60000000 on a "
+            "shared server (other bind, OIDC, a listed host or a proxied request). "
+            "`nova diff` has no limit.",
         ),
     ] = None,
     max_diff_values: Annotated[
@@ -181,7 +183,7 @@ def serve_cmd(
             min=1,
             help="Most values GET /api/diff parses for one comparison (in JSON each { or [ "
             "counts two and each , or : one; each YAML value counts eight); more is a 413. "
-            "Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a loopback bind, 2400000 on "
+            "Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a local server, 2400000 on "
             "a shared server. `nova diff` has no limit.",
         ),
     ] = None,
@@ -191,7 +193,7 @@ def serve_cmd(
             "--max-diff-depth",
             min=1,
             help="Deepest nesting GET /api/diff parses; deeper is a 413. Default (or "
-            "NOVA_SERVE_MAX_DIFF_DEPTH): none on a loopback bind, 100 on a shared server.",
+            "NOVA_SERVE_MAX_DIFF_DEPTH): none on a local server, 100 on a shared one.",
         ),
     ] = None,
     max_diff_manifest_bytes: Annotated[
@@ -201,7 +203,17 @@ def serve_cmd(
             min=1,
             help="Largest capsule.yaml or env.lock GET /api/diff and GET /api/runs/{id} "
             "read; larger is a 413. Default (or NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES): none "
-            "on a loopback bind, 4000000 on a shared server.",
+            "on a local server, 4000000 on a shared one.",
+        ),
+    ] = None,
+    allowed_host: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--allowed-host",
+            help="Also answer requests whose Host header is this name or IP address "
+            "(repeatable; exact match, any port, no wildcards). A reverse proxy that "
+            "keeps the public Host needs it. Only loopback names are answered by "
+            "default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated).",
         ),
     ] = None,
 ) -> None:
@@ -273,6 +285,14 @@ def serve_cmd(
             border_style="red",
         ))
         raise typer.Exit(code=2)
+
+    from novafabric.serve.allowed_hosts import AllowedHostError, resolve_allowed_hosts
+
+    try:
+        allowed_hosts = sorted(resolve_allowed_hosts(allowed_host))
+    except AllowedHostError as exc:
+        console.print(f"[red]error:[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=2) from None
 
     # Lazy import: FastAPI/uvicorn live in the [serve] extra. If they aren't
     # installed, give a clear instruction rather than a stack trace.
@@ -382,6 +402,7 @@ def serve_cmd(
             max_diff_values=max_diff_values,
             max_diff_depth=max_diff_depth,
             max_diff_manifest_bytes=max_diff_manifest_bytes,
+            allowed_hosts=allowed_hosts,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
@@ -434,7 +455,12 @@ def serve_cmd(
     console.print(Panel(
         _EXPERIMENTAL_BANNER + "\n"
         f"[bold]Listening:[/bold] {escape(base_url)}\n"
-        f"[bold]Capsules:[/bold]  {safe(resolved_capsule_dir)}\n"
+        + (
+            f"[bold]Also answers:[/bold] {safe(', '.join(allowed_hosts))}\n"
+            if allowed_hosts
+            else ""
+        )
+        + f"[bold]Capsules:[/bold]  {safe(resolved_capsule_dir)}\n"
         f"[bold]Registry:[/bold]  {safe(db_path or _registry_db_path())}\n\n"
         + f"[bold]Dashboard:[/bold] {safe(printed_url)}\n"
         f"[bold]API docs:[/bold]  {safe(api_docs)}\n"

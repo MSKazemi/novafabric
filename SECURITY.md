@@ -181,9 +181,15 @@ STRIDE analysis in the project's internal threat model:
     non-loopback `--host` (exit 2) unless the hidden `--insecure` flag is
     given. `--insecure` lifts only that refusal: authentication stays on, and
     a DNS-rebinding guard still answers `403` to any request whose `Host`
-    header is not `localhost`, `127.0.0.1` or `[::1]` — a reverse proxy in
-    front of it has to send one of those. If the proxy runs on the same
-    host and does not add a forwarding header, set the
+    header is not `localhost`, `127.0.0.1`, `[::1]` or a host the operator
+    listed with `--allowed-host` / `NOVAFABRIC_SERVE_ALLOWED_HOSTS`
+    (experimental; none by default). A listed host is matched exactly, on any
+    port, without wildcards; `X-Forwarded-Host` and `Forwarded` are not read,
+    and a request with two `Host` headers is refused. Listing a name lets
+    browsers reach the server under it, so list only names whose DNS you
+    control. A reverse proxy that keeps the public `Host` needs that name
+    listed. If a proxy on the same host adds no forwarding header and no host is
+    listed, set the
     [diff caps](docs/api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly
     (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` /
     `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as
