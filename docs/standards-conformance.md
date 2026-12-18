@@ -108,7 +108,10 @@ routes. They exit 0, print a warning, and carry `seal_status` (`invalid`, `diges
 `not_covered`) and `seal_reason` at the top (of each record for the EU AI Act log). On `invalid`
 and `digest_mismatch` nothing read from that capsule is `capsule_verified`: it reads
 `unverifiable`. `not_covered` means a file added after sealing was not read, or the seal predates
-per-file digests. `--strict` is an option of `export-evidence` and `export-blob` only.
+per-file digests. A file the signed manifest names (a `*_ref`, such as the redaction proof) but
+the seal holds no digest for is not `not_covered`: the seal fails, as in `nova verify`.
+`--strict` is an option of `export-evidence` and `export-blob` only: it refuses, with exit 1,
+a capsule holding any file its seal does not cover.
 
 `nova audit map` and `nova audit coverage` report a `seal_invalid` finding and exit 1. A valid
 seal means the bytes it names are unchanged since sealing; it does not identify the signer unless

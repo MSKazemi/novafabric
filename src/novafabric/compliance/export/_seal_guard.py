@@ -62,10 +62,12 @@ from typing import Any, Literal, TypeVar
 
 from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, read_capsule_file
 from novafabric.trust.novaseal.capsule_verify import (
+    FILES_NOT_COVERED,
     PRE_DIGEST_SEAL_NOTE,
     SealVerdict,
     capsule_digest_binding,
     capsule_seal_verdict,
+    files_not_covered,
     named_files,
     seal_predates_file_digests,
     uncovered_files,
@@ -110,23 +112,35 @@ class CapsuleSealRequiredError(CapsuleSealInvalidError):
         return f"capsule {self.capsule_dir.name}: no .seal and a seal was required; {tail}"
 
 
-class CapsuleSealPredatesDigestsError(CapsuleSealInvalidError):
-    """A strict export of a capsule whose seal cannot cover its files one by one."""
+class StrictCoverageError(ValueError):
+    """``--strict``: the capsule holds something its seal does not cover.
 
-    def __init__(self, capsule_dir: Path) -> None:
-        ValueError.__init__(
-            self,
-            f"{capsule_dir}: {PRE_DIGEST_SEAL_NOTE}; refusing a strict export — "
-            "export without --strict, which records this",
+    Not a :class:`CapsuleSealInvalidError`: the seal verifies, so this exits ``1``, as
+    ``nova verify --strict`` does on the same capsule.
+    """
+
+    def __init__(self, capsule_dir: Path, gap: str) -> None:
+        super().__init__(
+            f"{capsule_dir}: --strict: the capsule holds files the seal does not cover "
+            f"({FILES_NOT_COVERED}) {gap}. Nothing written; without --strict the export "
+            "leaves them out and says so."
         )
-        self.capsule_dir = capsule_dir
-        self.reason = "no_evidence_digests"
 
 
-def refuse_pre_digest(capsule_dir: Path) -> None:
-    """The ``--strict`` rule: every exported file must be covered by the seal."""
-    if seal_predates_file_digests(capsule_dir):
-        raise CapsuleSealPredatesDigestsError(capsule_dir)
+def refuse_uncovered(capsule_dir: Path) -> None:
+    """The ``--strict`` rule: refuse any file the seal does not cover.
+
+    A broken or edited seal is refused first, as without ``--strict``.
+    """
+    seal_is_valid_or_refuse(capsule_dir)
+    binding = capsule_digest_binding(capsule_dir)
+    if binding is None:  # never sealed: --require-seal is the rule for that
+        return
+    if not binding.digests_present:
+        raise StrictCoverageError(capsule_dir, f"— {PRE_DIGEST_SEAL_NOTE}")
+    gap = sorted(files_not_covered(binding))
+    if gap:
+        raise StrictCoverageError(capsule_dir, named_files(gap))
 
 
 def _load_profile() -> Any:
@@ -137,6 +151,18 @@ def _load_profile() -> Any:
 
 def _verdict(capsule_dir: Path, must_cover: Sequence[str] = ()) -> SealVerdict:
     return capsule_seal_verdict(capsule_dir, must_cover=must_cover, profile_loader=_load_profile)
+
+
+def broken_seal(capsule_dir: Path) -> ReportSeal:
+    """``invalid`` or ``digest_mismatch`` for a seal that does not verify; else empty."""
+    verdict = _verdict(capsule_dir)
+    if verdict.coverage != "invalid":
+        return ReportSeal()
+    binding = capsule_digest_binding(capsule_dir)
+    changed = binding is not None and binding.digests_present and (
+        binding.mismatched or binding.missing
+    )
+    return ReportSeal("digest_mismatch" if changed else "invalid", verdict.reason)
 
 
 def seal_is_valid_or_refuse(
@@ -295,10 +321,7 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
     added = sorted((*binding.unlisted, *binding.unsealed_refs)) if binding else []
     seal = ReportSeal()
     if verdict.coverage == "invalid":
-        changed = binding is not None and binding.digests_present and (
-            binding.mismatched or binding.missing
-        )
-        seal = ReportSeal("digest_mismatch" if changed else "invalid", verdict.reason)
+        seal = broken_seal(capsule_dir)
     elif added:
         # A count, never the names: seal_reason carries nothing read from the capsule.
         seal = ReportSeal("not_covered", f"{len(added)} file(s) added after sealing were not read")

@@ -10340,11 +10340,16 @@ def create_app(
         )
 
         uncovered = await asyncio.to_thread(redaction_proof_not_covered, cdir)
-        unsound = bool(uncovered or outside.tampered or outside.not_scanned)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        failed = await asyncio.to_thread(broken_seal, cdir)
+        unsound = bool(failed.status or uncovered or outside.tampered or outside.not_scanned)
         return {
             "ok": True,
             "run_id": run_id,
-            # A proof the seal does not cover is not evidence, so a gate trips.
+            # A seal that fails, or a proof it does not cover, is not evidence, so a
+            # gate trips.
+            **failed.fields(),
             "proof_not_covered_by_seal": uncovered,
             "outside_seal_files": list(outside.added),
             "tampered_files": list(outside.tampered),

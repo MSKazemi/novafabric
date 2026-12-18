@@ -297,8 +297,8 @@ class EuAiActExporter:
                 # PII redaction.
                 "euaiact_compliance": {
                     "logging_event_types": logging_event_types,
-                    "secret_redaction_proof": _proof_presence(capsule_dir),
-                    "pii_redaction_manifest": pii_manifest,
+                    "secret_redaction_proof": _claim(_proof_presence(capsule_dir), seal),
+                    "pii_redaction_manifest": _claim(pii_manifest, seal),
                 },
             })
 
@@ -311,6 +311,11 @@ def _seal_labels(seal: ReportSeal) -> dict[str, str]:
     if seal.broken:
         labels["evidence_source"] = "unverifiable"
     return labels
+
+
+def _claim(state: str, seal: ReportSeal) -> str:
+    """Nothing is "present" or "absent" on the word of a capsule whose seal fails."""
+    return "unverifiable" if seal.broken and state != "not_covered_by_seal" else state
 
 
 def _presence(capsule_dir: Path, name: str) -> str:

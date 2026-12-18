@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import ScanCoverage, { scanIsPartial } from '../../src/components/dashboard/trust/ScanCoverage';
 import SealStatusNotice from '../../src/components/ui/SealStatusNotice';
 
 describe('SealStatusNotice', () => {
@@ -22,5 +23,14 @@ describe('SealStatusNotice', () => {
     const alert = screen.getByRole('alert');
     expect(alert.textContent).toContain('does not cover every file');
     expect(alert.textContent).not.toContain('failed');
+  });
+});
+
+describe('ScanCoverage over a seal that does not verify', () => {
+  it('is never a clean scan, and says so', () => {
+    const data = { seal_status: 'invalid', seal_reason: 'signature_invalid' };
+    expect(scanIsPartial(data)).toBe(true);
+    render(<ScanCoverage data={data} />);
+    expect(screen.getByRole('alert').textContent).toContain('failed verification');
   });
 });

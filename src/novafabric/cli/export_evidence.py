@@ -325,14 +325,17 @@ def export_evidence_cmd(
         False,
         "--strict",
         help=(
-            "Refuse a capsule whose seal predates per-file digests (exit 2); without "
-            "it the bundle records that its files are not individually covered."
+            "A seal that exists must cover everything. "
+            "Refuse (exit 1, no file written) a capsule holding any file its seal does "
+            "not cover: added after sealing, or sealed before per-file digests. Without "
+            "it, added files are left out and listed, and the older seal is recorded."
         ),
     ),
     require_seal: bool = typer.Option(
         False,
         "--require-seal",
         help=(
+            "There must be a seal. "
             "Refuse (exit 2, no file written) a capsule that carries no .seal. By default "
             "an unsealed capsule, or one whose .seal was deleted, still exports. A seal that "
             "fails verification is always refused. This does not make `nova verify` check "
@@ -475,16 +478,20 @@ def export_evidence_cmd(
     )
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
-        refuse_pre_digest,
+        StrictCoverageError,
+        refuse_uncovered,
     )
 
     try:
         if strict:
-            refuse_pre_digest(capsule_dir)
+            refuse_uncovered(capsule_dir)
         out_path = builder.build()
     except CapsuleSealInvalidError as exc:
         # As the compliance exporters do: exit 2, no file written.
         raise typer.BadParameter(str(exc)) from exc
+    except StrictCoverageError as exc:
+        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     except UnsafeSkipsError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=2) from exc

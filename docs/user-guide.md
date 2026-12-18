@@ -1544,7 +1544,8 @@ and `nova export-blob` refuse the capsule unless you pass `--allow-unsafe-skips`
 export records LLM02 as `skipped (unsafe)` and attests nothing about the proof. No export carries
 a file added after sealing, and a sealed file edited after sealing refuses every export. A capsule
 sealed before per-file digests still exports, and the export records `files not individually
-covered by the seal (seal predates per-file digests)`; `--strict` refuses it.
+covered by the seal (seal predates per-file digests)`. `--strict` refuses any such gap, added
+files included, with exit `1` and nothing written.
 
 Capsules with `unsafe_skips` entries block `nova export-evidence` unless you
 pass `--allow-unsafe-skips` — so an acknowledged false positive is always a

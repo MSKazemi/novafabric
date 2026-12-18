@@ -22,8 +22,11 @@ section: Security
   `export-hipaa-proof` and `euaiact export` did not check the seal before. The annex IV JSON Schema
   gains the two optional properties: **copies of the schema taken before this release reject a
   report that carries them.**
-- A capsule sealed before per-file digests still exports and is recorded as such; `--strict` on
-  `nova export-evidence` and `nova export-blob` refuses it.
+- A capsule sealed before per-file digests still exports and is recorded as such. `--strict` on
+  `nova export-evidence` and `nova export-blob` refuses any coverage gap, such a seal or a file
+  added after sealing: exit 1, the files named, nothing written.
 - `nova scan-secrets` scans files added after sealing and reports edited sealed files as tampered;
-  `--fail-on` does not exit 0 over a tampered file or an uncovered redaction proof.
-  `nova trust-radar` names uncovered files and never reports `attested` over them.
+  `--fail-on` does not exit 0 over a tampered file, an uncovered redaction proof or a seal that
+  does not verify, which it now says.
+  `nova trust-radar` names uncovered files, never reports `attested` over them and shows no clean
+  secret or redaction axis beside them.

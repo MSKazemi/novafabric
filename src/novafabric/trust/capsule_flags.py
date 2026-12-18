@@ -215,5 +215,12 @@ def flags_from_capsule(capsule_dir: Path) -> dict[str, Any]:
         for key, failed in (("secret_scan_clean", False), ("redaction_coverage", 0.0)):
             if key in flags:
                 flags[key] = failed
-    flags.update(_coverage_flags(capsule_dir))
+    coverage = _coverage_flags(capsule_dir)
+    if "not_covered_by_seal" in coverage:
+        # Nothing read those files, so a scan that passed says nothing about them.
+        for key in ("secret_scan_clean", "redaction_coverage"):
+            value = flags.get(key)
+            if value is True or (isinstance(value, float) and value > 0.5):
+                flags[key] = 0.5
+    flags.update(coverage)
     return flags

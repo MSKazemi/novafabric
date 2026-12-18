@@ -491,7 +491,7 @@ def export_batch(
     from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
         files_outside_seal,
         note_seal_limits,
-        refuse_pre_digest,
+        refuse_uncovered,
         seal_is_valid_or_refuse,
     )
 
@@ -500,7 +500,7 @@ def export_batch(
         # waived or not. Unsealed is allowed.
         seal_is_valid_or_refuse(capsule_dir)
         if strict:
-            refuse_pre_digest(capsule_dir)
+            refuse_uncovered(capsule_dir)
         try:
             skips = _check_unsafe_skips(capsule_dir)
         except RedactionProofError as exc:

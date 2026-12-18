@@ -45,7 +45,7 @@ def scan_secrets_cmd(
         help=(
             "Exit 2 if any finding at or above this severity is found "
             "(exit 1 means the redaction proof is missing, malformed or not covered "
-            "by the capsule's seal)."
+            "by the capsule's seal, or the seal does not verify)."
         ),
     ),
     json_output: bool = typer.Option(
@@ -90,6 +90,7 @@ def scan_secrets_cmd(
         _fail_malformed(capsule_dir, problem)
 
     from novafabric.capture.seal_scan import scan_outside_seal  # noqa: PLC0415
+    from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
         named_files,
         redaction_proof_not_covered,
@@ -98,6 +99,13 @@ def scan_secrets_cmd(
     # The proof says nothing about a file added or edited after it was sealed.
     outside = scan_outside_seal(capsule_dir)
     uncovered = redaction_proof_not_covered(capsule_dir)
+    failed = broken_seal(capsule_dir)
+    if failed.status:
+        err_console.print(
+            f"[red]✗[/red] the capsule's seal does not verify (reason: {failed.reason}): "
+            f"run `nova verify {escape(str(capsule_dir))}`",
+            soft_wrap=True,
+        )
     if uncovered:
         # stderr: under --json, stdout carries only the proof.
         err_console.print(
@@ -107,9 +115,9 @@ def scan_secrets_cmd(
         )
 
     if json_output:
-        shown = proof
+        shown = proof | failed.fields()
         if outside.added or outside.tampered:
-            shown = proof | {
+            shown = shown | {
                 "outside_seal": {
                     "added": list(outside.added),
                     "tampered": list(outside.tampered),
@@ -164,9 +172,9 @@ def scan_secrets_cmd(
                     f"severity={threshold}"
                 )
             raise typer.Exit(code=2)
-        if uncovered or outside.tampered or outside.not_scanned:
-            # A gate must not turn green on a proof that was never sealed, on
-            # tampered files, or over files nothing scanned.
+        if failed.status or uncovered or outside.tampered or outside.not_scanned:
+            # A gate must not turn green over a seal that fails, on a proof that was
+            # never sealed, on tampered files, or over files nothing scanned.
             raise typer.Exit(code=1)
 
 

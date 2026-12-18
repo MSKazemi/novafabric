@@ -120,8 +120,11 @@ def export_blob_cmd(
         typer.Option(
             "--strict",
             help=(
-                "Refuse a member whose seal predates per-file digests (exit 2); without "
-                "it the export records that its files are not individually covered."
+                "A seal that exists must cover everything. "
+                "Refuse (exit 1, nothing written) a member holding any file its seal does "
+                "not cover: added after sealing, or sealed before per-file digests. Without "
+                "it, added files are left out and listed, and the older seal is recorded. "
+                "An unsealed member still exports."
             ),
         ),
     ] = False,
@@ -181,7 +184,10 @@ def export_blob_cmd(
       # Explicit signing key + save the public key for the recipient
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
-    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+    from novafabric.compliance.export._seal_guard import (
+        CapsuleSealInvalidError,
+        StrictCoverageError,
+    )
     from novafabric.evidence.signing import LocalSigner
     from novafabric.export_blob.destinations import (
         DestinationError,
@@ -252,6 +258,9 @@ def export_blob_cmd(
         # nothing is written, and re-running will not change the answer.
         err_console.print(f"[red]Export refused:[/red] {exc}")
         raise typer.Exit(code=2)
+    except StrictCoverageError as exc:
+        err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1)
     except (CapsulePackError, DestinationError, OSError) as exc:
         # Never blocks a user workload: report, exit non-zero, leave the
         # partial (manifest-less, resumable) state in place.

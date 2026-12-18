@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import tarfile
 import zipfile
 from pathlib import Path
@@ -186,13 +187,62 @@ def test_a_strict_export_refuses_a_seal_without_digests(command: str, tmp_path: 
     }[command]
 
     refused = runner.invoke(app, [*argv, "--strict"])
-    assert refused.exit_code == 2, refused.output
+    assert refused.exit_code == 1, refused.output
     assert "predates per-file digests" in _flat(refused.output)
+    assert "files-not-covered" in _flat(refused.output)
     assert not [p for p in out.rglob("*") if p.is_file()]
 
     accepted = runner.invoke(app, argv)
     assert accepted.exit_code == 0, accepted.output
     assert "predates per-file digests" in _flat(accepted.output)
+
+
+def _strict_argv(command: str, capsule: Path, tmp_path: Path) -> list[str]:
+    out = tmp_path / "out"
+    if command == "export-evidence":
+        return [command, str(capsule), "--key", str(_key(tmp_path)), "-o", str(out / "b.zip")]
+    return [command, "--dest", str(out), "-c", str(capsule)]
+
+
+@pytest.mark.parametrize("command", ["export-evidence", "export-blob"])
+def test_a_strict_export_refuses_a_file_added_after_sealing(command: str, tmp_path: Path) -> None:
+    capsule = _planted(tmp_path)
+    argv = _strict_argv(command, capsule, tmp_path)
+
+    refused = runner.invoke(app, [*argv, "--strict"], env={"COLUMNS": "400"})
+
+    message = _flat(refused.output)
+    assert refused.exit_code == 1, refused.output
+    assert "files-not-covered" in message and all(name in message for name in ADDED), message
+    assert not [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
+    accepted = runner.invoke(app, argv)
+    assert accepted.exit_code == 0, accepted.output
+
+
+@pytest.mark.parametrize("command", ["export-evidence", "export-blob"])
+def test_a_strict_export_of_an_edited_capsule_keeps_the_tamper_refusal(
+    command: str, tmp_path: Path
+) -> None:
+    capsule = _planted(tmp_path)
+    with (capsule / "outputs" / "stdout.txt").open("a") as stream:
+        stream.write("edited after sealing\n")
+
+    refused = runner.invoke(app, [*_strict_argv(command, capsule, tmp_path), "--strict"])
+
+    assert refused.exit_code == 2, refused.output
+    assert not [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
+
+
+@pytest.mark.parametrize("command", ["export-evidence", "export-blob"])
+def test_a_strict_export_of_a_never_sealed_capsule_still_exports(
+    command: str, tmp_path: Path
+) -> None:
+    capsule = _planted(tmp_path)
+    shutil.rmtree(capsule / ".seal")
+
+    result = runner.invoke(app, [*_strict_argv(command, capsule, tmp_path), "--strict"])
+
+    assert result.exit_code == 0, result.output
 
 
 def test_a_pinned_signer_ca_applies_to_every_export(

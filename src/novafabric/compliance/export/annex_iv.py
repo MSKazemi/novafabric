@@ -101,6 +101,9 @@ def _resolve(obj: Any, path: str) -> Any:
     return cur
 
 
+_PLACEHOLDER = re.compile(r"\{([^}]+)\}")
+
+
 def _populate_template(template: str, manifest: dict[str, Any]) -> str:
     """Replace ``{key}`` placeholders in *template* with values from *manifest*."""
     def replacer(m: re.Match[str]) -> str:
@@ -108,7 +111,7 @@ def _populate_template(template: str, manifest: dict[str, Any]) -> str:
         val = _resolve(manifest, key)
         return str(val) if val is not None else f"<{key}:not_available>"
 
-    return re.sub(r"\{([^}]+)\}", replacer, template)
+    return _PLACEHOLDER.sub(replacer, template)
 
 
 def _is_file_ref(path: str) -> bool:
@@ -234,13 +237,15 @@ class AnnexIVExporter:
             if operator_overridden:
                 content = overrides[elem_id]
                 completeness = COMPLETENESS_COMPLETE
-            elif method == POPULATION_OPERATOR:
-                content = (
-                    f"[OPERATOR REQUIRED] {spec['element_title']}: "
-                    f"{_populate_template(template, manifest)}"
-                )
             else:
-                content = _populate_template(template, manifest) if template else ""
+                # The label stays the operator's, but what the text quotes from the
+                # capsule is not stated over a seal that fails.
+                if seal.broken and method != POPULATION_CAPSULE:
+                    content = _PLACEHOLDER.sub(r"<\1:unverifiable>", template)
+                else:
+                    content = _populate_template(template, manifest) if template else ""
+                if method == POPULATION_OPERATOR:
+                    content = f"[OPERATOR REQUIRED] {spec['element_title']}: {content}"
 
             # Gather evidence refs (capsule IDs, eval refs etc.)
             evidence_refs = self._gather_evidence_refs(manifest, spec, capsule_dir)

@@ -3767,6 +3767,9 @@ Options:
 - `--json` — emit the full redaction proof as parseable JSON
 
 Exit codes: `0` (clean or below threshold), `1` (missing proof / invalid input), `2` (threshold exceeded).
+A capsule whose seal does not verify (for example a broken signature over unchanged files) is said
+on stderr with the reason (`--json` adds `seal_status` and `seal_reason`), and `--fail-on` does not
+exit `0` over it (works today, 0.114.1).
 The recorded proof says nothing about a file added after sealing, so such files are scanned by
 this command with the same rules, listed on stderr as outside the seal, and counted by
 `--fail-on` (`--json` adds `outside_seal`). A sealed file edited after sealing is reported as
@@ -4217,12 +4220,14 @@ Options:
   bundle**. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
   the command says so on stderr, and `nova verify <bundle>.zip` prints the list. Derived files
   written after sealing are therefore no longer exported.
-- `--strict` — refuse a capsule whose seal predates per-file digests (exit `2`, no file written).
 - **What the seal did not cover** (works today): a capsule sealed before per-file digests still
   exports, and the signed run statement says `seal_coverage: files not individually covered by the
   seal (seal predates per-file digests)`. `nova export-evidence`, `nova verify <bundle>.zip` and the dashboard
   print both notes (API field `seal_notes`). A note does not fail verification.
-- `--require-seal` — refuse a capsule that carries no `.seal` (exit `2`, no file written). **Off by
+- `--strict` — **a seal that exists must cover everything.** Refuses a capsule holding any file its seal does not cover, added after sealing or
+  sealed before per-file digests: exit `1`, no file written, the files named (`files-not-covered`,
+  as `nova verify --strict`). A broken or edited seal is refused as without the flag (exit `2`).
+- `--require-seal` — **there must be a seal.** Refuses a capsule that carries no `.seal` (exit `2`, no file written). **Off by
   default:** an unsealed capsule, or one whose `.seal` was deleted, still exports. A `.seal` that fails
   verification is refused with or without the flag. It does not make `nova verify` check the seal inside
   a bundle. The dashboard (`POST /api/evidence/{run_id}`), the evidence cart export and the server
@@ -4830,7 +4835,8 @@ Options:
 - `--json` — emit the radar model as JSON
 
 A capsule holding files its seal does not cover, or sealed before per-file digests, is never
-`attested`: the radar says `partial` at best, and lists the files (`not_covered_by_seal`).
+`attested`: the radar says `partial` at best, and lists the files (`not_covered_by_seal`). Beside
+uncovered files the secret-scan and redaction axes are not `ok`: nothing read those files (0.114.1).
 
 Exit codes: `0` (attested / partial / unsealed — informational), `1` (critical: a seal-integrity anchor — signature or log-integrity — failed), `2` (missing or malformed input).
 
@@ -6798,7 +6804,10 @@ fails verification refuses the batch (exit 2) even with `--allow-unsafe-skips`, 
 does not cover (`not_covered_by_seal`), and `nova export-blob` prints them. A file the seal does
 not cover is not packed in the member; the member itself names it (path and sha256, in archive
 headers inside the bytes the signed manifest pins), and `nova verify` prints that. `--strict`
-refuses a member whose seal predates per-file digests. That list is informational: it is **not covered by the manifest signature**. `nova verify`
+refuses the export (exit `1`, nothing written, the files named) when a member holds any file its
+seal does not cover, added after sealing or sealed before per-file digests: a seal that exists
+must cover everything. An unsealed member still exports, and `export-blob` has no
+`--require-seal`. That list is informational: it is **not covered by the manifest signature**. `nova verify`
 does not read it; it derives the same notes from each member's own seal, inside the bytes the
 signed manifest pins, so removing or adding an entry changes nothing it reports.
 The store that imports a batch keeps one capsule per id, so two **different** capsules with the
@@ -6980,7 +6989,9 @@ Options:
   still written
 
 A run whose `.seal` fails verification is still listed (exit `0`, with a warning; 0.114.1): its
-record starts with `seal_status`, `seal_reason` and `evidence_source: unverifiable`.
+record starts with `seal_status`, `seal_reason` and `evidence_source: unverifiable`, and
+`secret_redaction_proof` and `pii_redaction_manifest` read `unverifiable` (or
+`not_covered_by_seal`), never `present` or `absent`.
 
 A record lists `interaction_timestamp` only when `capsule.yaml` has a `created_at` that reads
 as a date or datetime. A record that holds none of the event types has an empty list.
