@@ -10985,7 +10985,8 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--capsule-dir` | `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/` | Where to look for capsules (the store `nova capture` writes to). A capsule whose `capsule.yaml` is not valid UTF-8 YAML holding a mapping is left out of the run list rather than failing it. |
 | `--db-path` | `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db` | Registry/lineage SQLite path; the startup panel prints the resolved path. |
 | `--no-browser` | off | Don't auto-open a browser tab. |
-| `--max-diff-calls N` | `100000` (env `NOVA_SERVE_MAX_DIFF_CALLS`) | Largest comparison `GET /api/diff` answers, in model-call and tool-call records of both runs together; a larger one is a 413 ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limit)). `nova diff` has no limit. |
+| `--max-diff-calls N` | `100000` (env `NOVA_SERVE_MAX_DIFF_CALLS`) | Largest comparison `GET /api/diff` answers, in model-call and tool-call records of both runs together; a larger one is a 413 ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
+| `--max-diff-bytes N` | `60000000` (env `NOVA_SERVE_MAX_DIFF_BYTES`) | The same, in bytes of both runs' `model-calls.jsonl` and `tool-calls.jsonl`; either limit refuses. Raise both, with enough server memory, to compare large runs in the dashboard. |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |
 

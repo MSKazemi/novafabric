@@ -4,8 +4,11 @@ import hashlib
 import json
 import os
 import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO, Literal
 
 import yaml
 
@@ -54,7 +57,151 @@ def _placeholders(a: dict[str, Any] | None, b: dict[str, Any] | None) -> dict[st
     return out
 
 
-def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
+#: The record files a comparison parses, and so what its read limits count.
+_CALL_FILES = ("model-calls.jsonl", "tool-calls.jsonl")
+_READ_CHUNK = 1 << 20
+
+
+@dataclass(frozen=True)
+class ReadLimits:
+    """The most one comparison may read from the two runs' record files together."""
+
+    #: Lines of ``model-calls.jsonl`` and ``tool-calls.jsonl`` that hold something.
+    max_records: int
+    #: Bytes of those files.
+    max_bytes: int
+
+
+class ComparisonTooLargeError(Exception):
+    """The record files of two runs exceed a :class:`ReadLimits`."""
+
+    def __init__(
+        self, measure: Literal["records", "bytes"], limit: int, found: int | None = None
+    ) -> None:
+        super().__init__(f"the comparison reads more than {limit} {measure}")
+        self.measure = measure
+        self.limit = limit
+        #: The size of the two runs, when it was established before reading stopped.
+        self.found = found
+
+
+@contextmanager
+def _call_file(capsule: Path, name: str) -> Iterator[BinaryIO | None]:
+    """A record file opened without following a link; ``None`` when it is absent.
+
+    Raises:
+        CapsuleFileError: the file exists but cannot be read.
+    """
+    path = capsule / name
+    try:
+        handle = open_capsule_file(capsule, name, operation="nova diff")
+    except FileNotFoundError:
+        yield None
+        return
+    except CapsuleEntryError as exc:
+        raise CapsuleFileError(path, f"cannot be read ({exc}); a link is never followed") from exc
+    except OSError as exc:
+        raise _unreadable(path, exc) from exc
+    with handle:
+        try:
+            yield handle
+        except OSError as exc:
+            raise _unreadable(path, exc) from exc
+
+
+def call_record_bytes(capsule: Path) -> int:
+    """The size of the capsule's record files as they stand."""
+    total = 0
+    for name in _CALL_FILES:
+        with _call_file(capsule, name) as handle:
+            if handle is not None:
+                total += os.fstat(handle.fileno()).st_size
+    return total
+
+
+def count_call_records(capsule: Path, *, max_bytes: int | None = None) -> int:
+    """Lines of the capsule's record files that hold something, without parsing them.
+
+    Read a piece at a time, so that neither a large file nor one endless line is
+    held in memory.
+
+    Raises:
+        ComparisonTooLargeError: more than *max_bytes* were there to read.
+        CapsuleFileError: a record file exists but cannot be read.
+    """
+    count = read = 0
+    for name in _CALL_FILES:
+        with _call_file(capsule, name) as handle:
+            if handle is None:
+                continue
+            holds_something = False
+            while chunk := handle.read(_READ_CHUNK):
+                read += len(chunk)
+                if max_bytes is not None and read > max_bytes:
+                    raise ComparisonTooLargeError("bytes", max_bytes)
+                # As _read_jsonl splits: \n, \r\n and a bare carriage return end a line.
+                for part in chunk.splitlines(keepends=True):
+                    holds_something = holds_something or bool(part.strip())
+                    if part.endswith((b"\n", b"\r")):
+                        count += holds_something
+                        holds_something = False
+            count += holds_something
+    return count
+
+
+def check_read_limits(capsule_a: Path, capsule_b: Path, limits: ReadLimits) -> None:
+    """Refuse an oversize pair before anything of it is loaded.
+
+    The sizes are looked at first, which reads nothing. This is a check of the
+    files as they stand; :meth:`DiffEngine.compare` holds the same limits on
+    what it then reads, so a file that grows in between does not get past them.
+
+    Raises:
+        ComparisonTooLargeError: the two runs exceed one of *limits*.
+        CapsuleFileError: a record file exists but cannot be read.
+    """
+    size = call_record_bytes(capsule_a) + call_record_bytes(capsule_b)
+    if size > limits.max_bytes:
+        raise ComparisonTooLargeError("bytes", limits.max_bytes, size)
+    records = sum(
+        count_call_records(capsule, max_bytes=limits.max_bytes)
+        for capsule in (capsule_a, capsule_b)
+    )
+    if records > limits.max_records:
+        raise ComparisonTooLargeError("records", limits.max_records, records)
+
+
+class _ReadBudget:
+    """What one comparison may still read from the record files."""
+
+    def __init__(self, limits: ReadLimits) -> None:
+        self._limits = limits
+        self._bytes_left = limits.max_bytes
+        self._records_left = limits.max_records
+
+    def read(self, path: Path) -> bytes:
+        """The file's bytes (empty when it is absent), never more than is left."""
+        pieces: list[bytes] = []
+        with _call_file(path.parent, path.name) as handle:
+            if handle is None:
+                return b""
+            # One byte past what is left shows that there is more.
+            while piece := handle.read(min(_READ_CHUNK, self._bytes_left + 1)):
+                self._bytes_left -= len(piece)
+                if self._bytes_left < 0:
+                    raise ComparisonTooLargeError("bytes", self._limits.max_bytes)
+                pieces.append(piece)
+        return b"".join(pieces)
+
+    def take_records(self, count: int) -> None:
+        self._records_left -= count
+        if self._records_left < 0:
+            raise ComparisonTooLargeError("records", self._limits.max_records)
+
+
+def _read_jsonl(
+    path: Path, budget: _ReadBudget | None = None
+) -> tuple[list[dict[str, Any]], int]:
     """Records of a capsule JSONL file, and how many non-blank lines were skipped.
 
     A line is skipped when it is not UTF-8, not JSON, or JSON that is not an
@@ -70,18 +217,24 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
     """
     records: list[dict[str, Any]] = []
     skipped = 0
-    try:
-        data = read_capsule_file(path.parent, path.name, operation="nova diff")
-    except FileNotFoundError:
-        return records, skipped
-    except CapsuleEntryError as exc:
-        # A link or special file is never followed: the side cannot be compared.
-        raise CapsuleFileError(
-            path, f"cannot be read ({exc}); a link is never followed"
-        ) from exc
-    except OSError as exc:
-        raise _unreadable(path, exc) from exc
-    for raw in data.splitlines():
+    if budget is None:
+        try:
+            data = read_capsule_file(path.parent, path.name, operation="nova diff")
+        except FileNotFoundError:
+            return records, skipped
+        except CapsuleEntryError as exc:
+            # A link or special file is never followed: the side cannot be compared.
+            raise CapsuleFileError(
+                path, f"cannot be read ({exc}); a link is never followed"
+            ) from exc
+        except OSError as exc:
+            raise _unreadable(path, exc) from exc
+    else:
+        data = budget.read(path)
+    lines = data.splitlines()
+    if budget is not None:
+        budget.take_records(sum(1 for raw in lines if raw.strip()))
+    for raw in lines:
         if not raw.strip():
             continue
         try:
@@ -94,34 +247,6 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], int]:
         else:
             skipped += 1
     return records, skipped
-
-
-def count_call_records(capsule: Path) -> int:
-    """Lines of the capsule's model-call and tool-call files that hold something.
-
-    What :meth:`DiffEngine.compare` would read from those files, counted one
-    line at a time without parsing, so that a caller can refuse a comparison
-    before loading it.
-
-    Raises:
-        CapsuleFileError: one of the two files exists but cannot be read.
-    """
-    count = 0
-    for name in ("model-calls.jsonl", "tool-calls.jsonl"):
-        try:
-            with open_capsule_file(capsule, name, operation="nova diff") as fh:
-                for line in fh:
-                    # As _read_jsonl splits: a bare carriage return ends a line too.
-                    count += sum(1 for part in line.splitlines() if part.strip())
-        except FileNotFoundError:
-            continue
-        except CapsuleEntryError as exc:
-            raise CapsuleFileError(
-                capsule / name, f"cannot be read ({exc}); a link is never followed"
-            ) from exc
-        except OSError as exc:
-            raise _unreadable(capsule / name, exc) from exc
-    return count
 
 
 def _unreadable(path: Path, exc: OSError) -> CapsuleFileError:
@@ -363,10 +488,16 @@ class DiffEngine:
     what changed, was added or was removed (:class:`DiffReport`).
     """
 
-    def compare(self, capsule_a: Path, capsule_b: Path) -> DiffReport:
+    def compare(
+        self, capsule_a: Path, capsule_b: Path, *, limits: ReadLimits | None = None
+    ) -> DiffReport:
         """Structural diff of two capsules.
 
+        *limits* bounds what is read from the two runs' record files; without
+        it, as for ``nova diff``, there is no bound.
+
         Raises:
+            ComparisonTooLargeError: the record files exceed *limits*.
             CapsuleFileError: a record stream, an ``outputs/`` entry,
                 ``capsule.yaml`` or ``env.lock`` exists but cannot be read, or
                 one of the last two is malformed, so the capsules cannot be
@@ -379,9 +510,10 @@ class DiffEngine:
 
         report = DiffReport(run_a_id=run_a_id, run_b_id=run_b_id)
 
+        budget = None if limits is None else _ReadBudget(limits)
         self._diff_env(capsule_a, capsule_b, report)
-        model_calls = self._diff_model_calls(capsule_a, capsule_b, report)
-        tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report)
+        model_calls = self._diff_model_calls(capsule_a, capsule_b, report, budget)
+        tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
         self._diff_outputs(capsule_a, capsule_b, report)
         # Issue #74: the earliest call where the two runs stop agreeing.
         report.first_divergence = first_divergence((model_calls, tool_calls))
@@ -408,13 +540,13 @@ class DiffEngine:
                 })
 
     def _diff_model_calls(
-        self, capsule_a: Path, capsule_b: Path, report: DiffReport
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
     ) -> StreamComparison:
         calls_a, report.skipped_malformed_lines["a"]["model_calls"] = _read_jsonl(
-            capsule_a / "model-calls.jsonl"
+            capsule_a / "model-calls.jsonl", budget
         )
         calls_b, report.skipped_malformed_lines["b"]["model_calls"] = _read_jsonl(
-            capsule_b / "model-calls.jsonl"
+            capsule_b / "model-calls.jsonl", budget
         )
         # ADR-0305: align logical calls only. The wire hook's transport records
         # (one per HTTP attempt under an SDK call) are not calls: pairing them
@@ -509,13 +641,13 @@ class DiffEngine:
         )
 
     def _diff_tool_calls(
-        self, capsule_a: Path, capsule_b: Path, report: DiffReport
+        self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
     ) -> StreamComparison:
         calls_a, report.skipped_malformed_lines["a"]["tool_calls"] = _read_jsonl(
-            capsule_a / "tool-calls.jsonl"
+            capsule_a / "tool-calls.jsonl", budget
         )
         calls_b, report.skipped_malformed_lines["b"]["tool_calls"] = _read_jsonl(
-            capsule_b / "tool-calls.jsonl"
+            capsule_b / "tool-calls.jsonl", budget
         )
         pairs = align_tool_calls(calls_a, calls_b)
 

@@ -162,6 +162,16 @@ def serve_cmd(
             "Default 100000 (or NOVA_SERVE_MAX_DIFF_CALLS). `nova diff` has no limit.",
         ),
     ] = None,
+    max_diff_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-bytes",
+            min=1,
+            help="Largest comparison GET /api/diff answers, in bytes of both runs' "
+            "model-call and tool-call files; a larger one is refused with 413. "
+            "Default 60000000 (or NOVA_SERVE_MAX_DIFF_BYTES). `nova diff` has no limit.",
+        ),
+    ] = None,
 ) -> None:
     """Start the local dashboard.
 
@@ -335,6 +345,7 @@ def serve_cmd(
             topology_louvain_resolution=topology_louvain_resolution,
             extra_routers=[tv5_router] if tv5_router is not None else [],
             max_diff_calls=max_diff_calls,
+            max_diff_bytes=max_diff_bytes,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`

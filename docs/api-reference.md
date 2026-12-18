@@ -382,7 +382,7 @@ when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<fi
 naming each stream and how many non-blank lines were left out (**works today**, additive and
 optional: absent when every line parsed).
 
-### Long runs: paging and the comparison limit
+### Long runs: paging and the comparison limits
 
 **Paging** *(works today)*. `GET /api/runs/{run_id}` and `GET /api/diff` accept `limit` (1 to
 10000) and `offset` (0 or more). Without them the response is unchanged.
@@ -396,11 +396,23 @@ optional: absent when every line parsed).
 
 Paging only changes what is sent.
 
-**Comparison limit** *(works today)*. `GET /api/diff` answers **413**, without loading the runs,
-when the two runs together hold more than 100,000 model-call and tool-call records (the non-blank
-lines of `model-calls.jsonl` and `tool-calls.jsonl`). The message names the limit and the
-`nova diff` command, which has no limit. Set it with `nova serve --max-diff-calls N` or
-`NOVA_SERVE_MAX_DIFF_CALLS`. See the [measurements](ops/dashboard-scale.md).
+**Comparison limits** *(works today)*. `GET /api/diff` answers **413** when the two runs together
+exceed either of two limits on their `model-calls.jsonl` and `tool-calls.jsonl` files:
+
+| Limit | Counts | Default | Set with |
+|---|---|---|---|
+| Records | non-blank lines | 100,000 | `nova serve --max-diff-calls`, `NOVA_SERVE_MAX_DIFF_CALLS` |
+| Bytes | file bytes | 60,000,000 | `nova serve --max-diff-bytes`, `NOVA_SERVE_MAX_DIFF_BYTES` |
+
+The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
+has no limit.** An oversize pair is refused before it is loaded, and the same limits hold on what
+is read afterwards, so a run that is still being written cannot grow past them. Comparing large
+runs in the dashboard therefore needs **both limits raised and enough server memory**: for
+example, 100,000 model and 100,000 tool calls per run with very small records needs
+`--max-diff-calls 400000 --max-diff-bytes 80000000` and about 0.8 GB for that one request.
+
+The defaults kept a request under 512 MB at every record size and text measured
+([measurements](ops/dashboard-scale.md)).
 
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 
@@ -454,7 +466,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record limit ([long runs](#long-runs-paging-and-the-comparison-limit)) |
+| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record or byte limit ([long runs](#long-runs-paging-and-the-comparison-limits)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |

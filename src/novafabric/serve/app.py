@@ -87,6 +87,7 @@ from novafabric.serve.capsule_loader import (
     load_full_capsule,
     mark_capture_incomplete,
 )
+from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
 from novafabric.serve.diff_limits import too_large_detail
 from novafabric.serve.download_tickets import (
@@ -879,6 +880,7 @@ def create_app(
     topology_louvain_resolution: float | None = None,
     extra_routers: Sequence[APIRouter] = (),
     max_diff_calls: int | None = None,
+    max_diff_bytes: int | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1146,7 +1148,7 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
-    diff_cap = resolve_max_diff_calls(max_diff_calls)
+    diff_caps = (resolve_max_diff_calls(max_diff_calls), resolve_max_diff_bytes(max_diff_bytes))
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -3492,21 +3494,26 @@ def create_app(
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
         try:
-            from novafabric.diff._engine import CapsuleFileError, DiffEngine, count_call_records
+            from novafabric.diff._engine import (
+                CapsuleFileError,
+                ComparisonTooLargeError,
+                DiffEngine,
+                ReadLimits,
+                check_read_limits,
+            )
         except (ImportError, ModuleNotFoundError):
             raise HTTPException(status_code=501, detail="diff engine unavailable")
         engine = DiffEngine()
         # Capsule reads + structural diff off the event loop (B4).
         try:
-            # Counted from the files before anything is parsed: the refusal costs no memory.
-            records = await asyncio.to_thread(
-                lambda: count_call_records(cdir_a) + count_call_records(cdir_b)
-            )
-            if records > diff_cap:
-                raise HTTPException(
-                    status_code=413, detail=too_large_detail(records, diff_cap, run_a, run_b)
-                )
-            report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b)
+            limits = ReadLimits(*diff_caps)
+            # Refuses an oversize pair before anything is loaded; the engine then
+            # holds the same limits on what it reads, so growth does not pass them.
+            await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
+            report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
+        except ComparisonTooLargeError as exc:
+            detail = too_large_detail(exc.measure, exc.limit, exc.found, run_a, run_b)
+            raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
             # fault but input that cannot be compared (ADR-0303 Am. 2).

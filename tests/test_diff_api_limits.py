@@ -1,8 +1,8 @@
-"""The record cap on ``GET /api/diff`` and opt-in paging (issue #270).
+"""The two limits on ``GET /api/diff`` and opt-in paging (issue #270).
 
-The API refuses a comparison whose two runs hold more model-call and tool-call
-records than its cap; ``nova diff`` has no cap. ``limit``/``offset`` slice what is sent, never what is
-counted.
+The API refuses a comparison whose two runs' model-call and tool-call files hold
+more records, or more bytes, than its limits. ``nova diff`` has no limit. ``limit``/``offset`` slice what is sent, never
+what is counted.
 """
 
 from __future__ import annotations
@@ -16,9 +16,23 @@ import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
-from novafabric.diff._engine import CapsuleFileError, DiffEngine, count_call_records
+from novafabric.diff._engine import (
+    CapsuleFileError,
+    ComparisonTooLargeError,
+    DiffEngine,
+    ReadLimits,
+    call_record_bytes,
+    count_call_records,
+)
 from novafabric.serve.app import create_app
-from novafabric.serve.diff_limits import DEFAULT_MAX_DIFF_CALLS, ENV_MAX_DIFF_CALLS, max_diff_calls
+from novafabric.serve.diff_limits import (
+    DEFAULT_MAX_DIFF_BYTES,
+    DEFAULT_MAX_DIFF_CALLS,
+    ENV_MAX_DIFF_BYTES,
+    ENV_MAX_DIFF_CALLS,
+    max_diff_bytes,
+    max_diff_calls,
+)
 
 TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
@@ -28,6 +42,7 @@ URL = "/api/diff?run_a=run-a&run_b=run-b"
 @pytest.fixture(autouse=True)
 def _no_cap_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(ENV_MAX_DIFF_CALLS, raising=False)
+    monkeypatch.delenv(ENV_MAX_DIFF_BYTES, raising=False)
 
 
 def _lines(records: list[dict[str, Any]]) -> str:
@@ -64,6 +79,10 @@ def _pair(runs: Path, *, models: int = 3, tools: int = 2) -> None:
             models=_lines([_model(i, reply) for i in range(models)]),
             tools=_lines([_tool(i) for i in range(tools)]),
         )
+
+
+def _record_bytes(runs: Path) -> int:
+    return sum(p.stat().st_size for p in runs.glob("run-[ab]/*-calls.jsonl"))
 
 
 def _client(tmp_path: Path, **kwargs: Any) -> TestClient:
@@ -106,7 +125,7 @@ def test_one_record_above_the_cap_is_413_without_comparing(
 ) -> None:
     _pair(tmp_path / "runs")
 
-    def refuse(*_: object) -> None:
+    def refuse(*_: object, **__: object) -> None:
         raise AssertionError("the runs were loaded")
 
     monkeypatch.setattr(DiffEngine, "compare", refuse)
@@ -114,7 +133,10 @@ def test_one_record_above_the_cap_is_413_without_comparing(
         res = client.get(URL + query, headers=HEADERS)
     assert res.status_code == 413
     detail = res.json()["detail"]
-    for part in ("10", "limit of 9", "--max-diff-calls", ENV_MAX_DIFF_CALLS, "nova diff run-a run-b"):
+    for part in (
+        "10 model-call and tool-call records", "limit of 9 records", "--max-diff-calls",
+        ENV_MAX_DIFF_CALLS, "nova diff run-a run-b",
+    ):
         assert part in detail
 
 
@@ -139,12 +161,121 @@ def test_a_call_file_that_cannot_be_read_is_still_422(tmp_path: Path) -> None:
     assert "cannot compare" in res.json()["detail"]
 
 
-# ---------- the setting ----------
+# ---------- the byte cap ----------
 
 
-def test_the_default_cap(tmp_path: Path) -> None:
-    assert DEFAULT_MAX_DIFF_CALLS == 100_000
-    assert max_diff_calls() == 100_000
+def test_record_bytes_are_those_of_the_two_call_files_only(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, "run", models='{"a":1}\n', tools="{}\n")
+    (cap / "trace.jsonl").write_text("x" * 1000)
+    (cap / "outputs").mkdir()
+    (cap / "outputs" / "big").write_text("x" * 1000)
+    assert call_record_bytes(cap) == 8 + 3
+    assert call_record_bytes(tmp_path / "absent") == 0
+
+
+def test_at_the_byte_cap_the_comparison_is_answered(tmp_path: Path) -> None:
+    _pair(tmp_path / "runs")
+    size = _record_bytes(tmp_path / "runs")
+    with _client(tmp_path, max_diff_bytes=size) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 200
+
+
+def test_one_byte_above_the_cap_is_413_without_comparing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pair(tmp_path / "runs")
+    size = _record_bytes(tmp_path / "runs")
+
+    def refuse(*_: object, **__: object) -> None:
+        raise AssertionError("the runs were loaded")
+
+    monkeypatch.setattr(DiffEngine, "compare", refuse)
+    with _client(tmp_path, max_diff_bytes=size - 1) as client:
+        res = client.get(URL, headers=HEADERS)
+    assert res.status_code == 413
+    detail = res.json()["detail"]
+    for part in (
+        f"{size:,} bytes", f"limit of {size - 1:,} bytes", "--max-diff-bytes",
+        ENV_MAX_DIFF_BYTES, "nova diff run-a run-b",
+    ):
+        assert part in detail
+    assert "records, above" not in detail
+
+
+@pytest.mark.parametrize("cap", ["records", "bytes"])
+def test_a_file_that_grows_after_the_check_does_not_get_past_the_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cap: str
+) -> None:
+    """A run still being captured: its files are read again, within the same limits."""
+    _pair(tmp_path / "runs")  # 10 records
+    size = _record_bytes(tmp_path / "runs")
+    real = DiffEngine.compare
+
+    def grow_then_compare(self: DiffEngine, a: Path, b: Path, **kwargs: Any) -> Any:
+        with (b / "tool-calls.jsonl").open("a") as handle:
+            handle.write(_lines([_tool(99)]))
+        return real(self, a, b, **kwargs)
+
+    monkeypatch.setattr(DiffEngine, "compare", grow_then_compare)
+    kwargs = {"max_diff_calls": 10} if cap == "records" else {"max_diff_bytes": size}
+    with _client(tmp_path, **kwargs) as client:
+        res = client.get(URL, headers=HEADERS)
+    assert res.status_code == 413, res.text
+    detail = res.json()["detail"]
+    assert cap in detail and "more than" in detail
+
+
+def test_the_engine_reads_within_limits_and_has_none_by_default(tmp_path: Path) -> None:
+    _pair(tmp_path / "runs")
+    a, b = tmp_path / "runs" / "run-a", tmp_path / "runs" / "run-b"
+    size = _record_bytes(tmp_path / "runs")
+    exact = DiffEngine().compare(a, b, limits=ReadLimits(max_records=10, max_bytes=size))
+    assert exact == DiffEngine().compare(a, b)
+    for limits, measure in (
+        (ReadLimits(max_records=9, max_bytes=size), "records"),
+        (ReadLimits(max_records=10, max_bytes=size - 1), "bytes"),
+    ):
+        with pytest.raises(ComparisonTooLargeError) as raised:
+            DiffEngine().compare(a, b, limits=limits)
+        assert raised.value.measure == measure
+
+
+def test_one_endless_line_is_counted_in_pieces_and_stops_at_the_byte_cap(tmp_path: Path) -> None:
+    cap = _capsule(tmp_path, "run", models="x" * 3_000_000 + "\r\n{}\n  \n")
+    assert count_call_records(cap) == 2
+    with pytest.raises(ComparisonTooLargeError, match="bytes"):
+        count_call_records(cap, max_bytes=1_000_000)
+
+
+def test_nova_diff_has_no_limit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from novafabric.cli.main import app as cli
+
+    _pair(tmp_path / "runs")
+    monkeypatch.setenv(ENV_MAX_DIFF_CALLS, "1")
+    monkeypatch.setenv(ENV_MAX_DIFF_BYTES, "1")
+    runs = tmp_path / "runs"
+    result = CliRunner().invoke(cli, ["diff", str(runs / "run-a"), str(runs / "run-b")])
+    assert result.exit_code == 0, result.output
+
+
+# ---------- the settings ----------
+
+
+def test_the_default_caps() -> None:
+    assert (DEFAULT_MAX_DIFF_CALLS, max_diff_calls()) == (100_000, 100_000)
+    assert (DEFAULT_MAX_DIFF_BYTES, max_diff_bytes()) == (60_000_000, 60_000_000)
+
+
+def test_the_environment_sets_the_byte_cap_and_an_argument_overrides_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pair(tmp_path / "runs")
+    size = _record_bytes(tmp_path / "runs")
+    monkeypatch.setenv(ENV_MAX_DIFF_BYTES, str(size - 1))
+    with _client(tmp_path) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 413
+    with _client(tmp_path, max_diff_bytes=size) as client:
+        assert client.get(URL, headers=HEADERS).status_code == 200
 
 
 def test_the_environment_sets_the_cap_and_an_argument_overrides_it(
@@ -159,16 +290,24 @@ def test_the_environment_sets_the_cap_and_an_argument_overrides_it(
 
 
 @pytest.mark.parametrize("raw", ["many", "0", "-5"])
+@pytest.mark.parametrize(
+    ("env", "read", "default"),
+    [
+        (ENV_MAX_DIFF_CALLS, max_diff_calls, DEFAULT_MAX_DIFF_CALLS),
+        (ENV_MAX_DIFF_BYTES, max_diff_bytes, DEFAULT_MAX_DIFF_BYTES),
+    ],
+)
 def test_an_unusable_environment_value_is_said_and_the_default_used(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, raw: str
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    env: str, read: Any, default: int, raw: str,
 ) -> None:
-    monkeypatch.setenv(ENV_MAX_DIFF_CALLS, raw)
+    monkeypatch.setenv(env, raw)
     with caplog.at_level(logging.WARNING):
-        assert max_diff_calls() == DEFAULT_MAX_DIFF_CALLS
-    assert ENV_MAX_DIFF_CALLS in caplog.text
+        assert read() == default
+    assert env in caplog.text
 
 
-def test_nova_serve_passes_the_option_to_the_app(
+def test_nova_serve_passes_the_options_to_the_app(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import uvicorn
@@ -188,10 +327,13 @@ def test_nova_serve_passes_the_option_to_the_app(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(serve_app, "create_app", spy)
-    args = ["serve", "--experimental", "--no-browser", "--port", "4399", "--max-diff-calls", "7"]
+    args = [
+        "serve", "--experimental", "--no-browser", "--port", "4399",
+        "--max-diff-calls", "7", "--max-diff-bytes", "8000",
+    ]
     result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
-    assert seen["max_diff_calls"] == 7
+    assert (seen["max_diff_calls"], seen["max_diff_bytes"]) == (7, 8000)
 
 
 # ---------- paging the diff ----------
