@@ -426,6 +426,10 @@ def _redact_strings(
                 anchored_only=anchored_only or k in _PATH_FIELDS,
                 name=k if isinstance(k, str) else None,
             )
+            # Two keys can mask to the same string: number them, never overwrite.
+            base, n = new_k, 2
+            while new_k in out:
+                new_k, n = f"{base}~{n}", n + 1
             out[new_k] = new_v
             changed += ck + cv
         return out, changed
@@ -894,6 +898,15 @@ def redact_json_strings(value: Any) -> Any:
     stored digest is never an offline guessing oracle for it (the NF-166 lesson).
     """
     return _redact_strings(value)[0]
+
+
+def redact_identifiers(value: Any) -> Any:
+    """:func:`redact_json_strings` for names and ids: distinctive-prefix rules only.
+
+    The bare-hex and bare-alphanumeric rules would mask ordinary dataset ids (an
+    MD5 or SHA-1 used as a sample id).
+    """
+    return _redact_strings(value, anchored_only=True)[0]
 
 
 def scan_text_rule_ids(text: str) -> list[str]:
