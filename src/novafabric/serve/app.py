@@ -10684,7 +10684,13 @@ def create_app(
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="reading an incident")}
 
-    @app.post("/api/incidents/{incident_id}/transition")
+    @app.post(
+        "/api/incidents/{incident_id}/transition",
+        responses={
+            404: {"description": "No incident has this id."},
+            409: {"description": "The incident moved, or the move is not allowed from its state."},
+        },
+    )
     async def api_incidents_transition(
         incident_id: str,
         body: dict[str, Any] = Body(...),

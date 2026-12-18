@@ -1,9 +1,9 @@
 ---
-section: Fixed
+section: Changed
 ---
 
-- **Two people can no longer silently overwrite each other's incident transition.** A transition
-  is written only over the record it was read from, and the dashboard sends the status it showed.
-  **API change:** a refused `POST /api/incidents/{id}/transition` now answers 409 (stale or
-  disallowed move) or 404 (unknown incident) instead of HTTP 200 with `ok: false`. Incident
-  history entries now record the actor.
+- **A refused incident transition is now an HTTP error, and concurrent transitions no longer
+  overwrite each other.** `POST /api/incidents/{id}/transition` writes only over the record it
+  read, and history entries record the actor. Clients that read `ok: false` from an incident
+  transition now get 409 (stale or disallowed move) or 404 (unknown incident); send
+  `from_status` to be protected against stale updates.
