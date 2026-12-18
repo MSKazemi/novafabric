@@ -498,6 +498,19 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.114.0 — stricter verdicts and limits
+
+Read the [release note](../releases/v0.114.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading. It adds no database migration.
+
+- **Spool forwarder:** upgrade it on every node.
+- **Shared `nova serve`:** comparisons over the new limits are refused (`413`, or `503` when two are
+  already running). A reverse proxy that passes the public `Host` needs that name in `--allowed-host`.
+- **CI gates:** `--require-faithful`, strict replay and `--assert-no-regressions` can now fail where
+  they passed, because a verdict that could not be established is no longer reported as a pass.
+- **Scripts that redact sealed capsules** need `--force-unseal --rationale <why>`.
+- **Once after upgrading:** run `nova search --reindex --all` (experimental content index).
+
 Always read the release note for the version you are moving to
 ([`docs/releases/`](../releases/)) — breaking changes are called out under
 "Upgrade notes".
