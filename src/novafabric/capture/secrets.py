@@ -341,7 +341,15 @@ def _digest_key() -> bytes:
 
 
 def _match_digest(rule_id: str, matched: str) -> str:
-    """Hex digest that stands for *matched* in the proof and in ``hash`` replacements."""
+    """Hex digest that stands for *matched* in the proof and in ``hash`` replacements.
+
+    A fingerprint of a redacted value, never password storage: nothing here is kept
+    to verify a login later. A machine-issued token keeps a plain SHA-256, so a key
+    holder can test whether that key leaked (ADR-0009); its entropy makes the digest
+    unguessable. A value a person chose is keyed with a per-process key that is never
+    written, so a reader cannot test candidates. Changing either form changes the
+    ``match_hash`` and markers already in capsules.
+    """
     data = matched.encode()
     if rule_id in _GUESSABLE_RULES:
         return hmac.new(_digest_key(), data, hashlib.sha256).hexdigest()
