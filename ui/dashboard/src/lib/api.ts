@@ -327,10 +327,16 @@ export interface RedactionProof {
 }
 
 export class ServeApiError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(public status: number, message: string, public retryAfterS?: number) {
     super(message);
     this.name = 'ServeApiError';
   }
+}
+
+/** `Retry-After` in whole seconds; undefined when absent or given as a date. */
+function retryAfterSeconds(headers: Headers | undefined): number | undefined {
+  const value = headers?.get('retry-after')?.trim();
+  return value && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
 /**
@@ -459,7 +465,7 @@ async function request<T>(
     } catch {
       /* ignore */
     }
-    throw new ServeApiError(res.status, message);
+    throw new ServeApiError(res.status, message, retryAfterSeconds(res.headers));
   }
   return res.json() as Promise<T>;
 }
@@ -1051,10 +1057,8 @@ export interface RunStreamStatus {
   reconnected: boolean;
   /** Consecutive failed attempts so far (0 while healthy). */
   attempt: number;
-  /** Delay before the next attempt in ms; null while connected or waiting for the network. */
+  /** Delay before the next attempt in ms; null while connected or waiting for the tab. */
   retryInMs: number | null;
-  /** The browser reports no network; the next attempt waits for its `online` event. */
-  waitingForNetwork: boolean;
   /**
    * The tab is hidden; the next attempt waits until it is visible again
    * (a background tab does not keep retrying a dead server). Optional: absent
@@ -1139,7 +1143,6 @@ export async function probeRunStreamRefusal(
  * tabs do not reconnect in lockstep; the attempt counter resets only after a
  * connection has stayed up for `stableMs` or delivered an event, so a server
  * that accepts and immediately drops cannot cause a tight reconnect loop. While
- * the browser is offline no attempt is made until its `online` event, and while
  * the tab is hidden no attempt is made until it is visible again (an open
  * connection is left open while hidden; only retries wait).
  * `onStatus` reports live connection state so the UI can show "reconnecting…".
@@ -1210,7 +1213,6 @@ export function openManagedRunStream(
   let attempt = 0;
   let hadFailure = false;
   let openedAt: number | null = null;
-  let waitingForNetwork = false;
   let waitingForVisible = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** The reason the last handshake was refused (HTTP 403); null otherwise. */
@@ -1229,8 +1231,6 @@ export function openManagedRunStream(
     probing = null;
   };
 
-  const browserOffline = (): boolean =>
-    typeof navigator !== 'undefined' && navigator.onLine === false;
   const pageHidden = (): boolean =>
     typeof document !== 'undefined' && document.hidden === true;
 
@@ -1238,7 +1238,7 @@ export function openManagedRunStream(
     lastConnected = connected;
     lastRetryInMs = retryInMs;
     onStatus?.(connected, {
-      connected, reconnected, attempt, retryInMs, waitingForNetwork, waitingForVisible, refused,
+      connected, reconnected, attempt, retryInMs, waitingForVisible, refused,
       unsupported,
     });
   };
@@ -1274,12 +1274,6 @@ export function openManagedRunStream(
 
   const scheduleRetry = (): void => {
     if (closed) return;
-    if (browserOffline()) {
-      waitingForNetwork = true;
-      report(false, null);
-      return;
-    }
-    waitingForNetwork = false;
     if (deferWhileHidden()) return;
     const delay = jitteredBackoffDelay(attempt, random);
     timer = setTimeout(connect, delay);
@@ -1289,12 +1283,6 @@ export function openManagedRunStream(
   function connect(): void {
     timer = null;
     if (closed) return;
-    if (browserOffline()) {
-      waitingForNetwork = true;
-      report(false, null);
-      return;
-    }
-    waitingForNetwork = false;
     // The first connection opens even in a background tab; only retries wait.
     if (hadFailure && deferWhileHidden()) return;
     waitingForVisible = false;
@@ -1365,10 +1353,13 @@ export function openManagedRunStream(
     };
   }
 
+  // A network that returns (a server on another host) brings a pending retry
+  // forward. Nothing waits for it: `navigator.onLine` is false on a machine with
+  // only loopback, where the server is perfectly reachable.
   const onOnline = (): void => {
-    if (closed || !waitingForNetwork || es || timer || minting) return;
-    waitingForNetwork = false;
-    // Jitter the first attempt so tabs that come back online together do not stampede.
+    if (closed || !timer) return;
+    clearTimeout(timer);
+    // Jitter, so tabs that come back online together do not stampede.
     const delay = jitteredBackoffDelay(1, random);
     timer = setTimeout(connect, delay);
     report(false, delay);
@@ -1378,7 +1369,7 @@ export function openManagedRunStream(
   const onVisibility = (): void => {
     if (closed || !waitingForVisible || pageHidden() || es || timer || minting) return;
     waitingForVisible = false;
-    // Jittered, like onOnline: tabs revealed together must not stampede.
+    // Jittered: tabs revealed together must not stampede.
     const delay = jitteredBackoffDelay(1, random);
     timer = setTimeout(connect, delay);
     report(false, delay);
@@ -1971,9 +1962,17 @@ export const api = {
   collectorStatus: () =>
     request<{
       detected: boolean;
+      /**
+       * `false`: a current report. `true`: the only source is a health file nobody
+       * has updated recently. `null` or absent: the age cannot be told.
+       */
+      stale?: boolean | null;
+      age_seconds?: number | null;
       spool_lag?: number | null;
       signing_p99_ms?: number | null;
       events_per_sec?: number | null;
+      /** Events since the collector started (from its metrics endpoint). */
+      events_processed_total?: number | null;
       last_heartbeat?: string | null;
       collector_version?: string;
       source?: string;

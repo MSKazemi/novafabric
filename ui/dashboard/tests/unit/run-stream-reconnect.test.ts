@@ -156,20 +156,23 @@ describe('openManagedRunStream', () => {
     h.close();
   });
 
-  it('waits for the browser to come back online instead of retrying blind', () => {
+  it('retries while the browser reports no network, and sooner when it returns', () => {
     const statuses: RunStreamStatus[] = [];
     const h = openManagedRunStream(() => {}, (_c, s) => statuses.push(s), { random: () => 1, ticket });
+    for (let i = 0; i < 5; i++) {
+      last().fail();
+      vi.advanceTimersByTime(statuses.at(-1)!.retryInMs!);
+    }
     setOnline(false);
     last().fail();
-    expect(statuses[statuses.length - 1]).toMatchObject({ connected: false, waitingForNetwork: true, retryInMs: null });
-    vi.advanceTimersByTime(10 * RUN_STREAM_BACKOFF.maxMs);
-    expect(FakeEventSource.instances).toHaveLength(1); // no attempt while offline
+    expect(statuses.at(-1)).toMatchObject({ connected: false, retryInMs: 30000 });
+    const before = FakeEventSource.instances.length;
 
     setOnline(true);
     window.dispatchEvent(new Event('online'));
-    window.dispatchEvent(new Event('online')); // a repeated event schedules nothing extra
+    window.dispatchEvent(new Event('online')); // a repeated event adds no attempt
     vi.advanceTimersByTime(RUN_STREAM_BACKOFF.baseMs);
-    expect(FakeEventSource.instances).toHaveLength(2);
+    expect(FakeEventSource.instances).toHaveLength(before + 1);
     h.close();
   });
 

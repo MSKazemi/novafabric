@@ -73,8 +73,8 @@ export default function RunFilters({
   applyFilter,
 }: RunFiltersProps) {
   // With no stream on this server "reconnecting…" would mislead: the notice says
-  // why instead. Being offline or refused is still said.
-  const noticeOnly = Boolean(liveNotice) && !liveTracker?.browserOffline && !liveTracker?.refused;
+  // why instead. A refusal is still said.
+  const noticeOnly = Boolean(liveNotice) && !liveTracker?.refused;
   return (
     <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
       <div className="flex items-center justify-between">

@@ -167,3 +167,4 @@ copy runs), nor against the owner's account being compromised.
 |---|---|---|
 | 2026-12-08 | @MSKazemi | Initial draft, AI-assisted |
 | 2026-12-18 | @MSKazemi | Accepted by the maintainer (voting is BDFL-final until a steering committee exists, [GOVERNANCE](../../GOVERNANCE.md)): D1 with the audits required for dependency changes and run daily, D2, D4 and D6. D3 and D5 are not decided. The [RFC process](../governance/rfc-process.md)'s two-week comment window and community sponsor did not take place. |
+| 2026-12-18 | Evidence | Pull request #690: `pip-audit (locked deps)` and `npm-audit-ok` both ran their audits and passed. |

@@ -13590,6 +13590,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Also answer requests whose Host header is this name or IP address (repeatable; exact match, any port, no wildcards). A reverse proxy that keeps the public Host needs it. Only loopback names are answered by default. Also NOVAFABRIC_SERVE_ALLOWED_HOSTS (comma-separated). (repeatable — add more in your terminal)",
         "flag": "--allowed-host"
+      },
+      {
+        "key": "max-diff-concurrency",
+        "label": "--max-diff-concurrency",
+        "type": "number",
+        "hint": "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
+        "flag": "--max-diff-concurrency"
       }
     ],
     "docsPath": "/docs/cli-reference/",

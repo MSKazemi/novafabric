@@ -345,7 +345,7 @@ timestamp the ingest time is only the importing machine's clock.
   out leaves no trace. Compare against the exporter's own count if that matters.
 - Any check of value types: a wrong-typed attribute (say, a text token count) is
   stored as sent, and `nova validate` accepts the capsule. Calls stay in the order
-  sent, and a span without timestamps is recorded as `success` with no times.
+  sent.
 - Span events, except for their severity.
 - Spans with nothing mappable (only counted), and agent or chain spans beyond the first
   one's name.
@@ -357,7 +357,12 @@ retried was not in the export at all. Prompts, answers and tool payloads are des
 stored, unless the server runs at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`; with that level,
 pass `tracingOptions: { hideInput: true, hideOutput: true }` to the run to keep them out.
 
-**Copied from the export** (whatever the exporting system claimed; sealing does not check it):
+**Who says so.** NovaFabric does not observe an imported run, so **no field about the run is
+NovaFabric-observed**. A value in the capsule is either *vendor-attested* (copied from the
+export), derived from those copies, or NovaFabric's own record of the import. The last group
+says something about the importing step, not about the agent.
+
+**Copied from the export** (vendor-attested: whatever the exporting system claimed; sealing does not check it):
 
 - every `gen_ai.*` value in `model-calls.jsonl` and `tool-calls.jsonl`, including the
   OpenInference values renamed as above, and unknown ones under `otlp.unmapped` (by
@@ -367,7 +372,8 @@ pass `tracingOptions: { hideInput: true, hideOutput: true }` to the run to keep 
   and `metadata.otlp.agent_name`
 
 **Derived by NovaFabric from the export** (only as good as the input): `duration_ms`, each
-call's `status` (`success` unless the span says error), `gen_ai.operation.name` when
+call's and the run's `status` (see the table below), `metadata.otlp.status_reasons`,
+`gen_ai.operation.name` when
 inferred from an OpenInference span kind (retriever and reranker spans become `embeddings`)
 or defaulted to `chat`, `tool_name` when taken from the span name, call counts and
 `lineage.jsonl`.
@@ -380,6 +386,17 @@ or defaulted to `chat`, `tool_name` when taken from the span name, call counts a
 - `host` and `env.lock`: these describe the **importing** machine, not the one that ran
   the agent
 
+**Manifest fields that look like observations but are not** *(works today)*:
+
+| Field | What it is |
+|---|---|
+| `status` | Derived: `partial` when any mapped model or tool call reports an error, otherwise `success`. An error on an agent span, or on a span that was not mapped, does not change it, so `success` does **not** say the run succeeded |
+| `working_directory` | A fixed NovaFabric placeholder, `(otlp-import)`. The directory the agent ran in is unknown |
+| `mutating_tool_count` | Always `0`. Ingest does not decide whether a tool changes anything, so `0` is **not** evidence that none did |
+| `command`, `inputs`, `outputs` | Empty because an import carries none, not because the run had none |
+| `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the ingest time; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
+| the record in `trace.jsonl`, named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is always `ok`, even when the manifest says `partial`, and its attributes are the capture level and the span counts |
+
 **Unavailable** (not recorded, and not guessed): the command line and process output, span
 and parent ids, anything the exporter sampled out or never emitted, and whether the trace is
 complete. A span with no end time gets no `finished_at` and no `duration_ms`.
@@ -391,7 +408,9 @@ of what the export reported.
 | In the export | In the capsule |
 |---|---|
 | A span is missing | Its call is absent. Nothing reports the gap |
-| A span with no status, or no end time | `status: success`. The record schemas have no "unknown" status, so this does **not** show the operation succeeded |
+| Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered; `metadata.otlp.status_reasons` says `span_error` |
+| A span with no end time | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. The run is `partial` (`span_end_missing`) |
+| A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | The same span twice | Two calls. Span ids are not stored, so nothing is deduplicated |
 | Spans out of order | The same calls, written in export order |
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
@@ -957,6 +976,30 @@ is **planned**; indexing the extended event streams is **planned** (ADR-0204
 P2 — the ADR-0209 scanner-coverage prerequisite has shipped; the corpus
 stays pinned to the four v0 streams until the P2 slice bumps it). See the
 [CLI reference](cli-reference.md#nova-search-experimental-adr-0204).
+
+**Limits on one run** (experimental). To keep its memory use steady, the index
+takes at most 32 MiB of text from one run's record files, reads records of up to
+16 MiB and 1,000,000 values, and reads a `capsule.yaml` of up to 4 MiB and
+125,000 values. The model calls, tool calls and trace of a run share the room, so
+a large one does not leave the others out. A run over a limit is **indexed in
+part**: what fits is searchable and the rest is not. A record longer than the
+64 KiB document limit is searchable up to the cut and counts the same way. The
+log names the run.
+
+The runs list applies the same 4 MiB to `capsule.yaml`. A run over it is listed
+with status `unreadable`, under its directory name and without call counts, and
+every content search reports it, whatever the filters.
+
+A `capsule.yaml` close to these limits is slow to index: one just inside them took
+about 12 seconds and 193 MB of peak memory, measured once on a laptop.
+
+A search that covers a partly indexed run **says its results are incomplete** and
+names the run, so an empty answer is not proof that the text is absent.
+`nova search --reindex` names these runs too. It does not read an indexed run
+again: after raising a limit, run `nova search --reindex --all`. After an
+upgrade, run it once: a run indexed by an earlier version is not read again on its
+own. The settings are in
+[Environment variables](#environment-variables).
 
 ---
 
@@ -2291,6 +2334,10 @@ may change between minor versions.
 | `NOVA_CONTENT_INDEX` | on | Set to `off` to disable content indexing at ingest (experimental, ADR-0204) |
 | `NOVA_CONTENT_INDEX_MAX_DOC_KB` | `64` | Per-doc text cap for the content index (operator tuning) |
 | `NOVA_CONTENT_INDEX_MAX_DOCS` | `10000` | Per-capsule doc cap for the content index (operator tuning) |
+| `NOVA_CONTENT_INDEX_MAX_RUN_KB` | `32768` | Text indexed from one run's record files (experimental); `capsule.yaml` is not counted |
+| `NOVA_INDEX_MAX_MANIFEST_KB` | `4096` | Largest `capsule.yaml` the runs list and the content index read (experimental) |
+| `NOVA_CONTENT_INDEX_MAX_LINE_KB` | `16384` | Largest record (one JSONL line) the content index reads (experimental) |
+| `NOVA_CONTENT_INDEX_MAX_LINE_VALUES` | `1000000` | Most values in one record, counted as its `{`, `[` and `,` characters (experimental) |
 
 ---
 

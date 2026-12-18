@@ -1875,7 +1875,7 @@ Exit codes (capsule and `name@version` asset diffs, [ADR-0303](./decisions.md)):
 |---|---|
 | `0` | The comparison was made and found no difference — or found one, but no gate flag was given (the diff only reports) |
 | `1` | The comparison was made and found a difference: `--assert-no-regressions` saw a changed, added or removed entry in any section (checked first), or `--assert-same-shape` saw a shape change. `1` means nothing else |
-| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared |
+| `2` | The comparison could not be made: a capsule ref that does not resolve, an unreadable capsule file or a malformed `capsule.yaml` or `env.lock` (with or without a gate flag; see below), an asset ref not in the registry, a usage error, `--environment` excluded a capsule, `--assert-same-shape` could not build a graph for either capsule or skipped a malformed graph-source line (fail closed, checked before the shape verdict), or `--assert-no-regressions` read a capsule with malformed record lines (checked before any difference; see below) or, with no other difference, found keyed content digests that cannot be compared, or listed no difference under an approximate alignment |
 | `3` | `--significance` only: a significant regression (SPRT `accept_h1`) |
 
 A gate that only needs "pass or fail" can test for non-zero; one that must tell "the runs
@@ -1885,11 +1885,31 @@ same table is printed by `nova diff --help`. `--graph-shape`/`--assert-same-shap
 a block; without them, no graph-shape output appears.
 
 The `json` report carries the gate's verdict as a top-level boolean `has_changes`, so a CI step
-that keeps `diff.json` reaches the same answer as `--assert-no-regressions` without re-deriving
-it from the counts. Each model-call pair also carries `provider_changed`, `params_changed` and
+that keeps `diff.json` does not re-derive it from the counts. `has_changes: false` only means that
+no change was found. The top-level boolean `complete`, always present, says whether that is
+conclusive: it is `false` exactly when `--assert-no-regressions` would exit `2` because the
+comparison establishes no verdict (record lines were skipped as malformed, or nothing is listed and
+the alignment is approximate or some content cannot be compared), so a CI step need not know the
+reasons. Each model-call pair also carries `provider_changed`, `params_changed` and
 `changed_params` (the sorted `gen_ai.request.*` parameter names that differ), and `status_changed`
 with `status_a`/`status_b`: a model call that failed on one side only, or failed with another
 error type, is a change even when its request and recorded choices are the same.
+
+**Long runs: approximate alignment** *(works today)*. Calls are paired by a longest-common-subsequence
+match, which costs the square of the call count when a few tool names or requests repeat and the runs
+differ. That match has a fixed work limit, reached for example at about 4,400 calls of one repeated
+tool or 6,300 calls of three tools ([measurements](ops/dashboard-scale.md)). Under it the pairing is
+exact. Over it a single forward pass pairs the calls, and every output says so: the `json` report adds
+`approximate_alignment`, a list of the affected streams (`model_calls`, `tool_calls`), and its
+`first_divergence` adds `"approximate_alignment": true`; the text output has an
+`Alignment approximate` line; `github-annotation` adds a `::warning`; and stderr carries a warning in
+every format. The keys are absent when the alignment is exact. Which calls are paired, and the
+changed, added and removed counts, may then differ from an exact alignment. An approximate comparison
+that lists no difference does not establish that the runs agree, so it is treated as incomplete: the
+verdict reads `No differences found in the records that parsed; the comparison is incomplete.` and
+`--assert-no-regressions` exits `2`. With a difference listed it exits `1`. In the `json` report
+and `GET /api/diff`, `has_changes` stays `false` there and `complete` is `false`, so a CI step that
+reads the file must check both.
 
 **Generic-wire calls (ADR-0324).** A call recorded at the HTTP level for a registry model host
 (raw `httpx`/`requests`, no SDK) has no parsed messages or choices. Its request is compared by
@@ -2479,6 +2499,11 @@ the corpus is a strict subset of the secret scanner's targets
 query input is quoted before it reaches the FTS5 MATCH grammar, so `OR`,
 `NEAR`, `-`, `:` match literally. `NOVA_CONTENT_INDEX=off` disables indexing
 at ingest.
+One run is indexed in part when it is over the
+[limits on one run](user-guide.md#environment-variables). A search that covers
+such a run says its results are incomplete (`incomplete` and `partly_indexed`
+with `--json`), and `--reindex` names these runs; only `--reindex --all` reads
+them again.
 
 Exit codes: `0` (success, even with no matches), `1` (FTS5 unavailable in
 this Python's SQLite, or runtime error), `2` (usage error / empty query /
@@ -3787,6 +3812,8 @@ A check never reports PASS on evidence the capsule's seal does not cover (a file
 Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 no longer reads the proof. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
 
 SKIP means the category was not assessed. It is neither a finding nor a clean result: the overall status is `FAIL` if any check fails, else `WARN` if any warns, else `PASS`, so an overall `PASS` can include skipped checks. They are listed in `not_assessed` (JSON), on the `Not assessed:` line of the text report, and on the `Overall:` line itself: a PASS with gaps reads `PASS for 7 of 10 checks; not assessed: LLM01, LLM08, LLM09`. Because LLM01, LLM08 and LLM09 never pass, every report has at least those gaps unless one of them fails or warns.
+
+**A static assessment.** `nova assure` reads the files of one finished run. It runs no detector, sends no attack, does not step in while the agent runs and measures no detector's effectiveness, so no verdict says that an attack was prevented. A **runtime** OWASP LLM Top 10 crosswalk, which would gather a run's recorded safety objects under each category with the detector and input span they came from (requirement NF-135, ADR-0145), is **future design**: it is not implemented and has no target version.
 
 **LLM01 records.** A record states what a detector reported and what the guardrail did with the attempt (ADR-0145). The result names that detector; it does not say the detector was right or that the attack worked. A blocked or rewritten attempt, a `benign` jailbreak verdict, a record with no disposition and no record at all are SKIP: none of them shows that no attack got through.
 
@@ -8897,7 +8924,7 @@ rather than only a fingerprint. ADR-0252 stopped writing the secret, but could n
 records already on disk, so an upgraded install can be correct for new tokens and still hold
 old ones in the clear.
 
-**This one report also prints during any `nova doctor` run**, not only with its flag — an
+**This one report also prints during any `nova doctor` run that has a `--check-*` flag**, not only with `--check-tokens` — an
 operator who does not already know such records exist is exactly the operator who will not
 think to ask about them. Only the explicit `--check-tokens` makes it affect the exit code
 (**1** when any are found, or when the token store cannot be read), so no existing invocation
@@ -11128,6 +11155,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--no-browser` | off | Don't auto-open a browser tab. |
 | `--max-diff-calls N` | none on a local server, `100000` on a shared one (env `NOVA_SERVE_MAX_DIFF_CALLS`) | Largest comparison `GET /api/diff` answers, in model-call and tool-call records of both runs together; a larger one is a 413 ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
 | `--max-diff-bytes N` | none on a local server, `60000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_BYTES`) | The same, in bytes of both runs' `model-calls.jsonl` and `tool-calls.jsonl`; either limit refuses. [What makes a server shared](api-reference.md#long-runs-paging-and-the-comparison-limits). To compare long runs on a shared server, raise the byte limit and size its memory for it. |
+| `--max-diff-concurrency N` | none on a local server, `2` on a shared one (env `NOVA_SERVE_MAX_DIFF_CONCURRENCY`) | Most `GET /api/diff` requests answered at once; a further one is a 503 with `Retry-After` ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
 | `--max-diff-values N` | none on a local server, `2400000` on a shared one (env `NOVA_SERVE_MAX_DIFF_VALUES`) | Most values `GET /api/diff` parses for one comparison, counted before parsing ([how](api-reference.md#long-runs-paging-and-the-comparison-limits)); more is a 413. |
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |

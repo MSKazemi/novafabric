@@ -98,7 +98,9 @@ Do not copy them from this page. **Experimental:** a signed, machine-readable re
 carries the file hashes and the image digest is written after publication by the release check
 `verify-release.yml`, which also checks every value in this table from a clean runner, and attached to
 the GitHub Release. The signature on v0.110.0's manifest verified on 2026-12-07
-([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)). **Experimental:**
+([Release manifest](../release-manifest.md#signed-manifest-on-the-github-release-experimental)). The manifest
+format (versions 1 and 2) is stable; the scripts and the release check that write, sign and check it are
+experimental. **Experimental:**
 `scripts/verify_airgap_release.py` checks a whole air-gap directory (artifacts, Compose bundle, image
 archives) against such a manifest, offline
 ([Installation](../installation.md#air-gap-release-directory-experimental)). The manifest is unsigned,

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from enum import Enum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
 import typer
 from rich.console import Console
@@ -25,6 +25,9 @@ from novafabric.eval.scores import (
     read_scores,
 )
 from novafabric.registry.service import AssetNotFoundError, get_asset
+
+if TYPE_CHECKING:
+    from novafabric.diff._report import DiffReport
 
 
 class DiffOutputFormat(str, Enum):
@@ -158,6 +161,7 @@ def _capsule_diff(
 ) -> None:
     from novafabric.diff._engine import CapsuleFileError, DiffEngine
     from novafabric.diff._format import (
+        approximate_alignment_messages,
         format_github_annotations,
         format_json,
         format_text,
@@ -225,7 +229,8 @@ def _capsule_diff(
         raise typer.Exit(code=EXIT_CANNOT_COMPARE) from exc
     # A skipped record line is never silent (ADR-0303 Am. 1): stderr in every
     # output format, so it reaches a CI log without corrupting JSON on stdout.
-    for message in malformed_line_messages(report):
+    # Likewise a pairing that is not exact.
+    for message in (*malformed_line_messages(report), *approximate_alignment_messages(report)):
         typer.echo(f"warning: {message}", err=True)
 
     # ADR-0124 P3: opt-in agent-graph shape pre-check. Absent both flags, nothing
@@ -302,29 +307,15 @@ def _capsule_diff(
 
     if assert_no_regressions:
         # Checked before has_changes: over an incomplete read neither "the runs
-        # differ" nor "they do not" is established — a skipped line can be the
-        # record that pairs with an added/removed entry (ADR-0303 Am. 1).
+        # differ" nor "they do not" is established (ADR-0303 Am. 1). Whether the
+        # comparison is incomplete is DiffReport.is_complete alone.
         if not report.is_complete:
             typer.echo(
-                f"--assert-no-regressions: cannot compare: {report.malformed_line_count} "
-                "malformed record line(s) were skipped, so the runs were not fully "
-                "compared (exit 2). Repair or re-capture the capsule.",
-                err=True,
+                f"--assert-no-regressions: cannot compare: {_why_incomplete(report)}", err=True
             )
             raise typer.Exit(code=EXIT_CANNOT_COMPARE)
         if report.has_changes:
             raise typer.Exit(code=EXIT_DIFFERENCES)
-        # Keyed content digests under different keys (or none) establish neither
-        # "same content" nor "changed", so "no regressions" is not established.
-        if report.content_not_comparable_count:
-            typer.echo(
-                f"--assert-no-regressions: cannot compare: the content of "
-                f"{report.content_not_comparable_count} call(s) is held as keyed digests "
-                "that cannot be compared (a digest from another installation, or no "
-                "digest) (exit 2).",
-                err=True,
-            )
-            raise typer.Exit(code=EXIT_CANNOT_COMPARE)
     if assert_same_shape and shape is not None:
         # Checked before the verdict, as for --assert-no-regressions: a shape
         # built over partial records establishes neither "same" nor "changed"
@@ -574,7 +565,9 @@ def diff_cmd(
       1  --assert-no-regressions found a difference -- a changed, added or
          removed entry in any section -- or --assert-same-shape found a
          shape change. 1 means nothing else.
-      2  the comparison could not be made: a capsule ref that does not resolve,
+      2  the comparison could not be made: an approximate alignment (two long
+         runs) that listed no difference, under --assert-no-regressions; a
+         capsule ref that does not resolve,
          an unreadable or malformed capsule.yaml or env.lock (with or without
          a gate flag), an asset ref not in the registry, a usage error,
          --environment excluded a capsule, --assert-same-shape could not
@@ -703,6 +696,25 @@ def _asset_diff_messages(doc: dict[str, Any]) -> list[str]:
     messages += [f"{k}: {v!r} → (absent)" for k, v in doc["removed"].items()]
     messages += [f"{k}: {c['from']!r} → {c['to']!r}" for k, c in doc["changed"].items()]
     return messages
+
+
+def _why_incomplete(report: DiffReport) -> str:
+    """The gate's wording for a report that is not complete; it decides nothing."""
+    if report.malformed_line_count:
+        return (
+            f"{report.malformed_line_count} malformed record line(s) were skipped, so the "
+            "runs were not fully compared (exit 2). Repair or re-capture the capsule."
+        )
+    if report.approximate_without_changes:
+        return (
+            "the alignment is approximate and listed no difference, which does not "
+            "establish that the runs agree (exit 2)."
+        )
+    return (
+        f"the content of {report.content_not_comparable_count} call(s) is held as keyed "
+        "digests that cannot be compared (a digest from another installation, or no "
+        "digest) (exit 2)."
+    )
 
 
 def _asset_diff(

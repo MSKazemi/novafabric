@@ -327,9 +327,9 @@ class TestKeysetPagination:
         calls = {"n": 0}
         real = loader.load_capsule_manifest
 
-        def counting(d: Path) -> dict[str, Any]:
+        def counting(d: Path, *args: Any, **kwargs: Any) -> dict[str, Any]:
             calls["n"] += 1
-            return real(d)
+            return real(d, *args, **kwargs)
 
         monkeypatch.setattr(loader, "load_capsule_manifest", counting)
         assert client.get("/v0/capsules").status_code == 200  # cold: backfills

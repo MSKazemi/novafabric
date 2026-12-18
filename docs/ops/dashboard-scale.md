@@ -88,9 +88,40 @@ client's copy of each body):
 `churn` (no tool call has the same arguments in both runs) used to cost the square of the number
 of calls when both runs called the same tools in the same order: 5.1 s at 10,000, 19 s at 20,000,
 97 s at 40,000 (100,000 was not run; about 10 minutes by that growth). The engine now takes the
-equal tool sequence as it is, with the same pairing. **Still quadratic:** the same case when the two
-tool sequences differ by even one call. On a shared server the comparison limits bound how large that case can
-be.
+equal tool sequence as it is, with the same pairing.
+
+**Runs that differ** *(works today)*. Exact alignment costs the square of the number of calls when a
+few tool names or requests repeat and the two sequences differ, even by one call. The alignment now
+has a fixed work limit. Under it the pairing is the same as before. Over it, a single forward pass
+pairs equal calls and looks up to 256 calls ahead to get back in step after a difference (further
+only where 16 calls in a row agree). That
+pairing is not guaranteed to be the best one, so the report is marked: `approximate_alignment` in the
+JSON and in `GET /api/diff`, and a notice in the `nova diff` output and on the Diff tab.
+
+The aligner alone, on two runs whose sequences differ by one dropped call (CPython 3.12, the same
+laptop at load 8 to 12, one measurement each; "before" at 100,000 was not run):
+
+| Calls per run | Tool calls, three names: before | after | Model calls, three repeated requests: before | after |
+|---|---|---|---|---|
+| 1,000 | 0.08 s | 0.09 s | 0.12 s | 0.09 s |
+| 10,000 | 7.0 s | 0.13 s (approximate) | 5.2 s | 0.13 s (approximate) |
+| 100,000 | about 10 minutes (extrapolated) | 1.8 s (approximate) | about 10 minutes (extrapolated) | 1.3 s (approximate) |
+
+The whole engine on the `churn-drop` shape of the script (`churn` with one tool call missing from run
+B) took 1.0 s at 10,000 calls and 13 s at 100,000, with a peak of 106 MB and 781 MB.
+
+Where the limit falls, and the slowest exact case just under it:
+
+| Two runs that differ like this | Exact up to about | Time there |
+|---|---|---|
+| three tool names, one call dropped | 6,300 calls | 2.6 s to 3.0 s |
+| one repeated name, one call dropped | 4,400 calls | 4.2 s |
+| distinct requests, 1 in 100 differ | 36,500 calls | 2.4 s |
+
+The limit counts matching steps, not time, so the same two runs are always aligned the same way.
+Comparisons over it that used to finish exactly are now approximate: 100,000 distinct model calls with
+1 in 100 differing took 42 s exactly, and take 5 to 8 s approximately. Memory grows linearly with the number
+of calls in both cases.
 
 **Server memory for one comparison, inside the shared-server default record and byte limits** (one request in its own process,
 the client keeping no body; both runs together; "emoji" means every text holds one, which makes
@@ -120,6 +151,10 @@ the generated records here hold about 22 values each, so 100,000 of them use abo
 2,400,000 default values and the rows above stay inside it only for records of that shape. Runs whose
 records hold more fields or nested arguments get 413 from the value limit first; raise
 `--max-diff-values` for them.
+
+The table is for one request. A shared server builds at most 2 comparisons at once by default
+(`--max-diff-concurrency`; a further one is a 503). Memory for two at once, about twice a row above,
+is an estimate and was not measured.
 
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
 78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it
@@ -156,6 +191,36 @@ the picker; type or paste its id.
 
 `tests/e2e/diff-scale.spec.ts` runs in the Chromium gate at 10,000 calls, with few and with every
 pair changed. It fails on mounted elements and on keyboard reach, never on timings.
+
+## Browser fixture and variants not run
+
+**Status:** experimental (the browser gate); the table of variants is current as of 2026-12-18.
+
+The browser numbers come from a synthetic, public-safe population built in
+`ui/dashboard/tests/e2e/fixtures/scale.ts` and served by Playwright route interception (no
+`nova serve`): a reported total of 100,000 runs, one capsule with 5,000 events and a lineage
+store of 10,000 nodes. The browser is the Chromium that the locked `@playwright/test` version
+installs. The measured values, and the machines and dates they were measured on, are recorded in
+`ui/dashboard/browser-budget.json`. To repeat it, from `ui/dashboard/`:
+
+```bash
+npm ci && npm run build
+npx playwright install chromium
+npm run test:browser-gates
+```
+
+A variant marked **NOT_RUN** has no result. It is not a pass.
+
+| Variant | State |
+|---|---|
+| 30 minutes of continuous scrolling, searching and rapid filter changes | **NOT_RUN**. The gate's longest repetition is twelve Runs → Registry → Runs switches (and the same for Lineage) |
+| 1,000,000 synthetic runs, server or browser | **NOT_RUN** |
+| 100,000 rows held by the Runs list | Not reachable: the list stops at 500 rows. The 100,000 is the total the mocked server reports |
+| Latency, interaction or memory against a real `nova serve` | **NOT_RUN** in the browser. `tests/live/` checks that views work, not how fast. The in-process gate above times the server alone |
+| INP, long tasks, frame rate, network bytes | **NOT_RUN** as gates. Single timed diff steps are [above](#diff-of-two-long-runs-measured-not-a-latency-gate) |
+| A lineage or topology graph of 100,000 nodes | **NOT_RUN** |
+| Budgets measured at 768 px and 1024 px | **NOT_RUN**. Those widths are checked against the 1440 px and 390 px budgets |
+| Browsers other than Chromium | **NOT_RUN** |
 
 ## What the gate does NOT cover (honest limits)
 

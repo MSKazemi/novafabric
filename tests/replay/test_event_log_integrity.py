@@ -255,6 +255,37 @@ def test_the_ledger_never_falls_behind_under_threads(tmp_path: Path) -> None:
     assert missing_events(_log(path)) == 0
 
 
+@pytest.mark.parametrize("first_line_is_lost", [False, True])
+def test_the_ledger_keeps_the_lowest_number_when_a_later_one_is_accounted_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disk: _Disk, first_line_is_lost: bool
+) -> None:
+    """Two threads: line 2 reaches the ledger before line 1 does."""
+    held, release = threading.Event(), threading.Event()
+    real = _child_observer.json.dumps
+
+    def hold_the_first(obj: Any, **kwargs: Any) -> str:
+        if isinstance(obj, dict) and obj.get("event") == "held":
+            held.set()
+            assert release.wait(30)
+        return real(obj, **kwargs)
+
+    monkeypatch.setattr(_child_observer.json, "dumps", hold_the_first)
+    path = tmp_path / "events.jsonl"
+    log = ReplayEventLog(path)
+    slow = threading.Thread(target=log.emit, args=("held",))
+    slow.start()
+    assert held.wait(30)  # it has taken number 1 and not yet written
+    log.emit("tick")
+    disk.full = first_line_is_lost
+    release.set()
+    slow.join(30)
+
+    (ledger,) = read_ledgers(path)
+    assert (ledger["first_seq"], ledger["last_seq"]) == (1, 2)
+    assert missing_events(_log(path)) == int(first_line_is_lost)
+    assert (EVENT_LOG_INCOMPLETE in _kinds(_log(path))) is first_line_is_lost
+
+
 def test_a_divergence_entry_does_not_carry_the_log_bookkeeping(tmp_path: Path) -> None:
     path = tmp_path / "events.jsonl"
     ReplayEventLog(path).emit("divergence", kind="model_queue_exhausted", message="m")

@@ -63,6 +63,8 @@ export interface DiffReport {
   run_a_id: string;
   run_b_id: string;
   summary: { changed: number; added: number; removed: number };
+  /** Streams the engine could not align exactly; absent when the alignment is exact. */
+  approximate_alignment?: string[];
   sections: {
     environment: { changes: Array<{ field: string; before: unknown; after: unknown; severity: string }> };
     model_calls: {

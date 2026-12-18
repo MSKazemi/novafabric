@@ -1,7 +1,6 @@
 /**
  * Storage & Recovery — WORM storage, collector health, and DB recovery:
  *   nova storage inspect/validate   → object-store + S3 Object Lock checks
- *   nova collector status            → spool lag / signing p99
  *   nova db upgrade                  → alembic migration
  *   nova rebuild-metadata-db         → disaster-recovery rebuild (gated)
  *   nova export-system-card          → sealed system/audit card
@@ -15,6 +14,7 @@ import ActionButton from '../../ui/ActionButton';
 import LoadError from '../../ui/LoadError';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { collectorFreshnessText } from '../../../lib/collectorFreshness';
 
 interface ChainEntry { hash: string; run_id: string; timestamp: string; size_bytes: number }
 
@@ -67,12 +67,15 @@ export default function StorageTab() {
   ];
 
   const rid = runId.trim();
+  const freshness = collector?.detected
+    ? collectorFreshnessText(collector.stale, collector.age_seconds)
+    : null;
 
   return (
     <TabShell
       title="Storage & Recovery"
       subtitle="WORM object store, collector health, and metadata-DB recovery."
-      cli={['nova storage inspect', 'nova storage validate', 'nova collector status', 'nova db upgrade', 'nova rebuild-metadata-db', 'nova export-system-card']}
+      cli={['nova storage inspect', 'nova storage validate', 'nova db upgrade', 'nova rebuild-metadata-db', 'nova export-system-card']}
       help="WORM stats and the manifest chain are read-only. Destructive recovery (rebuild-metadata-db, db upgrade) is confirmation-gated per the safe-mutations policy."
       actions={<ActionButton onClick={load} variant="ghost" size="sm">Refresh</ActionButton>}
     >
@@ -107,14 +110,20 @@ export default function StorageTab() {
       <section className="space-y-2">
         <h3 className="text-xs font-semibold text-[var(--color-text-muted)] uppercase tracking-wider">Collector</h3>
         {collectorError ? (
-          <LoadError what="collector status" error={collectorError} cli="nova collector status" />
+          <LoadError what="collector status" error={collectorError} />
         ) : !collector ? (
           <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
         ) : collector.detected ? (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {freshness && (
+              <p className="col-span-full text-xs text-[var(--color-status-pending)]">{freshness}</p>
+            )}
             <Stat label="Spool lag" value={collector.spool_lag ?? '—'} />
             <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} />
             <Stat label="Events/s" value={collector.events_per_sec ?? '—'} />
+            {collector.events_processed_total != null && (
+              <Stat label="Events processed (total)" value={collector.events_processed_total.toLocaleString()} />
+            )}
             <Stat label="Version" value={collector.collector_version ?? '—'} />
           </div>
         ) : (

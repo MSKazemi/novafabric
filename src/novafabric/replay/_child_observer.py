@@ -201,9 +201,11 @@ class EventLog:
     def _account(self, pid: int, seq: int) -> None:
         """Record *seq* as tried in this process's ledger, after its line. Never raises.
 
-        Under a lock, so two threads never write the ledger back to a lower number. A
-        forked child starts with a fresh lock: one held by another thread at the fork
-        would never be released in it."""
+        Under a lock, so two threads never write the ledger back to a narrower range. A
+        thread may get here before one that took a lower number, so the first number
+        is kept as the lowest seen, as the last is the highest. A forked child starts
+        with a fresh lock: one held by another thread at the fork would never be
+        released in it."""
         if self._lock_pid != pid:
             self._lock, self._lock_pid = threading.Lock(), pid
         with self._lock:
@@ -213,6 +215,8 @@ class EventLog:
                 if ledger is None:
                     return
                 self._ledger, self._last = ledger, seq
+            if seq < ledger[2]:
+                self._ledger = ledger = (pid, ledger[1], seq)
             self._last = max(self._last, seq)
             record = f"{pid} {self._writer} {ledger[2]:020d} {self._last:020d}\n".encode()
             try:

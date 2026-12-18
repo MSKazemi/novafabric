@@ -430,6 +430,16 @@ optional: absent when every line parsed).
 
 Paging only changes what is sent.
 
+**Approximate alignment** *(works today)*. When the two runs are too long to align exactly,
+`GET /api/diff` answers 200 with `approximate_alignment`, a list of the affected streams
+(`model_calls`, `tool_calls`), beside `summary`, and `report.first_divergence` carries
+`"approximate_alignment": true`. Which calls are paired, and the counts, may then differ from an exact
+alignment. Every response also carries `complete`, a boolean: `has_changes: false` only means that no change
+was found, and `complete` says whether that is conclusive. It is `false` exactly when
+`nova diff --assert-no-regressions` would exit 2 because the comparison establishes no verdict. The top-level key is absent when the alignment is exact; the legacy
+`report.approximate_alignment` is then an empty list. See
+[`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b).
+
 **Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
 the two runs exceed any of these limits:
 
@@ -482,6 +492,16 @@ text: 100,000 very small records (a model call and a tool call of about 22 value
 reach the value limit before the record limit and get 413; raise `--max-diff-values` with the
 others, and size memory for it.
 
+**Comparisons at once** *(works today)*. A shared server answers at most **2** `GET /api/diff`
+requests at a time. A further one is answered **503** with `Retry-After: 5`, before either run is
+read; it is not queued, so send it again. A request counts while its comparison is being built;
+sending the response does not count. A local server has no default limit (local or shared is decided as above),
+and `nova diff` has none. Set it with `nova serve --max-diff-concurrency` or
+`NOVA_SERVE_MAX_DIFF_CONCURRENCY`, honoured on both. The memory figures above are measured for one
+comparison. For two at once, about twice that is an estimate, not a measurement; a response still
+being sent also holds memory until it is sent. The dashboard's comparison of several
+runs sends one request at a time and, on this 503, asks again after the time `Retry-After` names.
+
 Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
 ([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).
 
@@ -502,6 +522,15 @@ parameter (default `meta`):
   FTS5 operators (`OR`, `NEAR`, `-`, `:`) match literally.
 - `scope=all` — **experimental**: content hits first (with `matches`), then
   metadata hits in the existing newest-first order, deduplicated by `run_id`.
+
+Both content scopes also return `incomplete` and
+`partly_indexed: {"total", "run_ids"}` (at most 20 ids). `incomplete` is `true`
+when a run within the `since`, `until` and `status` filters is only partly in the
+index, over a [limit on one run](user-guide.md#environment-variables), with a
+record cut at the document limit or with one that could not be read: an empty
+`items` then does not mean the text is absent. A run whose `capsule.yaml` is over
+the byte limit has `status: "unreadable"` in the run lists and is reported under
+any filter.
 
 If the host SQLite lacks FTS5, content scopes return a `501` error envelope
 (`{"error": {"code": "fts5_unavailable", …}}`); `scope=meta` is unaffected.
@@ -537,7 +566,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record or byte limit ([long runs](#long-runs-paging-and-the-comparison-limits)) |
+| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above a comparison limit, 503 with `Retry-After` when the limit on comparisons at once is reached ([long runs](#long-runs-paging-and-the-comparison-limits)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |
@@ -687,7 +716,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 |---|---|---|
 | `POST` | `/api/db/upgrade` | Always **501**: migrations are not run over this API. Use `nova db upgrade` on the server host. |
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
-| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. |
+| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A metrics endpoint that answers wins over either. A value that was not reported is `null`; the metrics counter is `events_processed_total`, not a rate. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
 | `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |
@@ -794,7 +823,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/incidents` | Open a new incident (forward-only lifecycle; never deleted). Writes one dashboard audit record (`incident_open`: incident id, severity, run-id count, `current` status; never the title or classification), also for a body the handler refuses (a body FastAPI rejects before the handler, such as a non-object, writes none). |
 | `GET` | `/api/incidents/{incident_id}` | Get one incident with computed Art. 73 deadlines. |
 | `GET` | `/api/incidents/{incident_id}/export` | Export an incident as an OECD-AIM or NIS2 structured report. |
-| `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). Writes one dashboard audit record (`incident_transition`: incident id, target status, `prior` → `current` status), also for a transition the handler refuses. Body: `to_status`, and optionally `from_status`, the status the caller saw: the change is then refused if the incident has moved. A refusal answers 4xx and writes nothing: **409** for a stale or disallowed move, **404** for an unknown incident, **422** for an unknown status value, **403** for a credential without the `operate` scope. Without `from_status` only writes that collide with each other are refused. The incident's `history` entry records the `actor` (the token fingerprint the audit record carries). |
+| `POST` | `/api/incidents/{incident_id}/transition` | Advance an incident's lifecycle (open → reported → closed). Writes one dashboard audit record (`incident_transition`: incident id, target status, `prior` → `current` status), also for a transition the handler refuses. Body: `to_status`, and optionally `from_status`, the status the caller saw: the change is then refused if the incident has moved. A refusal answers 4xx and writes nothing: **409** for a stale or disallowed move, **404** for an unknown incident, **422** for an unknown status value, **403** for a credential without the `operate` scope. **Without `from_status` the call is last-write-wins:** the move is applied to whatever status the incident has now, even if it changed after the caller read it. It stays forward-only, so a move to the current status or an earlier one is refused (409), as is a write that collides with another one in progress. The incident's `history` entry records the `actor` (the token fingerprint the audit record carries). |
 
 ## ingest-capsule  (1)
 

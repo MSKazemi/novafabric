@@ -19,7 +19,7 @@ def _bench() -> ModuleType:
     return module
 
 
-@pytest.mark.parametrize("shape", ["sparse", "loop", "churn"])
+@pytest.mark.parametrize("shape", ["sparse", "loop", "churn", "churn-drop"])
 def test_each_shape_pairs_every_call_and_measures_both_requests(tmp_path: Path, shape: str) -> None:
     result = _bench().measure(tmp_path, 120, shape)
 
