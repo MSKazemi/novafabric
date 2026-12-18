@@ -1663,15 +1663,24 @@ counts are report-only, except that an unobserved child keeps the fidelity verdi
 environment was stripped was not observed and the replay reported `0` connections for it.
 
 **A model call the capture never recorded** (experimental). A `POST` sent through an `httpx`/`httpx2`
-client to a `host:port` the capsule recorded a model call to, which no seam served from the capsule
+client to a `host:port` the capsule recorded a model call to, or to a host the URL registry classifies
+as a provider the capsule recorded calls for (`api.anthropic.com` for a capsule of Anthropic calls,
+whose records name no endpoint), which no seam served from the capsule
 (for example one more request below the SDK after every recorded call was served), is counted in
 `replay_contract.model_calls_live`, so the fidelity verdict is never `faithful` and
 `--require-faithful` exits `4`. In a strict replay it is also the divergence `unrecorded_model_call`
 and the replay fails; `--permissive` counts it only. The request still runs: the check does not
-change what the workload sees. Metadata requests (Ollama `/api/tags`, `/api/show`) and methods
-other than `POST` are not counted. Not seen: a request to a host the
-capsule recorded no model call to (a non-loopback one is still `unserved_network`), and requests
-through `requests`, `urllib3`, `aiohttp` or any client that never reaches an `httpx` transport.
+change what the workload sees. Metadata requests (Ollama `/api/tags`, `/api/show`) are not counted.
+Limits:
+
+- counted: requests to a host named by a recorded call, or to a host of a provider the capsule
+  recorded;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host (its recorded calls
+  name no host; a non-loopback request is still `unserved_network`), clients that bypass `httpx`
+  (`requests`, `urllib3`, `aiohttp`), and `GET` requests;
+- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
+  reaches no transport at all.
+
 Before this, such a replay read `status: success`, `model_calls_live: 0` and `faithful`.
 
 **Per-tool overrides** (experimental, since v0.105.0, ADR-0306). A capsule's `replay.yaml`

@@ -382,7 +382,9 @@ failed with `model_calls_unconsumed`) and `--permissive` reported `model_calls_l
 
 **A model call the capture never recorded** (**experimental**). A request no seam claims
 reaches the workload's transport unchanged. When it is a `POST` to a `host:port` the
-capsule recorded a model call to (the records' `endpoint`), not a metadata request and not
+capsule recorded a model call to (the records' `endpoint`), or to a host the URL registry
+classifies as a provider the capsule recorded calls for (the Anthropic hook records no
+`endpoint`, so `api.anthropic.com` is known only this way), not a metadata request and not
 already counted above the seam, replay counts it in `model_calls_live` (named in the replay
 capsule with the surface `HTTP request to a recorded model host`), so the `live_calls` check
 fails and the verdict is never `faithful`. A strict replay also records the divergence
@@ -392,9 +394,14 @@ closes a gap where a workload made every recorded call, then one more to the sam
 through an `httpx.MockTransport` or a loopback server — no socket past loopback, outcome
 unchanged — and the replay read `success` and `faithful`. A missing call is unchanged:
 `model_calls_unconsumed`. An extra call through the SDK method was already refused
-(`model_queue_exhausted`). Not seen: a request to a host the capsule never named, and
-clients that never reach an `httpx`/`httpx2` transport (`requests`, `urllib3`, `aiohttp`,
-an in-process stand-in).
+(`model_queue_exhausted`). Limits:
+
+- counted: requests to a host named by a recorded call, or to a host of a provider the
+  capsule recorded;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host, clients that
+  bypass `httpx` (`requests`, `urllib3`, `aiohttp`), and `GET` requests;
+- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
+  reaches no transport at all.
 
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it

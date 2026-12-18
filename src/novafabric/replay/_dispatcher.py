@@ -154,6 +154,7 @@ from novafabric.replay._unrecorded_model_call import (
     UNRECORDED_MODEL_SURFACE,
     model_host,
     recorded_model_hosts,
+    recorded_model_systems,
     unrecorded_model_call_divergence,
 )
 from novafabric.replay._wire_serve import (
@@ -1073,6 +1074,11 @@ class MockModelDispatcher:
         self._recorded_model_hosts = recorded_model_hosts(
             model_calls if isinstance(model_calls, list) else []
         )
+        #: The providers (``gen_ai.system``) the capsule recorded calls for: a POST
+        #: the URL registry classifies as one of them counts the same way.
+        self._recorded_model_systems = recorded_model_systems(
+            model_calls if isinstance(model_calls, list) else []
+        )
         #: The patched transport request methods (``HTTPTransport.handle_request``
         #: and friends): a client transport that resolves to one needs no wrapper.
         self._seam_functions: tuple[Any, ...] = ()
@@ -1371,20 +1377,29 @@ class MockModelDispatcher:
 
     def _count_unrecorded_live(self, method: str, url: str) -> None:
         """Count a POST no seam served, to a host the capsule recorded a model call
-        to, as a live model call -- one the capture never recorded
+        to or one the URL registry classifies as a provider the capsule recorded
+        calls for, as a live model call -- one the capture never recorded
         (``_unrecorded_model_call``). Under the strict policy it is also the
         divergence ``unrecorded_model_call``; the request still runs, so the check
         never changes the workload. A metadata request is not counted, nor one
         already counted above this seam. Never raises."""
-        if not self._recorded_model_hosts or is_handled_upstream():
+        if not (self._recorded_model_hosts or self._recorded_model_systems) or (
+            is_handled_upstream()
+        ):
             return
         try:
             if method.upper() != "POST":
                 return
             host = model_host(url)
-            if host is None or host not in self._recorded_model_hosts:
+            if host is None:
                 return
-            system = self._recorded_model_hosts[host]
+            system = self._recorded_model_hosts.get(host)
+            if system is None:
+                if self._registry is None:
+                    return
+                system = str(self._registry.gen_ai_system(url))
+                if system not in self._recorded_model_systems:
+                    return
             if is_metadata_call({"gen_ai.system": system, "endpoint": url}):
                 return
         except Exception:  # noqa: BLE001 -- an unclassifiable request is not counted

@@ -10,10 +10,12 @@ outcome reproduced, ``model_calls_live: 0`` and the verdict ``faithful``.
 
 The rule, at the ``httpx`` / ``httpx2`` transport seams:
 
-* a ``POST`` to a ``host:port`` the capsule recorded a model call to (its
-  ``endpoint``), that no seam served and that was not already counted above the seam
-  (``handled_upstream``), is counted as a live model call (``model_calls_live``,
-  event ``model_live`` with ``unrecorded: true``), whatever the policy;
+* a ``POST`` that no seam served and that was not already counted above the seam
+  (``handled_upstream``) is counted as a live model call (``model_calls_live``, event
+  ``model_live`` with ``unrecorded: true``), whatever the policy, when it goes to a
+  ``host:port`` the capsule recorded a model call to (its ``endpoint``), or when the URL
+  registry classifies it as a ``gen_ai.system`` the capsule recorded calls for (the
+  Anthropic hook records no ``endpoint``, so its host is known only this way);
 * under the strict policy (``fail``, the default) it is also the divergence
   :data:`UNRECORDED_MODEL_CALL`, so the replay fails; the request still runs, as an
   ``unserved_network`` attempt does, so the workload is not changed by the check;
@@ -21,10 +23,13 @@ The rule, at the ``httpx`` / ``httpx2`` transport seams:
 * a metadata request (Ollama ``/api/tags`` and friends, the Bedrock control plane) runs
   no model and is not counted; neither is any method but ``POST``.
 
-Limits: a request to a host the capsule recorded no model call to is not a model call
-here (``unserved_network`` still sees it when it opens a non-loopback socket); a call
-through ``requests`` / ``urllib3`` / ``aiohttp`` or a pure-Python stand-in that never
-reaches an ``httpx`` transport is not seen. Pure functions; no import-time IO.
+Limits: a request to a host neither the capsule nor the registry ties to a recorded
+provider (an Anthropic client with a custom ``base_url``, say) is not a model call here
+(``unserved_network`` still sees it when it opens a non-loopback socket). A call through
+``requests`` / ``urllib3`` / ``aiohttp`` that never reaches an ``httpx`` transport is not
+seen, nor is a request made straight into an SDK below the method replay replaced (an
+in-process stand-in), which reaches no transport at all. Pure functions; no import-time
+IO.
 """
 
 from __future__ import annotations
@@ -38,6 +43,7 @@ __all__ = [
     "UNRECORDED_MODEL_SURFACE",
     "model_host",
     "recorded_model_hosts",
+    "recorded_model_systems",
     "unrecorded_model_call_divergence",
 ]
 
@@ -84,6 +90,18 @@ def recorded_model_hosts(records: Iterable[Any]) -> dict[str, str]:
     return hosts
 
 
+def recorded_model_systems(records: Iterable[Any]) -> frozenset[str]:
+    """The ``gen_ai.system`` of every recorded model call, ``unknown`` left out."""
+    return frozenset(
+        system
+        for record in records
+        if isinstance(record, dict)
+        and isinstance(system := record.get("gen_ai.system"), str)
+        and system
+        and system != "unknown"
+    )
+
+
 def unrecorded_model_call_divergence(
     *, divergence_policy: str, host: str, method: str
 ) -> dict[str, Any] | None:
@@ -94,9 +112,9 @@ def unrecorded_model_call_divergence(
     return {
         "kind": UNRECORDED_MODEL_CALL,
         "message": (
-            f"a {method.upper()} request to {host}, a host the capsule recorded model "
-            "calls to, was not served from the capsule and ran live: the recording "
-            "holds no call it could be"
+            f"a {method.upper()} request to {host}, a model host of a provider the "
+            "capsule recorded calls to, was not served from the capsule and ran live: "
+            "the recording holds no call it could be"
         ),
         "host": host,
     }

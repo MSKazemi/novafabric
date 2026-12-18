@@ -12,6 +12,11 @@ the replay's file observer never sees it (it is the test's instrument, not an ef
 the workload). The served SDK calls never reach the transport, so the log holds one line
 per request that did.
 
+The Anthropic section repeats the extra request for Messages served through the stand-in
+``anthropic`` package (the real SDK is not a test dependency): once through an ``httpx``
+client to the provider's host, and once straight into the stand-in below the replaced
+``Messages.create``, where no transport exists for replay to observe.
+
 Unit tests at the end pin the rule's edges on ``MockModelDispatcher`` directly.
 """
 
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -27,7 +33,7 @@ from typing import Any
 
 import pytest
 import yaml
-from _mocked_replay_agent import openai_body
+from _mocked_replay_agent import openai_body, write_fake_anthropic
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -43,6 +49,7 @@ from novafabric.replay._unrecorded_model_call import (  # noqa: E402
     UNRECORDED_MODEL_SURFACE,
     model_host,
     recorded_model_hosts,
+    recorded_model_systems,
     unrecorded_model_call_divergence,
 )
 
@@ -357,6 +364,23 @@ def test_a_capsule_whose_records_name_no_endpoint_counts_nothing(tmp_path: Path)
     assert _events(log, "model_live") == []
 
 
+def test_a_registry_host_of_a_recorded_provider_is_counted_without_an_endpoint(
+    tmp_path: Path,
+) -> None:
+    """The Anthropic hook records no endpoint; the URL registry names the provider's host."""
+    log = tmp_path / "events.jsonl"
+    records = [_openai_record(endpoint="", system="anthropic")]
+    with _installed(records, log), httpx.Client(
+        transport=httpx.MockTransport(_Seen())
+    ) as client:
+        client.post("https://api.anthropic.com/v1/messages", json={})
+        # a registry host of a provider the capsule recorded no call for: not this rule's
+        client.post("https://api.openai.com/v1/chat/completions", json={})
+    (live,) = _events(log, "model_live")
+    assert live["system"] == "anthropic" and live["host"] == "api.anthropic.com:443"
+    assert len(_events(log, "divergence")) == 1
+
+
 @pytest.mark.parametrize(
     ("url", "host"),
     [
@@ -388,6 +412,17 @@ def test_recorded_model_hosts_keeps_the_first_system_per_host() -> None:
     }
 
 
+def test_recorded_model_systems_leaves_out_unknown_and_non_records() -> None:
+    records = [
+        _openai_record(system="anthropic"),
+        _openai_record(system="unknown"),
+        {"gen_ai.system": ""},
+        {"endpoint": ENDPOINT},
+        "not a record",
+    ]
+    assert recorded_model_systems(records) == frozenset({"anthropic"})
+
+
 def test_the_divergence_exists_only_under_the_strict_policy() -> None:
     assert unrecorded_model_call_divergence(
         divergence_policy="warn", host="h:1", method="post"
@@ -398,3 +433,181 @@ def test_the_divergence_exists_only_under_the_strict_policy() -> None:
     assert divergence is not None
     assert divergence["kind"] == UNRECORDED_MODEL_CALL and divergence["host"] == "h:1"
     assert divergence["message"].startswith("a POST request to h:1")
+
+
+# ── Anthropic Messages (stand-in SDK) ────────────────────────────────────────
+
+#: Appended to the stand-in's ``anthropic/resources/messages.py``: the test's oracle below the
+#: capture hook and the replay dispatcher (both wrap whatever ``Messages.create`` is when they
+#: install), and ``reach_below``, a request straight into the stand-in that no replay seam sees.
+_STANDIN_ORACLE = """
+
+import ctypes as _ctypes
+
+_libc = _ctypes.CDLL(None, use_errno=True)
+_libc.fopen.restype = _ctypes.c_void_p
+_libc.fopen.argtypes = [_ctypes.c_char_p, _ctypes.c_char_p]
+_libc.fputs.argtypes = [_ctypes.c_char_p, _ctypes.c_void_p]
+_libc.fclose.argtypes = [_ctypes.c_void_p]
+
+
+def _oracle(line):
+    fh = _libc.fopen(os.fsencode(os.environ["XA_HITS"]), b"a")
+    if not fh:
+        raise OSError("cannot open the oracle log")
+    _libc.fputs((line + "\\n").encode(), fh)
+    _libc.fclose(fh)
+
+
+_create = Messages.create
+
+
+def _logged_create(self, **kwargs):
+    _oracle(f"{os.environ['XL_PHASE']} standin create {kwargs['messages'][-1]['content']}")
+    return _create(self, **kwargs)
+
+
+Messages.create = _logged_create
+
+
+def reach_below(**kwargs):
+    return _logged_create(Messages(), **kwargs)
+"""
+
+ANTHROPIC_AGENT = r'''
+import json, os
+import httpx, anthropic
+from anthropic.resources import messages as standin
+
+client = anthropic.Anthropic()
+common = {"model": "claude-x", "max_tokens": 16}
+replies = [client.messages.create(**common, messages=[{"role": "user", "content": p}])
+           for p in ("q1", "q2")]
+extra = {**common, "messages": [{"role": "user", "content": "extra"}]}
+how = os.environ.get("XA_EXTRA", "")
+if how == "httpx":
+    # One more request below the SDK, through an httpx client, to the provider's host.
+    def handler(request):
+        standin._oracle(f"{os.environ['XL_PHASE']} httpx {request.method} "
+                        f"{request.url.host}{request.url.path}")
+        return httpx.Response(200, json={"content": [{"type": "text", "text": "LIVE"}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        http.post("https://api.anthropic.com/v1/messages", json=extra)
+elif how == "standin":
+    # One more request straight into the stand-in, below the replaced Messages.create.
+    standin.reach_below(**extra)
+print("answers:", [b.text for r in replies for b in r.content])
+'''
+
+
+def _anthropic_replies(prefix: str) -> str:
+    return json.dumps([
+        {"id": f"msg_{n}", "model": "claude-x", "stop_reason": "end_turn",
+         "content": [{"type": "text", "text": f"{prefix}:{q}"}]}
+        for n, q in enumerate(("q1", "q2", "extra"))
+    ])
+
+
+@pytest.fixture
+def anthropic_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Path]:
+    fake = write_fake_anthropic(tmp_path / "fake_sdk")
+    messages = fake / "anthropic" / "resources" / "messages.py"
+    messages.write_text(messages.read_text() + _STANDIN_ORACLE)
+    agent = tmp_path / "agent.py"
+    agent.write_text(ANTHROPIC_AGENT, encoding="utf-8")
+    for var in ("FORCE_COLOR", "COLORTERM", "XA_EXTRA", "XL_PHASE", "FAKE_ANTHROPIC_CANNED"):
+        monkeypatch.delenv(var, raising=False)
+    inherited = os.environ.get("PYTHONPATH")
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join(filter(None, [str(fake), inherited])))
+    hits = tmp_path / "hits.log"
+    monkeypatch.setenv("XA_HITS", str(hits))
+    monkeypatch.chdir(tmp_path)
+    return {"agent": agent, "hits": hits, "runs": tmp_path / "runs",
+            "replays": tmp_path / "replays"}
+
+
+def _anthropic_capture(env: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("XL_PHASE", "capture")
+    monkeypatch.setenv("FAKE_ANTHROPIC_CANNED", _anthropic_replies("capture-answer"))
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(env["runs"]), sys.executable, str(env["agent"])]
+    )
+    capsules = [p for p in env["runs"].iterdir() if (p / "capsule.yaml").exists()]
+    assert len(capsules) == 1, result.output
+    assert _hits(env) == ["capture standin create q1", "capture standin create q2"]
+    env["hits"].unlink()
+    records = [
+        json.loads(line)
+        for line in (capsules[0] / "model-calls.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert [r.get("gen_ai.system") for r in records] == ["anthropic", "anthropic"]
+    # The Anthropic hook records no endpoint: the capsule names no host for these calls.
+    assert {model_host(r.get("endpoint")) for r in records} == {None}
+    # At replay the stand-in answers a canary: a reply that reached it would show.
+    monkeypatch.setenv("FAKE_ANTHROPIC_CANNED", _anthropic_replies("LIVE"))
+    return capsules[0]
+
+
+def test_the_anthropic_capsule_without_the_extra_request_is_faithful(
+    anthropic_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _anthropic_capture(anthropic_env, monkeypatch)
+    result, doc = _replay(anthropic_env, monkeypatch, capsule, "replay", "--require-faithful")
+    assert _hits(anthropic_env) == []  # both replies served from the capsule
+    assert result.exit_code == 0, (result.output, doc)
+    assert doc["fidelity"]["verdict"] == "faithful", doc["fidelity"]
+    assert doc["model_calls_mocked"] == 2
+    assert doc["replay_contract"]["model_calls_live"] == 0
+
+
+def test_an_extra_anthropic_request_below_the_sdk_over_httpx_is_not_faithful(
+    anthropic_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The capsule names no Anthropic host, so the URL registry names it: a POST the
+    registry classifies as ``anthropic``, in a capsule that recorded ``anthropic`` calls."""
+    capsule = _anthropic_capture(anthropic_env, monkeypatch)
+    monkeypatch.setenv("XA_EXTRA", "httpx")
+    result, doc = _replay(
+        anthropic_env, monkeypatch, capsule, "replay-httpx", "--require-faithful"
+    )
+    assert _hits(anthropic_env) == ["replay-httpx httpx POST api.anthropic.com/v1/messages"]
+    assert doc["model_calls_mocked"] == 2
+    contract = doc["replay_contract"]
+    assert contract["model_calls_unconsumed"] == 0
+    assert contract["model_calls_live"] == 1
+    assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
+    assert doc["status"] == "failure"
+    assert doc["fidelity"]["verdict"] != "faithful"
+    assert result.exit_code == 4, result.output
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason=(
+        "known limitation: a request made straight into the SDK below the replaced "
+        "Messages.create, that reaches no httpx transport, urllib3 pool or socket, is not "
+        "observed by replay"
+    ),
+)
+def test_an_extra_anthropic_request_straight_into_the_standin_is_not_faithful(
+    anthropic_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fidelity S16 path: both replies served, one more request goes below the replaced
+    ``Messages.create`` into the stand-in, which answers in-process. The oracle sees it; the
+    engine has no seam there. The precondition failures below are not ``AssertionError``,
+    so a broken set-up fails this test instead of passing as the expected failure."""
+    capsule = _anthropic_capture(anthropic_env, monkeypatch)
+    monkeypatch.setenv("XA_EXTRA", "standin")
+    result, doc = _replay(
+        anthropic_env, monkeypatch, capsule, "replay-standin", "--require-faithful"
+    )
+    if _hits(anthropic_env) != ["replay-standin standin create extra"]:
+        raise RuntimeError(f"the extra request did not run as set up: {_hits(anthropic_env)}")
+    if doc["model_calls_mocked"] != 2 or doc["replay_contract"]["model_calls_unconsumed"]:
+        raise RuntimeError(f"the recorded replies were not both served: {doc}")
+    assert doc["replay_contract"]["model_calls_live"] == 1
+    assert doc["fidelity"]["verdict"] != "faithful"
+    assert result.exit_code == 4, result.output
