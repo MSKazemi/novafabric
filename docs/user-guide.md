@@ -340,9 +340,10 @@ timestamp the ingest time is only the importing machine's clock.
   So the capsule does not show that an exporter had truncated the content. Content
   attributes on a tool or agent span are not stored in either mode; their keys are listed
   in `result.dropped_keys`.
-- Any way to detect a missing or repeated span: with no span ids stored, a span sent
-  twice becomes two calls (and its tokens count twice), and a span the exporter left
-  out leaves no trace. Compare against the exporter's own count if that matters.
+- Which span is missing or repeated: span ids are not stored. A span sent twice
+  becomes two calls (and its tokens count twice). A span the exporter left out is
+  noticed only if something else in the export points at it (see the table below).
+  Compare against the exporter's own count if that matters.
 - Any check of value types: a wrong-typed attribute (say, a text token count) is
   stored as sent, and `nova validate` accepts the capsule. Calls stay in the order
   sent.
@@ -403,15 +404,22 @@ complete. A span with no end time gets no `finished_at` and no `duration_ms`.
 **Estimated:** nothing. Ingest computes no estimate; a cost figure derived later is not part
 of what the export reported.
 
-**Missing, repeated and malformed spans (experimental).**
+**Failed, missing, repeated and malformed spans (experimental).** The run is `success` only
+when nothing below applies. Otherwise it is `partial` and `metadata.otlp.status_reasons`
+lists the codes, comma separated; the codes hold no value from the export.
 
 | In the export | In the capsule |
 |---|---|
-| A span is missing | Its call is absent. Nothing reports the gap |
-| Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered; `metadata.otlp.status_reasons` says `span_error` |
-| A span with no end time | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. The run is `partial` (`span_end_missing`) |
+| Any span, recorded or not, with status `ERROR` or an `error.type` attribute | A recorded call is `error`. Run: `span_error`. The run is `partial`, not `failed`, because the export does not say whether the agent recovered |
+| A span with no usable end time, an end before its start, or a status code OTLP does not define | A model call is `partial`, a tool call `error` (its schema has no `partial`), both with `error.type: OTLPOutcomeUnknown`. Run: `span_end_missing`, `span_end_before_start`, `span_status_unrecognised` |
+| A span names a parent that is not in the export (unless its `flags` say the parent is remote) | Run: `parent_span_missing`. A run split across several exports gives this |
+| A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
+| More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
+| The same span id twice | Both calls are recorded; nothing is removed. Run: `duplicate_span_id` |
+| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | Still **one** capsule holding all of them. Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
-| The same span twice | Two calls. Span ids are not stored, so nothing is deduplicated |
+| A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
+| An OpenInference `GUARDRAIL` span | Counted as not ingested; no model call is recorded for it |
 | Spans out of order | The same calls, written in export order |
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
 | `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |

@@ -90,12 +90,13 @@ def test_a_secret_in_an_attribute_is_redacted(tmp_path: Path) -> None:
             assert secret.encode() not in path.read_bytes(), path.name
 
 
-def test_limit_a_missing_span_is_not_noticed(tmp_path: Path) -> None:
+def test_a_missing_span_that_others_name_as_parent_is_noticed(tmp_path: Path) -> None:
     export = _export()
     del _spans(export)[2]  # the tool call; its child span still names it as parent
     capsule, manifest = _capsule(export, tmp_path)
     assert manifest["tool_call_count"] == 0
-    assert manifest["status"] == "success"  # the only failed step is the one lost
+    assert manifest["status"] == "partial"  # the only failed step is the one lost
+    assert manifest["metadata"]["otlp.status_reasons"] == "parent_span_missing"
     assert CliRunner().invoke(app, ["validate", str(capsule)]).exit_code == 0
 
 

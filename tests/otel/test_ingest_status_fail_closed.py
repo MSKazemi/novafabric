@@ -1,7 +1,14 @@
-"""OTLP ingest never records ``success`` for a failed or unfinished span."""
+"""OTLP ingest never records ``success`` for a failed or unknown outcome.
+
+The run status is ``success`` only when nothing in the export failed and nothing
+in it shows that an outcome is unknown. Otherwise it is ``partial`` and
+``metadata.otlp.status_reasons`` names fixed reason codes (never content).
+"""
 
 from __future__ import annotations
 
+import copy
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,13 +17,17 @@ import yaml
 
 from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule_finalized
 
+TRACE = "a" * 32
 ROOT = "1" * 16
+CHAT = "2" * 16
+TOOL = "3" * 16
+OTHER = "4" * 16
 
 
 def span(span_id: str, attrs: dict[str, Any], **extra: Any) -> dict[str, Any]:
     out: dict[str, Any] = {
         "name": "s",
-        "traceId": "a" * 32,
+        "traceId": TRACE,
         "spanId": span_id,
         "parentSpanId": ROOT,
         "startTimeUnixNano": "1000000000",
@@ -33,16 +44,27 @@ def agent(**extra: Any) -> dict[str, Any]:
     return span(ROOT, {"gen_ai.operation.name": "invoke_agent"}, **extra)
 
 
-def chat(**extra: Any) -> dict[str, Any]:
-    return span("2" * 16, {"gen_ai.request.model": "m"}, **extra)
+def chat(*requested: dict[str, Any], **extra: Any) -> dict[str, Any]:
+    attrs: dict[str, Any] = {"gen_ai.request.model": "m"}
+    if requested:
+        parts = [{"type": "tool_call", **call} for call in requested]
+        attrs["gen_ai.output.messages"] = json.dumps([{"role": "assistant", "parts": parts}])
+    return span(CHAT, attrs, **extra)
 
 
-def tool(**extra: Any) -> dict[str, Any]:
-    return span("3" * 16, {"gen_ai.tool.name": "lookup"}, **extra)
+def tool(span_id: str = TOOL, call_id: str | None = "c1", **extra: Any) -> dict[str, Any]:
+    attrs: dict[str, Any] = {"gen_ai.tool.name": "lookup"}
+    if call_id is not None:
+        attrs["gen_ai.tool.call.id"] = call_id
+    return span(span_id, attrs, **extra)
 
 
 def export(*spans: dict[str, Any]) -> dict[str, Any]:
     return {"resourceSpans": [{"scopeSpans": [{"spans": list(spans)}]}]}
+
+
+def clean() -> list[dict[str, Any]]:
+    return [agent(), chat({"id": "c1", "name": "lookup"}), tool()]
 
 
 def manifest_of(payload: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
@@ -51,11 +73,12 @@ def manifest_of(payload: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
     return loaded
 
 
-def test_spans_that_finished_without_an_error_are_success(tmp_path: Path) -> None:
-    payload = export(agent(), chat(status={"code": 1}), tool())
-    result = ingest_otlp_json(payload)
-    assert [r["status"] for r in result.model_calls + result.tool_calls] == ["success"] * 2
-    manifest = manifest_of(payload, tmp_path)
+def reasons(manifest: dict[str, Any]) -> list[str]:
+    return str(manifest["metadata"].get("otlp.status_reasons", "")).split(",")
+
+
+def test_a_clean_export_is_success_and_names_no_reason(tmp_path: Path) -> None:
+    manifest = manifest_of(export(*clean()), tmp_path)
     assert manifest["status"] == "success"
     assert "otlp.status_reasons" not in manifest["metadata"]
 
@@ -64,23 +87,23 @@ def test_spans_that_finished_without_an_error_are_success(tmp_path: Path) -> Non
     "failed",
     [
         pytest.param(agent(status={"code": 2}), id="agent-span"),
-        pytest.param(span("4" * 16, {"http.method": "GET"}, status={"code": 2}), id="unmapped"),
+        pytest.param(span(OTHER, {"http.method": "GET"}, status={"code": 2}), id="unmapped"),
         pytest.param(
-            span("4" * 16, {"gen_ai.future": "x"}, status={"code": "STATUS_CODE_ERROR"}),
+            span(OTHER, {"gen_ai.future": "x"}, status={"code": "STATUS_CODE_ERROR"}),
             id="unclassified",
         ),
         pytest.param(
-            span("4" * 16, {"http.method": "GET", "error.type": "Timeout"}), id="error-type"
+            span(OTHER, {"http.method": "GET", "error.type": "Timeout"}), id="error-type"
         ),
     ],
 )
 def test_a_failure_on_any_span_keeps_the_run_from_success(
     failed: dict[str, Any], tmp_path: Path
 ) -> None:
-    others = [s for s in (agent(), tool()) if s["spanId"] != failed["spanId"]]
-    manifest = manifest_of(export(*others, failed), tmp_path)
+    spans = [s for s in clean() if s["spanId"] != failed["spanId"]] + [failed]
+    manifest = manifest_of(export(*spans), tmp_path)
     assert manifest["status"] == "partial"
-    assert manifest["metadata"]["otlp.status_reasons"] == "span_error"
+    assert "span_error" in reasons(manifest)
 
 
 def test_error_type_alone_marks_the_call_as_error() -> None:
@@ -90,19 +113,154 @@ def test_error_type_alone_marks_the_call_as_error() -> None:
     assert record["status"] == "error"
 
 
-@pytest.mark.parametrize("end", [None, "0", "soon", "9" * 25])
-def test_a_span_without_an_end_time_is_not_success(end: str | None, tmp_path: Path) -> None:
-    payload = export(agent(), chat(endTimeUnixNano=end), tool(endTimeUnixNano=end))
-    result = ingest_otlp_json(payload)
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        ({"endTimeUnixNano": None}, "span_end_missing"),
+        ({"endTimeUnixNano": "0"}, "span_end_missing"),
+        ({"endTimeUnixNano": "soon"}, "span_end_missing"),
+        ({"endTimeUnixNano": "9" * 25}, "span_end_missing"),
+        ({"endTimeUnixNano": "1"}, "span_end_before_start"),
+        ({"status": {"code": 7}}, "span_status_unrecognised"),
+        ({"status": {"code": "STATUS_CODE_LATER"}}, "span_status_unrecognised"),
+        ({"status": "failed"}, "span_status_unrecognised"),
+    ],
+)
+def test_an_unknown_outcome_is_not_success(
+    change: dict[str, Any], reason: str, tmp_path: Path
+) -> None:
+    spans = [agent(), {**chat(), **change}, {**tool(), **change}]
+    result = ingest_otlp_json(export(*spans))
     (call,) = result.model_calls
     (record,) = result.tool_calls
-    assert (call["status"], record["status"]) == ("partial", "error")
+    assert call["status"] == "partial"
+    assert record["status"] == "error"
     assert call["error"]["type"] == record["error"]["type"] == "OTLPOutcomeUnknown"
+    manifest = manifest_of(export(*spans), tmp_path)
+    assert manifest["status"] == "partial"
+    assert reason in reasons(manifest)
+
+
+@pytest.mark.parametrize("code", [0, 1, "STATUS_CODE_UNSET", "STATUS_CODE_OK"])
+def test_the_defined_non_error_status_codes_are_success(code: Any) -> None:
+    (record,) = ingest_otlp_json(export(tool(status={"code": code}))).tool_calls
+    assert record["status"] == "success"
+
+
+def test_limit_a_dropped_span_that_nothing_points_at_is_not_noticed(tmp_path: Path) -> None:
+    manifest = manifest_of(export(agent(), chat()), tmp_path)  # a tool span never arrived
+    assert manifest["status"] == "success"
+
+
+def test_a_missing_parent_span_is_not_success(tmp_path: Path) -> None:
+    manifest = manifest_of(export(*clean()[1:]), tmp_path)
+    assert manifest["status"] == "partial"
+    assert reasons(manifest) == ["parent_span_missing"]
+
+
+def test_a_remote_parent_is_expected_to_be_absent(tmp_path: Path) -> None:
+    root = span(OTHER, {"gen_ai.request.model": "m"}, parentSpanId="9" * 16, flags=0x301)
+    assert manifest_of(export(root), tmp_path)["status"] == "success"
+
+
+@pytest.mark.parametrize(
+    "spans",
+    [
+        pytest.param([agent(), chat({"id": "c1", "name": "lookup"})], id="no-tool-span"),
+        pytest.param(
+            [agent(), chat({"id": "c1", "name": "lookup"}), tool(call_id="c2")],
+            id="other-call-id",
+        ),
+        pytest.param(
+            [agent(), chat({"name": "lookup"}, {"name": "lookup"}), tool(call_id=None)],
+            id="no-ids-too-few",
+        ),
+        pytest.param([agent(), chat({}), tool()], id="nameless-request"),
+    ],
+)
+def test_a_requested_tool_call_without_an_outcome_is_not_success(
+    spans: list[dict[str, Any]], tmp_path: Path
+) -> None:
+    manifest = manifest_of(export(*spans), tmp_path)
+    assert manifest["status"] == "partial"
+    assert reasons(manifest) == ["tool_outcome_missing"]
+
+
+def test_a_request_without_an_id_is_matched_by_tool_name(tmp_path: Path) -> None:
+    spans = [agent(), chat({"name": "lookup"}), tool(call_id=None)]
+    assert manifest_of(export(*spans), tmp_path)["status"] == "success"
+
+
+@pytest.mark.parametrize(
+    "attrs",
+    [
+        pytest.param(
+            {"gen_ai.response.choices": [{"message": {"tool_calls": [{"id": "c9"}]}}]},
+            id="choices",
+        ),
+        pytest.param(
+            {
+                "openinference.span.kind": "LLM",
+                "llm.output_messages.0.message.tool_calls.0.tool_call.id": "c9",
+            },
+            id="openinference-flattened",
+        ),
+    ],
+)
+def test_requested_tool_calls_are_read_in_other_shapes(
+    attrs: dict[str, Any], tmp_path: Path
+) -> None:
+    attrs = {"gen_ai.request.model": "m", **attrs}
+    manifest = manifest_of(export(agent(), span(CHAT, attrs)), tmp_path)
+    assert reasons(manifest) == ["tool_outcome_missing"]
+
+
+def test_a_repeated_span_is_not_success(tmp_path: Path) -> None:
+    manifest = manifest_of(export(*clean(), tool()), tmp_path)
+    assert manifest["status"] == "partial"
+    assert reasons(manifest) == ["duplicate_span_id"]
+    assert manifest["tool_call_count"] == 2  # both kept; nothing is overwritten
+
+
+def test_two_traces_with_the_same_call_id_are_not_one_clean_run(tmp_path: Path) -> None:
+    other = [copy.deepcopy(s) for s in clean()]
+    for item in other:
+        item["traceId"] = "b" * 32
+    payload = {
+        "resourceSpans": [
+            {"scopeSpans": [{"spans": clean()}]},
+            {"scopeSpans": [{"spans": other}]},
+        ]
+    }
     manifest = manifest_of(payload, tmp_path)
     assert manifest["status"] == "partial"
-    assert manifest["metadata"]["otlp.status_reasons"] == "span_end_missing"
+    assert reasons(manifest) == ["multiple_traces"]
+    assert manifest["tool_call_count"] == 2
 
 
-def test_an_unfinished_agent_span_keeps_the_run_from_success(tmp_path: Path) -> None:
-    manifest = manifest_of(export(agent(endTimeUnixNano=None), tool()), tmp_path)
-    assert manifest["status"] == "partial"
+@pytest.mark.parametrize("key", ["gen_ai.conversation.id", "session.id"])
+def test_two_sessions_are_not_one_clean_run(key: str, tmp_path: Path) -> None:
+    spans = clean()
+    spans[1]["attributes"][key] = "one"
+    spans[2]["attributes"][key] = "two"
+    manifest = manifest_of(export(*spans), tmp_path)
+    assert reasons(manifest) == ["multiple_sessions"]
+
+
+def test_reasons_and_root_span_hold_no_content(tmp_path: Path) -> None:
+    spans = [agent(), chat({"id": "CANARY-ID", "name": "CANARY-TOOL"})]
+    capsule, _ = write_ingest_capsule_finalized(ingest_otlp_json(export(*spans)), tmp_path)
+    manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
+    assert manifest["metadata"]["otlp.status_reasons"] == "tool_outcome_missing"
+    root = json.loads((capsule / "trace.jsonl").read_text())
+    assert root["status"] == "error"
+
+
+def test_a_guardrail_span_is_not_recorded_as_a_model_call() -> None:
+    guard = span(
+        OTHER,
+        {"openinference.span.kind": "GUARDRAIL", "input.value": "x", "llm.model_name": "g"},
+    )
+    result = ingest_otlp_json(export(agent(), guard))
+    assert result.model_calls == []
+    assert result.unclassified_spans == 1

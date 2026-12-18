@@ -27,6 +27,7 @@ from novafabric.otel.genai_ingest import (
     ingest_otlp_json,
     write_ingest_capsule_finalized,
 )
+from novafabric.trust.novaseal.local_identity import init_local_identity
 
 FIXTURES = Path(__file__).parents[1] / "fixtures" / "otlp"
 # The last two are real producer output; see test_nemo_relay_interop.py.
@@ -80,8 +81,19 @@ def _ingest(name: str, tmp_path: Path) -> tuple[Path, GenAIIngestResult]:
     return capsule, result
 
 
+@pytest.fixture()
+def pinned_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Sign with a ``nova seal init`` identity; return the CA the verifier pins."""
+    paths = init_local_identity(tmp_path / "signer-home").paths
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(paths.config))
+    return paths.ca_cert
+
+
 def _verify_offline(
-    capsule: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    capsule: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *options: str,
 ) -> tuple[int, dict[str, Any]]:
     """``nova verify`` as a third party: no seal config, no log, no network."""
 
@@ -91,7 +103,7 @@ def _verify_offline(
     monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG", raising=False)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "auditor-home"))
     monkeypatch.setattr(socket.socket, "connect", _no_network)
-    outcome = CliRunner().invoke(app, ["verify", "--json", str(capsule)])
+    outcome = CliRunner().invoke(app, ["verify", "--json", *options, str(capsule)])
     assert outcome.exception is None or isinstance(outcome.exception, SystemExit)
     return outcome.exit_code, json.loads(outcome.stdout)
 
@@ -141,6 +153,49 @@ def test_tampered_ingest_capsule_fails(
     assert code == 1
     assert report["valid"] is False
     assert report["capsule_binding_ok"] is False
+
+
+def test_verification_against_a_pinned_root_accepts_its_signer(
+    tmp_path: Path, pinned_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, _ = _ingest("genai-traces-valid.json", tmp_path)
+
+    code, report = _verify_offline(
+        capsule, tmp_path, monkeypatch, "--ca-bundle", str(pinned_root)
+    )
+
+    assert code == 0, report
+    assert report["identity_trust"] == "local-ca-pinned"
+
+
+def test_a_pinned_root_rejects_a_tampered_capsule(
+    tmp_path: Path, pinned_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, _ = _ingest("genai-traces-valid.json", tmp_path)
+    path = capsule / "tool-calls.jsonl"
+    path.write_text(path.read_text().replace('"tool_name":"', '"tool_name":"x', 1))
+
+    code, report = _verify_offline(
+        capsule, tmp_path, monkeypatch, "--ca-bundle", str(pinned_root)
+    )
+
+    assert code == 1
+    assert report["valid"] is False
+
+
+def test_a_pinned_root_rejects_a_capsule_sealed_by_another_signer(
+    tmp_path: Path, seal_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Re-sealing with one's own key passes an unpinned check only."""
+    capsule, _ = _ingest("genai-traces-valid.json", tmp_path)
+    other_ca = init_local_identity(tmp_path / "other-home").paths.ca_cert
+
+    code, report = _verify_offline(
+        capsule, tmp_path, monkeypatch, "--ca-bundle", str(other_ca)
+    )
+
+    assert code == 1
+    assert report["valid"] is False
 
 
 def test_rewriting_a_failed_relay_tool_as_success_fails_verification(
