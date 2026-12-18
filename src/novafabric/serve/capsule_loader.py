@@ -16,6 +16,7 @@ import logging
 import os
 import stat
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -101,10 +102,17 @@ class ManifestFormatError(yaml.YAMLError, ValueError):
     """
 
 
-def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
+#: Reads the named manifest file of a capsule, raising what ``read_capsule_file`` does.
+ManifestReader = Callable[[Path, str], bytes]
+
+
+def load_capsule_manifest(
+    capsule_dir: Path, read: ManifestReader | None = None
+) -> dict[str, Any]:
     """Parse capsule.yaml and return its dict.
 
-    An empty manifest is ``{}``.
+    An empty manifest is ``{}``. *read* replaces the plain file read, for a caller
+    that bounds it.
 
     Raises:
         FileNotFoundError: missing, or not a regular file (a link is never followed).
@@ -112,7 +120,10 @@ def load_capsule_manifest(capsule_dir: Path) -> dict[str, Any]:
             UTF-8, nests too deeply, or is valid YAML but not a mapping.
     """
     try:
-        raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+        if read is None:
+            raw = read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+        else:
+            raw = read(capsule_dir, "capsule.yaml")
     except CapsuleEntryError as exc:
         # A linked or special manifest is unreadable, never followed.
         raise FileNotFoundError(
@@ -376,9 +387,11 @@ def _list_dir_files(capsule_dir: Path, subdir: str) -> list[dict[str, Any]]:
     return sorted(files, key=lambda x: x["name"])
 
 
-def load_full_capsule(capsule_dir: Path) -> dict[str, Any]:
+def load_full_capsule(
+    capsule_dir: Path, read_manifest: ManifestReader | None = None
+) -> dict[str, Any]:
     """Manifest + every parsed sub-file. Used by /api/runs/{run_id}."""
-    manifest = load_capsule_manifest(capsule_dir)
+    manifest = load_capsule_manifest(capsule_dir, read_manifest)
     # ADR-0305: ``model_calls`` holds one record per logical call; the wire
     # hook's transport records (HTTP attempts under an SDK call) are kept,
     # additively, under ``transport_model_calls``.

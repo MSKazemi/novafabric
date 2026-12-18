@@ -91,6 +91,11 @@ from novafabric.serve.capsule_loader import (
 from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
+from novafabric.serve.diff_limits import max_diff_depth as resolve_max_diff_depth
+from novafabric.serve.diff_limits import (
+    max_diff_manifest_bytes as resolve_max_diff_manifest_bytes,
+)
+from novafabric.serve.diff_limits import max_diff_values as resolve_max_diff_values
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
@@ -883,6 +888,9 @@ def create_app(
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
     loopback_bind: bool = False,
+    max_diff_values: int | None = None,
+    max_diff_depth: int | None = None,
+    max_diff_manifest_bytes: int | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1155,6 +1163,9 @@ def create_app(
     diff_configured = (
         resolve_max_diff_calls(max_diff_calls, shared=False),
         resolve_max_diff_bytes(max_diff_bytes, shared=False),
+        resolve_max_diff_values(max_diff_values, shared=False),
+        resolve_max_diff_depth(max_diff_depth, shared=False),
+        resolve_max_diff_manifest_bytes(max_diff_manifest_bytes, shared=False),
     )
     diff_shared = is_shared_server(loopback_bind=loopback_bind)
 
@@ -2238,6 +2249,7 @@ def create_app(
         response_model=dict[str, Any],
     )
     async def get_run(
+        request: Request,
         run_id: str,
         limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
         offset: int = Query(0, ge=0),
@@ -2252,7 +2264,25 @@ def create_app(
                 if degraded is not None:
                     return degraded
             raise
-        detail = load_full_capsule(cdir)
+        # The manifest is held to what a comparison holds it to (ADR-0339).
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        # Imported whether or not a limit applies: the except clause below names it.
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+            manifest_reader,
+        )
+
+        read_manifest = None
+        if bounds is not None:
+            read_manifest = manifest_reader(ReadLimits(*bounds))
+        try:
+            detail = load_full_capsule(cdir, read_manifest)
+        except ComparisonTooLargeError as exc:
+            message = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_id, file=exc.file
+            )
+            raise HTTPException(status_code=413, detail=message) from exc
         # Opt-in: without the parameters the response is the whole capsule.
         if limit is not None or offset:
             detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
@@ -3523,7 +3553,9 @@ def create_app(
                 await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
             report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
         except ComparisonTooLargeError as exc:
-            detail = too_large_detail(exc.measure, exc.limit, exc.found, run_a, run_b)
+            detail = too_large_detail(
+                exc.measure, exc.limit, exc.found, run_a, run_b, exc.file
+            )
             raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server

@@ -174,6 +174,36 @@ def serve_cmd(
             "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
         ),
     ] = None,
+    max_diff_values: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-values",
+            min=1,
+            help="Most values GET /api/diff parses for one comparison (in JSON each { or [ "
+            "counts two and each , or : one; each YAML value counts eight); more is a 413. "
+            "Default (or NOVA_SERVE_MAX_DIFF_VALUES): none on a loopback bind, 2400000 on "
+            "a shared server. `nova diff` has no limit.",
+        ),
+    ] = None,
+    max_diff_depth: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-depth",
+            min=1,
+            help="Deepest nesting GET /api/diff parses; deeper is a 413. Default (or "
+            "NOVA_SERVE_MAX_DIFF_DEPTH): none on a loopback bind, 100 on a shared server.",
+        ),
+    ] = None,
+    max_diff_manifest_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-manifest-bytes",
+            min=1,
+            help="Largest capsule.yaml or env.lock GET /api/diff and GET /api/runs/{id} "
+            "read; larger is a 413. Default (or NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES): none "
+            "on a loopback bind, 4000000 on a shared server.",
+        ),
+    ] = None,
 ) -> None:
     """Start the local dashboard.
 
@@ -349,6 +379,9 @@ def serve_cmd(
             max_diff_calls=max_diff_calls,
             max_diff_bytes=max_diff_bytes,
             loopback_bind=host in LOOPBACK_HOSTS,
+            max_diff_values=max_diff_values,
+            max_diff_depth=max_diff_depth,
+            max_diff_manifest_bytes=max_diff_manifest_bytes,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
