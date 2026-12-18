@@ -432,10 +432,13 @@ class HIPAASafeHarborExporter:
         if text is None:
             return {}
         try:
-            import yaml  # already a core dependency
 
-            data = yaml.safe_load(text)
+            from novafabric import _bounded_yaml  # noqa: PLC0415
+
+            data = _bounded_yaml.safe_load(text)
             return data if isinstance(data, dict) else {}
+        except _bounded_yaml.YamlLimitError:
+            raise
         except Exception:
             return {}
 

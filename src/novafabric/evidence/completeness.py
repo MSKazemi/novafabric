@@ -26,6 +26,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_file,
@@ -126,8 +127,10 @@ def _read_manifest(capsule_dir: Path) -> dict[str, Any]:
     if capsule_text is None:
         return {}
     try:
-        loaded = yaml.safe_load(capsule_text)
+        loaded = _bounded_yaml.safe_load(capsule_text)
         return loaded if isinstance(loaded, dict) else {}
+    except _bounded_yaml.YamlLimitError:
+        raise
     except yaml.YAMLError:
         return {}
 
