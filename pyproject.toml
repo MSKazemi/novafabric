@@ -506,6 +506,10 @@ dev = [
     # blackbox_demo example (examples/blackbox_demo/) and the OpenAI
     # capture hook tests.
     "openai>=2.37.0",
+    # anthropic (Apache-2.0) — Tier A under ADR-0024. Dev group only, not a
+    # runtime dependency: the replay tests drive the real SDK against a loopback
+    # server (tests/replay/test_stream_blocks_anthropic_sdk.py).
+    "anthropic>=2.23.0",
     # watchdog (Apache-2.0) — Tier A under ADR-0024.  Enables WatchdogBackend
     # tests (TestWatchdogBackend) to run in dev/CI rather than being skipped.
     # Runtime optional; installed here for coverage completeness.
