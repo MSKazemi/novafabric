@@ -476,6 +476,26 @@ jobs:
             exit 1
           fi
 
+      - name: Record the oracle verdict (outcome lines only, bounded)
+        # The verdict artifact carries the replay-fidelity and compatibility outcome, not the raw
+        # log: only pytest's outcome lines (counts, FAILED/ERROR/SKIPPED/XFAIL/XPASS ids),
+        # each cut to 300 characters and at most 200 lines. Tracebacks and captured output
+        # stay in the job log. A run that never reached pytest says so.
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/golden"
+          out="$RUNNER_TEMP/golden/oracle-verdict.txt"
+          log="$RUNNER_TEMP/fidelity.log"
+          if [ ! -s "$log" ]; then
+            echo "no pytest output: the replay-fidelity step did not reach pytest" > "$out"
+          else
+            { grep -E '^(FAILED|ERROR|SKIPPED|XFAIL|XPASS)( |$)|^[0-9]+ (passed|failed|skipped|xfailed|xpassed|errors?|warnings?|deselected)' "$log" || true; } \
+              | cut -c1-300 | head -n 200 > "$out"
+            if [ ! -s "$out" ]; then
+              echo "pytest output held no verdict line" > "$out"
+            fi
+          fi
+
       - name: MCP evidence server conformance, from the wheel (#244, #245)
         # The same pythonpath override: the server under test, the `nova mcp serve` command
         # and the `python -m` module the official MCP client starts all come from the
@@ -516,6 +536,17 @@ jobs:
             ${{ runner.temp }}/golden/*/negative/
             ${{ runner.temp }}/golden/*/unsafe/verify.json
             ${{ runner.temp }}/golden/*/corrected/verify.json
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload the oracle verdict (its own artifact)
+        # A separate artifact: the release receipt check reads the exact member list of the
+        # golden-capsule artifact, so the verdict must not be one of its members.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-capsule-oracle-verdict
+          path: ${{ runner.temp }}/golden/oracle-verdict.txt
           if-no-files-found: warn
           retention-days: 7
 
