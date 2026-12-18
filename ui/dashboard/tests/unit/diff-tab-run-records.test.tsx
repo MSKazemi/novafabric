@@ -114,6 +114,25 @@ describe('the run records the Diff tab asks for', () => {
     expect(screen.queryByText(/No differences/)).toBeNull();
   });
 
+  it('says why the records of a run are not shown when the server refuses them', async () => {
+    const message = 'Not shown: the record files of this run hold 70,000,000 bytes, above the API limit.';
+    getRunMock.mockImplementation(async (id: string) => {
+      if (id === 'RUN-B') throw new ServeApiError(413, message);
+      return capsule(id);
+    });
+    render(<DiffTab />);
+    compare('RUN-A', 'RUN-B');
+    const notice = await screen.findByText(message, { exact: false });
+    expect(notice).toHaveTextContent('RUN-B');
+    expect(screen.queryByRole('button', { name: /Trace comparison/ })).toBeNull();
+
+    // The next comparison, with both runs answered, says nothing of it.
+    getRunMock.mockImplementation(async (id: string) => capsule(id));
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }));
+    expect(await sides()).toBe('RUN-A|RUN-B');
+    expect(screen.queryByText(message, { exact: false })).toBeNull();
+  });
+
   it('asks for no records for the N-run cards, which show none', async () => {
     render(<DiffTab initialIds={['RUN-A', 'RUN-B', 'RUN-C']} />);
     await waitFor(() => expect(screen.getAllByText('no differences')).toHaveLength(2));

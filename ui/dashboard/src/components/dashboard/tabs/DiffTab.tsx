@@ -203,6 +203,8 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const [capsuleA, setCapsuleA] = useState<FullCapsule | null>(null);
   const [capsuleB, setCapsuleB] = useState<FullCapsule | null>(null);
   const [traceExpanded, setTraceExpanded] = useState(false);
+  // Why a run's records are missing beside a comparison that was answered.
+  const [recordsNotice, setRecordsNotice] = useState<string | null>(null);
   const [runSearch, setRunSearch] = useState('');
   const [autoRun, setAutoRun] = useState(false);
   const didAutoRunRef = useRef(false);
@@ -217,12 +219,13 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     try {
       const raw = sessionStorage.getItem(DIFF_SESSION_KEY);
       if (!raw) return;
-      const stored = JSON.parse(raw) as { fromId: string; toId: string; result: DiffReport; capsuleA: FullCapsule | null; capsuleB: FullCapsule | null; raw?: unknown };
+      const stored = JSON.parse(raw) as { fromId: string; toId: string; result: DiffReport; capsuleA: FullCapsule | null; capsuleB: FullCapsule | null; raw?: unknown; notice?: string | null };
       if (stored.fromId) setA(stored.fromId);
       if (stored.toId) setB(stored.toId);
       if (stored.result) { setReport(stored.result); setShownPair({ a: stored.fromId, b: stored.toId }); }
       if (stored.capsuleA) setCapsuleA(stored.capsuleA);
       if (stored.capsuleB) setCapsuleB(stored.capsuleB);
+      if (stored.notice) setRecordsNotice(stored.notice);
       if (stored.raw) setRawDiff(stored.raw);
     } catch { /* ignore */ }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -232,22 +235,29 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   const runDiff = useCallback(async (runA: string, runB: string, held: Record<string, FullCapsule | null> = {}) => {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
-    setRawDiff(null);
+    setRawDiff(null); setRecordsNotice(null);
     try {
       const r = await api.diff(runA, runB);
       // Each run's records can be tens of megabytes (#270): asked for only once
       // the comparison is answered (a refused one needs none), one run at a
       // time, once per run.
-      const records = async (id: string) => held[id] ?? await api.getRun(id).catch(() => null);
+      const refused: string[] = [];
+      const records = async (id: string) => held[id] ?? await api.getRun(id).catch((e: unknown) => {
+        const { status, detail } = classifyRunLookupError(e);
+        if (status === 413) refused.push(`Run ${id}: ${detail}`);
+        return null;
+      });
       const ca = await records(runA);
       const cb = runB === runA ? ca : await records(runB);
+      const notice = refused.length ? refused.join(' ') : null;
+      setRecordsNotice(notice);
       const adapted = adaptDiffReport(r);
       setReport(adapted);
       setShownPair({ a: runA, b: runB });
       setRawDiff(r);
       if (ca) setCapsuleA(ca);
       if (cb) setCapsuleB(cb);
-      const saved = { fromId: runA, toId: runB, result: adapted, capsuleA: ca ?? null, capsuleB: cb ?? null };
+      const saved = { fromId: runA, toId: runB, result: adapted, capsuleA: ca ?? null, capsuleB: cb ?? null, notice };
       try {
         // Only what the aligned view reads (issue #270), not a second full copy.
         sessionStorage.setItem(DIFF_SESSION_KEY, JSON.stringify({ ...saved, raw: slimDiffResponse(r) }));
@@ -506,6 +516,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       )}
 
       {error && <ErrorBox message={error} />}
+      {report && recordsNotice && <ErrorBox message={recordsNotice} />}
       {report && rawDiff != null && (
         <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-5">
           {/* The capsules feed the selected pair's field detail (#270, third slice). */}
