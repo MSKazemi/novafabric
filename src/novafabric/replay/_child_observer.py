@@ -68,6 +68,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import weakref
 from typing import Any
 
 #: Path of the replay's event log; set for every observed process.
@@ -152,34 +153,39 @@ _IN_POPEN = threading.local()
 
 
 #: Event-log line bookkeeping (``replay._event_log_integrity`` reads it): the per-writer
-#: sequence number, the writer id, and the event a writer leaves at exit after a failed write.
+#: sequence number and the writer id of a line, and the ledger each writer keeps beside
+#: the log, ``<log>.<pid>.<writer>`` + :data:`LOG_LEDGER_SUFFIX`.
 LOG_SEQ_KEY = "log_seq"
 LOG_WRITER_KEY = "log_writer"
-LOG_WRITE_FAILED_EVENT = "event_log_write_failed"
+LOG_LEDGER_SUFFIX = ".ledger"
 
 
 class EventLog:
     """Append one JSON line per event to the replay's event log; never raises.
 
-    Each line carries this writer's id and its next sequence number, so a line that
-    could not be written leaves a gap the engine sees; a writer some of whose writes
-    failed also says how many at interpreter exit (``atexit``), which shows a lost last
-    line. The workload is never told: a failed write is still not raised."""
+    Each line carries this writer's id and its next sequence number. The writer also
+    keeps a ledger beside the log: opened once, at its first event in a process, and then
+    overwritten in place with the first and last number it tried to write, so it needs no
+    new space and no permission on the log. A line that could not be written -- the last
+    one too, with the log never writable again -- is therefore a number the ledger holds
+    and the log lacks, which the engine sees. The workload is never told: a failed write
+    is still not raised."""
 
     def __init__(self, path: str | os.PathLike[str] | None) -> None:
         self._path = os.fspath(path) if path else None
         self._writer = os.urandom(6).hex()
         self._seq = itertools.count(1)
-        self._failed = 0
-        self._exit_hook = False
+        self._ledger: tuple[int, int, int] | None = None  # (pid, fd, first number)
+        self._last = 0
 
     def emit(self, event: str, **fields: Any) -> None:
         if self._path is None:
             return
+        pid, seq = os.getpid(), next(self._seq)
         line = json.dumps(
             {
-                "event": event, "pid": os.getpid(), **fields,
-                LOG_SEQ_KEY: next(self._seq), LOG_WRITER_KEY: self._writer,
+                "event": event, "pid": pid, **fields,
+                LOG_SEQ_KEY: seq, LOG_WRITER_KEY: self._writer,
             },
             default=str,
         )
@@ -187,17 +193,40 @@ class EventLog:
             with open(self._path, "a", encoding="utf-8") as fh:
                 fh.write(line + "\n")
         except OSError:
-            self._failed += 1
-            if not self._exit_hook:
-                self._exit_hook = True
-                atexit.register(self.report_write_failures)
+            pass
+        self._account(pid, seq)
 
-    def report_write_failures(self) -> None:
-        """Write how many lines this writer failed to write so far, if any (also run at
-        interpreter exit once a write failed)."""
-        failed, self._failed = self._failed, 0
-        if failed:
-            self.emit(LOG_WRITE_FAILED_EVENT, failed=failed)
+    def _account(self, pid: int, seq: int) -> None:
+        """Record *seq* as tried in this process's ledger. Never raises."""
+        ledger = self._ledger
+        if ledger is None or ledger[0] != pid:  # first event here, or a forked child
+            ledger = self._open_ledger(pid, seq)
+            if ledger is None:
+                return
+        self._last = max(self._last, seq) if ledger is self._ledger else seq
+        self._ledger = ledger
+        record = f"{pid} {self._writer} {ledger[2]:020d} {self._last:020d}\n".encode()
+        try:
+            os.pwrite(ledger[1], record, 0)  # same length every time: rewritten in place
+        except OSError:
+            pass
+
+    def _open_ledger(self, pid: int, first: int) -> tuple[int, int, int] | None:
+        path = f"{self._path}.{pid}.{self._writer}{LOG_LEDGER_SUFFIX}"
+        flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
+        try:
+            fd = os.open(path, flags, 0o600)
+        except OSError:
+            return None
+        weakref.finalize(self, _close_quietly, fd)
+        return pid, fd, first
+
+
+def _close_quietly(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
 
 
 def program_name(argv0: Any) -> str:

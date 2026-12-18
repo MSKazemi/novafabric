@@ -1685,13 +1685,16 @@ plane). Limits:
 - an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
   reaches no transport at all.
 
+Before this, such a replay read `status: success`, `model_calls_live: 0` and `faithful`.
+
 **An incomplete replay event log** (experimental). The replayed process writes what replay did to an
 event log, and never lets a failed write reach the workload. Each line now carries its writer and a
-sequence number, and a writer whose write failed says so at exit; a lost line is the divergence
-`event_log_incomplete` under every policy, so the verdict is not `faithful` (a strict replay fails).
-Before this, a lost line was silently missing, so a lost live call read as none.
-
-Before this, such a replay read `status: success`, `model_calls_live: 0` and `faithful`.
+sequence number, and each writer keeps a small ledger file beside the log, opened at its first event
+and rewritten in place with the numbers it tried to write. A number the log lacks, the last one too,
+with the log never writable again, is the divergence `event_log_incomplete` under every policy, so the
+verdict is not `faithful` (a strict replay fails). Before this, a lost line was silently missing, so a
+lost live call read as none. Limit: a writer whose ledger cannot be created at its first event (the
+directory unwritable, no space left) is judged by gaps between its lines alone.
 
 **Per-tool overrides** (experimental, since v0.105.0, ADR-0306). A capsule's `replay.yaml`
 `tool_overrides` (`{tool_name, allow}`, or the legacy `action: replay|refuse`) are

@@ -99,6 +99,12 @@ answers = [
     for p in ("q1", "q2")
 ]
 extra = os.environ.get("XL_EXTRA", "")
+if os.environ.get("XL_FULL_LOG"):
+    # From here on the replay event log cannot be written (a full disk, say).
+    import novafabric.replay._child_observer as _writer
+    def _full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    _writer.open = _full
 if extra == "post":
     # One more model call below the SDK, to the recorded host; its answer is discarded.
     http_client.post("http://model.invalid/v1/chat/completions",
@@ -232,6 +238,20 @@ def test_an_extra_streamed_call_is_counted_the_same_way(
     assert doc["model_calls_mocked"] == 2
     assert doc["replay_contract"]["model_calls_live"] == 1
     assert _kinds(doc) == [UNRECORDED_MODEL_CALL]
+    assert doc["fidelity"]["verdict"] != "faithful"
+    assert result.exit_code == 1, result.output
+
+
+def test_an_extra_call_whose_log_line_was_lost_is_not_faithful(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The event log stops taking lines before the extra call, and never recovers."""
+    capsule = _capture(env, monkeypatch)
+    monkeypatch.setenv("XL_EXTRA", "post")
+    monkeypatch.setenv("XL_FULL_LOG", "1")
+    result, doc = _replay(env, monkeypatch, capsule, "replay-full-log")
+    assert _hits(env) == ["replay-full-log POST /v1/chat/completions extra"]
+    assert "event_log_incomplete" in _kinds(doc)
     assert doc["fidelity"]["verdict"] != "faithful"
     assert result.exit_code == 1, result.output
 
@@ -499,6 +519,32 @@ def test_registry_model_system_matches_hosts_exactly() -> None:
     ):
         assert registry_model_system(registry, url) is None, url
     assert registry_model_system(object(), "https://api.anthropic.com/") is None
+
+
+@pytest.mark.parametrize(
+    ("match", "url", "system"),
+    [
+        # Both match the URL as substrings, as the registry's own lookup would, but
+        # name no host: a path, a leading dot.
+        ("proxy.example/openai", "https://proxy.example/openai/v1/chat", None),
+        (".example.com", "https://api.example.com/v1/chat", None),
+        ("proxy.example", "https://proxy.example/openai/v1/chat", "openai"),
+        ("proxy.example:443", "https://proxy.example:443/v1/chat", "openai"),
+        ("proxy.", "https://proxy.eu.example/v1/chat", "openai"),  # leading labels
+    ],
+)
+def test_a_user_registry_entry_counts_only_as_a_host(
+    match: str, url: str, system: str | None
+) -> None:
+    from types import SimpleNamespace
+
+    from novafabric.capture.hooks._url_registry import UrlRegistry, UrlRegistryEntry
+
+    registry = UrlRegistry(patterns=[UrlRegistryEntry(match=match, gen_ai_system="openai")])
+    assert registry.gen_ai_system(url) == "openai"  # the registry's lookup is unchanged
+    fake = SimpleNamespace(patterns=registry.patterns)
+    assert registry_model_system(fake, url) == system
+    assert registry_model_system(registry, url) == system
 
 
 def test_redirects_are_judged_hop_by_hop(tmp_path: Path) -> None:

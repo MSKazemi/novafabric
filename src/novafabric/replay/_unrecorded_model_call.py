@@ -166,7 +166,9 @@ def registry_model_system(registry: Any, url: Any) -> str | None:
     to ``/``), a ``substring`` entry ending in a dot (``bedrock-runtime.``) must begin
     the host, and the ``OLLAMA_BASE_URL`` / ``OLLAMA_HOST`` and Bedrock endpoint
     variables are compared by host and port, as the registry does. Entries are tried in
-    registry order.
+    registry order. A ``substring`` entry with a path (``proxy.example/openai``) or a
+    leading dot (``.example.com``) names no host, so a request only it classifies is not
+    a model call here.
     """
     parsed = _host_port(url)
     if parsed is None:

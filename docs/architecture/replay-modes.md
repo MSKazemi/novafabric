@@ -400,7 +400,9 @@ the URL, so a look-alike host (`api.anthropic.com.proxy.example`) or a host in t
 does not count. The rule is per host, not per path: any `POST` to such a host counts (an
 Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and control-plane
 requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
-plane). Limits:
+plane). A user URL-registry entry is used as a host only: a `substring` entry with a path
+(`proxy.example/openai`) or a leading dot (`.example.com`) names no host here, so a request
+it alone classifies is not counted. Limits:
 
 - counted: requests to a host named by a recorded call, or to a host of a provider the
   capsule recorded;
@@ -413,13 +415,18 @@ plane). Limits:
 
 **An incomplete event log** (**experimental**). Replay scores a run from the event log the
 replayed process writes, and a write never raises into the workload. Each line carries its
-writer's id and a per-writer sequence number (`log_writer`, `log_seq`), and a writer whose
-write failed leaves `event_log_write_failed` at interpreter exit. A gap in one process's
-numbers, or that marker, is the divergence `event_log_incomplete` under every policy, so the
-`divergence` check fails and the verdict is never `faithful`; a strict replay fails. Before
-this a lost line was simply missing: a lost `model_live` read as no live call. Limit: a
-process that loses its last line and exits without `atexit` (`os._exit`, a signal) leaves no
-trace of it.
+writer's id and a per-writer sequence number (`log_writer`, `log_seq`). Each writer also
+keeps a ledger beside the log (`<log>.<pid>.<writer>.ledger`): opened at its first event in a
+process, then rewritten in place with the first and last number it tried to write, so it
+needs no new space and no permission on the log, and the engine needs no later line to see a
+loss. A number the ledger holds that the log lacks, or a gap in one process's numbers, is the
+divergence `event_log_incomplete` under every policy, so the `divergence` check fails and the
+verdict is never `faithful`; a strict replay fails. Before this a lost line was simply
+missing: a lost `model_live` read as no live call. Limits: a writer whose ledger cannot be
+created or first written at its first event (the directory unwritable, no inode or block
+left) is judged by the gaps between its lines alone, so a loss from its first line on, or of
+its last lines, is not seen; on a copy-on-write file system the rewrite in place may itself
+need space.
 
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it
