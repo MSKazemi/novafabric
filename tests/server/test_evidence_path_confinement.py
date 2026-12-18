@@ -237,6 +237,18 @@ class TestEvidenceExportConfinement:
         assert resp.status_code == 400, resp.text
         assert layout["victim"].read_bytes() == VICTIM_BYTES
 
+    def test_a_store_reached_through_a_link_still_exports(self, layout: dict[str, Path]) -> None:
+        """The capsule path is resolved once at the route; a linked server store still works."""
+        link = layout["root"] / "store-link"
+        link.symlink_to(layout["store"], target_is_directory=True)
+        cfg = ServerConfig(db_path=str(layout["root"] / "server.db"), insecure_no_auth=True)
+        linked = TestClient(_app(cfg, link), raise_server_exceptions=False)
+        resp = linked.post("/v0/evidence", json={"run_id": RUN_ID})
+        assert resp.status_code == 202, resp.text
+        bundle = Path(resp.json()["bundle_path"])
+        assert bundle == layout["evidence"] / f"{RUN_ID}.zip"
+        assert bundle.read_bytes()[:4] == b"PK\x03\x04"
+
     def test_a_clean_run_id_exports_into_the_evidence_dir_with_a_private_key(
         self, client: TestClient, layout: dict[str, Path]
     ) -> None:
