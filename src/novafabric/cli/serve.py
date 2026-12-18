@@ -152,6 +152,28 @@ def serve_cmd(
             "Also NOVA_TLS_KEY_PATH.",
         ),
     ] = None,
+    max_diff_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-calls",
+            min=1,
+            help="Largest comparison GET /api/diff answers, in model-call and tool-call "
+            "records of both runs together; a larger one is refused with 413. "
+            "Default (or NOVA_SERVE_MAX_DIFF_CALLS): none on a loopback bind, 100000 on a "
+            "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+        ),
+    ] = None,
+    max_diff_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-diff-bytes",
+            min=1,
+            help="Largest comparison GET /api/diff answers, in bytes of both runs' "
+            "model-call and tool-call files; a larger one is refused with 413. "
+            "Default (or NOVA_SERVE_MAX_DIFF_BYTES): none on a loopback bind, 60000000 on a "
+            "shared server (other bind, OIDC or a proxied request). `nova diff` has no limit.",
+        ),
+    ] = None,
 ) -> None:
     """Start the local dashboard.
 
@@ -324,6 +346,9 @@ def serve_cmd(
             topology_enabled=topology,
             topology_louvain_resolution=topology_louvain_resolution,
             extra_routers=[tv5_router] if tv5_router is not None else [],
+            max_diff_calls=max_diff_calls,
+            max_diff_bytes=max_diff_bytes,
+            loopback_bind=host in LOOPBACK_HOSTS,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`

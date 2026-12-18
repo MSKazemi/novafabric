@@ -166,7 +166,6 @@ interface MultiDiffResult {
   error: string | null;
   busy: boolean;
   expanded: boolean;
-  capsule: FullCapsule | null;
 }
 
 // ---- component ----
@@ -229,16 +228,19 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const runDiff = useCallback(async (runA: string, runB: string) => {
+  // `held` are records already on screen (a swap would read them again otherwise).
+  const runDiff = useCallback(async (runA: string, runB: string, held: Record<string, FullCapsule | null> = {}) => {
     setError(null); setBusy(true); setReport(null);
     setCapsuleA(null); setCapsuleB(null); setTraceExpanded(false);
     setRawDiff(null);
     try {
-      const [r, ca, cb] = await Promise.all([
-        api.diff(runA, runB),
-        api.getRun(runA).catch(() => null),
-        api.getRun(runB).catch(() => null),
-      ]);
+      const r = await api.diff(runA, runB);
+      // Each run's records can be tens of megabytes (#270): asked for only once
+      // the comparison is answered (a refused one needs none), one run at a
+      // time, once per run.
+      const records = async (id: string) => held[id] ?? await api.getRun(id).catch(() => null);
+      const ca = await records(runA);
+      const cb = runB === runA ? ca : await records(runB);
       const adapted = adaptDiffReport(r);
       setReport(adapted);
       setShownPair({ a: runA, b: runB });
@@ -266,15 +268,13 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
 
   const runMultiDiff = useCallback(async (baseline: string, comparisons: string[]) => {
     setMultiResults(comparisons.map(id => ({
-      runId: id, report: null, raw: null, error: null, busy: true, expanded: true, capsule: null,
+      runId: id, report: null, raw: null, error: null, busy: true, expanded: true,
     })));
     const settled = await Promise.allSettled(
       comparisons.map(async (cId) => {
-        const [r, cap] = await Promise.all([
-          api.diff(baseline, cId),
-          api.getRun(cId).catch(() => null),
-        ]);
-        return { report: adaptDiffReport(r), raw: r as unknown, capsule: cap };
+        // The cards show no run records, so none are asked for.
+        const r = await api.diff(baseline, cId);
+        return { report: adaptDiffReport(r), raw: r as unknown };
       })
     );
     setMultiResults(prev => {
@@ -282,7 +282,7 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
       return prev.map((item, i) => {
         const res = settled[i];
         if (res.status === 'fulfilled') {
-          return { ...item, busy: false, report: res.value.report, raw: res.value.raw, capsule: res.value.capsule };
+          return { ...item, busy: false, report: res.value.report, raw: res.value.raw };
         }
         return { ...item, busy: false, error: diffFailureMessage(res.reason, 'both runs') };
       });
@@ -346,12 +346,12 @@ export default function DiffTab({ initialIds }: { initialIds?: string[] } = {}) 
     setBoth(nextA, nextB);
     setError(null);
     if (report && nextA && nextB) {
-      runDiff(nextA, nextB);
+      runDiff(nextA, nextB, { [a]: capsuleA, [b]: capsuleB });
       return;
     }
     setReport(null);
     try { sessionStorage.removeItem(DIFF_SESSION_KEY); } catch { /* ignore */ }
-  }, [a, b, report, runDiff, setBoth]);
+  }, [a, b, report, capsuleA, capsuleB, runDiff, setBoth]);
 
   // Back/Forward (or any URL change) to a different pair drops the report of the old one.
   useEffect(() => {

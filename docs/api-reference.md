@@ -382,6 +382,57 @@ when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<fi
 naming each stream and how many non-blank lines were left out (**works today**, additive and
 optional: absent when every line parsed).
 
+### Long runs: paging and the comparison limits
+
+**Paging** *(works today)*. `GET /api/runs/{run_id}` and `GET /api/diff` accept `limit` (1 to
+10000) and `offset` (0 or more). Without them the response is unchanged.
+
+- On a run, the record lists (`trace`, `model_calls`, `transport_model_calls`, `tool_calls`,
+  `lineage`, `assets`) are sliced; everything else is sent in full.
+- On a diff, `report.model_call_pairs`, `report.tool_call_pairs` and the `pairs` of
+  `sections.model_calls` and `sections.tool_calls` are sliced. Every count and verdict is still
+  that of the whole comparison, as is `report.first_divergence`.
+- A paged response adds `"page": {"offset": …, "limit": …, "totals": {"<list>": <count>}}`.
+
+Paging only changes what is sent.
+
+**Comparison limits** *(works today)*. A shared server answers `GET /api/diff` with **413** when
+the two runs together exceed either of two limits on their `model-calls.jsonl` and
+`tool-calls.jsonl` files:
+
+| Limit | Counts | Default on a shared server | Default on a local server | Set with |
+|---|---|---|---|---|
+| Records | non-blank lines | 100,000 | none | `nova serve --max-diff-calls`, `NOVA_SERVE_MAX_DIFF_CALLS` |
+| Bytes | file bytes | 60,000,000 | none | `nova serve --max-diff-bytes`, `NOVA_SERVE_MAX_DIFF_BYTES` |
+
+A server is **local** when it binds `127.0.0.1`, `localhost` or `::1` and OIDC is not configured:
+like `nova diff`, it then has only the limits you set, and each applies on its own. It is
+**shared** when any of these holds, and then both limits are on:
+
+- it binds any other address (`--host … --insecure`, which the container images use);
+- `NOVA_OIDC_ISSUER` or `NOVA_OIDC_CLIENT_ID` is set;
+- the request carries a header a reverse proxy adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP` or
+  `Via`), decided request by request.
+
+The token plays no part: `nova serve` requires one either way. A reverse proxy on the same host
+that adds none of those headers (nginx `proxy_pass` with its defaults) is **not detected**. If the
+proxy runs on the same host and does not add a forwarding header, set the diff caps explicitly
+(`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` /
+`NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local. An SSH tunnel to a loopback server counts as local.
+
+The message names the limit that was exceeded, its value and the `nova diff` command. **`nova diff`
+has no limit.** An oversize pair is refused before it is loaded, and the same limits hold on what
+is read afterwards, so a run that is still being written cannot grow past them. On a shared server,
+comparing long agent runs therefore needs **the byte limit (and, for very many small records, the
+record limit) raised, with server memory sized from the
+[measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)**: about
+10 MB of memory per MB of record files above the idle server is what the largest runs measured
+took. For example, 100,000 model and 100,000 tool calls per run with very small records needs
+`--max-diff-calls 400000 --max-diff-bytes 80000000` and about 0.8 GB for that one request.
+
+The defaults kept a request under 512 MB at every record size and text measured
+([measurements](ops/dashboard-scale.md)).
+
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 
 `GET /api/runs/search` accepts an additive `scope=meta|content|all` query
@@ -434,7 +485,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/assets/{name}/{version}` | get asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/eval` | eval asset endpoint |
 | `POST` | `/api/assets/{name}/{version}/promote` | Single-actor promotion, gated exactly like `nova promote direct` (ADR-0312): `production` needs an explicit `promote_direct` policy allow (403 otherwise); `force` does not bypass it. |
-| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report` |
+| `GET` | `/api/diff` | diff two runs; returns `summary` (changed/added/removed), `sections` (the `nova diff --output-format json` sections) and `has_changes` (the `--assert-no-regressions` property) beside the legacy `report`. Opt-in `limit`/`offset`; 413 above the record or byte limit ([long runs](#long-runs-paging-and-the-comparison-limits)) |
 | `POST` | `/api/eval/compare` | Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`. |
 | `POST` | `/api/eval/run` | Run a standard eval suite against a capsule — nova eval run. |
 | `GET` | `/api/eval/suites` | List registered eval suite adapters — nova eval list. |

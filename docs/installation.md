@@ -478,6 +478,13 @@ an authenticating layer (`basic_auth`, `forward_auth` to your identity
 provider) or allow only your network in the host firewall. Never publish port
 4321 on `0.0.0.0` instead.
 
+In this stack the dashboard binds `0.0.0.0` inside its container, so the
+[comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits) on the Diff tab are
+on whatever the proxy sends. To raise them, add `NOVA_SERVE_MAX_DIFF_BYTES`
+(and `NOVA_SERVE_MAX_DIFF_CALLS`) to the `nova` service's `environment:`.
+For a `nova serve` you run on loopback outside a container:
+if the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
+
 ### Upgrading a stack created before this change
 
 Earlier versions hardcoded the demo passwords `nova` (PostgreSQL, AGE) and

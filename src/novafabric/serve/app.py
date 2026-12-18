@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
 from urllib.parse import unquote_to_bytes
@@ -70,6 +71,7 @@ from novafabric.serve.aibom_check import aibom_state
 from novafabric.serve.auth import (
     extract_bearer,
     is_localhost_host,
+    oidc_configured,
     token_fingerprint,
     token_matches,
 )
@@ -86,13 +88,24 @@ from novafabric.serve.capsule_loader import (
     load_full_capsule,
     mark_capture_incomplete,
 )
+from novafabric.serve.diff_limits import is_shared_server, read_bounds, too_large_detail
+from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
+from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
 from novafabric.serve.download_tickets import (
     DownloadTicketStore,
     TicketBundleMismatchError,
     TicketInvalidError,
 )
 from novafabric.serve.http_cache import conditional_json
-from novafabric.serve.pagination import clamp_limit, decode_keyset, encode_keyset
+from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.pagination import (
+    MAX_PAGE_ITEMS,
+    clamp_limit,
+    decode_keyset,
+    encode_keyset,
+    page_items,
+    page_lists,
+)
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
@@ -352,6 +365,12 @@ class _RunEventBus:
 # world-writable directory, so readers must pair it with
 # _owned_by_current_user() before trusting its contents.
 _DEFAULT_COLLECTOR_HEALTH = "/tmp/novafabric-collector-health.json"  # noqa: S108
+
+
+#: The record lists of a run detail that ``limit``/``offset`` slice (issue #270).
+_RUN_RECORD_LISTS = (
+    "trace", "model_calls", "transport_model_calls", "tool_calls", "lineage", "assets",
+)
 
 
 def _max_file_response_bytes() -> int:
@@ -861,6 +880,9 @@ def create_app(
     topology_enabled: bool = False,
     topology_louvain_resolution: float | None = None,
     extra_routers: Sequence[APIRouter] = (),
+    max_diff_calls: int | None = None,
+    max_diff_bytes: int | None = None,
+    loopback_bind: bool = False,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -1128,6 +1150,13 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    # What was set explicitly; the defaults are added per request (ADR-0339). The
+    # caller says whether it binds loopback only; unsaid means shared.
+    diff_configured = (
+        resolve_max_diff_calls(max_diff_calls, shared=False),
+        resolve_max_diff_bytes(max_diff_bytes, shared=False),
+    )
+    diff_shared = is_shared_server(loopback_bind=loopback_bind)
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -2203,8 +2232,16 @@ def create_app(
             "outputs": [],
         }
 
-    @app.get("/api/runs/{run_id}", dependencies=[Depends(verify_token)])
-    async def get_run(run_id: str) -> dict[str, Any]:
+    @app.get(
+        "/api/runs/{run_id}",
+        dependencies=[Depends(verify_token)],
+        response_model=dict[str, Any],
+    )
+    async def get_run(
+        run_id: str,
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any] | StreamingResponse:
         try:
             cdir = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
@@ -2215,7 +2252,12 @@ def create_app(
                 if degraded is not None:
                     return degraded
             raise
-        return load_full_capsule(cdir)
+        detail = load_full_capsule(cdir)
+        # Opt-in: without the parameters the response is the whole capsule.
+        if limit is not None or offset:
+            detail = page_lists(detail, _RUN_RECORD_LISTS, offset, limit)
+        # Sent in chunks: a long run's records are tens of megabytes (#270).
+        return await streamed_json_response(detail)
 
     @app.get(
         "/api/runs/{run_id}/file/{filepath:path}",
@@ -3450,21 +3492,39 @@ def create_app(
 
     register_otlp_logs_route(app, capsule_dir=capsule_dir, verify_token=verify_token)
 
-    @app.get("/api/diff", dependencies=[Depends(verify_token)])
+    @app.get("/api/diff", dependencies=[Depends(verify_token)], response_model=dict[str, Any])
     async def diff_runs(
+        request: Request,
         run_a: str = Query(...),
         run_b: str = Query(...),
-    ) -> dict[str, Any]:
+        limit: int | None = Query(None, ge=1, le=MAX_PAGE_ITEMS),
+        offset: int = Query(0, ge=0),
+    ) -> dict[str, Any] | StreamingResponse:
         cdir_a = _resolve_capsule(run_a, capsule_dir)
         cdir_b = _resolve_capsule(run_b, capsule_dir)
         try:
-            from novafabric.diff._engine import CapsuleFileError, DiffEngine
+            from novafabric.diff._engine import (
+                CapsuleFileError,
+                ComparisonTooLargeError,
+                DiffEngine,
+                ReadLimits,
+                check_read_limits,
+            )
         except (ImportError, ModuleNotFoundError):
             raise HTTPException(status_code=501, detail="diff engine unavailable")
         engine = DiffEngine()
         # Capsule reads + structural diff off the event loop (B4).
         try:
-            report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b)
+            bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+            limits = None if bounds is None else ReadLimits(*bounds)
+            # Refuses an oversize pair before anything is loaded; the engine then
+            # holds the same limits on what it reads, so growth does not pass them.
+            if limits is not None:
+                await asyncio.to_thread(check_read_limits, cdir_a, cdir_b, limits)
+            report = await asyncio.to_thread(engine.compare, cdir_a, cdir_b, limits=limits)
+        except ComparisonTooLargeError as exc:
+            detail = too_large_detail(exc.measure, exc.limit, exc.found, run_a, run_b)
+            raise HTTPException(status_code=413, detail=detail) from exc
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
             # fault but input that cannot be compared (ADR-0303 Am. 2).
@@ -3487,7 +3547,29 @@ def create_app(
             # Paired calls whose keyed content digests could not be compared
             # (another installation's key, or no digest): not "unchanged".
             response["content_not_comparable"] = canonical["content_not_comparable"]
-        return response
+            if limit is not None or offset:
+                # Slices what is sent; every count above is of the whole comparison.
+                sliced = replace(
+                    report,
+                    model_call_pairs=page_items(report.model_call_pairs, offset, limit),
+                    tool_call_pairs=page_items(report.tool_call_pairs, offset, limit),
+                )
+                response["report"] = sliced
+                for stream, pairs in (
+                    ("model_calls", sliced.model_call_pairs),
+                    ("tool_calls", sliced.tool_call_pairs),
+                ):
+                    response["sections"][stream]["pairs"] = pairs
+                response["page"] = {
+                    "offset": offset,
+                    "limit": limit,
+                    "totals": {
+                        "model_calls": len(report.model_call_pairs),
+                        "tool_calls": len(report.tool_call_pairs),
+                    },
+                }
+        # Sent in chunks: a long comparison is tens of megabytes (#270).
+        return await streamed_json_response(response)
 
     # ---------- audit log ----------
 
@@ -5095,19 +5177,17 @@ def create_app(
         """
         from novafabric.server import rbac_store
 
-        oidc_configured = bool(
-            os.environ.get("NOVA_OIDC_ISSUER") or os.environ.get("NOVA_OIDC_CLIENT_ID")
-        )
+        oidc = oidc_configured()
         assignments = rbac_store.list_assignments()
         enriched = [
-            {**row, "effective_now": not oidc_configured} for row in assignments
+            {**row, "effective_now": not oidc} for row in assignments
         ]
         return {
-            "server_mode": oidc_configured,
+            "server_mode": oidc,
             "roles": enriched,
             "message": (
                 ""
-                if oidc_configured
+                if oidc
                 else (
                     "Role management requires server mode with OIDC configured"
                     " (NOVA_OIDC_ISSUER, NOVA_OIDC_CLIENT_ID) for assignments to"
