@@ -70,6 +70,7 @@ const BUILD_TOOLING_ALLOWED = [
   { match: /^axe-core$/, license: 'MPL-2.0', reason: 'Used only by @axe-core/playwright for dev-time accessibility tests. Does not ship in dist/. ADR 0024 Tier B build-tooling.' },
   { match: /^@axe-core\/playwright$/, license: 'MPL-2.0', reason: 'Dev-only Playwright integration for axe accessibility tests. Does not ship in dist/. ADR 0024 Tier B build-tooling.' },
   { match: /^lightningcss/, license: 'MPL-2.0', reason: 'CSS processing for Tailwind v4 build pipeline. Does not ship in dist/. ADR 0024 Tier B build-tooling.' },
+  { match: /^argparse$/, license: 'PSF-2.0', reason: 'Native port of CPython argparse (stdlib-derived code), pulled only by js-yaml, which the dashboard imports from unit tests alone; not in dist/. ADR 0024 Tier A lists the Python Software Foundation License for stdlib-derived code.' },
   { match: /^caniuse-lite$/, license: 'CC-BY-4.0', reason: 'Browser-compat data table (data, not code). Pulled transitively by browserslist. CC-BY-4.0 is a data license; ADR 0024 spirit covers data licenses alongside CC0.' },
 ];
 
@@ -170,7 +171,7 @@ function main() {
 
   console.log(`Scanned ${seen.size} unique packages.`);
   console.log(`  Tier A:           ${tally.A}`);
-  console.log(`  Build-tooling:    ${tally['build-tooling']} (MPL/LGPL via ADR 0024 Tier B)`);
+  console.log(`  Build-tooling:    ${tally['build-tooling']} (reviewed allowlist: ADR 0024 Tier A/B)`);
   console.log(`  Data licenses:    ${tally.data} (CC-BY-* for data packages)`);
   console.log(`  Override (verified upstream): ${tally.override}`);
   console.log(`  Rejected:         ${tally.reject}`);

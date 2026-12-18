@@ -668,6 +668,12 @@ jobs:
         working-directory: ui/dashboard
         run: npm ci
 
+      # ADR-0024 licence gate over the installed tree. No job ran it before, so a
+      # dependency bump could add a non-Tier-A licence unnoticed.
+      - name: Dependency licence gate
+        working-directory: ui/dashboard
+        run: npm run check:licenses
+
       - name: Type check (tsc)
         working-directory: ui/dashboard
         run: npm run lint
