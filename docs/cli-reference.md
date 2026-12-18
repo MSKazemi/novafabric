@@ -1662,6 +1662,41 @@ the divergence `unserved_network` and fails the replay (`âœ— unserved network: â
 counts are report-only, except that an unobserved child keeps the fidelity verdict from `faithful`. Up to v0.108.0 a child whose
 environment was stripped was not observed and the replay reported `0` connections for it.
 
+**A model call the capture never recorded** (experimental). A `POST` sent through an `httpx`/`httpx2`
+client to a `host:port` the capsule recorded a model call to, or to a host the URL registry classifies
+as a provider the capsule recorded calls for (`api.anthropic.com` for a capsule of Anthropic calls,
+whose records name no endpoint), which no seam served from the capsule
+(for example one more request below the SDK after every recorded call was served), is counted in
+`replay_contract.model_calls_live`, so the fidelity verdict is never `faithful` and
+`--require-faithful` exits `4`. In a strict replay it is also the divergence `unrecorded_model_call`
+and the replay fails; `--permissive` counts it only. The request still runs: the check does not
+change what the workload sees. Hosts are compared exactly (`host:port`, case, a trailing dot and
+punycode normalised), never as a substring of the URL. The rule is per host, not per path: any `POST`
+to such a host counts (an Ollama `/api/pull` or an OpenAI `/v1/files` upload too), except metadata and
+control-plane requests (Ollama `/api/tags`, `/api/show`, `/api/version`, `/api/ps`; the Bedrock control
+plane). Limits:
+
+- counted: requests to a host named by a recorded call, or to a host of a provider the capsule
+  recorded;
+- not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule did not
+  record (its recorded calls name no host; a non-loopback request is still `unserved_network`),
+  clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET` requests, and a redirect from
+  an unrecorded first hop (each hop is judged on its own; the hop to a recorded host is counted);
+- an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
+  reaches no transport at all.
+
+Before this, such a replay read `status: success`, `model_calls_live: 0` and `faithful`.
+
+**An incomplete replay event log** (experimental). The replayed process writes what replay did to an
+event log, and never lets a failed write reach the workload. Each line now carries its writer and a
+sequence number, and each writer keeps a small ledger file beside the log, opened at its first event
+and rewritten in place, after each line, with the numbers it tried to write. A number the log lacks
+(the last one too, with the log never writable again), numbered lines with no ledger, or a ledger that
+does not read (empty, torn) is the divergence `event_log_incomplete` under every policy, so the verdict
+is not `faithful` (a strict replay fails). Before this, a lost line was silently missing, so a lost
+live call read as none. An event log from before the numbering is judged as before. Limit: the ledger
+follows the line, so a process killed between a failed line and its ledger update hides that line.
+
 **Per-tool overrides** (experimental, since v0.105.0, ADR-0306). A capsule's `replay.yaml`
 `tool_overrides` (`{tool_name, allow}`, or the legacy `action: replay|refuse`) are
 enforced inside the replayed `mocked` process on both intercepted surfaces. A restriction
