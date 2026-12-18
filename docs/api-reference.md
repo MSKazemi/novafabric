@@ -729,6 +729,9 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/v1/kg/query` | Query models and tools for an agent.  Mirrors `nova kg query`. |
 | `GET` | `/v1/kg/status` | KG store health check (Tier 2+ aware).  Alias of /api/kg/status. |
 
+The routes that read or write the knowledge graph store run in a worker process and answer
+`503` with `KG unavailable: <reason>` when it cannot be used ([details](cli-reference.md)).
+
 ## Assurance & MCP  (3)
 
 | Method | Path | Summary |
