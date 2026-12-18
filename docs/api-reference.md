@@ -653,7 +653,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 |---|---|---|
 | `POST` | `/api/db/upgrade` | Always **501**: migrations are not run over this API. Use `nova db upgrade` on the server host. |
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
-| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. |
+| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`, unless the metrics endpoint answers. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
 | `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |

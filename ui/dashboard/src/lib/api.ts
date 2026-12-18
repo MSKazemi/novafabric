@@ -1921,6 +1921,9 @@ export const api = {
   collectorStatus: () =>
     request<{
       detected: boolean;
+      /** The only source is a health file nobody has updated recently. */
+      stale?: boolean;
+      age_seconds?: number | null;
       spool_lag?: number | null;
       signing_p99_ms?: number | null;
       events_per_sec?: number | null;

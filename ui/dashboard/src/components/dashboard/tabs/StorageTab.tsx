@@ -15,6 +15,7 @@ import ActionButton from '../../ui/ActionButton';
 import LoadError from '../../ui/LoadError';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import { staleCollectorText } from '../../../lib/collectorFreshness';
 
 interface ChainEntry { hash: string; run_id: string; timestamp: string; size_bytes: number }
 
@@ -112,6 +113,11 @@ export default function StorageTab() {
           <p className="text-xs text-[var(--color-text-faint)]">Loading…</p>
         ) : collector.detected ? (
           <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+            {collector.stale && (
+              <p className="col-span-full text-xs text-[var(--color-status-pending)]">
+                {staleCollectorText(collector.age_seconds)}
+              </p>
+            )}
             <Stat label="Spool lag" value={collector.spool_lag ?? '—'} />
             <Stat label="Sign p99" value={collector.signing_p99_ms != null ? `${collector.signing_p99_ms} ms` : '—'} />
             <Stat label="Events/s" value={collector.events_per_sec ?? '—'} />

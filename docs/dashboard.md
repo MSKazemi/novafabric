@@ -1589,6 +1589,11 @@ design target, not a measured result. When the server has no collector-status ro
 failed read (a server error, a network failure) is reported as a failed check; after a good check,
 the card keeps the last status and says it is from the last successful check.
 
+A health file is only what the collector last wrote. When its write time, or its
+`last_heartbeat`, is more than 120 seconds old, the Infrastructure card and the Storage tab say
+**Stale** with the age of the last update instead of **Detected**. If the collector's metrics
+endpoint answers, its live values are shown instead of the old file.
+
 ---
 
 ## Eval trend chart (v0.9)

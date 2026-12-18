@@ -408,6 +408,29 @@ def _collector_health_paths() -> list[Path]:
     return paths
 
 
+#: A health file whose write time or heartbeat is older than this is reported
+#: ``stale``: it says what the collector last wrote, not that it is running.
+_COLLECTOR_HEALTH_STALE_AFTER_S = 120.0
+
+
+def _collector_health_age_seconds(path: Path, heartbeat: object) -> float:
+    """Seconds since *path* was written or *heartbeat* was stamped, whichever is older.
+
+    A heartbeat that is not an ISO-8601 time with a zone is ignored, because its
+    age cannot be known.
+    """
+    now = time.time()
+    age = now - path.stat().st_mtime
+    if isinstance(heartbeat, str):
+        try:
+            beat = _dt.datetime.fromisoformat(heartbeat)
+        except ValueError:
+            beat = None
+        if beat is not None and beat.tzinfo is not None:
+            age = max(age, now - beat.timestamp())
+    return max(0.0, age)
+
+
 def _owned_by_current_user(path: Path) -> bool:
     """True when *path* exists and is owned by the effective user."""
     try:
@@ -5110,9 +5133,14 @@ def create_app(
 
     @app.get("/api/infra/collector", dependencies=[Depends(verify_token)])
     async def collector_status_endpoint() -> dict[str, Any]:
-        """Return collector health. Returns {detected: false} if not running."""
+        """Return collector health. Returns {detected: false} if not running.
+
+        ``stale: true`` means the only source is a health file that has not been
+        updated recently; ``age_seconds`` says for how long.
+        """
         import json as _json
 
+        stale_report: dict[str, Any] | None = None
         for health_path in _collector_health_paths():
             # The /tmp fallback lives in a world-writable directory: only
             # trust it when the file belongs to the user running the server,
@@ -5124,8 +5152,13 @@ def create_app(
             if health_path.exists():
                 try:
                     data = _json.loads(health_path.read_text())
-                    return {
+                    age = _collector_health_age_seconds(
+                        health_path, data.get("last_heartbeat")
+                    )
+                    report = {
                         "detected": True,
+                        "stale": age > _COLLECTOR_HEALTH_STALE_AFTER_S,
+                        "age_seconds": round(age, 1),
                         "spool_lag": data.get("spool_lag", 0),
                         "signing_p99_ms": data.get("signing_p99_ms"),
                         "events_per_sec": data.get("events_per_sec"),
@@ -5133,6 +5166,10 @@ def create_app(
                         "collector_version": data.get("version", "unknown"),
                         "source": str(health_path),
                     }
+                    if not report["stale"]:
+                        return report
+                    # A live source may still answer; keep the old report for when none does.
+                    stale_report = stale_report or report
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -5148,6 +5185,8 @@ def create_app(
             events_sec = _parse_prom_gauge(raw, "nova_events_processed_total")
             return {
                 "detected": True,
+                "stale": False,
+                "age_seconds": None,
                 "spool_lag": spool_lag,
                 "signing_p99_ms": None,
                 "events_per_sec": events_sec,
@@ -5158,7 +5197,7 @@ def create_app(
         except Exception:  # noqa: BLE001
             pass
 
-        return {"detected": False}
+        return stale_report or {"detected": False}
 
     # ---------- Admin: token + role management (DD-8) ----------
 
