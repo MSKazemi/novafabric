@@ -52,3 +52,22 @@ def test_removing_the_home_override_is_reported(
 
     assert any(line.startswith("nova_home()") for line in reported), reported
     monkeypatch.undo()
+
+
+def test_a_new_file_in_the_real_state_directory_is_seen(tmp_path: Path) -> None:
+    from _data_roots import state_files
+
+    before = state_files((tmp_path,))
+    (tmp_path / "promote").mkdir()
+    (tmp_path / "promote" / "left-behind.json").write_text("{}")
+
+    assert state_files((tmp_path,)) - before == {tmp_path / "promote" / "left-behind.json"}
+
+
+def test_the_real_state_directories_are_the_accounts_not_the_tests() -> None:
+    from _data_roots import real_state_dirs
+
+    dirs = real_state_dirs()
+
+    assert dirs[0].parts[-3:] == (".local", "share", "novafabric")
+    assert not any(d.is_relative_to(Path(tempfile.gettempdir()).resolve()) for d in dirs[:1])

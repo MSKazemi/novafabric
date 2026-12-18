@@ -18,3 +18,25 @@ def stray_data_roots(allowed: list[Path]) -> list[str]:
         for name, path in found.items()
         if not any(path.resolve().is_relative_to(root) for root in allowed)
     ]
+
+
+def real_state_dirs() -> tuple[Path, ...]:
+    """The account's own NovaFabric state directories, as the process started with them.
+
+    Read at import, before any fixture changes the environment: the XDG default under the
+    real home (taken from ``pwd``, not ``$HOME``) and the XDG variable's directory if the
+    shell exports one.
+    """
+    import pwd
+
+    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    dirs = [real_home / ".local" / "share" / "novafabric"]
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    if xdg and Path(xdg).is_absolute() and Path(xdg) / "novafabric" not in dirs:
+        dirs.append(Path(xdg) / "novafabric")
+    return tuple(dirs)
+
+
+def state_files(dirs: tuple[Path, ...]) -> frozenset[Path]:
+    """Every regular file under *dirs*."""
+    return frozenset(p for d in dirs for p in d.rglob("*") if p.is_file())
