@@ -3844,7 +3844,8 @@ This removes the seal and then redacts:
 - If a step fails after the rename, the command says `UNSEALED, nothing redacted`, exits `2` and
   says what to do. Usually that is to run `nova redact` again (no flag needed): it first moves the
   left-over `evidence_digests` out of `capsule.yaml`. If the seal could not be recorded or put
-  back, it names the directory to rename to `.seal/`.
+  back, it names the directory to rename to `.seal/`. Until then
+  `POST /api/runs/{run_id}/redact` answers `409`.
 - Only one command at a time can remove a capsule's seal; a second one is refused (exit `2`).
   Where the filesystem cannot lock a directory, the command warns and goes on.
 

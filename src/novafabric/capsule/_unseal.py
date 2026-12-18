@@ -415,6 +415,25 @@ def _unfinished(capsule_dir: Path) -> UnsealRecord | None:
     return record if kept.is_dir() and not kept.is_symlink() else None
 
 
+def has_unfinished_unseal(capsule_dir: Path) -> bool:
+    """True while something is left for :func:`finish_unseal` to do.
+
+    A capsule that was sealed without ``evidence_digests`` has no pointer to
+    record either, so the record alone does not say. A manifest that cannot be
+    read counts as unfinished.
+    """
+    record = _unfinished(capsule_dir)
+    if record is None:
+        return False
+    kept = capsule_dir / record.events[-1].seal_moved_to / REMOVED_DIGESTS_NAME
+    if os.path.lexists(kept):
+        return True
+    try:
+        return _cut_digests(capsule_dir) is not None
+    except UnsealError:
+        return True
+
+
 def finish_unseal(
     capsule_dir: Path, *, command: str, warn: Callable[[str], None] | None = None
 ) -> str | None:
