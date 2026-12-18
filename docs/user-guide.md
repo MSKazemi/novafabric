@@ -357,7 +357,12 @@ retried was not in the export at all. Prompts, answers and tool payloads are des
 stored, unless the server runs at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`; with that level,
 pass `tracingOptions: { hideInput: true, hideOutput: true }` to the run to keep them out.
 
-**Copied from the export** (whatever the exporting system claimed; sealing does not check it):
+**Who says so.** NovaFabric does not observe an imported run, so **no field about the run is
+NovaFabric-observed**. A value in the capsule is either *vendor-attested* (copied from the
+export), derived from those copies, or NovaFabric's own record of the import. The last group
+says something about the importing step, not about the agent.
+
+**Copied from the export** (vendor-attested: whatever the exporting system claimed; sealing does not check it):
 
 - every `gen_ai.*` value in `model-calls.jsonl` and `tool-calls.jsonl`, including the
   OpenInference values renamed as above, and unknown ones under `otlp.unmapped` (by
@@ -379,6 +384,17 @@ or defaulted to `chat`, `tool_name` when taken from the span name, call counts a
 - the per-file `evidence_digests` (SHA-256), the seal, and `redaction-proof.json`
 - `host` and `env.lock`: these describe the **importing** machine, not the one that ran
   the agent
+
+**Manifest fields that look like observations but are not** *(works today)*:
+
+| Field | What it is |
+|---|---|
+| `status` | Derived: `partial` when any mapped model or tool call reports an error, otherwise `success`. An error on an agent span, or on a span that was not mapped, does not change it, so `success` does **not** say the run succeeded |
+| `working_directory` | A fixed NovaFabric placeholder, `(otlp-import)`. The directory the agent ran in is unknown |
+| `mutating_tool_count` | Always `0`. Ingest does not decide whether a tool changes anything, so `0` is **not** evidence that none did |
+| `command`, `inputs`, `outputs` | Empty because an import carries none, not because the run had none |
+| `created_at`, `finished_at`, `duration_ms` | From the earliest start and latest end of the mapped calls. With no start time, `created_at` is the ingest time; with no end time, `finished_at` equals `created_at`; `duration_ms` is then `0` |
+| the record in `trace.jsonl`, named by `trace_root_span_id` | A root span **NovaFabric makes itself**, named `novafabric.otlp_ingest`, to record the import. It is not a span from the export: its `status` is always `ok`, even when the manifest says `partial`, and its attributes are the capture level and the span counts |
 
 **Unavailable** (not recorded, and not guessed): the command line and process output, span
 and parent ids, anything the exporter sampled out or never emitted, and whether the trace is
