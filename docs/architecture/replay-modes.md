@@ -417,16 +417,23 @@ it alone classifies is not counted. Limits:
 replayed process writes, and a write never raises into the workload. Each line carries its
 writer's id and a per-writer sequence number (`log_writer`, `log_seq`). Each writer also
 keeps a ledger beside the log (`<log>.<pid>.<writer>.ledger`): opened at its first event in a
-process, then rewritten in place with the first and last number it tried to write, so it
-needs no new space and no permission on the log, and the engine needs no later line to see a
-loss. A number the ledger holds that the log lacks, or a gap in one process's numbers, is the
-divergence `event_log_incomplete` under every policy, so the `divergence` check fails and the
-verdict is never `faithful`; a strict replay fails. Before this a lost line was simply
-missing: a lost `model_live` read as no live call. Limits: a writer whose ledger cannot be
-created or first written at its first event (the directory unwritable, no inode or block
-left) is judged by the gaps between its lines alone, so a loss from its first line on, or of
-its last lines, is not seen; on a copy-on-write file system the rewrite in place may itself
-need space.
+process, then rewritten in place, after each line is written or fails, with the first and
+last number it tried to write. The rewrite needs no new space and no permission on the log,
+and the engine needs no later line to see a loss. Any of these is the divergence
+`event_log_incomplete` under every policy, so the `divergence` check fails and the verdict is
+never `faithful`; a strict replay fails:
+
+- a number the ledger holds that the log lacks, or a gap in one process's numbers;
+- numbered lines whose writer left no ledger (it could not be created);
+- a ledger that does not read: empty (its first write failed), torn or malformed.
+
+Before this a lost line was simply missing: a lost `model_live` read as no live call. An
+event log from before the numbering (no `log_seq`, no ledgers) is judged as before. Limits:
+the ledger follows the line, so a process killed between a failed line and its ledger
+update hides that one line; a writer that can write neither a line nor its ledger leaves no
+trace (its process is then missing from the log, which the observation checks already
+refuse as evidence); on a copy-on-write file system the rewrite in place may itself need
+space.
 
 **AWS Bedrock `Converse` and `ConverseStream`** (**experimental**). `boto3` sends
 every Bedrock runtime call through `urllib3`, so the `urllib3` wire hook records it

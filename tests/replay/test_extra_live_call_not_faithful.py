@@ -256,6 +256,20 @@ def test_an_extra_call_whose_log_line_was_lost_is_not_faithful(
     assert result.exit_code == 1, result.output
 
 
+def test_a_run_whose_last_log_lines_were_lost_is_not_faithful(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No extra call: the same faithful run, but the event log stops taking lines after
+    the recorded calls. Only the writers' ledgers show the loss."""
+    capsule = _capture(env, monkeypatch)
+    monkeypatch.setenv("XL_FULL_LOG", "1")
+    result, doc = _replay(env, monkeypatch, capsule, "replay-lost-tail")
+    assert doc["replay_contract"]["model_calls_live"] == 0
+    assert _kinds(doc) == ["event_log_incomplete"]
+    assert doc["fidelity"]["verdict"] != "faithful"
+    assert result.exit_code == 1, result.output
+
+
 def test_permissive_counts_the_extra_call_without_a_divergence_and_is_not_faithful(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

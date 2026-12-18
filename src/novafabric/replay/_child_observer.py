@@ -165,11 +165,11 @@ class EventLog:
 
     Each line carries this writer's id and its next sequence number. The writer also
     keeps a ledger beside the log: opened once, at its first event in a process, and then
-    overwritten in place with the first and last number it tried to write, so it needs no
-    new space and no permission on the log. A line that could not be written -- the last
-    one too, with the log never writable again -- is therefore a number the ledger holds
-    and the log lacks, which the engine sees. The workload is never told: a failed write
-    is still not raised."""
+    overwritten in place, after each line is written or fails, with the first and last
+    number it tried to write, so it needs no new space and no permission on the log. A
+    line that could not be written -- the last one too, with the log never writable
+    again -- is therefore a number the ledger holds and the log lacks, which the engine
+    sees. The workload is never told: a failed write is still not raised."""
 
     def __init__(self, path: str | os.PathLike[str] | None) -> None:
         self._path = os.fspath(path) if path else None
@@ -177,6 +177,8 @@ class EventLog:
         self._seq = itertools.count(1)
         self._ledger: tuple[int, int, int] | None = None  # (pid, fd, first number)
         self._last = 0
+        self._lock = threading.Lock()
+        self._lock_pid = os.getpid()
 
     def emit(self, event: str, **fields: Any) -> None:
         if self._path is None:
@@ -197,19 +199,26 @@ class EventLog:
         self._account(pid, seq)
 
     def _account(self, pid: int, seq: int) -> None:
-        """Record *seq* as tried in this process's ledger. Never raises."""
-        ledger = self._ledger
-        if ledger is None or ledger[0] != pid:  # first event here, or a forked child
-            ledger = self._open_ledger(pid, seq)
-            if ledger is None:
-                return
-        self._last = max(self._last, seq) if ledger is self._ledger else seq
-        self._ledger = ledger
-        record = f"{pid} {self._writer} {ledger[2]:020d} {self._last:020d}\n".encode()
-        try:
-            os.pwrite(ledger[1], record, 0)  # same length every time: rewritten in place
-        except OSError:
-            pass
+        """Record *seq* as tried in this process's ledger, after its line. Never raises.
+
+        Under a lock, so two threads never write the ledger back to a lower number. A
+        forked child starts with a fresh lock: one held by another thread at the fork
+        would never be released in it."""
+        if self._lock_pid != pid:
+            self._lock, self._lock_pid = threading.Lock(), pid
+        with self._lock:
+            ledger = self._ledger
+            if ledger is None or ledger[0] != pid:  # first event here, or a forked child
+                ledger = self._open_ledger(pid, seq)
+                if ledger is None:
+                    return
+                self._ledger, self._last = ledger, seq
+            self._last = max(self._last, seq)
+            record = f"{pid} {self._writer} {ledger[2]:020d} {self._last:020d}\n".encode()
+            try:
+                os.pwrite(ledger[1], record, 0)  # same length every time: in place
+            except OSError:
+                pass
 
     def _open_ledger(self, pid: int, first: int) -> tuple[int, int, int] | None:
         path = f"{self._path}.{pid}.{self._writer}{LOG_LEDGER_SUFFIX}"

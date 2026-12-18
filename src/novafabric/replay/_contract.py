@@ -56,6 +56,7 @@ from novafabric.replay._event_log_integrity import (
     SEQ_KEY,
     WRITER_KEY,
     incomplete_divergence,
+    read_ledgers,
 )
 from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
@@ -1115,17 +1116,18 @@ class ReplayEventLog(_ChildEventLog):
 
 
 def read_events(path: Path) -> list[dict[str, Any]]:
-    if not path.exists():
-        return []
+    """The event log's lines, then one ``event_log_ledger`` event per writer ledger beside
+    it (``_event_log_integrity``): the ledgers show lines the log lost, its last ones too."""
     events: list[dict[str, Any]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        try:
-            item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
-            events.append(item)
-    return events
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                item = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(item, dict):
+                events.append(item)
+    return events + read_ledgers(path)
 
 
 # ── summary ──────────────────────────────────────────────────────────────────

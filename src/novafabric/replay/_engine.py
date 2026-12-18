@@ -53,7 +53,6 @@ from novafabric.replay._errors import (
     ReplayOverrideUnenforceableError,
     ToolSurfaceNotServedError,
 )
-from novafabric.replay._event_log_integrity import read_ledgers
 from novafabric.replay._fidelity import compute_fidelity, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import ReplayFlags
@@ -1292,8 +1291,7 @@ class ReplayEngine:
                 )
             else:
                 code, error, outputs = self._spawn(command, env)
-            # The writers' ledgers show lines the log lost, its last ones included.
-            return code, error, read_events(events_path) + read_ledgers(events_path), outputs
+            return code, error, read_events(events_path), outputs
 
     @staticmethod
     def _hermetic_writable(

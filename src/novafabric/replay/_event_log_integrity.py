@@ -7,23 +7,27 @@ line silently: a lost ``model_live`` read as no live call. Each writer
 (``ReplayEventLog``, the child observer's ``EventLog``) now stamps every line with its
 writer id (:data:`WRITER_KEY`) and a per-writer sequence number (:data:`SEQ_KEY`), and
 keeps a *ledger* beside the log, ``<log>.<pid>.<writer>.ledger``: opened at the writer's
-first event in a process and then overwritten in place with the first and last number it
-tried to write. So the engine needs no later line to see a loss:
+first event in a process and then overwritten in place, after each line is written or
+fails, with the first and last number it tried to write. So the engine needs no later
+line to see a loss, and :func:`missing_events` counts:
 
 * a number the ledger holds that the log lacks, or a gap between two numbers one
-  process wrote under one writer id, is a lost line -- the last one too, with the log
-  never writable again;
-* any loss is the divergence :data:`EVENT_LOG_INCOMPLETE`, under every policy: the log
-  cannot show what was not written, so the replay is not ``faithful``.
+  process wrote under one writer id -- the last line too, with the log never writable
+  again;
+* numbered lines whose writer left no ledger (it could not be created), and a ledger
+  that does not read (empty after a failed first write, torn, malformed): at least one
+  line each.
 
-A forked child keeps its parent's writer id and counter but opens its own ledger, so a
-process's numbers may start anywhere. Lines without a number (the generated
-``sitecustomize``'s stdlib-only install-failure line) are not judged. Limits: a writer
-whose ledger cannot be created or first written (no inode or block left, the directory
-unwritable) at its first event is judged by gaps alone; on a copy-on-write file system a
-rewrite in place may itself need space. A process that loses every line and its ledger
-leaves nothing -- its dispatcher and observers are then missing from the log, which the
-observation checks already refuse as evidence. Pure functions besides
+Any loss is the divergence :data:`EVENT_LOG_INCOMPLETE`, under every policy: the log
+cannot show what was not written, so the replay is not ``faithful``. A forked child
+keeps its parent's writer id and counter but opens its own ledger, so a process's
+numbers may start anywhere. Lines without a number (an event log from before the
+numbering, the generated ``sitecustomize``'s stdlib-only install-failure line) are not
+judged and need no ledger. Limits: the ledger follows the line, so a process killed
+between a failed line and its ledger update hides that line; a writer that can write
+neither a line nor its ledger leaves nothing -- its process is then missing from the
+log, which the observation checks already refuse as evidence; on a copy-on-write file
+system a rewrite in place may itself need space. Pure functions besides
 :func:`read_ledgers`; no import-time IO.
 """
 
@@ -48,6 +52,7 @@ __all__ = [
     "incomplete_divergence",
     "missing_events",
     "read_ledgers",
+    "UNREADABLE_KEY",
 ]
 
 #: The per-writer sequence number of a line (1, 2, ...).
@@ -56,6 +61,8 @@ SEQ_KEY = LOG_SEQ_KEY
 WRITER_KEY = LOG_WRITER_KEY
 #: The event :func:`read_ledgers` makes of one ledger (``first_seq``, ``last_seq``).
 LEDGER_EVENT = "event_log_ledger"
+#: Set on the :data:`LEDGER_EVENT` of a ledger that exists but does not read.
+UNREADABLE_KEY = "unreadable"
 #: A ledger is one short line; anything longer is not one.
 _LEDGER_MAX_BYTES = 256
 #: The divergence kind.
@@ -66,9 +73,31 @@ def _int(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _ledger_key(ledger: Path, log_name: str) -> tuple[Any, str]:
+    """``(pid, writer)`` from ``<log>.<pid>.<writer>.ledger``; the pid an int if it is one."""
+    middle = ledger.name[len(log_name) + 1 : -len(LOG_LEDGER_SUFFIX)]
+    raw_pid, _, writer = middle.partition(".")
+    return (int(raw_pid) if raw_pid.isdigit() else raw_pid), writer
+
+
+def _parse_ledger(raw: bytes, key: tuple[Any, str]) -> tuple[int, int] | None:
+    """``(first, last)`` of a well-formed ledger whose pid and writer match its name."""
+    if len(raw) > _LEDGER_MAX_BYTES or not raw.endswith(b"\n"):
+        return None
+    try:
+        pid, writer, raw_first, raw_last = raw.decode("ascii").split()
+        first, last = int(raw_first), int(raw_last)
+    except (UnicodeDecodeError, ValueError):
+        return None
+    if (int(pid) if pid.isdigit() else pid, writer) != key or not 0 < first <= last:
+        return None
+    return first, last
+
+
 def read_ledgers(events_path: str | os.PathLike[str]) -> list[dict[str, Any]]:
-    """One :data:`LEDGER_EVENT` per readable ledger beside *events_path*, in name order.
-    A ledger that does not parse is skipped. Never raises."""
+    """One :data:`LEDGER_EVENT` per ledger beside *events_path*, in name order. A ledger
+    that exists but does not read -- empty (its first write failed), torn, malformed --
+    is one with :data:`UNREADABLE_KEY` set, never skipped. Never raises."""
     path = Path(events_path)
     out: list[dict[str, Any]] = []
     try:
@@ -78,42 +107,52 @@ def read_ledgers(events_path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     except OSError:
         return out
     for ledger in names:
+        key = _ledger_key(ledger, path.name)
+        entry: dict[str, Any] = {"event": LEDGER_EVENT, "pid": key[0], WRITER_KEY: key[1]}
         try:
-            raw = ledger.read_bytes()[: _LEDGER_MAX_BYTES + 1]
-            pid, writer, raw_first, raw_last = raw.decode("ascii").split()
-            first, last = int(raw_first), int(raw_last)
-            entry = {
-                "event": LEDGER_EVENT, "pid": int(pid), WRITER_KEY: writer,
-                "first_seq": first, "last_seq": last,
-            }
-        except (OSError, UnicodeDecodeError, ValueError):
-            continue
-        if len(raw) <= _LEDGER_MAX_BYTES and 0 < first <= last:
-            out.append(entry)
+            span = _parse_ledger(ledger.read_bytes()[: _LEDGER_MAX_BYTES + 1], key)
+        except OSError:
+            span = None
+        if span is None:
+            entry[UNREADABLE_KEY] = True
+        else:
+            entry["first_seq"], entry["last_seq"] = span
+        out.append(entry)
     return out
 
 
 def missing_events(events: Iterable[Any]) -> int:
     """How many lines the log is known to lack, per process and writer: the numbers from
-    the lowest to the highest one seen or held in a ledger, less those the log has."""
+    the lowest to the highest one seen or held in a ledger, less those the log has; and
+    at least one for numbered lines whose writer left no ledger, or a ledger that does
+    not read. Lines without a number (an older log) are not judged."""
     seen: dict[tuple[Any, Any], set[int]] = {}
     spans: dict[tuple[Any, Any], list[int]] = {}
+    ledgered: set[tuple[Any, Any]] = set()
+    unreadable: set[tuple[Any, Any]] = set()
     for ev in events:
         if not isinstance(ev, dict):
             continue
         key = (ev.get("pid"), ev.get(WRITER_KEY))
         if ev.get("event") == LEDGER_EVENT:
             first, last = _int(ev.get("first_seq")), _int(ev.get("last_seq"))
-            if first is not None and last is not None and 0 < first <= last:
+            if ev.get(UNREADABLE_KEY) or first is None or last is None or not 0 < first <= last:
+                unreadable.add(key)
+            else:
+                ledgered.add(key)
                 spans.setdefault(key, []).extend((first, last))
             continue
         seq = _int(ev.get(SEQ_KEY))
         if seq is not None:
             seen.setdefault(key, set()).add(seq)
             spans.setdefault(key, []).append(seq)
-    return sum(
-        max(span) - min(span) + 1 - len(seen.get(key, ())) for key, span in spans.items()
-    )
+    missing = 0
+    for key in spans.keys() | unreadable:
+        span = spans.get(key)
+        gaps = max(span) - min(span) + 1 - len(seen.get(key, ())) if span else 0
+        unaccounted = key in unreadable or key not in ledgered
+        missing += max(gaps, 1) if unaccounted else gaps
+    return missing
 
 
 def incomplete_divergence(events: Iterable[Any]) -> dict[str, Any] | None:

@@ -22,9 +22,10 @@ section: Fixed
 - **A replay whose event log lost a line is no longer read as complete** (experimental). The replayed
   process writes what replay did to an event log and swallowed a failed write, so a lost `model_live`
   line read as no live call and the replay could still be `faithful`. Each line now carries its writer
-  and a sequence number, and each writer keeps a ledger beside the log, rewritten in place with the
-  numbers it tried to write, so a lost line, the last one too, is seen with the log never writable
-  again. A lost line is the new divergence `event_log_incomplete` under every policy, so the verdict
-  is not `faithful` and a strict replay fails. Limit: a writer whose ledger cannot be created at its
-  first event is judged by the gaps between its lines alone. See
-  [replay modes](docs/architecture/replay-modes.md).
+  and a sequence number, and each writer keeps a ledger beside the log, rewritten in place after each
+  line with the numbers it tried to write, so a lost line, the last one too, is seen with the log never
+  writable again. A lost line, numbered lines with no ledger, or a ledger that does not read (empty,
+  torn) is the new divergence `event_log_incomplete` under every policy, so the verdict is not
+  `faithful` and a strict replay fails; an event log from before the numbering is judged as before.
+  Limit: the ledger follows the line, so a process killed between a failed line and its ledger update
+  hides that line. See [replay modes](docs/architecture/replay-modes.md).
