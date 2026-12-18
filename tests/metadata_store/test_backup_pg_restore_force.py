@@ -1,0 +1,170 @@
+"""`nova restore --force` over a database that is already migrated (both tracks).
+
+A pg-dump backup restored over the database it came from, or over any database
+at head, is the rollback path an operator takes. `pg_restore --clean` cannot drop
+the inherited constraints of the partitioned ``runs`` table, so a restore that
+cleans in place fails on such a target. Runs against the shared testcontainers
+Postgres in a database of its own; skips without Docker or the client tools.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+
+psycopg = pytest.importorskip("psycopg")
+
+from novafabric.backup.create import create_backup  # noqa: E402
+from novafabric.backup.restore import restore_backup  # noqa: E402
+from novafabric.metadata_store.cli import run_alembic_upgrade  # noqa: E402
+from novafabric.metadata_store.postgres import PostgresMetadataStore  # noqa: E402
+from novafabric.migrations.registry_track import upgrade_registry_to_head  # noqa: E402
+from novafabric.registry.store import get_connection, init_schema  # noqa: E402
+
+
+def _require_pg_client_tools() -> None:
+    for tool in ("pg_dump", "pg_restore"):
+        if shutil.which(tool) is None:
+            pytest.skip(f"{tool} not on PATH")
+    proc = subprocess.run(["pg_dump", "--version"], capture_output=True, text=True)
+    if int(proc.stdout.split()[-1].split(".")[0]) < 16:
+        pytest.skip("pg client older than the server")
+
+
+def _new_database(postgres_url: str) -> str:
+    dbname = f"restore_force_{uuid.uuid4().hex[:8]}"
+    with psycopg.connect(postgres_url, autocommit=True) as conn:
+        conn.execute(f'CREATE DATABASE "{dbname}"')
+    head, _, _ = postgres_url.rpartition("/")
+    return f"{head}/{dbname}"
+
+
+def _migrated_and_seeded(dsn: str, runs: int) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    """Both tracks at head, as `nova db upgrade` and `--track registry` leave it."""
+    ok, detail = run_alembic_upgrade("postgres", dsn=dsn)
+    assert ok, detail
+    upgrade_registry_to_head("postgres", dsn)
+    store = PostgresMetadataStore(dsn)
+    store.bootstrap()
+    tenant = uuid.uuid4()
+    run_ids = [uuid.uuid4() for _ in range(runs)]
+    with store.begin_tenant_context(tenant) as scoped:
+        for run_id in run_ids:
+            scoped.register_run(run_id, tenant)
+    return tenant, run_ids
+
+
+def _runs_visible_to_the_app_role(dsn: str, tenant: uuid.UUID) -> int:
+    """Rows of ``runs`` the application role sees for *tenant*, under RLS.
+
+    The app role reaches its tables through the ``public`` schema, so this also
+    fails if a restore left the schema without the app role's USAGE.
+    """
+    with psycopg.connect(dsn) as conn, conn.transaction():
+        conn.execute("SET LOCAL ROLE novafabric_app")
+        conn.execute("SELECT set_config('app.current_tenant_id', %s, true)", (str(tenant),))
+        row = conn.execute("SELECT count(*) FROM runs").fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _home(path: Path) -> Path:
+    path.mkdir()
+    conn = get_connection(path / "registry.db")
+    init_schema(conn)
+    conn.close()
+    return path
+
+
+def test_force_restore_over_the_migrated_source_database_succeeds(
+    postgres_url: str, tmp_path: Path, monkeypatch
+) -> None:
+    _require_pg_client_tools()
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    dsn = _new_database(postgres_url)
+    tenant, run_ids = _migrated_and_seeded(dsn, runs=3)
+    result = create_backup(
+        tmp_path / "set.tar.gz", home=_home(tmp_path / "home"), profile="pg", dsn=dsn
+    )
+
+    # A run registered after the backup must be gone once the backup is restored.
+    later = uuid.uuid4()
+    with PostgresMetadataStore(dsn).begin_tenant_context(tenant) as scoped:
+        scoped.register_run(later, tenant)
+
+    out = restore_backup(result.archive_path, home=tmp_path / "home2", dsn=dsn, force=True)
+
+    by_name = {s.name: s for s in out.steps}
+    assert by_name["pg-restore"].ok, by_name["pg-restore"].detail
+    assert out.ok is True, [(s.name, s.detail) for s in out.steps if not s.ok]
+    assert "match the manifest" in by_name["verify-db-counts"].detail
+    restored = PostgresMetadataStore(dsn)
+    with restored.begin_tenant_context(tenant) as scoped:
+        for run_id in run_ids:
+            assert scoped.lookup_run(run_id, tenant) is not None
+        assert scoped.lookup_run(later, tenant) is None
+    # The app role still reads its tenant's rows, and RLS still hides the rest.
+    assert _runs_visible_to_the_app_role(dsn, tenant) == len(run_ids)
+    assert _runs_visible_to_the_app_role(dsn, uuid.uuid4()) == 0
+    assert "pre-restore state dumped" in by_name["safety-dump"].detail
+
+
+def test_a_failed_pg_restore_is_reported_and_leaves_the_target_unchanged(
+    postgres_url: str, tmp_path: Path, monkeypatch
+) -> None:
+    _require_pg_client_tools()
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    dsn = _new_database(postgres_url)
+    tenant, run_ids = _migrated_and_seeded(dsn, runs=2)
+    result = create_backup(
+        tmp_path / "set.tar.gz", home=_home(tmp_path / "home"), profile="pg", dsn=dsn
+    )
+    # pg_restore that always fails: the error must be surfaced, not swallowed.
+    fake = tmp_path / "bin" / "pg_restore"
+    fake.parent.mkdir()
+    fake.write_text("#!/bin/sh\necho 'pg_restore: error: simulated failure' >&2\nexit 1\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{__import__('os').environ['PATH']}")
+
+    out = restore_backup(result.archive_path, home=tmp_path / "home2", dsn=dsn, force=True)
+
+    step = {s.name: s for s in out.steps}["pg-restore"]
+    assert out.ok is False
+    assert step.ok is False
+    assert "simulated failure" in step.detail
+    assert dsn not in step.detail
+    with PostgresMetadataStore(dsn).begin_tenant_context(tenant) as scoped:
+        for run_id in run_ids:
+            assert scoped.lookup_run(run_id, tenant) is not None
+
+
+def test_a_schema_holding_an_extension_is_refused_and_left_unchanged(
+    postgres_url: str, tmp_path: Path, monkeypatch
+) -> None:
+    """The restore drops the dump's schemas; one holding an extension is refused."""
+    _require_pg_client_tools()
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    dsn = _new_database(postgres_url)
+    tenant, run_ids = _migrated_and_seeded(dsn, runs=2)
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute("CREATE EXTENSION IF NOT EXISTS citext SCHEMA public")
+    result = create_backup(
+        tmp_path / "set.tar.gz", home=_home(tmp_path / "home"), profile="pg", dsn=dsn
+    )
+
+    out = restore_backup(result.archive_path, home=tmp_path / "home2", dsn=dsn, force=True)
+
+    step = {s.name: s for s in out.steps}["pg-restore"]
+    assert out.ok is False
+    assert step.ok is False
+    assert "citext" in step.detail and "public" in step.detail
+    with psycopg.connect(dsn) as conn:
+        assert (
+            conn.execute("SELECT 1 FROM pg_extension WHERE extname = 'citext'").fetchone()
+            is not None
+        )
+    assert _runs_visible_to_the_app_role(dsn, tenant) == len(run_ids)

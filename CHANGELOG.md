@@ -11,6 +11,17 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Fixed
+
+- `nova restore --force` of a `pg-dump` set over a database that has tables, such as
+  the migrated database it was taken from, now works. `pg_restore --clean` failed on
+  the inherited constraints of the partitioned `runs` table, so a rollback to a backup
+  was impossible. The restore now drops the schemas the dump's objects live in and
+  replays the dump, all in one `psql --single-transaction` script that rolls back on
+  any error; `public` gets back its owner and grants. It needs `psql` on `PATH`, and it
+  refuses, before changing anything, a schema that holds an extension. A restore into
+  an empty database is unchanged.
+
 ## [0.113.0] - 2026-12-18
 
 **Check before you trust it.** A security and correctness release. An Evidence Bundle is no longer

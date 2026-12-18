@@ -66,9 +66,26 @@ def fake_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     restore.write_text(
         "#!/bin/sh\n"
         'if [ "$1" = "--version" ]; then echo "pg_restore (PostgreSQL) 16.3"; exit 0; fi\n'
+        'if [ "$1" = "--list" ]; then echo "215; 1259 16390 TABLE public runs nova"; exit 0; fi\n'
+        'prev=""\n'
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "--file" ]; then echo "SELECT 1;" > "$a"; exit 0; fi\n'
+        '  prev="$a"\n'
+        "done\n"
         f'echo "$@" > {bindir}/pg_restore.argv\n'
     )
     restore.chmod(0o755)
+    psql = bindir / "psql"
+    psql.write_text(
+        "#!/bin/sh\n"
+        f'echo "$@" > {bindir}/psql.argv\n'
+        'prev=""\n'
+        'for a in "$@"; do\n'
+        f'  if [ "$prev" = "--file" ]; then cp "$a" {bindir}/psql.sql; fi\n'
+        '  prev="$a"\n'
+        "done\n"
+    )
+    psql.chmod(0o755)
     monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
     return bindir
 
@@ -166,11 +183,17 @@ def test_refuse_non_empty_target_without_force(
     assert not target.exists()  # nothing touched
 
 
+def _stub_schema_state(monkeypatch: pytest.MonkeyPatch, extensions: list) -> None:
+    state = {"public": ("pg_database_owner", [("PUBLIC", "USAGE", False)])}
+    monkeypatch.setattr(restore, "_schema_state", lambda dsn, schemas: (extensions, state))
+
+
 def test_force_takes_safety_dump_first(
     pg_set: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _fake_psycopg(monkeypatch, table_count=7)
     _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[])
     target = tmp_path / "target-home"
     out = restore_backup(pg_set, home=target, dsn=FAKE_DSN, force=True)
     assert out.ok is True, [s for s in out.steps if not s.ok]
@@ -179,6 +202,87 @@ def test_force_takes_safety_dump_first(
     assert out.moved_aside is not None
     dump = Path(out.moved_aside) / "db.pre-restore.pgdump"
     assert dump.read_bytes() == b"PGDMP-fake-custom-format"
+
+
+def test_force_over_tables_replaces_the_dump_schemas_in_one_psql_transaction(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[])
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
+    assert out.ok is True, [s for s in out.steps if not s.ok]
+
+    argv = (fake_bin / "psql.argv").read_text()
+    assert "--single-transaction" in argv and "ON_ERROR_STOP=1" in argv
+    assert "sup3r-secret-pw" not in argv  # the password goes through the environment
+    script = (fake_bin / "psql.sql").read_text()
+    reset, _, dump = script.partition('GRANT USAGE ON SCHEMA "public" TO PUBLIC;\n')
+    assert reset.splitlines() == [
+        'DROP SCHEMA IF EXISTS "public" CASCADE;',
+        'CREATE SCHEMA "public";',
+        'ALTER SCHEMA "public" OWNER TO "pg_database_owner";',
+    ]
+    assert dump == "SELECT 1;\n"
+    assert not (fake_bin / "pg_restore.argv").exists()  # no pg_restore --clean
+
+
+def test_force_refuses_a_dump_schema_that_holds_an_extension(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[("citext", "public")])
+    out = restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
+    step = next(s for s in out.steps if s.name == "pg-restore")
+    assert out.ok is False and step.ok is False
+    assert "citext (schema public)" in step.detail and "target unchanged" in step.detail
+    assert not (fake_bin / "psql.argv").exists()  # nothing ran against the database
+
+
+def test_force_without_psql_is_a_named_error(
+    pg_set: Path, fake_bin: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_psycopg(monkeypatch, table_count=7)
+    _stub_pg_verifies(monkeypatch)
+    _stub_schema_state(monkeypatch, extensions=[])
+    (fake_bin / "psql").unlink()
+    monkeypatch.setenv("PATH", str(fake_bin))
+    with pytest.raises(restore.PsqlNotFoundError, match="postgresql-client"):
+        restore_backup(pg_set, home=tmp_path / "target-home", dsn=FAKE_DSN, force=True)
+
+
+@pytest.mark.parametrize(
+    ("toc", "schemas"),
+    [
+        ("215; 1259 16390 TABLE public runs nova\n", ["public"]),
+        ("6; 2615 16400 SCHEMA - audit nova\n7; 1259 16401 TABLE audit log nova\n", ["audit"]),
+        (
+            "6; 2615 16400 SCHEMA - audit nova\n9; 0 16390 TABLE DATA public runs nova\n",
+            ["audit", "public"],
+        ),
+        ("8; 2606 16391 FK CONSTRAINT public runs runs_fk nova\n", ["public"]),
+        ("3; 3079 16385 EXTENSION - citext \n", []),
+        ("5; 2615 16390 SCHEMA - pg_temp_x nova\n", []),
+        (";\n; Archive created at 2026-12-18\n", []),
+    ],
+)
+def test_dump_schemas_from_the_toc(toc: str, schemas: list[str]) -> None:
+    assert restore._dump_schemas(toc) == schemas
+
+
+def test_schema_reset_keeps_a_schema_the_dump_creates_to_the_dump() -> None:
+    sql = restore._schema_reset_sql(
+        ["audit", "public"],
+        {"audit"},
+        {"public": ("pg_database_owner", None), "audit": ("nova", [("app", "USAGE", False)])},
+    )
+    assert sql.splitlines() == [
+        'DROP SCHEMA IF EXISTS "audit" CASCADE;',
+        'DROP SCHEMA IF EXISTS "public" CASCADE;',
+        'CREATE SCHEMA "public";',
+        'ALTER SCHEMA "public" OWNER TO "pg_database_owner";',
+    ]
 
 
 def test_pg_restore_failure_scrubs_dsn(
