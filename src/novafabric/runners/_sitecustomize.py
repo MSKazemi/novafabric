@@ -67,7 +67,7 @@ HOOK_LOADER: str = textwrap.dedent("""\
                 ), "x").close()
             except OSError:
                 pass
-        # #52 (capture side): a Python child whose environment drops the capture
+        # Capture side: a Python child whose environment drops the capture
         # variables (an MCP stdio server) loads the observe-only bootstrap and
         # records its file writes. Only where the runner wrote the bootstrap
         # beside this loader (the local runner); inert elsewhere.

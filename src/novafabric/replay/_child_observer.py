@@ -1,4 +1,4 @@
-"""Observe the process tree of a mocked replay (ADR-0319, #52 parts 1 and 2).
+"""Observe the process tree of a mocked replay (ADR-0319).
 
 **Standard library only -- this module must never import novafabric.** Its source
 is also written into the replay's site directory as ``_nf_child_observer.py`` and

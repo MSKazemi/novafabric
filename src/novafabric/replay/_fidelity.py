@@ -151,7 +151,7 @@ MAX_LISTED_FILE_DIFFERENCES = 50
 #: value makes ``faithful`` impossible. ``model_calls_not_servable`` and
 #: ``child_processes_unobserved`` are read when the replay contract carries them.
 #: A child that reported in is not live by itself: its connections are in
-#: ``network_connections_live`` (ADR-0319, #52 part 2); one that did not could
+#: ``network_connections_live`` (ADR-0319); one that did not could
 #: have reached anything.
 LIVE_COUNTERS: tuple[str, ...] = (
     "model_calls_live",

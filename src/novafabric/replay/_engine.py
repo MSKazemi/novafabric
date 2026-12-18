@@ -112,8 +112,8 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
         else:
             _nf_install()
     elif _os.environ.get("{OBSERVE_ENV}", ""):
-        # A child whose environment lost the dispatcher's variables (ADR-0319,
-        # #52 part 2): observe it with the stdlib-only bootstrap; serve nothing.
+        # A child whose environment lost the dispatcher's variables (ADR-0319):
+        # observe it with the stdlib-only bootstrap; serve nothing.
         try:
             import _nf_child_observer as _nf_obs
             _nf_obs.bootstrap_child(__file__)
@@ -1248,7 +1248,7 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_EVENTS_PATH"] = str(events_path)
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
-            # ADR-0319 (#52 part 2): every Python process of the replayed tree
+            # ADR-0319: every Python process of the replayed tree
             # reports in to the same event log; the one started here is `root`.
             env[OBSERVE_ENV] = str(events_path)
             env[SITE_ENV] = str(site_dir)
