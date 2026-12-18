@@ -136,6 +136,13 @@ def _redaction_flags(capsule_dir: Path) -> dict[str, Any]:
         return {"secret_scan_clean": False, "redaction_coverage": 0.0}
     if capsule_text is None:
         return {}  # captured without the masking pipeline → n/a, not fail
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    if redaction_proof_not_covered(capsule_dir):
+        # Not part of what was sealed: same as a proof that cannot be used.
+        return {"secret_scan_clean": False, "redaction_coverage": 0.0}
 
     try:
         proof = json.loads(capsule_text)

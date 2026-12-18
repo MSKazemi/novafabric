@@ -424,11 +424,17 @@ class EvidenceBundleBuilder:
         # `nova verify` on a bundle checks the bundle's own signatures, not the seal
         # inside each copy, so such a capsule is stopped here. Unsealed is allowed.
         from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
+        from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
 
         if seal_is_valid_or_refuse(capsule_dir, require=self._require_seal):
             self._sealed.add(capsule_dir.resolve())
 
         proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+        if redaction_proof_not_covered(capsule_dir) and not self._allow_unsafe_skips:
+            raise UnsafeSkipsError(
+                f"capsule {capsule_dir.name}: the seal does not cover redaction-proof.json, "
+                "so it is not evidence; pass --allow-unsafe-skips to export anyway."
+            )
         skips = proof_data.get("unsafe_skips") or []
         self._unsafe_skip_count += len(skips)
         if skips and not self._allow_unsafe_skips:

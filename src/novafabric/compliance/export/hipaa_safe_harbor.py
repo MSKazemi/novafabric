@@ -464,7 +464,14 @@ class HIPAASafeHarborExporter:
             f"legal_hold/{capsule_dir.name}/redaction-manifest.json",
         ]
 
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            redaction_proof_not_covered,
+        )
+
         for rel in candidates:
+            if rel == "redaction-proof.json" and redaction_proof_not_covered(capsule_dir):
+                unreadable.append(f"{rel}: not covered by the capsule's seal")
+                continue
             entries, problem = self._parse_redaction_file(capsule_dir, rel)
             if problem is not None:
                 unreadable.append(f"{rel}: {problem}")

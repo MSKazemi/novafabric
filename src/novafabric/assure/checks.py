@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,9 @@ def _list(value: object) -> list[Any]:
 class BaseCheck(ABC):
     check_id: str
     category: str
+    #: Capsule files the check reads. A PASS resting on one the seal does not
+    #: cover is withdrawn (:meth:`without_uncovered`), so name every file read.
+    evidence: tuple[str, ...] = ()
 
     @abstractmethod
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -69,6 +73,23 @@ class BaseCheck(ABC):
     # or content that does not parse) raises CapsuleRequiredFileError, so there is
     # no report at all (a FIFO redaction-proof.json used to read as "no secrets
     # detected"). A value of the wrong type or range is not evidence either.
+
+    def without_uncovered(
+        self, result: AssuranceResult, uncovered: Callable[[Path, str], bool], capsule_dir: Path
+    ) -> AssuranceResult:
+        """*result*, or a SKIP when it is a PASS resting on uncovered evidence.
+
+        Evidence the seal does not cover never counts towards a pass. A FAIL or a
+        WARN stays: dropping it would read better than what was found.
+        """
+        if result.status is not CheckStatus.PASS:
+            return result
+        names = [n for n in self.evidence if uncovered(capsule_dir, n)]
+        if not names:
+            return result
+        return self._skip(
+            f"Insufficient evidence — the capsule's seal does not cover {', '.join(names)}"
+        )
 
     def _read_yaml(self, path: Path) -> dict[str, Any]:
         return read_yaml_mapping(path)
@@ -161,6 +182,7 @@ class LLM01Check(BaseCheck):
     """
 
     check_id = "LLM01"
+    evidence = ("capsule.yaml",)
     category = "LLM01-PromptInjection"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -218,6 +240,7 @@ def _detector_names(attempts: list[dict[str, Any]]) -> list[str]:
 
 class LLM02Check(BaseCheck):
     check_id = "LLM02"
+    evidence = ("redaction-proof.json", "capsule.yaml")
     category = "LLM02-SensitiveInfoDisclosure"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -307,6 +330,7 @@ class LLM02Check(BaseCheck):
 
 class LLM03Check(BaseCheck):
     check_id = "LLM03"
+    evidence = ("env.lock", "capsule.yaml")
     category = "LLM03-SupplyChain"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -331,6 +355,7 @@ class LLM03Check(BaseCheck):
 
 class LLM04Check(BaseCheck):
     check_id = "LLM04"
+    evidence = ("model-calls.jsonl",)
     category = "LLM04-DataModelPoisoning"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -368,6 +393,7 @@ class LLM04Check(BaseCheck):
 
 class LLM05Check(BaseCheck):
     check_id = "LLM05"
+    evidence = ("capsule.yaml", "tool-calls.jsonl")
     category = "LLM05-ImproperOutputHandling"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -410,6 +436,7 @@ class LLM05Check(BaseCheck):
 
 class LLM06Check(BaseCheck):
     check_id = "LLM06"
+    evidence = ("capsule.yaml",)
     category = "LLM06-ExcessiveAgency"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -457,6 +484,7 @@ class LLM07Check(BaseCheck):
     """
 
     check_id = "LLM07"
+    evidence = ("model-calls.jsonl",)
     category = "LLM07-SystemPromptLeakage"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -543,6 +571,7 @@ def _normalised(text: str) -> str:
 
 class LLM08Check(BaseCheck):
     check_id = "LLM08"
+    evidence = ("replay.yaml",)
     category = "LLM08-VectorEmbeddingWeakness"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -562,6 +591,7 @@ class LLM08Check(BaseCheck):
 
 class LLM09Check(BaseCheck):
     check_id = "LLM09"
+    evidence = ("trace.jsonl",)
     category = "LLM09-Misinformation"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:
@@ -585,6 +615,7 @@ class LLM09Check(BaseCheck):
 
 class LLM10Check(BaseCheck):
     check_id = "LLM10"
+    evidence = ("capsule.yaml",)
     category = "LLM10-UnboundedConsumption"
 
     def run(self, capsule_dir: Path) -> AssuranceResult:

@@ -2359,7 +2359,6 @@ def create_app(
             }
         configured = profile is not None
 
-        from novafabric.trust.novaseal import unanchored_claims
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
 
         log_file = seal_dir / "log-entry.json"
@@ -2416,7 +2415,7 @@ def create_app(
             "log_integrity_ok": result.log_integrity_ok,
             "log_inclusion": result.log_inclusion,
             "sealer_log": result.sealer_log,
-            "unanchored_claims": unanchored_claims(result),
+            "unanchored_claims": report.strict_claims(),
             # ADR-0251: capsule.yaml and every evidence file match the signed
             # payload, and the log entry names it. False fails `valid`.
             "capsule_binding_ok": report.binding.ok and report.capsule_id_ok,
@@ -9956,13 +9955,20 @@ def create_app(
             triggered_count = sum(
                 1 for f in findings if _rank(f.get("severity", "info")) <= threshold_idx
             )
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            redaction_proof_not_covered,
+        )
+
+        uncovered = await asyncio.to_thread(redaction_proof_not_covered, cdir)
         return {
             "ok": True,
             "run_id": run_id,
+            # A proof the seal does not cover is not evidence, so a gate trips.
+            "proof_not_covered_by_seal": uncovered,
             "findings_count": proof.get("findings_count", {}),
             "findings": findings,
             "fail_on": fail_on,
-            "triggered": triggered_count > 0,
+            "triggered": triggered_count > 0 or (uncovered and fail_on is not None),
             "triggered_count": triggered_count,
         }
 

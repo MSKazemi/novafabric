@@ -1002,7 +1002,6 @@ class EvidenceScope:
                     "errors": [".seal is a link or not a directory; it is not followed"],
                 }
             )
-        from novafabric.trust.novaseal import unanchored_claims  # noqa: PLC0415
         from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
 
         report = verify_capsule(directory, None)
@@ -1020,7 +1019,7 @@ class EvidenceScope:
                 "timestamp_trust": _bounded(result.timestamp_trust),
                 "log_inclusion": _bounded(result.log_inclusion),
                 "identity_trust": _bounded(result.identity_trust),
-                "unanchored_claims": _bounded(list(unanchored_claims(result))),
+                "unanchored_claims": _bounded(report.strict_claims()),
                 "errors": [str(e) for e in errors[:MAX_ERRORS]],
                 "errors_truncated": len(errors) > MAX_ERRORS,
             }

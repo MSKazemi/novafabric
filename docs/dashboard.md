@@ -560,6 +560,11 @@ on), and the Integrity headline adds "not every check is established". A passed 
 what the cryptography established about these files — not that their content is correct,
 compliant or certified.
 
+A file the seal does not cover (added after sealing, `not_covered_by_seal`) does not fail
+`nova verify`, but the verdict never reads **Every check passed** while there is one. It states
+*N files are not covered by the seal* and names them (at most ten); the copied or downloaded
+summary does too, and the JSON copy carries the count without the names.
+
 **Copy summary** and **Download summary** (a `nova-verification-<run>.txt` file, built in the
 browser — nothing is sent anywhere) give the same plain-text summary for a review ticket:
 the verdict, the count per status, every row with its status in words, reason, what it

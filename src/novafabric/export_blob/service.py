@@ -343,6 +343,14 @@ def _check_unsafe_skips(capsule_dir: Path) -> int:
         ) from None
     if not isinstance(data, dict):
         raise RedactionProofError(f"capsule {name}: redaction-proof.json is not a JSON object")
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    if redaction_proof_not_covered(capsule_dir):
+        raise RedactionProofError(
+            f"capsule {name}: the seal does not cover redaction-proof.json, so it is not evidence"
+        )
     skips = data.get("unsafe_skips") or []
     if not isinstance(skips, list):
         raise RedactionProofError(

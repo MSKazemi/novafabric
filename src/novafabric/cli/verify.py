@@ -182,7 +182,8 @@ def verify_cmd(
                 "self-asserted signer (no --ca-bundle), a timestamp whose TSA is not "
                 "anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown "
                 "only by the proof the capsule carries or not checked, or "
-                "sealer_log=unverifiable-other-version. Listed as unanchored_claims."
+                "sealer_log=unverifiable-other-version; and exit 1 when the capsule "
+                "holds a file the seal does not cover. Listed as unanchored_claims."
             ),
         ),
     ] = False,
@@ -221,9 +222,14 @@ def verify_cmd(
     the retired v1 log is listed in previous_merkle_dbs
     (sealer_log=unverifiable-other-version; --strict fails on it).
 
+    Files the seal does not cover (added after sealing, including anything under
+    .seal/ that is not part of the seal) are listed and do not change the exit
+    code, unless --strict.
+
     --strict exits 1 unless every passing claim is anchored (see unanchored_claims
     in --json): signer CA-validated, timestamp absent or anchored, entry found in
-    the sealer's log.
+    the sealer's log. It also exits 1 on files-not-covered: a file the seal does
+    not cover, or a seal that names no files (made before evidence_digests).
 
     A capsule whose capture stopped part way (nova capture killed, or a write that
     failed with the disk full) prints "incomplete capsule" and exits 1: it has no
@@ -474,7 +480,6 @@ def _verify_capsule_dir(
     # One verification path (audit H1): the trust radar, the dashboard Seal tab
     # and POST /api/runs/{id}/verify call the same function, so they can never
     # call a capsule valid that this command rejects.
-    from novafabric.trust.novaseal import unanchored_claims  # noqa: PLC0415
     from novafabric.trust.novaseal.capsule_verify import verify_capsule  # noqa: PLC0415
     from novafabric.trust.novaseal.identity_trust import (  # noqa: PLC0415
         IDENTITY_TRUST_STATEMENTS,
@@ -585,7 +590,7 @@ def _verify_capsule_dir(
     console.print(str(result))
 
     overall_ok = report.valid
-    claims = unanchored_claims(result)
+    claims = report.strict_claims()
     if strict:
         _print_strict(claims)
     if json_out:
@@ -965,14 +970,27 @@ def _print_sealer_log(sealer_log: str) -> None:
 
 
 def _print_strict(claims: list[str]) -> None:
-    """Report the --strict verdict: the unanchored claims a pass would rest on."""
+    """Report the --strict verdict: the unanchored claims a pass would rest on,
+    and whether the capsule holds files the seal does not cover."""
+    from novafabric.trust.novaseal.capsule_verify import FILES_NOT_COVERED  # noqa: PLC0415
+
     if not claims:
-        console.print("  [green]✓[/green] Strict: every passing claim is anchored")
+        console.print(
+            "  [green]✓[/green] Strict: every passing claim is anchored and every file "
+            "is covered by the seal"
+        )
         return
-    console.print(
-        "  [red]✗[/red] Strict: [red]FAIL[/red] — passing checks rest on unanchored "
-        f"claims: {', '.join(claims)}"
-    )
+    unanchored = [c for c in claims if c != FILES_NOT_COVERED]
+    if unanchored:
+        console.print(
+            "  [red]✗[/red] Strict: [red]FAIL[/red] — passing checks rest on unanchored "
+            f"claims: {', '.join(unanchored)}"
+        )
+    if FILES_NOT_COVERED in claims:
+        console.print(
+            "  [red]✗[/red] Strict: [red]FAIL[/red] — the capsule holds files the seal "
+            f"does not cover ({FILES_NOT_COVERED})"
+        )
 
 
 def _print_log_inclusion(status: str, notes: list[str]) -> None:

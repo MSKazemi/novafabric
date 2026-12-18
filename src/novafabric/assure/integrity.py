@@ -7,6 +7,8 @@ here says a seal verifies.
 
 from __future__ import annotations
 
+import os
+from collections.abc import Callable
 from pathlib import Path
 
 from novafabric._oneline import PATH_LIMIT, one_line
@@ -35,3 +37,32 @@ def check_integrity(capsule_dir: Path) -> tuple[IntegrityState, list[str]]:
     state: IntegrityState = "digest_mismatch" if compared else "unverifiable"
     assert state in FAILING_INTEGRITY
     return state, reasons
+
+
+def uncovered_evidence(capsule_dir: Path) -> Callable[[Path, str], bool]:
+    """``f(capsule_dir, name)``: True when the capsule's seal does not cover *name*.
+
+    Nothing is uncovered in an unsealed capsule. A seal that names no file (made
+    before per-file digests, or unreadable) covers only ``capsule.yaml``. Never
+    raises: a comparison that cannot run covers nothing.
+    """
+    try:
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            capsule_digest_binding,
+            files_not_covered,
+        )
+
+        binding = capsule_digest_binding(capsule_dir)
+        excluded = None if binding is None else files_not_covered(binding)
+        names_files = binding is not None and binding.digests_present
+    except Exception:  # noqa: BLE001 — a check that cannot run is not a match
+        excluded, names_files = frozenset(), False
+
+    def _uncovered(root: Path, name: str) -> bool:
+        if excluded is None or name == "capsule.yaml":
+            return False
+        if not names_files:
+            return os.path.lexists(root / name)
+        return name in excluded
+
+    return _uncovered

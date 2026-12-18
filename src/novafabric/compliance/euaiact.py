@@ -289,7 +289,7 @@ class EuAiActExporter:
                 # PII redaction.
                 "euaiact_compliance": {
                     "logging_event_types": logging_event_types,
-                    "secret_redaction_proof": _presence(capsule_dir, "redaction-proof.json"),
+                    "secret_redaction_proof": _proof_presence(capsule_dir),
                     "pii_redaction_manifest": _presence(capsule_dir, "redaction_manifest.json"),
                 },
             })
@@ -301,6 +301,18 @@ def _presence(capsule_dir: Path, name: str) -> str:
     """``"present"`` when *name* is a regular file in the capsule, else ``"absent"``."""
     target = capsule_dir / name
     return "present" if target.is_file() and not target.is_symlink() else "absent"
+
+
+def _proof_presence(capsule_dir: Path) -> str:
+    """:func:`_presence` of the redaction proof; a proof the seal omits says so."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    state = _presence(capsule_dir, "redaction-proof.json")
+    if state == "present" and redaction_proof_not_covered(capsule_dir):
+        return "not_covered_by_seal"
+    return state
 
 
 def is_within_retention(capsule_created_at: datetime, retention_months: int) -> bool:

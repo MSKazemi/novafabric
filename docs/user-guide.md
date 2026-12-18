@@ -1495,6 +1495,10 @@ re-scans unless you clear them:
 nova redact <capsule> --clear-unsafe-skips
 ```
 
+A `redaction-proof.json` that the capsule's seal does not cover is not evidence: `nova export-evidence`
+and `nova export-blob` refuse the capsule unless you pass `--allow-unsafe-skips`, and
+`nova scan-secrets --fail-on` exits 1 on it.
+
 Capsules with `unsafe_skips` entries block `nova export-evidence` unless you
 pass `--allow-unsafe-skips` — so an acknowledged false positive is always a
 deliberate, recorded decision, never a silent one.

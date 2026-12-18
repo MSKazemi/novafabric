@@ -45,6 +45,7 @@ from novafabric._capsule_manifest import (
 from novafabric.trust.novaseal import (
     VerificationResult,
     timestamp_trust_for,
+    unanchored_claims,
     verify_seal_dir,
 )
 from novafabric.trust.novaseal.envelope import SEAL_METADATA_KEY, extract_payload
@@ -81,6 +82,16 @@ _NO_TOKEN_REASON = (
     "configured; the token is not covered by the DSSE signature, so a missing "
     "one cannot be told apart from a deleted one"
 )
+
+
+#: The files a seal consists of. Anything else under ``.seal/`` is not part of it,
+#: and is listed as not covered like any other added file.
+SEAL_MEMBERS: frozenset[str] = frozenset(
+    {".seal/manifest.dsse", ".seal/manifest.dsse.tsr", ".seal/log-entry.json"}
+)
+
+#: ``nova verify --strict`` claim: the capsule holds files the seal does not cover.
+FILES_NOT_COVERED = "files-not-covered"
 
 
 @dataclass(frozen=True)
@@ -237,6 +248,17 @@ class CapsuleVerification:
             and self.capture_tampered is None
             and not self.special_entries
         )
+
+    def strict_claims(self) -> list[str]:
+        """What ``nova verify --strict`` fails on for this capsule.
+
+        The unanchored claims of the seal, plus :data:`FILES_NOT_COVERED` when the
+        capsule holds a file the seal does not cover, or the seal names no file.
+        """
+        claims = unanchored_claims(self.result)
+        if self.binding.unlisted or not self.binding.digests_present:
+            claims.append(FILES_NOT_COVERED)
+        return claims
 
     def all_errors(self) -> list[str]:
         """Every failure reason, NovaSeal's first, then binding, id and chains."""
@@ -542,7 +564,7 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
         )
 
     unsealed_refs, ref_reasons = _unsealed_refs(capsule_dir, signed, digests)
-    not_unlisted = {".seal", *manifest.handled, *unsealed_refs}
+    not_unlisted = {".seal", *SEAL_MEMBERS, *manifest.handled, *unsealed_refs}
     on_disk_files = {
         rel
         for rel in (
@@ -550,7 +572,7 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
             for path in capsule_dir.rglob("*")
             if path.is_file() and not path.is_symlink()
         )
-        if rel not in not_unlisted and rel.split("/", 1)[0] != ".seal"
+        if rel not in not_unlisted
     }
     mismatched: list[str] = []
     missing: list[str] = []
@@ -626,6 +648,26 @@ def capsule_digest_binding(capsule_dir: Path) -> CapsuleBinding | None:
         return capsule_binding(capsule_dir, dsse_bytes)
     except Exception as exc:  # noqa: BLE001 — an unfinished comparison is not a match
         return CapsuleBinding(errors=(f"the digests could not be compared: {exc}",))
+
+
+def files_not_covered(binding: CapsuleBinding) -> frozenset[str]:
+    """Files *binding* shows the seal does not cover: added or changed since sealing.
+
+    Added (whether or not a signed ``*_ref`` names it) or modified. Empty for a
+    seal made before per-file digests, which names no file at all.
+    """
+    return frozenset((*binding.unlisted, *binding.unsealed_refs, *binding.mismatched))
+
+
+def redaction_proof_not_covered(capsule_dir: Path) -> bool:
+    """True when the capsule's seal does not cover its ``redaction-proof.json``.
+
+    The proof was added or changed after sealing, so no reader may count it as
+    evidence. False for an unsealed capsule, and for a seal made before per-file
+    digests, which names no file at all. Never raises.
+    """
+    binding = capsule_digest_binding(capsule_dir)
+    return binding is not None and "redaction-proof.json" in files_not_covered(binding)
 
 
 def _file_digest(capsule_dir: Path, rel: str) -> str:

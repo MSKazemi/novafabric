@@ -228,8 +228,10 @@ hardening flags are experimental:
 - `--strict` exits `1` when a passing check rests on an unanchored claim, listed
   in `unanchored_claims`: a self-asserted signer, an unanchored timestamp,
   inclusion shown only by the carried proof (or not checked), or
-  `sealer_log: unverifiable-other-version`. A pass under `--strict` needs
-  `--ca-bundle`, a TSA anchor (or no token), and the sealer's log.
+  `sealer_log: unverifiable-other-version`. It also exits `1` when a file is not
+  covered by the seal (`files-not-covered`). A pass under `--strict` needs
+  `--ca-bundle`, a TSA anchor (or no token), the sealer's log, and every file
+  covered.
 
 **What the sealer's log check can and cannot decide (`sealer_log`).** The record's
 `root_version` lives in `log-entry.json`, which whoever wrote the capsule controls,

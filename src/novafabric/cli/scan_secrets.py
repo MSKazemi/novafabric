@@ -44,7 +44,8 @@ def scan_secrets_cmd(
         "--fail-on",
         help=(
             "Exit 2 if any finding at or above this severity is found "
-            "(exit 1 means the redaction proof is missing or malformed)."
+            "(exit 1 means the redaction proof is missing, malformed or not covered "
+            "by the capsule's seal)."
         ),
     ),
     json_output: bool = typer.Option(
@@ -88,6 +89,19 @@ def scan_secrets_cmd(
     if problem is not None:
         _fail_malformed(capsule_dir, problem)
 
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    uncovered = redaction_proof_not_covered(capsule_dir)
+    if uncovered:
+        # stderr: under --json, stdout carries only the proof.
+        err_console.print(
+            "[yellow]⚠[/yellow] the seal does not cover redaction-proof.json: "
+            "what it reports is not evidence",
+            soft_wrap=True,
+        )
+
     if json_output:
         typer.echo(json.dumps(proof, indent=2))
         # When --json is set, --fail-on still gates exit code.
@@ -113,6 +127,9 @@ def scan_secrets_cmd(
                     f"severity={threshold}"
                 )
             raise typer.Exit(code=2)
+        if uncovered:
+            # A gate must not turn green on a proof that was never sealed.
+            raise typer.Exit(code=1)
 
 
 #: Finding fields the human table reads.
