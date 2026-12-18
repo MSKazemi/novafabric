@@ -304,12 +304,12 @@
             "partial",
             "none"
           ],
-          "description": "ADR-0319 (#52 part 2): Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, so network_connections_live is a lower bound; none -- no network observer was installed."
+          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, so network_connections_live is a lower bound; none -- no network observer was installed."
         },
         "network_connections_live_children": {
           "type": "integer",
           "minimum": 0,
-          "description": "ADR-0319 (#52 part 2): the part of network_connections_live made by observed child processes."
+          "description": "ADR-0319: the part of network_connections_live made by observed child processes."
         },
         "network_connections_unserved": {
           "type": "integer",
@@ -362,12 +362,12 @@
         "child_processes_network_observed": {
           "type": "integer",
           "minimum": 0,
-          "description": "ADR-0319 (#52 part 2): started children that reported their own connections (Python children, including those whose environment dropped the replay variables, such as MCP stdio servers)."
+          "description": "ADR-0319: started children that reported their own connections (Python children, including those whose environment dropped the replay variables, such as MCP stdio servers)."
         },
         "child_processes_unobserved": {
           "type": "integer",
           "minimum": 0,
-          "description": "ADR-0319 (#52 part 2): child_processes_spawned minus child_processes_network_observed -- children whose network activity is unknown (non-Python programs, Python started with -I/-E or without the replay environment)."
+          "description": "ADR-0319: child_processes_spawned minus child_processes_network_observed -- children whose network activity is unknown (non-Python programs, Python started with -I/-E or without the replay environment)."
         },
         "child_processes_read_only_probes": {
           "type": "integer",
