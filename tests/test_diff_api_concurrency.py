@@ -269,6 +269,18 @@ def test_a_proxied_request_to_a_local_server_gets_the_default_limit(
     assert further.status == 503
 
 
+def test_a_listed_host_gives_a_loopback_server_the_default_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = _app(tmp_path, loopback_bind=True, allowed_hosts=["dash.example.test"])
+    held = Held(monkeypatch)
+
+    further, first = asyncio.run(_while_running(app, held, 2))
+
+    assert [a.status for a in first] == [200, 200]
+    assert further.status == 503
+
+
 def test_without_a_credential_the_answer_is_401_even_when_busy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
