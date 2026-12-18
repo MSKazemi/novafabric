@@ -81,12 +81,14 @@ characters) must be true of the release being listed. The draft's description is
 offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
 
 - [ ] **Tools.**
-  - v0.110.0 serves three tools: `list_capsules`, `get_capsule_summary` and `verify_capsule`,
-    each annotated `readOnlyHint: true` and `openWorldHint: false` (from `tools/list` against the
-    installed release).
-  - `main` adds `diff_capsules` and `get_capsule_lineage` (see `TOOLS` in
-    `src/novafabric/mcp/evidence_server.py`).
-  - The draft's word "diff" is true only from v0.111.0.
+  - The server in the source tree serves five tools: `list_capsules`, `get_capsule_summary`,
+    `diff_capsules`, `get_capsule_lineage` and `verify_capsule`, each annotated
+    `readOnlyHint: true` and `openWorldHint: false` (`TOOLS` in
+    `src/novafabric/mcp/evidence_server.py`). Tests pin the draft's description to those tools and
+    the guides' tool lists to `TOOLS`.
+  - v0.110.0 serves three: `diff_capsules` and `get_capsule_lineage` first ship in v0.111.0, so the
+    draft's word "diff" is true only from v0.111.0 (the `0.112.0` re-check above saw all five).
+  - Still open: run `tools/list` against the wheel of the release being listed.
 - [ ] Offline: no network use, no subprocess, no writes. The
   [offline walkthrough](mcp-client-setup.md#offline-check-a-sealed-and-a-tampered-capsule) runs with
   networking disabled. Not re-run for this review: run it from the listed release.
@@ -122,13 +124,21 @@ offline MCP server: list, summarize, diff and verify NovaFabric Run Capsules".
 All of these must name the same version on the day of submission:
 
 - [x] the PyPI release (`0.112.0`, checked 2026-12-12);
-- [ ] `version`, and the package `version`, in the registry metadata. A test keeps both equal to
-  `version` in `pyproject.toml`, so the release that bumps one must bump the others;
+- [x] `version`, and the package `version`, in the registry metadata. `tests/docs/test_mcp_registry_draft.py`
+  keeps both equal to `version` in `pyproject.toml`, and checks that `docs/release-process.md`
+  bumps and commits `server.json` with it (both are `0.113.0` in the tree this was checked against,
+  2026-12-18). The draft's version is a statement about the tree, not about PyPI: on the day of
+  submission it must still equal the PyPI release being listed;
 - [x] `serverInfo.version` in the server's `initialize` answer. It reports
   `novafabric.__version__`: `0.112.0` from the released wheel, checked 2026-12-12;
 - [x] the GitHub Release and tag (`v0.112.0`, published 2026-12-11);
-- [ ] the install line in the README and in [the client guide](mcp-client-setup.md) (the guide
-  names `novafabric>=0.110.0`).
+- [x] the install line. It is `uvx novafabric mcp serve --scope DIR` in
+  [the client guide](mcp-client-setup.md), in the [server reference](mcp-evidence-server.md), in
+  the CLI reference and on this page, and a test builds that line from the draft's package identifier, positional
+  arguments and required `--scope` and compares it with each of the four pages that print it. The version floor those
+  pages name, `novafabric>=0.110.0`, is the first release whose changelog has the server, and a test
+  checks that it is not above the current version. `README.md` carries no install line for the
+  server, only the ownership marker, so there is nothing there to keep in step.
 
 ## 5. Evidence to keep with the submission
 

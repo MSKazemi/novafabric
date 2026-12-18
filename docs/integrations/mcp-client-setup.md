@@ -29,14 +29,29 @@ a clean virtual environment (the version string still reads `0.109.0`):
 
 "Verified" means only what the row says. If you confirm another client, a PR adding a row with the
 client version and what you ran is welcome. The fourth and fifth tools, `diff_capsules` and
-`get_capsule_lineage`, were added after these checks and are not part of them; the conformance gate
-in CI covers them, from the source tree and from the built wheel.
+`get_capsule_lineage`, were added after the 2026-11-28 checks and are not part of them; the
+conformance gate in CI covers them, from the source tree and from the built wheel, and the
+2026-12-18 table below exercises them from a client.
 
 Checked later, on 2026-12-07, from a source checkout of the change that added `2026-07-28`:
 
 | Client | Result | What was exercised |
 |---|---|---|
 | MCP Python SDK 2.3.0 (`Client` over stdio) | **verified** | Negotiated `2026-07-28` in `auto` mode and `2025-11-25` in `legacy` mode, listed five tools, called `verify_capsule`, and got a refusal for `../signed`. CI repeats this against the built wheel. |
+
+Checked again on 2026-12-18 on Linux with Python 3.12, from a source checkout of the v0.113.0 tree
+(`PYTHONPATH` on `src`, not a built wheel; the installed package metadata still read `0.112.0`, so
+the `serverInfo.version` it reported was `0.112.0`), over two freshly captured, sealed capsules, with
+no model and no API key involved:
+
+| Client | Result | What was exercised |
+|---|---|---|
+| Plain JSON-RPC over a pipe, started as `nova mcp serve --scope DIR` | **verified** | `initialize` (protocol `2025-11-25`) and `tools/list`: the five tools `list_capsules`, `get_capsule_summary`, `diff_capsules`, `get_capsule_lineage`, `verify_capsule`. The process exited 0 when stdin closed. |
+| MCP Python SDK 1.30.0 (`stdio_client` + `ClientSession`), started as `python -m novafabric.mcp.evidence_server --scope DIR` | **verified** | Negotiated `2025-11-25`, listed the five tools (each `readOnlyHint: true`), called `list_capsules`, `get_capsule_summary`, `verify_capsule` on both capsules, `diff_capsules` on the pair (`created_at`, `duration_ms`, `finished_at` and `run_id` differ) and `get_capsule_lineage` on one (0 edges). This is the script under [Any other stdio client](#any-other-stdio-client). |
+
+Claude Code was **not** re-run for this check: its row above (connects, version 2.1.332) still predates
+the diff and lineage tools, and calling the five tools from inside a Claude Code conversation is
+**planned**, not done.
 
 ## Before you configure any client
 
@@ -55,7 +70,8 @@ You need two absolute paths.
    The second command prints `Usage: nova mcp serve [OPTIONS]` and exits 0. With the module form,
    use the interpreter instead (`python -c "import sys; print(sys.executable)"`), and
    `/abs/path/to/venv/bin/python -m novafabric.mcp.evidence_server --help` prints
-   `usage: python -m novafabric.mcp.evidence_server [-h] --scope DIR`.
+   `usage: python -m novafabric.mcp.evidence_server [-h] --scope DIR [--call-timeout SECONDS]`
+   (the terminal may wrap it; `--call-timeout` needs v0.111.0 or later).
 
 2. **The scope directory**, the directory whose *direct child directories* are capsules.
    `nova capture` writes to `$NOVAFABRIC_HOME/capsules`, which is `~/.novafabric/capsules` unless
@@ -85,7 +101,10 @@ claude mcp list
 ```
 
 `claude mcp list` starts the server, runs the MCP handshake and prints
-`novafabric-evidence: … - ✔ Connected`.
+`novafabric-evidence: … - ✔ Connected`. That check predates `diff_capsules` and
+`get_capsule_lineage`, and it does not call a tool. The launcher form `nova mcp serve` above has
+been started by a plain JSON-RPC client (2026-12-18, table above), not by Claude Code. Calling the
+five tools from a Claude Code conversation is **planned** (a manual client run, not yet done).
 
 Two details that matter:
 
@@ -164,8 +183,8 @@ stdin. A client that can start a command with arguments can use it. It accepts p
 also `2026-07-28`, which has no handshake. See
 [Protocol versions](mcp-evidence-server.md#protocol-versions).
 
-This is the client used for the "MCP Python SDK" row above (the SDK is not a NovaFabric
-dependency; install `mcp` wherever you run the client):
+This is the client used for the "MCP Python SDK" rows above (the SDK is not a NovaFabric
+dependency; install `mcp` wherever you run the client). It calls all five tools:
 
 ```python
 import asyncio
@@ -183,16 +202,41 @@ async def main(python: str, scope: str) -> None:
         async with ClientSession(read, write) as session:
             init = await session.initialize()
             print("protocol", init.protocolVersion)
+            tools = await session.list_tools()
+            print("tools", [tool.name for tool in tools.tools])
             listing = await session.call_tool("list_capsules", {})
-            for entry in listing.structuredContent["capsules"]:
-                result = await session.call_tool("verify_capsule", {"capsule": entry["capsule"]})
-                print(entry["capsule"], result.structuredContent["valid"])
+            names = [entry["capsule"] for entry in listing.structuredContent["capsules"]]
+            for name in names:
+                summary = await session.call_tool("get_capsule_summary", {"capsule": name})
+                verdict = await session.call_tool("verify_capsule", {"capsule": name})
+                print(name, summary.structuredContent["fields"]["status"],
+                      "valid =", verdict.structuredContent["valid"])
+            if len(names) >= 2:
+                diff = await session.call_tool(
+                    "diff_capsules", {"capsule_a": names[0], "capsule_b": names[1]}
+                )
+                print("different fields", sorted(diff.structuredContent["fields"]["different"]))
+            lineage = await session.call_tool("get_capsule_lineage", {"capsule": names[0]})
+            print("lineage edges", lineage.structuredContent["count"])
 
 
 asyncio.run(main(sys.argv[1], sys.argv[2]))
 ```
 
-Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`.
+Run it as `python client.py /abs/path/to/venv/bin/python /abs/path/to/capsules`. On two sealed
+capsules it printed (2026-12-18, SDK 1.30.0; capsule names are new ULIDs on every run):
+
+```text
+protocol 2025-11-25
+tools ['list_capsules', 'get_capsule_summary', 'diff_capsules', 'get_capsule_lineage', 'verify_capsule']
+01MA3CRMCM8VFX77KX1EGWJ25H success valid = True
+01MA3CRRFJ3DJ9VT23M6SSZ3BP success valid = True
+different fields ['created_at', 'duration_ms', 'finished_at', 'run_id']
+lineage edges 0
+```
+
+`diff_capsules` takes `capsule_a` and `capsule_b`, not `capsule`: a call with the wrong names comes
+back as `isError: true`.
 
 ## What the server exposes, and what it never does
 

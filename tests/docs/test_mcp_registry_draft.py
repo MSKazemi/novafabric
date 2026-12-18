@@ -10,6 +10,8 @@ client would actually install and start:
   publisher's GitHub login;
 - the launch (``mcp serve`` plus named options) is the CLI's, with ``--scope`` required and never
   given a default;
+- the install line the guides print (``uvx novafabric mcp serve --scope DIR``) is the one the draft
+  launches, and the description claims only verbs that are tools of the server;
 - the README carries the ``mcp-name:`` ownership marker the registry looks for in the PyPI
   description, and the marker survives the build hook that rewrites that description.
 """
@@ -112,6 +114,62 @@ def test_the_description_fits_and_claims_no_remote_or_write() -> None:
     assert not re.search(
         r"\b(write|writes|edit|delete|remote|http|cloud|hosted)\b", draft["description"], re.I
     )
+
+
+#: Docs that print the registry launch line, and the placeholder each uses for the scope.
+_INSTALL_LINE_DOCS = (
+    "docs/integrations/mcp-client-setup.md",
+    "docs/integrations/mcp-evidence-server.md",
+    "docs/integrations/mcp-registry-checklist.md",
+    "docs/cli-reference.md",
+)
+
+
+def _launch_line() -> str:
+    """The command a registry client runs for the draft, with the scope value left out."""
+    arguments = _package()["packageArguments"]
+    positional = [a["value"] for a in arguments if a["type"] == "positional"]
+    required = [a["name"] for a in arguments if a["type"] == "named" and a.get("isRequired")]
+    assert required == ["--scope"]
+    return " ".join([_package()["runtimeHint"], _package()["identifier"], *positional, *required])
+
+
+@pytest.mark.parametrize("doc", _INSTALL_LINE_DOCS)
+def test_the_documented_install_line_is_the_one_the_draft_launches(doc: str) -> None:
+    text = (REPO / doc).read_text(encoding="utf-8")
+    prefix = _launch_line()
+    assert prefix == "uvx novafabric mcp serve --scope"
+    lines = re.findall(r"uvx novafabric [^\n`]*", text)
+    assert lines, f"{doc} no longer prints the uvx install line"
+    for line in lines:
+        assert line.startswith(prefix + " "), f"{doc}: {line!r} is not `{prefix} DIR`"
+
+
+def test_the_install_line_check_is_not_vacuous() -> None:
+    # A line that drops `mcp`, or names another subcommand, must not pass the prefix test.
+    for bad in ("uvx novafabric serve --scope DIR", "uvx novafabric mcp-proxy --scope DIR"):
+        assert not bad.startswith(_launch_line() + " ")
+
+
+def test_the_description_claims_only_verbs_the_server_has_as_tools() -> None:
+    from novafabric.mcp.evidence_server import TOOLS
+
+    names = {tool["name"] for tool in TOOLS}
+    claimed = {
+        "list": "list_capsules",
+        "summarize": "get_capsule_summary",
+        "diff": "diff_capsules",
+        "verify": "verify_capsule",
+    }
+    description = _draft()["description"].lower()
+    for verb, tool in claimed.items():
+        if re.search(rf"\b{verb}\b", description):
+            assert tool in names, f"the description says {verb!r} but the server has no {tool}"
+    # The verbs the description uses are exactly the ones mapped above: a new claim needs a row.
+    stated = {w for w in re.findall(r"[a-z]+", description) if w in claimed}
+    assert stated == set(claimed)
+    # Every tool annotation backs "read-only".
+    assert all(tool["annotations"]["readOnlyHint"] is True for tool in TOOLS)
 
 
 def test_stdio_only_no_remote_endpoint() -> None:
