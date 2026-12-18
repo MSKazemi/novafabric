@@ -26,6 +26,8 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
+from _docker_image import DockerCommandError, run_docker
+
 #: Pinned by digest, the same one as the ``registry`` service in release-image.yml and
 #: release-toolchain.yml (tests/deploy/test_registry_image_pin.py keeps them equal): a
 #: moving tag would pull a different image on each runner and from a rate-limited Hub.
@@ -49,29 +51,10 @@ _DOCKERFILE = (
 )
 
 
-#: How much of a failed command's stderr the error message carries.
-_STDERR_TAIL = 4000
-
-
-class DockerCommandError(subprocess.CalledProcessError):
-    """A failed ``docker`` call whose message carries the end of its stderr.
-
-    ``CalledProcessError`` keeps stderr as an attribute but leaves it out of ``str()``, so
-    a failed buildx or registry step showed only "returned non-zero exit status 1".
-    """
-
-    def __str__(self) -> str:
-        tail = (self.stderr or "").strip()[-_STDERR_TAIL:]
-        return f"{super().__str__()}\nstderr:\n{tail}" if tail else super().__str__()
-
-
-def docker(*args: str, timeout: int = 600, check: bool = True) -> subprocess.CompletedProcess[str]:
-    res = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["docker", *args], capture_output=True, text=True, timeout=timeout, check=False
-    )
-    if check and res.returncode != 0:
-        raise DockerCommandError(res.returncode, res.args, res.stdout, res.stderr)
-    return res
+def docker(
+    *args: str, timeout: int = 600, check: bool = True, image: str | None = None
+) -> subprocess.CompletedProcess[str]:
+    return run_docker(*args, timeout=timeout, check=check, image=image)
 
 
 @dataclass
@@ -109,7 +92,10 @@ _REGISTRY_ATTEMPTS = 3
 def _run_registry() -> str:
     """Start one registry on an ephemeral 127.0.0.1 port; retry only the port race."""
     for attempt in range(1, _REGISTRY_ATTEMPTS + 1):
-        res = docker("run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE, check=False)
+        res = docker(
+            "run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY_IMAGE,
+            check=False, image=REGISTRY_IMAGE,
+        )
         if res.returncode == 0:
             return res.stdout.strip()
         if not any(sig in res.stderr for sig in _PORT_RACES) or attempt == _REGISTRY_ATTEMPTS:

@@ -16,7 +16,7 @@ def fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     exe = tmp_path / "docker"
     exe.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = ok ]; then echo fine; exit 0; fi\n'
+        'if [ "$1" = ok ] || [ "$1" = image ]; then echo fine; exit 0; fi\n'
         "echo 'ERROR: failed to solve: registry 127.0.0.1:5000 refused' >&2\n"
         "exit 3\n"
     )
@@ -69,6 +69,7 @@ def _scripted_docker(
     exe = bin_dir / "docker"
     exe.write_text(
         "#!/bin/sh\n"
+        '[ "$1" = image ] && exit 0\n'  # the image is local: not one of the calls under test
         f'echo "$*" >> "{log}"\n'
         'case "$1" in\n'
         "  run)\n"
@@ -158,3 +159,12 @@ def test_a_builder_that_does_not_bootstrap_leaves_nothing_behind(
     calls = _calls(log)
     assert calls[-3:-1] == ["rm -f cid1", "rm -f cid2"]
     assert calls[-1].startswith("buildx rm --force release-image-test-")
+
+
+def test_the_nats_helper_names_stderr_too(fake_docker: Path) -> None:
+    """The hub tests start their servers through this one; a bare exit 125 said nothing."""
+    from .test_hpc_hub_auth import _docker
+
+    with pytest.raises(subprocess.CalledProcessError) as info:
+        _docker("run", "-d", "nats:test", image="nats:test")
+    assert "registry 127.0.0.1:5000 refused" in str(info.value)
