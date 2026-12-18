@@ -33,7 +33,9 @@ Honesty invariants (ADR-0021 §4, spec R2–R4):
   sample ``metadata``, and a score's ``answer`` / ``explanation`` / ``metadata`` /
   ``history``) are **enumerated by name** in ``omitted`` but deliberately not copied —
   full-content span import is the planned capsule-level bridge. This importer never
-  copies prompt/response bytes; that says nothing about NovaFabric's own capture
+  copies prompt/response bytes, nor run configuration, errors or file contents (see
+  ``_EVAL_FREE_TEXT_FIELDS`` and ``_SAMPLE_FREE_TEXT_FIELDS``), and every copied string is
+  masked with the capsule secret scanner's rules; that says nothing about NovaFabric's own capture
   of model calls, which stores them by default (``docs/architecture.md``, invariant 4).
 - **Foreign provenance is explicit.** Imported scores carry
   ``evaluator_id="inspect-ai:<scorer>"`` and a *synthetic* content-addressed
@@ -56,6 +58,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -89,6 +92,28 @@ _CONTENT_FIELDS = (
 #: (``answer``), a judge's text (``explanation``), and free-form ``metadata`` /
 #: ``history``. Enumerated by name in ``omitted``, never copied.
 _SCORE_CONTENT_FIELDS = ("answer", "explanation", "metadata", "history")
+
+#: ``eval`` header fields that hold run configuration an author wrote by hand: task and
+#: solver arguments, system prompts, model arguments (API keys travel there), free
+#: metadata. Named in ``omitted``, never copied, whatever their type.
+_EVAL_FREE_TEXT_FIELDS = (
+    "task_args", "task_args_passed", "solver_args", "model_args", "model_generate_config",
+    "model_roles", "metadata", "task_attribs", "scorers", "metrics", "sandbox",
+)
+
+#: Structured ``eval`` header fields copied (into the redacted ``unmapped`` block). Any other
+#: structured header value is named in ``omitted`` instead: an unknown block can hold text.
+_EVAL_KEPT_STRUCTURED = ("revision", "packages", "config")
+
+#: Sample fields that are free text or carry it (a traceback holds the prompt it died on, a
+#: file map holds file contents, a setup script is code): named in ``omitted``, never copied.
+_SAMPLE_FREE_TEXT_FIELDS = ("setup", "error", "error_retries", "files", "sandbox")
+
+#: Structured sample fields copied: token and time accounting and the limit that fired.
+_SAMPLE_KEPT_STRUCTURED = ("model_usage", "role_usage", "limit")
+
+#: A categorical score value longer than this is text, not a verdict: no Score is made for it.
+_MAX_CATEGORICAL_LEN = 64
 
 #: Sample fields the score mapping consumes directly.
 _MAPPED_SAMPLE_FIELDS = ("id", "epoch", "scores")
@@ -173,6 +198,32 @@ def _keep_or_omit(
         omitted.append(key)
 
 
+def _text(value: Any) -> str:
+    """A header value as a string with every secret-rule match masked."""
+    return redact_secrets_in_text(str(value or ""))
+
+
+def _preserve(
+    name: str,
+    value: Any,
+    unmapped: dict[str, Any],
+    omitted: list[str],
+    *,
+    free_text: tuple[str, ...],
+    kept_structured: tuple[str, ...],
+    key: str,
+) -> None:
+    """Copy a scalar, or a structured value on the allow-list; name everything else."""
+    if value is None:
+        unmapped[name] = None
+    elif key in free_text:
+        omitted.append(name)
+    elif isinstance(value, (dict, list)) and key not in kept_structured:
+        omitted.append(name)
+    else:
+        unmapped[name] = value
+
+
 def _map_value(value: Any) -> tuple[bool | float | str, ScoreValueType] | None:
     """Map an Inspect score value to ``(value, value_type)``; ``None`` = unmappable.
 
@@ -235,12 +286,12 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
     dataset_name = dataset.get("name", "") if isinstance(dataset, dict) else ""
     provenance = InspectProvenance(
         log_version=version,
-        task=str(eval_block.get("task", "") or ""),
-        task_id=str(eval_block.get("task_id", "") or ""),
-        inspect_run_id=str(eval_block.get("run_id", "") or ""),
-        model=str(eval_block.get("model", "") or ""),
-        dataset_name=str(dataset_name or ""),
-        created=str(eval_block.get("created", "") or ""),
+        task=_text(eval_block.get("task")),
+        task_id=_text(eval_block.get("task_id")),
+        inspect_run_id=_text(eval_block.get("run_id")),
+        model=_text(eval_block.get("model")),
+        dataset_name=_text(dataset_name),
+        created=_text(eval_block.get("created")),
     )
 
     unmapped: dict[str, Any] = {}
@@ -255,7 +306,10 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
     # eval-header fields with no native target: preserved (spec R3).
     for key, value in eval_block.items():
         if key not in _MAPPED_EVAL_FIELDS:
-            unmapped[f"eval.{key}"] = value
+            _preserve(
+                f"eval.{key}", value, unmapped, omitted,
+                free_text=_EVAL_FREE_TEXT_FIELDS, kept_structured=_EVAL_KEPT_STRUCTURED, key=key,
+            )
 
     # Per-sample scorer results → span-subject Scores.
     for idx, sample in enumerate(samples):
@@ -267,7 +321,8 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
         subject = _digest({"task": provenance.task, "sample_id": sample_id, "epoch": epoch})
         sample_scores = sample.get("scores")
         if isinstance(sample_scores, dict):
-            for scorer, record in sample_scores.items():
+            for raw_scorer, record in sample_scores.items():
+                scorer = redact_secrets_in_text(str(raw_scorer))
                 loc = f"samples[{idx}].scores.{scorer}"
                 if not scorer or not isinstance(record, dict):
                     unmapped[loc] = record
@@ -277,8 +332,16 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                     # A structured/absent value has no Score target — preserved,
                     # never silently dropped.
                     unmapped[f"{loc}.value"] = record.get("value")
+                elif (
+                    mapped[1] is ScoreValueType.CATEGORICAL
+                    and len(str(mapped[0])) > _MAX_CATEGORICAL_LEN
+                ):
+                    # Long text is model output or a judge's prose, not a verdict.
+                    omitted.append(f"{loc}.value")
                 else:
                     value, value_type = mapped
+                    if isinstance(value, str):
+                        value = redact_secrets_in_text(value)
                     scores.append(
                         Score(
                             subject=subject,
@@ -307,7 +370,13 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                 omitted.append(f"samples[{idx}].{field}")
         for key, value in sample.items():
             if key not in _MAPPED_SAMPLE_FIELDS and key not in _CONTENT_FIELDS:
-                unmapped[f"samples[{idx}].{key}"] = value
+                _preserve(
+                    f"samples[{idx}].{key}", value, unmapped, omitted,
+                    free_text=_SAMPLE_FREE_TEXT_FIELDS,
+                    kept_structured=_SAMPLE_KEPT_STRUCTURED, key=key,
+                )
+        if sample.get("error"):
+            unmapped[f"samples[{idx}].errored"] = True
 
     # Aggregate results → capsule-subject Scores (one per scorer metric).
     results = data.get("results")
@@ -322,7 +391,7 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
             if not isinstance(entry, dict):
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
-            scorer = str(entry.get("scorer") or entry.get("name") or "")
+            scorer = redact_secrets_in_text(str(entry.get("scorer") or entry.get("name") or ""))
             if not scorer:
                 unmapped[f"results.scores[{entry_idx}]"] = entry
                 continue
@@ -350,8 +419,12 @@ def import_inspect_data(data: Any, label: str) -> InspectImportResult:
                     )
                 )
 
+    # Whatever was copied is masked by the capsule scanner's own rule pack, escape-aware.
     return InspectImportResult(
-        provenance=provenance, scores=scores, unmapped=_json_safe(unmapped), omitted=omitted
+        provenance=provenance,
+        scores=scores,
+        unmapped=_json_safe(redact_json_strings(unmapped)),
+        omitted=redact_json_strings(omitted),
     )
 
 

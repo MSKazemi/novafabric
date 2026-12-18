@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 import sys
@@ -208,3 +209,127 @@ def test_signed_bundle_over_an_imported_eval_verifies_offline(
         outcome: Any = verify_bundle_archive(zf, trusted_public_pems=[signer.public_pem])
         assert f"run-capsule/{EVAL_SOURCE_PATH}" in zf.namelist()
     assert outcome.fully_verified
+
+
+def test_ledger_records_mapping_version_log_version_and_every_member_digest(
+    tmp_path: Path,
+) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    capsule = tmp_path / "capsule"
+    import_eval_archive(source, capsule)
+    ledger = json.loads((capsule / EVAL_LEDGER_PATH).read_text())
+    assert ledger["mapping_version"] == "1.0.0"
+    assert ledger["provenance"]["log_version"] == 2
+    assert ledger["complete"] is True
+    with zipfile.ZipFile(source) as zf:
+        for member in ledger["members"]:
+            data = zf.read(member["name"])
+            assert member["size"] == len(data)
+            assert member["sha256"] == "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def test_unfinished_run_is_marked_incomplete_and_start_version_is_checked(
+    tmp_path: Path,
+) -> None:
+    start = json.loads(_members()["header.json"])
+    capsule = tmp_path / "capsule"
+    import_eval_archive(
+        _write(tmp_path / "ok.eval", {"_journal/start.json": json.dumps(start).encode()}),
+        capsule,
+    )
+    ledger = json.loads((capsule / EVAL_LEDGER_PATH).read_text())
+    assert ledger["complete"] is False
+    start["version"] = 3
+    with pytest.raises(InspectLogError, match="unsupported Inspect log version 3"):
+        import_eval_archive(
+            _write(tmp_path / "v3.eval", {"_journal/start.json": json.dumps(start).encode()}),
+            tmp_path / "other",
+        )
+    assert not (tmp_path / "other").exists()
+
+
+def test_errored_unscored_and_superseded_members_are_reported(tmp_path: Path) -> None:
+    members = _members()
+    errored = {"id": "q2", "epoch": 1, "error": {"message": "boom"}, "scores": None}
+    path = tmp_path / "log.eval"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("header.json", members["header.json"])
+        zf.writestr("samples/q1_epoch_1.json", json.dumps({"id": "q1", "epoch": 1}))
+        zf.writestr("samples/q1_epoch_1.json", members["samples/q1_epoch_1.json"])
+        zf.writestr("samples/q2_epoch_1.json", json.dumps(errored))
+    capsule = tmp_path / "capsule"
+    import_eval_archive(path, capsule)
+    ledger = json.loads((capsule / EVAL_LEDGER_PATH).read_text())
+    assert [m["status"] for m in ledger["members"]] == [
+        "mapped", "superseded", "mapped", "mapped"
+    ]
+    by_id = {s["id"]: s for s in ledger["samples"]}
+    assert (by_id["q1"]["scored"], by_id["q1"]["errored"]) == (True, False)
+    assert (by_id["q2"]["scored"], by_id["q2"]["errored"]) == (False, True)
+    assert [s.value for s in read_scores(capsule / SCORES_FILENAME)] == ["C"]
+
+
+def test_default_import_masks_a_secret_in_header_values(tmp_path: Path) -> None:
+    secret = "AKIA" + "ABCDEFGHIJKLMNOP"
+    header = json.loads(_members()["header.json"])
+    header["eval"]["task_args"] = {"key": secret}
+    members = _members()
+    members["header.json"] = json.dumps(header).encode()
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", members), capsule)
+    assert secret not in (capsule / EVAL_LEDGER_PATH).read_text()
+
+
+def test_tampered_preserved_archive_is_refused_on_export(tmp_path: Path) -> None:
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", _members()), capsule, include_content=True)
+    kept = capsule / EVAL_SOURCE_PATH
+    kept.write_bytes(kept.read_bytes() + b"x")
+    with pytest.raises(InspectLogError, match="does not match the import ledger"):
+        export_eval_archive(capsule, tmp_path / "out.eval")
+    assert not (tmp_path / "out.eval").exists()
+
+
+def test_export_after_scores_changed_is_not_claimed_to_be_the_original(
+    tmp_path: Path,
+) -> None:
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", _members()), capsule, include_content=True)
+    scores = capsule / SCORES_FILENAME
+    scores.write_bytes(scores.read_bytes() + b"\n")
+    assert export_eval_archive(capsule, tmp_path / "out.eval") is False
+
+
+def test_compression_bomb_is_refused_before_inflating(tmp_path: Path) -> None:
+    members = _members()
+    members["samples/big.bin"] = b"\0" * (12 * 1024 * 1024)
+    with pytest.raises(InspectLogError, match="compression ratio"):
+        import_eval_archive(_write(tmp_path / "log.eval", members), tmp_path / "capsule")
+    assert not (tmp_path / "capsule").exists()
+
+
+def test_member_that_understates_its_size_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "log.eval"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
+        zf.writestr("header.json", _members()["header.json"])
+    raw = bytearray(path.read_bytes())
+    real = len(_members()["header.json"])
+    for sig, offset in ((b"PK\x03\x04", 22), (b"PK\x01\x02", 24)):
+        at = raw.index(sig)
+        assert struct.unpack_from("<I", raw, at + offset)[0] == real
+        struct.pack_into("<I", raw, at + offset, real - 10)
+    path.write_bytes(bytes(raw))
+    with pytest.raises(InspectLogError):
+        import_eval_archive(path, tmp_path / "capsule")
+    assert not (tmp_path / "capsule").exists()
+
+
+def test_start_journal_beside_a_header_is_not_reported_as_mapped(tmp_path: Path) -> None:
+    members = _members()
+    members["_journal/start.json"] = members["header.json"]
+    capsule = tmp_path / "capsule"
+    import_eval_archive(_write(tmp_path / "log.eval", members), capsule)
+    ledger = json.loads((capsule / EVAL_LEDGER_PATH).read_text())
+    status = {m["name"]: m["status"] for m in ledger["members"]}
+    assert status["header.json"] == "mapped"
+    assert status["_journal/start.json"] == "not-mapped"

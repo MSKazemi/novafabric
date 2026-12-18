@@ -7878,6 +7878,16 @@ accepted; an unsupported `version` errors naming it. **Nothing is dropped silent
 no `Score` target are preserved in `extensions/org.inspect/import.json` (`unmapped`), and content-bearing
 fields (prompts, outputs, transcripts, sample `metadata`, and a scorer's `answer` / `explanation` /
 `metadata` / `history`) are enumerated by name in `omitted` but never copied (ADR-0021 §4).
+The same holds for the run configuration an author writes by hand (`task_args`, `solver_args`,
+`model_args`, `model_generate_config`, header `metadata`, `scorers`), a sample's `error` (a traceback
+holds the prompt it died on), `files`, `setup` and `sandbox`, and any other structured value outside a
+short allow-list (`revision`, `packages`, `config`, `model_usage`, `role_usage`, `limit`); a sample with an
+`error` is kept visible as `samples[n].errored`. A categorical score value over 64 characters is text, not a
+verdict: no score is made and it is named in `omitted`. Everything that is copied, scorer names and
+categorical values included, is first masked with the capsule secret scanner's rule pack, which also
+recognises a token next to a terminal colour code. That scanner is a pattern match: it does not find
+personal or confidential data, so review a log before importing it. Tested against logs shaped like
+Inspect's own, not yet against logs written by Inspect itself.
 The log's dataset name is also recorded as an NF-028 `dataset_provenance` facet (status `unknown` — Inspect
 logs carry no content hashes).
 
