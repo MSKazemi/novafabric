@@ -97,3 +97,53 @@ jobs:
             --title "${RELEASE_TITLE}" \
             --notes-file "${RELEASE_NOTES}" \
             --latest=true
+
+      - name: Attach the browser verifier and its SHA-256
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # docs/browser-verifier/README.md tells users to compare the page's
+          # SHA-256 with one from a release they trust. Publish it here, from the
+          # file in the TAGGED checkout, as `<hex>  bundle-verifier.html`
+          # (`sha256sum -c` compatible). Not signed; see the README for what that
+          # does and does not protect.
+          #
+          # An asset is never replaced (no --clobber), and a release made outside
+          # this run (the human `dualgit release` path) may already carry them.
+          src="docs/browser-verifier/bundle-verifier.html"
+          page="bundle-verifier.html"
+          sum="bundle-verifier.html.sha256"
+          if [ ! -f "$src" ]; then
+            echo "::error file=docs/browser-verifier::${src} is missing at ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          assets="$(gh release view "${GITHUB_REF_NAME}" --json assets --jq '.assets[].name')"
+          have() { grep -qxF -- "$1" <<<"$assets"; }
+          if have "$page" && have "$sum"; then
+            # Attached already is not the same as attached correctly: both the
+            # published hash and the published page must be those of this tag.
+            # A stale or substituted page must not pass.
+            published="$(mktemp -d)"
+            gh release download "${GITHUB_REF_NAME}" --pattern "$sum" --dir "$published"
+            gh release download "${GITHUB_REF_NAME}" --pattern "$page" --dir "$published"
+            digest="$(sha256sum "$src" | cut -d' ' -f1)"
+            expected="${digest}  ${page}"
+            if [ "$(cat "$published/$sum")" != "$expected" ]; then
+              echo "::error::${sum} on ${GITHUB_REF_NAME} does not match ${src} at this tag. A maintainer checks both assets, deletes them and reruns this job." >&2
+              exit 1
+            fi
+            if [ "$(sha256sum "$published/$page" | cut -d' ' -f1)" != "$digest" ]; then
+              echo "::error::${page} on ${GITHUB_REF_NAME} does not match ${src} at this tag. A maintainer checks both assets, deletes them and reruns this job." >&2
+              exit 1
+            fi
+            echo "::notice::${GITHUB_REF_NAME} already carries a matching ${page} and ${sum}; not uploading again."
+            exit 0
+          fi
+          if have "$page" || have "$sum"; then
+            echo "::error::${GITHUB_REF_NAME} carries only one of ${page} and ${sum} (an interrupted upload). A maintainer deletes that asset; rerun this job." >&2
+            exit 1
+          fi
+          out="$(mktemp -d)"
+          cp "$src" "$out/$page"
+          (cd "$out" && sha256sum "$page" > "$sum" && sha256sum -c "$sum")
+          gh release upload "${GITHUB_REF_NAME}" "$out/$page" "$out/$sum"
