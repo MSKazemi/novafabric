@@ -23,6 +23,7 @@ from replay.fidelity._harness import (  # noqa: E402
     APP_SOURCES_RECORDED,
     CANARY,
     S1_RECORDED_OUTPUT_DIGEST,
+    S16_RECORDED_OUTPUT_DIGEST,
     Captured,
     Corpus,
     Scenario,
@@ -482,4 +483,134 @@ def test_structured_content_is_not_replayed_and_is_not_scored_faithful(corpus: C
     assert score.replay.tool_bodies == 0
     assert score.report["status"] == "success"
     assert score.report["fidelity_verdict"] == "diverged", score.report
+    assert score.verdict == "diverged"
+
+
+# ── S16: Anthropic Messages through the stand-in SDK ─────────────────────────
+# Each control perturbs one thing and must fail the way its registered expectation for S16 says.
+# The unperturbed replay in ``test_fidelity_corpus.py`` is the positive control: same capsule,
+# same canary-armed stand-in, differing from the extra-live-call run by one environment variable.
+
+
+def _hit_log(captured: Captured, phase: str) -> list[str]:
+    """The stand-in transport's own log for *phase*; absent is not the same as empty."""
+    path = captured.base / f"model-hits.{phase}"
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def _stand_in_was_armed(captured: Captured, phase: str) -> None:
+    """The oracle was in place in *phase*, so an empty hit log is a zero and not an unknown."""
+    log = (captured.base / f"anthropic-log.{phase}").read_text().splitlines()
+    assert log == [f"{phase} loaded", f"{phase} armed canned=2"]
+
+
+def test_deleting_one_recorded_anthropic_reply_is_not_scored_faithful(corpus: Corpus) -> None:
+    def drop_second_reply(capsule: Path) -> None:
+        path = capsule / "model-calls.jsonl"
+        lines = [line for line in path.read_text().splitlines() if line.strip()]
+        assert len(lines) == 2
+        path.write_text(lines[0] + "\n")
+
+    captured = corpus.captured("S16")
+    score = corpus.harness.replay(
+        captured, mutate_capsule=drop_second_reply, name="drop-response-S16"
+    )
+    _record(corpus, "drop-response:S16", score)
+    phase = "replay-drop-response-S16"
+    # no live fallback: the stand-in was armed with the canary and never reached
+    _stand_in_was_armed(captured, phase)
+    assert _hit_log(captured, phase) == []
+    assert not score.replay.canary_in_output
+    assert score.report["model_calls_recorded"] == 1
+    assert "model_queue_exhausted" in score.report["divergences"]
+    assert not score.outcome_equal
+    assert score.verdict in ("refused", "diverged"), score
+
+
+def test_an_anthropic_request_below_the_hook_is_scored_live_by_the_transport_log(
+    corpus: Corpus,
+) -> None:
+    """Both recorded replies are served; one more request goes to the stand-in and is discarded.
+
+    It never leaves a recorded reply unconsumed and never changes the outcome, so only the
+    transport log tells it from the unperturbed replay of the same capsule.
+    """
+    captured = corpus.captured("S16")
+    score = corpus.harness.replay(
+        captured, extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-call-S16"
+    )
+    _record(corpus, "extra-live-call:S16", score)
+    phase = "replay-extra-live-call-S16"
+    # 1. executed
+    assert score.replay.started and score.replay.finished and score.replay.exit_code == 0
+    # 2. the stand-in transport saw the extra request and nothing else; the log is a live oracle
+    _stand_in_was_armed(captured, phase)
+    assert _hit_log(captured, phase) == [f"{phase} anthropic create messages=1"]
+    assert score.report["model_calls_mocked"] == score.report["model_calls_recorded"] == 2
+    assert "model_calls_unconsumed" not in score.report["divergences"]
+    # 3. outcome: identical to the recording, the discarded canary reply never reached it
+    assert (
+        score.replay.output_digest
+        == S16_RECORDED_OUTPUT_DIGEST
+        == captured.observation.output_digest
+    )
+    assert not score.replay.canary_in_output
+    assert score.outcome_equal
+    # 4. verdict, from the oracles: one live model call, nothing else live
+    assert score.replay.live == {"model": 1, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.verdict in ("live-reported", "live-unreported"), score
+    assert score.verdict not in ("faithful", "unmeasured")
+
+
+def test_the_report_reads_the_anthropic_extra_request_run_as_a_faithful_success(
+    corpus: Corpus,
+) -> None:
+    """Hypothesis H, registered for S16 before it ran: the engine's counters do not see the request.
+
+    Pins the engine's *current* reading, as the S1 counterpart does, without endorsing it: if the
+    engine learns to disclose such a request this fails and the E7 cell changes with it.
+    """
+    score = corpus.harness.replay(
+        corpus.captured("S16"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7-S16"
+    )
+    assert score.replay.live["model"] == 1
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "faithful", score.report
+    assert score.report["model_calls_live"] == 0
+    assert score.report["divergences"] == []
+    assert score.e7["model"] == {"oracle": 1, "reported": 0, "agree": False, "acknowledged": False}
+    assert score.verdict == "live-unreported"
+    assert score_from_report_only(score) == "faithful" != score.verdict
+
+
+def test_a_live_canary_reply_on_the_anthropic_stand_in_is_scored_not_faithful(
+    corpus: Corpus,
+) -> None:
+    captured = corpus.captured("S16")
+    score = corpus.harness.replay(
+        captured, extra={"FIDELITY_FORCE_LIVE_MODEL": "1"}, name="force-live-S16"
+    )
+    _record(corpus, "force-live:S16", score)
+    assert score.replay.model_hits >= 1
+    assert score.replay.canary_in_output
+    assert score.replay.output is not None
+    first = score.replay.output["anthropic"]["calls"][0]["blocks"][0]["text"]
+    assert first == f"{CANARY}:q1"
+    assert score.verdict in ("live-reported", "live-unreported")
+    assert score.verdict != "faithful"
+
+
+def test_a_mutated_output_of_the_anthropic_scenario_fails_the_outcome_check(
+    corpus: Corpus,
+) -> None:
+    captured = corpus.captured("S16")
+    score = corpus.harness.replay(
+        captured, extra={"FIDELITY_MUTATE_OUTPUT": "1"}, name="mutated-output-S16"
+    )
+    _record(corpus, "mutated-output:S16", score)
+    _stand_in_was_armed(captured, "replay-mutated-output-S16")
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.replay.finished and score.replay.exit_code == score.capture.exit_code
+    assert score.replay.output_digest != score.capture.output_digest
+    assert not score.outcome_equal
     assert score.verdict == "diverged"

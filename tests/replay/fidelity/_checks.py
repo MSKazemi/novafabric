@@ -254,13 +254,12 @@ def control_claims(name: str) -> tuple[str, ...] | None:
         return ()
     if kind == "report-only":
         return ("model", "side_effects")  # S6b: a model call and a new file each run
-    if kind in ("drop-response", "force-live", "mutated-output"):
+    if kind in ("drop-response", "force-live", "mutated-output", "extra-live-call"):
         sid = arg or "S1"
     else:
         sid = {
             "tool-not-served": "S3",
             "changed-source": "S14",
-            "extra-live-call": "S1",
             "drop-tool-record": "S15",
             "extra-live-tool": "S15",
             "structured-content": "S15",

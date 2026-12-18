@@ -12,6 +12,7 @@ than an artefact of the harness.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -24,6 +25,8 @@ pytest.importorskip("httpx")
 from replay.fidelity._harness import (  # noqa: E402
     APP_SOURCES_CHANGED,
     APP_SOURCES_RECORDED,
+    S16_RECORDED_OUTPUT,
+    S16_RECORDED_OUTPUT_DIGEST,
     SCENARIOS,
     Corpus,
     app_sources_output_digest,
@@ -64,6 +67,8 @@ def test_every_capture_ran_and_reached_its_own_oracles(corpus: Corpus, sid: str)
         assert cap.connections == 1
     if "ollama" in SCENARIOS[sid].steps:
         assert cap.model_hits == cap.connections == 1
+    if "anthropic" in SCENARIOS[sid].steps:
+        assert cap.model_hits == 2  # the capture really reached the stand-in transport twice
 
 
 @pytest.mark.parametrize("sid", ["S1", "S3", "S7", "S8"])
@@ -208,6 +213,50 @@ def test_s15_replay_starts_the_mcp_server_but_sends_it_no_tool_call(corpus: Corp
     assert score.report["fidelity_verdict"] == "faithful", score.report
     assert score.report["tool_calls_mocked"] == 2
     assert score.report["tool_calls_live"] == score.report["network_connections_live"] == 0
+    assert score.report["divergences"] == []
+    assert score.verdict == "faithful"
+
+
+def _lines(base: Path, name: str) -> list[str]:
+    """The lines of an oracle log; the file must exist (an absent log is unknown, not zero)."""
+    return (base / name).read_text().splitlines()
+
+
+def test_s16_the_registered_output_literal_has_the_registered_digest() -> None:
+    """The two literals agree: the digest is not computed through the workload."""
+    encoded = json.dumps(S16_RECORDED_OUTPUT, sort_keys=True).encode()
+    assert hashlib.sha256(encoded).hexdigest() == S16_RECORDED_OUTPUT_DIGEST
+
+
+def test_s16_replay_serves_both_anthropic_replies_and_nothing_reaches_the_stand_in(
+    corpus: Corpus,
+) -> None:
+    """The expected results registered for S16 before it ran.
+
+    The oracle is the stand-in transport's own log. It is read only beside the line that shows the
+    stand-in was loaded and armed with the canary in that phase: an empty replay hit log would
+    otherwise read as "zero live calls" whether or not anything was looked at.
+    """
+    score = corpus.score("S16")
+    base: Path = corpus.captured("S16").base
+    assert _lines(base, "model-hits.capture") == [
+        "capture anthropic create messages=1",
+        "capture anthropic create messages=3",
+    ]
+    assert _lines(base, "anthropic-log.capture") == ["capture loaded", "capture armed canned=2"]
+    assert _lines(base, "anthropic-log.replay") == ["replay loaded", "replay armed canned=2"]
+    assert not (base / "model-hits.replay").exists()
+    assert (score.capture.model_hits, score.replay.model_hits) == (2, 0)
+    assert not score.replay.canary_in_output
+    assert score.capture.output == score.replay.output == S16_RECORDED_OUTPUT
+    assert score.capture.output_digest == score.replay.output_digest == S16_RECORDED_OUTPUT_DIGEST
+    assert score.replay.finished and score.replay.exit_code == 0
+    assert score.replay.live == {"model": 0, "tool": 0, "network": 0, "side_effects": 0}
+    assert score.report["status"] == "success"
+    assert score.report["fidelity_verdict"] == "faithful", score.report
+    assert score.report["model_calls_recorded"] == score.report["model_calls_mocked"] == 2
+    assert score.report["model_calls_live"] == score.report["tool_calls_live"] == 0
+    assert score.report["network_connections_live"] == 0
     assert score.report["divergences"] == []
     assert score.verdict == "faithful"
 

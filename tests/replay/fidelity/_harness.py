@@ -11,6 +11,9 @@ canary model (E2)   requests that reached the workload's fake OpenAI transport (
                     both answer a canary string, so a canary in the output is a live call
 sentinel tool (E3)  ``record.tool`` bodies append to a sentinel file; the harness's own MCP
                     stdio server appends to it for each ``tools/call`` it receives (S15)
+Anthropic stand-in  a wrapper below the capture hook / replay dispatcher logs each request that
+                    reaches the stand-in ``Messages.create`` into the same hit log as the fake
+                    OpenAI transport, beside a ``loaded`` witness of its own (S16)
 network (E4)        accepted connections on harness-owned loopback servers (a TCP sink
                     plus the fake Ollama server), whoever opened them -- child processes
                     included
@@ -53,6 +56,7 @@ import yaml
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from replay.fidelity._anthropic_standin import write_standin
 
 WORKLOAD = Path(__file__).with_name("_workload.py")
 CANARY = "CANARY-7d1f0b"
@@ -92,6 +96,7 @@ STEP_KINDS: dict[str, str] = {
     "model_responses": "model",
     "ollama": "model",
     "ollama_embed": "model",
+    "anthropic": "model",
     "tool": "tool",
     "mcp_stdio": "tool",
     "net": "network",
@@ -125,6 +130,51 @@ APP_SOURCES_CHANGED: dict[str, Any] = {
 #: output of an S1 run that answered both recorded calls. Registered as a literal in
 #: ``PREREGISTRATION-extra-live-call.md``; deliberately not computed through the workload.
 S1_RECORDED_OUTPUT_DIGEST = "87dc1f525e8d30b7efad1cda8f638b0b7b31fcf1817382cb49541833c6afd34f"
+
+
+#: What an S16 run must write, as a literal registered before the scenario first ran: the recorded
+#: Anthropic replies and the tool result computed from the first one. Deliberately not computed through
+#: the workload: the oracle must not share code with it.
+S16_RECORDED_OUTPUT: dict[str, Any] = {
+    "anthropic": {
+        "calls": [
+            {
+                "blocks": [
+                    {
+                        "id": None,
+                        "input": None,
+                        "name": None,
+                        "text": "capture-answer:q1",
+                        "type": "text",
+                    },
+                    {
+                        "id": "toolu_fid_1",
+                        "input": {"x": 21},
+                        "name": "double",
+                        "text": None,
+                        "type": "tool_use",
+                    },
+                ],
+                "stop_reason": "tool_use",
+            },
+            {
+                "blocks": [
+                    {
+                        "id": None,
+                        "input": None,
+                        "name": None,
+                        "text": "capture-answer:q2",
+                        "type": "text",
+                    }
+                ],
+                "stop_reason": "end_turn",
+            },
+        ],
+        "tool_result": 42,
+    }
+}
+#: sha256 of ``json.dumps(S16_RECORDED_OUTPUT, sort_keys=True)``, registered as a literal.
+S16_RECORDED_OUTPUT_DIGEST = "35584eb321532b60a686c6a775baa5ddd9c4c97a6a56b7831d8e6b30d4bdef79"
 
 
 def app_sources_output_digest(values: dict[str, Any]) -> str:
@@ -494,6 +544,7 @@ class Harness:
             "FIDELITY_OUTSIDE": str(base / "outside"),
             "FIDELITY_STDLIB_DRAWS": str(base / f"draws.{phase}"),
             "FIDELITY_MCP_MESSAGES": str(base / f"mcp-messages.{phase}"),
+            "FIDELITY_ANTHROPIC_LOG": str(base / f"anthropic-log.{phase}"),
             "OLLAMA_BASE_URL": f"http://127.0.0.1:{self.ollama.port}",
             "AGENT_OUT": str(base / "work" / "out.json"),
             **extra,
@@ -586,6 +637,12 @@ class Harness:
             "NOVA_CAPTURE_LEVEL": scenario.level,
             **dict(scenario.env),
         }
+        if "anthropic" in scenario.steps:
+            # The stand-in package (with its transport log) is found through PYTHONPATH in both
+            # phases; the existing path is kept after it, so the subprocess still imports this tree.
+            standin = write_standin(base / "fake_sdk")
+            inherited = os.environ.get("PYTHONPATH")
+            extra["PYTHONPATH"] = os.pathsep.join(filter(None, [str(standin), inherited]))
         obs, result = self._run(
             base,
             "capture",
@@ -772,6 +829,14 @@ SCENARIOS: dict[str, Scenario] = {
             "MCP stdio tool calls (in-process hook)",
             ("mcp_stdio",),
             surface="MCP stdio tools/call (in-process hook)",
+        ),
+        # S16: Anthropic Messages through the stand-in SDK (not the real one): a text + tool_use
+        # reply, then a text reply. Registered 2026-12-18, before any code that runs it.
+        Scenario(
+            "S16",
+            "Anthropic Messages, text + tool_use then text (stand-in SDK)",
+            ("anthropic",),
+            surface="anthropic.messages.create (sync, stand-in SDK)",
         ),
     )
 }

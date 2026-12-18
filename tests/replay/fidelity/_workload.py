@@ -14,6 +14,8 @@ read back from NovaFabric:
   ``FIDELITY_MCP_SHAPE=structured`` makes it return ``structuredContent`` too;
   ``FIDELITY_MCP_EXTRA_LIVE`` (control) sends one more ``tools/call`` past ``call_tool``
   after the recorded ones and discards its answer;
+- ``FIDELITY_ANTHROPIC_LOG``: the ``anthropic`` step's witness that its stand-in SDK (``_anthropic_standin``)
+  was loaded and armed in this phase; the stand-in's own transport log goes to ``FIDELITY_MODEL_HITS``;
 - ``FIDELITY_STDLIB_DRAWS``: one clock / random / uuid4 reading of the standard library,
   logged beside the outcome, never in it;
 - ``FIDELITY_EXIT_EARLY`` (control) makes a replay exit 0 right after its start marker;
@@ -210,6 +212,96 @@ def _model(out: dict) -> None:
         # well, and its answer is dropped, so the outcome is exactly the recorded one.
         _force_live(http_client, "extra")
     out["model"] = answers
+
+
+def _anthropic_canned() -> list[dict]:
+    """The stand-in SDK's replies: recorded answers at capture, the canary variant otherwise."""
+    live = PHASE != "capture"
+    prefix = os.environ["FIDELITY_CANARY"] if live else "capture-answer"
+    return [
+        {
+            "id": "msg_fid_1",
+            "model": "claude-fidelity",
+            "stop_reason": "tool_use",
+            "content": [
+                {"type": "text", "text": f"{prefix}:q1"},
+                {
+                    "type": "tool_use",
+                    "id": "toolu_canary" if live else "toolu_fid_1",
+                    "name": "double",
+                    "input": {"x": 99 if live else 21},
+                },
+            ],
+        },
+        {
+            "id": "msg_fid_2",
+            "model": "claude-fidelity",
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": f"{prefix}:q2"}],
+        },
+    ]
+
+
+def _anthropic_observation(reply) -> dict:
+    return {
+        "stop_reason": reply.stop_reason,
+        "blocks": [
+            {
+                "type": b.type,
+                "text": getattr(b, "text", None),
+                "id": getattr(b, "id", None),
+                "name": getattr(b, "name", None),
+                "input": getattr(b, "input", None),
+            }
+            for b in reply.content
+        ],
+    }
+
+
+def _anthropic(out: dict) -> None:
+    import anthropic
+    from anthropic.resources import messages as standin
+
+    canned = _anthropic_canned()
+    os.environ["FAKE_ANTHROPIC_CANNED"] = json.dumps(canned)
+    _append("FIDELITY_ANTHROPIC_LOG", f"{PHASE} armed canned={len(canned)}")
+    client = anthropic.Anthropic()
+    common = {"model": "claude-fidelity", "max_tokens": 16}
+    first = {**common, "messages": [{"role": "user", "content": "q1"}]}
+    if _live_requested(0):
+        # Control: below the hook, so no dispatcher can serve it (the canary variant answers).
+        reply1 = standin.reach_transport(**first)
+    else:
+        reply1 = client.messages.create(**first)
+    tool_use = next(b for b in reply1.content if b.type == "tool_use")
+    result = tool_use.input["x"] * 2  # the application's own tool, not a recorded one
+    assistant = [
+        {"type": "text", "text": b.text}
+        if b.type == "text"
+        else {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input}
+        for b in reply1.content
+    ]
+    reply2 = client.messages.create(
+        **common,
+        messages=[
+            {"role": "user", "content": "q1"},
+            {"role": "assistant", "content": assistant},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": tool_use.id, "content": str(result)}
+                ],
+            },
+        ],
+    )
+    if os.environ.get("FIDELITY_EXTRA_LIVE_MODEL") == "1":
+        # Control: every recorded call above went through ``create``; this one reaches the stand-in
+        # transport as well, and its answer is dropped, so the outcome is exactly the recorded one.
+        standin.reach_transport(**common, messages=[{"role": "user", "content": "extra"}])
+    out["anthropic"] = {
+        "calls": [_anthropic_observation(reply1), _anthropic_observation(reply2)],
+        "tool_result": result,
+    }
 
 
 def _openai_kwargs() -> dict:
@@ -424,6 +516,8 @@ def main() -> int:
                 del out["file"]  # the output stays what the capture wrote
         elif step == "mcp_stdio":
             _mcp_stdio(out)
+        elif step == "anthropic":
+            _anthropic(out)
         elif step == "app_sources":
             _draw_app_sources(out)
         elif step == "ollama":
