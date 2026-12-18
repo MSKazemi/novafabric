@@ -2280,6 +2280,22 @@ def _whole_capsule(capsule_dir: Path) -> bytes:
     return b"".join(p.read_bytes() for p in capsule_dir.rglob("*") if p.is_file())
 
 
+# "Closing this waits for no lock held elsewhere" is checked by a bound on the wall clock.
+# Each wait for a lock has its own bound (``WAIT_S``, ``CLOSE_WAIT_S``, the install wait), so
+# a close that did wait would still return, and look prompt to any wider bound: the tests that
+# check it raise those bounds, hold their lock for longer than theirs, and can then allow a
+# loaded machine its time.
+_PROMPT = 30.0
+_HELD = 60.0
+
+
+@pytest.fixture
+def _locks_that_never_give_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_locks, "WAIT_S", 2 * _HELD)
+    monkeypatch.setattr(_lifecycle, "CLOSE_WAIT_S", 2 * _HELD)
+    monkeypatch.setattr(hooks, "_INSTALL_WAIT_S", 2 * _HELD)
+
+
 def _close(coroutine: Any) -> None:
     # A ContextVar reset refuses a context it was not set in; the collector ignores that.
     with contextlib.suppress(ValueError):
@@ -2305,6 +2321,7 @@ class TestAbandonedCalls:
         assert _unattributed(a.dir, stream) == 1  # counted as a call with no record
         assert _wire(b.dir) == "scoped-concurrent"
 
+    @pytest.mark.usefixtures("_locks_that_never_give_up")
     @pytest.mark.parametrize(
         ("start", "stream"), _ASYNC_CALLS, ids=[c.__name__.strip("_") for c, _ in _ASYNC_CALLS])
     def test_closing_it_waits_for_no_capture_lock(
@@ -2320,7 +2337,7 @@ class TestAbandonedCalls:
         def writer() -> None:
             with capture.lock:
                 held.set()
-                go.wait(_TIMEOUT)
+                go.wait(_HELD)
 
         def collector() -> None:
             with hooks._lifecycle.LOCK:
@@ -2330,13 +2347,14 @@ class TestAbandonedCalls:
         threading.Thread(target=writer, daemon=True).start()
         assert held.wait(_TIMEOUT)
         threading.Thread(target=collector, daemon=True).start()
-        returned = done.wait(3)
+        returned = done.wait(_PROMPT)
         go.set()
         assert done.wait(_TIMEOUT)
         a.finish()
         assert returned, "closing an abandoned call waited for the capture's lock"
         assert _wire(a.dir) == "scoped-truncated"
 
+    @pytest.mark.usefixtures("_locks_that_never_give_up")
     def test_a_call_made_by_its_cleanup_takes_no_lock_either(self, tmp_path: Path) -> None:
         """The collector may be borrowing a thread that holds a capture's lock."""
         made: list[str] = []
@@ -2360,7 +2378,7 @@ class TestAbandonedCalls:
         def holder() -> None:
             with hooks._lifecycle.LOCK:
                 held.set()
-                go.wait(_TIMEOUT)
+                go.wait(_HELD)
 
         def collector() -> None:
             a.context.run(_close, coroutine)
@@ -2369,7 +2387,7 @@ class TestAbandonedCalls:
         threading.Thread(target=holder, daemon=True).start()
         assert held.wait(_TIMEOUT)
         threading.Thread(target=collector, daemon=True).start()
-        returned = done.wait(3)
+        returned = done.wait(_PROMPT)
         go.set()
         assert done.wait(_TIMEOUT)
         a.finish()
@@ -2467,6 +2485,7 @@ def _graph_run(root: Path) -> Any:
 class TestAbandonedRuns:
     """A whole run whose coroutine is closed somewhere else still gives its capture back."""
 
+    @pytest.mark.usefixtures("_locks_that_never_give_up")
     @pytest.mark.parametrize(
         "start", [_adapter_run, _agent_run, _graph_run], ids=["adapter", "agent", "graph"])
     @pytest.mark.parametrize("inside_a_lock", [False, True], ids=["plain", "inside-a-lock"])
@@ -2484,7 +2503,7 @@ class TestAbandonedRuns:
         def writer() -> None:
             with abandoned.lock:
                 held.set()
-                go.wait(_TIMEOUT)
+                go.wait(_HELD)
 
         def collector() -> None:
             with hooks._lifecycle.LOCK if inside_a_lock else contextlib.nullcontext():
@@ -2495,7 +2514,7 @@ class TestAbandonedRuns:
             threading.Thread(target=writer, daemon=True).start()
             assert held.wait(_TIMEOUT)
         threading.Thread(target=collector, daemon=True).start()
-        returned = done.wait(3)
+        returned = done.wait(_PROMPT)
         go.set()
         assert done.wait(_TIMEOUT)
         _join_deferred_releases()
@@ -2584,6 +2603,7 @@ def _join_deferred_releases() -> None:
     assert _locks.drain_deferred(_TIMEOUT)
 
 
+@pytest.mark.usefixtures("_locks_that_never_give_up")
 @pytest.mark.parametrize(
     "start", [_async_with_run, _adapter_run, _agent_run, _graph_run, _openai_trace_run],
     ids=["async-with", "adapter", "agent", "graph", "openai-trace"])
@@ -2600,7 +2620,7 @@ def test_a_run_collected_inside_the_registry_while_another_starts_does_not_deadl
     def starting_another_run() -> None:
         with hooks._LAYER_LOCK:
             held.set()
-            go.wait(_TIMEOUT)
+            go.wait(_HELD)
 
     def collector() -> None:
         with hooks._lifecycle.LOCK:
@@ -2610,7 +2630,7 @@ def test_a_run_collected_inside_the_registry_while_another_starts_does_not_deadl
     threading.Thread(target=starting_another_run, daemon=True).start()
     assert held.wait(_TIMEOUT)
     threading.Thread(target=collector, daemon=True).start()
-    returned = done.wait(3)
+    returned = done.wait(_PROMPT)
     go.set()
     assert done.wait(_TIMEOUT)
     _join_deferred_releases()
@@ -2630,12 +2650,13 @@ def _closed_inside_the_registry(close: Any, library: threading.Lock) -> bool:
 
     with library:
         threading.Thread(target=collector, daemon=True).start()
-        returned = done.wait(3)
+        returned = done.wait(_PROMPT)
     assert done.wait(_TIMEOUT)
     _join_deferred_releases()
     return returned
 
 
+@pytest.mark.usefixtures("_locks_that_never_give_up")
 @pytest.mark.parametrize(
     "start", [_async_with_run, _adapter_run, _agent_run, _graph_run, _openai_trace_run],
     ids=["async-with", "adapter", "agent", "graph", "openai-trace"])
@@ -2662,6 +2683,7 @@ def test_a_release_inside_a_capture_lock_takes_no_library_lock(
     assert list(tmp_path.rglob("capsule.yaml"))
 
 
+@pytest.mark.usefixtures("_locks_that_never_give_up")
 def test_a_run_closed_inside_a_capture_lock_runs_none_of_the_applications_code(
     tmp_path: Path,
 ) -> None:
@@ -2761,6 +2783,7 @@ def test_a_framework_tool_call_closed_in_another_runs_context_is_filed_nowhere(
     assert _wire(b.dir) == "scoped-concurrent"
 
 
+@pytest.mark.usefixtures("_locks_that_never_give_up")
 @pytest.mark.parametrize(
     ("start", "seam"),
     [(_langchain_tool_call, "langchain"), (_openai_wrapped_tool_call, "openai-agents"),
@@ -2781,7 +2804,7 @@ def test_closing_a_framework_tool_call_waits_for_no_capture_lock(
     def writer() -> None:
         with capture.lock:
             held.set()
-            go.wait(_TIMEOUT)
+            go.wait(_HELD)
 
     def collector() -> None:
         with hooks._lifecycle.LOCK:
@@ -2791,7 +2814,7 @@ def test_closing_a_framework_tool_call_waits_for_no_capture_lock(
     threading.Thread(target=writer, daemon=True).start()
     assert held.wait(_TIMEOUT)
     threading.Thread(target=collector, daemon=True).start()
-    returned = done.wait(3)
+    returned = done.wait(_PROMPT)
     go.set()
     assert done.wait(_TIMEOUT)
     a.finish()
