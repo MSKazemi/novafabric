@@ -1,10 +1,12 @@
 # NovaFabric — Claude Code plugin
 
-A Claude Code plugin that helps you **instrument** a Python AI agent with NovaFabric and
-**deploy** a NovaFabric service, by asking Claude Code in plain language. Status:
-**experimental**. The skills only run the `nova` CLI and `helm`/`kubectl`/`docker`
-commands they describe, through Claude Code's normal permission prompts. The plugin has no
-hooks, no MCP server, no executables and no network endpoints of its own.
+A Claude Code plugin that helps you **instrument** a Python AI agent with NovaFabric,
+**deploy** a NovaFabric service, and **audit or debug** recorded runs read-only, by asking
+Claude Code in plain language. Status: **experimental**. The instrument and deploy skills
+run the `nova` CLI and the `helm`/`kubectl`/`docker` commands they describe, through Claude
+Code's normal permission prompts; the audit and debug skills read through the MCP evidence
+server's read-only tools and use only `nova validate` and `nova verify` as a fallback. The
+plugin has no hooks, no MCP server, no executables and no network endpoints of its own.
 
 It bundles four skills (the last two are read-only and use the experimental MCP evidence
 server; see below):
@@ -13,7 +15,7 @@ server; see below):
 |---|---|---|
 | `novafabric-instrument` | Capture a Python agent's runs as Run Capsules (replayable folders you own), validate them, verify the seal once sealing is configured, then replay or export a signed Evidence Bundle. | *"instrument my agent with NovaFabric"*, *"capture my agent runs"*, *"make my agent auditable"* |
 | `novafabric-deploy` | Deploy the Helm chart's default multi-user REST API server (`nova server start`), or the experimental dashboard (`nova serve`), to Kubernetes or Docker. | *"deploy NovaFabric"*, *"install the NovaFabric helm chart"*, *"run NovaFabric on k8s"* |
-| `novafabric-audit` | Check recorded runs without changing them: list capsules, read a summary, verify the seal offline. Every answer separates recorded evidence, derived inference and what is unknown or unsupported. **Experimental.** | *"audit my agent runs"*, *"is this capsule tampered with"* |
+| `novafabric-audit` | Check recorded runs without changing them: list capsules, read a summary, compare two capsules' manifests, read a capsule's own lineage edges, verify the seal offline. Every answer separates recorded evidence, derived inference and what is unknown or unsupported. **Experimental.** | *"audit my agent runs"*, *"is this capsule tampered with"* |
 | `novafabric-debug` | Triage a capsule that failed, looks incomplete or does not verify, from the same read-only results. **Experimental.** | *"why won't this capsule verify"*, *"no model calls were recorded"* |
 
 ## Install
@@ -83,6 +85,33 @@ clone, so a plugin file that exists only in a working tree fails CI rather than 
   (`uvx novafabric mcp serve` launches it from PyPI). It never
   returns prompt or response content. This plugin does not bundle or start the server.
   See [MCP client setup](https://github.com/MSKazemi/novafabric/blob/main/docs/integrations/mcp-client-setup.md).
+
+## Using it to audit and debug a recorded run
+
+**Experimental, read-only.** `novafabric-audit` and `novafabric-debug` answer from the
+evidence server's tools `list_capsules`, `get_capsule_summary`, `diff_capsules`,
+`get_capsule_lineage` and `verify_capsule` (a server older than v0.111.0 lacks the last two;
+the skills use only the tools the server lists). They need that server registered, which
+the skills offer but never do unasked; the CLI fallback is `nova validate` and `nova verify`,
+which change no capsule but may send events or a seal-failure alert you have configured.
+
+- Every answer has three parts: **Recorded evidence** (fields a tool returned, named),
+  **Derived inference** (what follows, marked as inference) and **Unknown or unsupported**
+  (what the evidence cannot show).
+- A capsule edited after sealing: `verify_capsule` returns `valid: false` and
+  `capsule_binding_ok: false`, and the answer says an evidence file differs from what was
+  sealed, not who changed it or when.
+- A run with zero recorded model calls: the answer reports `model_call_count: 0`, says a
+  replay of it compares nothing and never calls it "faithful", and says an unsealed capsule
+  is not tamper-evident.
+- Never done by these skills: `nova replay`, `nova redact`, `nova seal`, `nova capture`,
+  export or delete. They say "unsupported here" for a cross-run lineage, replay or
+  content-level diff question, because the server has no such tool, and they never show
+  prompt or response text.
+- Checked without a model API: tests compare the tool names, arguments, error codes and the
+  two examples above with the server's own results (`tests/docs/test_claude_plugin_audit_skills.py`,
+  `tests/mcp_evidence_server/test_plugin_skill_examples.py`). Not yet run against the
+  published PyPI package, and not exercised inside a live Claude Code conversation.
 
 ## Using it to deploy
 

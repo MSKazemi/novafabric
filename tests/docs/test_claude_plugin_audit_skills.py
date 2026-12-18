@@ -205,3 +205,49 @@ def _section_rows(text: str, header: str) -> list[str]:
             break
         rows.append(line.strip("|").split("|")[0])
     return rows
+
+
+# -- the plugin README describes the audit and debug skills the way they are ------
+
+README = REPO / "integrations" / "claude-plugin" / "README.md"
+
+
+def readme_problems(text: str) -> list[str]:
+    """Where the README leaves out or misstates the audit and debug skills (#247)."""
+    problems: list[str] = []
+    for skill_dir in sorted(p.name for p in SKILLS.iterdir() if p.is_dir()):
+        if f"`{skill_dir}`" not in text:
+            problems.append(f"the README does not list the skill {skill_dir!r}")
+    if "## Using it to audit and debug" not in text:
+        return [*problems, "the README has no section on the audit and debug skills"]
+    section = text.split("## Using it to audit and debug", 1)[1].split("\n## ", 1)[0]
+    for tool in _TOOL_NAMES:
+        if f"`{tool}`" not in section:
+            problems.append(f"the audit section does not name the tool {tool!r}")
+    for tool in re.findall(r"mcp__[A-Za-z0-9-]+__([a-z_]+)", text):
+        if tool not in _TOOL_NAMES:
+            problems.append(f"the README names an unknown MCP tool {tool!r}")
+    for phrase in ("read-only", "Experimental", "Recorded evidence", "Derived inference"):
+        if phrase not in section:
+            problems.append(f"the audit section does not say {phrase!r}")
+    if "unsupported" not in section.lower():
+        problems.append("the audit section does not name the unsupported operations")
+    return problems
+
+
+def test_the_readme_describes_the_audit_and_debug_skills() -> None:
+    assert readme_problems(README.read_text(encoding="utf-8")) == []
+
+
+def test_the_readme_no_longer_says_only_two_skills_or_cli_only() -> None:
+    text = README.read_text(encoding="utf-8")
+    assert "only run the `nova` CLI" not in text
+
+
+def test_a_readme_that_omits_a_skill_or_tool_is_reported() -> None:
+    good = README.read_text(encoding="utf-8")
+    assert readme_problems(good.replace("`novafabric-debug`", "`x`")) != []
+    assert readme_problems(good.replace("`diff_capsules`", "`x`")) != []
+    assert readme_problems(good.replace("## Using it to audit and debug", "## Other")) == [
+        "the README has no section on the audit and debug skills"
+    ]
