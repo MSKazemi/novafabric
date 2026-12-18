@@ -303,6 +303,47 @@ def test_a_ticket_opens_its_stream_once(build: Any, path: str) -> None:
     assert asyncio.run(scenario()) == (200, 401)
 
 
+def test_a_ticket_presented_twice_at_once_opens_one_stream(build: Any) -> None:
+    built = build()
+    ticket = _ticket(built.client, "runs")
+
+    async def scenario() -> list[int]:
+        return sorted(
+            await asyncio.gather(
+                *(_status(built.app, "/api/runs/stream", f"ticket={ticket}") for _ in range(2))
+            )
+        )
+
+    assert asyncio.run(scenario()) == [200, 401]
+
+
+def test_concurrent_redemptions_of_one_ticket_have_one_winner() -> None:
+    from novafabric.serve.stream_auth import StreamAuth, StreamRefusedError
+
+    auth = StreamAuth(TOKEN, recheck_s=15)
+    threads = 16
+    for _ in range(20):
+        ticket = auth.mint_ticket("runs", TOKEN)
+        start = threading.Barrier(threads)
+        won: list[bool] = []
+
+        def redeem(ticket: str = ticket, start: threading.Barrier = start) -> None:
+            start.wait(timeout=5)
+            try:
+                auth.redeem_ticket(ticket, "/api/runs/stream")
+            except StreamRefusedError:
+                won.append(False)
+            else:
+                won.append(True)
+
+        workers = [threading.Thread(target=redeem) for _ in range(threads)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+        assert sorted(won) == [False] * (threads - 1) + [True]
+
+
 def test_a_ticket_opens_only_the_stream_it_names(build: Any) -> None:
     built = build()
     ticket = _ticket(built.client, "runs")
@@ -415,7 +456,10 @@ def test_the_query_token_still_works_and_warns_once(
 @pytest.fixture()
 def served(build: Any) -> Iterator[tuple[Built, int]]:
     """The app behind a real uvicorn with its access log ON, as an embedder might run it."""
-    uvicorn = pytest.importorskip("uvicorn")
+    # A plain import: where the dashboard is installed these are too, and this
+    # test must run there, not skip.
+    import uvicorn
+
     built = build()
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -443,7 +487,8 @@ def served(build: Any) -> Iterator[tuple[Built, int]]:
 def test_uvicorn_logs_carry_no_token_or_ticket(
     served: tuple[Built, int], caplog: pytest.LogCaptureFixture
 ) -> None:
-    client_lib = pytest.importorskip("websockets.sync.client")
+    from websockets.sync import client as client_lib
+
     _built, port = served
     ticket = "not-a-real-ticket-0123456789"
     host = f"127.0.0.1:{port}"

@@ -87,7 +87,8 @@ curl -X POST http://127.0.0.1:4321/api/stream-ticket \
 ```
 
 Then connect with `?ticket=<ticket>` (`/api/runs/stream?ticket=…`). A ticket works once, for the
-stream it names, within 30 seconds; a used, expired or unknown ticket is **401** (WebSocket close
+stream it names, within 30 seconds, on the server process that issued it (tickets are held in
+memory, and `nova serve` runs one process); a used, expired or unknown ticket is **401** (WebSocket close
 `4401`). Ask for a new one before every reconnect. `runs` and `metrics` need a `read` token.
 `topology` and `tv5` need the server token: an issued token gets **403**. A script that can set
 headers can still open the two event streams with `Authorization: Bearer`.
