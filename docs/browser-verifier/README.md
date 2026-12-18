@@ -9,6 +9,24 @@ It needs a browser with Ed25519 in WebCrypto and `DecompressionStream("deflate-r
 (recent releases of Chrome, Edge, Firefox and Safari have both). Without them it answers
 **NOT VERIFIED**. The automated tests run the page's script under Node 22+, not in a browser.
 
+## Get the page and check it
+
+**Planned (target v0.114.0); no release carries these assets yet.** From that release on,
+`.github/workflows/release.yml` attaches two files to the GitHub Release, taken from the tagged
+commit: `bundle-verifier.html` and `bundle-verifier.html.sha256`, one line `<hex>  bundle-verifier.html`.
+
+```bash
+gh release download vX.Y.Z --repo MSKazemi/novafabric \
+  --pattern bundle-verifier.html --pattern bundle-verifier.html.sha256
+sha256sum -c bundle-verifier.html.sha256    # prints: bundle-verifier.html: OK
+```
+
+The `.sha256` file is not signed. It comes from the same release as the page, so it catches a
+corrupted or swapped copy of the page, not a compromised release. For the strongest check,
+compare the hash with one you obtained separately (for example, one you recorded when you first
+reviewed the page). For earlier releases, take the file from the tag in the repository and hash it
+yourself.
+
 ## What the answers mean
 
 | Page | `nova verify <bundle>.zip` | Meaning |
@@ -40,8 +58,8 @@ unfamiliar ZIP name encodings.
 ## Threat model
 
 - **Whoever sends the bundle must not send the verifier.** A modified page can print any
-  verdict. Take the page from a release or repository you trust and compare its SHA-256. The
-  copy is not signed or published as a release asset today.
+  verdict. Take the page from a release or repository you trust and compare its SHA-256 (see
+  [Get the page and check it](#get-the-page-and-check-it)). The page is not signed.
 - **The bundle is hostile input.** The page parses it in memory with size bounds, writes
   untrusted strings as text only, and has no network access to leak the bundle through.
 - **Trust comes only from the key you supply.** A key that cannot be read stops verification;

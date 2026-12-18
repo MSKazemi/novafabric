@@ -135,6 +135,28 @@ def test_the_isolated_steps_cannot_be_made_non_blocking_or_skipped() -> None:
             assert not {"continue-on-error", "if", "shell"} & set(step), step["name"]
 
 
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("path", ["unshare", "sudo -n unshare"])
+def test_the_log_says_which_isolation_path_was_taken(path: str, tmp_path: Path) -> None:
+    """A CI log must show how the runner was isolated. The tools are stubs, so both paths
+    run on any host: each stub executes what follows ``--``, and ``ip`` reports no route."""
+    passthrough = (
+        '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = -- ] && { shift; exec "$@"; }; shift; done\n'
+    )
+    stubs = {
+        "unshare": passthrough if path == "unshare" else "#!/bin/sh\nexit 1\n",
+        "sudo": passthrough,
+        "setpriv": passthrough,
+        "ip": '#!/bin/sh\n[ "$1 $2" = "route get" ] && exit 1\nexit 0\n',
+    }
+    for tool, script in stubs.items():
+        (tmp_path / tool).write_text(script, encoding="utf-8")
+        (tmp_path / tool).chmod(0o755)
+    done = _run("echo", "ran", env={**os.environ, "PATH": f"{tmp_path}:/usr/bin:/bin"})
+    assert (done.returncode, done.stdout) == (0, "ran\n"), done.stderr
+    assert done.stderr.splitlines() == [f"loopback_only: isolated with {path}"]
+
+
 def test_without_a_command_it_is_a_usage_error() -> None:
     done = _run()
     assert done.returncode == 64, done.stderr

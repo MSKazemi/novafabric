@@ -33,6 +33,12 @@ def fails(match: str = "") -> Iterator[None]:
     assert caught.type is pytest.fail.Exception, repr(caught.value)
 
 
+@pytest.fixture(autouse=True)
+def _no_pulls(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The containers here are fakes: there is no image to pull."""
+    monkeypatch.setattr(_docker_image, "_pull_before_start", lambda _container: None)
+
+
 @pytest.fixture
 def daemon(monkeypatch: pytest.MonkeyPatch):  # type: ignore[no-untyped-def]
     def _set(answers: bool) -> None:

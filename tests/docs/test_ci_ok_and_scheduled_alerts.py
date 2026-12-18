@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -106,6 +107,56 @@ def test_ci_ok_checks_nothing_out_and_reads_results_through_env() -> None:
     (step,) = job["steps"]
     assert step["env"]["RESULTS"] == "${{ toJSON(needs) }}"
     assert "${{" not in step["run"]
+
+
+# ---------------------------------------------------------------------------
+# ci-ok: checks that a committed generated file still matches its source (#645)
+# ---------------------------------------------------------------------------
+
+#: The ci.yml job that runs each such check. A job listed here must exist and be needed by
+#: ci-ok; a check run from another workflow cannot block a merge.
+GENERATED_ARTIFACT_JOBS = {
+    "lint": "uv lock --check",  # uv.lock from pyproject.toml
+    "sdk-ts": "npm run check:drift",  # the SDK's types.gen.ts from api/openapi.yaml
+}
+
+#: A step that runs one of these compares a committed generated file with its source.
+_DRIFT_COMMAND = re.compile(r"npm run check:drift|uv lock --check|gen_\w+\.py --check")
+
+#: Such steps outside ci.yml that need not block, each with the reason.
+NOT_BLOCKING = {
+    # Its source tree is not in the public repository, where ci-ok runs: a no-op there.
+    ("docs.yml", "gen_decisions_index.py --check"),
+}
+
+
+def _drift_steps() -> list[tuple[str, str, str]]:
+    found = []
+    for path in public_workflow_paths(REPO):
+        for job_id, job in _load(path)["jobs"].items():
+            for step in job.get("steps") or []:
+                for match in _DRIFT_COMMAND.finditer(str(step.get("run", ""))):
+                    found.append((path.name, job_id, match.group(0)))
+    return found
+
+
+def test_ci_ok_needs_every_generated_artifact_job() -> None:
+    steps = _drift_steps()
+    needs = set(_needs(_ci_ok()))
+    for job_id, command in GENERATED_ARTIFACT_JOBS.items():
+        assert ("ci.yml", job_id, command) in steps, f"ci.yml job {job_id} must run {command!r}"
+        assert job_id in needs, f"ci-ok does not need {job_id}, so {command!r} cannot block"
+
+
+def test_no_generated_artifact_check_runs_where_it_cannot_block() -> None:
+    needs = set(_needs(_ci_ok()))
+    loose = [
+        f"{workflow}:{job_id}: {command}"
+        for workflow, job_id, command in _drift_steps()
+        if not (workflow == "ci.yml" and job_id in needs)
+        and not any(w == workflow and c.endswith(command) for w, c in NOT_BLOCKING)
+    ]
+    assert loose == [], f"move these into ci.yml, under ci-ok: {loose}"
 
 
 # ---------------------------------------------------------------------------
