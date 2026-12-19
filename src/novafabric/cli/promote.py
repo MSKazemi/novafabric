@@ -169,6 +169,11 @@ def _emit_slsa_provenance(
     private_key, key_fp = ensure_keypair(identity)
     envelope = dsse_sign(statement, _KeyringSigner(private_key, key_fp))
     out_path = out or Path(f"{name}-{version}.slsa.json")
+    if out is None:  # a named path is checked for every command
+        from novafabric.cli._sealed_output import refuse_sealed_output, warn_uncovered_output  # noqa: PLC0415
+
+        refuse_sealed_output(out_path, flag="--slsa-out")
+        warn_uncovered_output([out_path])
     out_path.write_text(json.dumps(envelope, indent=2), encoding="utf-8")
     return out_path
 
