@@ -288,6 +288,19 @@ def test_a_release_commit_on_main_starts_the_candidate_run_by_itself(name: str) 
     assert push["paths"] == ["pyproject.toml", "docs/releases/**"]
 
 
+@pytest.mark.parametrize(
+    "workflow",
+    sorted({s.workflow_path for s in gate.RELEASE_POLICY_V1 if s.level == "mandatory"}),
+)
+def test_every_mandatory_check_runs_when_a_release_commit_reaches_main(workflow: str) -> None:
+    """A path filter that misses the release commit leaves no run, and the publish blocks."""
+    push = _triggers(Path(workflow).name)["push"]
+    assert "main" in push["branches"]
+    assert "paths-ignore" not in push
+    if "paths" in push:
+        assert {"pyproject.toml", "docs/releases/**"} <= set(push["paths"])
+
+
 def test_the_nightly_helm_smoke_on_main_is_evidence_but_a_nightly_image_scan_is_not() -> None:
     api = Api()
     api.runs["helm-candidate-smoke"] = [run("helm-candidate-smoke", event="schedule")]

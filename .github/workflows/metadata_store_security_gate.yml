@@ -21,6 +21,8 @@ on:
       - ".github/workflows/metadata_store_security_gate.yml"
       - "pyproject.toml"
       - "uv.lock"
+      # A release commit touches these: the release gate needs a run of this workflow on it.
+      - "docs/releases/**"
   pull_request:
     paths: *gate_paths
   workflow_dispatch:
