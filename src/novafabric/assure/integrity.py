@@ -25,6 +25,16 @@ class IntegrityResult:
     state: IntegrityState
     reasons: list[str] = field(default_factory=list)
     signer_trust: str = "not_checked"
+    #: Files in the capsule that a verifying seal does not cover (added after sealing).
+    not_covered: list[str] = field(default_factory=list)
+
+
+def _bounded(names: list[str]) -> list[str]:
+    """Sorted, one-line names, at most ``_MAX_REASONS`` of them and a count of the rest."""
+    lines = [one_line(n, PATH_LIMIT) for n in sorted(names)]
+    if len(lines) > _MAX_REASONS:
+        lines[_MAX_REASONS:] = [f"and {len(lines) - _MAX_REASONS} more"]
+    return lines
 
 
 def _failed(state: IntegrityState, reasons: list[str]) -> IntegrityResult:
@@ -78,7 +88,13 @@ def _check(capsule_dir: Path) -> IntegrityResult:
             "unbound_evidence",
             ["the seal was made without evidence digests, so it covers none of the files"],
         )
-    return IntegrityResult("digests_match", signer_trust=report.result.identity_trust)
+    from novafabric.trust.novaseal.capsule_verify import files_not_covered
+
+    return IntegrityResult(
+        "digests_match",
+        signer_trust=report.result.identity_trust,
+        not_covered=_bounded(list(files_not_covered(binding))),
+    )
 
 
 def uncovered_evidence(capsule_dir: Path) -> Callable[[Path, str], bool]:

@@ -112,6 +112,71 @@ def test_evidence_added_after_sealing_is_not_passed_under_the_seal(
     assert "LLM02" in data["not_assessed"]
 
 
+# ------------------------------------------------------------------- --strict
+
+
+def _assure_strict(cap: Path, expected_exit: int, *extra: str) -> dict[str, Any]:
+    result = CliRunner().invoke(app, ["assure", str(cap), "--strict", "--format", "json", *extra])
+    assert result.exit_code == expected_exit, result.output
+    data = json.loads(result.stdout)
+    assert isinstance(data, dict)
+    return data
+
+
+def test_a_file_added_after_sealing_is_listed_and_does_not_fail_a_plain_run(sealed: Path) -> None:
+    (sealed / "c2pa-manifest.json").write_text("{}")
+    data = _assure(sealed, 0)
+    assert data["not_covered_by_seal"] == ["c2pa-manifest.json"]
+    assert data["strict"] is False
+
+
+def test_strict_fails_on_a_file_added_after_sealing_and_names_it(sealed: Path) -> None:
+    (sealed / "c2pa-manifest.json").write_text("{}")
+    data = _assure_strict(sealed, 1)
+    assert data["strict"] is True
+    assert data["overall_status"] == "FAIL"
+    assert data["not_covered_by_seal"] == ["c2pa-manifest.json"]
+    assert data["integrity"] == "digests_match"  # the seal itself is fine
+
+
+def test_strict_text_report_lists_the_file_as_not_covered_by_the_seal(sealed: Path) -> None:
+    (sealed / "c2pa-manifest.json").write_text("{}")
+    result = CliRunner().invoke(app, ["assure", str(sealed), "--strict"])
+    out = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert "not covered by the seal" in out.lower()
+    assert "c2pa-manifest.json" in out
+
+
+def test_strict_fails_on_evidence_added_after_sealing_that_a_check_would_read(
+    tmp_path: Path, home: Path
+) -> None:
+    """Plain: the check is skipped and the run exits 0. Strict: the same capsule exits 1."""
+    content = corpus.files()
+    proof = content.pop("redaction-proof.json")
+    cap = tmp_path / "noproof"
+    corpus.seal(cap, corpus.write(cap, content, corpus.manifest()))
+    (cap / "redaction-proof.json").write_text(proof)
+    assert _assure(cap, 0)["not_covered_by_seal"] == ["redaction-proof.json"]
+    data = _assure_strict(cap, 1)
+    assert data["not_covered_by_seal"] == ["redaction-proof.json"]
+    assert {r["check_id"]: r["status"] for r in data["results"]}["LLM02"] == "SKIP"
+
+
+def test_strict_passes_a_sealed_capsule_nothing_was_added_to(sealed: Path) -> None:
+    data = _assure_strict(sealed, 0)
+    assert data["not_covered_by_seal"] == []
+    assert data["overall_status"] == "PASS"
+
+
+def test_strict_does_not_require_a_seal(tmp_path: Path) -> None:
+    cap = tmp_path / "plain"
+    corpus.write(cap, corpus.files(), corpus.manifest())
+    data = _assure_strict(cap, 0)
+    assert data["integrity"] == "unsealed"
+    assert data["not_covered_by_seal"] == []
+
+
 # --------------------------------------------------------------- completeness
 
 

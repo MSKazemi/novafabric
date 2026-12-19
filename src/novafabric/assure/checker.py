@@ -34,6 +34,7 @@ class AssuranceChecker:
             integrity=integrity.state,
             integrity_detail=integrity.reasons,
             signer_trust=integrity.signer_trust,
+            not_covered_by_seal=integrity.not_covered,
             completeness="incomplete" if gaps else "unknown",
             completeness_detail=gaps,
         )

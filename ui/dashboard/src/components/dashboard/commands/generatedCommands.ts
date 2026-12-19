@@ -728,6 +728,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Check ids that must be PASS, e.g. LLM02,LLM03. Repeatable; ids add up. (repeatable — add more in your terminal)",
         "flag": "--require"
+      },
+      {
+        "key": "strict",
+        "label": "--strict",
+        "type": "toggle",
+        "hint": "Fail (exit 1) if the capsule holds a file its seal does not cover.",
+        "flag": "--strict"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -5559,7 +5566,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Refuse a member whose seal predates per-file digests (exit 2); without it the export records that its files are not individually covered.",
+        "hint": "A seal that exists must cover everything. Refuse (exit 1, nothing written) a member holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded. An unsealed member still exports.",
         "flag": "--strict"
       },
       {
@@ -5956,14 +5963,14 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Refuse a capsule whose seal predates per-file digests (exit 2); without it the bundle records that its files are not individually covered.",
+        "hint": "A seal that exists must cover everything. Refuse (exit 1, no file written) a capsule holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded.",
         "flag": "--strict"
       },
       {
         "key": "require-seal",
         "label": "--require-seal",
         "type": "toggle",
-        "hint": "Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule, or one whose .seal was deleted, still exports. A seal that fails verification is always refused. This does not make `nova verify` check the seal inside the bundle.",
+        "hint": "There must be a seal. Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule, or one whose .seal was deleted, still exports. A seal that fails verification is always refused. This does not make `nova verify` check the seal inside the bundle.",
         "flag": "--require-seal"
       },
       {
@@ -12609,7 +12616,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "fail-on",
         "label": "--fail-on",
         "type": "text",
-        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal).",
+        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal, or the seal does not verify).",
         "flag": "--fail-on"
       },
       {

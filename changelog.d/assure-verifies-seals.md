@@ -20,3 +20,7 @@ section: Changed
   as every other export, against the `novaseal.yaml` profile (a pinned CA applies). A seal that does
   not verify exits `2`. The adverse-action `seal` row is `partial` when the seal does not cover
   every file read.
+- **`nova assure --strict` exits `1` when the capsule holds a file its seal does not cover** (added
+  after sealing), like `nova verify --strict`. Plain `nova assure` is unchanged for such a file: a
+  check that would rest on it is skipped and the exit code stays `0`, and the file is now listed
+  (`Not covered by the seal`; `--format json`: `not_covered_by_seal`).

@@ -51,9 +51,14 @@ def _assure(capsule: Path) -> str:
     return str(report["integrity"])
 
 
-def _exported(capsule: Path, tmp_path: Path) -> bool:
+def _assure_accepts(capsule: Path, *extra: str) -> bool:
+    result = runner.invoke(app, ["assure", str(capsule), "--format", "json", *extra])
+    return result.exit_code == 0
+
+
+def _exported(capsule: Path, tmp_path: Path, *extra: str) -> bool:
     out = tmp_path / "bundle.zip"
-    argv = ["export-evidence", str(capsule), "--key", str(_key(tmp_path)), "-o", str(out)]
+    argv = ["export-evidence", str(capsule), "--key", str(_key(tmp_path)), "-o", str(out), *extra]
     result = runner.invoke(app, argv)
     assert (result.exit_code == 0) == out.exists(), result.output
     return result.exit_code == 0
@@ -102,3 +107,15 @@ def test_a_seal_made_before_per_file_digests_is_accepted_by_an_export_not_by_ass
     _seal(capsule, tmp_path, with_digests=False)
     assert _assure(capsule) == "unbound_evidence"
     assert _exported(capsule, tmp_path) is True
+
+
+@pytest.mark.parametrize("strict", [False, True], ids=["plain", "strict"])
+def test_both_treat_a_file_added_after_sealing_alike(tmp_path: Path, strict: bool) -> None:
+    """Plain: both accept it (assure skips what it would feed; the export leaves it out).
+    ``--strict``: both refuse, as ``nova verify --strict`` does."""
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    (capsule / "added-after-sealing.txt").write_text("not sealed")
+    flag = ("--strict",) if strict else ()
+    assert _assure_accepts(capsule, *flag) is (not strict)
+    assert _exported(capsule, tmp_path, *flag) is (not strict)

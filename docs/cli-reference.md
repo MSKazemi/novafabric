@@ -3875,8 +3875,9 @@ A required check that is FAIL, WARN, SKIP or absent makes the command exit `1` a
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
 - `--require IDS` — comma-separated check ids that must be PASS. Repeatable.
+- `--strict` — also exit `1` when the capsule holds a file its seal does not cover (added after sealing), as `nova verify --strict` does. Plain `nova assure` lists such files under `Not covered by the seal` (`--format json`: `not_covered_by_seal`), skips any check that would rest on them and exits `0`. An unsealed capsule has no such files.
 
-Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check, the seal or completeness) or an unmet `--require`, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
+Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check, the seal or completeness), an unmet `--require`, or `--strict` with a file outside the seal, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
 
 ---
 

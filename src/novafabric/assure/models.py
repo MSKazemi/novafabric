@@ -52,6 +52,11 @@ class AssuranceReport(BaseModel):
     completeness: Literal["unknown", "incomplete"] = "unknown"
     #: One line per gap when ``completeness`` is ``incomplete``.
     completeness_detail: list[str] = []
+    #: Files in the capsule that its (verifying) seal does not cover: added after sealing.
+    #: Plain ``nova assure`` skips what would rest on them; ``--strict`` fails.
+    not_covered_by_seal: list[str] = []
+    #: ``nova assure --strict`` was given: a file outside the seal fails the report.
+    strict: bool = False
     #: Check ids the caller demanded be PASS (``nova assure --require``, ADR-0336 D2).
     required: list[str] = []
 
@@ -94,6 +99,7 @@ class AssuranceReport(BaseModel):
         if (
             self.integrity in FAILING_INTEGRITY
             or self.completeness == "incomplete"
+            or (self.strict and bool(self.not_covered_by_seal))
             or any(r.status == CheckStatus.FAIL for r in self.results)
         ):
             return CheckStatus.FAIL
