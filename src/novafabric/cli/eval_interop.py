@@ -142,11 +142,11 @@ def import_inspect_cmd(
         if sealed
         else f"{len(result.unmapped)} unmapped field(s) preserved, "
         f"{len(result.omitted)} content field(s) omitted (not copied) — "
-        f"see {safe(record_path)}"
+        f"see {record_path}"
     )
     console.print(
         f"Conformance: mapping v{safe(prov.mapping_version)}, "
-        f"log version {safe(prov.log_version)}; {kept}"
+        f"log version {safe(prov.log_version)}; {safe(kept)}"
     )
     if sealed:
         console.print(
