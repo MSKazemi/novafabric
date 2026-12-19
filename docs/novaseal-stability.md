@@ -19,9 +19,9 @@ definition, and versioning policy.
 | `KeyConfig`, `SigningProfile` dataclasses | **Stable** | Additive field additions OK; removals require `NOVASEAL_MAJOR` |
 | `load_signing_profile()` return type | **Stable** | |
 | `VerificationResult` fields | **Stable** | Additive only until `NOVASEAL_MAJOR` |
-| Cap-004: `ToolPermissionEvent` schema | **Stable** | JSON Schema at `schemas/tool-permission-event.schema.json` |
+| Cap-004: `ToolPermissionEvent` schema | **Stable** | JSON Schema at `src/novafabric/schemas/tool-permission-event.schema.json` |
 | Cap-001: `RedactionManifest` schema | **Experimental** | OQ-01 resolved by ADR-0069 and legal-hold staging is off (`legal_hold_mode` is `false`); not yet promoted to stable |
-| Cap-002: `AnnexIVDocument` schema | **Stable** | JSON Schema at `schemas/annex-iv-document.schema.json` |
+| Cap-002: `AnnexIVDocument` schema | **Stable** | JSON Schema at `src/novafabric/schemas/annex-iv-document.schema.json` |
 | Internal modules (`merkle.py` internals other than `open_merkle_log` and the `root_version` contract) | **Internal** | No stability guarantee |
 | CLI commands (`nova verify`, `nova seal`) | **Stable** | Flag renames require deprecation notice ≥1 minor version |
 | `SigningBackend` Protocol (`sign_digest`/`get_cert_der`) | **Stable** | Implemented by `LocalSigningBackend`/`AwsKmsSigningBackend`/`AzureKvSigningBackend`/`GcpKmsSigningBackend`; new backends may be added additively |

@@ -8,7 +8,7 @@
 
 ## Now / Next / Later — the 10-second version
 
-851 lines is a reference, not an orientation. This is where the project actually is,
+The rest of this file is a reference, not an orientation. This is where the project actually is,
 and where an outside contributor fits.
 
 ### Now — being worked
@@ -631,7 +631,7 @@ Goal: close all six asset lifecycle gaps; add dashboard compare shortcut.
 
 | Track | Feature | Status |
 |---|---|---|
-| ~~AI-2~~ | `nova asset-diff agent@v1 agent@v2` — spec-level diff (unified + JSON output) | **experimental** (v0.11.1, 2026-05-14) |
+| ~~AI-2~~ | `nova asset diff agent@v1 agent@v2` — spec-level diff (unified + JSON output) | **experimental** (v0.11.1, 2026-05-14) |
 | ~~AI-3~~ | `nova rollback my-agent` — atomic archive + restore of previous production version | **experimental** (v0.12.0, 2026-05-14) |
 | ~~AI-4~~ | `nova list --stale [--stale-days N]` — surface assets inactive > N days | **experimental** (v0.12.0, 2026-05-14) |
 | ~~AI-5~~ | Asset status at consumption — `status_at_consumption` written to `assets.jsonl` + lineage | **experimental** (v0.11.1, 2026-05-14) |
@@ -703,7 +703,7 @@ code not yet implemented unless noted.
 | ADR | Title | Status |
 |---|---|---|
 | ADR-0054 | DSSE Signing Envelope — PAE encoding, ECDSA P-256/SHA-256, `.seal/` layout | **Proposed** (x509 path ships as **experimental** in NovaSeal v0.12; 2026-05-14) |
-| ADR-0055 | Dual-Mode Signing Identity — `profile: sigstore` (Fulcio+Rekor) vs `profile: x509` (PKCS#11 HSM / PKCS#12) | **experimental** — both modes shipped (`nova seal-propose --backend local\|sigstore`, Cloud KMS backends); PKCS#11 real-HSM verification still infra-gated (2026-07-15 audit) · **CA-bundle chain validation experimental** (2026-09-24, v0.102.0: `nova verify --ca-bundle`) |
+| ADR-0055 | Dual-Mode Signing Identity — `profile: sigstore` (Fulcio+Rekor) vs `profile: x509` (PKCS#11 HSM / PKCS#12) | **experimental** — both modes shipped (`nova seal propose --backend local\|sigstore`, Cloud KMS backends); PKCS#11 real-HSM verification still infra-gated (2026-07-15 audit) · **CA-bundle chain validation experimental** (2026-09-24, v0.102.0: `nova verify --ca-bundle`) |
 | ADR-0056 | Rules-Based Risk-Tier Classifier — deterministic YAML vocabularies, EU AI Act / NIST RMF / OMB M-24-10 tiers | **works today** — shipped v0.16.0 (`nova classify`, `src/novafabric/governance/`; label was stale, corrected 2026-07-15) |
 | ADR-0057 | Per-Tenant Merkle Log — Trillian-compatible append-only log (SQLite dev / Postgres prod); RFC 6962 tree; signed leaf entries | **experimental** — SQLite + `PostgresMerkleLog` (`seal-postgres` extra) both shipped, consistency proofs via `--consistency` (v0.50.0; label corrected 2026-07-15) |
 | ~~ADR-0058~~ | Maker-Checker Dual-Approval for `nova promote` — `propose`/`approve` sub-commands, Ed25519 keyring, SoD at crypto level, opt-in Rego gate | **experimental** (v0.13.0, 2026-05-15) |
