@@ -35,11 +35,15 @@ def level_unset(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(LEVEL, raising=False)
 
 
-@pytest.fixture
-def writer(tmp_path: Path) -> CapsuleWriter:
+def make_writer(tmp_path: Path) -> CapsuleWriter:
     w = CapsuleWriter(run_id="01HXAY7M5JZ8R7K4P9DPBYK2WX", base_dir=tmp_path)
     w.open()
     return w
+
+
+@pytest.fixture
+def writer(tmp_path: Path) -> CapsuleWriter:
+    return make_writer(tmp_path)
 
 
 def record_of(writer: CapsuleWriter) -> dict[str, Any]:
@@ -87,9 +91,10 @@ def test_blocks_that_are_not_kept_are_counted_by_type_without_their_content(
     "value", ["", "minimal", "standard", "air_gapped", "FORENSIC", "full"],
 )
 def test_no_level_but_forensic_stores_the_content(
-    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch, value: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str,
 ) -> None:
     monkeypatch.setenv(LEVEL, value)
+    writer = make_writer(tmp_path)
 
     record = capture(writer, reply(THINKING, TEXT))
 

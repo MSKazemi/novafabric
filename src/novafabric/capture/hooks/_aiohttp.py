@@ -33,7 +33,6 @@ from __future__ import annotations
 
 import functools
 import json
-import os
 import sys
 import time
 from dataclasses import dataclass
@@ -41,7 +40,6 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
-from novafabric.capture._content_policy import LEVEL_ENV
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import _is_ai_api, get_current_recorder, get_current_writer
 from novafabric.capture.hooks._aiohttp_wire import (
@@ -79,6 +77,7 @@ from novafabric.capture.hooks._wire_body import (
 )
 from novafabric.capture.hooks._wire_body import apply_response as apply_wire_response
 from novafabric.capture.record_roles import current_sdk_call_id, stamp_wire_record
+from novafabric.capture.run_settings import run_settings
 from novafabric.policies.capture_level import CaptureLevel
 
 if TYPE_CHECKING:
@@ -90,9 +89,9 @@ NETWORK_EVENTS_STREAM = "network_events.jsonl"
 _NOT_RECORDED = "aiohttp responses are not recorded"
 
 
-def _bodies_opted_in() -> bool:
-    """The content opt-in: exactly ``NOVA_CAPTURE_LEVEL=forensic``. Read per call."""
-    return os.environ.get(LEVEL_ENV) == CaptureLevel.FORENSIC.value
+def _bodies_opted_in(writer: Any) -> bool:
+    """The content opt-in: the run started at ``NOVA_CAPTURE_LEVEL=forensic``."""
+    return run_settings(writer).level is CaptureLevel.FORENSIC
 
 
 def _now() -> str:
@@ -240,7 +239,7 @@ class AiohttpHook:
         **kwargs: Any,
     ) -> Any:
         session = getattr(original, "__self__", None)
-        opted_in = _bodies_opted_in()
+        opted_in = _bodies_opted_in(get_current_writer(self._writer))
         url = (
             None if take_claimed_request(str(str_or_url))
             else self._target_url(session, str_or_url, kwargs.get("params"), opted_in)

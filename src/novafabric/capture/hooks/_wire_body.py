@@ -25,7 +25,6 @@ from __future__ import annotations
 import codecs
 import hashlib
 import json
-import os
 import zlib
 from collections.abc import Collection, Iterable, Iterator
 from contextlib import contextmanager
@@ -36,6 +35,7 @@ from urllib.parse import parse_qsl, urlsplit
 from novafabric.capture.hooks._ollama import RESPONSE_NOT_RECORDED_EXT
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT
 from novafabric.capture.hooks._wire_usage import apply_usage
+from novafabric.capture.run_settings import WIRE_RESPONSES_ENV, run_settings
 
 #: ``API_SURFACE_EXT`` value -- and replay queue -- of a generic wire record.
 GENERIC_WIRE_SURFACE = "generic-wire"
@@ -66,10 +66,6 @@ def unserved_sdk_call(surface: str) -> Iterator[None]:
 
 #: Format version of both extensions.
 WIRE_FORMAT_VERSION = 1
-
-#: Switch: ``off``/``0``/``false``/``no`` records no wire response bodies.
-WIRE_RESPONSES_ENV = "NOVAFABRIC_CAPTURE_WIRE_RESPONSES"
-_OFF_VALUES = frozenset({"off", "0", "false", "no"})
 
 #: Caps per response (fail closed: past either, the body is dropped, never truncated).
 MAX_WIRE_BODY_CHARS = 8 * 1024 * 1024
@@ -106,9 +102,9 @@ VOLATILE_BODY_KEYS: frozenset[str] = frozenset({
 
 
 def recording_off_reason() -> str | None:
-    """Why wire responses are not recorded in this process, or ``None``. Read at call time."""
-    value = os.environ.get(WIRE_RESPONSES_ENV, "").strip().lower()
-    if value in _OFF_VALUES:
+    """Why the current run records no wire responses, or ``None``. Fixed as it starts."""
+    value = run_settings().wire_off
+    if value is not None:
         return f"wire response recording is off ({WIRE_RESPONSES_ENV}={value})"
     return None
 

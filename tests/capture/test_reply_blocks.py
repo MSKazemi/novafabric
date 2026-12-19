@@ -256,10 +256,11 @@ def test_an_intact_signature_survives_the_capsule_scan(writer: CapsuleWriter) ->
     ("forensic", "standard", True), ("standard", "forensic", False),
 ])
 def test_the_level_is_read_once_when_the_run_starts(
-    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     at_start: str, later: str, kept: bool,
 ) -> None:
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", at_start)
+    writer = make_writer(tmp_path)
     hook = AnthropicHook(writer=writer, parent_span_id="0" * 16)
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", later)
 

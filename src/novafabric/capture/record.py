@@ -52,7 +52,8 @@ from typing import Any, Protocol, TypeVar, overload
 
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture.event_recorder import get_current_recorder
-from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
+from novafabric.capture.run_settings import run_settings
+from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 __all__ = [
     "active",
@@ -80,16 +81,18 @@ def active() -> bool:
     return get_current_recorder() is not None
 
 
-def _payloads_enabled() -> bool:
-    """True when the capture level permits payload-bearing fields (D5.2).
+def _payloads_enabled(writer: Any = None) -> bool:
+    """True when the run's capture level permits payload-bearing fields (D5.2).
+
+    The level is the one *writer*'s run (else the current run) started with.
 
     Default-path wirings (adapters, :func:`wrap_retriever`) consult this;
     at ``minimal``/``standard`` they emit structure, digests, counts, names,
     scores, and timings only. Never raises.
     """
     try:
-        level = CaptureLevelPolicy.from_env().level
-    except Exception:  # pragma: no cover — defensive; from_env never raises today
+        level = run_settings(writer).level
+    except Exception:  # pragma: no cover — defensive; run_settings does not raise
         return False
     return level in PAYLOAD_LEVELS
 

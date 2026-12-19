@@ -94,10 +94,10 @@ def _digest(value: Any) -> str:
     return "sha256:" + hashlib.sha256(str(value).encode("utf-8", "replace")).hexdigest()
 
 
-def _payloads_enabled() -> bool:
+def _payloads_enabled(writer: Any = None) -> bool:
     from novafabric.capture.record import _payloads_enabled as enabled
 
-    return enabled()
+    return enabled(writer)
 
 
 class _RunState:
@@ -145,7 +145,8 @@ class _Handle:
         else:
             self._cap.fail(exc)
             error = getattr(self._cap, "error", None)
-            if isinstance(error, dict) and not _payloads_enabled():
+            writer = getattr(self._cap, "writer", None)
+            if isinstance(error, dict) and not _payloads_enabled(writer):
                 # Provider errors often quote the prompt; like the step spans, keep the class only.
                 error["message"] = (
                     f"{type(exc).__name__} (message withheld; NOVA_CAPTURE_LEVEL=forensic keeps it)"
@@ -386,7 +387,7 @@ def _record_tool_call(
     requested_only: bool,
 ) -> None:
     with fail_open(FRAMEWORK, TOOL_CALLS_STREAM):
-        payloads = _payloads_enabled()
+        payloads = _payloads_enabled(cap.writer)
         name = str(getattr(call, "name", None) or "unknown")
         arguments = getattr(call, "arguments", None)
         timing = getattr(step, "timing", None)

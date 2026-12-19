@@ -44,8 +44,9 @@ from novafabric.capture.process_invocation import AdapterRun, attach_facet, begi
 
 # Module-level so tests can patch via ``novafabric.adapters._capsule.<name>``.
 from novafabric.capture.record_roles import count_logical_model_calls_in_file
+from novafabric.capture.run_settings import run_settings
 from novafabric.capture.teardown import TeardownSteps, novafabric_version, open_capsule_writer
-from novafabric.policies.capture_level import PAYLOAD_LEVELS, CaptureLevelPolicy
+from novafabric.policies.capture_level import PAYLOAD_LEVELS
 
 
 def _now() -> str:
@@ -111,7 +112,7 @@ class AdapterCapture:
         payload capture level; below that the type alone says what failed.
         """
         self.exit_code = 1
-        keep = CaptureLevelPolicy.from_env().level in PAYLOAD_LEVELS
+        keep = run_settings(self.writer).level in PAYLOAD_LEVELS
         self.error = {
             "type": type(exc).__name__,
             "message": str(exc) if keep else "(not recorded at this capture level)",
