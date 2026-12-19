@@ -50,6 +50,7 @@ from typing import Any, BinaryIO
 from pydantic import ValidationError
 
 from novafabric._capsule_fs import (
+    CapsuleLinkError,
     make_capsule_dir,
     read_capsule_file,
     refuse_capsule_links,
@@ -262,6 +263,8 @@ def _import_archive(
 ) -> EvalImportReport:
     if is_sealed(capsule_dir):
         raise InspectLogError(f"{capsule_dir} is sealed; import before sealing")
+    if capsule_dir.is_symlink():
+        raise CapsuleLinkError(f"capsule {capsule_dir} is a symlink; eval import never follows one")
     if capsule_dir.is_dir():
         # Before the first write, not at whichever write meets the link.
         refuse_capsule_links(capsule_dir, operation="eval import")

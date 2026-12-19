@@ -8002,7 +8002,8 @@ nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 would change a file the seal covers (see [what a sealed capsule accepts](#nova-eval-card--nova-eval-score-experimental)).
 Otherwise it adds its files, and they are reported as added after sealing. The `.eval` archive
 importer refuses every sealed capsule.
-A capsule that holds a symlink is refused the same way: nothing is written through it or beside it.
+A capsule that holds a symlink, or a `--capsule` path that is itself one, is refused the same way:
+nothing is written through it or beside it.
 
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
 Inspect `"C"`/`"I"` verdict strings stay `categorical` (no lossy coercion), numbers become `numeric`,

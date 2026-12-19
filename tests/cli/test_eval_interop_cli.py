@@ -163,6 +163,41 @@ def test_import_inspect_never_follows_a_link_in_the_capsule(tmp_path: Path, link
     assert tree(cap) == before_cap
 
 
+def test_import_inspect_refuses_a_capsule_root_that_is_a_link(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "capsule"
+    link.symlink_to(real, target_is_directory=True)
+    result = _import(link)
+    assert result.exit_code == 2, result.output
+    assert "symlink" in result.output
+    assert list(real.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("planted", "exit_code"), [(SCORES_FILENAME, 2), (_FACET, 0), (IMPORT_RECORD_PATH, 0)]
+)
+def test_import_inspect_does_not_follow_a_link_planted_after_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str, exit_code: int
+) -> None:
+    outside = tmp_path / "outside"
+    outside.write_text("keep\n", encoding="utf-8")
+    cap = tmp_path / "capsule"
+    cap.mkdir()
+
+    def check_then_plant(root: Path, **_kwargs: object) -> None:
+        link = root / planted
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(outside)
+
+    monkeypatch.setattr("novafabric._capsule_fs.refuse_capsule_links", check_then_plant)
+    result = _import(cap)
+    assert result.exit_code == exit_code, result.output
+    assert outside.read_text(encoding="utf-8") == "keep\n"
+    # A file written by rename replaces the link; an append refuses it.
+    assert (cap / planted).is_symlink() is (exit_code == 2)
+
+
 def test_import_inspect_invalid_log_fails(tmp_path: Path) -> None:
     result = runner.invoke(
         app,

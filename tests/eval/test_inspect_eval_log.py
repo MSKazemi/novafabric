@@ -193,6 +193,17 @@ def test_a_link_in_the_capsule_is_refused_before_anything_is_written(
     assert list(outside.iterdir()) == []
 
 
+def test_a_capsule_root_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "capsule"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(CapsuleLinkError, match="symlink"):
+        import_eval_archive(source, link)
+    assert list(real.iterdir()) == []
+
+
 def _zstd_zip(name: str, data: bytes, compressed: bytes) -> bytes:
     """A one-member ZIP using method 93, which Python before 3.14 cannot write."""
     raw, crc = name.encode(), zlib.crc32(data)

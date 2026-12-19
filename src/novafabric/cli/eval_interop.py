@@ -58,13 +58,14 @@ def import_inspect_cmd(
 
     A sealed capsule is refused, with nothing written, when the import would
     change a file its seal covers; other files are added and reported as not
-    covered. A capsule that holds a symlink is refused.
+    covered. A capsule that is a symlink, or holds one, is refused.
 
     \b
     Examples:
       nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
     """
     from novafabric._capsule_fs import (
+        CapsuleLinkError,
         make_capsule_dir,
         refuse_capsule_links,
         replace_capsule_file,
@@ -83,6 +84,8 @@ def import_inspect_cmd(
     from novafabric.eval.scores import SCORES_FILENAME, append_score
 
     # Refuse a planted link before the first write, not at whichever write meets it.
+    if capsule.is_symlink():
+        raise CapsuleLinkError(f"capsule {capsule} is a symlink; import-inspect never follows one")
     if capsule.is_dir():
         refuse_capsule_links(capsule, operation="import-inspect")
 
