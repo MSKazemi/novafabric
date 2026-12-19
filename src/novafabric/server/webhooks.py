@@ -692,7 +692,7 @@ def create_webhook(
         },
         audit_log_path,
     )
-    logger.info("Created webhook %s -> %s", hook_id, url)
+    logger.info("Created webhook %s -> %s", hook_id, redact_url(url))
     return f"{SECRET_PREFIX}{hook_id}_{secret_part}", _row_to_record(row)
 
 
