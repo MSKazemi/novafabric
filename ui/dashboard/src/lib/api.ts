@@ -268,6 +268,8 @@ export interface AssetSummary {
   created_at: string;
   promoted_at: string | null;
   git_commit_sha: string | null;
+  /** Recorded eval results; sent by the asset list. */
+  eval_results_total?: number;
 }
 
 export interface AssetDetail extends AssetSummary {
