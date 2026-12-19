@@ -298,7 +298,6 @@ def test_an_anthropic_thinking_block_is_served_back(tmp_path, monkeypatch) -> No
     assert outcome.replayed == outcome.captured
 
 
-@_limitation(700, "MCP results recorded by the in-process hook are lossy")
 def test_mcp_structured_content_is_served_back(tmp_path, monkeypatch) -> None:
     pytest.importorskip("mcp")
     outcome = _run(tmp_path, monkeypatch, "mcp_structured_content")
@@ -315,7 +314,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         for mark in getattr(case, "pytestmark", [])
         if mark.name == "xfail"
     ]
-    assert len(quoted) == 5
+    assert len(quoted) == 4
     reasons = [
         mark.kwargs["reason"]
         for name, case in list(globals().items())
@@ -324,7 +323,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         if mark.name == "xfail"
     ]
     assert sorted(re.findall(r"see #(\d+) ", " ".join(reasons))) == [
-        "695", "696", "698", "699", "700"
+        "695", "696", "698", "699"
     ]
     missing = [says for says in quoted if not re.search(re.escape(says), page)]
     assert missing == []

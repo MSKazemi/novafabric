@@ -1485,9 +1485,12 @@ These limits are stated so you can rely on the parts that do work:
 - **A request is compared on its model and messages only.** A change to tool
   definitions or sampling parameters is not detected; see
   [changed model requests](#changed-model-requests-experimental) for the rest.
-- **MCP results recorded by the in-process hook are lossy** for non-text content
-  (image `mimeType`, embedded resources, `structuredContent` are not recorded);
-  `nova mcp-proxy` records the verbatim envelope.
+- **Older MCP recordings are lossy** for non-text content. The in-process hook
+  now records the whole tool result, as `nova mcp-proxy` does, and mocked replay
+  serves it back, `structuredContent` included. A capsule written before this
+  holds only `content` (`type`, `text`, `data`) and `isError`, so image
+  `mimeType`, embedded resources and `structuredContent` are not served from it;
+  capture again to record them.
 - **Redact-then-hash has edges.** A recorded argument the capsule scanner
   masked matches the replayed call carrying the real value (since slice 4 for
   MCP, since v0.106.0). It still fails closed as unmatched when the capsule was
