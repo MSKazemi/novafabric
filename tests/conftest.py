@@ -14,6 +14,23 @@ import _live_audit_guard
 import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
 from _data_roots import changed_state_files, real_state_dirs, state_files, stray_data_roots
+from _directory_fixtures import (  # noqa: F401 -- fixtures
+    _clean_events_env,
+    _fresh_deprecation_registry,
+    _self_signed_promote_fixtures,
+    admin_cert_path,
+    admin_key_path,
+    approver_cert_path,
+    approver_key_path,
+    approver_subject,
+    local_bundle_store,
+    local_policy_store,
+    no_sleep,
+    proposer_cert_path,
+    proposer_key_path,
+    proposer_subject,
+    webhook_server,
+)
 from _setup_traceback import pytest_runtest_makereport  # noqa: F401 -- a hook
 from _shard import ShardPlugin, ShardSpec, ShardSpecError
 
