@@ -94,6 +94,22 @@ class NoAmbientCredentialError(RuntimeError):
     """No ambient OIDC credential, and an interactive sign-in was not allowed."""
 
 
+class TrustRootUnavailableError(RuntimeError):
+    """No cached Sigstore trust root could be loaded, so nothing was judged."""
+
+
+def trust_root_cache_path() -> Path:
+    """Where Sigstore keeps the trust root it last fetched, for this user.
+
+    Raises:
+        ImportError: if ``novafabric[sigstore]`` is not installed.
+    """
+    # Asked of the SDK, so the two cannot disagree about the directory.
+    from sigstore._internal.tuf import DEFAULT_TUF_URL, _get_dirs  # noqa: PLC0415
+
+    return _get_dirs(DEFAULT_TUF_URL)[1] / "trusted_root.json"
+
+
 # ---------------------------------------------------------------------------
 # SigstoreSigner
 # ---------------------------------------------------------------------------
@@ -209,6 +225,8 @@ class SigstoreSigner:
         self,
         bundle_dict: dict[str, Any],
         artifact_bytes: bytes,
+        *,
+        offline: bool = False,
     ) -> SigstoreVerificationResult:
         """Verify a Sigstore bundle against *artifact_bytes*.
 
@@ -216,6 +234,11 @@ class SigstoreSigner:
             bundle_dict:    Sigstore bundle as returned by ``sign_artifact``.
             artifact_bytes: The original artifact bytes (used to recompute the
                             digest for verification).
+            offline:        Use the cached trust root and fetch nothing.
+
+        Raises:
+            TrustRootUnavailableError: ``offline`` and no cached trust root can
+                            be loaded; the signature was not judged.
 
         Returns:
             ``SigstoreVerificationResult`` with ``valid``, ``identity``,
@@ -235,13 +258,30 @@ class SigstoreSigner:
                 ),
             )
 
+        verifier = None
+        if offline:
+            # Refused rather than reported invalid: without a trust root nothing
+            # is judged. Checked first, as the SDK would otherwise put the root
+            # it ships with into an empty cache.
+            try:
+                if not trust_root_cache_path().is_file():
+                    raise TrustRootUnavailableError("there is no cached trust root")
+                verifier = Verifier.production(offline=True)
+            except TrustRootUnavailableError:
+                raise
+            except Exception as exc:
+                raise TrustRootUnavailableError(
+                    f"the cached trust root cannot be loaded: {exc}"
+                ) from exc
+
         try:
             bundle_json = json.dumps(bundle_dict)
             bundle = Bundle.from_json(bundle_json)
 
             from sigstore.verify.policy import UnsafeNoOp
 
-            verifier = Verifier.production()
+            if verifier is None:
+                verifier = Verifier.production()
             # UnsafeNoOp mirrors the previous no-identity-policy behaviour:
             # signature/SCT/Rekor inclusion are verified; the signing identity
             # is extracted below and surfaced to the caller for human review.

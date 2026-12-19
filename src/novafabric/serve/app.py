@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as _dt
+import functools
 import importlib.metadata as importlib_metadata
 import importlib.util
 import json
@@ -710,7 +711,7 @@ _POLICY_OPA_TIMEOUT_S = 10.0
 
 #: How long ``POST /api/seal/sigstore/sign`` waits for Sigstore.
 SIGSTORE_SIGN_TIMEOUT_S = 60.0
-#: How long ``POST /api/seal/sigstore/verify`` waits: it fetches the trust root.
+#: How long ``POST /api/seal/sigstore/verify`` waits.
 SIGSTORE_VERIFY_TIMEOUT_S = 30.0
 
 
@@ -1245,6 +1246,7 @@ def create_app(
     # One Sigstore signing at a time, off the event loop; further ones are refused.
     sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
     sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
+    sigstore_signing_capsule: Path | None = None  # of the signing above
     # Likewise for verification, apart, so a signing that hangs does not stop it.
     sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
     sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
@@ -6283,7 +6285,8 @@ def create_app(
             sigstore_signing_payload,
         )
 
-        payload = sigstore_signing_payload(_resolve_capsule(capsule_id, capsule_dir))
+        cdir = _resolve_capsule(capsule_id, capsule_dir)
+        payload = sigstore_signing_payload(cdir)
         if payload is None:
             raise HTTPException(status_code=422, detail="the capsule has no manifest to sign")
         signed_file, artifact_bytes = payload
@@ -6297,8 +6300,16 @@ def create_app(
             signed = signer.sign_artifact(artifact_bytes, interactive=False)
             return signed, SigstoreBundleStore.store_bundle(capsule_id, signed, home)
 
-        nonlocal sigstore_signing
+        nonlocal sigstore_signing, sigstore_signing_capsule
+        # In progress until the thread ends, a request that got a 504 included.
         if sigstore_signing is not None and not sigstore_signing.done():
+            if sigstore_signing_capsule == cdir.resolve():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Not signed: a signing of this capsule is still in progress on "
+                    "this server, and another would add a second public Rekor entry. "
+                    "Check the capsule's seal status when it has ended.",
+                )
             raise HTTPException(
                 status_code=503,
                 detail="Not signed: another Sigstore signing is still running on this "
@@ -6307,6 +6318,7 @@ def create_app(
         sigstore_signing = asyncio.get_running_loop().run_in_executor(
             sigstore_signers, sign_and_store
         )
+        sigstore_signing_capsule = cdir.resolve()
         sigstore_signing.add_done_callback(_log_sigstore_failure)
         try:
             # Shielded: the thread cannot be stopped, and stays the one in progress.
@@ -6317,9 +6329,9 @@ def create_app(
             raise HTTPException(
                 status_code=504,
                 detail=f"Signing did not finish within {SIGSTORE_SIGN_TIMEOUT_S:g} seconds. "
-                "It may still complete: the bundle is then stored and Rekor holds a "
-                f"public entry. Run `nova verify --backend sigstore --capsule-id {capsule_id}` "
-                "before signing again.",
+                "Signing may still complete: the bundle is then stored and Rekor holds a "
+                "public entry. Check the capsule's seal status before retrying: `nova verify "
+                f"--backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
             ) from exc
         except NoAmbientCredentialError as exc:
             raise HTTPException(
@@ -6390,8 +6402,8 @@ def create_app(
         """Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
         Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
-        against the stored inclusion proof. Sigstore's trust root is fetched over
-        the network first, so it runs off the event loop with a time limit.
+        against the stored inclusion proof with the cached Sigstore trust root;
+        nothing is fetched. It runs off the event loop with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
         capsule_id = str(body.get("capsule_id", "")).strip()
@@ -6412,6 +6424,10 @@ def create_app(
                     "run: pip install novafabric[sigstore]"
                 ),
             )
+
+        from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+            TrustRootUnavailableError,
+        )
 
         home = _nf_paths.nova_home()
         bundle = SigstoreBundleStore.load_bundle(capsule_id, home)
@@ -6447,7 +6463,8 @@ def create_app(
                 "this server. Try again when it has ended.",
             )
         sigstore_verifying = asyncio.get_running_loop().run_in_executor(
-            sigstore_verifiers, signer.verify_bundle, bundle, artifact_bytes
+            sigstore_verifiers,
+            functools.partial(signer.verify_bundle, bundle, artifact_bytes, offline=True),
         )
         sigstore_verifying.add_done_callback(_log_sigstore_failure)
         try:
@@ -6459,9 +6476,17 @@ def create_app(
             raise HTTPException(
                 status_code=504,
                 detail="Not verified: Sigstore verification did not finish within "
-                f"{SIGSTORE_VERIFY_TIMEOUT_S:g} seconds (it fetches Sigstore's trust root over "
-                "the network), so the signature was not judged. Try again, or run "
+                f"{SIGSTORE_VERIFY_TIMEOUT_S:g} seconds, so the signature was not judged. "
+                "Try again, or run "
                 f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+            ) from exc
+        except TrustRootUnavailableError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Not verified: this server has no usable cached Sigstore trust root, "
+                "so the signature was not judged, and it does not fetch one. Run "
+                f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
+                "once as the server's user, which fetches it.",
             ) from exc
 
         return {

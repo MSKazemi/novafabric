@@ -2,8 +2,10 @@
 
 A server has nobody at its browser: without an ambient OIDC credential the route
 refuses at once, and it signs off the event loop with a time limit. ``nova seal
-sign`` keeps the interactive flow. ``POST /api/seal/sigstore/verify`` fetches the
-trust root over the network, so it too runs off the event loop with a time limit.
+sign`` keeps the interactive flow. A capsule is not signed twice while a signing of it
+is in flight, so a retry cannot add a second public log entry.
+``POST /api/seal/sigstore/verify`` uses the cached trust root and fetches nothing; it
+too runs off the event loop with a time limit.
 
 Every Sigstore entry point and ``webbrowser.open`` is a fake here, and outbound
 connections are blocked: nothing contacts Sigstore or creates a Rekor entry.
@@ -32,6 +34,7 @@ import sigstore.verify  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import app as serve_app  # noqa: E402
+from novafabric.trust.novaseal import sigstore_signer  # noqa: E402
 from novafabric.trust.novaseal.sigstore_signer import SigstoreSigner  # noqa: E402
 
 TOKEN = "sigstore-noninteractive-token"
@@ -82,9 +85,14 @@ class _Sigstore:
         self.release = threading.Event()
         self.release.set()
         self.finished = threading.Event()
+        self.offline: list[bool] = []
+        self.trust_root_error: Exception | None = None
 
-    def verifier(self) -> Any:
+    def verifier(self, *, offline: bool = False) -> Any:
         fake = self
+        fake.offline.append(offline)
+        if self.trust_root_error is not None:
+            raise self.trust_root_error
 
         class _Verifier:
             def verify_artifact(self, data: bytes, _bundle: Any, _policy: Any) -> None:
@@ -170,9 +178,11 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Sigstore]:
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
-    cap = tmp_path / "runs" / RUN
-    cap.mkdir(parents=True)
-    (cap / "capsule.yaml").write_text(f"run_id: {RUN}\n")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    for name in (RUN, "run-b"):
+        cap = tmp_path / "runs" / name
+        cap.mkdir(parents=True)
+        (cap / "capsule.yaml").write_text(f"run_id: {name}\n")
     return tmp_path / "home"
 
 
@@ -185,8 +195,18 @@ def client(tmp_path: Path, home: Path) -> Iterator[TestClient]:
         yield running
 
 
-def _sign(client: TestClient) -> Any:
-    return client.post(URL, headers=HEADERS, json={"capsule_id": RUN})
+def _sign(client: TestClient, run: str = RUN) -> Any:
+    return client.post(URL, headers=HEADERS, json={"capsule_id": run})
+
+
+def _wait_for_the_late_bundle(fake: _Sigstore, home: Path) -> None:
+    fake.release.set()
+    assert fake.finished.wait(timeout=5)
+    for _ in range(100):  # the thread is done a moment after the fake returns
+        if _bundle(home).is_file():
+            return
+        threading.Event().wait(0.02)
+    raise AssertionError("the late bundle was not stored")
 
 
 def _bundle(home: Path) -> Path:
@@ -249,26 +269,40 @@ def test_the_server_answers_others_while_it_signs(
     assert answers[0].status_code == 200
 
 
-def test_a_slow_signing_times_out_and_blocks_a_second_one_until_it_ends(
-    client: TestClient, fake: _Sigstore, home: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _time_out_a_signing(
+    client: TestClient, fake: _Sigstore, monkeypatch: pytest.MonkeyPatch
+) -> Any:
     monkeypatch.setattr(serve_app, "SIGSTORE_SIGN_TIMEOUT_S", 0.2)
     fake.token = "ambient-token"
     fake.release.clear()
-    first = _sign(client)
-    assert first.status_code == 504, first.text
-    assert "may still complete" in first.json()["detail"]
-    second = _sign(client)
-    assert second.status_code == 503
-    assert "still running" in second.json()["detail"]
+    response = _sign(client)
+    assert response.status_code == 504, response.text
+    return response
+
+
+def test_a_timeout_says_to_check_before_retrying_and_the_late_bundle_is_kept(
+    client: TestClient, fake: _Sigstore, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    detail = _time_out_a_signing(client, fake, monkeypatch).json()["detail"]
+    assert "may still complete" in detail
+    assert "Check the capsule's seal status before retrying" in detail
+    assert f"nova verify --backend sigstore --capsule-id {RUN} <capsule_dir>" in detail
+    assert not _bundle(home).exists()
+    _wait_for_the_late_bundle(fake, home)
+
+
+def test_a_capsule_is_not_signed_again_while_its_signing_is_in_flight(
+    client: TestClient, fake: _Sigstore, home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _time_out_a_signing(client, fake, monkeypatch)
+    again = _sign(client)
+    assert again.status_code == 409, again.text
+    assert "this capsule is still in progress" in again.json()["detail"]
+    other = _sign(client, "run-b")
+    assert other.status_code == 503
+    assert "another Sigstore signing is still running" in other.json()["detail"]
     assert fake.calls.count("detect_credential") == 1
-    fake.release.set()
-    assert fake.finished.wait(timeout=5)
-    for _ in range(100):  # the late bundle is kept: Rekor already has its entry
-        if _bundle(home).is_file():
-            break
-        threading.Event().wait(0.02)
-    assert _bundle(home).is_file()
+    _wait_for_the_late_bundle(fake, home)
     assert _sign(client).status_code == 200
 
 
@@ -301,12 +335,20 @@ def signed(home: Path) -> Path:
     return bundle
 
 
+@pytest.fixture()
+def cached_root(signed: Path) -> Path:
+    path = sigstore_signer.trust_root_cache_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+    return path
+
+
 def _verify(client: TestClient) -> Any:
     return client.post(VERIFY_URL, headers=HEADERS, json={"capsule_id": RUN})
 
 
 def test_verification_runs_off_the_event_loop(
-    client: TestClient, fake: _Sigstore, signed: Path
+    client: TestClient, fake: _Sigstore, cached_root: Path
 ) -> None:
     response = _verify(client)
     assert response.status_code == 200, response.text
@@ -315,7 +357,7 @@ def test_verification_runs_off_the_event_loop(
 
 
 def test_the_server_answers_others_while_it_verifies(
-    client: TestClient, fake: _Sigstore, signed: Path
+    client: TestClient, fake: _Sigstore, cached_root: Path
 ) -> None:
     fake.release.clear()
     answers: list[Any] = []
@@ -330,7 +372,7 @@ def test_the_server_answers_others_while_it_verifies(
 
 
 def test_a_slow_verification_times_out_and_blocks_a_second_one_until_it_ends(
-    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, fake: _Sigstore, cached_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(serve_app, "SIGSTORE_VERIFY_TIMEOUT_S", 0.2)
     fake.release.clear()
@@ -351,3 +393,47 @@ def test_a_slow_verification_times_out_and_blocks_a_second_one_until_it_ends(
             break
         threading.Event().wait(0.02)
     assert third.status_code == 200
+
+
+def _assert_not_verified(response: Any) -> None:
+    assert response.status_code == 503, response.text
+    body = response.json()
+    assert "valid" not in body  # not judged, so never "invalid"
+    assert "Not verified" in body["detail"]
+    assert "cached Sigstore trust root" in body["detail"]
+    assert f"nova verify --backend sigstore --capsule-id {RUN} <capsule_dir>" in body["detail"]
+
+
+def test_verification_uses_the_cached_trust_root_and_never_fetches(
+    client: TestClient, fake: _Sigstore, cached_root: Path
+) -> None:
+    assert _verify(client).json()["valid"] is True
+    assert fake.offline == [True]
+
+
+def test_without_a_cached_trust_root_it_is_503_not_invalid(
+    client: TestClient, fake: _Sigstore, signed: Path
+) -> None:
+    _assert_not_verified(_verify(client))
+    assert fake.offline == []  # nothing was loaded or fetched
+
+
+def test_a_trust_root_that_cannot_be_loaded_is_503_not_invalid(
+    client: TestClient, fake: _Sigstore, cached_root: Path
+) -> None:
+    fake.trust_root_error = ValueError("broken trusted_root.json")
+    _assert_not_verified(_verify(client))
+
+
+def test_the_cache_path_is_the_one_sigstore_reads_offline(home: Path) -> None:
+    """Sigstore's own offline loader, which fetches nothing (outbound is blocked)."""
+    tuf = pytest.importorskip("sigstore._internal.tuf")
+    expected = sigstore_signer.trust_root_cache_path()
+    assert not expected.exists()
+    updater = tuf.TrustUpdater(tuf.DEFAULT_TUF_URL, offline=True)
+    assert Path(updater.get_trusted_root_path()) == expected
+
+
+def test_the_command_line_verifier_still_refreshes_the_trust_root(fake: _Sigstore) -> None:
+    assert SigstoreSigner().verify_bundle({}, b"manifest").valid is True
+    assert fake.offline == [False]

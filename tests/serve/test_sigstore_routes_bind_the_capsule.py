@@ -39,7 +39,10 @@ class _FakeSigner:
         _FakeSigner.signed.append(data)
         return {"fake": True, "payload": data.decode("utf-8", "replace")}
 
-    def verify_bundle(self, bundle: dict[str, Any], data: bytes) -> SigstoreVerificationResult:
+    def verify_bundle(
+        self, bundle: dict[str, Any], data: bytes, *, offline: bool = False
+    ) -> SigstoreVerificationResult:
+        assert offline is True  # the server fetches nothing
         return SigstoreVerificationResult(
             valid=bundle.get("payload") == data.decode("utf-8", "replace"),
             identity="ci@example.com", rekor_log_index=1, error=None,
