@@ -1,5 +1,5 @@
 ---
-section: Fixed
+section: Security
 ---
 
 - **Errors from the export and evidence routes of `nova serve` no longer repeat internal text.** A
