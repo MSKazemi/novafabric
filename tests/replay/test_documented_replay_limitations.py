@@ -289,7 +289,6 @@ def test_a_changed_prompt_is_not_reported_as_success(tmp_path, monkeypatch) -> N
     assert outcome.report["status"] != "success"
 
 
-@_limitation(698, "so the event sequence can differ from the delivered one")
 def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
     tmp_path, monkeypatch
 ) -> None:
@@ -325,7 +324,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         for mark in getattr(case, "pytestmark", [])
         if mark.name == "xfail"
     ]
-    assert len(quoted) == 4
+    assert len(quoted) == 3
     reasons = [
         mark.kwargs["reason"]
         for name, case in list(globals().items())
@@ -334,7 +333,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         if mark.name == "xfail"
     ]
     assert sorted(re.findall(r"see #(\d+) ", " ".join(reasons))) == [
-        "695", "696", "698", "699"
+        "695", "696", "699"
     ]
     missing = [says for says in quoted if not re.search(re.escape(says), page)]
     assert missing == []

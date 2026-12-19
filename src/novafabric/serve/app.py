@@ -2929,6 +2929,11 @@ def create_app(
         limit: int = Query(default=100, ge=1, le=500),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
+        """One page of assets, without specs.
+
+        Each asset carries ``eval_results_total``, its number of recorded eval
+        results; the results themselves are on ``GET /api/assets/{asset_id}``.
+        """
         from novafabric.registry.service import (
             list_assets_paginated as _list_assets_paginated,
         )
@@ -12843,7 +12848,7 @@ def _require_ranked_findings(findings: Any) -> None:
 
 def _strip_spec(asset_row: dict[str, Any]) -> dict[str, Any]:
     """Return a list-friendly subset of the asset row (drops the verbose spec_json)."""
-    return {
+    summary = {
         "id": asset_row.get("id"),
         "name": asset_row.get("name"),
         "version": asset_row.get("version"),
@@ -12853,6 +12858,10 @@ def _strip_spec(asset_row: dict[str, Any]) -> dict[str, Any]:
         "promoted_at": asset_row.get("promoted_at"),
         "git_commit_sha": asset_row.get("git_commit_sha"),
     }
+    # Only the list query counts eval results; elsewhere the field is absent.
+    if "eval_results_total" in asset_row:
+        summary["eval_results_total"] = asset_row["eval_results_total"]
+    return summary
 
 # Shared constant-time comparison (hash-then-compare, no length leak).
 _consteq = token_matches

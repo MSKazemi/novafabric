@@ -11,6 +11,7 @@ from fastapi import Depends, Request
 from novafabric._paths import default_capsule_dir
 from novafabric.metadata_store import MetadataStore as _MetadataStore
 from novafabric.metadata_store import get_metadata_store
+from novafabric.server.capsule_store import CapsuleStore, FilesystemCapsuleStore
 from novafabric.server.config import ServerConfig
 
 
@@ -42,6 +43,13 @@ def get_capsule_dir(
     capsule_dir = default_capsule_dir()
     capsule_dir.mkdir(parents=True, exist_ok=True)
     return capsule_dir
+
+
+def get_capsule_store(
+    capsule_dir: Annotated[Path, Depends(get_capsule_dir)],
+) -> CapsuleStore:
+    """Return the capsule store: the filesystem one, over :func:`get_capsule_dir`."""
+    return FilesystemCapsuleStore(capsule_dir)
 
 
 @lru_cache(maxsize=1)

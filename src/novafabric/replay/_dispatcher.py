@@ -45,6 +45,7 @@ import logging
 import os
 import sys
 import types
+from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -586,7 +587,9 @@ def _responses_events(
     that never delivered a terminal event): a text item stops after its delta --
     capture cannot tell whether its done events were delivered -- and there is
     no terminal event. A function call is only folded at capture from its
-    ``output_item.done``, so it is complete. An ``error`` event the stream
+    ``output_item.done``, so it is complete. Where capture recorded the order of
+    the events, they are served in that order instead
+    (:func:`_in_delivered_order`). An ``error`` event the stream
     delivered (``io.novafabric.stream_error_event``) is served verbatim after the
     delivered events, before any terminal event.
     """
@@ -602,84 +605,122 @@ def _responses_events(
         arguments = plan.arguments(0, position, ref.get("arguments"))
         if arguments is not None:
             item["arguments"] = arguments
-    seq = iter(range(1_000_000))
     tool = iter(range(len(calls)))  # position among the recorded tool calls
     events: list[dict[str, Any]] = [{
-        "type": "response.created", "sequence_number": next(seq),
+        "type": "response.created",
         "response": {**payload, "status": "in_progress", "output": [],
                      "incomplete_details": None},
     }]
     if plan.in_progress:
-        events.append({**events[0], "type": "response.in_progress",
-                       "sequence_number": next(seq)})
+        events.append({**events[0], "type": "response.in_progress"})
+    #: Events the generated sequence leaves out of a stream that did not finish.
+    closing: list[dict[str, Any]] = []
     for index, item in enumerate(payload["output"]):
         if item["type"] == "message":
             text = item["content"][0]["text"]
             empty = {**item, "status": "in_progress", "content": []}
             part = {"type": "output_text", "text": "", "annotations": []}
             events += [
-                {"type": "response.output_item.added", "sequence_number": next(seq),
+                {"type": "response.output_item.added",
                  "output_index": index, "item": empty},
-                {"type": "response.content_part.added", "sequence_number": next(seq),
+                {"type": "response.content_part.added",
                  "item_id": item["id"], "output_index": index, "content_index": 0,
                  "part": part},
             ]
             events += [
-                {"type": "response.output_text.delta", "sequence_number": next(seq),
+                {"type": "response.output_text.delta",
                  "item_id": item["id"], "output_index": index, "content_index": 0,
                  "delta": piece, "logprobs": []}
                 for piece in plan.pieces(0, None, text)
             ]
-            if partial:
-                continue
-            events += [
-                {"type": "response.output_text.done", "sequence_number": next(seq),
+            done = [
+                {"type": "response.output_text.done",
                  "item_id": item["id"], "output_index": index, "content_index": 0,
                  "text": text, "logprobs": []},
-                {"type": "response.content_part.done", "sequence_number": next(seq),
+                {"type": "response.content_part.done",
                  "item_id": item["id"], "output_index": index, "content_index": 0,
                  "part": {**part, "text": text}},
+                {"type": "response.output_item.done", "output_index": index, "item": item},
             ]
+            events += done
+            if partial:
+                closing += done
         else:
             position = next(tool)
             events += [
-                {"type": "response.output_item.added", "sequence_number": next(seq),
+                {"type": "response.output_item.added",
                  "output_index": index,
                  "item": {**item, "arguments": "", "status": "in_progress"}},
             ]
             events += [
-                {"type": "response.function_call_arguments.delta",
-                 "sequence_number": next(seq), "item_id": item["id"],
+                {"type": "response.function_call_arguments.delta", "item_id": item["id"],
                  "output_index": index, "delta": piece}
                 for piece in plan.pieces(0, position, item["arguments"])
             ]
             events += [
-                {"type": "response.function_call_arguments.done",
-                 "sequence_number": next(seq), "item_id": item["id"],
+                {"type": "response.function_call_arguments.done", "item_id": item["id"],
                  "output_index": index, "name": item["name"],
                  "arguments": item["arguments"]},
+                {"type": "response.output_item.done", "output_index": index, "item": item},
             ]
-        events.append({"type": "response.output_item.done", "sequence_number": next(seq),
-                       "output_index": index, "item": item})
     error_event = _recorded_error_event(stored)
     if error_event is not None:
-        # Its recorded sequence number, unless that would run backwards: replay
-        # folds the deltas, so the served events before it are never more.
-        position = next(seq)
-        recorded = error_event.get("sequence_number")
-        events.append({**error_event, "sequence_number": (
+        events.append(error_event)
+    final = _RESPONSES_TERMINAL_EVENT.get(payload["status"], "response.completed")
+    events.append({"type": final, "response": payload})
+    if partial:
+        closing.append(events[-1])
+
+    ordered = _in_delivered_order(events, plan.event_order)
+    if ordered is None:
+        ordered = [e for e in events if not any(e is left for left in closing)]
+    else:
+        first_call = len(payload["output"]) - len(calls)
+        plan.served_in([
+            (0, None if e["type"] == "response.output_text.delta"
+             else e["output_index"] - first_call, len(e["delta"]))
+            for e in ordered if e["type"].endswith(".delta")
+        ])
+    events = []
+    for position, event in enumerate(ordered):
+        # An error event keeps its recorded number, unless that would run
+        # backwards: the served events before it are never more.
+        recorded = event.get("sequence_number")
+        events.append({**event, "sequence_number": (
             recorded if isinstance(recorded, int) and not isinstance(recorded, bool)
             and recorded >= position else position
         )})
-    if not partial:
-        final = _RESPONSES_TERMINAL_EVENT.get(payload["status"], "response.completed")
-        events.append({"type": final, "sequence_number": next(seq), "response": payload})
     built = [
         _construct("openai", "openai.types.responses", "ResponseStreamEvent", event)
         for event in events
     ]
     plan.served_chunks(responses_event_kind, built)
     return built
+
+
+def _in_delivered_order(
+    events: list[dict[str, Any]], order: list[tuple[str, int | None, int]] | None
+) -> list[dict[str, Any]] | None:
+    """The rebuilt *events* in the recorded *order*, without those not delivered.
+
+    ``None`` when there is no order, or the record cannot fill it: an event it
+    names was not rebuilt, or a rebuilt delta would be left unsent (a reply that
+    was redacted since, for example).
+    """
+    if not order:
+        return None
+    queues: dict[tuple[str, int | None], deque[dict[str, Any]]] = {}
+    for event in events:
+        queues.setdefault((event["type"], event.get("output_index")), deque()).append(event)
+    ordered: list[dict[str, Any]] = []
+    for kind, index, count in order:
+        queue = queues.get((kind, index))
+        if queue is None or not 0 < count <= len(queue):
+            return None
+        ordered.extend(queue.popleft() for _ in range(count))
+    if any(queue for (kind, _), queue in queues.items() if kind.endswith(".delta")):
+        return None
+    return ordered
 
 
 def _recorded_error_event(stored: dict[str, Any]) -> dict[str, Any] | None:

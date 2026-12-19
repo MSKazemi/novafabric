@@ -19,7 +19,11 @@ argument strings, so mocked replay also needs, under
   without a compared string is compared too;
 * ``role_chunks`` (chat): ``[item, "alone" | "tool"]`` when the role did not arrive
   with the first content;
-* ``in_progress`` (present only when true): a ``response.in_progress`` event arrived.
+* ``in_progress`` (present only when true): a ``response.in_progress`` event arrived;
+* ``events`` (Responses): ``[event type, output item, count]`` per run of events of one
+  type, in arrival order, for the types in :data:`RESPONSES_EVENT_TYPES`. ``output
+  item`` is the item's position in the rebuilt response, ``null`` for an event of no
+  item. Absent when replay could not follow it (see :meth:`EventOrder.runs`).
 
 Lengths and names only: no prompt, answer or argument text is copied here.
 """
@@ -36,6 +40,19 @@ STREAM_FRAGMENTS_EXT = "io.novafabric.stream_fragments"
 
 #: Most fragments recorded for one call; a longer stream records that it was longer.
 MAX_FRAGMENTS = 20_000
+
+#: Most runs of the Responses event order kept for one call.
+MAX_EVENT_RUNS = 2_000
+
+#: The Responses API events replay can rebuild from a record. Every other type is left
+#: out of the recorded order, so no name the provider chose is stored.
+RESPONSES_EVENT_TYPES = frozenset({
+    "response.created", "response.in_progress", "response.output_item.added",
+    "response.content_part.added", "response.output_text.delta", "response.output_text.done",
+    "response.content_part.done", "response.function_call_arguments.delta",
+    "response.function_call_arguments.done", "response.output_item.done",
+    "response.completed", "response.incomplete", "response.failed", "error",
+})
 
 #: Style name to ``json.dumps`` separators and ``ensure_ascii``.
 ARGUMENT_STYLES: dict[str, tuple[tuple[str, str], bool]] = {
@@ -141,6 +158,47 @@ class ChunkKinds:
         return f"sha256:{self._sha.hexdigest()}"
 
 
+class EventOrder:
+    """The order of one Responses stream's events, as runs. Bounded."""
+
+    def __init__(self) -> None:
+        #: ``[event type, provider's output index or None, count]``.
+        self._runs: list[list[Any]] = []
+        self._overflow = False
+
+    def add(self, event: Any) -> None:
+        fields = _fields(event)
+        kind, index = fields.get("type"), fields.get("output_index")
+        if self._overflow or not isinstance(kind, str) or kind not in RESPONSES_EVENT_TYPES:
+            return
+        index = index if isinstance(index, int) else None
+        if self._runs and self._runs[-1][:2] == [kind, index]:
+            self._runs[-1][2] += 1
+        elif len(self._runs) < MAX_EVENT_RUNS:
+            self._runs.append([kind, index, 1])
+        else:
+            self._overflow = True
+
+    def runs(self, messages: list[int], calls: list[int]) -> list[list[Any]] | None:
+        """The runs, with each provider output index replaced by the item's position
+        in the rebuilt response: its one message, then its tool calls.
+
+        *messages* and *calls* are the provider's output indexes of the items the
+        record holds. Events of other items (reasoning, hosted tools) are left out.
+        ``None`` when the rebuilt response cannot keep the delivered order: several
+        messages, a tool call ahead of the message, or too many runs.
+        """
+        held = [*messages, *calls]
+        if self._overflow or len(messages) > 1 or held != sorted(held):
+            return None
+        position = {index: n for n, index in enumerate(held)}
+        return [
+            [kind, None if index is None else position[index], count]
+            for kind, index, count in self._runs
+            if index is None or index in position
+        ]
+
+
 class StreamFragments:
     """Collects one stream's fragments as its chunks or events arrive."""
 
@@ -168,6 +226,7 @@ class StreamFragments:
     def extension(
         self, tools: list[tuple[int, int, str]], *, regrouped: bool = False,
         role_chunks: list[list[Any]] | None = None, in_progress: bool = False,
+        events: list[list[Any]] | None = None,
     ) -> dict[str, Any]:
         """The :data:`STREAM_FRAGMENTS_EXT` value.
 
@@ -194,6 +253,8 @@ class StreamFragments:
             value["role_chunks"] = role_chunks
         if in_progress:
             value["in_progress"] = True
+        if events:
+            value["events"] = events
         if self.regrouped or regrouped:
             value["regrouped"] = True
         return value

@@ -1,7 +1,7 @@
 /**
  * Registry tab — orchestrating shell over the `./registry/` split.
  *
- * Paging, sparkline lazy-loading, and every lifecycle-action dialog's state
+ * Paging, the selected asset's detail, sparkline lazy-loading, and every lifecycle-action dialog's state
  * live in `./registry/` hooks; the table, panels, and dialogs are one file
  * each. This file owns the search/status filter, the suggestion-engine
  * fetches, and composition. Extracted verbatim from the former 1.6K-line
@@ -10,11 +10,12 @@
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import { api } from '../../../lib/api';
 import type { AssetSummary, RegistrationSuggestion } from '../../../lib/api';
-import type { AssetRecord } from '../../../lib/fixtures';
+import type { AssetRecord, EvalResult } from '../../../lib/fixtures';
 import RegistryBrowser from '../../registry/RegistryBrowser';
 import { ErrorBox, Loading } from '../helpers';
 import type { Tab } from '../Sidebar';
 import { useAssetsPage } from './registry/useAssetsPage';
+import { useAssetDetail } from './registry/useAssetDetail';
 import { useSparklineHistory } from './registry/useSparklineHistory';
 import { useRegistryActions } from './registry/useRegistryActions';
 import { nextStatusFor } from './registry/lifecycle';
@@ -28,6 +29,18 @@ import CompareVersionsDialog from './registry/CompareVersionsDialog';
 import ApprovalsDialog from './registry/ApprovalsDialog';
 import SuggestionDraftDialog from './registry/SuggestionDraftDialog';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+
+/** A stored `score_json` value: a number, or an object with a numeric `score`. */
+function parseScore(raw: unknown): number | null {
+  try {
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (typeof parsed === 'number') return parsed;
+    if (parsed && typeof parsed === 'object' && 'score' in parsed) {
+      return typeof parsed.score === 'number' ? parsed.score : null;
+    }
+  } catch { /* not JSON: no score */ }
+  return null;
+}
 
 export default function RegistryTab({
   onFlash,
@@ -43,12 +56,18 @@ export default function RegistryTab({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'development' | 'staging' | 'production' | 'archived'>('all');
 
-  // Offset-paged asset list + per-page detail/eval-result loading.
+  // Offset-paged asset list.
   const {
-    assets, detailMap, evalResults, error, totalAssets, hasMore, loadingMore,
+    assets, revision, error, totalAssets, hasMore, loadingMore,
     refresh, loadMore, selectedIds, setSelectedIds,
     capped,
   } = useAssetsPage({ refreshTick, onCountChange });
+
+  // Detail is read for the asset the browser shows, not for every listed one.
+  const [inspected, setInspected] = useState<{ name: string; version: string } | null>(null);
+  const inspect = useCallback((name: string, version: string) => setInspected({ name, version }), []);
+  const inspectedId = assets?.find(a => a.name === inspected?.name && a.version === inspected?.version)?.id ?? null;
+  const { detail, error: detailError } = useAssetDetail(inspectedId, revision);
 
   // Lazy sparkline history via IntersectionObserver.
   const { sparklineHistory, rowRefCallback, refetch: refetchSparkline } = useSparklineHistory();
@@ -118,10 +137,14 @@ export default function RegistryTab({
   // After early returns, assets is non-null — use the memo-computed list
   const visibleAssets = visibleAssetsMemo;
 
+  // The toolbar count comes from the list; it is left out if any row lacks it.
+  const evalTotal = assets.every(a => a.eval_results_total !== undefined)
+    ? assets.reduce((n, a) => n + (a.eval_results_total ?? 0), 0)
+    : null;
+
   const adapted: AssetRecord[] = visibleAssets.map(a => {
-    const detail = detailMap.get(a.id);
     let spec: Record<string, unknown> = {};
-    if (detail?.spec_json) {
+    if (a.id === detail?.id && detail.spec_json) {
       try { spec = JSON.parse(detail.spec_json as string); } catch { /* ignore malformed JSON */ }
     }
     return {
@@ -134,6 +157,20 @@ export default function RegistryTab({
     };
   });
 
+  const evalResults: EvalResult[] = inspected && detail
+    ? (detail.eval_results ?? []).map(e => ({
+        asset: `${inspected.name}@${inspected.version}`,
+        suite: e.suite_name,
+        passed: e.passed,
+        score: parseScore(e.score),
+      }))
+    : [];
+  const detailStatus = {
+    asset: inspected ? `${inspected.name}@${inspected.version}` : '',
+    state: detailError !== null ? 'error' as const : detail ? 'ready' as const : 'loading' as const,
+    error: detailError ?? undefined,
+  };
+
   const onPromoteOpen = (a: AssetSummary) => {
     actions.setPromoteTarget(a);
     actions.setPromoteTo(nextStatusFor(a.status));
@@ -145,7 +182,7 @@ export default function RegistryTab({
       {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)]">
         <span>
-          {visibleAssets.length}{visibleAssets.length !== assets.length ? ` / ${assets.length}` : ''} asset{visibleAssets.length === 1 ? '' : 's'} · {evalResults.length} eval result{evalResults.length === 1 ? '' : 's'}
+          {visibleAssets.length}{visibleAssets.length !== assets.length ? ` / ${assets.length}` : ''} asset{visibleAssets.length === 1 ? '' : 's'}{evalTotal !== null && ` · ${evalTotal} eval result${evalTotal === 1 ? '' : 's'}`}
         </span>
         <div className="flex items-center gap-2">
           <button
@@ -195,7 +232,12 @@ export default function RegistryTab({
         />
       ) : (
         <>
-          <RegistryBrowser assets={adapted} evalResults={evalResults} />
+          <RegistryBrowser
+            assets={adapted}
+            evalResults={evalResults}
+            detailStatus={detailStatus}
+            onSelectionChange={inspect}
+          />
           {suggestions !== null && suggestions.length > 0 && (
             <SuggestionsBanner
               suggestions={suggestions}

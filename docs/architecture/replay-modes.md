@@ -291,6 +291,15 @@ field; a chunk replay has no record of), `stream_bytes` is `null` and the verdic
 A role that arrived alone or with the first tool call, and a Responses API
 `response.in_progress` event, are served as they arrived.
 
+**Responses event order** (experimental). Capture records the event types in the
+order they arrived and the output item each belongs to: names and numbers only
+(`events` in `io.novafabric.stream_fragments`). Replay rebuilds the events from the
+record and serves them in that order. Events of reasoning, hosted-tool and refusal
+output are not served. The generated sequence is served instead for a capsule that
+did not record the order, a reply with several messages or with a tool call ahead of
+its message, a stream of more than 2000 runs of one event type, and a record that
+can no longer fill the order (text redacted since).
+
 **Not checked**, so `stream_bytes` can be equal while these differ:
 
 - the values of fields that are not content or argument strings (ids, timestamps,
@@ -1311,7 +1320,7 @@ and is counted in `replay_contract.model_calls_live`.
 |---|---|---|---|---|---|---|
 | OpenAI Chat Completions `create` | SDK hook: full response incl. `tool_calls`; a streamed response is folded into one record (`nova.streaming`) | **Served** | served: the record is replayed as chunks (usage chunk when requested); a stream that never delivered a finish reason is recorded with `finish_reason: null` and served without a finish-reason or usage chunk | served | works today | `test_tool_choice_round_trip_e2e.py::test_openai_tool_calls_round_trip_through_capture_and_mocked_replay`; `test_model_surface_coverage_e2e.py::test_s14_async_chat_completions_round_trip`; `test_model_surface_coverage_e2e.py::test_s15_streamed_chat_completions_round_trip`; `test_model_surface_coverage_e2e.py::test_s15_async_streamed_chat_round_trip`; `test_undelivered_stream_endings.py::test_a_chat_stream_that_never_finished_is_recorded_and_replayed_without_one` |
 | OpenAI `chat.completions.stream()` helper | through `create(stream=True)` | **Served** — the SDK's own stream accumulator runs on the replayed chunks | served | same path, not tested | works today | `test_model_surface_coverage_e2e.py::test_s15_chat_stream_helper_round_trip` |
-| OpenAI Responses API `create` | SDK hook: output text and `function_call` items (as `tool_calls`), marked `io.novafabric.api_surface: openai.responses`; streamed calls recorded from the terminal event | **Served** — rebuilt `Response`; reasoning and hosted-tool output items are not recorded, so not served | served: the record is replayed as the event sequence, incl. `responses.stream()`; the events between the first and the closing one are rebuilt, so the sequence can differ from the delivered one | served | works today | `test_model_surface_coverage_e2e.py::test_s16_responses_api_round_trip_with_function_call`; `test_model_surface_coverage_e2e.py::test_s16_streamed_responses_api_round_trip`; `test_mocked_replay_contract.py::test_s11_a_chat_recording_is_not_served_to_the_responses_api` |
+| OpenAI Responses API `create` | SDK hook: output text and `function_call` items (as `tool_calls`), marked `io.novafabric.api_surface: openai.responses`; streamed calls recorded from the terminal event | **Served** — rebuilt `Response`; reasoning and hosted-tool output items are not recorded, so not served | served: the record is replayed as the event sequence, incl. `responses.stream()`, in the recorded event order (experimental) | served | works today | `test_model_surface_coverage_e2e.py::test_s16_responses_api_round_trip_with_function_call`; `test_model_surface_coverage_e2e.py::test_s16_streamed_responses_api_round_trip`; `test_mocked_replay_contract.py::test_s11_a_chat_recording_is_not_served_to_the_responses_api` |
 | OpenAI `chat.completions.parse`, `responses.parse` | wire hook: request only | Refused | — | refused | unsupported | `test_mocked_replay_contract.py::test_s17_unsupported_model_surfaces_are_refused` |
 | OpenAI legacy `completions.create` | wire hook: request only | Refused | refused | refused | unsupported | `test_mocked_replay_contract.py::test_s17_unsupported_model_surfaces_are_refused` |
 | `with_raw_response` / `with_streaming_response` (any served surface), including non-streaming `langchain-openai` and `langchain-anthropic` calls (checked 1.8.8 and 1.9.0) | recorded without a response; Anthropic `messages.create` through `with_raw_response`, not streamed, records the reply (experimental) | Refused — the caller expects an HTTP response wrapper, which replay cannot build | refused | refused | unsupported | `test_mocked_replay_contract.py::test_s17_unsupported_model_surfaces_are_refused`; `test_sdk_stream_capture.py::test_raw_response_calls_are_recorded_without_choices`; `test_anthropic_raw_response.py::test_a_raw_response_record_is_never_served` |
@@ -1466,10 +1475,10 @@ These limits are stated so you can rely on the parts that do work:
   rebuilt `exc.response` is synthetic: the recorded status, retry/rate-limit
   headers and body, not every header the provider sent. Anthropic errors are
   experimental: they are tested against a stand-in package only.
-- **A replayed Responses API stream is rebuilt from the record.** Its text and its
-  closing event match what was delivered, but the lifecycle events in between (for
-  example `response.output_item.added`) are generated, so the event sequence can
-  differ from the delivered one.
+- **A replayed Responses API stream is rebuilt from the record.** Its events are
+  served in the recorded order, but reasoning, hosted-tool and refusal events are not
+  served, and ids and timestamps inside the events can differ. See [Responses event
+  order](#the-mocked-replay-contract-adr-0300-adr-0304) for when the order is not kept.
 - **A streamed response is recorded when the stream ends.** One the workload
   abandons is recorded with what it delivered and flagged
   `extensions["io.novafabric.stream_complete"]: false`; two streams consumed

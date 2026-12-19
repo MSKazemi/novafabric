@@ -555,9 +555,9 @@ def test_two_golden_jobs_in_one_listing_block() -> None:
 # ============================ it stays out of the verdict ============================
 
 
-def test_the_golden_check_is_still_unimplemented_in_the_release_policy() -> None:
+def test_the_release_policy_requires_the_golden_job() -> None:
     spec = next(s for s in gate.RELEASE_POLICY_V1 if s.key == "golden-capsule")
-    assert spec.implemented is False
+    assert spec.implemented and spec.required_jobs == ("golden-capsule",)
 
 
 def test_no_workflow_calls_the_receipt_check() -> None:

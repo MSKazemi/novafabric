@@ -176,6 +176,11 @@ def implemented(policy: Any) -> tuple[Any, ...]:
     return tuple(dataclasses.replace(s, implemented=True) for s in policy)
 
 
+def event_of(spec: Any) -> str:
+    """A push where the check accepts one; a manual run where it does not."""
+    return "push" if "push" in spec.events else "workflow_dispatch"
+
+
 def world(policy: Any, **per_key: Any) -> dict[str, Any]:
     """All-green evidence for every mandatory and informational check of *policy*."""
     out: dict[str, Any] = {}
@@ -184,7 +189,7 @@ def world(policy: Any, **per_key: Any) -> dict[str, Any]:
         rid += 1
         job_names = list(spec.required_jobs) or [spec.key]
         branch = "main"
-        r = run(rid, spec.workflow_path, branch=branch)
+        r = run(rid, spec.workflow_path, branch=branch, event=event_of(spec))
         out[spec.key] = evidence([r], {rid: [job(n) for n in job_names]})
     out.update(per_key)
     return out
@@ -220,7 +225,7 @@ def replace_run(key: str, policy: Any = POLICY, **over: Any) -> Any:
     """Evidence for *key* with the all-green run replaced by overrides."""
     spec = spec_of(key, policy)
     job_names = list(spec.required_jobs) or [spec.key]
-    r = run(2000, spec.workflow_path, **over)
+    r = run(2000, spec.workflow_path, **{"event": event_of(spec), **over})
     return evidence([r], {2000: [job(n) for n in job_names]})
 
 
@@ -233,14 +238,14 @@ def test_01_all_mandatory_checks_green_on_the_exact_sha_pass() -> None:
     assert v.authorizes is True
 
 
-def test_01b_the_design_manifest_itself_can_never_pass_while_checks_are_unimplemented() -> None:
-    """#218, #224, #225 and build-integrity do not exist yet: unimplemented never means passing."""
-    v = decide(policy=gate.RELEASE_POLICY_V1)
-    assert v.state == "BLOCK"
-    text = " ".join(v.reasons)
-    for issue in ("#218", "#224", "#225", "#220"):
-        assert issue in text
-    assert v.authorizes is False
+def test_01b_an_unimplemented_check_never_passes() -> None:
+    ghost = gate.CheckSpec(
+        "ghost", ".github/workflows/ghost.yml", implemented=False, owner_issue="#1"
+    )
+    policy = (*gate.RELEASE_POLICY_V1, ghost)
+    v = decide(policy=policy)
+    assert v.state != "PASS" and v.authorizes is False
+    assert any("ghost: mandatory check is not implemented" in r for r in v.reasons)
 
 
 # ============================ 2. the historical incident ============================
@@ -279,7 +284,7 @@ HIST = tuple(
     if s.key == "ci"
     else s
     for s in gate.RELEASE_POLICY_V1
-    if s.implemented
+    if s.key in REAL or s.key == "npm-audit" or s.level == "informational"
 )
 
 
@@ -826,6 +831,7 @@ _FIELD_CHANGES: dict[str, Any] = {
     "on_failure": "BLOCK",
     "implemented": False,
     "owner_issue": "owner-x",
+    "push_on_main_only": True,
 }
 
 
@@ -861,15 +867,11 @@ def test_24_the_manifest_classifies_every_check_and_names_owning_issues() -> Non
         "metadata-store-security-gate",
     ):
         assert levels[key] == "mandatory"
-    unimplemented = {s.key: s for s in gate.RELEASE_POLICY_V1 if not s.implemented}
-    assert set(unimplemented) == {
-        "golden-capsule",
-        "oci-candidate-scan",
-        "helm-candidate-smoke",
-        "build-integrity",
-    }
-    assert all(s.level == "mandatory" and s.owner_issue for s in unimplemented.values())
-    assert all(s.on_failure == "BLOCK" for s in unimplemented.values())
+    for key in ("golden-capsule", "oci-candidate-scan", "helm-candidate-smoke"):
+        assert levels[key] == "mandatory"
+        spec = spec_of(key, gate.RELEASE_POLICY_V1)
+        assert spec.implemented and spec.owner_issue and spec.on_failure == "BLOCK"
+    assert "build-integrity" not in levels  # nothing produces that evidence
 
 
 # ============================ the full decision stays disconnected ===================
@@ -977,14 +979,21 @@ def _green_api(**kw: Any) -> tuple[Any, list[str]]:
     for i, spec in enumerate(gate.RELEASE_POLICY_V1):
         if not spec.implemented:
             continue
-        rid = 5000 + i
         wf = spec.workflow_path.rsplit("/", 1)[-1]
-        runs.setdefault(wf, []).append(
-            run(
-                rid, spec.workflow_path, sha=DRY_SHA, created=NOW.isoformat().replace("+00:00", "Z")
-            )
-        )
-        jobs[rid] = [job(n) for n in (spec.required_jobs or (spec.key,))]
+        if wf not in runs:  # checks that share a workflow share its run
+            event = "push" if "push" in spec.events else "workflow_dispatch"
+            runs[wf] = [
+                run(
+                    5000 + i,
+                    spec.workflow_path,
+                    sha=DRY_SHA,
+                    event=event,
+                    created=NOW.isoformat().replace("+00:00", "Z"),
+                )
+            ]
+        listed = jobs.setdefault(runs[wf][0]["id"], [])
+        have = {j["name"] for j in listed}
+        listed.extend(job(n) for n in (spec.required_jobs or (spec.key,)) if n not in have)
     return _api(runs=runs, jobs=jobs, **kw)
 
 
@@ -1030,11 +1039,11 @@ def test_27e_an_unreadable_api_answer_raises_rather_than_guessing() -> None:
 
 
 def test_28_the_dry_run_never_fetches_an_unimplemented_check() -> None:
+    ghost = gate.CheckSpec("ghost", ".github/workflows/ghost.yml", implemented=False)
     fetch, seen = _green_api()
-    ev = gate.gather_evidence(fetch, CANON, DRY_SHA, gate.RELEASE_POLICY_V1)
-    missing = {s.key for s in gate.RELEASE_POLICY_V1 if not s.implemented}
-    assert missing and not missing & set(ev)
-    assert not any("candidate-scan.yml" in p or "build-integrity.yml" in p for p in seen)
+    ev = gate.gather_evidence(fetch, CANON, DRY_SHA, (*gate.RELEASE_POLICY_V1, ghost))
+    assert "ghost" not in ev
+    assert not any("ghost.yml" in p for p in seen)
 
 
 def test_28b_a_fetch_error_is_that_check_s_failure_never_a_pass() -> None:
@@ -1056,16 +1065,15 @@ def test_28c_jobs_are_fetched_only_for_runs_of_a_counted_event() -> None:
     assert not any("/actions/runs/77/" in p for p in seen)
 
 
-def test_29_with_every_implemented_check_green_the_real_manifest_still_blocks() -> None:
+def test_29_with_every_check_green_the_real_manifest_still_blocks_without_authorization() -> None:
     fetch, _ = _green_api()
     req = gate.gather_request(fetch, CANON, DRY_TAG, gate.RELEASE_POLICY_V1)
     ev = gate.gather_evidence(fetch, CANON, req.sha, gate.RELEASE_POLICY_V1)
     verdict, lines = gate.dry_run_report(gate.RELEASE_POLICY_V1, req, ev, now=NOW)
-    assert verdict.state == "BLOCK"  # unimplemented checks and no authorization
+    assert verdict.state == "BLOCK"  # no authorization
     assert any("no explicit owner authorization" in r for r in verdict.reasons)
     for spec in gate.RELEASE_POLICY_V1:
-        expected = "PASS" if spec.implemented else "BLOCK"
-        assert any(f" {expected} " in line and f"{spec.key}:" in line for line in lines), spec.key
+        assert any(" PASS " in line and f"{spec.key}:" in line for line in lines), spec.key
     assert lines[-1].startswith("verdict: BLOCK (dry run")
 
 

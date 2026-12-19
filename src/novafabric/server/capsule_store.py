@@ -1,0 +1,141 @@
+"""Where the server keeps capsules: the interface for ingest, get and list.
+
+:class:`CapsuleStore` is what ``POST /v0/capsules``, ``GET /v0/capsules`` and
+``GET /v0/capsules/{run_id}`` go through. :class:`FilesystemCapsuleStore`, one
+directory per run under the server's capsule directory, is the only
+implementation.
+
+Governed delete, score submission, replay, evidence export and seal checks do
+not use this interface: they work on the capsule directory path directly.
+
+Every method that takes a ``run_id`` raises
+:class:`~novafabric._safe_path.UnsafePathSegmentError` or
+:class:`~novafabric._safe_path.PathEscapeError` for an id it will not turn into
+a location.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, nullcontext
+from pathlib import Path
+from typing import Any, Protocol
+
+from novafabric import _bounded_yaml
+from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._safe_path import fsync_dir, fsync_tree, require_path_segment, safe_child
+from novafabric.server import capsule_index
+from novafabric.server.ingest import SPOOL_DIR_NAME
+
+
+class CapsuleStoreError(Exception):
+    """A capsule store refused an operation."""
+
+
+class CapsuleAlreadyStoredError(CapsuleStoreError):
+    """Something is already stored under this run id."""
+
+
+class CapsuleNotStoredError(CapsuleStoreError):
+    """No capsule is stored under this run id."""
+
+
+class CapsuleStore(Protocol):
+    """The capsules a server has accepted, by run id."""
+
+    @property
+    def staging_dir(self) -> Path:
+        """Local directory where an upload is spooled and unpacked before :meth:`publish`."""
+        ...
+
+    def exists(self, run_id: str) -> bool:
+        """True when *run_id* is taken, whether or not what is there is a readable capsule."""
+        ...
+
+    def has_capsule(self, run_id: str, *, field: str = "run_id") -> bool:
+        """True when a capsule is stored under *run_id*. *field* names the id in errors."""
+        ...
+
+    def publish(self, staged: Path, run_id: str) -> Path:
+        """Store the validated capsule tree at *staged*; return where it now is.
+
+        The capsule appears whole or not at all. On success *staged* is gone.
+
+        Raises:
+            CapsuleAlreadyStoredError: *run_id* is taken; *staged* is left alone.
+        """
+        ...
+
+    def materialize(self, run_id: str) -> AbstractContextManager[Path]:
+        """Lend the capsule of *run_id* as a directory, for reading, until the context exits.
+
+        Raises:
+            CapsuleNotStoredError: at the call, not on entering the context.
+        """
+        ...
+
+    def sync_index(self, conn: sqlite3.Connection) -> None:
+        """Bring the derived runs index in *conn* up to date with the stored capsules."""
+        ...
+
+    def scan_manifests(self) -> Iterator[dict[str, Any]]:
+        """Each readable capsule's manifest, by run id in descending order."""
+        ...
+
+
+class FilesystemCapsuleStore:
+    """One directory per run under *root*; publishing is a rename."""
+
+    def __init__(self, root: Path) -> None:
+        self._root = root
+
+    @property
+    def staging_dir(self) -> Path:
+        return self._root / SPOOL_DIR_NAME
+
+    def exists(self, run_id: str) -> bool:
+        return safe_child(self._root, run_id, field="run_id").exists()
+
+    def has_capsule(self, run_id: str, *, field: str = "run_id") -> bool:
+        path = safe_child(self._root, run_id, field=field)
+        return path.is_dir() and (path / "capsule.yaml").exists()
+
+    def publish(self, staged: Path, run_id: str) -> Path:
+        dest = self._root / require_path_segment(run_id, "run_id")
+        if dest.exists():
+            raise CapsuleAlreadyStoredError(run_id)
+        fsync_tree(staged)
+        os.rename(staged, dest)
+        fsync_dir(dest.parent)
+        return dest
+
+    def locate(self, run_id: str) -> Path:
+        """The directory of a stored capsule (filesystem only; raises like :meth:`materialize`)."""
+        if not self.has_capsule(run_id):
+            raise CapsuleNotStoredError(run_id)
+        return self._root / run_id
+
+    def materialize(self, run_id: str) -> AbstractContextManager[Path]:
+        return nullcontext(self.locate(run_id))
+
+    def sync_index(self, conn: sqlite3.Connection) -> None:
+        capsule_index.sync_index(conn, self._root)
+
+    def scan_manifests(self) -> Iterator[dict[str, Any]]:
+        if not self._root.exists():
+            return
+        for entry in sorted(self._root.iterdir(), key=lambda p: p.name, reverse=True):
+            if entry.is_symlink() or not entry.is_dir():
+                continue  # a scan never lists a linked entry (novafabric._capsule_fs)
+            yaml_path = entry / "capsule.yaml"
+            if not yaml_path.exists():
+                continue
+            try:
+                text = read_capsule_member_or_none(yaml_path, operation="nova server") or ""
+                manifest = _bounded_yaml.safe_load(text) or {}
+            except Exception:  # noqa: BLE001 — one bad capsule must not fail the listing
+                continue
+            if isinstance(manifest, dict):
+                yield manifest

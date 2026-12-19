@@ -399,7 +399,8 @@ def list_assets_paginated(
     this selects only the columns the dashboard list view needs — notably
     *omitting* the verbose ``spec_json`` blob — and applies ``LIMIT``/``OFFSET``
     at the SQL layer.  ``total`` is a ``COUNT(*)`` over the same WHERE clause so
-    callers can compute ``has_more`` without reading all rows.
+    callers can compute ``has_more`` without reading all rows.  Each row also
+    carries ``eval_results_total``, so a list view need not read any detail.
 
     Args:
         asset_type: Optional asset-type filter.
@@ -430,7 +431,9 @@ def list_assets_paginated(
         )
         rows = conn.execute(
             "SELECT id, name, version, asset_type, status, created_at, "
-            f"promoted_at, git_commit_sha FROM assets {where} "
+            "promoted_at, git_commit_sha, "
+            "(SELECT COUNT(*) FROM eval_results WHERE asset_id = assets.id) "
+            f"AS eval_results_total FROM assets {where} "
             "ORDER BY created_at DESC LIMIT ? OFFSET ?",
             [*params, limit, offset],
         ).fetchall()
