@@ -1580,8 +1580,8 @@ such as `urllib3` directly, or `aiohttp` captured below `NOVA_CAPTURE_LEVEL=fore
 spawned: `status: aborted`, `error.type: ModelSurfaceNotServable` (count and endpoint
 host per `gen_ai.system`), exit 1, also under `--dry-run`. The dry run lists such a call as
 `[intercepted, not served (no network)]` when replay is sure to answer it without the network
-(a call the OpenAI or Anthropic SDK hooks recorded with a response id), and as `[LIVE]`
-otherwise. When the capsule does not store a call's content (a record minimized by a content
+(only for a call the OpenAI or Anthropic SDK hooks recorded with a response id), and as `[LIVE]`
+otherwise, including whenever the capsule leaves it in doubt. When the capsule does not store a call's content (a record minimized by a content
 policy; an internal, experimental format), the refusal also says that the content was
 withheld and that nothing ran live. `--permissive` runs the replay anyway and
 reports `model_calls_not_servable` and

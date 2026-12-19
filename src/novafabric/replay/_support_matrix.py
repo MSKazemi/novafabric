@@ -720,9 +720,11 @@ ROWS: tuple[SurfaceRow, ...] = (
         replay_note=(
             "not served, so a strict replay **refuses to start** "
             "(`ModelSurfaceNotServable`, exit 1, also under `--dry-run`, which lists "
-            "each as `[LIVE] model call (<system>, <host>)`); `--permissive` runs it "
-            "**live** and reports `model_calls_not_servable` per `gen_ai.system` "
-            "(ADR-0319); gRPC is not recorded at all, and a `urllib.request` call is only "
+            "each as `[LIVE] model call (<system>, <host>)`, or as `[intercepted, not "
+            "served (no network)]` when replay is sure to answer it without the "
+            "network); `--permissive` runs the replay, where a call replay does not "
+            "intercept goes **live**, and reports `model_calls_not_servable` per "
+            "`gen_ai.system` (ADR-0319); gRPC is not recorded at all, and a `urllib.request` call is only "
             "counted (`model_call_not_recorded`)"
         ),
         streaming="—",
