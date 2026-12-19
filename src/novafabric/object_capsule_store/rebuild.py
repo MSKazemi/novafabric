@@ -23,6 +23,7 @@ from __future__ import annotations
 import logging
 import time
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.object_capsule_store.cas import compute_sha256
 from novafabric.object_capsule_store.checkpoint import CheckpointCompactor
 from novafabric.object_capsule_store.exceptions import ChainIntegrityError
@@ -103,6 +104,7 @@ def rebuild_metadata_db(
     warnings: list[str] = []
     capsules_found = 0
 
+    refuse_database_in_sealed_capsule(target_db)
     conn = sqlite3.connect(target_db)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS capsules (

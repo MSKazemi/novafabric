@@ -53,6 +53,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
+from novafabric.capsule._manifest_write import SealedCapsuleError, say_skipped
 from novafabric.events.adapters import (
     Adapter,
     build_email_message,
@@ -466,6 +467,8 @@ class AlertRouter:
                 resource_id=event.event_id,
                 details=details,
             )
+        except SealedCapsuleError as exc:
+            say_skipped(str(exc))  # alerts are raised from inside the workload too
         except Exception as exc:  # noqa: BLE001 — audit must never break alerting
             logger.warning("alert delivery audit append failed: %s", exc)
 

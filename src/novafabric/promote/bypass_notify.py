@@ -30,6 +30,8 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from novafabric.capsule._manifest_write import sealed_capsule_containing
+
 logger = logging.getLogger(__name__)
 
 #: ``outcome`` values recorded in the ``seal.bypass.notify`` audit entry.
@@ -127,6 +129,8 @@ class FileBypassNotifier:
 
     def notify(self, event: BypassEvent) -> None:
         line = json.dumps(event.as_dict(), ensure_ascii=False) + "\n"
+        if sealed_capsule_containing(self._path) is not None:
+            raise BypassNotifyError(["file"], ["file: the path is in a sealed capsule"])
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             with self._path.open("a", encoding="utf-8") as fh:
@@ -400,10 +404,12 @@ def dispatch_bypass_event(notifier: BypassNotifier, event: BypassEvent) -> str:
             outcome, failed, reasons = OUTCOME_FAILED, channels, [type(exc).__name__]
     if outcome == OUTCOME_FAILED:
         logger.warning(
-            "bypass notification failed: capsule=%s bypass=%s channels=%s",
+            "bypass notification failed: capsule=%s bypass=%s channels=%s%s",
             event.capsule_id,
             event.bypass_uuid,
             ", ".join(failed),
+            # The file channel's reasons are our own words or an errno text.
+            "".join(f" ({r})" for r in reasons if r.startswith("file:")),
             extra={
                 "capsule_id": event.capsule_id,
                 "bypass_uuid": event.bypass_uuid,

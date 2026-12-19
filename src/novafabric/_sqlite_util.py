@@ -19,7 +19,11 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
+
+_T = TypeVar("_T")
 
 DEFAULT_BUSY_TIMEOUT_MS = 5000
 
@@ -66,6 +70,27 @@ def refuse_database_in_sealed_capsule(db_path: str | Path) -> None:
             "would break the seal. Nothing was written. Use a path outside every "
             "capsule (check the option or environment variable that names it)."
         )
+
+
+def read_database(db_path: Path, query: Callable[[sqlite3.Connection], _T]) -> _T:
+    """Run *query* on *db_path*; inside a sealed capsule, without writing anything.
+
+    A read-write open of a WAL database makes side files beside it, even for one
+    ``SELECT``. Elsewhere the ordinary open is kept.
+    """
+    from novafabric.capsule._manifest_write import (  # noqa: PLC0415 -- import cycle
+        sealed_capsule_containing,
+    )
+
+    if sealed_capsule_containing(db_path) is not None:
+        from novafabric._sqlite_snapshot import read_without_writing  # noqa: PLC0415
+
+        return read_without_writing(db_path, query)
+    conn = sqlite3.connect(str(db_path))
+    try:
+        return query(conn)
+    finally:
+        conn.close()
 
 
 def connect_sqlite(
