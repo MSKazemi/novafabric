@@ -78,6 +78,7 @@ from novafabric.eval.scores import (
     ScoreValueType,
     SignificanceBlock,
     append_score,
+    cut_echo,
     read_scores,
 )
 
@@ -340,19 +341,19 @@ def submit_request(
         target = next((p for p in existing if p.score_id == score.supersedes), None)
         if target is None:
             raise SupersedesNotFoundError(
-                f"supersedes references score_id {score.supersedes!r}, "
+                f"supersedes references score_id {cut_echo(score.supersedes)!r}, "
                 f"which is not present in {scores_path}",
                 public_message=(
-                    f"supersedes references score_id {score.supersedes!r}, "
+                    f"supersedes references score_id {cut_echo(score.supersedes)!r}, "
                     f"which is not present in this capsule's {SCORES_FILENAME}"
                 ),
             )
         if target.name != score.name or target.subject != score.subject:
             raise SupersedesNotFoundError(
-                f"supersedes references score_id {score.supersedes!r}, which scores "
-                f"{target.name!r} on {target.subject}; a correction must keep the name "
-                f"and subject of the record it corrects (got {score.name!r} on "
-                f"{score.subject})"
+                f"supersedes references score_id {cut_echo(score.supersedes)!r}, which "
+                f"scores {cut_echo(target.name)!r} on {target.subject}; a correction must "
+                f"keep the name and subject of the record it corrects (got "
+                f"{cut_echo(score.name)!r} on {score.subject})"
             )
 
     # Rule 4 — the subject must be anchored to captured evidence. A capsule

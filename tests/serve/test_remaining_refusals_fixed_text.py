@@ -471,3 +471,40 @@ def test_a_refused_direct_promotion_does_not_quote_the_policy(
 
     _assert_fixed(r, 403, tmp_path)
     assert "promote propose" in r.text and "[policy.denied]" in r.text
+
+
+def _post_score(client: TestClient, side: str, body: dict[str, Any]) -> Any:
+    if side == "serve":
+        return client.post(f"/api/runs/{RUN}/scores", headers=HEADERS, json=body)
+    return client.post(f"/v0/capsules/{RUN}/scores", json=body)
+
+
+@pytest.mark.parametrize("side", ["serve", "server"])
+@pytest.mark.parametrize("field", ["supersedes", "score_id"])
+def test_a_refused_score_cuts_a_long_id_it_quotes(
+    tmp_path: Path, side: str, field: str
+) -> None:
+    client = _serve(tmp_path) if side == "serve" else _server(tmp_path)
+
+    r = _post_score(client, side, {**_SCORE, field: "Z" * 5000})
+
+    assert r.status_code == 400, r.text
+    assert f"{field} is not a valid ULID" in r.text
+    assert "Z" * 64 + "..." in r.text and "Z" * 65 not in r.text
+
+
+@pytest.mark.parametrize("side", ["serve", "server"])
+def test_a_refused_correction_cuts_the_long_name_it_quotes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    monkeypatch.setattr(score_submission, "capsule_known_digests", lambda root: {_SPAN})
+    client = _serve(tmp_path) if side == "serve" else _server(tmp_path)
+    first = _post_score(client, side, _SCORE)
+    assert first.status_code == 201, first.text
+    correction = {**_SCORE, "name": "N" * 5000, "supersedes": first.json()["score"]["score_id"]}
+
+    r = _post_score(client, side, correction)
+
+    assert r.status_code == 422, r.text
+    assert "a correction must keep the name" in r.text
+    assert "N" * 64 + "..." in r.text and "N" * 65 not in r.text

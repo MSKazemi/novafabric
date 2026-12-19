@@ -1,5 +1,5 @@
 ---
-section: Fixed
+section: Security
 ---
 
 - **Refusals of the compliance audit and EU AI Act export routes, and of `POST /v0/evidence`, no

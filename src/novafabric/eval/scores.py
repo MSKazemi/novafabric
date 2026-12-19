@@ -71,6 +71,15 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+#: Longest part of a caller's value that a refusal quotes back.
+ECHO_CHARS = 64
+
+
+def cut_echo(value: str) -> str:
+    """*value* as a refusal may quote it: cut after :data:`ECHO_CHARS` characters."""
+    return value if len(value) <= ECHO_CHARS else value[:ECHO_CHARS] + "..."
+
+
 class ScoreValueType(str, Enum):
     """The type of a score value (requirement 1)."""
 
@@ -142,7 +151,7 @@ class Score(BaseModel):
     @model_validator(mode="after")
     def _check(self) -> Score:
         if not _ULID_RE.match(self.score_id):
-            raise ValueError(f"score_id is not a valid ULID: {self.score_id!r}")
+            raise ValueError(f"score_id is not a valid ULID: {cut_echo(self.score_id)!r}")
         if self.subject_kind not in ("span", "capsule"):
             raise ValueError(
                 f"subject_kind must be 'span' or 'capsule', got {self.subject_kind!r}"
@@ -156,7 +165,7 @@ class Score(BaseModel):
         if self.run_id is not None and not _ULID_RE.match(self.run_id):
             raise ValueError(f"run_id is not a valid ULID: {self.run_id!r}")
         if self.supersedes is not None and not _ULID_RE.match(self.supersedes):
-            raise ValueError(f"supersedes is not a valid ULID: {self.supersedes!r}")
+            raise ValueError(f"supersedes is not a valid ULID: {cut_echo(self.supersedes)!r}")
         # value/value_type agreement (requirement 1). bool is a subclass of int but
         # NOT of float, so these isinstance checks are mutually exclusive.
         if self.value_type is ScoreValueType.BOOLEAN and not isinstance(self.value, bool):
