@@ -201,3 +201,24 @@ def test_cli_view_run_warns_too(store: Path, tmp_path: Path) -> None:
     )
     assert ran.exit_code == 0, ran.output
     assert "bad-bare" in ran.stderr
+
+
+@pytest.mark.parametrize("scan", [scan_capsule_dir, scan_capsule_dir_cached])
+def test_a_scan_warns_once_however_many_capsules_it_skips(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, scan: Any
+) -> None:
+    """A store with thousands of damaged capsules must not flood the log."""
+    _good(tmp_path, "good-a")
+    bad = [f"bad-{n:02d}" for n in range(12)]
+    for name in bad:
+        _write(tmp_path, name, {"schema_version": "0.1.0", "run_id": name, "status": "success"})
+
+    with caplog.at_level("DEBUG", logger="novafabric.query"):
+        scan(tmp_path)
+
+    warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 1, warnings
+    assert "12 unusable capsule(s)" in warnings[0]
+    assert "bad-00" in warnings[0] and "bad-11" not in warnings[0]
+    debug = " ".join(r.getMessage() for r in caplog.records if r.levelname == "DEBUG")
+    assert all(name in debug for name in bad)

@@ -71,6 +71,9 @@ UNUSABLE_CAPSULE_ERRORS = (QueryIndexError, OSError, ValueError, TypeError, Recu
 #: Most ids a result lists for skipped capsules; its ``total`` is never cut.
 MAX_LISTED_UNUSABLE = 100
 
+#: Most ids a one-line warning names; a store can hold thousands of damaged ones.
+MAX_WARNED_UNUSABLE = 5
+
 _MANIFEST_NAMES = MANIFEST_NAMES
 
 MODEL_CALLS_FILENAME = "model-calls.jsonl"
@@ -169,9 +172,26 @@ class IndexRows:
 
 
 def note_unusable(capsule_dir: Path, exc: Exception) -> UnusableCapsule:
-    """Log a capsule a scan leaves out, and return its record."""
-    logger.warning("skipped unusable capsule %s: %s", capsule_dir.name, exc)
+    """Record a capsule a scan leaves out; :func:`warn_unusable` says how many."""
+    logger.debug("skipped unusable capsule %s: %s", capsule_dir.name, exc)
     return UnusableCapsule(capsule_dir.name, str(exc))
+
+
+def first_ids(capsule_ids: Sequence[str]) -> str:
+    """The first few ids, and how many more there are, for a message."""
+    more = len(capsule_ids) - MAX_WARNED_UNUSABLE
+    named = ", ".join(capsule_ids[:MAX_WARNED_UNUSABLE])
+    return f"{named} and {more} more" if more > 0 else named
+
+
+def warn_unusable(unusable: Sequence[UnusableCapsule]) -> None:
+    """One warning for all the capsules a scan left out."""
+    if unusable:
+        logger.warning(
+            "skipped %d unusable capsule(s): %s (debug logging gives each reason)",
+            len(unusable),
+            first_ids([u.capsule_id for u in unusable]),
+        )
 
 
 def unusable_field(capsule_ids: Sequence[str]) -> dict[str, Any]:
@@ -474,6 +494,7 @@ def scan_capsule_dir(capsule_dir: str | Path) -> IndexRows:
         capsule_calls, capsule_scores = scanned
         calls.extend(capsule_calls)
         score_rows.extend(capsule_scores)
+    warn_unusable(unusable)
     return IndexRows(
         calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
     )

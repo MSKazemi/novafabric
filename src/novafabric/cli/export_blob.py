@@ -211,6 +211,7 @@ def export_blob_cmd(
         seal_coverage_notes,
         select_capsules,
     )
+    from novafabric.query.indexer import first_ids
 
     try:
         selection = select_capsules(
@@ -222,7 +223,7 @@ def export_blob_cmd(
     if selection.unusable:
         err_console.print(
             f"[yellow]![/yellow] {len(selection.unusable)} unusable capsule(s) were left "
-            f"out of the batch: {escape(', '.join(selection.unusable))}",
+            f"out of the batch: {escape(first_ids(selection.unusable))}",
             soft_wrap=True,
         )
 

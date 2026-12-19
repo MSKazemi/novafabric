@@ -290,7 +290,7 @@ def select_capsules(
                 except _bounded_yaml.YamlLimitError as exc:
                     raise ExportSelectionError(f"capsule {child.name}: {exc}") from exc
                 if created is None:
-                    log.warning(
+                    log.debug(
                         "capsule %s has no parseable created_at; "
                         "excluded from time-filtered export",
                         child.name,
@@ -314,6 +314,14 @@ def select_capsules(
         # left re-deriving it from free text.
         parts.append(f"query={query_object}")
     provenance = " AND ".join(parts) if parts else "*"
+    if unusable:
+        from novafabric.query.indexer import first_ids  # noqa: PLC0415
+
+        log.warning(
+            "%d unusable capsule(s) left out of the export selection: %s",
+            len(unusable),
+            first_ids(unusable),
+        )
     return CapsuleSelection(
         dirs, query=provenance, query_resolved_at=resolved_at, unusable=tuple(unusable)
     )

@@ -65,6 +65,7 @@ from novafabric.query.indexer import (
     UnusableCapsule,
     note_unusable,
     scan_capsule,
+    warn_unusable,
 )
 
 logger = logging.getLogger(__name__)
@@ -398,6 +399,7 @@ def scan_capsule_dir_cached(
             path, refreshed, stale, rebuild=rebuild, live_keys=live_keys, base=resolved_base
         )
 
+    warn_unusable(unusable)
     return IndexRows(
         calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
     )
