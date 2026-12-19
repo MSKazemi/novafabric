@@ -13,21 +13,27 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Block a release until CI has passed on the exact commit being released (ADR-0316).
+"""Block a release until every mandatory check has passed on the exact commit (ADR-0316).
 
-v0.106.0 was tagged, built, signed and published (PyPI, GitHub Release) while CI's
-``unit`` job was red on that commit: the four tag-triggered workflows never
-looked at CI. Each now ``needs:`` a job that runs this script, which waits for
-the ``ci.yml`` run on ``$GITHUB_SHA`` to finish and **fails closed** unless it
-concluded ``success``:
+v0.106.0 was published while CI was red on the tagged commit, and v0.109.0 while
+``Collector CI`` was. Every tag-triggered publishing workflow therefore ``needs:`` a job
+that runs this script on the release tag, and it **fails closed** unless every mandatory
+check of ``RELEASE_POLICY_V1`` that exists has evidence that:
 
-* no CI run for the commit (yet)  -> wait out a short grace, then fail
-* CI still queued / running       -> keep waiting, up to ``--timeout``
-* CI finished, not ``success``    -> fail, naming the run
-* CI finished ``success``         -> pass
+* is about ``$GITHUB_SHA``, from this repository and the expected workflow file;
+* comes from a run on ``main`` that was started before the tag was pushed;
+* is at most 24 hours old when the gate decides;
+* completed with every required job ``success``.
+
+A check with no such run fails after a short grace; a run that is still going is waited
+for, up to ``--timeout``; an API error or an answer that cannot be read is a failure.
+Four checks of the manifest do not exist yet and are not enforced; the gate says so.
+
+``--pre-tag vX.Y.Z --sha <commit>`` asks the same question before the tag exists.
+``--ci-only`` (a run that publishes nothing) asks only whether ``ci.yml`` passed.
 
 Stdlib only; talks to the REST API with the job's ``GITHUB_TOKEN`` (needs
-``actions: read``).
+``actions: read`` and ``contents: read``).
 """
 
 from __future__ import annotations
@@ -130,20 +136,16 @@ def wait_for_green(
 
 
 # ---------------------------------------------------------------------------
-# Proposed release verdict (issue #219) -- NOT THE RELEASE GATE.
+# Release verdict (issue #219). The release gate below (``wait_for_release``) enforces
+# every mandatory check of ``RELEASE_POLICY_V1`` that exists. The full decision
+# (``decide_release``) also blocks on checks that do not exist yet, on owner
+# authorization and on promotion state; nothing records the last two, so only the
+# report-only dry run calls it (docs/release-verdict-design.md).
 #
-# No publishing workflow calls anything below: the production gate is still exactly
-# the CI-only decision above. The only caller is the report-only dry run
-# (``--verdict-dry-run``, release-verdict-dry-run.yml), which publishes nothing.
-# This is the pure decision the gate would
-# grow into (docs/release-verdict-design.md): given facts about a release candidate
-# and the run/job records GitHub returned for it, answer PASS or say why not. It does
-# no I/O -- callers fetch, ``parse_runs`` / ``parse_jobs`` validate, ``decide_release``
-# decides -- so every branch is testable offline and nothing here can publish.
-#
-# Why it exists: v0.109.0 was published while ``Collector CI`` (its ``govulncheck``
+# Why the manifest: v0.109.0 was published while ``Collector CI`` (its ``govulncheck``
 # job) had failed on the very same commit, because the gate asked about ``ci.yml``
-# only. Only PASS authorizes a release; every other state blocks.
+# only. The evaluation itself does no I/O -- callers fetch, ``parse_runs`` /
+# ``parse_jobs`` validate -- so every branch is testable offline.
 # ---------------------------------------------------------------------------
 CANONICAL_REPO = "MSKazemi/novafabric"
 DEFAULT_BRANCH = "main"
@@ -153,6 +155,9 @@ _FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 _MAIN_CONTAINS = frozenset({"ahead", "identical"})
 _PROMOTION_OK = "none"
 _SEVERITY = {"PASS": 0, "PENDING": 1, "FAIL": 2, "BLOCK": 3, "INVALID": 4}
+_RELEASE_TAG = re.compile(r"v\d+\.\d+\.\d+")
+#: Evidence older than this is not evidence for a release.
+_DAY = 24 * 3600
 
 
 class EvidenceError(Exception):
@@ -178,7 +183,7 @@ class CheckSpec:
     required_jobs: tuple[str, ...] = ()
     events: tuple[str, ...] = ("push", "workflow_dispatch")
     all_jobs_must_pass: bool = True
-    max_age_s: int | None = None
+    max_age_s: int | None = _DAY
     on_failure: str = "FAIL"
     implemented: bool = True
     owner_issue: str = ""
@@ -200,7 +205,6 @@ _CI_JOBS = (
     "ci-ok",
 )
 _AUDIT_EVENTS = ("push", "schedule", "workflow_dispatch")
-_DAY = 24 * 3600
 
 #: The release manifest, version 1 (design). Edit it only through review: its digest is
 #: what an owner authorization binds to, and what a candidate cannot override.
@@ -217,14 +221,12 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
             "Build Artifacts",
             "Security Scan",
         ),
-        events=("push",),
     ),
     CheckSpec(
         "pip-audit",
         f"{_WF}pip-audit.yml",
         required_jobs=("pip-audit (locked deps)",),
         events=_AUDIT_EVENTS,
-        max_age_s=_DAY,
     ),
     CheckSpec(
         "npm-audit",
@@ -236,7 +238,6 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
             "npm-audit (.github/tools/mcp-inspector)",
         ),
         events=_AUDIT_EVENTS,
-        max_age_s=_DAY,
     ),
     CheckSpec(
         "license-policy",
@@ -284,10 +285,21 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
         owner_issue="#220",
     ),
     # Reported, never blocking, never a substitute for a mandatory check.
-    CheckSpec("scorecard", f"{_WF}scorecard.yml", level="informational", events=_AUDIT_EVENTS),
-    CheckSpec("release-toolchain", f"{_WF}release-toolchain.yml", level="informational"),
-    CheckSpec("docs", f"{_WF}docs.yml", level="informational"),
-    CheckSpec("capture-action", f"{_WF}capture-action.yml", level="informational"),
+    CheckSpec(
+        "scorecard",
+        f"{_WF}scorecard.yml",
+        level="informational",
+        events=_AUDIT_EVENTS,
+        max_age_s=None,
+    ),
+    CheckSpec(
+        "release-toolchain",
+        f"{_WF}release-toolchain.yml",
+        level="informational",
+        max_age_s=None,
+    ),
+    CheckSpec("docs", f"{_WF}docs.yml", level="informational", max_age_s=None),
+    CheckSpec("capture-action", f"{_WF}capture-action.yml", level="informational", max_age_s=None),
 )
 
 
@@ -318,6 +330,8 @@ class ReleaseRequest:
     trusted_policy_digest: str
     authorization: dict[str, Any] | None
     promotion: str
+    #: When the tag was pushed: a run started later is not evidence. None: not pushed yet.
+    tagged_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -458,42 +472,56 @@ def _authorization_problem(req: ReleaseRequest) -> str | None:
     return None
 
 
-def _eligible(spec: CheckSpec, run: dict[str, Any], tag: str) -> bool:
-    """Is this run acceptable release evidence for *spec* (event and ref)?"""
-    if run["event"] not in spec.events:
-        return False
-    if run["event"] == "workflow_dispatch":
-        return bool(run["head_branch"] == tag)  # a manual run counts only on the release tag
-    return run["head_branch"] in (DEFAULT_BRANCH, tag)
+def _eligible(spec: CheckSpec, run: dict[str, Any]) -> bool:
+    """Is this run acceptable release evidence for *spec*?
+
+    Only a run on the default branch: a run on the tag itself starts after the tag.
+    """
+    return run["event"] in spec.events and run["head_branch"] == DEFAULT_BRANCH
 
 
-def _how_to_satisfy(spec: CheckSpec, tag: str) -> str:
+def _how_to_satisfy(spec: CheckSpec, sha: str) -> str:
     """Deterministic instruction for a check that has no usable evidence yet."""
     options = []
     if "workflow_dispatch" in spec.events:
-        options.append(f"dispatch {spec.workflow_path} on the release tag {tag}")
+        workflow = _workflow_file(spec)
+        options.append(
+            f"`gh workflow run {workflow} --ref {DEFAULT_BRANCH}` while {sha[:12]} is its head"
+        )
     others = [e for e in spec.events if e != "workflow_dispatch"]
     if others:
-        options.append(f"a {'/'.join(others)} run of {spec.workflow_path} on exactly this SHA")
-    text = "to satisfy it: " + " or ".join(options)
+        options.append(
+            f"a {'/'.join(others)} run of {spec.workflow_path} on {DEFAULT_BRANCH} "
+            "on exactly this SHA"
+        )
+    text = "to satisfy it, before the tag is pushed: " + " or ".join(options)
     if spec.max_age_s is not None:
         text += f"; evidence must be at most {spec.max_age_s / 3600:g}h old"
     return text
 
 
+def _newest(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    return max(runs, key=lambda r: (r["created"], r["id"]))
+
+
 def _deciding_run(
-    spec: CheckSpec, runs: list[dict[str, Any]], tag: str, now: datetime
+    spec: CheckSpec, runs: list[dict[str, Any]], now: datetime, tagged_at: datetime | None
 ) -> tuple[dict[str, Any] | None, str]:
     """(the run that decides *spec*, "") or (None, why there is no usable run)."""
-    eligible = [r for r in runs if _eligible(spec, r, tag)]
+    eligible = [r for r in runs if _eligible(spec, r)]
+    if not eligible:
+        return None, "no eligible run"
+    before = [r for r in eligible if tagged_at is None or r["created"] <= tagged_at]
+    if not before:
+        return None, "only evidence started after the tag"
     fresh = [
         r
-        for r in eligible
+        for r in before
         if spec.max_age_s is None or (now - r["created"]).total_seconds() <= spec.max_age_s
     ]
     if not fresh:
-        return None, "only stale evidence" if eligible else "no eligible run"
-    return max(fresh, key=lambda r: (r["created"], r["id"])), ""  # the newest attempt decides
+        return None, "only stale evidence"
+    return _newest(fresh), ""  # the newest attempt decides
 
 
 def _evaluate(
@@ -530,9 +558,25 @@ def _evaluate(
             )
     tag = _TAG_REF.match(req.ref)
     tag_name = tag.group(1) if tag else ""
-    latest, why = _deciding_run(spec, runs, tag_name, now)
+    latest, why = _deciding_run(spec, runs, now, req.tagged_at)
+    # A run on the tag can never pass a check, but a failure there is still a failure
+    # of the release commit.
+    on_tag = [r for r in runs if r["head_branch"] == tag_name]
+    if on_tag:
+        last = _newest(on_tag)
+        if (
+            last["status"] == "completed"
+            and last["conclusion"] != "success"
+            and (latest is None or last["created"] >= latest["created"])
+        ):
+            ran = (ev.jobs.get(last["id"]) if ev else None) or ()
+            names = ", ".join(j["name"] for j in ran if j["conclusion"] != "success")
+            detail = f"; failing jobs: {names}" if names else ""
+            return fail, (
+                f"{spec.key}: run {last['id']} on the tag concluded {last['conclusion']!r}{detail}"
+            )
     if latest is None:
-        return "PENDING", f"{spec.key}: {why} for {req.sha[:12]}; {_how_to_satisfy(spec, tag_name)}"
+        return "PENDING", f"{spec.key}: {why} for {req.sha[:12]}; {_how_to_satisfy(spec, req.sha)}"
     url = latest.get("html_url", f"run {latest['id']}")
     jobs = (ev.jobs.get(latest["id"]) if ev else None) or None
     failed = [j["name"] for j in jobs or () if j["conclusion"] != "success"]
@@ -762,9 +806,8 @@ def check_golden_receipt(
     state, reason = _evaluate(spec, evidence, req, now)
     if state != "PASS" or isinstance(evidence, EvidenceError):
         return state, reason
-    tag = _TAG_REF.match(req.ref)
     accepted = [r for r in evidence.runs if r["event"] in spec.events]
-    run, _ = _deciding_run(spec, accepted, tag.group(1) if tag else "", now)
+    run, _ = _deciding_run(spec, accepted, now, req.tagged_at)
     assert run is not None  # noqa: S101 - _evaluate passed on this very run
     jobs = [j for j in evidence.jobs[run["id"]] if j["name"] == GOLDEN_ARTIFACT]
     if len(jobs) != 1:
@@ -826,15 +869,29 @@ def check_golden_receipt(
 
 
 # ---------------------------------------------------------------------------
-# Dry run (report only). Gathers the facts and evidence for one release tag from the
-# GitHub API and prints what the verdict would say. It never publishes and never
-# fails a release: the production gate is still ``wait_for_green``.
+# Gathering facts and evidence from the GitHub API. The dry run prints what the full
+# verdict would say about one release tag; it never publishes and fails no release.
 # ---------------------------------------------------------------------------
 
 _DRY_RUN_NOTE = (
     "dry run: owner authorization and promotion state are not recorded anywhere yet, "
     "so the request carries no authorization and assumes promotion 'none'"
 )
+
+
+#: Everything that can go wrong while asking GitHub: each is a refusal, never a pass.
+_FETCH_ERRORS = (
+    EvidenceError,
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    http.client.HTTPException,
+)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 def _workflow_file(spec: CheckSpec) -> str:
@@ -844,7 +901,7 @@ def _workflow_file(spec: CheckSpec) -> str:
 def gather_evidence(
     fetch: Fetch, repo: str, sha: str, policy: tuple[CheckSpec, ...]
 ) -> dict[str, Evidence | EvidenceError]:
-    """Runs of every implemented check's workflow on *sha*, with the jobs of each counted run.
+    """Runs of every implemented check's workflow on *sha*, with the jobs of each finished run.
 
     A fetch or validation problem becomes that check's ``EvidenceError`` (a failure,
     never a pass); an unimplemented check is not fetched, since it can never pass.
@@ -865,7 +922,7 @@ def gather_evidence(
                     fetch(f"/repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100")
                 )
                 for r in runs
-                if r["event"] in spec.events
+                if r["event"] in spec.events and r["status"] == "completed"
             }
         except EvidenceError as exc:
             out[spec.key] = exc
@@ -893,15 +950,20 @@ def gather_request(
     *,
     sha: str = "",
     event_name: str = "workflow_dispatch",
+    planned: bool = False,
 ) -> ReleaseRequest:
     """The release facts for *tag*, read from the API (never from the candidate's files).
 
     *sha* is the commit the caller was started on; empty means the tag's own commit.
+    With *planned* the tag does not exist yet and *sha* is the commit it is meant for.
     """
-    ref = fetch(f"/repos/{repo}/git/ref/tags/{tag}")
-    target = _field(ref, "object", "sha")
-    if _field(ref, "object", "type") == "tag":  # annotated: peel to the commit
-        target = _field(fetch(f"/repos/{repo}/git/tags/{target}"), "object", "sha")
+    if planned:
+        target: Any = sha
+    else:
+        ref = fetch(f"/repos/{repo}/git/ref/tags/{tag}")
+        target = _field(ref, "object", "sha")
+        if _field(ref, "object", "type") == "tag":  # annotated: peel to the commit
+            target = _field(fetch(f"/repos/{repo}/git/tags/{target}"), "object", "sha")
     if not isinstance(target, str) or not _FULL_SHA.match(target):
         raise EvidenceError(f"tag {tag} resolves to {target!r}, not a commit id")
     sha = sha or target
@@ -934,7 +996,7 @@ def dry_run_report(
     *,
     now: datetime,
 ) -> tuple[ReleaseVerdict, list[str]]:
-    """The verdict for *req*, plus one line per check, as a gate starting now would see it.
+    """The verdict for *req*, plus one line per check as it stands now.
 
     A check whose run is still going, or that has no usable run yet, stays ``PENDING``: a
     gate would wait for it, and would turn it into the check's failure only at its timeout.
@@ -953,32 +1015,181 @@ def dry_run_report(
 
 def verdict_dry_run(fetch: Fetch, repo: str, tag: str, *, sha: str = "") -> list[str]:
     """Gather facts and evidence for *tag* and report the verdict, without acting on it."""
-    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+    if not _RELEASE_TAG.fullmatch(tag):
         raise EvidenceError(f"tag {tag!r} is not a release tag vX.Y.Z")
     req = gather_request(fetch, repo, tag, RELEASE_POLICY_V1, sha=sha)
     evidence = gather_evidence(fetch, repo, req.sha, RELEASE_POLICY_V1)
-    _, lines = dry_run_report(RELEASE_POLICY_V1, req, evidence, now=datetime.now(UTC))
+    _, lines = dry_run_report(RELEASE_POLICY_V1, req, evidence, now=_utcnow())
     return lines
 
 
+# ---------------------------------------------------------------------------
+# The release gate.
+# ---------------------------------------------------------------------------
+
+
+def enforced_checks(policy: tuple[CheckSpec, ...]) -> tuple[CheckSpec, ...]:
+    """What the gate requires: every mandatory check that exists."""
+    return tuple(s for s in policy if s.level == "mandatory" and s.implemented)
+
+
+def tag_pushed_at(fetch: Fetch, repo: str, tag: str, sha: str) -> datetime:
+    """When *tag* was pushed: GitHub's time of the first workflow run that push started."""
+    runs = parse_runs(
+        fetch(f"/repos/{repo}/actions/runs?head_sha={sha}&event=push&branch={tag}&per_page=100")
+    )
+    pushes: list[datetime] = [
+        r["created"]
+        for r in runs
+        if r["event"] == "push" and r["head_branch"] == tag and r["head_sha"] == sha
+    ]
+    if not pushes:
+        raise EvidenceError(f"cannot tell when {tag} was pushed: no tag-push run on {sha[:12]}")
+    return min(pushes)
+
+
+def _still_running(spec: CheckSpec, ev: Evidence, req: ReleaseRequest, now: datetime) -> bool:
+    """Is the run that decides *spec* one that can still finish?"""
+    runs = [r for r in ev.runs if r["event"] in spec.events]
+    run, _ = _deciding_run(spec, runs, now, req.tagged_at)
+    return run is not None and run["status"] != "completed"
+
+
+def wait_for_release(
+    fetch: Fetch,
+    repo: str,
+    tag: str,
+    sha: str,
+    *,
+    timeout: float,
+    grace: float,
+    interval: float,
+    event_name: str = "push",
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    now: Callable[[], datetime] | None = None,
+) -> Verdict:
+    """Pass only when every enforced check passed for *tag* at *sha*; otherwise fail."""
+    if not _RELEASE_TAG.fullmatch(tag):
+        return Verdict("fail", f"{tag!r} is not a release tag vX.Y.Z")
+    policy = RELEASE_POLICY_V1
+    try:
+        req = gather_request(fetch, repo, tag, policy, sha=sha, event_name=event_name)
+        req = replace(req, tagged_at=tag_pushed_at(fetch, repo, tag, sha))
+    except _FETCH_ERRORS as exc:
+        return Verdict("fail", f"cannot read the release facts: {type(exc).__name__}: {exc}")
+    problems = _identity_problems(req)
+    if problems:
+        return Verdict("fail", "not a release: " + "; ".join(problems))
+
+    required = enforced_checks(policy)
+    skipped = [
+        f"{s.key}: not enforced, not implemented yet ({s.owner_issue})"
+        for s in policy
+        if s.level == "mandatory" and not s.implemented
+    ]
+    evidence: dict[str, Evidence | EvidenceError] = {}
+    waiting = required
+    start = clock()
+    while True:
+        # A check that passed is not fetched again, only re-judged: it can still go stale.
+        evidence.update(gather_evidence(fetch, repo, sha, waiting))
+        waited = clock() - start
+        moment = (now or _utcnow)()
+        results = [(s, *_evaluate(s, evidence[s.key], req, moment)) for s in required]
+        report = "\n".join([*(reason for _, _, reason in results), *skipped])
+        if any(state not in ("PASS", "PENDING") for _, state, _ in results):
+            return Verdict("fail", report)
+        waiting = tuple(s for s, state, _ in results if state == "PENDING")
+        if not waiting:
+            return Verdict("pass", f"every enforced check passed on {sha}\n{report}")
+        absent = [
+            s
+            for s in waiting
+            if not _still_running(s, evidence[s.key], req, moment)  # type: ignore[arg-type]
+        ]
+        if absent and waited >= grace:
+            return Verdict("fail", report)
+        if waited >= timeout:
+            return Verdict("fail", f"gave up after {timeout:.0f}s\n{report}")
+        names = ", ".join(s.key for s in waiting)
+        print(f"require-green-ci: waiting for {names}; again in {interval:.0f}s", flush=True)
+        sleep(interval)
+
+
+def pre_tag_report(fetch: Fetch, repo: str, tag: str, sha: str) -> tuple[bool, list[str]]:
+    """Would the gate accept *tag* on *sha* if it were pushed now? Asks before the tag exists."""
+    if not _RELEASE_TAG.fullmatch(tag):
+        raise EvidenceError(f"tag {tag!r} is not a release tag vX.Y.Z")
+    if not _FULL_SHA.match(sha):
+        raise EvidenceError(f"--sha {sha!r} is not a full 40-hex commit id")
+    req = gather_request(fetch, repo, tag, RELEASE_POLICY_V1, sha=sha, planned=True)
+    required = enforced_checks(RELEASE_POLICY_V1)
+    evidence = gather_evidence(fetch, repo, sha, required)
+    problems = _identity_problems(req)
+    lines = [f"pre-tag check: {tag} at {sha}", *(f"  INVALID  {p}" for p in problems)]
+    ready = not problems
+    for spec in required:
+        state, reason = _evaluate(spec, evidence[spec.key], req, _utcnow())
+        ready = ready and state == "PASS"
+        lines.append(f"  {state:<8} {reason}")
+    lines.append(
+        "ready to tag: every enforced check passed; push the tag before the evidence is 24h old"
+        if ready
+        else "do not tag yet: the release gate needs every line above to be PASS"
+    )
+    return ready, lines
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Fail unless CI passed on this commit.")
+    parser = argparse.ArgumentParser(
+        description="Fail unless every mandatory release check passed on this commit."
+    )
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     parser.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""))
-    parser.add_argument("--workflow", default="ci.yml")
+    parser.add_argument("--ref", default=os.environ.get("GITHUB_REF", ""))
+    parser.add_argument("--workflow", default="ci.yml", help="the workflow --ci-only asks about")
     parser.add_argument("--timeout", type=float, default=100 * 60)
     parser.add_argument("--grace", type=float, default=5 * 60)
-    parser.add_argument("--interval", type=float, default=30)
-    parser.add_argument(
+    parser.add_argument("--interval", type=float, default=60)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--ci-only",
+        action="store_true",
+        help="only require ci.yml; for a run that publishes nothing (refused on a tag)",
+    )
+    mode.add_argument(
+        "--pre-tag",
+        metavar="TAG",
+        default=None,
+        help="before tagging: would the gate accept TAG (vX.Y.Z) on --sha now? exit 0 or 1",
+    )
+    mode.add_argument(
         "--verdict-dry-run",
         metavar="TAG",
         default=None,
-        help="report what the wider release verdict says about TAG (vX.Y.Z); "
+        help="report what the full release verdict says about TAG (vX.Y.Z); "
         "report only: it never publishes and exits 0 whatever the verdict",
     )
     args = parser.parse_args(argv)
 
     token = os.environ.get("GITHUB_TOKEN", "")
+    if args.pre_tag is not None:
+        if not (args.repo and args.sha and token):
+            print("require-green-ci: need --repo, --sha and GITHUB_TOKEN", file=sys.stderr)
+            return 2
+        try:
+            ready, lines = pre_tag_report(_github_fetch(token), args.repo, args.pre_tag, args.sha)
+        except _FETCH_ERRORS as exc:
+            print(
+                f"require-green-ci: pre-tag check could not gather facts: "
+                f"{type(exc).__name__}: {exc}",
+                file=sys.stderr,
+            )
+            return 2
+        print("\n".join(lines))
+        return 0 if ready else 1
+
     if args.verdict_dry_run is not None:
         if not (args.repo and token):
             print("require-green-ci: need --repo and GITHUB_TOKEN", file=sys.stderr)
@@ -987,14 +1198,7 @@ def main(argv: list[str] | None = None) -> int:
             # The tag's own commit is the candidate: the dry run is dispatched from main
             # (the trusted evaluator), so GITHUB_SHA is not the release commit.
             lines = verdict_dry_run(_github_fetch(token), args.repo, args.verdict_dry_run)
-        except (
-            EvidenceError,
-            OSError,
-            ValueError,
-            KeyError,
-            TypeError,
-            http.client.HTTPException,
-        ) as exc:
+        except _FETCH_ERRORS as exc:
             print(
                 f"require-green-ci: dry run could not gather facts: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
@@ -1015,15 +1219,34 @@ def main(argv: list[str] | None = None) -> int:
         print("require-green-ci: need --repo, --sha and GITHUB_TOKEN", file=sys.stderr)
         return 2
 
-    result = wait_for_green(
-        _github_fetch(token),
-        args.repo,
-        args.sha,
-        workflow=args.workflow,
-        timeout=args.timeout,
-        grace=args.grace,
-        interval=args.interval,
-    )
+    on_tag = args.ref.startswith("refs/tags/")
+    if args.ci_only and not on_tag:
+        result = wait_for_green(
+            _github_fetch(token),
+            args.repo,
+            args.sha,
+            workflow=args.workflow,
+            timeout=args.timeout,
+            grace=args.grace,
+            interval=args.interval,
+        )
+    elif on_tag and not args.ci_only:
+        result = wait_for_release(
+            _github_fetch(token),
+            args.repo,
+            args.ref.removeprefix("refs/tags/"),
+            args.sha,
+            event_name=os.environ.get("GITHUB_EVENT_NAME") or "push",
+            timeout=args.timeout,
+            grace=args.grace,
+            interval=args.interval,
+        )
+    else:
+        result = Verdict(
+            "fail",
+            f"ref {args.ref!r}: only a release tag refs/tags/vX.Y.Z may publish, "
+            "and a tag is never checked with --ci-only",
+        )
     if result.state == "pass":
         print(f"require-green-ci: {result.message}")
         return 0

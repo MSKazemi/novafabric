@@ -48,6 +48,9 @@ jobs:
     # commit (ADR-0316) — v0.106.0 shipped while it was red.
     if: github.repository == 'MSKazemi/novafabric'
     uses: ./.github/workflows/require-green-ci.yml
+    # A dispatch from a branch only builds and scans, so it needs CI alone.
+    with:
+      publishes: ${{ startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       actions: read
       contents: read

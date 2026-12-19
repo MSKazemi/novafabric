@@ -161,7 +161,9 @@ latest GitHub Release (or the version given), it:
    attestation from the image workflow, both for that tag and commit;
 3. pulls the Helm chart from the OCI registry. Every file is compared with the chart in the
    tagged source. Its `version` and `appVersion` must be the release, and every container image
-   it renders from this project must be the image checked in step 2. From v0.116.0 on, the chart
+   it renders from this project must be, by digest, the image checked in step 2. The published
+   chart names that image by version tag and pins no digest, so this shows what the tag resolved
+   to during the run; an install pins it with `image.digest`. From v0.116.0 on, the chart
    also has to carry the keyless cosign signature and the GitHub attestation that
    `publish-chart.yml` makes for its OCI digest, both for that tag and commit
    ([below](#signed-helm-chart-experimental)); a missing or wrong one fails the run. Charts of

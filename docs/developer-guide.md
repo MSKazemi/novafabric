@@ -381,8 +381,8 @@ The test session also pins its own colour environment (`tests/conftest.py`): Typ
 colour terminal when `GITHUB_ACTIONS`, `FORCE_COLOR` or `PY_COLORS` is set, which used to make
 help-text assertions fail in CI only (issue #21). Tests that need colour set it themselves.
 
-Releases are gated on this: every tag-triggered workflow waits for CI on the tagged commit and
-publishes nothing unless it passed (`docs/release-process.md`, step 7).
+Releases are gated on this: every tag-triggered workflow publishes nothing unless CI, and the
+other mandatory release checks, passed on the tagged commit (`docs/release-process.md`, step 7).
 
 ### Tests
 
