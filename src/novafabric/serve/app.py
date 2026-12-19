@@ -121,6 +121,10 @@ from novafabric.serve.download_tickets import (
     TicketInvalidError,
 )
 from novafabric.serve.http_cache import conditional_json
+from novafabric.serve.inflight_bodies import install_body_budget
+from novafabric.serve.inflight_bodies import (
+    max_inflight_body_bytes as resolve_max_inflight_body_bytes,
+)
 from novafabric.serve.json_stream import streamed_json_response
 from novafabric.serve.lineage_scan import LineageAnswerTooLargeError, LineageScan
 from novafabric.serve.log_redaction import install_token_redaction
@@ -1059,6 +1063,7 @@ def create_app(
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
     max_diff_concurrency: int | None = None,
+    max_inflight_body_bytes: int | None = None,
     loopback_bind: bool = False,
     max_diff_values: int | None = None,
     max_diff_depth: int | None = None,
@@ -1253,6 +1258,18 @@ def create_app(
     # Read by the HTTP guard below and by every WebSocket route (TV-5 included).
     app.state.allowed_hosts = resolve_allowed_hosts(allowed_hosts)
 
+    # The bodies in hand together (default: on a shared server only). Added before
+    # the per-request cap, so that the cap wraps it: a body over the cap is a 413,
+    # busy or not.
+    install_body_budget(
+        app,
+        resolve_max_inflight_body_bytes(
+            max_inflight_body_bytes,
+            shared=is_shared_server(
+                loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+            ),
+        ),
+    )
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
