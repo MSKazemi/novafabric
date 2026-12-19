@@ -450,6 +450,11 @@ pinned signer CA applies.
 | `GET /api/evidence/completeness/{run_id}` | the flag only |
 | `GET /api/runs/{run_id}/replayability` | `current.replayable` is `none`, with `strict_mocked: refuse` and the refusal where `nova replay` refuses; `recorded` is withheld (`recorded_state: invalid`) |
 | `GET /api/runs/{run_id}/forensics-timeline` | the flag only |
+| `GET /api/runs/{run_id}/file/{path}` | the flag only |
+| `GET /api/runs/{run_id}/energy` | the flag only |
+| `GET /api/runs/{run_id}/ledger` | `ok` is `false` and `reasons` names the seal; a ledger that was OK reads `TAMPER` (`exit_code` 3) |
+| `GET /api/runs/{run_id}/redaction-proof` | the flag only |
+| `GET /api/runs/{run_id}/redaction-xray` | `coverage` is `null` |
 
 ## Health & meta  (11)
 
