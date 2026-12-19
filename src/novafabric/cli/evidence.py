@@ -23,7 +23,10 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.cli._markup import safe
-from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse
+from novafabric.compliance.export._seal_guard import (
+    StrictCoverageError,
+    refuse_uncovered,
+)
 from novafabric.evidence.admissibility import (
     Custodian,
     admissibility_block,
@@ -96,6 +99,18 @@ def _resolve_capsule(ref: str) -> Path:
     raise typer.Exit(code=1)
 
 
+def _require_covered(capsule_dir: Path) -> None:
+    """Refuse to attest a capsule holding anything its seal does not cover (exit 1).
+
+    A broken seal is refused too (exit 2, by the CLI). A never-sealed capsule passes.
+    """
+    try:
+        refuse_uncovered(capsule_dir, attesting=True)
+    except StrictCoverageError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+
+
 def _load_signer(key: Path) -> LocalSigner:
     try:
         return LocalSigner(key)
@@ -133,7 +148,7 @@ def evidence_completeness_cmd(
         else:
             typer.echo(payload)
         return
-    seal_is_valid_or_refuse(capsule_dir)
+    _require_covered(capsule_dir)
     try:
         envelope = attest_completeness(capsule_dir, assertion, _load_signer(key))
     except CapsuleManifestMissingError as exc:
@@ -171,8 +186,8 @@ def evidence_bind_cmd(
     """
     capsule_dir = _resolve_capsule(capsule)
     if key is not None:
-        # A signed statement is an export; the unsigned report carries the finding.
-        seal_is_valid_or_refuse(capsule_dir)
+        # A signature vouches for the capsule; the unsigned report carries the finding.
+        _require_covered(capsule_dir)
     try:
         bindings = build_bindings(capsule_dir, profile)
     except CapsuleEntryError as exc:
@@ -288,6 +303,7 @@ def evidence_attest_replay_cmd(
     from novafabric.replay._flags import ReplayFlags
 
     capsule_dir = _resolve_capsule(capsule)
+    _require_covered(capsule_dir)
     signer = _load_signer(key)
     base = output_dir or default_replays_dir()
     flags = ReplayFlags(mode=mode.value, output_dir=base)
@@ -513,7 +529,8 @@ def evidence_bind_custody_cmd(
       nova evidence bind-custody path/to/capsule -o custody.json
     """
     capsule_dir = _resolve_capsule(capsule)
-    seal_is_valid_or_refuse(capsule_dir)
+    # Signed or not, the block asserts how the capsule was acquired.
+    _require_covered(capsule_dir)
     custodian = None
     if custodian_id:
         custodian = Custodian(
