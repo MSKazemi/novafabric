@@ -422,7 +422,7 @@ def resolve_delivery_target(
         infos = socket.getaddrinfo(host, parsed.port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as exc:
         raise InvalidWebhookUrlError(
-            f"webhook host {host!r} could not be resolved ({exc}); nothing was sent"
+            f"webhook host {host!r} could not be resolved; nothing was sent"
         ) from exc
     addresses: list[str] = []
     for info in infos:

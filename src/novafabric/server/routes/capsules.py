@@ -50,6 +50,8 @@ from novafabric._safe_path import (
 from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
+from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
+from novafabric.serve.safe_errors import client_error_text
 from novafabric.server import capsule_delete, capsule_index, ingest
 from novafabric.server.auth import AuthContext
 from novafabric.server.config import ServerConfig
@@ -431,7 +433,11 @@ def _unpack_and_publish(
             try:
                 manifest = _bounded_yaml.safe_load(manifest_bytes)
             except (yaml.YAMLError, ValueError, RecursionError) as exc:
-                raise BadRequestError(f"capsule.yaml is invalid YAML: {exc}")
+                raise BadRequestError(
+                    client_error_text(
+                        exc, where="capsule upload", message="capsule.yaml is invalid YAML"
+                    )
+                )
             if not isinstance(manifest, dict):
                 raise BadRequestError("capsule.yaml must be a YAML mapping.")
 
@@ -444,7 +450,8 @@ def _unpack_and_publish(
             try:
                 dest = safe_child(capsule_dir, run_id, field="run_id")
             except (UnsafePathSegmentError, PathEscapeError) as exc:
-                raise BadRequestError(f"capsule.yaml has an invalid run_id: {exc}") from exc
+                refusal = path_refusal(exc, field="run_id")
+                raise BadRequestError(f"capsule.yaml has an invalid run_id: {refusal}") from exc
 
             _check_parent_exists(manifest, capsule_dir)
 
@@ -663,7 +670,8 @@ async def delete_capsule(
                 {"run_id": run_id, "code": exc.code, "details": exc.details}
             ]},
         )
-        raise ConflictError(str(exc), code=exc.code, details=exc.details)
+        message, details = delete_refusal(exc, run_id=run_id)
+        raise ConflictError(message, code=exc.code, details=details)
 
     store, tenant_id = _index_store(auth)
     conn = capsule_index.open_index(db_path)
@@ -937,25 +945,25 @@ async def submit_score(
         raise BadRequestError(str(exc))
     except (CapsuleNotFoundError, SubjectNotFoundError) as exc:
         _audit("error", str(exc))
-        raise NotFoundError(str(exc))
+        raise NotFoundError(score_refusal(exc, run_id=run_id))
     except IdempotencyConflictError as exc:
         _audit("error", str(exc))
         raise ConflictError(str(exc), code="idempotency_conflict")
     except SupersedesNotFoundError as exc:
         _audit("error", str(exc))
-        raise ValidationError(str(exc), code="supersedes_not_found")
+        raise ValidationError(score_refusal(exc, run_id=run_id), code="supersedes_not_found")
     except ScoreConfigViolation as exc:
         _audit("error", str(exc))
         raise ValidationError(str(exc), code="score_config_violation")
     except ScoresStreamBusyError as exc:  # temporary: retry
         _audit("error", str(exc))
-        busy = error_response(503, "stream_busy", str(exc))
+        busy = error_response(503, "stream_busy", score_refusal(exc, run_id=run_id))
         busy.headers["Retry-After"] = str(RETRY_AFTER_S)
         return busy
     except CapsuleUnusableError as exc:
         # Same code as a present-but-unusable capsule.yaml (_load_manifest).
         _audit("error", str(exc))
-        raise ConflictError(str(exc), code="capsule_file_unusable")
+        raise ConflictError(score_refusal(exc, run_id=run_id), code="capsule_file_unusable")
     _audit("ok")
 
     import json as _json
@@ -992,7 +1000,8 @@ def _check_parent_exists(manifest: dict[str, Any], capsule_dir: Path) -> None:
     try:
         parent_dest = safe_child(capsule_dir, str(parent_run_id), field="parent_run_id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(f"capsule.yaml has an invalid parent_run_id: {exc}") from exc
+        refusal = path_refusal(exc, field="parent_run_id")
+        raise BadRequestError(f"capsule.yaml has an invalid parent_run_id: {refusal}") from exc
     parent_exists = parent_dest.is_dir() and (parent_dest / "capsule.yaml").exists()
     if parent_exists:
         return
@@ -1070,7 +1079,7 @@ def _resolve(run_id: str, capsule_dir: Path) -> Path:
     try:
         candidate = safe_child(capsule_dir, run_id, field="run_id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(str(exc)) from exc
+        raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if candidate.is_dir() and (candidate / "capsule.yaml").exists():
         return candidate
     raise NotFoundError(f"Capsule '{run_id}' not found.")

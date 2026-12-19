@@ -606,7 +606,11 @@ def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, An
                 except json.JSONDecodeError as exc:
                     raise HTTPException(
                         status_code=422,
-                        detail=f"field '{f_spec.key}' is not valid JSON: {exc}",
+                        detail=client_error_text(
+                            exc,
+                            where="export field",
+                            message=f"field '{f_spec.key}' is not valid JSON",
+                        ),
                     ) from exc
             if not isinstance(raw, list | dict):
                 raise HTTPException(

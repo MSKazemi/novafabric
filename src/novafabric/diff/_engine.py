@@ -44,10 +44,12 @@ class CapsuleFileError(ValueError):
     and the diff reads what is there.
     """
 
-    def __init__(self, path: Path, reason: str) -> None:
+    def __init__(self, path: Path, reason: str, *, public_reason: str | None = None) -> None:
         super().__init__(f"{path}: {reason}")
         self.path = path
         self.reason = reason
+        #: *reason* without any text of an underlying error, for an HTTP answer.
+        self.public_reason = public_reason or reason
 
 
 #: ``_replay_capsule.PLACEHOLDER_EXT``: a replay capsule record for a call the
@@ -119,7 +121,11 @@ def _call_file(capsule: Path, name: str) -> Iterator[BinaryIO | None]:
         yield None
         return
     except CapsuleEntryError as exc:
-        raise CapsuleFileError(path, f"cannot be read ({exc}); a link is never followed") from exc
+        raise CapsuleFileError(
+            path,
+            f"cannot be read ({exc}); a link is never followed",
+            public_reason="cannot be read; a link is never followed",
+        ) from exc
     except OSError as exc:
         raise _unreadable(path, exc) from exc
     with handle:
@@ -308,7 +314,9 @@ def _read_jsonl(
         except CapsuleEntryError as exc:
             # A link or special file is never followed: the side cannot be compared.
             raise CapsuleFileError(
-                path, f"cannot be read ({exc}); a link is never followed"
+                path,
+                f"cannot be read ({exc}); a link is never followed",
+                public_reason="cannot be read; a link is never followed",
             ) from exc
         except OSError as exc:
             raise _unreadable(path, exc) from exc
@@ -339,7 +347,7 @@ def _read_jsonl(
 
 
 def _unreadable(path: Path, exc: OSError) -> CapsuleFileError:
-    return CapsuleFileError(path, f"cannot be read ({exc.strerror or exc})")
+    return CapsuleFileError(path, f"cannot be read ({exc.strerror or type(exc).__name__})")
 
 
 def _file_hash(capsule: Path, rel: str) -> str:
@@ -357,7 +365,9 @@ def _file_hash(capsule: Path, rel: str) -> str:
     except FileNotFoundError:
         return ""
     except CapsuleEntryError as exc:
-        raise CapsuleFileError(capsule / rel, f"cannot be read ({exc})") from exc
+        raise CapsuleFileError(
+            capsule / rel, f"cannot be read ({exc})", public_reason="cannot be read"
+        ) from exc
     except OSError as exc:
         raise _unreadable(capsule / rel, exc) from exc
 
@@ -414,9 +424,13 @@ def _load_yaml(path: Path, budget: _ReadBudget | None = None) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except CapsuleEntryError as exc:
-        raise CapsuleFileError(path, f"cannot be read ({exc}); a link is never followed") from exc
+        raise CapsuleFileError(
+            path,
+            f"cannot be read ({exc}); a link is never followed",
+            public_reason="cannot be read; a link is never followed",
+        ) from exc
     except OSError as exc:
-        raise CapsuleFileError(path, f"cannot be read ({exc.strerror or exc})") from exc
+        raise _unreadable(path, exc) from exc
     except UnicodeDecodeError as exc:
         raise CapsuleFileError(path, f"not UTF-8 (byte {exc.start})") from exc
     try:

@@ -32,6 +32,7 @@ from novafabric.promote.predicates import (
     verify_promote_envelope,
 )
 from novafabric.promote.verifier import verify_sod
+from novafabric.serve.refusal_text import path_refusal
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir
 from novafabric.server.errors import BadRequestError, NotFoundError
@@ -250,7 +251,7 @@ async def verify_seal_chain(
     try:
         capsule_path = safe_child(capsule_dir, capsule_id, field="capsule_id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(str(exc)) from exc
+        raise BadRequestError(path_refusal(exc, field="capsule_id")) from exc
     data_dir = _data_dir()
     db_path = _merkle_db_path()
 

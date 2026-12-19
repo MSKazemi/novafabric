@@ -9,9 +9,9 @@ from __future__ import annotations
 
 _ENGINE_MISSING = (
     "policy.engine_missing",
-    "a policy is required and opa is not installed, so the export is denied",
+    "a policy is required and opa is not installed, so the {what} is denied",
 )
-_ENGINE_ERROR = ("policy.engine_error", "the policy engine could not evaluate the export policy")
+_ENGINE_ERROR = ("policy.engine_error", "the policy engine could not evaluate the {what} policy")
 
 #: How each engine's own reasons begin. Anything else is the policy's refusal.
 _BY_PREFIX: tuple[tuple[str, tuple[str, str]], ...] = (
@@ -23,15 +23,18 @@ _BY_PREFIX: tuple[tuple[str, tuple[str, str]], ...] = (
     ("opa eval timed out", ("policy.timeout", "the policy engine did not answer in time")),
     (
         "non-boolean allow",
-        ("policy.not_boolean", "the export policy did not answer true or false"),
+        ("policy.not_boolean", "the {what} policy did not answer true or false"),
     ),
 )
-_REFUSED = ("policy.denied", "the export policy refused this export")
+_REFUSED = ("policy.denied", "the {what} policy refused this {what}")
 
 
-def public_denial(reason: str) -> str:
-    """``[rule id]: sentence`` for a denial with *reason*; nothing of *reason* is quoted."""
+def public_denial(reason: str, *, what: str = "export") -> str:
+    """``[rule id]: sentence`` for a denial with *reason*; nothing of *reason* is quoted.
+
+    *what* is the refused action, in our words.
+    """
     rule, sentence = next(
         (answer for prefix, answer in _BY_PREFIX if reason.startswith(prefix)), _REFUSED
     )
-    return f"[{rule}]: {sentence}"
+    return f"[{rule}]: {sentence.format(what=what)}"

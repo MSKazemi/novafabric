@@ -108,7 +108,15 @@ _EVIDENCE_GLOBS = ("*.jsonl", "*.json", "*.yaml", "*.lock")
 
 
 class ScoreSubmissionError(Exception):
-    """Base class for score-submission rejections. Nothing was written."""
+    """Base class for score-submission rejections. Nothing was written.
+
+    ``public_message`` is what an HTTP route answers with: the message itself, unless
+    it quotes a server path or an error from below, which only the CLI and logs show.
+    """
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = public_message or message
 
 
 class CapsuleNotFoundError(ScoreSubmissionError):
@@ -275,7 +283,9 @@ def submit_request(
     """
     root = Path(capsule_dir)
     if not root.is_dir() or not (root / "capsule.yaml").exists():
-        raise CapsuleNotFoundError(f"capsule not found: {root}")
+        raise CapsuleNotFoundError(
+            f"capsule not found: {root}", public_message="capsule not found"
+        )
 
     # Rule 1 — well-formed Score (shipped invariants). ``exclude_none`` lets the
     # Score defaults mint a fresh ULID / receipt timestamp for omitted fields.
@@ -289,7 +299,8 @@ def submit_request(
         existing = read_scores(scores_path, capsule_member=True)
     except ValueError as exc:  # a record no reader accepts (e.g. a pre-fix NaN, eval-02)
         raise CapsuleUnusableError(
-            f"{SCORES_FILENAME} holds an unreadable record; nothing was written: {exc}"
+            f"{SCORES_FILENAME} holds an unreadable record; nothing was written: {exc}",
+            public_message=f"{SCORES_FILENAME} holds an unreadable record; nothing was written",
         ) from exc
     except OSError as exc:  # unreadable log (EACCES, EIO): unknown, never "no scores"
         raise _io_unusable(exc, SCORES_FILENAME, "cannot be read") from exc
@@ -330,7 +341,11 @@ def submit_request(
         if target is None:
             raise SupersedesNotFoundError(
                 f"supersedes references score_id {score.supersedes!r}, "
-                f"which is not present in {scores_path}"
+                f"which is not present in {scores_path}",
+                public_message=(
+                    f"supersedes references score_id {score.supersedes!r}, "
+                    f"which is not present in this capsule's {SCORES_FILENAME}"
+                ),
             )
         if target.name != score.name or target.subject != score.subject:
             raise SupersedesNotFoundError(
@@ -347,7 +362,11 @@ def submit_request(
         known = capsule_known_digests(root)
     except CapsuleEntryError as exc:
         raise CapsuleUnusableError(
-            f"capsule {root.name} cannot be checked: {exc}"
+            f"capsule {root.name} cannot be checked: {exc}",
+            public_message=(
+                f"capsule {root.name} cannot be checked: it holds a link or a special "
+                "file, which is never followed; nothing was written"
+            ),
         ) from exc
     except OSError as exc:  # e.g. an unreadable capsule.yaml or evidence file
         raise _io_unusable(exc, "a capsule file", "cannot be read to check the subject") from exc
@@ -364,11 +383,22 @@ def submit_request(
     try:
         append_score(scores_path, score)
     except StreamLockBusyError as exc:  # temporary: another writer holds the lock
-        raise ScoresStreamBusyError(str(exc)) from exc
+        raise ScoresStreamBusyError(
+            str(exc), public_message=f"{SCORES_FILENAME} is busy; retry the submission"
+        ) from exc
     except SealedCapsuleError as exc:  # sealed since the check above
-        raise CapsuleSealedError(str(exc)) from exc
+        raise CapsuleSealedError(
+            str(exc),
+            public_message=(
+                f"capsule {root.name} is sealed and the seal covers {SCORES_FILENAME}; "
+                "writing it would break the seal. Nothing was written."
+            ),
+        ) from exc
     except StrictAppendRefusedError as exc:  # cut short since the check above
-        raise CapsuleUnusableError(str(exc)) from exc
+        raise CapsuleUnusableError(
+            str(exc),
+            public_message=f"{SCORES_FILENAME} cannot take another record; nothing was written",
+        ) from exc
     except OSError as exc:  # ENOSPC, EACCES, EIO; append_line leaves no partial line
         raise _io_unusable(exc, SCORES_FILENAME, "the append failed") from exc
     return SubmitResult(score=score, idempotent_replay=False, config_bound=config is not None)
