@@ -23,7 +23,8 @@ function page(search: string) {
   const stored = new Map<string, string>();
   return {
     stored,
-    location: { pathname: "/topology/", search, hash: "#tv5" },
+    location: { pathname: "/topology/", search, hash: "#tv5", origin: "http://127.0.0.1:4321" },
+    local: null,
     history: { replaceState: vi.fn() },
     session: {
       getItem: (k: string) => stored.get(k) ?? null,
@@ -58,6 +59,14 @@ describe("signInFromLink", () => {
     const headers = new Headers(fetchMock.mock.calls[1]![1]!.headers);
     expect(headers.get("x-nova-session")).toBe("key-1");
     expect(headers.has("authorization")).toBe(false);
+  });
+
+  it("sends the key it already holds, so that session is replaced, not orphaned", async () => {
+    const fetchMock = answer(200);
+    const p = page("?ticket=again");
+    p.stored.set(SESSION_TOKEN_KEY, cookieSession("held-key"));
+    await signInFromLink(p);
+    expect(new Headers(fetchMock.mock.calls[0]![1]!.headers).get("x-nova-session")).toBe("held-key");
   });
 
   it("stores nothing for a used ticket, or an answer without a page key", async () => {

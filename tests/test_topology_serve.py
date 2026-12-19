@@ -24,6 +24,7 @@ from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-topo-abc123xyz"
 LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+AUTHED_HEADERS = {**LOCALHOST_HEADERS, "authorization": f"Bearer {VALID_TOKEN}"}
 AUTH_HEADERS = {**LOCALHOST_HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
 
 
@@ -146,8 +147,12 @@ def test_ws_stream_rejects_non_localhost_host(topo_client: TestClient) -> None:
     # WS must enforce the DNS-rebinding host guard like HTTP routes (audit fix).
     with pytest.raises(WebSocketDisconnect) as exc_info:
         with topo_client.websocket_connect(
-            f"/topology/stream?token={VALID_TOKEN}",
-            headers={"sec-websocket-protocol": "nova-tdp-v1", "host": "evil.example.com"},
+            "/topology/stream",
+            headers={
+                "sec-websocket-protocol": "nova-tdp-v1",
+                "authorization": f"Bearer {VALID_TOKEN}",
+                "host": "evil.example.com",
+            },
         ):
             pass
     assert exc_info.value.code == 4403
@@ -155,8 +160,8 @@ def test_ws_stream_rejects_non_localhost_host(topo_client: TestClient) -> None:
 
 def test_ws_stream_accepts_nova_tdp_v1(topo_client: TestClient) -> None:
     with topo_client.websocket_connect(
-        f"/topology/stream?token={VALID_TOKEN}",
-        headers={"sec-websocket-protocol": "nova-tdp-v1", **LOCALHOST_HEADERS},
+        "/topology/stream",
+        headers={"sec-websocket-protocol": "nova-tdp-v1", **AUTHED_HEADERS},
     ):
         # Connection accepted — server will send heartbeat after 10s; just close.
         pass  # context manager exit sends close frame
@@ -165,8 +170,8 @@ def test_ws_stream_accepts_nova_tdp_v1(topo_client: TestClient) -> None:
 def test_ws_stream_resume_from_sends_no_events_on_empty_buffer(topo_client: TestClient) -> None:
     """resume_from with checkpoint_id=0 on an empty DeltaBuffer sends no replay frames."""
     with topo_client.websocket_connect(
-        f"/topology/stream?token={VALID_TOKEN}",
-        headers={"sec-websocket-protocol": "nova-tdp-v1", **LOCALHOST_HEADERS},
+        "/topology/stream",
+        headers={"sec-websocket-protocol": "nova-tdp-v1", **AUTHED_HEADERS},
     ) as ws:
         ws.send_text(json.dumps({"type": "resume_from", "checkpoint_id": 0}))
         # Empty DeltaBuffer — no replay events to send; just close cleanly.
@@ -180,8 +185,8 @@ def test_ws_stream_subgraph_expand_sends_arrow_bytes(topo_client: TestClient) ->
     A-2: the checkpoint frame after expand is now binary Arrow IPC (not JSON text).
     """
     with topo_client.websocket_connect(
-        f"/topology/stream?token={VALID_TOKEN}",
-        headers={"sec-websocket-protocol": "nova-tdp-v1", **LOCALHOST_HEADERS},
+        "/topology/stream",
+        headers={"sec-websocket-protocol": "nova-tdp-v1", **AUTHED_HEADERS},
     ) as ws:
         ws.send_text(json.dumps({"type": "subgraph_expand", "cluster_id": 0}))
         nodes_bytes = ws.receive_bytes()
@@ -224,8 +229,8 @@ def test_ws_stream_delta_events_are_binary_arrow_ipc(topo_client: TestClient) ->
     # Use a simpler approach: trigger a subgraph_collapse which produces
     # a binary checkpoint frame — this is the same code path as live delta push.
     with topo_client.websocket_connect(
-        f"/topology/stream?token={VALID_TOKEN}",
-        headers={"sec-websocket-protocol": "nova-tdp-v1", **LOCALHOST_HEADERS},
+        "/topology/stream",
+        headers={"sec-websocket-protocol": "nova-tdp-v1", **AUTHED_HEADERS},
     ) as ws:
         # subgraph_collapse sends a binary checkpoint frame (A-2 code path)
         ws.send_text(json.dumps({"type": "subgraph_collapse", "cluster_id": 0}))
@@ -249,8 +254,8 @@ def test_ws_stream_resume_from_sends_binary_replay_frames(topo_client: TestClien
     # First, inject a known event into the app's DeltaBuffer by triggering
     # an expand (which calls checkpoint()) — then resume from seq 0.
     with topo_client.websocket_connect(
-        f"/topology/stream?token={VALID_TOKEN}",
-        headers={"sec-websocket-protocol": "nova-tdp-v1", **LOCALHOST_HEADERS},
+        "/topology/stream",
+        headers={"sec-websocket-protocol": "nova-tdp-v1", **AUTHED_HEADERS},
     ) as ws:
         # subgraph_expand puts a checkpoint in the buffer; resume_from 0 replays it.
         ws.send_text(json.dumps({"type": "subgraph_expand", "cluster_id": 0}))
@@ -276,7 +281,7 @@ def test_metrics_stream_requires_auth(topo_client: TestClient) -> None:
 
 def test_metrics_stream_not_enabled_returns_404(plain_client: TestClient) -> None:
     with plain_client.stream(
-        "GET", f"/metrics/stream?token={VALID_TOKEN}", headers=LOCALHOST_HEADERS
+        "GET", "/metrics/stream", headers=AUTHED_HEADERS
     ) as r:
         assert r.status_code == 404
 

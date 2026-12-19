@@ -173,7 +173,7 @@ function DashboardInner() {
     (async () => {
       let link: LinkSignIn = { kind: 'none' };
       try {
-        link = await signInFromUrl(window.location.origin);
+        link = await signInFromUrl(window.location.origin, getConnection().token ?? '');
         if (link.kind === 'connected') setConnection(link.token, window.location.origin);
       } catch {
         // Blocked storage or history: go on with what is stored.

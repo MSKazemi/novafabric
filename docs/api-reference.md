@@ -58,12 +58,14 @@ the token.
 
 **Behaviour change in v0.111.0 (experimental):** a plain HTTP request whose only credential is
 the `?token=` query parameter gets **401** with `WWW-Authenticate: Bearer error="invalid_request"`
-and the detail "?token= is not accepted on this route (since v0.111.0); send the token as
-Authorization: Bearer <token>". v0.110.0 announced this with a `Deprecation` header. A token in a
-URL ends up in browser history, server and proxy logs, and `Referer` (RFC 6750 §2.3 and §5.3); a
-header does not. Each refusal is counted in `nova_query_token_requests_total{app="serve",route=…}`
-on `/metrics` (without `prometheus-client`, one warning is logged at most every ten minutes). A
-request with a `Bearer` header is unaffected; a stray `?token=` next to it is ignored.
+and the detail "?token= is not accepted; send the token as Authorization: Bearer <token>, or open a
+live stream with a ticket from POST /api/stream-ticket". v0.110.0 announced this with a
+`Deprecation` header. The four live-stream routes kept `?token=` longer and now refuse it too (see
+[below](#live-streams-tickets-and-token-re-checks)). A token in a URL ends up in browser history,
+server and proxy logs, and `Referer` (RFC 6750 §2.3 and §5.3); a header does not. Each refusal of a
+plain HTTP request is counted in `nova_query_token_requests_total{app="serve",route=…}` on
+`/metrics` (without `prometheus-client`, one warning is logged at most every ten minutes). A request
+with a `Bearer` header is unaffected; a stray `?token=` next to it is ignored.
 
 Page links such as `/dashboard?token=…` and `/topology/?token=…` no longer sign in: the browser app
 only removes the token from the address bar. Use a link `nova serve` printed
@@ -82,13 +84,15 @@ printed it. The page removes it from the address bar and exchanges it:
 
 | Method | Path | What it does |
 |---|---|---|
-| `POST` | `/api/session` | Takes `{"ticket": "…"}`, or an `Authorization: Bearer` token, and sets the session cookie. Answers `{"expires_in": 28800, "page_key": "…"}`; **401** for a used, expired or unknown ticket or token. |
+| `POST` | `/api/session` | Takes `{"ticket": "…"}`, or an `Authorization: Bearer` token, and sets the session cookie. Answers `{"expires_in": 28800, "page_key": "…"}`; **401** for a used, expired or unknown ticket or token. A page that already holds a page key sends it as `X-Nova-Session`, and that session is replaced. |
 | `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect). **403** without the session's page key. |
 
-The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict`, `Path=/`, lasts 8 hours and is not
-extended by use. It is `Secure` over HTTPS, including behind a proxy whose `X-Forwarded-Proto` the
-server trusts (uvicorn's `FORWARDED_ALLOW_IPS`, by default `127.0.0.1`); over plain HTTP on loopback
-a browser would not keep a `Secure` cookie, so it is not set. A session stands for the token it was opened with: same scope, same audit
+The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict` and `Path=/`. It is a session
+cookie (no `Max-Age`), and the server ends the session after 8 hours however much it is used. It is
+`Secure` over HTTPS, including behind a TLS proxy listed in `FORWARDED_ALLOW_IPS`; over plain HTTP on
+loopback a browser would not keep a `Secure` cookie, so it is not set. `nova serve` trusts no proxy's
+`X-Forwarded-*` headers unless that variable names it (for a proxy on the same host,
+`FORWARDED_ALLOW_IPS=127.0.0.1`). A session stands for the token it was opened with: same scope, same audit
 fingerprint, and it stops working when an issued token is revoked. Sessions are held in memory, so
 a server restart ends them.
 
@@ -98,10 +102,10 @@ the `page_key` the exchange answered with, which the dashboard keeps in its own 
 It must also come from a page of this server: `Sec-Fetch-Site: same-origin` or, where a browser
 sends no fetch metadata, an `Origin` that matches `Host` (a reverse proxy must then pass `Host`
 through). `/api/session` needs the header (any value while opening a session) and the same origin
-check, or answers **403**. Signing in again in the same browser with the same token keeps the page
-key, so other tabs stay signed in. A request with an `Authorization` header ignores the cookie, so
-scripts, `curl` and the CLI are unchanged. The live streams do not read the cookie; they
-use stream tickets.
+check, or answers **403**. Signing in again with the page key the page holds, and the same token,
+keeps that key, so other tabs stay signed in; without it the earlier session is left to expire. A request with an `Authorization` header ignores the cookie, so
+scripts, `curl` and the CLI are unchanged. `EventSource` and WebSocket cannot send the page key, so
+the live streams use stream tickets.
 
 **Another link.** A link works once. `nova serve --new-link` (with `--topology` for a topology
 link, `--port` for another port) prints a new one for the server already running, under the same
@@ -140,8 +144,9 @@ the token store and lasts as long as the server does.
 A dashboard connected to a server without `POST /api/stream-ticket` (older than 0.114.0) shows
 "Live updates need server >= 0.114.0" on the Runs list; the list then changes only when reloaded.
 
-**Deprecated:** `?token=` on the four stream routes. It is accepted for one more release, and the
-server logs a warning the first time each route receives it.
+**Removed:** `?token=` on the four stream routes, deprecated in 0.114.0, is refused: **401** on the
+event streams, close code `4401` on the WebSockets. Use a stream ticket, or send
+`Authorization: Bearer` from a client that can set headers (for a WebSocket, the server token).
 
 The server redacts `token` and `ticket` values in uvicorn's log lines, also when the app runs
 under your own uvicorn with its access log on. A reverse proxy in front keeps its own logs.
@@ -376,9 +381,10 @@ or an issued token, like every other route, and need `read`.
 
 WebSocket routes are outside the scope table (the app-level authorization dependency does not run
 for WebSocket connections). Each checks, before it accepts the connection, that the `Host` header is
-localhost (close code **4403**) and that the `?token=` query parameter is the server token
-(`.serve-token`) (close code **4401**). The token travels in the query string because browsers
-cannot set headers on a WebSocket connect. A WebSocket to any other path is closed with code
+localhost (close code **4403**) and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
+in `?ticket=`, or the server token (`.serve-token`) as `Authorization: Bearer` (close code **4401**).
+Browsers cannot set headers on a WebSocket connect, so they use a ticket. A WebSocket to any other
+path is closed with code
 **1011**.
 
 ## Health & meta  (11)
@@ -868,7 +874,7 @@ Mounted only when `nova serve` is started with `--topology`.
 | `POST` | `/api/admin/roles` | Assign a role to a subject (idempotent). Local-mode admin shortcut. |
 | `DELETE` | `/api/admin/roles/{subject}/{role}` | Revoke a role from a subject. 404 if not found, 409 if lockout would occur. |
 | `GET` | `/api/admin/tokens` | List issued local tokens (stored in ~/.novafabric/tokens.jsonl), newest-first. Each row reports the scope it is enforced with: a record written before ADR-0228 has none and is enforced as `admin`; a record whose `scope` is not recognised is reported as `none` and holds no scope. Bounded: `limit` (default 200, max 2000) + byte-offset `cursor`; adds `next_cursor`/`truncated` (ADR-0199 B2). Requires `admin` scope. |
-| `POST` | `/api/admin/tokens` | Issue a new local session token. The token is returned **once** and stored only as a `sha256:` digest (`0600`); it cannot be recovered from the file. It authenticates by `Authorization: Bearer`; `?token=` is accepted only on the two SSE stream routes (`/api/runs/stream`, `/metrics/stream`) and refused with 401 everywhere else ([since v0.111.0](#token-is-refused-on-plain-http-routes)), and it cannot open a WebSocket, which accepts only the server token. Optional `scope` — `read`, `operate`, `admin` (default) or `audit` (ADR-0228) — bounds what it may reach; the response echoes the scope it minted. Omitting it reproduces the pre-ADR-0228 behaviour, **the same full access as the dashboard token**. Requires `admin` scope. |
+| `POST` | `/api/admin/tokens` | Issue a new local session token. The token is returned **once** and stored only as a `sha256:` digest (`0600`); it cannot be recovered from the file. It authenticates by `Authorization: Bearer`; `?token=` is refused with 401 ([since v0.111.0](#token-is-refused-on-plain-http-routes)), and it cannot open a WebSocket, which accepts only the server token. Optional `scope` — `read`, `operate`, `admin` (default) or `audit` (ADR-0228) — bounds what it may reach; the response echoes the scope it minted. Omitting it reproduces the pre-ADR-0228 behaviour, **the same full access as the dashboard token**. Requires `admin` scope. |
 | `DELETE` | `/api/admin/tokens/{fingerprint}` | Revoke a token by fingerprint. Revocation takes effect immediately: the next request with that token gets 401. |
 
 ## alerts  (1)
@@ -1108,9 +1114,10 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   audited.
 - Requests to `/api/*` require the **session token** as an `Authorization: Bearer <token>`
   header. Since v0.111.0 the `?token=<token>` query parameter is **refused on plain HTTP
-  routes** (see [`?token=` is refused on plain HTTP routes](#token-is-refused-on-plain-http-routes))
-  and stays supported only on the SSE and WebSocket stream routes, so the secret stays out of
-  shell history, proxy logs, and `Referer`. The seven `public` routes are open: the probes `GET /api/health`, `GET /livez`
+  routes** (see [`?token=` is refused on plain HTTP routes](#token-is-refused-on-plain-http-routes)),
+  and on the SSE and WebSocket stream routes too, so the secret stays out of
+  shell history, proxy logs, and `Referer`. The nine `public` routes are open: `POST` and `DELETE
+  /api/session`, the probes `GET /api/health`, `GET /livez`
   and `GET /readyz`, the interactive docs (`GET /api/docs`, `GET /api/openapi.json`,
   `GET /docs/oauth2-redirect`) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects

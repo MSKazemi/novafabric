@@ -11116,6 +11116,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |
 | `--new-link` | off | Print a new single-use dashboard link for the server already running on `--port` (with `--topology`, a topology link too), then exit; nothing is started. A link works once, within 10 minutes. Run it with the server's `NOVAFABRIC_HOME`, as the same user; it exits `1` when nothing listens on the port or no server has used that home (**experimental**). |
+| `FORWARDED_ALLOW_IPS` (environment) | unset: no proxy is trusted | Addresses of the reverse proxies whose `X-Forwarded-Proto` / `X-Forwarded-For` `nova serve` believes. A TLS proxy on the same host needs `127.0.0.1`, or the session cookie is not marked `Secure` and redirects use `http`. |
 | `--allowed-host NAME` | none (env `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, comma-separated) | Also answer requests whose `Host` header is this name or IP address; repeatable ([Allowed hosts](#allowed-hosts), **experimental**). |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |
@@ -11149,10 +11150,10 @@ NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org,10.0.0.7 nova serve --experiment
 
 **Authentication.** The server binds `127.0.0.1`, validates the `Host` header, and requires a
 session token on every `/api/*` request (the probes `GET /api/health`, `/livez`, and
-`/readyz` are open). The browser is launched with the token already in the URL (the page reads it in the browser);
+`/readyz` are open). The browser is launched with a single-use link ticket in the URL, never the token;
 scripts send it as a header — since **v0.97.0** an `Authorization: Bearer` header is accepted everywhere
-`?token=` was, and since **v0.111.0** it is the only form plain HTTP routes accept (`?token=` is
-refused there, and kept only on the live-stream routes):
+`?token=` was, and it is now the only form accepted: `?token=` is refused on every route (plain HTTP
+since **v0.111.0**; the live streams take a ticket from `POST /api/stream-ticket`):
 
 ```bash
 curl -H "Authorization: Bearer $(cat ~/.novafabric/.serve-token)" \

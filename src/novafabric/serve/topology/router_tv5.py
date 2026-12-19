@@ -42,7 +42,6 @@ def make_tv5_router(
     router = APIRouter(prefix="/api/tv5", tags=["tv5"])
 
     def verify(
-        t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
     ) -> None:
         # The session token *or* an issued token (ADR-0252), exactly like every
@@ -51,7 +50,7 @@ def make_tv5_router(
         # classifies these routes `read`) and then got 401 here. The scope check
         # below repeats the app-level one so a router mounted on a bare app is
         # not more permissive than one mounted by `create_app`.
-        candidate = extract_bearer(authorization) or t
+        candidate = extract_bearer(authorization)
         resolved = (
             resolve_scope(candidate, server_token=token) if candidate else None
         )
@@ -136,15 +135,16 @@ def make_tv5_router(
         """TV-5 WebSocket: server pushes {type: snapshot, windowId} on new layouts."""
         # WebSocket scope bypasses the app's host_header_guard middleware, so the
         # DNS-rebinding check must be replicated here; browsers cannot set headers
-        # on WS connects, so a stream ticket (or the token) is a query parameter.
+        # on WS connects, so they send a stream ticket in the query. A client that
+        # can set headers may send the token as Authorization: Bearer instead.
         allowed: frozenset[str] = getattr(websocket.app.state, "allowed_hosts", frozenset())
         if not is_allowed_host(websocket.headers.getlist("host"), allowed):
             await websocket.close(code=4403)
             return
         # The app's StreamAuth also takes a single-use ticket; a router mounted
-        # on an app without one accepts the token only.
+        # on an app without one accepts the token header only.
         stream_auth: StreamAuth | None = getattr(websocket.app.state, "stream_auth", None)
-        ws_token = websocket.query_params.get("token")
+        ws_token = extract_bearer(websocket.headers.get("authorization"))
         if stream_auth is not None:
             try:
                 stream_auth.open(

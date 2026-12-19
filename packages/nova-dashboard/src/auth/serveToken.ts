@@ -300,9 +300,22 @@ export function resetServeTokenForTests(): void {
 
 /** What {@link signInFromLink} needs from the page. */
 export interface LinkPage {
-  location: LocationLike;
+  location: LocationLike & { origin: string };
   history: HistoryLike;
+  local: StorageLike | null;
   session: StorageLike | null;
+}
+
+/** The cookie session this page already has a key for, else the opening value. */
+function heldSession(page: LinkPage): string {
+  let held = "";
+  try {
+    held = page.session?.getItem(SESSION_TOKEN_KEY) ?? "";
+  } catch {
+    // Blocked storage: the dashboard's entry is tried next.
+  }
+  held ||= dashboardTokenFor(page.location.origin, page.local);
+  return held.startsWith(COOKIE_SESSION) ? held : cookieSession("new");
 }
 
 /** Set when this page's link ticket was not accepted. */
@@ -326,7 +339,12 @@ export function missingTokenMessage(): string {
  * (no ticket in the URL, or one that was used or has expired).
  */
 export async function signInFromLink(
-  page: LinkPage = { location: window.location, history: window.history, session: storage("sessionStorage") },
+  page: LinkPage = {
+    location: window.location,
+    history: window.history,
+    local: storage("localStorage"),
+    session: storage("sessionStorage"),
+  },
 ): Promise<string> {
   linkRefused = false;
   const ticket = new URLSearchParams(page.location.search).get("ticket");
@@ -335,7 +353,7 @@ export async function signInFromLink(
 
   let pageKey: unknown;
   try {
-    const res = await fetch("/api/session", withBearer(cookieSession("new"), {
+    const res = await fetch("/api/session", withBearer(heldSession(page), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ticket }),

@@ -83,7 +83,11 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
             token = extract_bearer(authorization)
             if token is None:
                 token = sessions.redeem_link_ticket(body.ticket or "")
-            session_id, page_key = sessions.open(token, replaces=session_cookie(request.headers))
+            session_id, page_key = sessions.open(
+                token,
+                replaces=session_cookie(request.headers),
+                page_key=request.headers[SESSION_HEADER],
+            )
         except SessionRefusedError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from None
         opened = SessionResponse(expires_in=int(SESSION_TTL_S), page_key=page_key)
@@ -91,7 +95,6 @@ def build_browser_session_router(sessions: BrowserSessions) -> APIRouter:
         response.set_cookie(
             cookie_name(request.headers),
             session_id,
-            max_age=int(SESSION_TTL_S),
             path="/",
             secure=_is_https(request),
             httponly=True,

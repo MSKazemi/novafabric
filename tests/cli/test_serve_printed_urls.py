@@ -249,3 +249,24 @@ def test_the_start_panel_says_how_to_get_another_link(
     monkeypatch.setenv("COLUMNS", "200")
     result = _serve(tmp_path)
     assert "nova serve --new-link" in result.output, result.output
+
+
+@pytest.mark.parametrize(
+    ("value", "trusted"), [(None, ""), ("", ""), ("127.0.0.1", "127.0.0.1")]
+)
+def test_proxy_headers_are_trusted_only_when_asked(
+    tmp_path: Path,
+    served: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    value: str | None,
+    trusted: str,
+) -> None:
+    """uvicorn's default trusts 127.0.0.1: any local process could claim https."""
+    if value is None:
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    else:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+    result = _serve(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert served["run"]["forwarded_allow_ips"] == trusted
+    assert served["run"]["proxy_headers"] is bool(trusted)

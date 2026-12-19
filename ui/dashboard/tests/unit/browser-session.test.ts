@@ -49,6 +49,17 @@ describe('signInFromUrl', () => {
     expect(header(calls[0], 'authorization')).toBeNull();
   });
 
+  it('sends the key of a session it already holds, and only of a cookie session', async () => {
+    for (const [held, sent] of [[HELD, 'page-key-1'], ['a-pasted-token', 'new'], ['', 'new']]) {
+      calls = [];
+      window.history.replaceState({}, '', '/dashboard?ticket=again');
+      answer(200);
+      await signInFromUrl(BASE, held);
+      expect(header(calls[0], 'x-nova-session')).toBe(sent);
+      expect(header(calls[0], 'authorization')).toBeNull();
+    }
+  });
+
   it('reports a used or expired ticket, still stripped', async () => {
     window.history.replaceState({}, '', '/dashboard?ticket=used');
     answer(401, { detail: 'used' });

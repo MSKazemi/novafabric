@@ -34,7 +34,7 @@ def _status(client: TestClient, bearer: str) -> int:
     import asyncio
 
     route = next(r for r in client.app.routes if getattr(r, "path", "") == "/api/runs/stream")
-    response = asyncio.run(route.endpoint(t=None, authorization=f"Bearer {bearer}"))
+    response = asyncio.run(route.endpoint(authorization=f"Bearer {bearer}"))
     return int(response.status_code)
 
 

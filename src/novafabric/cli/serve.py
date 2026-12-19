@@ -543,6 +543,9 @@ def serve_cmd(
 
     install_token_redaction()
 
+    # X-Forwarded-* is believed only from the proxies listed here. uvicorn's own
+    # default trusts 127.0.0.1, which every local process can connect from.
+    trusted_proxies = os.environ.get("FORWARDED_ALLOW_IPS", "").strip()
     try:
         uvicorn.run(
             app,
@@ -550,6 +553,8 @@ def serve_cmd(
             port=port,
             log_level="warning",
             access_log=False,
+            proxy_headers=bool(trusted_proxies),
+            forwarded_allow_ips=trusted_proxies,
             ssl_certfile=cert if tls.enabled else None,
             ssl_keyfile=key if tls.enabled else None,
         )

@@ -2209,8 +2209,8 @@ The API docs link carries no token: the Swagger UI and `/api/openapi.json` are p
 pages, while the routes they describe still need one.
 
 Click the link to open the dashboard in your browser. It works once, within 10
-minutes; the dashboard exchanges it for a session cookie that lasts 8 hours (a
-reload or a second tab keeps working). For another link, run `nova serve --new-link` (add
+minutes; the dashboard exchanges it for a session cookie, good for up to 8 hours
+or until the browser closes (a reload or a second tab keeps working). For another link, run `nova serve --new-link` (add
 `--topology` for the topology view) with the same `NOVAFABRIC_HOME`; or, later or in another
 browser, open `/dashboard` and paste the session token into the connect form. The token is
 written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600) — the start-up panel
@@ -2306,7 +2306,7 @@ unchanged.)
 **Security model:**
 - Localhost only by default (binds `127.0.0.1`)
 - Session token required on every `/api/*` request as an `Authorization: Bearer <token>`
-  header (since v0.111.0 `?token=` is refused outside the live-stream routes), or the
+  header (`?token=` is refused; live streams take a ticket), or the
   session cookie and page key the dashboard link is exchanged for
 - DNS-rebinding defence (`Host` header validated)
 - CORS restricted to `localhost` and `127.0.0.1` origins

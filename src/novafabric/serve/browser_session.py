@@ -38,6 +38,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from novafabric.serve import token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
+from novafabric.serve.body_limits import BodyLimitMiddleware
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
 from novafabric.serve.link_files import LINK_TICKET_TTL_S, take_link
 
@@ -45,6 +46,8 @@ from novafabric.serve.link_files import LINK_TICKET_TTL_S, take_link
 SESSION_HEADER: Final = "x-nova-session"
 #: The route that opens and ends a session; it reads the cookie itself.
 SESSION_PATH: Final = "/api/session"
+#: The session route is public, so its body (one ticket) is held small.
+SESSION_BODY_LIMIT: Final = 4096
 #: Absolute life of a session; it is not extended by use.
 SESSION_TTL_S: Final = 8 * 3600.0
 MAX_SESSIONS: Final = 256
@@ -160,12 +163,15 @@ class BrowserSessions:
 
     # ---------- sessions ----------
 
-    def open(self, token: str, *, replaces: str | None = None) -> tuple[str, str]:
+    def open(
+        self, token: str, *, replaces: str | None = None, page_key: str = ""
+    ) -> tuple[str, str]:
         """A new session standing for *token*: ``(cookie value, page key)``.
 
-        *replaces* names the session the browser already had, which ends. If it
-        stood for the same token its page key is kept, so that other tabs of that
-        browser stay signed in; a different token never learns it.
+        *replaces* names the session the browser already had. It ends only when
+        *page_key* is its key, so a replayed cookie cannot end it. If it also stood
+        for the same token the key is kept, so that other tabs of that browser stay
+        signed in.
 
         Raises:
             SessionRefusedError: neither the server token nor an active issued one.
@@ -181,10 +187,12 @@ class BrowserSessions:
         with self._lock:
             now = self.clock()
             self._sweep(now)
-            old = self._sessions.pop(_digest(replaces), None) if replaces else None
-            if old is not None and token_matches(token, old.token):
-                page_key = old.page_key
+            old = self._sessions.get(_digest(replaces)) if replaces else None
+            if old is not None and token_matches(page_key, old.page_key):
+                del self._sessions[_digest(str(replaces))]
             else:
+                old = None
+            if old is None or not token_matches(token, old.token):
                 page_key = secrets.token_urlsafe(32)
             mine = [k for k, s in self._sessions.items() if s.subject == subject]
             for key in mine[: max(0, len(mine) - MAX_SESSIONS_PER_SUBJECT + 1)]:
@@ -241,8 +249,12 @@ class SessionCookieMiddleware:
         self.sessions = sessions
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        # endswith: a root_path prefix must not let a cookie renew its own session.
-        if scope["type"] == "http" and not scope.get("path", "").rstrip("/").endswith(SESSION_PATH):
+        if scope["type"] == "http":
+            # endswith: a root_path prefix must not let a cookie renew its own session.
+            if scope.get("path", "").rstrip("/").endswith(SESSION_PATH):
+                bounded = BodyLimitMiddleware(self.app, limit=SESSION_BODY_LIMIT)
+                await bounded(scope, receive, send)
+                return
             headers = Headers(scope=scope)
             if headers.get("authorization") is None and from_own_page(headers):
                 session_id = session_cookie(headers)

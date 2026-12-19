@@ -177,8 +177,9 @@ _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 #: Browser security headers on every ``nova serve`` response (review frontend-dashboard-01,
 #: defence in depth). No plugins, no ``<base>`` hijack, no framing (click-jacking), no
-#: MIME sniffing, and no Referer: the dashboard token can travel in ``?token=``, so a
-#: Referer would hand it to any site the dashboard links to. The ``Content-Security-Policy``
+#: MIME sniffing, and no Referer: a link ticket is in the URL until the page removes it
+#: (and someone may still type a ``?token=`` link), and a Referer would hand it to any
+#: site the dashboard links to. The ``Content-Security-Policy``
 #: here is the base policy, sent as-is only with the Swagger UI page (``/api/docs``,
 #: which loads its script from a CDN); every other response gets the stricter policy
 #: from :mod:`novafabric.serve.csp`, which adds ``script-src`` with per-build hashes of
@@ -190,16 +191,11 @@ SECURITY_HEADERS: dict[str, str] = {
     "Referrer-Policy": "no-referrer",
 }
 
-#: Routes whose clients cannot send a header (``EventSource``), so ``?token=`` stays
-#: accepted there. Every other plain HTTP route refuses it (ADR-0228 phase 2, after the
-#: v0.110.0 ``Deprecation`` header): query tokens leak through history, logs and Referer
-#: (RFC 6750 §2.3, §5.3). WebSockets never reach the HTTP middleware that enforces this.
-QUERY_TOKEN_STREAM_ROUTES: frozenset[str] = frozenset({"/api/runs/stream", "/metrics/stream"})
 
 #: Body of the 401 a request gets when ``?token=`` was its only credential.
 QUERY_TOKEN_REFUSED = (
-    "?token= is not accepted on this route (since v0.111.0); send the token as "
-    "Authorization: Bearer <token>"
+    "?token= is not accepted; send the token as Authorization: Bearer <token>, or open "
+    "a live stream with a ticket from POST /api/stream-ticket"
 )
 
 
@@ -1348,8 +1344,8 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> str:
         # Bearer-first: when an Authorization header is present it is authoritative.
-        # ``t`` only ever arrives on QUERY_TOKEN_STREAM_ROUTES: refuse_query_token
-        # strips ?token= from every other plain HTTP request before routing.
+        # ``t`` never arrives over HTTP: refuse_query_token strips ?token= from every
+        # request before routing.
         candidate = extract_bearer(authorization) or t
         if not candidate:
             raise HTTPException(
@@ -1458,9 +1454,9 @@ def create_app(
         install_http_metrics_middleware(app, _http_metrics)
 
     # Phase 2 of retiring ``?token=`` on plain HTTP routes (ADR-0228; phase 1, the
-    # ``Deprecation`` header, shipped in v0.110.0): outside the SSE stream routes the
-    # ``token`` parameter is removed before routing, so no dependency can authenticate
-    # with it. A request refused only for that reason gets a 401 that says so (RFC 6750
+    # ``Deprecation`` header, shipped in v0.110.0): the ``token`` parameter is removed
+    # before routing, the event-stream routes included, so no dependency can
+    # authenticate with it. A request refused only for that reason gets a 401 that says so (RFC 6750
     # §3 ``invalid_request``) and is counted (``nova_query_token_requests_total``), or
     # logged at most once per interval without prometheus-client. Page loads such as
     # ``/dashboard?token=`` are unaffected: the SPA only removes the token there.
@@ -1470,8 +1466,6 @@ def create_app(
 
     @app.middleware("http")
     async def refuse_query_token(request: Request, call_next):  # type: ignore[no-untyped-def]
-        if request.scope.get("path") in QUERY_TOKEN_STREAM_ROUTES:
-            return await call_next(request)
         stripped, found = strip_query_token(request.scope.get("query_string", b""))
         if not found or _routes_to_a_mount(request):
             # A static page (``/dashboard?token=``) never authenticates, and its
@@ -2267,7 +2261,6 @@ def create_app(
 
     @app.get("/api/runs/stream")
     async def stream_runs(
-        t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
         ticket: str | None = Query(default=None),
     ) -> StreamingResponse:
@@ -2279,13 +2272,13 @@ def create_app(
         The token is validated inline (SSE cannot use streaming + Depends easily).
 
         ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
-        in the URL; ``?token=`` is deprecated. The stream ends when the issued
+        in the URL; ``?token=`` is refused. The stream ends when the issued
         token behind it is revoked.
         """
         # The same check as every other route, issued (ADR-0252) tokens included:
         # comparing against the session token alone 401'd them (review serve-14).
         try:
-            credential = _open_stream("/api/runs/stream", ticket, t, authorization)
+            credential = _open_stream("/api/runs/stream", ticket, authorization)
         except HTTPException:
             return StreamingResponse(
                 iter([]),
@@ -2974,34 +2967,30 @@ def create_app(
     app.include_router(build_browser_session_router(sessions))
 
     def _open_stream(
-        path: str, ticket: str | None, t: str | None, authorization: str | None
+        path: str, ticket: str | None, authorization: str | None
     ) -> StreamCredential:
-        """A stream's credential: the token (header or query), or else a ticket."""
+        """A stream's credential: the token in the header, or else a ticket."""
         bearer = extract_bearer(authorization)
-        if bearer is None and not t and isinstance(ticket, str):
+        if bearer is None and isinstance(ticket, str):
             try:
                 return _stream_auth.redeem_ticket(ticket, path)
             except StreamRefusedError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
                 ) from None
-        verify_token(t, authorization)
+        verify_token(None, authorization)
         try:
-            credential = _stream_auth.credential_for(bearer or t or "")
+            return _stream_auth.credential_for(bearer or "")
         except StreamRefusedError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
             ) from None
-        if bearer is None:
-            _stream_auth.warn_query_token(path)
-        return credential
 
     def _metrics_credential(
         ticket: str | None = Query(default=None),
-        t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
     ) -> StreamCredential:
-        return _open_stream("/metrics/stream", ticket, t, authorization)
+        return _open_stream("/metrics/stream", ticket, authorization)
 
     # Single-use download tickets: a browser download is a navigation and cannot
     # send a header, so the dashboard mints a ticket (header-authenticated) and
@@ -10565,7 +10554,7 @@ def create_app(
             try:
                 _stream_auth.open(
                     "/topology/stream",
-                    token=websocket.query_params.get("token"),
+                    token=extract_bearer(websocket.headers.get("authorization")),
                     ticket=websocket.query_params.get("ticket"),
                 )
             except StreamRefusedError:

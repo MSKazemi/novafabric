@@ -7,7 +7,7 @@
  * origin's storage. A link that carries the token itself (`?token=`) is not
  * signed in with: the token is only removed from the address bar.
  */
-import { cookieSession, withBearer } from './bearer';
+import { cookieSession, isCookieSession, withBearer } from './bearer';
 
 /** What the address bar held, and what became of it. */
 export type LinkSignIn =
@@ -52,9 +52,9 @@ function takeCredentials(): { ticket: string | null; hadToken: boolean } {
 }
 
 /** The page key of the session the ticket opened, or `null`. */
-async function openSession(base: string, ticket: string): Promise<string | null> {
+async function openSession(base: string, ticket: string, held: string): Promise<string | null> {
   try {
-    const res = await fetch(`${base}/api/session`, withBearer(OPENING, {
+    const res = await fetch(`${base}/api/session`, withBearer(held, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ ticket }),
@@ -67,11 +67,15 @@ async function openSession(base: string, ticket: string): Promise<string | null>
   }
 }
 
-export async function signInFromUrl(base: string): Promise<LinkSignIn> {
+/**
+ * `held` is this origin's stored connection. A cookie session's key is sent along,
+ * so that the server replaces that session and other tabs stay signed in.
+ */
+export async function signInFromUrl(base: string, held = ''): Promise<LinkSignIn> {
   if (typeof window === 'undefined') return { kind: 'none' };
   const { ticket, hadToken } = takeCredentials();
   if (!ticket) return hadToken ? { kind: 'token-link' } : { kind: 'none' };
-  const pageKey = await openSession(base, ticket);
+  const pageKey = await openSession(base, ticket, isCookieSession(held) ? held : OPENING);
   return pageKey ? { kind: 'connected', token: cookieSession(pageKey) } : { kind: 'refused' };
 }
 

@@ -58,9 +58,12 @@ class Built:
         assert res.status_code == 200, res.text
         return client, page_headers(res)
 
-    def exchange(self, client: TestClient) -> Any:
+    def exchange(self, client: TestClient, held: dict[str, str] | None = None) -> Any:
+        """*held* is what the page already stores for a session it has."""
         return client.post(
-            "/api/session", json={"ticket": self.sessions.mint_link_ticket()}, headers=OPENING
+            "/api/session",
+            json={"ticket": self.sessions.mint_link_ticket()},
+            headers=held or OPENING,
         )
 
 
@@ -70,11 +73,15 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Built]:
     monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(tmp_path / "audit.jsonl"))
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit-log.jsonl"))
     (tmp_path / "capsules").mkdir()
+    for page in ("dashboard", "topology"):
+        (tmp_path / "static" / page).mkdir(parents=True)
+        (tmp_path / "static" / page / "index.html").write_text(f"<p>{page} page</p>")
     sessions = BrowserSessions(TOKEN, link_dir=tmp_path / "links")
     app = create_app(
         token=TOKEN,
         capsule_dir=tmp_path / "capsules",
         db_path=tmp_path / "r.db",
+        static_dir=tmp_path / "static",
         browser_sessions=sessions,
     )
     yield Built(app, sessions)
@@ -100,7 +107,7 @@ def test_the_link_ticket_is_exchanged_for_a_strict_httponly_cookie(built: Built)
     cookie = res.headers["set-cookie"]
     assert cookie.startswith(f"{COOKIE}=")
     attributes = {part.strip().lower() for part in cookie.split(";")[1:]}
-    assert {"httponly", "samesite=strict", "path=/", f"max-age={int(SESSION_TTL_S)}"} <= attributes
+    assert {"httponly", "samesite=strict", "path=/"} <= attributes
     assert "secure" not in attributes, "a Secure cookie is dropped over plain http"
     assert body["page_key"] not in cookie, "the cookie alone must not be enough"
     assert res.headers["cache-control"] == "private, no-store"
@@ -222,7 +229,7 @@ def test_the_key_of_another_session_is_refused(built: Built) -> None:
 def test_signing_in_again_keeps_the_page_key_of_other_tabs(built: Built) -> None:
     client, page = built.signed_in()
     first_cookie = client.cookies[COOKIE]
-    again = built.exchange(client)
+    again = built.exchange(client, page)
     assert page_headers(again) == page
     assert client.cookies[COOKIE] != first_cookie
     assert client.get("/api/stats", headers=page).status_code == 200
@@ -352,6 +359,38 @@ def test_the_number_of_sessions_is_bounded() -> None:
     opened = [sessions.open(TOKEN) for _ in range(4)]
     assert sessions.token_for(*opened[0]) is None
     assert [sessions.token_for(*pair) for pair in opened[1:]] == [TOKEN] * 3
+
+
+# ---------- a token in a URL signs in nowhere ----------
+
+
+def test_the_server_token_in_the_query_of_an_api_route_is_401(built: Built) -> None:
+    assert built.client().get(f"/api/stats?token={TOKEN}").status_code == 401
+
+
+@pytest.mark.parametrize("page", ["/dashboard", "/dashboard/", "/topology/"])
+def test_a_page_link_with_the_token_does_not_sign_in(built: Built, page: str) -> None:
+    client = built.client()
+    res = client.get(f"{page}?token={TOKEN}")
+    assert res.status_code == 200 and "page</p>" in res.text, "the page itself is served"
+    assert "set-cookie" not in res.headers
+    assert not client.cookies
+    assert client.get("/api/stats").status_code == 401
+
+
+def test_the_cookie_ends_with_the_browser_session(built: Built) -> None:
+    cookie = built.exchange(built.client()).headers["set-cookie"].lower()
+    assert "max-age" not in cookie and "expires=" not in cookie
+
+
+def test_a_replayed_cookie_cannot_end_the_session_by_signing_in(built: Built) -> None:
+    client, page = built.signed_in()
+    attacker = built.client()
+    attacker.cookies.set(COOKIE, client.cookies[COOKIE])
+    opened = built.exchange(attacker)
+    assert opened.status_code == 200
+    assert page_headers(opened) != page
+    assert client.get("/api/stats", headers=page).status_code == 200
 
 
 # ---------- streams ----------
