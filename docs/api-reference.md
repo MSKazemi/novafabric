@@ -301,6 +301,15 @@ they answer **400** and change nothing:
 `/api/runs/{run_id}/replay/{dry-run,exact,forensic,semantic}` routes. The flag is a guard
 against an accidental click, not an authorization step: the scope check
 runs first.
+`rebuild-metadata-db`, `reindex-runs` and `ratchet/rotate` accept only the JSON boolean `true`:
+a string such as `"false"` is answered **400**, as a missing flag is.
+
+### Body field types (works today)
+
+Routes that take a plain JSON object answer **422**, naming the field, when a value they read has
+another JSON type: text for a boolean (`"false"`), a string for a list, a number for text. An
+absent or `null` optional field and a key the route does not read are accepted. A path field that
+is checked against the allowed roots keeps its **400**.
 
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
