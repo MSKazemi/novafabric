@@ -7872,8 +7872,17 @@ a FAIL: the command names those metrics and exits `1`. So is a metric whose `pas
 disagrees with `value >= threshold`, reported as an inconsistent metric, and one whose
 required `threshold` is not a finite number, reported as an unverifiable metric. The
 `--output` file keeps the
-suite's own record unchanged. An `--output` path that cannot be written (missing directory,
+suite's own record unchanged, except for a broken seal (below). An `--output` path that cannot be written (missing directory,
 a directory, no permission) is named on stderr and exits `1`, whatever the verdict.
+
+**Sealed capsules (works today).** When the capsule has a seal that does not verify (for
+example a sealed file was edited after sealing), the run is a FAIL whatever the metrics say:
+the command names the reason, exits `1`, and the `--output` file has `passed: false` with the
+same message in `notes`. An unsealed capsule is evaluated as before. The check is the one
+`nova verify` applies with your `novaseal.yaml` profile, so a pinned signer CA applies; without
+one it does not establish who signed. It does not fail a capsule for files the seal does not
+name (`nova verify --strict` does).
+`POST /api/eval/run` applies the same rule and lists the reason in `findings`.
 
 ### nova eval cost \<document\>
 
