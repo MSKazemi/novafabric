@@ -79,6 +79,7 @@ from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_host
 from novafabric.serve.anonymous import OpenAPIGuard, may_read
 from novafabric.serve.auth import (
     extract_bearer,
+    is_localhost_host,
     oidc_configured,
     token_fingerprint,
     token_matches,
@@ -205,6 +206,9 @@ SECURITY_HEADERS: dict[str, str] = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
+
+#: One year, this host name only (no ``includeSubDomains``).
+HSTS_VALUE = "max-age=31536000"
 
 
 #: Body of the 401 a request gets when ``?token=`` was its only credential.
@@ -1375,6 +1379,10 @@ def create_app(
         response.headers.setdefault("Content-Security-Policy", policy)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
+        # Over TLS (here or at a trusted proxy) only. Never for a loopback name: a
+        # browser applies it to the name on every port, plain HTTP services included.
+        if request.url.scheme == "https" and not is_localhost_host(request.headers.get("host")):
+            response.headers.setdefault("Strict-Transport-Security", HSTS_VALUE)
         return response
 
     @app.middleware("http")

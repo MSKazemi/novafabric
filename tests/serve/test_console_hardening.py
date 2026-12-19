@@ -89,3 +89,29 @@ def test_openapi_needs_a_credential_on_a_shared_server(
 def test_openapi_stays_open_on_a_local_server(tmp_path: Path) -> None:
     client = _client(tmp_path, loopback_bind=True)
     assert client.get("/api/openapi.json", headers=HOST).status_code == 200
+
+
+# ---------- Strict-Transport-Security ----------
+
+
+@pytest.mark.parametrize(
+    ("url", "sent"),
+    [
+        ("https://nova.example.org:4321", True),
+        ("https://127.0.0.1:4321", False),
+        ("https://localhost", False),
+        ("https://[::1]:4321", False),
+        ("http://nova.example.org:4321", False),
+    ],
+)
+def test_hsts_only_over_tls_to_a_name_that_is_not_loopback(
+    tmp_path: Path, url: str, sent: bool
+) -> None:
+    client = _client(tmp_path, allowed_hosts=["nova.example.org"])
+    client.base_url = url  # type: ignore[assignment]
+    host = url.split("://", 1)[1]
+    for path in ("/api/health", "/no/such/page"):
+        response = client.get(path, headers={"host": host})
+        assert response.status_code in (200, 404)
+        expected = "max-age=31536000" if sent else None
+        assert response.headers.get("strict-transport-security") == expected

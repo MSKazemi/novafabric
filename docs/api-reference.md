@@ -1211,7 +1211,12 @@ open. `/api/openapi.json` is open only on a local server; on a shared one (a non
 curl -H "Authorization: Bearer $TOKEN" https://nova.example.org:4321/api/openapi.json
 ```
 
-The routes the document describes always need a token. The OpenAPI
+The routes the document describes always need a token.
+
+**works today.** Over TLS (`--tls-cert`, or a trusted proxy that reports `https`), every response
+to a host name that is not loopback carries `Strict-Transport-Security: max-age=31536000`. A
+browser then uses only HTTPS for that host name, on every port, for a year, so do not serve plain
+HTTP on the same name. The OpenAPI
 document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 `include_in_schema=False`), the documentation pages themselves, and the WebSocket routes.
 
