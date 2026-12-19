@@ -197,7 +197,7 @@ def verify_cmd(
 
     With ``--backend sigstore``, verifies the Sigstore bundle stored under
     ``<home>/sigstore/<capsule_id>.bundle.json``. If no Sigstore trust root can be
-    fetched or read from the cache, it prints NOT CHECKED and exits 2.
+    fetched or read from the cache, it prints NOT CHECKED and exits 3.
 
     Also reports the signer's trust level (ADR-0301): SELF-ASSERTED (the holder of
     the key signed; no anchor you trust vouches for it), LOCAL CA PINNED (chains to a
@@ -1175,7 +1175,7 @@ def _verify_sigstore(
             style="yellow",
             markup=False,
         )
-        raise typer.Exit(code=2) from exc
+        raise typer.Exit(code=3) from exc
 
     console.print(f"\n[bold]Sigstore verification:[/bold] {dir_name}")
     if result.trust_root_cached:

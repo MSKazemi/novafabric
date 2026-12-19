@@ -11,7 +11,7 @@ section: Changed
   **409** until it ends), and after 60 seconds the answer is **504** (the signing may still complete;
   its bundle is then stored, so check the capsule's seal status before retrying). A server without
   the `sigstore` extra answers **501** instead of 500.
-- **`nova verify --backend sigstore` now exits 2, not 1, when the trust root is unavailable.**
+- **`nova verify --backend sigstore` now exits 3, not 1, when the trust root is unavailable.**
   It prints `NOT CHECKED`: the signature was not judged, so it is no longer reported as
   invalid (a bad signature still exits 1). When the fetch fails but an earlier run cached a
   root, the command uses it and says so.

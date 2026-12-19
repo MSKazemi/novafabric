@@ -7,7 +7,7 @@ is in flight, so a retry cannot add a second public log entry.
 ``POST /api/seal/sigstore/verify`` uses the cached trust root when there is one and runs
 off the event loop with a time limit. With none it fetches one, once for all who wait,
 and not at all on an air-gapped server. Without a trust root a signature is not judged:
-that is a 503, and exit 2 from ``nova verify``, never "invalid".
+that is a 503, and exit 3 from ``nova verify``, never "invalid".
 
 Every Sigstore entry point and ``webbrowser.open`` is a fake here, and outbound
 connections are blocked: nothing contacts Sigstore or creates a Rekor entry.
@@ -573,12 +573,12 @@ def _nova_verify(tmp_path: Path) -> Any:
     )
 
 
-def test_nova_verify_without_a_trust_root_is_not_checked_and_exits_2(
+def test_nova_verify_without_a_trust_root_is_not_checked_and_exits_3(
     fake: _Sigstore, signed: Path, tmp_path: Path
 ) -> None:
     fake.fetch_error = OSError("network is unreachable")
     result = _nova_verify(tmp_path)
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 3, result.output
     assert "NOT CHECKED" in result.output
     assert "not judged" in result.output
     assert "valid=False" not in result.output
