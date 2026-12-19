@@ -16,6 +16,7 @@ from rich.markup import escape
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.cli._sealed_output import refuse_sealed_output
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
     EvidenceBundleBuilder,
@@ -831,6 +832,7 @@ def export_aibom_cmd(
     from novafabric.compliance.export.aibom import AIBOMExporter
 
     out_path = output if output is not None else capsule_dir / "aibom.json"
+    refuse_sealed_output(out_path)
 
     exporter = AIBOMExporter()
     try:
@@ -895,6 +897,7 @@ def export_hipaa_proof_cmd(
     from novafabric.compliance.export.hipaa_safe_harbor import HIPAASafeHarborExporter
 
     out_path = output if output is not None else capsule_dir / "hipaa-proof.json"
+    refuse_sealed_output(out_path)
 
     exporter = HIPAASafeHarborExporter()
     try:

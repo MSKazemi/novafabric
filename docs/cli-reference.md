@@ -4659,6 +4659,8 @@ instance — are listed as `not covered by the seal` but never fail the capsule.
 derived artifact next to a capsule is normal; failing on it would make the check unusable.
 `nova verify --strict` and the commands that sign an attestation over a capsule do refuse such
 a file. If a capsule still has to be attested, write exports outside it (`--output`).
+An output option (`--output`, `-o`, `--out`, `--report`, …) that names a file the seal covers is
+refused on every command: exit `2`, nothing written (works today).
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or

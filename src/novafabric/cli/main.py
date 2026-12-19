@@ -12,6 +12,7 @@ from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.buildinfo import detect_build
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
+from novafabric.cli._sealed_output import guard_output_options
 from novafabric.cli.a2a_card import app as a2a_card_app
 from novafabric.cli.a2a_objects import app as a2a_objects_app
 from novafabric.cli.aibom import aibom_app
@@ -212,7 +213,15 @@ class _NovaGroup(TyperGroup):
     :data:`EXIT_CAPSULE_FILE_UNUSABLE`, never a traceback and never exit 0.
     A YAML file over the loader's limits
     (:class:`~novafabric._bounded_yaml.YamlLimitError`) ends the same way.
+
+    Every output option of every sub-command also refuses a file a capsule's seal
+    covers (:mod:`novafabric.cli._sealed_output`).
     """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # The sub-commands are built before this group, so this reaches all of them.
+        guard_output_options(self)
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
         # Lazy: the gate imports the seal verifier, which `nova --help` does not need.
