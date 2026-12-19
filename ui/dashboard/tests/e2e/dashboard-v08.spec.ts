@@ -37,8 +37,8 @@ test('dashboard: ConnectPanel is shown when not connected', async ({ page }) => 
 
 test('dashboard: ConnectPanel shows nova serve connection form', async ({ page }) => {
   await openConnectScreen(page);
-  // The URL field defaults to `nova serve`'s default address (port 4321).
-  await expect(serverUrl(page)).toHaveValue('http://127.0.0.1:4321');
+  // A served build defaults the URL field to the address the page came from.
+  await expect(serverUrl(page)).toHaveValue(new URL(page.url()).origin);
   await expect(sessionToken(page)).toBeVisible();
   await expect(sessionToken(page)).toHaveAttribute('type', 'password');
   await expect(connectButton(page)).toBeVisible();
