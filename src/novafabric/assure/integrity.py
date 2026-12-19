@@ -1,12 +1,16 @@
-"""ADR-0336 D3: do a sealed capsule's evidence digests still match its files?
+"""ADR-0336 D3: does a sealed capsule's seal verify, and do its files still match?
 
-The same ADR-0251 binding comparison ``nova verify`` runs, and nothing else: the
-signature, the signer and the transparency log are **not** checked, so no result
-here says a seal verifies.
+The same verification ``nova verify`` runs, with the anchors ``novaseal.yaml``
+configures. No signer is required here, so a seal that verifies may be anyone's:
+the report carries the signer trust level beside the integrity state.
 """
 
 from __future__ import annotations
 
+import os
+import stat
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from novafabric._oneline import PATH_LIMIT, one_line
@@ -16,22 +20,109 @@ from novafabric.assure.models import FAILING_INTEGRITY, IntegrityState
 _MAX_REASONS = 10
 
 
-def check_integrity(capsule_dir: Path) -> tuple[IntegrityState, list[str]]:
-    """``(state, one line per difference)`` for *capsule_dir*. Never raises."""
+@dataclass(frozen=True)
+class IntegrityResult:
+    state: IntegrityState
+    reasons: list[str] = field(default_factory=list)
+    signer_trust: str = "not_checked"
+    #: Files in the capsule that a verifying seal does not cover (added after sealing).
+    not_covered: list[str] = field(default_factory=list)
+
+
+def _bounded(names: list[str]) -> list[str]:
+    """Sorted, one-line names, at most ``_MAX_REASONS`` of them and a count of the rest."""
+    lines = [one_line(n, PATH_LIMIT) for n in sorted(names)]
+    if len(lines) > _MAX_REASONS:
+        lines[_MAX_REASONS:] = [f"and {len(lines) - _MAX_REASONS} more"]
+    return lines
+
+
+def _failed(state: IntegrityState, reasons: list[str]) -> IntegrityResult:
+    assert state in FAILING_INTEGRITY
+    lines = [one_line(r, PATH_LIMIT) for r in reasons]
+    if len(lines) > _MAX_REASONS:
+        lines[_MAX_REASONS:] = [f"and {len(lines) - _MAX_REASONS} more"]
+    return IntegrityResult(state, lines)
+
+
+def _is_directory(path: Path) -> bool:
     try:
-        from novafabric.trust.novaseal.capsule_verify import capsule_digest_binding
+        return stat.S_ISDIR(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def check_integrity(capsule_dir: Path) -> IntegrityResult:
+    """The integrity of *capsule_dir*. Never raises."""
+    try:
+        return _check(capsule_dir)
+    except Exception as exc:  # noqa: BLE001 — a check that cannot run is not a pass
+        return _failed("unverifiable", [f"the seal check did not run ({type(exc).__name__})"])
+
+
+def _check(capsule_dir: Path) -> IntegrityResult:
+    from novafabric.trust.novaseal.capsule_verify import (
+        capsule_digest_binding,
+        verify_capsule,
+    )
+    from novafabric.trust.novaseal.config import load_signing_profile
+
+    if not _is_directory(capsule_dir / ".seal"):
+        # Absent, or something that is not a seal directory (never followed).
+        unread = capsule_digest_binding(capsule_dir)
+        if unread is None:
+            return IntegrityResult("unsealed")
+        return _failed("unverifiable", unread.failure_reasons())
+
+    report = verify_capsule(capsule_dir, load_signing_profile())
+    binding = report.binding
+    compared = binding.manifest_present or binding.digests_present
+    if not binding.ok:
+        return _failed(
+            "digest_mismatch" if compared else "unverifiable", binding.failure_reasons()
+        )
+    if not report.valid:
+        return _failed("seal_invalid" if compared else "unverifiable", report.all_errors())
+    if not binding.digests_present:
+        return _failed(
+            "unbound_evidence",
+            ["the seal was made without evidence digests, so it covers none of the files"],
+        )
+    from novafabric.trust.novaseal.capsule_verify import files_not_covered
+
+    return IntegrityResult(
+        "digests_match",
+        signer_trust=report.result.identity_trust,
+        not_covered=_bounded(list(files_not_covered(binding))),
+    )
+
+
+def uncovered_evidence(capsule_dir: Path) -> Callable[[Path, str], bool]:
+    """``f(capsule_dir, name)``: True when the capsule's seal does not cover *name*.
+
+    Nothing is uncovered in an unsealed capsule. A readable seal made before
+    per-file digests covers only ``capsule.yaml``; a broken seal covers nothing.
+    Never raises: a comparison that cannot run covers nothing.
+    """
+    try:
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            capsule_digest_binding,
+            files_not_covered,
+            seal_is_broken,
+        )
 
         binding = capsule_digest_binding(capsule_dir)
-    except Exception as exc:  # noqa: BLE001 — a check that cannot run is not a match
-        return "unverifiable", [f"the digest check did not run ({type(exc).__name__})"]
-    if binding is None:
-        return "unsealed", []
-    if binding.ok:
-        return ("digests_match" if binding.digests_present else "no_digests"), []
-    reasons = [one_line(r, PATH_LIMIT) for r in binding.failure_reasons()]
-    if len(reasons) > _MAX_REASONS:
-        reasons[_MAX_REASONS:] = [f"and {len(reasons) - _MAX_REASONS} more"]
-    compared = binding.manifest_present or binding.digests_present
-    state: IntegrityState = "digest_mismatch" if compared else "unverifiable"
-    assert state in FAILING_INTEGRITY
-    return state, reasons
+        excluded = None if binding is None else files_not_covered(binding)
+        names_files = binding is not None and binding.digests_present
+        broken = binding is not None and seal_is_broken(binding)
+    except Exception:  # noqa: BLE001 — a check that cannot run is not a match
+        excluded, names_files, broken = frozenset(), False, True
+
+    def _uncovered(root: Path, name: str) -> bool:
+        if excluded is None or (name == "capsule.yaml" and not broken):
+            return False
+        if not names_files:
+            return os.path.lexists(root / name)
+        return name in excluded
+
+    return _uncovered

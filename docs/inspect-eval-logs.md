@@ -46,7 +46,8 @@ The preserved archive holds full prompts and responses, and the capsule's redact
 cover it. The import is refused if the secret scanner matches anything in it. A pattern scanner
 does not find personal or confidential data: review what you import.
 
-Import **before** sealing: a sealed capsule is refused. An Evidence Bundle built from the capsule
+Import **before** sealing: a sealed capsule is refused. So is a capsule that holds a symlink; nothing is
+written. An Evidence Bundle built from the capsule
 afterwards signs the ledger and the preserved archive with every other capsule file.
 
 ## Export

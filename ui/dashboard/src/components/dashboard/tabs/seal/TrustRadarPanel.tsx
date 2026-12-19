@@ -77,6 +77,15 @@ export default function TrustRadarPanel({ runIds }: { runIds: string[] }) {
             </span>
           </div>
 
+          {(result.not_covered_by_seal?.length ?? 0) > 0 && (
+            <p data-testid="radar-not-covered" className="text-[10px] text-[var(--color-status-pending)] break-all">
+              Not covered by the seal ({result.not_covered_by_seal!.length}): {result.not_covered_by_seal!.slice(0, 10).join(', ')}
+            </p>
+          )}
+          {result.seal_coverage && (
+            <p className="text-[10px] text-[var(--color-status-pending)]">{result.seal_coverage}</p>
+          )}
+
           <div className="flex flex-wrap items-start gap-8">
             {/* Give the glyph real room — its perimeter labels need the margin,
                 and a trust verdict deserves to be readable at a glance. */}

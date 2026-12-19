@@ -50,7 +50,12 @@ from pydantic import BaseModel, Field
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
 
-from ._seal_guard import seal_for_log_claims
+from ._seal_guard import (
+    CapsuleSealInvalidError,
+    report_view,
+    seal_for_log_claims,
+    unverifiable_before_file_digests,
+)
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -248,6 +253,7 @@ def _purpose_entry(
     *,
     has_events: bool,
     capsule_ref: EvidenceSourceRef | None,
+    not_read: str,
 ) -> CompletenessSummaryEntry:
     """An Art. 12(2)(a)-(c) row: the events exist; their relevance is not checked."""
     if has_events and capsule_ref is not None:
@@ -261,9 +267,26 @@ def _purpose_entry(
         )
     return _entry(
         field_name,
-        f"no automatically-recorded event streams found to serve {purpose}",
+        f"no automatically-recorded event streams found to serve {purpose}{not_read}",
         complete=False, source=EvidenceSource.unverifiable,
     )
+
+
+#: Said on a row whose file was added after sealing.
+_ADDED_NOT_READ = "; a file added after sealing is not covered by the seal and was not read"
+
+
+#: Rows read from the event-stream files; ``period_of_use`` comes from ``capsule.yaml``.
+_ROWS_FROM_STREAM_FILES = frozenset({
+    "automatic_event_recording",
+    "traceability",
+    "input_output_records",
+    "risk_situation_events",
+    "post_market_monitoring_events",
+    "deployer_monitoring_events",
+    "authority_log_access",
+    "rbi_matched_input_data",
+})
 
 
 def build_art12_report(
@@ -300,7 +323,8 @@ def build_art12_report(
             verification (edited after sealing, or a damaged or substituted seal).
             Refused rather than rendered from bytes the seal contradicts. A capsule
             that was never sealed, or whose valid seal does not bind the evidence
-            streams, is still reported, as not tamper-evident.
+            streams, is still reported, as not tamper-evident. A file added after
+            sealing is not read, and a row it would have served says so.
     """
     capsule_text = read_required_capsule_member(
         capsule_dir / "capsule.yaml", operation="compliance export"
@@ -312,18 +336,65 @@ def build_art12_report(
     # evidence of tampering, so no report is built from the edited bytes.
     seal_state = seal_for_log_claims(capsule_dir)
 
+    # Read what the seal covers, as the other regulatory reports do.
+    with report_view(capsule_dir) as (view, seal):
+        if seal.broken:  # it stopped verifying since the check above
+            raise CapsuleSealInvalidError(capsule_dir, seal.reason or "seal_failed")
+        return _render_art12(
+            capsule_dir,
+            view,
+            manifest,
+            seal_state,
+            deployment_id=deployment_id,
+            retention_days=retention_days,
+            log_instructions_ref=log_instructions_ref,
+            remote_biometric_identification=remote_biometric_identification,
+        )
+
+
+def _render_art12(
+    capsule_dir: Path,
+    view: Path,
+    manifest: dict[str, Any],
+    seal_state: str,
+    *,
+    deployment_id: str,
+    retention_days: int | None,
+    log_instructions_ref: str | None,
+    remote_biometric_identification: bool,
+) -> Art12ConformanceReport:
+    """The report rows: files are read from *view*, the capsule without added files."""
     generated_at = _now()
-    capsule_ref = build_capsule_ref(capsule_dir, generated_at)
+    capsule_ref = build_capsule_ref(view, generated_at)
 
     def _has_stream(*names: str) -> bool:
         # A regular file in the capsule, never through a link (novafabric._capsule_fs).
-        return any(is_capsule_regular_file(capsule_dir, n) for n in names)
+        return any(is_capsule_regular_file(view, n) for n in names)
+
+    def _ref(key: str) -> str:
+        ref = manifest.get(key)
+        return ref if isinstance(ref, str) else ""
 
     def _ref_names_a_stream(key: str) -> bool:
         # Capture writes trace_ref / model_calls_ref whether or not the stream was
         # written, so the key alone is not evidence: the file it names must be there.
-        ref = manifest.get(key)
-        return isinstance(ref, str) and bool(ref) and _has_stream(ref)
+        return bool(_ref(key)) and _has_stream(_ref(key))
+
+    def _not_read(*names: str) -> str:
+        """The note for a row one of whose files is in the capsule but not in *view*."""
+        left_out = any(
+            n and is_capsule_regular_file(capsule_dir, n) and not _has_stream(n)
+            for n in names
+        )
+        return _ADDED_NOT_READ if left_out else ""
+
+    events_not_read = _not_read("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
+    io_not_read = _not_read("model-calls.jsonl", _ref("model_calls_ref"))
+    trace_not_read = _not_read("trace.jsonl", _ref("trace_ref"))
+    # seal_for_log_claims asks only for the files a reference digests; a trace added
+    # after sealing leaves the logs as unbound as any other added stream.
+    if seal_state == "bound" and (events_not_read or io_not_read or trace_not_read):
+        seal_state = "unbound"
 
     entries: list[CompletenessSummaryEntry] = []
 
@@ -343,7 +414,7 @@ def build_art12_report(
     else:
         entries.append(_entry(
             "automatic_event_recording",
-            "no automatically-recorded event streams found in the capsule",
+            f"no automatically-recorded event streams found in the capsule{events_not_read}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 
@@ -363,7 +434,8 @@ def build_art12_report(
     entries.append(_entry(
         "traceability",
         "capsule carries an execution trace enabling traceability"
-        if has_trace else "no execution trace found for traceability",
+        if has_trace
+        else f"no execution trace found for traceability{trace_not_read}",
         complete=has_trace,
         source=_cv_or_unv(has_trace, capsule_ref),
         ref=capsule_ref,
@@ -375,7 +447,7 @@ def build_art12_report(
         "input_output_records",
         "capsule carries a model-call stream file; it may be empty and its content is not "
         "checked here"
-        if has_io else "no input/output records found",
+        if has_io else f"no input/output records found{io_not_read}",
         complete=has_io,
         source=_cv_or_unv(has_io, capsule_ref),
         ref=capsule_ref,
@@ -437,17 +509,17 @@ def build_art12_report(
     entries.append(_purpose_entry(
         "risk_situation_events",
         "identifying risk situations (Art. 79(1)) and substantial modifications",
-        has_events=has_events, capsule_ref=capsule_ref,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
     ))
     entries.append(_purpose_entry(
         "post_market_monitoring_events",
         "post-market monitoring (Art. 72)",
-        has_events=has_events, capsule_ref=capsule_ref,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
     ))
     entries.append(_purpose_entry(
         "deployer_monitoring_events",
         "monitoring the system's operation (Art. 26(5))",
-        has_events=has_events, capsule_ref=capsule_ref,
+        has_events=has_events, capsule_ref=capsule_ref, not_read=events_not_read,
     ))
 
     # Art. 13(3)(f) — the instructions for use; an operator document.
@@ -496,7 +568,7 @@ def build_art12_report(
         entries.append(_entry(
             "authority_log_access",
             "no automatically-recorded event streams found that could be given to an "
-            "authority",
+            f"authority{events_not_read}",
             complete=False, source=EvidenceSource.unverifiable,
         ))
 
@@ -519,7 +591,7 @@ def build_art12_report(
         else:
             entries.append(_entry(
                 "rbi_matched_input_data",
-                "no input records found, and matches are not marked",
+                f"no input records found, and matches are not marked{io_not_read}",
                 complete=False, source=EvidenceSource.unverifiable,
             ))
         entries.append(_entry(
@@ -528,6 +600,8 @@ def build_art12_report(
             "the system must log it",
             complete=False, source=EvidenceSource.unverifiable,
         ))
+
+    entries = unverifiable_before_file_digests(entries, capsule_dir, _ROWS_FROM_STREAM_FILES)
 
     requirements = [
         Art12Requirement(

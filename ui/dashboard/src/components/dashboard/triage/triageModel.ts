@@ -290,7 +290,9 @@ export function incidentTriage(inc: IncidentView, nowMs: number = Date.now()): T
     name: 'nova incident export',
     flags: ['--format'],
     template: `nova incident export ${shellQuote(inc.id)} --format aim`,
-    purpose: 'Write an OECD AIM report JSON for this incident (incident-<id>-aim.json). Changes no record.',
+    purpose:
+      'Write an OECD AIM report JSON for this incident (incident-<id>-aim.json). If the incident is open, ' +
+      'this also moves it to reported, which cannot be undone.',
   });
 
   return {

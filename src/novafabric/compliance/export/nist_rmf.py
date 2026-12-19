@@ -40,7 +40,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
-from ._seal_guard import seal_is_valid_or_refuse
+from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
 #: ``RMFMetric.measurement_method`` for evidence this version does not capture.
 NOT_CAPTURED_METHOD = "not_captured"
@@ -117,6 +117,7 @@ class NISTAIRMFReporter:
         "evidence_signing_rate": 1.0,
     }
 
+    @sealed_export()
     def build_report(self, capsule_dir: Path) -> NISTRMFReport:
         """Build a NIST AI RMF quantitative report from *capsule_dir*.
 

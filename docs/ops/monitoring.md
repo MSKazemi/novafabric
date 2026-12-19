@@ -98,7 +98,8 @@ fallback):
 | Field | Source |
 |---|---|
 | `version` | Installed `novafabric` package version |
-| `git_sha` | `NOVA_BUILD_SHA` env var, else `git rev-parse HEAD` from a source checkout, else `"unknown"` |
+| `git_sha` | `NOVA_BUILD_SHA` env var, else the commit stamped into a release wheel or image, else `git rev-parse HEAD` when the package runs from a git source checkout (not a release build), else `"unknown"` |
+| `build_sha_source` | How far to trust `git_sha`: `"stamp"` (`NOVA_BUILD_SHA` or a release stamp), `"git"` (a source checkout; not a release build) or `"unknown"` (an installed wheel without a stamp). Additive |
 | `schema_revision` | Alembic stamp of the metadata DB, else the registry's integer `schema_version`, else `"unknown"` (always `"unknown"` on the Postgres backend today) |
 | `extras` | Optional extras whose declared dependencies are all installed (derived from package metadata) |
 | `features` | Live feature flags: `self_tracing`, `metrics`, `oidc`, `scim` |

@@ -168,7 +168,8 @@ def test_the_check_job_covers_every_channel_and_writes_the_manifest_last() -> No
         'helm template nova "$chart"',
     ):
         assert needle in script, f"check job lost: {needle}"
-    assert script.count('--source-digest "$GIT_SHA"') == 2, "both attestations bind the commit"
+    # the PyPI files, the image and (from the first signed chart) the chart
+    assert script.count('--source-digest "$GIT_SHA"') == 3, "every attestation binds the commit"
     generate = script.index("release_manifest.py generate")
     assert script.index("release_manifest.py verify", generate) > generate
     for channel in ("cosign verify", "helm pull", "gh attestation verify"):
@@ -1287,3 +1288,169 @@ def test_the_attached_manifest_comparison(
     assert (proc.returncode == 0) is ok, proc.stderr
     assert message in proc.stderr
     assert "Traceback" not in proc.stderr
+
+
+# One tamper test per field of a signed manifest that the offline ``verify`` cannot see: a valid
+# value swapped for another valid one (version, source, image, chart). Only this comparison with
+# the manifest already attached catches it. Artifact name, size and hash are held by
+# tests/test_release_manifest.py (a changed file, a missing file, an extra file).
+_FULL = {
+    "version": "1.2.3",
+    "source": {"git_sha": "a" * 40, "tag": "v1.2.3"},
+    "images": [{"repository": "ghcr.io/o/novafabric", "digest": "sha256:" + "e" * 64}],
+    "charts": [_CHART],
+}
+
+
+def _tampered(field: str) -> dict[str, Any]:
+    now = json.loads(json.dumps(_FULL))
+    if field == "version":
+        now["version"] = "1.2.4"
+    elif field == "source.git_sha":
+        now["source"]["git_sha"] = "b" * 40
+    elif field == "source.tag":
+        now["source"]["tag"] = "v1.2.4"
+    elif field == "source.tag dropped":
+        del now["source"]["tag"]
+    elif field == "images[0].repository":
+        now["images"][0]["repository"] = "ghcr.io/other/novafabric"
+    elif field == "images[0].digest":
+        now["images"][0]["digest"] = "sha256:" + "f" * 64
+    elif field == "images dropped":
+        now["images"] = []
+    elif field == "charts[0].repository":
+        now["charts"][0]["repository"] = "ghcr.io/other/charts/novafabric"
+    elif field == "charts[0].version":
+        now["charts"][0]["version"] = "1.2.4"
+    elif field == "charts[0].digest":
+        now["charts"][0]["digest"] = "sha256:" + "d" * 64
+    elif field == "charts dropped":
+        del now["charts"]
+    else:  # pragma: no cover - a typo in the table below
+        raise AssertionError(field)
+    return now
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("version", "version: attached"),
+        ("source.git_sha", "source: attached"),
+        ("source.tag", "source: attached"),
+        ("source.tag dropped", "source: attached"),
+        ("images[0].repository", "images: attached"),
+        ("images[0].digest", "images: attached"),
+        ("images dropped", "images: attached"),
+        ("charts[0].repository", "charts: attached"),
+        ("charts[0].version", "charts: attached"),
+        ("charts[0].digest", "charts: attached"),
+        ("charts dropped", "charts: attached"),
+    ],
+)
+def test_a_channel_that_now_serves_another_value_than_the_attached_manifest_fails(
+    tmp_path: Path, field: str, message: str
+) -> None:
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    old.write_text(json.dumps(_FULL), encoding="utf-8")
+    new.write_text(json.dumps(_tampered(field)), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", _attached_comparison(), str(old), str(new)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert message in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+def test_the_untouched_full_manifest_still_matches_itself(tmp_path: Path) -> None:
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    for path in (old, new):
+        path.write_text(json.dumps(_FULL), encoding="utf-8")
+    proc = subprocess.run(
+        [sys.executable, "-I", "-c", _attached_comparison(), str(old), str(new)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+IMAGE_NAME = "ghcr.io/mskazemi/novafabric"
+CHECKED = "sha256:" + "c" * 64
+MOVED = "sha256:" + "d" * 64
+
+
+def _chart_image_check(
+    tmp_path: Path, refs: list[str], docker: str = f"echo '{{\"digest\": \"{CHECKED}\"}}'"
+) -> subprocess.CompletedProcess[str]:
+    """The chart step's image check, against a rendered chart and a stub ``docker``."""
+    run = str(_step("check", "Chart - pull")["run"])
+    match = re.search(r"<<'PY'\n(?P<code>.*?)\nPY\n", run, re.DOTALL)
+    assert match, "the chart image check moved; update this test"
+    rendered = tmp_path / "rendered.yaml"
+    rendered.write_text("".join(f"          image: {ref}\n" for ref in refs), encoding="utf-8")
+    stub = tmp_path / "docker"
+    stub.write_text(f"#!/bin/sh\n{docker}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    return subprocess.run(
+        [sys.executable, "-I", "-c", match.group("code"), IMAGE_NAME, "1.2.3", str(rendered), CHECKED],
+        env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "ref",
+    [f"{IMAGE_NAME}:1.2.3", f"{IMAGE_NAME}:1.2.3@{CHECKED}", f"{IMAGE_NAME}@{CHECKED}"],
+)
+def test_the_chart_image_is_the_checked_digest(tmp_path: Path, ref: str) -> None:
+    proc = _chart_image_check(tmp_path, [ref, "postgres:16-alpine"])
+    assert proc.returncode == 0, proc.stderr
+    assert CHECKED in proc.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("refs", "docker"),
+    [
+        ([f"{IMAGE_NAME}:1.2.3"], f"echo '{{\"digest\": \"{MOVED}\"}}'"),
+        ([f"{IMAGE_NAME}:1.2.3@{MOVED}"], "exit 0"),
+        ([f"{IMAGE_NAME}@{MOVED}"], "exit 0"),
+        ([f"{IMAGE_NAME}:1.2.2@{CHECKED}"], "exit 0"),
+        ([f"{IMAGE_NAME}:latest"], f"echo '{{\"digest\": \"{CHECKED}\"}}'"),
+        ([f"{IMAGE_NAME}:1.2.3"], "exit 1"),
+        ([f"{IMAGE_NAME}:1.2.3"], "echo not-json"),
+        ([f"{IMAGE_NAME}:1.2.3"], "echo '{}'"),
+        (["postgres:16-alpine"], "exit 0"),
+    ],
+    ids=[
+        "tag-moved",
+        "other-pin",
+        "other-pin-no-tag",
+        "other-version",
+        "latest",
+        "registry-error",
+        "unreadable",
+        "no-digest",
+        "not-our-image",
+    ],
+)
+def test_a_chart_image_that_is_not_the_checked_digest_fails(
+    tmp_path: Path, refs: list[str], docker: str
+) -> None:
+    proc = _chart_image_check(tmp_path, refs, docker)
+    assert proc.returncode != 0, proc.stdout
+
+
+def test_the_chart_step_gives_the_check_the_digest_the_image_step_verified() -> None:
+    step = _step("check", "Chart - pull")
+    assert step["env"]["IMAGE_DIGEST"] == "${{ steps.image.outputs.digest }}"
+    assert 'python3 - "$IMAGE" "$VERSION" rendered.yaml "$IMAGE_DIGEST"' in str(step["run"])

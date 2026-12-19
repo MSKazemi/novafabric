@@ -277,7 +277,7 @@ def _control_entry(name: str) -> dict[str, Any]:
     """A control record, evidence included, as ``test_fidelity_controls._record`` writes it."""
     kind, _, arg = name.partition(":")
     sid = {"tool-not-served": "S3", "changed-source": "S14"}.get(kind, "S1")
-    sid = arg if arg in ("S15", "S16", "S17", "S18", "S19", "S20", "S21") else sid
+    sid = arg if arg.startswith("S") and arg in SCENARIOS else sid
     claims = SCENARIOS[sid].claims
     cap = _capture_for(sid)
     rep: dict[str, Any] = {}
@@ -822,6 +822,10 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
     per_source = set(re.findall(r'_record\(corpus, f"([^"{]+):\{source\}"', source))
     expected = recorded | {f"{name}:{sid}" for name in shaped for sid in ("S10", "S11", "S12")}
     expected |= {f"{name}:{app}" for name in per_source for app in ("clock", "rng", "uuid")}
+    # S22-S24 share one parametrized module: its controls are named per scenario.
+    errors_and_wire = (here / "test_fidelity_errors_and_wire.py").read_text()
+    for name in re.findall(r'_record\(corpus, f"([^"{]+):\{sid\}"', errors_and_wire):
+        expected |= {f"{name}:{sid}" for sid in ("S22", "S23", "S24")}
     assert set(_report.REQUIRED_CONTROLS) == expected
 
 

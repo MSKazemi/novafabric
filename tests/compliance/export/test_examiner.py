@@ -751,14 +751,17 @@ def test_the_bag_carries_every_capsule_file(tmp_path: Path) -> None:
     inputs/, outputs/ and .seal/ were not, yet manifest-sha256.txt verified clean."""
     import hashlib
 
-    from .test_seal_invalid_is_refused import _sealed_capsule
+    from _seal_capsule import seal_in_place
+
+    from .test_seal_invalid_is_refused import _unsealed_capsule
 
     # A genuine seal: a capsule whose .seal fails verification is refused, so a stand-in
-    # ``{}`` envelope would test the refusal, not the payload. outputs/ is added after
-    # sealing; a file the seal does not name does not make the seal fail.
-    cap = _sealed_capsule(tmp_path, "cap-full")
+    # ``{}`` envelope would test the refusal, not the payload. outputs/ is written before
+    # sealing: a file the seal does not name is not bagged.
+    cap = _unsealed_capsule(tmp_path, "cap-full")
     (cap / "outputs").mkdir()
     (cap / "outputs" / "stdout.txt").write_bytes(b"hello\n")
+    seal_in_place(cap, tmp_path / "seal-work")
     files = {
         path.relative_to(cap).as_posix(): path.read_bytes()
         for path in cap.rglob("*")

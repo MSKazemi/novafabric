@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric.compliance.export._seal_guard import sealed_export
 
 # Namespace prefix used for all NovaFabric identifiers
 _NF_PREFIX = "nf"
@@ -164,6 +165,7 @@ def _seed_from_manifest(doc: dict[str, Any], capsule_dir: Path) -> None:
         doc["wasGeneratedBy"][rid] = {"prov:entity": eid, "prov:activity": aid}
 
 
+@sealed_export()
 def export_prov_json(capsule_dir: Path) -> dict[str, Any]:
     """Generate a W3C PROV-JSON document from ``lineage.jsonl``.
 

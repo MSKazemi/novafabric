@@ -27,6 +27,7 @@ from jinja2 import Environment
 from markupsafe import Markup
 
 from novafabric._safe_path import atomic_write_bytes
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.viewer.view import build_capsule_view
 
 _TEMPLATE = """\
@@ -164,6 +165,7 @@ def render_capsule_view_html(view: dict[str, Any], *, skipped: Collection[str] =
     )
 
 
+@sealed_export()
 def export_capsule_html(
     capsule_dir: str | Path,
     output: str | Path,

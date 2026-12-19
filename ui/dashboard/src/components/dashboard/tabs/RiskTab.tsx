@@ -12,9 +12,10 @@ import { api } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
 import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
+import ScanCoverage, { scanIsPartial } from '../trust/ScanCoverage';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { ASSURE_TONE_COLOR, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -29,6 +30,7 @@ function StatusChip({ status }: { status: string }) {
 function AssureHeadline({ report }: { report: AssureReportBody }) {
   const verdict = assureVerdict(report);
   const integrity = assureIntegrity(report);
+  const completeness = assureCompleteness(report);
   return (
     <>
       <div className="flex items-center gap-3 mb-1">
@@ -47,6 +49,11 @@ function AssureHeadline({ report }: { report: AssureReportBody }) {
       {integrity && (
         <p data-testid="assure-integrity" className="font-mono text-[10px] break-words" style={{ color: ASSURE_TONE_COLOR[integrity.tone] }}>
           {integrity.text}
+        </p>
+      )}
+      {completeness && (
+        <p data-testid="assure-completeness" className="font-mono text-[10px] break-words" style={{ color: ASSURE_TONE_COLOR[completeness.tone] }}>
+          {completeness.text}
         </p>
       )}
       {verdict.notAssessed.length > 0 && (
@@ -158,11 +165,18 @@ export default function RiskTab({ onNavigate }: { onNavigate?: (t: Tab) => void 
         {scan.result && shows('scan') && (
           <ResultCard title="Secret / PII scan" runId={ranFor.scan}>
             <div className="flex items-center gap-3 mb-1">
-              <span className={scan.result.triggered ? 'text-[var(--color-status-failure)]' : 'text-[var(--color-status-success)]'}>
+              <span
+                className={scan.result.triggered
+                  ? 'text-[var(--color-status-failure)]'
+                  : scanIsPartial(scan.result)
+                    ? 'text-[var(--color-status-pending)]'
+                    : 'text-[var(--color-status-success)]'}
+              >
                 {scan.result.findings_count?.total ?? 0} findings
               </span>
               {scan.result.fail_on && <span className="text-[10px] text-[var(--color-text-faint)]">fail-on: {scan.result.fail_on}</span>}
             </div>
+            <ScanCoverage data={scan.result} />
             {scan.result.findings.slice(0, 12).map((f, i) => (
               <div key={`${f.rule_id}-${i}`} className="flex items-center gap-2 font-mono text-[10px]">
                 <StatusChip status={f.severity} />

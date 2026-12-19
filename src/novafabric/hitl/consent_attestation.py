@@ -74,7 +74,7 @@ from novafabric.evidence.intoto import (
     dsse_verify,
     make_intoto_statement,
 )
-from novafabric.evidence.merkle import capsule_merkle_root
+from novafabric.evidence.merkle import capsule_root
 from novafabric.evidence.merkle import capsule_root_matches as _root_matches
 from novafabric.evidence.signing import verify_with_pem
 from novafabric.hitl.consent import (
@@ -184,8 +184,13 @@ def build_consent_statement(
         "notice": CONSENT_NOTICE,
     }
     if capsule_dir is not None:
+        # Lazy: the ledger package imports the evidence package.
+        from novafabric.trust.ledger._anchor import anchor_exclude  # noqa: PLC0415
+
         try:
-            predicate["capsule_merkle_root"] = capsule_merkle_root(capsule_dir)
+            predicate["capsule_merkle_root"] = capsule_root(
+                capsule_dir, exclude=anchor_exclude(capsule_dir)
+            )
         except CapsuleEntryError as exc:
             # A link inside the capsule is never followed; no root, no statement.
             raise ConsentAttestationError(
@@ -383,11 +388,17 @@ def verify_consent_attestation(
 
     _compare_with_capsule(attested, capsule, result)
 
+    from novafabric.trust.ledger._anchor import anchor_exclude  # noqa: PLC0415
+
     if capsule_dir is not None and isinstance(predicate.get("capsule_merkle_root"), str):
         # v2 or a pre-ADR-0310 v1 root (see evidence.merkle.capsule_root_matches)
         try:
+            expected = predicate["capsule_merkle_root"]
+            # The full root too: a statement signed before anchor files were left out.
             result.capsule_root_matches = _root_matches(
-                capsule_dir, predicate["capsule_merkle_root"]
+                capsule_dir, expected, exclude=anchor_exclude(capsule_dir)
+            ) or _root_matches(
+                capsule_dir, expected
             )
         except CapsuleEntryError as exc:
             # The root cannot be recomputed without following a link: that is a

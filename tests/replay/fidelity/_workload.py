@@ -761,6 +761,181 @@ def _draw_app_sources(out: dict) -> None:
     _append("FIDELITY_STDLIB_DRAWS", json.dumps(reading))
 
 
+# ── S22-S24: SDK errors, non-completed Responses, generic wire ───────────────
+
+
+def _model_errors(out: dict) -> None:
+    """S22: a 429 the SDK raises (no retries), caught by the workload, then a successful call."""
+    import openai
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        prompt = _prompt(json.loads(request.content))
+        if prompt != "q1":
+            return _handler(request)
+        _append("FIDELITY_MODEL_HITS", f"{PHASE} openai {request.url.path} {prompt}")
+        return httpx.Response(
+            429,
+            json={"error": {"message": f"{_answer(prompt)} limited", "type": "requests",
+                            "code": "rate_limit_exceeded", "param": None}},
+            headers={"retry-after-ms": "1", "x-request-id": "req-fid-429"},
+        )
+
+    http_client = httpx.Client(transport=httpx.MockTransport(handler))
+    client = openai.OpenAI(http_client=http_client, max_retries=0, **_openai_kwargs())
+    calls = []
+    for i, prompt in enumerate(("q1", "q2")):
+        if _live_requested(i):
+            calls.append({"content": _force_live(http_client, "live")})
+            continue
+        try:
+            r = client.chat.completions.create(
+                model="gpt-fidelity", messages=[{"role": "user", "content": prompt}]
+            )
+        except openai.RateLimitError as exc:
+            calls.append(
+                {
+                    "error": type(exc).__name__,
+                    "status": exc.status_code,
+                    "request_id": exc.request_id,
+                    "code": exc.code,
+                    "retry_after_ms": exc.response.headers.get("retry-after-ms"),
+                }
+            )
+        else:
+            calls.append({"content": r.choices[0].message.content})
+    out["model_errors"] = calls
+
+
+def _response_body(status: str, text: str, **over: object) -> dict:
+    output = [
+        {
+            "type": "message",
+            "id": "msg-fidelity",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{"type": "output_text", "text": text, "annotations": []}],
+        }
+    ]
+    return {
+        "id": "resp-fidelity",
+        "object": "response",
+        "created_at": 0,
+        "model": "gpt-fidelity",
+        "status": status,
+        "output": output if text else [],
+        "parallel_tool_calls": True,
+        "tool_choice": "auto",
+        "tools": [],
+        "error": None,
+        "incomplete_details": None,
+        "usage": None,
+        **over,
+    }
+
+
+def _status_handler(request: httpx.Request) -> httpx.Response:
+    prompt = _prompt(json.loads(request.content))
+    _append("FIDELITY_MODEL_HITS", f"{PHASE} openai {request.url.path} {prompt}")
+    if prompt == "q1":
+        error = {"code": "server_error", "message": "registered failure"}
+        return httpx.Response(200, json=_response_body("failed", "", error=error))
+    if prompt == "q2":
+        details = {"reason": "max_output_tokens"}
+        body = _response_body("incomplete", _answer(prompt), incomplete_details=details)
+        return httpx.Response(200, json=body)
+    events = [
+        {"type": "response.created", "sequence_number": 0,
+         "response": _response_body("in_progress", "")},
+        {"type": "response.output_text.delta", "sequence_number": 1, "item_id": "msg-fidelity",
+         "output_index": 0, "content_index": 0, "delta": _answer(prompt), "logprobs": []},
+        {"type": "error", "sequence_number": 2, "code": "server_error",
+         "message": "registered stream failure", "param": None},
+    ]
+    payload = "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events)
+    return httpx.Response(
+        200, content=payload.encode(), headers={"content-type": "text/event-stream"}
+    )
+
+
+def _responses_status(out: dict) -> None:
+    """S23: a failed and an incomplete Response, then a stream that delivers an ``error`` event."""
+    import openai
+
+    http_client = httpx.Client(transport=httpx.MockTransport(_status_handler))
+    client = openai.OpenAI(http_client=http_client, max_retries=0, **_openai_kwargs())
+    calls = []
+    for i, prompt in enumerate(("q1", "q2")):
+        if _live_requested(i):
+            fallback = httpx.Client(transport=httpx.MockTransport(_handler))
+            calls.append({"text": _force_live(fallback, "live")})
+            continue
+        r = client.responses.create(model="gpt-fidelity", input=prompt)
+        calls.append(
+            {
+                "status": r.status,
+                "error_code": r.error.code if r.error else None,
+                "incomplete_reason": r.incomplete_details.reason if r.incomplete_details else None,
+                "text": r.output_text,
+            }
+        )
+    types, text, code = [], "", None
+    for event in client.responses.create(model="gpt-fidelity", input="q3", stream=True):
+        types.append(event.type)
+        if event.type == "response.output_text.delta":
+            text += event.delta
+        elif event.type == "error":
+            code = event.code
+    # What the doc promises after an ``error`` event: the delivered text, that event, no terminal
+    # one. The full event list goes to a side log: replay rebuilds the lifecycle events itself.
+    _append("FIDELITY_SHAPE_LOG", json.dumps(types))
+    calls.append(
+        {
+            "text": text,
+            "last_event": types[-1],
+            "completed": "response.completed" in types,
+            "error_code": code,
+        }
+    )
+    out["responses_status"] = calls
+
+
+def _wire_handler(request: httpx.Request) -> httpx.Response:
+    body = json.loads(request.content)
+    prompt = _prompt(body)
+    _append("FIDELITY_MODEL_HITS", f"{PHASE} wire {request.url.path} {prompt}")
+    head, tail = _answer(prompt).split(":", 1)
+    if body.get("stream"):
+        return _sse([{"choices": [{"delta": {"content": p}}]} for p in (head, f":{tail}")])
+    return httpx.Response(200, json={"choices": [{"message": {"content": _answer(prompt)}}]})
+
+
+def _generic_wire(out: dict) -> None:
+    """S24: raw ``httpx`` to a registry model host with no SDK, one plain and one SSE reply."""
+    url = "https://api.mistral.ai/v1/chat/completions"
+    headers = {"authorization": "Bearer not-a-key"}
+    client = httpx.Client(transport=httpx.MockTransport(_wire_handler))
+    calls = []
+    for i, prompt in enumerate(("q1", "q2")):
+        if _live_requested(i):
+            fallback = httpx.Client(transport=httpx.MockTransport(_handler))
+            calls.append({"content": _force_live(fallback, "live")})
+            continue
+        body = {"model": "mistral-fidelity", "messages": [{"role": "user", "content": prompt}]}
+        if prompt == "q1":
+            r = client.post(url, json=body, headers=headers)
+            content = r.json()["choices"][0]["message"]["content"]
+            calls.append({"status": r.status_code, "content": content})
+            continue
+        with client.stream("POST", url, json={**body, "stream": True}, headers=headers) as r:
+            deltas = [
+                json.loads(line[6:])["choices"][0]["delta"]["content"]
+                for line in r.iter_lines()
+                if line.startswith("data: ") and line != "data: [DONE]"
+            ]
+        calls.append({"status": r.status_code, "deltas": deltas})
+    out["generic_wire"] = calls
+
+
 def main() -> int:
     if PHASE != "capture" and os.environ.get("FIDELITY_EXIT_EARLY") == "1":
         return 0  # control: started (see the marker), then did nothing at all
@@ -774,6 +949,12 @@ def main() -> int:
             _model_stream(out)
         elif step == "model_responses":
             _model_responses(out)
+        elif step == "model_errors":
+            _model_errors(out)
+        elif step == "responses_status":
+            _responses_status(out)
+        elif step == "generic_wire":
+            _generic_wire(out)
         elif step == "stream_helper":
             _stream_helper(out)
         elif step == "ollama_sdk":

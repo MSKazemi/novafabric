@@ -10,12 +10,14 @@ evidence streams are never modified (additive invariant).
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
 
-from novafabric.trust.ledger._chain import write_chain
+from novafabric.trust.ledger._chain import LEDGER_DIRNAME, write_chain
 from novafabric.trust.ledger._checkpoint import (
+    CHECKPOINT_FILENAME,
     CheckpointRecord,
     build_checkpoint,
     checkpoint_path,
@@ -38,6 +40,46 @@ class _PemSigner(Protocol):
 def discover_jsonl_streams(capsule_dir: Path) -> list[str]:
     """Names of every ``.jsonl`` evidence stream in the capsule (sorted)."""
     return sorted(p.name[: -len(".jsonl")] for p in capsule_dir.glob("*.jsonl"))
+
+
+#: The stream ``nova evidence attest-replay --anchor`` appends attestation digests to.
+ATTESTATION_STREAM = "attestations.jsonl"
+
+
+def anchor_output_names(capsule_dir: Path) -> frozenset[str]:
+    """Exactly the capsule-relative files anchoring this capsule writes."""
+    return frozenset(
+        {
+            ATTESTATION_STREAM,
+            f"{LEDGER_DIRNAME}/{CHECKPOINT_FILENAME}",
+            *(
+                f"{LEDGER_DIRNAME}/{stream}.chain.json"
+                for stream in discover_jsonl_streams(capsule_dir)
+            ),
+        }
+    )
+
+
+def anchor_outputs_outside_seal(capsule_dir: Path) -> frozenset[str]:
+    """The anchor's files added after the capsule was sealed.
+
+    An attestation is not refused for them, and never reads or counts them: the
+    names alone do not show that an anchor wrote what is in them.
+    """
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        capsule_digest_binding,
+    )
+
+    binding = capsule_digest_binding(capsule_dir)
+    if binding is None:
+        return frozenset()
+    return frozenset(binding.unlisted) & anchor_output_names(capsule_dir)
+
+
+def anchor_exclude(capsule_dir: Path) -> Callable[[Path], bool]:
+    """``capsule_root``'s *exclude* for the anchor's files added after sealing."""
+    skipped = anchor_outputs_outside_seal(capsule_dir)
+    return lambda path: path.relative_to(capsule_dir).as_posix() in skipped
 
 
 def anchor_capsule(

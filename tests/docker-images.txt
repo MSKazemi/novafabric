@@ -1,0 +1,23 @@
+# Images the unit job pulls once, before pytest (scripts/ci_prepull_test_images.sh).
+#
+# Why: six shards started in parallel on a runner, each pulling its images on first use,
+# failed a shard on a docker fault that the job log did not explain. One bounded pull
+# per image up front leaves the lazy pull in tests/_docker_image.py as the fallback.
+#
+# tests/docs/test_test_images_are_prepulled.py keeps this list equal to the images the tests
+# run. The two heavy lineage images stay lazy on purpose (named in that test).
+#
+# One image per line; a line starting with # is a comment.
+alpine:3.20
+aquasec/trivy:0.76.2
+moby/buildkit:buildx-stable-1
+nats:2.10.29-alpine
+nats:2.11.15-alpine
+nats:2.11.16-alpine
+nats:2.14.10-alpine
+natsio/nats-box:0.14.5
+postgres:16-alpine
+python:3.12-slim
+python:3.14-alpine
+registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+testcontainers/ryuk:0.8.1

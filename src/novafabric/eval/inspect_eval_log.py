@@ -50,8 +50,10 @@ from typing import Any, BinaryIO
 from pydantic import ValidationError
 
 from novafabric._capsule_fs import (
+    CapsuleLinkError,
     make_capsule_dir,
     read_capsule_file,
+    refuse_capsule_links,
     replace_capsule_file,
 )
 from novafabric._safe_path import atomic_write_bytes
@@ -246,6 +248,7 @@ def import_eval_archive(
         FileNotFoundError: *path* does not exist.
         InspectLogError: not a supported, in-bounds ``.eval`` archive; the
             capsule is sealed or already holds an ``.eval`` import.
+        CapsuleLinkError: the capsule holds a symlink; nothing is written.
         SecretsFoundError: *include_content* and the scanner matched.
     """
     try:
@@ -260,6 +263,11 @@ def _import_archive(
 ) -> EvalImportReport:
     if is_sealed(capsule_dir):
         raise InspectLogError(f"{capsule_dir} is sealed; import before sealing")
+    if capsule_dir.is_symlink():
+        raise CapsuleLinkError(f"capsule {capsule_dir} is a symlink; eval import never follows one")
+    if capsule_dir.is_dir():
+        # Before the first write, not at whichever write meets the link.
+        refuse_capsule_links(capsule_dir, operation="eval import")
     if os.path.lexists(capsule_dir / EVAL_LEDGER_PATH):
         raise InspectLogError(f"{capsule_dir} already holds an .eval import")
     blob = _read_archive(src, limits.max_archive_bytes)

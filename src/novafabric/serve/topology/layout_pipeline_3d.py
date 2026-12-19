@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from concurrent.futures import ProcessPoolExecutor
 from typing import TYPE_CHECKING, Any
@@ -13,6 +14,9 @@ if TYPE_CHECKING:
     from novafabric.serve.topology.snapshot_store_3d import SnapshotStore3D
 
 logger = logging.getLogger(__name__)
+
+#: How long :meth:`LayoutPipeline3D.close` lets a running layout finish.
+_CLOSE_GRACE_S = 5.0
 
 # Prometheus metrics — gracefully absent when prometheus_client is not installed.
 try:
@@ -77,17 +81,32 @@ class LayoutPipeline3D:
         self._callbacks.append(callback)
 
     def close(self) -> None:
-        """Shut down the layout process pool.
+        """Shut down the layout process pool and wait until its worker has exited.
 
-        Called from the serve app lifespan finally so a topology-enabled app
-        does not leak its ``ProcessPoolExecutor`` worker (and its manager
-        threads) for the life of the interpreter. Idempotent and safe to call
-        even if the pool already shut down.
+        Called from the serve app lifespan. It has to wait: on SIGTERM, uvicorn
+        re-raises the signal once the lifespan ends, so a worker that has not been
+        told to exit by then outlives the server (with the fork server and resource
+        tracker, where the start method uses them). A layout still running after
+        ``_CLOSE_GRACE_S`` is terminated; it writes nothing. Safe to call twice.
         """
-        try:
-            self._executor.shutdown(wait=False, cancel_futures=True)
-        except Exception:  # noqa: BLE001
-            pass
+        # Taken first: shutdown() forgets its workers, and has no public way to
+        # reach one that does not finish.
+        workers = list((getattr(self._executor, "_processes", None) or {}).values())
+        stopper = threading.Thread(
+            target=self._executor.shutdown,
+            kwargs={"wait": True, "cancel_futures": True},
+            name="nova-serve-layout-shutdown",
+            daemon=True,
+        )
+        stopper.start()
+        stopper.join(_CLOSE_GRACE_S)
+        if stopper.is_alive():
+            logger.warning(
+                "TV-5 layout still running after %.1fs; terminating its process", _CLOSE_GRACE_S
+            )
+            for worker in workers:
+                worker.terminate()
+            stopper.join(_CLOSE_GRACE_S)
 
     async def compute_snapshot(
         self,

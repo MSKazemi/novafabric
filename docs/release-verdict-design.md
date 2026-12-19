@@ -1,19 +1,20 @@
 # Release verdict — design proposal for issue #219
 
-> **Status: planned as the release gate; a report-only dry run works today.** Nothing
-> described here gates a release. The pure decision function and its offline tests are in
-> the repository (`scripts/require_green_ci.py`, `tests/test_release_verdict.py`). No
-> publishing workflow calls them. The production gate is still the one in
-> [release-process.md](release-process.md): wait for the `ci.yml` run on the tagged commit.
-> Changing that is an owner decision (see [Decisions](#owner-decisions-and-prerequisites)).
-> See [Dry run](#dry-run-works-today) for the report-only workflow.
+> **Status: the check evidence rules are the release gate (experimental: no tag run has executed
+> them yet); the full verdict is report-only.** The gate requires every mandatory check that
+> exists ([release-process.md](release-process.md), step 7). It does not yet block on the four
+> unbuilt checks, on owner authorization or on promotion state: `decide_release` does, and only
+> the [dry run](#dry-run-works-today) calls it. So the requirement of #219 to fail on missing or
+> stale checks is met in part; [what the gate does not check, and
+> why](release-process.md#what-the-gate-does-not-check). Tests: `tests/test_release_gate.py`,
+> `tests/test_release_verdict.py`.
 
 ## Why
 
 A release is published by four tag-triggered workflows (GitHub Release, PyPI, container
-image, Helm chart). Each sits behind one reusable job, `require-green-ci.yml`, which asks a
-single question: *did `ci.yml` succeed on this exact commit?* That closes the v0.106.0 hole
-(a release published over a red CI), but it answers only that question.
+image, Helm chart). Each sits behind one reusable job, `require-green-ci.yml`. It used to ask a
+single question: *did `ci.yml` succeed on this exact commit?* That closed the v0.106.0 hole
+(a release published over a red CI), but it answered only that question.
 
 ### The real incident: v0.109.0
 
@@ -39,29 +40,27 @@ so it produced **no run at all** on that commit. A policy that requires evidence
 release SHA must be told how to get it (see prerequisites).
 
 Which workflows can produce evidence on a release SHA at all depends on their triggers.
-`collector-ci` and `metadata_store_security_gate` are path-filtered on `main`, yet both ran on
-the v0.109.0 tag push, because GitHub does not apply `paths` filters to tag pushes.
-`release-toolchain`, `npm-audit` and `pip-audit` are restricted to `main` (and, for the
-audits, schedule and manual dispatch), so they give no tag-push run. That is why the evidence
-rules below accept a manual dispatch **on the release tag**.
+`collector-ci`, `metadata_store_security_gate` and `npm-audit` are path-filtered on `main`, so
+a release commit that touches none of their paths has no run. Each has a manual trigger, and the
+evidence has to be produced on `main` before the tag (rule 2 below).
 
-## What exists today versus what is proposed
+## The CI-only gate versus the verdict
 
-| Question | Today (`require_green_ci.py` `verdict`) | Proposed (`decide_release`) |
+| Question | CI only (`verdict`, now `--ci-only`) | Release verdict |
 |---|---|---|
 | Which checks count | `ci.yml` only | A reviewed manifest: mandatory, informational, not-yet-implemented |
 | Collector CI / audits / license / metadata gate | Not consulted | Mandatory, same SHA |
 | Failed job inside a "successful" workflow | Not looked at | Every job of the deciding run must be `success`; a required job that is missing or `skipped` fails |
 | Evidence for a different SHA | Filtered by the query only | Any run bound to another SHA → `INVALID` |
 | Fork or unexpected workflow file | Not checked | `INVALID` |
-| Stale evidence | Not checked (CI) | Audit evidence older than its manifest bound is not evidence |
+| Stale evidence | Not checked (CI) | Evidence of a mandatory check older than 24 hours is not evidence |
 | Tag commit on `main` | Not checked | Required (compare status), else `INVALID` |
 | Tag ↔ approved SHA ↔ package version | Not checked | All three must agree |
 | Dispatch from any branch | Gate runs on that ref's HEAD | `INVALID`: only an immutable `vX.Y.Z` tag ref can be a release |
 | Who supplies the policy | The candidate's own checkout | The evaluated manifest must equal a trusted digest the candidate cannot set |
-| Owner authorization | Implicit in pushing a tag | Explicit record bound to tag, SHA and policy digest, else `BLOCK` |
-| Duplicate / partial promotion | Not modelled | `BLOCK`, with a reconciliation instruction |
-| Unimplemented check | n/a | Never passes (`BLOCK`) |
+| Owner authorization | Implicit in pushing a tag | Explicit record bound to tag, SHA and policy digest, else `BLOCK` (not in the gate yet) |
+| Duplicate / partial promotion | Not modelled | `BLOCK`, with a reconciliation instruction (not in the gate yet) |
+| Unimplemented check | n/a | Never passes (`BLOCK`); the gate lists it as not enforced |
 
 ## The verdict
 
@@ -84,9 +83,10 @@ a release. The function does no I/O: callers fetch run and job payloads, `parse_
 
 1. Every run must be bound to the approved SHA, the canonical repository and the expected
    workflow file; otherwise `INVALID`.
-2. Only runs with an allowed event count: a push on `main` or on the release tag, a
-   scheduled run where the manifest allows it (and then only within its age bound), or a
-   manual dispatch **on the release tag**. A dispatch from any other branch is ignored.
+2. Only runs on `main` with an allowed event count (push, manual dispatch, and a schedule where
+   the manifest allows it), started no later than the tag push and at most 24 hours old when
+   judged. The gate takes the tag push time from GitHub's first tag-push run on the commit. A run
+   on the release tag never passes a check; a failed one, newer than the deciding run, fails it.
 3. The newest eligible run decides (by `created_at`, ties broken by run id). A later failure
    beats an earlier success; a later successful re-run of the same SHA after a failure is
    eligible. Limitation inherited from the existing gate: a re-run keeps its run's original
@@ -136,18 +136,18 @@ jobs are not touched by this design.
 `RELEASE_POLICY_V1` in `scripts/require_green_ci.py`. A check's `on_failure` is the
 verdict a failed or absent check produces.
 
-| Key | Workflow | Required jobs | Events accepted | Max age | On failure | Status |
+| Key | Workflow | Required jobs | Events accepted (on `main`) | Max age | On failure | Status |
 |---|---|---|---|---|---|---|
-| `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, golden-capsule, seal-latency-gate, capture-overhead-gate, web, browser-gates, integration, sdk-ts, ci-ok | push, dispatch | — | FAIL | implemented |
-| `collector-ci` | `collector-ci.yml` | Lint, Vulnerability Scan, Unit Tests, Spec Corpus Validation, Build Artifacts, Security Scan | push | — | FAIL | implemented |
+| `ci` | `ci.yml` | lint, unit (1–6/6), coverage, typecheck, golden-capsule, seal-latency-gate, capture-overhead-gate, web, browser-gates, integration, sdk-ts, ci-ok | push, dispatch | 24 h | FAIL | implemented |
+| `collector-ci` | `collector-ci.yml` | Lint, Vulnerability Scan, Unit Tests, Spec Corpus Validation, Build Artifacts, Security Scan | push, dispatch | 24 h | FAIL | implemented |
 | `pip-audit` | `pip-audit.yml` | pip-audit (locked deps) | push, schedule, dispatch | 24 h | FAIL | implemented |
-| `npm-audit` | `npm-audit.yml` | four package trees | push, schedule, dispatch | 24 h | FAIL | implemented, **needs evidence on the release SHA** |
-| `license-policy` | `license-policy.yml` | license policy | push, schedule, dispatch | — | FAIL | implemented |
-| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | MetadataStore Security Gate | push, dispatch | — | FAIL | implemented |
-| `golden-capsule` | `ci.yml` (job) | golden-capsule | push, dispatch | — | BLOCK | **not implemented** — #225 |
-| `oci-candidate-scan` | candidate scan | candidate-scan | push, dispatch | — | BLOCK | **not implemented** — #218 |
-| `helm-candidate-smoke` | Helm smoke | helm-smoke | push, dispatch | — | BLOCK | **not implemented** — #224 |
-| `build-integrity` | build integrity | build-integrity | push, dispatch | — | BLOCK | **not implemented** — #220 |
+| `npm-audit` | `npm-audit.yml` | four package trees | push, schedule, dispatch | 24 h | FAIL | implemented |
+| `license-policy` | `license-policy.yml` | license policy | push, schedule, dispatch | 24 h | FAIL | implemented |
+| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | MetadataStore Security Gate | push, dispatch | 24 h | FAIL | implemented |
+| `golden-capsule` | `ci.yml` (job) | golden-capsule | push, dispatch | 24 h | BLOCK | **not implemented** — #225 |
+| `oci-candidate-scan` | candidate scan | candidate-scan | push, dispatch | 24 h | BLOCK | **not implemented** — #218 |
+| `helm-candidate-smoke` | Helm smoke | helm-smoke | push, dispatch | 24 h | BLOCK | **not implemented** — #224 |
+| `build-integrity` | build integrity | build-integrity | push, dispatch | 24 h | BLOCK | **not implemented** — #220 |
 | `scorecard`, `release-toolchain`, `docs`, `capture-action` | as named | — | — | — | — | informational |
 
 The workflow and job names of the four not-yet-implemented checks are placeholders: their
@@ -156,8 +156,8 @@ cannot return `PASS` — by design. `tests/test_release_verdict.py` also pins ev
 implemented check's required job names to the real workflow files, so a renamed job fails a
 test instead of failing a release.
 
-The 24-hour bound for the two dependency audits and which informational workflows should
-become mandatory are open decisions.
+Every mandatory check expires after 24 hours. Which informational workflows should become
+mandatory is an open decision.
 
 **Open design question for #218.** The manifest models the OCI scan as a standalone,
 completed run (`candidate-scan`) on the release SHA that exists *before* promotion. A scan
@@ -167,14 +167,11 @@ emits a standalone candidate-scan run ahead of promotion, or the verdict must ac
 inside the publishing job" as a separate class of check with its own rules. This change does
 not decide between them.
 
-**What is and is not satisfiable today.** `npm-audit` has no tag-push trigger and ran on no
-commit at the v0.109.0 release. `pip-audit`'s evidence on a release SHA is its push-to-`main`
-run, and the 24-hour bound makes that stale for any release tagged more than a day after the
-merge. So, as written, the policy cannot be satisfied by a normal release without either a
-manual dispatch of each audit **on the release tag** (a real dispatch record shows
-`head_branch` equal to the tag name: run 31044026510, a `publish-image` dispatch on `v0.100.0`)
-or an age bound measured from the release-candidate time instead of the decision time. The
-failure message says which one is missing.
+**What it takes to satisfy the gate.** A push to `main` starts `ci`, `pip-audit` and
+`license-policy`; the three path-filtered checks usually need a manual run on `main`. All of it
+happens before the tag, and `require_green_ci.py --pre-tag vX.Y.Z --sha <commit>` asks the gate's
+question while there is no tag yet ([release process](release-process.md), step 7). Evidence
+cannot be added after the tag, so a tag pushed without it needs a new version.
 
 ## Flow
 
@@ -209,7 +206,7 @@ The candidate-construction and post-publish boxes belong to other issues (#218, 
 | A newer failing attempt hidden behind an older pass | newest eligible run decides | none |
 | A security workflow that failed but is not consulted (the v0.109.0 case) | manifest of mandatory checks | the manifest itself is the control: changes need review and a new digest |
 | Skipped or missing job inside a green workflow | required jobs must exist and pass; no failed/skipped sibling | a job renamed upstream fails a drift test |
-| Stale dependency audit | per-check age bound | the bound is a policy choice |
+| Stale evidence | 24-hour age bound on every mandatory check | the gate is not asked again while a publishing job waits for approval |
 | Candidate edits the policy to drop a check | evaluated policy must equal a trusted digest | **Advisory against accidents only today.** `require-green-ci.yml` sparse-checks `scripts/require_green_ci.py` out of the **tag itself**, and the publishing jobs `needs:` that gate from the same tag. A candidate that edits the evaluator, or drops `needs: ci-green`, bypasses every check here, the digest comparison included. It becomes a real control only when the evaluator runs from a trusted ref the candidate cannot change (a required workflow, environment or ruleset: #216) |
 | Manual dispatch from an attacker-controlled branch | only an immutable release tag ref is a release | PyPI-side trusted-publisher conditions are outside this repository |
 | API timeout, truncated or malformed response | parsing rejects it; unusable evidence fails | none |
@@ -220,7 +217,8 @@ The candidate-construction and post-publish boxes belong to other issues (#218, 
 ## Failure, retry and partial release
 
 * **Retry before publication.** A failed or cancelled check is re-run for the **same SHA**;
-  the newest attempt decides. Re-tagging is never the retry mechanism (tags are immutable).
+  the newest attempt decides, and it must have been started before the tag and be under 24
+  hours old. Re-tagging is never the retry mechanism (tags are immutable).
 * **Re-running is for transient failures only.** `govulncheck` reads a database that changes
   over time and tags are immutable, so a tag whose gate fails permanently (a new advisory, a
   waiver that expired) cannot be fixed by re-running the same SHA. It needs a new version
@@ -237,7 +235,7 @@ The candidate-construction and post-publish boxes belong to other issues (#218, 
 
 `tests/test_release_verdict.py` runs against fake GitHub payloads built from the real
 v0.109.0 run records. No network, no publish. It covers: all-green `PASS`; the historical
-case (the current CI-only decision accepts it, the proposed decision rejects it and names
+case (the CI-only decision accepts it, the verdict rejects it and names
 the failed job); pip-audit and npm-audit failures; missing evidence turning `PENDING` into
 `FAIL`; evidence from another SHA; newest-attempt rules both ways; skipped and missing
 jobs; arbitrary-branch dispatch; tag not on `main`; wrong repository and fork evidence;
@@ -247,8 +245,8 @@ published and partial promotions; staleness; informational checks; severity orde
 `pull_request` runs at the same SHA being ignored while an accepted-event fork run is
 `INVALID`; null `head_repository` and `head_branch` values; the run-id tie-break; digest
 sensitivity to every manifest field; the peeled-commit rule; the exact failure instructions;
-and that no publishing workflow references the new functions (only the report-only dry run
-does).
+and that no workflow calls the full decision or the dry run except the dry run's own.
+`tests/test_release_gate.py` covers what the gate enforces.
 
 ## Dry run (works today)
 
@@ -268,8 +266,9 @@ It reads the facts from the GitHub API, never from the candidate's files:
 - the runs and jobs of every implemented check in the manifest on that commit.
 
 It prints one line per check and the verdict, to the log and the job summary. A check whose run
-is still going, or that has no usable run yet, is reported `PENDING`: a gate would wait for it, and
-fail it only at its timeout. Two simplifications
+is still going, or that has no usable run yet, is reported `PENDING`. The dry run does not look up
+when the tag was pushed, so it can count a run on `main` that the gate would refuse as too late.
+Two more simplifications
 apply until the owner decides decisions 2 and 13 below. No authorization record exists, so a dry
 run always lacks one and reports `BLOCK`. Promotion is assumed `none`. The run exits 0 whatever
 the verdict, and no publishing workflow waits on it. The same report runs locally with
@@ -295,7 +294,7 @@ commit? It takes the release facts, the `ci.yml` runs and jobs on the commit, th
 artifact listing, the downloaded zip and a clock value. It does no I/O.
 
 **It is not part of the verdict.** Nothing calls it: no workflow, no dry run. `golden-capsule`
-stays *not implemented* in `RELEASE_POLICY_V1`, and the policy digest is unchanged.
+stays *not implemented* in `RELEASE_POLICY_V1`, so the gate does not require it.
 
 | It requires | Otherwise |
 |---|---|
@@ -338,8 +337,7 @@ What a `PASS` does **not** show:
   as in the [threat model](#threat-model) (#216).
 * **Not all of #225.** The default prompt and response privacy criterion is still open. The
   replay-fidelity and MCP tests in the same job count only through the job's conclusion.
-* **Seven days.** The artifact's retention is 7 days. A release tagged later needs a new CI run
-  on the tag (`gh workflow run ci.yml --ref vX.Y.Z`).
+* **Age.** The run it reads must be at most 24 hours old, well inside the artifact's 7 days.
 
 ### Next owner decision: what must golden evidence be about?
 
@@ -356,10 +354,10 @@ be activated while #225's privacy criterion is open.
 
 | # | Decision or prerequisite | Related issue |
 |---|---|---|
-| 1 | Make the verdict the release gate (replacing the CI-only question), after the prerequisites below | #219 |
+| 1 | Partly done: the gate requires every mandatory check that exists. Still open: the unbuilt checks, authorization and promotion state | #219 |
 | 2 | Where the trusted policy digest and the promotion state are stored, outside the candidate | #219 |
-| 3 | `npm-audit` (no tag trigger, no run on the v0.109.0 commit) and `pip-audit` (evidence is a push-to-`main` run that goes stale after 24 h) must produce evidence on the release SHA: a dispatch on the release tag, or an age bound measured from the release-candidate time. Without one of these the policy is unsatisfiable for a normal release | #217, #219 |
-| 4 | Which informational workflows become mandatory; the audit age bound | #219 |
+| 3 | Decided: evidence comes from runs on `main` before the tag; path-filtered checks are dispatched there | #217, #219 |
+| 4 | Which informational workflows become mandatory (the age bound is decided: 24 h) | #219 |
 | 5 | Built-wheel and golden-capsule evidence | #225 |
 | 6 | Candidate image scan before any production tag exists | #218 |
 | 7 | Helm install and smoke evidence | #224 |
@@ -375,6 +373,5 @@ be activated while #225's privacy criterion is open.
 
 ## What this does not do
 
-It changes no publishing workflow, ruleset, environment or registry setting. The dry run
-publishes, tags and dispatches nothing, and no release waits on it. The existing gate and its
-tests are unchanged.
+It changes no ruleset, environment or registry setting, and it does not make a release atomic
+across channels. The dry run publishes, tags and dispatches nothing, and no release waits on it.

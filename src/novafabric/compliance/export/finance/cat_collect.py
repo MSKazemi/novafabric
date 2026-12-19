@@ -34,9 +34,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError, sealed_view
 
-from ._sealed_read import CorruptCapsuleError, read_sealed, sha256_bytes
+from ._sealed_read import (
+    CorruptCapsuleError,
+    read_sealed,
+    seal_coverage,
+    sha256_bytes,
+)
 from .cat_trail import EventFacts, Stage, StreamFacts, TrailFacts
 
 __all__ = [
@@ -358,6 +365,16 @@ def collect_trail_facts(capsule_dir: Path) -> TrailFacts:
             a stream line is not a JSON object, a rendered field is over-long or non-scalar, or
             a recorded timestamp is unparseable or carries no UTC offset.
     """
+    try:
+        with sealed_view(capsule_dir) as view:
+            facts = _collect_trail(view)
+    except (CapsuleSealInvalidError, CapsuleEntryError, OSError):
+        _collect_trail(capsule_dir)  # a CorruptCapsuleError names the file; nothing is returned
+        raise
+    return facts.model_copy(update={"capsule_ref": str(capsule_dir)})
+
+
+def _collect_trail(capsule_dir: Path) -> TrailFacts:
     manifest = _load_manifest(capsule_dir)
     digests = _evidence_digests(manifest)
     scan = _Scan()
@@ -372,7 +389,7 @@ def collect_trail_facts(capsule_dir: Path) -> TrailFacts:
         got, facts = _read_stream(capsule_dir, spec, index, digests)
         events.extend(got)
         streams.append(facts)
-    seal = capsule_dir / ".seal" / "manifest.dsse"
+    coverage = seal_coverage(capsule_dir, [s.name for s in streams if s.present])
     return TrailFacts(
         run_id=run_id if run_id is not None else capsule_dir.name,
         capsule_ref=str(capsule_dir),
@@ -380,5 +397,6 @@ def collect_trail_facts(capsule_dir: Path) -> TrailFacts:
         events=events,
         streams=streams,
         manifest_suppressed_rule_ids=scan.rules,
-        seal_ref=".seal/manifest.dsse" if seal.is_file() and not seal.is_symlink() else None,
+        seal_ref=None if coverage == "absent" else ".seal/manifest.dsse",
+        seal_bound=coverage == "bound",
     )

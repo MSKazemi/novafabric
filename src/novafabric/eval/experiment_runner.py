@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Sequence
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.eval.card import EvalCard, card_digest
 from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
 from novafabric.eval.experiment import (
@@ -298,7 +299,21 @@ def run_experiment(
                 continue
             if pin is not None:
                 validate_score_against_config(score, pin)
-            append_score(result.capsule_dir / SCORES_FILENAME, score)
+            try:
+                append_score(result.capsule_dir / SCORES_FILENAME, score)
+            except SealedCapsuleError as exc:
+                # The seal covers a score log the workload wrote itself: an error
+                # item, as for a link left in the capsule, not a broken seal.
+                _log.warning("experiment item %s not scored: %s", item.item_id, exc)
+                runs.append(
+                    ItemRun(
+                        item_id=item.item_id,
+                        capsule_ref=str(result.capsule_dir),
+                        score_ids=[],
+                        status=ItemRunStatus.ERROR,
+                    )
+                )
+                continue
             collected.append(score)
             score_ids.append(score.score_id)
         runs.append(

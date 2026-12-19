@@ -26,7 +26,7 @@ import json
 import logging
 import os
 import stat
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
@@ -45,6 +45,7 @@ from novafabric._capsule_manifest import (
 from novafabric.trust.novaseal import (
     VerificationResult,
     timestamp_trust_for,
+    unanchored_claims,
     verify_seal_dir,
 )
 from novafabric.trust.novaseal.envelope import SEAL_METADATA_KEY, extract_payload
@@ -81,6 +82,16 @@ _NO_TOKEN_REASON = (
     "configured; the token is not covered by the DSSE signature, so a missing "
     "one cannot be told apart from a deleted one"
 )
+
+
+#: The files a seal consists of. Anything else under ``.seal/`` is not part of it,
+#: and is listed as not covered like any other added file.
+SEAL_MEMBERS: frozenset[str] = frozenset(
+    {".seal/manifest.dsse", ".seal/manifest.dsse.tsr", ".seal/log-entry.json"}
+)
+
+#: ``nova verify --strict`` claim: the capsule holds files the seal does not cover.
+FILES_NOT_COVERED = "files-not-covered"
 
 
 @dataclass(frozen=True)
@@ -237,6 +248,17 @@ class CapsuleVerification:
             and self.capture_tampered is None
             and not self.special_entries
         )
+
+    def strict_claims(self) -> list[str]:
+        """What ``nova verify --strict`` fails on for this capsule.
+
+        The unanchored claims of the seal, plus :data:`FILES_NOT_COVERED` when the
+        capsule holds a file the seal does not cover, or the seal names no file.
+        """
+        claims = unanchored_claims(self.result)
+        if self.binding.unlisted or not self.binding.digests_present:
+            claims.append(FILES_NOT_COVERED)
+        return claims
 
     def all_errors(self) -> list[str]:
         """Every failure reason, NovaSeal's first, then binding, id and chains."""
@@ -542,7 +564,7 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
         )
 
     unsealed_refs, ref_reasons = _unsealed_refs(capsule_dir, signed, digests)
-    not_unlisted = {".seal", *manifest.handled, *unsealed_refs}
+    not_unlisted = {".seal", *SEAL_MEMBERS, *manifest.handled, *unsealed_refs}
     on_disk_files = {
         rel
         for rel in (
@@ -550,7 +572,7 @@ def capsule_binding(capsule_dir: Path, dsse_bytes: bytes) -> CapsuleBinding:
             for path in capsule_dir.rglob("*")
             if path.is_file() and not path.is_symlink()
         )
-        if rel not in not_unlisted and rel.split("/", 1)[0] != ".seal"
+        if rel not in not_unlisted
     }
     mismatched: list[str] = []
     missing: list[str] = []
@@ -626,6 +648,75 @@ def capsule_digest_binding(capsule_dir: Path) -> CapsuleBinding | None:
         return capsule_binding(capsule_dir, dsse_bytes)
     except Exception as exc:  # noqa: BLE001 — an unfinished comparison is not a match
         return CapsuleBinding(errors=(f"the digests could not be compared: {exc}",))
+
+
+def files_not_covered(binding: CapsuleBinding) -> frozenset[str]:
+    """Files *binding* shows the seal does not cover: added or changed since sealing.
+
+    Added (whether or not a signed ``*_ref`` names it) or modified. Empty for a
+    seal made before per-file digests, which names no file at all.
+    """
+    return frozenset((*binding.unlisted, *binding.unsealed_refs, *binding.mismatched))
+
+
+#: What an export records about a seal made before per-file digests: it is still
+#: accepted, and no record of it may read as fully sealed.
+PRE_DIGEST_SEAL_NOTE = (
+    "files not individually covered by the seal (seal predates per-file digests)"
+)
+#: What an export records when the operator waived an uncovered redaction proof: the
+#: check is skipped, and nothing is attested about the proof.
+PROOF_NOT_COVERED_REASON = "redaction proof is not covered by the seal"
+SKIPPED_UNSAFE = "skipped (unsafe)"
+
+
+def uncovered_files(capsule_dir: Path) -> tuple[str, ...]:
+    """The files of *capsule_dir* its seal does not cover, sorted.
+
+    Empty for an unsealed capsule, and for a seal that names no file (made before
+    per-file digests, or broken): those are reported as such, not as a list.
+    """
+    binding = capsule_digest_binding(capsule_dir)
+    return () if binding is None else tuple(sorted(files_not_covered(binding)))
+
+
+def named_files(files: Sequence[str], limit: int = 10) -> str:
+    """``(N): a, b, c (+K more)`` for a message about files."""
+    more = f" (+{len(files) - limit} more)" if len(files) > limit else ""
+    return f"({len(files)}): {', '.join(files[:limit])}{more}"
+
+
+def seal_is_broken(binding: CapsuleBinding) -> bool:
+    """No digest list and the comparison failed: a broken seal, never an old one.
+
+    Unreadable, empty or garbage envelope, or a manifest that is not the signed one.
+    Such a seal covers nothing.
+    """
+    return not binding.digests_present and not binding.ok
+
+
+def seal_predates_file_digests(capsule_dir: Path) -> bool:
+    """True for a readable seal that names no file digests (made before them)."""
+    binding = capsule_digest_binding(capsule_dir)
+    return binding is not None and not binding.digests_present and not seal_is_broken(binding)
+
+
+def redaction_proof_not_covered(capsule_dir: Path) -> bool:
+    """True when the capsule's seal does not cover its ``redaction-proof.json``.
+
+    The proof was added, changed or replaced by a link after sealing, or the seal
+    is broken: no reader may count it as evidence. False for an unsealed capsule,
+    and for a readable seal made before per-file digests. This compares digests;
+    it does not verify signatures. Never raises.
+    """
+    binding = capsule_digest_binding(capsule_dir)
+    if binding is None:
+        return False
+    return (
+        seal_is_broken(binding)
+        or (capsule_dir / "redaction-proof.json").is_symlink()
+        or "redaction-proof.json" in files_not_covered(binding)
+    )
 
 
 def _file_digest(capsule_dir: Path, rel: str) -> str:
@@ -968,6 +1059,9 @@ SEAL_REASONS: frozenset[str] = frozenset(
         "special_entry",  # a link, FIFO or device inside the capsule
         "log_integrity_failed",  # the transparency-log proof does not verify
         "timestamp_invalid",  # the RFC 3161 token is broken or for other bytes
+        "signing_intent_mismatch",  # the unsigned intent label was edited after signing
+        "signer_chain_invalid",  # the signer does not chain to the pinned CA bundle
+        "timestamp_untrusted",  # pinned TSA anchors: no token, or one they do not vouch for
         "verification_error",  # verification raised; not valid by default
         "seal_failed",  # fails for a reason not listed above
         "unbound_files",  # verifies, but a must_cover file is not named by the seal
@@ -1005,10 +1099,23 @@ def _failure_reason(result: CapsuleVerification) -> str:
         return "log_integrity_failed"
     if result.result.timestamp_ok is False:
         return "timestamp_invalid"
+    if result.result.signing_intent_status == "mismatch":
+        return "signing_intent_mismatch"
+    if not result.chain_ok:
+        return "signer_chain_invalid"
+    # What is left of the seal's own verdict is a configured TSA anchor: no token,
+    # or one that does not chain to it.
+    if not result.tsa_ok or not result.result.valid:
+        return "timestamp_untrusted"
     return "seal_failed"
 
 
-def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -> SealVerdict:
+def capsule_seal_verdict(
+    capsule_dir: Path,
+    *,
+    must_cover: Sequence[str] = (),
+    profile_loader: Callable[[], Any] | None = None,
+) -> SealVerdict:
     """:func:`capsule_seal_coverage` with a machine-readable reason. Never raises.
 
     ``reason`` is one of :data:`SEAL_REASONS`; ``detail`` is the first human-readable
@@ -1016,6 +1123,10 @@ def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -
     caller that refuses a capsule, or reports it, names the reason so a reader (or a
     script) can tell an edited evidence file from a broken signature or a substituted
     ``.seal`` without re-running ``nova verify``.
+
+    With *profile_loader*, the capsule is verified against the profile it returns
+    (the signer's CA pin included). A profile that cannot be loaded leaves the seal
+    unverified, never verified without the pin.
     """
     try:
         mode = os.lstat(capsule_dir / ".seal").st_mode
@@ -1029,7 +1140,7 @@ def capsule_seal_verdict(capsule_dir: Path, *, must_cover: Sequence[str] = ()) -
     if not stat.S_ISDIR(mode):
         return SealVerdict("invalid", "seal_not_a_directory")
     try:
-        result = verify_capsule(capsule_dir)
+        result = verify_capsule(capsule_dir, profile_loader() if profile_loader else None)
         if not result.valid:
             errors = result.all_errors()
             return SealVerdict("invalid", _failure_reason(result), errors[0] if errors else "")

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from _seal_capsule import seal_in_place
 
 FIXTURES = Path(__file__).parent / "fixtures" / "finance-cat"
 STREAMS = (
@@ -67,6 +68,6 @@ def make_capsule(
         }
     (cap / "capsule.yaml").write_text(yaml.safe_dump(body, sort_keys=True))
     if seal:
-        (cap / ".seal").mkdir()
-        (cap / ".seal" / "manifest.dsse").write_bytes(b"{}")
+        # A genuine seal: a ``.seal`` that fails verification refuses every export.
+        seal_in_place(cap, root / ".seal-work", bind_evidence=False)
     return cap

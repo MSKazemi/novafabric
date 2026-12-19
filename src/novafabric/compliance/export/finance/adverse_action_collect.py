@@ -15,7 +15,8 @@ renders. Nothing is inferred, computed, or defaulted into existence:
   ``rank`` must be an integer and ``contribution`` an int or finite float (``bool`` / strings are
   rejected as corrupt, never rendered);
 * ``inputs/`` — each regular file's SHA-256, checked against ``evidence_digests``;
-* ``.seal/manifest.dsse`` — presence only (signature re-verification is ``nova verify``'s job).
+* ``.seal/`` — verified against the ``novaseal.yaml`` profile, like every export: a seal that
+  does not verify raises :class:`CapsuleSealInvalidError`.
 
 Every file is opened for reading only, with ``O_NOFOLLOW`` (shared helper :mod:`._sealed_read`);
 nothing under the capsule is created, modified, or deleted. Reads are bounded (manifest /
@@ -34,9 +35,21 @@ import math
 from pathlib import Path
 from typing import Any
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.compliance.export._seal_guard import (
+    CapsuleSealInvalidError,
+    files_outside_seal,
+    sealed_view,
+)
 
-from ._sealed_read import CorruptCapsuleError, hash_regular_file, read_sealed, sha256_bytes
+from ._sealed_read import (
+    CorruptCapsuleError,
+    hash_regular_file,
+    read_sealed,
+    seal_coverage,
+    sha256_bytes,
+)
 from .adverse_action import (
     ATTRIBUTION_FACET_KEY,
     AttributionFacts,
@@ -379,12 +392,26 @@ def collect_capsule_facts(capsule_dir: Path) -> CapsuleFacts:
             model-call line is not a JSON object, or the attribution facet is malformed.
     """
     capsule_ref = str(capsule_dir)
+    try:
+        outside = [f.path for f in files_outside_seal(capsule_dir)]
+        with sealed_view(capsule_dir) as view:
+            facts = _collect_facts(view, capsule_ref)
+    except (CapsuleSealInvalidError, CapsuleEntryError, OSError):
+        _collect_facts(capsule_dir, capsule_ref)  # a CorruptCapsuleError names the file
+        raise
+    return facts.model_copy(update={"not_covered_by_seal": outside})
+
+
+def _collect_facts(capsule_dir: Path, capsule_ref: str) -> CapsuleFacts:
     manifest = _load_manifest(capsule_dir)
     digests = _evidence_digests(manifest)
     call_rules_hit: list[str] = []
     calls, total_calls, bound = _read_model_calls(capsule_dir, digests, call_rules_hit)
     inputs, total_inputs = _read_inputs(capsule_dir, digests)
-    seal = capsule_dir / ".seal" / "manifest.dsse"
+    # Read everything first: a file that is itself corrupt is named before the seal is judged.
+    attribution = _read_attribution(manifest, capsule_ref)
+    streams = ["model-calls.jsonl"] if (capsule_dir / "model-calls.jsonl").is_file() else []
+    coverage = seal_coverage(capsule_dir, [*streams, *(f.path for f in inputs)])
     run_id = manifest.get("run_id") or manifest.get("capsule_id") or capsule_dir.name
     status = manifest.get("status")
     return CapsuleFacts(
@@ -397,6 +424,7 @@ def collect_capsule_facts(capsule_dir: Path) -> CapsuleFacts:
         model_call_suppressed_rule_ids=call_rules_hit,
         inputs=inputs,
         total_inputs=total_inputs,
-        attribution=_read_attribution(manifest, capsule_ref),
-        seal_ref=".seal/manifest.dsse" if seal.is_file() and not seal.is_symlink() else None,
+        attribution=attribution,
+        seal_ref=None if coverage == "absent" else ".seal/manifest.dsse",
+        seal_bound=coverage == "bound",
     )

@@ -67,6 +67,8 @@ def test_xdg_data_home_when_no_novafabric_vars(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     _clear(monkeypatch)
+    # With NOVAFABRIC_HOME unset the data root falls back to HOME: keep that under tmp.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
     assert resolve_audit_log_path() == tmp_path / "xdg" / "novafabric" / "audit.jsonl"
 
@@ -88,7 +90,10 @@ def test_blank_values_count_as_unset(
     monkeypatch.setenv(AUDIT_LOG_PATH_ENV, blank)
     monkeypatch.setenv("NOVAFABRIC_HOME", blank)
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "fakehome"))
     assert resolve_audit_log_path() == tmp_path / "xdg" / "novafabric" / "audit.jsonl"
+    # A blank home is not a path: leave the data roots where the suite put them.
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
 
 
 def test_relative_xdg_data_home_is_ignored(
@@ -243,10 +248,13 @@ def test_the_suite_never_resolves_the_audit_log_under_the_real_home() -> None:
 
 
 def test_the_suite_stays_off_the_real_home_even_without_the_explicit_override(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     # Defence in depth: drop the explicit override; XDG_DATA_HOME from the
     # hermetic fixture must still keep us off it (NOVAFABRIC_HOME never moves it).
+    # HOME is moved under tmp so that dropping NOVAFABRIC_HOME below does not leave
+    # the data root at the account's real home when the test ends.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv(AUDIT_LOG_PATH_ENV, raising=False)
     assert not resolve_audit_log_path().resolve().is_relative_to(REAL_HOME / ".local")
     monkeypatch.delenv("NOVAFABRIC_HOME", raising=False)

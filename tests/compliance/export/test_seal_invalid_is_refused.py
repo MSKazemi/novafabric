@@ -59,6 +59,7 @@ def _sealed_capsule(
     *,
     bind_evidence: bool = True,
     late_streams: tuple[str, ...] = (),
+    manifest_extra: dict[str, str] | None = None,
 ) -> Path:
     """A capsule with a genuine NovaSeal ``.seal/`` (local key, no TSA).
 
@@ -83,6 +84,7 @@ def _sealed_capsule(
         "created_at": "2024-01-01T00:00:00.000000Z",
         "finished_at": "2024-01-01T00:00:10.000000Z",
     }
+    manifest.update(manifest_extra or {})
     if bind_evidence:
         manifest["evidence_digests"] = evidence_digests(cap)
     (cap / "capsule.yaml").write_text(yaml.safe_dump(manifest), encoding="utf-8")

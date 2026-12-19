@@ -11,6 +11,7 @@ YAML; they never start a cluster.
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -530,13 +531,22 @@ def _package(tmp_path: Path, release_tag: str) -> tuple[int, str, str, list[str]
     github_env.write_text("")
     step = _step("Package the chart as the release does")
     assert step["if"] == "env.RELEASE_TAG != ''"
+    # The step stamps the commit into Chart.yaml in its working directory: give it a copy,
+    # never the checkout under test.
+    work = tmp_path / "work"
+    (work / "deploy" / "helm" / "novafabric").mkdir(parents=True)
+    (work / "scripts").mkdir()
+    shutil.copy(REPO / "deploy/helm/novafabric/Chart.yaml", work / "deploy/helm/novafabric/Chart.yaml")
+    shutil.copy(REPO / "scripts/check_build_stamp.py", work / "scripts/check_build_stamp.py")
     proc = subprocess.run(
         ["bash", "-c", step["run"]],
+        cwd=work,
         env={
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "RELEASE_TAG": release_tag,
             "RUNNER_TEMP": str(tmp_path),
             "GITHUB_ENV": str(github_env),
+            "GITHUB_SHA": "0123456789abcdef0123456789abcdef01234567",
         },
         capture_output=True,
         text=True,
@@ -555,6 +565,9 @@ def test_a_release_installs_the_chart_packaged_at_the_release_version(tmp_path: 
         f"--destination {tmp_path}/release-chart"
     ]
     assert env == f"CHART={tmp_path}/release-chart/novafabric-0.111.0.tgz\n"
+    # The chart is packaged with the commit recorded in it, as publish-chart.yml does.
+    stamped = (tmp_path / "work/deploy/helm/novafabric/Chart.yaml").read_text()
+    assert 'novafabric.ai/build-sha: "0123456789abcdef0123456789abcdef01234567"' in stamped
     # The same flags publish-chart.yml packages the pushed chart with.
     publish = (REPO / ".github" / "workflows" / "publish-chart.yml").read_text()
     assert (

@@ -728,6 +728,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Check ids that must be PASS, e.g. LLM02,LLM03. Repeatable; ids add up. (repeatable — add more in your terminal)",
         "flag": "--require"
+      },
+      {
+        "key": "strict",
+        "label": "--strict",
+        "type": "toggle",
+        "hint": "Fail (exit 1) if the capsule holds a file its seal does not cover.",
+        "flag": "--strict"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -5556,6 +5563,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "defaultValue": "365"
       },
       {
+        "key": "strict",
+        "label": "--strict",
+        "type": "toggle",
+        "hint": "A seal that exists must cover everything. Refuse (exit 1, nothing written) a member holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded. An unsealed member still exports.",
+        "flag": "--strict"
+      },
+      {
         "key": "allow-unsafe-skips",
         "label": "--allow-unsafe-skips",
         "type": "toggle",
@@ -5946,10 +5960,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--allow-unsafe-skips"
       },
       {
+        "key": "strict",
+        "label": "--strict",
+        "type": "toggle",
+        "hint": "A seal that exists must cover everything. Refuse (exit 1, no file written) a capsule holding any file its seal does not cover: added after sealing, or sealed before per-file digests. Without it, added files are left out and listed, and the older seal is recorded.",
+        "flag": "--strict"
+      },
+      {
         "key": "require-seal",
         "label": "--require-seal",
         "type": "toggle",
-        "hint": "Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule, or one whose .seal was deleted, still exports. A seal that fails verification is always refused. This does not make `nova verify` check the seal inside the bundle.",
+        "hint": "There must be a seal. Refuse (exit 2, no file written) a capsule that carries no .seal. By default an unsealed capsule, or one whose .seal was deleted, still exports. A seal that fails verification is always refused. This does not make `nova verify` check the seal inside the bundle.",
         "flag": "--require-seal"
       },
       {
@@ -6220,7 +6241,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "NovaSeal promote-bundle data directory.",
+        "hint": "NovaSeal promote-bundle data directory. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       },
       {
@@ -12595,7 +12616,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "fail-on",
         "label": "--fail-on",
         "type": "text",
-        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing or malformed).",
+        "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal, or the seal does not verify).",
         "flag": "--fail-on"
       },
       {
@@ -12966,7 +12987,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       },
       {
@@ -13059,7 +13080,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       }
     ],
@@ -13199,7 +13220,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       }
     ],
@@ -13334,7 +13355,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       },
       {
@@ -15359,7 +15380,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "strict",
         "label": "--strict",
         "type": "toggle",
-        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version. Listed as unanchored_claims.",
+        "hint": "Also exit 1 when a passing check rests on something no anchor you trust vouches for (capsule directories, local backend): a self-asserted signer (no --ca-bundle), a timestamp whose TSA is not anchored (no --tsa-ca-bundle / tsa_ca_certs), Merkle inclusion shown only by the proof the capsule carries or not checked, or sealer_log=unverifiable-other-version; and exit 1 when the capsule holds a file the seal does not cover. Listed as unanchored_claims. On an export-manifest.json: exit 1 when a member holds anything its seal does not cover.",
         "flag": "--strict"
       }
     ],

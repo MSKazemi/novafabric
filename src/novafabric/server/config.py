@@ -700,7 +700,17 @@ class ServerConfig(BaseModel):
         return bool(self.scim.enabled and self.scim_token)
 
 
-_DEFAULT_CONFIG_PATH = Path.home() / ".config" / "novafabric" / "server.yaml"
+#: A test or caller sets this to move the default; ``None`` means "ask when needed".
+_DEFAULT_CONFIG_PATH: Path | None = None
+
+
+def default_config_path() -> Path:
+    """The server config file read when none is named, resolved when asked."""
+    if _DEFAULT_CONFIG_PATH is not None:
+        return _DEFAULT_CONFIG_PATH
+    from novafabric._paths import user_config_dir
+
+    return user_config_dir() / "server.yaml"
 
 
 class ServerConfigFileError(ValueError):
@@ -868,7 +878,7 @@ def load_config(config_path: Path | None = None, *, strict: bool = False) -> Ser
         path = config_path
         raw: Any = _load_explicit_file(config_path)
     else:
-        path = config_path or _DEFAULT_CONFIG_PATH
+        path = config_path or default_config_path()
         if not path.exists():
             return ServerConfig()
         raw = _bounded_yaml.safe_load(path.read_text()) or {}

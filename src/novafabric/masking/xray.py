@@ -182,6 +182,17 @@ def build_proof_xray(proof: object, *, capsule_id: str | None = None) -> XRayRep
     return _with_failures(field_states_from_findings(findings), failures, capsule_id)
 
 
+def uncovered_proof_xray(capsule_id: str | None = None) -> XRayReport:
+    """The report for a redaction proof the capsule's seal does not cover.
+
+    Its findings are not shown: what was protected cannot be read from it.
+    """
+    failure = MaskingFailure(
+        path="redaction-proof.json", reason="proof_not_covered_by_seal", action_taken="none"
+    )
+    return _with_failures([], [failure], capsule_id)
+
+
 def unreadable_proof_xray(capsule_id: str | None = None) -> XRayReport:
     """The report for a redaction proof that is present and cannot be read."""
     failure = MaskingFailure(

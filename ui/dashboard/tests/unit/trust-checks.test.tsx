@@ -63,7 +63,7 @@ const ANCHORED: CapsuleVerifyResult = {
   identity_trust: 'ca-anchored', identity_statement: 'chains to an anchor you supplied',
   signer_subject: 'CN=sealer', local_seal_identity: false,
   ca_chain_checked: true, ca_chain_ok: true, ca_chain_reason: 'chain ok',
-  capture_tampered: null, special_entries: [],
+  capture_tampered: null, special_entries: [], not_covered_by_seal: [],
 };
 
 function statusOf(checks: TrustCheck[], id: string): TrustStatus {

@@ -83,6 +83,16 @@ def test_capsule_case(
     assert assure.exit_code == product["assure_exit"], assure.output
     report = json.loads(assure.stdout)
     assert report["integrity"] == product["assure_integrity"]
+    for key in ("signer_trust", "completeness"):
+        if f"assure_{key}" in product:
+            assert report[key] == product[f"assure_{key}"]
+    if "verify_completeness" in product:
+        data = json.loads(CliRunner().invoke(app, ["verify", "--json", capsule]).stdout)
+        assert data["completeness"] == product["verify_completeness"]
+    if "verify_pinned_exit" in product:
+        anchor = str(kit.signer / "keys" / "novaseal" / "ca.crt.pem")
+        pinned = CliRunner().invoke(app, ["verify", "--ca-bundle", anchor, capsule])
+        assert pinned.exit_code == product["verify_pinned_exit"], pinned.output
     statuses = {r["check_id"]: r["status"] for r in report["results"]}
     wanted = product.get("assure_checks", {})
     assert {k: statuses[k] for k in wanted} == wanted

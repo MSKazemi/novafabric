@@ -136,6 +136,13 @@ def _redaction_flags(capsule_dir: Path) -> dict[str, Any]:
         return {"secret_scan_clean": False, "redaction_coverage": 0.0}
     if capsule_text is None:
         return {}  # captured without the masking pipeline → n/a, not fail
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    if redaction_proof_not_covered(capsule_dir):
+        # Not part of what was sealed: same as a proof that cannot be used.
+        return {"secret_scan_clean": False, "redaction_coverage": 0.0}
 
     try:
         proof = json.loads(capsule_text)
@@ -175,6 +182,23 @@ def _redaction_flags(capsule_dir: Path) -> dict[str, Any]:
     return flags
 
 
+def _coverage_flags(capsule_dir: Path) -> dict[str, Any]:
+    """What the seal does not cover: a radar over such a capsule is never attested."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        PRE_DIGEST_SEAL_NOTE,
+        seal_predates_file_digests,
+        uncovered_files,
+    )
+
+    flags: dict[str, Any] = {}
+    uncovered = uncovered_files(capsule_dir)
+    if uncovered:
+        flags["not_covered_by_seal"] = list(uncovered)
+    if seal_predates_file_digests(capsule_dir):
+        flags["seal_coverage"] = PRE_DIGEST_SEAL_NOTE
+    return flags
+
+
 def flags_from_capsule(capsule_dir: Path) -> dict[str, Any]:
     """Collect every trust guarantee a capsule can evidence.
 
@@ -185,4 +209,18 @@ def flags_from_capsule(capsule_dir: Path) -> dict[str, Any]:
     flags: dict[str, Any] = {}
     flags.update(_seal_flags(capsule_dir))
     flags.update(_redaction_flags(capsule_dir))
+    if flags.get("signature_ok") is False or flags.get("log_integrity_ok") is False:
+        # The proof speaks for what was sealed, and that is not what is on disk:
+        # an axis it backs must not read "ok" beside the failed seal.
+        for key, failed in (("secret_scan_clean", False), ("redaction_coverage", 0.0)):
+            if key in flags:
+                flags[key] = failed
+    coverage = _coverage_flags(capsule_dir)
+    if "not_covered_by_seal" in coverage:
+        # Nothing read those files, so a scan that passed says nothing about them.
+        for key in ("secret_scan_clean", "redaction_coverage"):
+            value = flags.get(key)
+            if value is True or (isinstance(value, float) and value > 0.5):
+                flags[key] = 0.5
+    flags.update(coverage)
     return flags

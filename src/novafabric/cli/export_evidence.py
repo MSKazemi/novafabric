@@ -321,10 +321,21 @@ def export_evidence_cmd(
         "--allow-unsafe-skips",
         help="Permit export when redaction-proof.json contains unsafe_skips entries.",
     ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help=(
+            "A seal that exists must cover everything. "
+            "Refuse (exit 1, no file written) a capsule holding any file its seal does "
+            "not cover: added after sealing, or sealed before per-file digests. Without "
+            "it, added files are left out and listed, and the older seal is recorded."
+        ),
+    ),
     require_seal: bool = typer.Option(
         False,
         "--require-seal",
         help=(
+            "There must be a seal. "
             "Refuse (exit 2, no file written) a capsule that carries no .seal. By default "
             "an unsealed capsule, or one whose .seal was deleted, still exports. A seal that "
             "fails verification is always refused. This does not make `nova verify` check "
@@ -465,13 +476,22 @@ def export_evidence_cmd(
         with_custody=with_custody,
         custodian=custody_arg,
     )
-    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+    from novafabric.compliance.export._seal_guard import (
+        CapsuleSealInvalidError,
+        StrictCoverageError,
+        refuse_uncovered,
+    )
 
     try:
+        if strict:
+            refuse_uncovered(capsule_dir)
         out_path = builder.build()
     except CapsuleSealInvalidError as exc:
         # As the compliance exporters do: exit 2, no file written.
         raise typer.BadParameter(str(exc)) from exc
+    except StrictCoverageError as exc:
+        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     except UnsafeSkipsError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=2) from exc
@@ -530,6 +550,8 @@ def export_evidence_cmd(
         f"[green]✓[/green] evidence bundle written: {out_path} "
         f"({out_path.stat().st_size} bytes)"
     )
+    for note in builder.seal_notes:
+        console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
 
 
 # ---------------------------------------------------------------------------

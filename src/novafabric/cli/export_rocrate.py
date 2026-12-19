@@ -42,13 +42,19 @@ def export_rocrate_cmd(
       nova export-rocrate path/to/my-capsule/ --output my-run.crate.zip
     """
     from novafabric._capsule_fs import CapsuleEntryError
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.compliance.export.ro_crate import export_ro_crate
 
     out_path = Path(output) if output else capsule_dir.parent / f"{capsule_dir.name}.rocrate.zip"
 
     try:
         written = export_ro_crate(capsule_dir, out_path)
-    except (FileNotFoundError, NotADirectoryError, CapsuleEntryError) as exc:
+    except (
+        FileNotFoundError,
+        NotADirectoryError,
+        CapsuleEntryError,
+        CapsuleSealInvalidError,
+    ) as exc:
         # CapsuleEntryError: the capsule holds a symlink, never followed.
         console.print(f"[red]x[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc

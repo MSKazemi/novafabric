@@ -159,10 +159,16 @@ latest GitHub Release (or the version given), it:
    built from the release tag and the commit it points at;
 2. resolves the GHCR image tag to its digest and checks the image's cosign signature and its
    attestation from the image workflow, both for that tag and commit;
-3. pulls the Helm chart from the OCI registry. The chart has no signature, so every file is
-   compared with the chart in the tagged source. Its `version` and `appVersion` must be the
-   release, and every container image it renders from this project must be the image checked in
-   step 2;
+3. pulls the Helm chart from the OCI registry. Every file is compared with the chart in the
+   tagged source. Its `version` and `appVersion` must be the release, and every container image
+   it renders from this project must be, by digest, the image checked in step 2. The published
+   chart names that image by version tag and pins no digest, so this shows what the tag resolved
+   to during the run; an install pins it with `image.digest`. From v0.116.0 on, the chart
+   also has to carry the keyless cosign signature and the GitHub attestation that
+   `publish-chart.yml` makes for its OCI digest, both for that tag and commit
+   ([below](#signed-helm-chart-experimental)); a missing or wrong one fails the run. Charts of
+   earlier releases were published unsigned, cannot be signed afterwards, and keep the source
+   comparison as their only check;
 4. writes `release-manifest.json` from the three downloaded files and the image digest, and
    checks it with `verify`;
 5. in a separate job with no token, installs the checked wheel into a fresh virtual environment
@@ -247,6 +253,36 @@ publication and that each passed the checks above. It does not replace the build
 manifest is made after publication, so it cannot detect a file that was wrong when it was first
 published and has not changed since. Steps 1 and 2 check those attestations for that reason.
 
+## Signed Helm chart (experimental)
+
+> **Status: experimental.** From v0.116.0, `publish-chart.yml` signs the chart's OCI digest keyless
+> with cosign and attests its build provenance, as `release-image.yml` does for the image, and
+> `verify-release.yml` checks both. **No release tag has run these steps yet.** It is not yet
+> shown that cosign and GitHub accept an OCI Helm chart as they accept an image, or that the
+> identity below is the exact string a release carries. Until a tag run has shown both, treat the
+> commands below as the intended check, not as a recorded result. The check in `verify-release.yml`
+> is covered by offline tests of its decisions only.
+
+The signature and the attestation are made for the digest `helm pull` prints (the chart's
+OCI digest, the same one the manifest records in `charts`), after the workflow has checked that
+the files behind that digest equal the package it built. They are not part of the manifest: it
+records the digest, and the signature is on the registry. Check a chart of v0.116.0 or later
+(cosign 3.x, `gh` 2.x):
+
+```bash
+V=0.116.0
+DIGEST=sha256:<the chart digest in release-manifest.json>
+cosign verify "ghcr.io/mskazemi/charts/novafabric@$DIGEST" \
+  --certificate-identity https://github.com/MSKazemi/novafabric/.github/workflows/publish-chart.yml@refs/tags/v$V \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+gh attestation verify "oci://ghcr.io/mskazemi/charts/novafabric@$DIGEST" --repo MSKazemi/novafabric \
+  --signer-workflow MSKazemi/novafabric/.github/workflows/publish-chart.yml \
+  --source-ref refs/tags/v$V
+```
+
+Pin the exact identity, not a pattern. If either command fails for a release from v0.116.0 on,
+do not install that chart.
+
 ## What it does not do (yet)
 
 - **The signature is made after publication.** It detects a file or a manifest changed after the
@@ -257,6 +293,10 @@ published and has not changed since. Steps 1 and 2 check those attestations for 
   network. [Operator playbook §2b](ops/playbook.md#2b-container-image) shows how to check an
   image signature today. When the image archives travel with the artifacts, the air-gap check
   below compares their content with the pinned digests offline.
+- **A chart signature is not checked by `verify`**, and none exists for v0.115.0 and earlier.
+  `verify` checks files; the signature check is the registry-facing part of the release check
+  above and of the commands in
+  [Signed Helm chart](#signed-helm-chart-experimental).
 - **Chart digests are not checked by `verify` either.** It lists each `charts` entry as *not
   checked offline*: `helm pull oci://<repository> --version <version>` prints the chart's
   `Digest:` to compare. Manifests attached to v0.110.0 and earlier are format version 1 and carry

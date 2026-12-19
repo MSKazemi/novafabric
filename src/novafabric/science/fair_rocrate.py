@@ -74,6 +74,7 @@ from novafabric._safe_path import (
     require_path_segment,
     safe_child,
 )
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.science.provenance import (
     ScienceNode,
     ScienceProvenanceError,
@@ -639,6 +640,7 @@ def _carrier_members(capsule_dir: Path) -> dict[str, bytes]:
             return {name: zf.read(name) for name in zf.namelist()}
 
 
+@sealed_export()
 def export_science_rocrate(
     capsule_dir: Path,
     out_dir: Path,

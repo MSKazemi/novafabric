@@ -593,6 +593,11 @@ on), and the Integrity headline adds "not every check is established". A passed 
 what the cryptography established about these files — not that their content is correct,
 compliant or certified.
 
+A file the seal does not cover (added after sealing, `not_covered_by_seal`) does not fail
+`nova verify`, but the verdict never reads **Every check passed** while there is one. It states
+*N files are not covered by the seal* and names them (at most ten); the copied or downloaded
+summary does too, and the JSON copy carries the count without the names.
+
 **Copy summary** and **Download summary** (a `nova-verification-<run>.txt` file, built in the
 browser — nothing is sent anywhere) give the same plain-text summary for a review ticket:
 the verdict, the count per status, every row with its status in words, reason, what it
@@ -831,7 +836,8 @@ three questions without leaving the page:
   `nova incident status <id>`, `nova verify <capsule-dir> --json` and
   `nova export-evidence <capsule-dir> --output <run>-evidence.zip` per linked run,
   `nova diff <run-a> <run-b> --json` (two linked runs) and
-  `nova incident export <id> --format aim`. A run's capsule directory is filled in once the run
+  `nova incident export <id> --format aim`. That export is the one that changes the record: if
+  the incident is open, it also moves it to `reported`, which cannot be undone. A run's capsule directory is filled in once the run
   loads; until then — or for a seal alert raised before the failed directory was recorded — a
   visible `<capsule-dir-of-…>` placeholder stands in. **Nothing is
   executed from the panel** — it issues no POST unless you submit the incident form below, and every command and flag is checked against
@@ -1281,7 +1287,7 @@ upgrade, a cached copy of the page, or a development dashboard (`npm run dev`) p
 server. When they differ, the dashboard now says so instead of failing view by view.
 
 **Where the dashboard learns this.** `GET /api/version` (token required, `read` scope) returns the
-server's `novafabric` `version`, its `build_sha` (`unknown` when the build does not record one), the
+server's `novafabric` `version`, its `build_sha` and `build_sha_source` (`stamp` for the commit a release wheel or image was stamped with, `git` for a source checkout's commit, which is not a release build, `unknown` for an installed wheel without a stamp), the
 dashboard API contract it speaks (`api_contract`, `MAJOR.MINOR`), and the `capabilities` it serves.
 The capability list is read off the routes the running server has mounted, so a capability that needs a
 `nova serve` flag (`topology` needs `--topology`; `topology_live` needs `--tv5` or `--topology`) is
@@ -1574,6 +1580,7 @@ The current diff workflow has six friction steps: find run A in the Runs tab, co
 **Experimental** (implemented; the layout may change). After a two-run diff (the **Diff** button, a Runs-tab compare, or a `?run_a=…&run_b=…` link), the Diff tab shows an **Aligned comparison** panel above the structural diff. Everything in it comes from `GET /api/diff`, which runs the same diff engine as `nova diff`; the browser does not re-diff anything.
 
 - **Approximate alignment** *(works today)*. When the engine reached its alignment work limit (long runs that differ; see [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b)), this panel and the structural diff below both say `Alignment approximate` and name the calls affected, and an N-run card adds `approximate` to its badge. Which calls are paired, and the counts, may then differ from an exact alignment. A comparison the server marks `complete: false` (for example an approximate one that lists no difference, or content that cannot be compared) is shown as **incomplete**, never as `no differences`.
+- **Trace comparison is limited** *(works today)*. The **Trace comparison** section below is computed in the browser from the two runs' records. It compares span names, nesting and duration (more than 50 ms or 10% counts as retimed), not what a span contains. When it finds nothing it says the comparison was limited, and it counts `trace.jsonl` lines that could not be read. `GET /api/diff` does not compare trace spans, so this panel's `No differences` says that too.
 - **Pairs in alignment order.** One table for model calls and one for tool calls. Each row is one aligned pair from the engine, numbered from 0, with its verdict in words: `Changed`, `Added in B` (only run B has the call), `Removed in B` (only run A has it), or `Unchanged`. Colour is never the only signal. **What differs** lists the engine's flags: `request`, `response`, `provider`, `params` (with the parameter names) for model calls; `arguments`, `result`, `status` (with both statuses) for tool calls. The tables show record ids, tool names and statuses only, never a prompt, response, argument or result.
 - **First divergence.** The panel names the earliest changed, added or removed call exactly as `nova diff` prints it (`Step N: model call changed (response)`), with each run's step and record id, and says how steps were counted: by `started_at` across model and tool calls, or per stream when a call has no `started_at`. The matching row is highlighted, marked `First divergence` and scrolled into view. **Go to first divergence** moves keyboard focus to that row (screen readers hear it as the current step).
 - **When it cannot say.** If the server sends no first divergence (a `nova serve` older than this field), or sends one this view cannot read, the panel shows **Not derivable** instead. If the divergence names no unique record id, no row is highlighted. If the calls agree but the environment or outputs differ, it says so and points to the structural diff below. If the engine skipped malformed record lines, the comparison is marked **incomplete** and is never called identical.

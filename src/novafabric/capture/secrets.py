@@ -939,6 +939,14 @@ def scan_text_rule_ids(text: str) -> list[str]:
     return [*ids, _SCAN_LIMIT_ID] if limit else ids
 
 
+def rule_severity(rule_id: str) -> str:
+    """The severity of a rule id that :func:`scan_text_rule_ids` returned."""
+    for rule in (*_RULES, _SCAN_LIMIT_RULE):
+        if str(rule["id"]) == rule_id:
+            return str(rule["severity"])
+    raise KeyError(rule_id)
+
+
 def recompute_chain_hash(proof: dict[str, Any]) -> dict[str, Any]:
     """Recompute chain_hash over a proof's canonical JSON. Returns the same dict."""
     proof = dict(proof)

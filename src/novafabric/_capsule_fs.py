@@ -91,7 +91,7 @@ import logging
 import os
 import shutil
 import stat
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1136,9 +1136,11 @@ def copy_capsule_tree(
     *,
     operation: str,
     error: type[CapsuleLinkError] = CapsuleLinkError,
+    skip: Collection[str] = (),
 ) -> CapsuleListing:
     """Copy capsule *source* to the new directory *dest*, never following a link.
 
+    A file named in *skip* (as the listing names it) is neither opened nor copied.
     *dest* must not exist. Every file is read through :func:`open_capsule_file`,
     so a link planted after the listing is refused rather than copied. File mode
     bits and timestamps are kept, as ``shutil.copytree`` kept them. Special files
@@ -1149,7 +1151,7 @@ def copy_capsule_tree(
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.mkdir(exist_ok=False)
     try:
-        _copy_listing(listing, dest, operation, error)
+        _copy_listing(listing, dest, operation, error, skip)
         refuse_capsule_links(dest, operation=operation, capsule_name=source.name, error=error)
     except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
@@ -1158,11 +1160,17 @@ def copy_capsule_tree(
 
 
 def _copy_listing(
-    listing: CapsuleListing, dest: Path, operation: str, error: type[CapsuleLinkError]
+    listing: CapsuleListing,
+    dest: Path,
+    operation: str,
+    error: type[CapsuleLinkError],
+    skip: Collection[str] = (),
 ) -> None:
     for rel in listing.dirs:
         (dest / rel).mkdir(parents=True, exist_ok=True)
     for rel in listing.files:
+        if rel in skip:
+            continue
         with open_capsule_file(listing.root, rel, operation=operation, error=error) as src:
             st = os.fstat(src.fileno())
             target = dest / rel

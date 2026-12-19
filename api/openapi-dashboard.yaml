@@ -1369,6 +1369,14 @@ components:
         build_sha:
           title: Build Sha
           type: string
+        build_sha_source:
+          default: unknown
+          enum:
+          - stamp
+          - git
+          - unknown
+          title: Build Sha Source
+          type: string
         capabilities:
           items:
             type: string
@@ -1569,7 +1577,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.115.0
-  x-nova-api-contract: '1.1'
+  x-nova-api-contract: '1.2'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary

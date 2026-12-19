@@ -26,7 +26,7 @@ Built by a factory so the caller injects its own auth dependency (ADR-0183 §3).
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
@@ -43,7 +43,7 @@ from novafabric.serve.introspect import iter_routes
 #: The dashboard's copy (``DASHBOARD_API_CONTRACT`` in
 #: ``ui/dashboard/src/lib/versionContract.ts``) is checked against the value
 #: written into ``api/openapi-dashboard.yaml`` (``info.x-nova-api-contract``).
-API_CONTRACT_VERSION: Final[str] = "1.1"
+API_CONTRACT_VERSION: Final[str] = "1.2"
 
 #: Capability name -> the ``(METHOD, path template)`` whose presence on the
 #: running app means the capability is served. One representative route per
@@ -84,6 +84,9 @@ class VersionContractResponse(BaseModel):
     service: str
     version: str
     build_sha: str
+    #: How far to trust ``build_sha``: ``stamp`` (a release build, or ``NOVA_BUILD_SHA``),
+    #: ``git`` (a source checkout; not a release build) or ``unknown``. Additive.
+    build_sha_source: Literal["stamp", "git", "unknown"] = "unknown"
     api_contract: str
     capabilities: list[str]
     flag_dependent: list[str]
@@ -95,12 +98,15 @@ def served_capabilities(app: Any) -> list[str]:
     return sorted(name for name, pair in CAPABILITY_ROUTES.items() if pair in mounted)
 
 
-def version_payload(app: Any, *, package_version: str, build_sha: str) -> dict[str, Any]:
+def version_payload(
+    app: Any, *, package_version: str, build_sha: str, build_sha_source: str = "unknown"
+) -> dict[str, Any]:
     """The ``/api/version`` body for *app* (pure apart from walking its routes)."""
     return {
         "service": "nova-serve",
         "version": package_version,
         "build_sha": build_sha,
+        "build_sha_source": build_sha_source,
         "api_contract": API_CONTRACT_VERSION,
         "capabilities": served_capabilities(app),
         "flag_dependent": sorted(FLAG_DEPENDENT_CAPABILITIES),
@@ -112,6 +118,7 @@ def build_version_contract_router(
     *,
     package_version: Callable[[], str],
     build_sha: Callable[[], str],
+    build_sha_source: Callable[[], str] | None = None,
 ) -> APIRouter:
     """Router for ``GET /api/version``.
 
@@ -131,7 +138,10 @@ def build_version_contract_router(
     def get_version(request: Request) -> dict[str, Any]:
         """Server version, dashboard API contract and the capabilities it serves."""
         return version_payload(
-            request.app, package_version=package_version(), build_sha=build_sha()
+            request.app,
+            package_version=package_version(),
+            build_sha=build_sha(),
+            build_sha_source=build_sha_source() if build_sha_source else "unknown",
         )
 
     return router

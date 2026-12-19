@@ -59,6 +59,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -453,6 +454,7 @@ def _read_import_record(capsule_dir: Path) -> dict[str, Any]:
     return loaded if isinstance(loaded, dict) else {}
 
 
+@sealed_export("capsule")
 def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     """Export a capsule's ``scores.jsonl`` as an Inspect-compatible JSON log dict.
 

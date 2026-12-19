@@ -250,6 +250,8 @@ export interface FullCapsule {
   assets: Array<Record<string, unknown>>;
   inputs: CapsuleFileMeta[];
   outputs: CapsuleFileMeta[];
+  /** Record lines the server could not read, per file; absent when all were read. */
+  unparsed_lines?: Record<string, number>;
   /** #273: true when the capture stopped before its final manifest (as on RunSummary). */
   capture_incomplete?: boolean;
 }
@@ -608,6 +610,9 @@ export interface ServerVersionInfo {
   service: string;
   version: string;
   build_sha: string;
+  /** Where `build_sha` came from; absent on servers that predate it. `git` is a source
+   *  checkout's commit, not a release build. */
+  build_sha_source?: 'stamp' | 'git' | 'unknown';
   api_contract: string;
   capabilities: string[];
   flag_dependent: string[];
@@ -684,6 +689,8 @@ export interface VerifyResult {
   members_signed?: boolean;
   unsigned_members?: string[];
   run_ids?: string[];
+  // What a signed run statement says its capsule's seal did not cover.
+  seal_notes?: string[];
 }
 
 export interface EvalHistoryResponse {
@@ -1604,6 +1611,9 @@ export interface TrustRadar {
   capsule_id: string | null;
   axes: RadarAxis[];
   verdict: RadarVerdict;
+  /** Files the seal does not cover: no axis speaks for them. */
+  not_covered_by_seal?: string[];
+  seal_coverage?: string | null;
 }
 
 // ADR-0174 §1 invariant: paths and states only — a field VALUE is never returned.
@@ -2333,6 +2343,9 @@ export const api = {
       not_assessed?: string[];
       integrity?: string;
       integrity_detail?: string[];
+      signer_trust?: string;
+      completeness?: string;
+      completeness_detail?: string[];
       results?: Array<{ check_id: string; category: string; status: string; message: string }>;
       ok?: boolean;
       backend?: string;
@@ -2648,6 +2661,10 @@ export const api = {
       findings_count: { total?: number; by_severity?: Record<string, number> };
       findings: Array<{ rule_id: string; severity: string; target_ref: string; redaction_strategy: string }>;
       fail_on: string | null; triggered: boolean; triggered_count: number;
+      proof_not_covered_by_seal?: boolean;
+      outside_seal_files?: string[];
+      tampered_files?: string[];
+      not_scanned?: string[];
     }>(`/api/runs/${encodeURIComponent(run_id)}/scan-secrets`, fail_on ? { fail_on } : {}),
 
   // ========== Dashboard CLI-coverage expansion (v0.55) ==========

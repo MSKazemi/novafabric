@@ -17,6 +17,8 @@ from novafabric.compliance.export.models import (
 from novafabric.compliance.export.nis2 import NIS2Exporter
 from novafabric.compliance.export.provenance import EvidenceSource, validate_marked
 
+from .test_seal_invalid_is_refused import _damage, _sealed_capsule
+
 
 class TestNIS2EvidenceSource:
     """ADR-0197: every NIS2 field-group must be honestly provenance-marked."""
@@ -370,6 +372,53 @@ class TestNIS2BrokenSeal:
         assert entry.evidence_source is EvidenceSource.operator_asserted
         assert "seal" not in entry.reason
 
+    @pytest.mark.parametrize(
+        ("how", "status"),
+        [("edit-stream", "digest_mismatch"), ("corrupt-dsse", "invalid")],
+    )
+    def test_a_value_read_over_a_broken_seal_is_not_worded_as_established(
+        self, how: str, status: str, tmp_path: Path
+    ) -> None:
+        cap = _sealed_capsule(tmp_path, "c")
+        _damage(cap, how, tmp_path)
+
+        report = NIS2Exporter().build_nis2_report(
+            "INC-S4", cap, phase=2,
+            operator_inputs={"preliminary_classification": "unauthorized_tool_use"},
+        )
+
+        assert report.seal_status == status
+        reasons = {e.field_name: e.reason for e in report.completeness_summary}
+        assert reasons["first_detection_timestamp"].startswith(
+            "Phase 1 required field — present but not verified; "
+        )
+        # Operator-supplied values were not read from the capsule.
+        assert reasons["preliminary_classification"] == "Phase 1 required field — present"
+        assert reasons["incident_id"] == "Phase 1 required field — present"
+
+    def test_a_capsule_event_value_over_a_broken_seal_says_not_verified(
+        self, tmp_path: Path
+    ) -> None:
+        cap = self._capsule(tmp_path)
+        (cap / ".seal").write_text("not a seal directory")
+
+        report = NIS2Exporter().build_nis2_report("INC-S5", cap, phase=2)
+
+        reasons = {e.field_name: e.reason for e in report.completeness_summary}
+        assert reasons["actions_taken"].startswith("Phase 2 field present but not verified; ")
+
+    def test_a_value_under_a_seal_that_verifies_keeps_the_plain_wording(
+        self, tmp_path: Path
+    ) -> None:
+        # A file added after sealing (``not_covered``) is not read; what is read is sealed.
+        cap = _sealed_capsule(tmp_path, "late", late_streams=("trace.jsonl",))
+
+        report = NIS2Exporter().build_nis2_report("INC-S6", cap, phase=1)
+
+        assert report.seal_status == "not_covered"
+        reasons = {e.field_name: e.reason for e in report.completeness_summary}
+        assert reasons["first_detection_timestamp"] == "Phase 1 required field — present"
+
     def test_a_never_sealed_capsule_keeps_capsule_verified(self, tmp_path: Path) -> None:
         cap = self._capsule(tmp_path)
         report = NIS2Exporter().build_nis2_report("INC-S3", cap, phase=2)
@@ -380,18 +429,20 @@ class TestNIS2BrokenSeal:
     def test_the_seal_reason_is_named(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from novafabric.compliance.export import nis2
-        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+        from novafabric.compliance.export import _seal_guard
+        from novafabric.trust.novaseal.capsule_verify import SealVerdict
 
         cap = self._capsule(tmp_path)
+        (cap / ".seal").mkdir()
 
-        def _broken(capsule_dir: Path) -> bool:
-            raise CapsuleSealInvalidError(capsule_dir, "evidence_edited")
+        def _broken(capsule_dir: Path, must_cover: object = ()) -> SealVerdict:
+            return SealVerdict("invalid", "evidence_edited")
 
-        monkeypatch.setattr(nis2, "seal_is_valid_or_refuse", _broken)
+        monkeypatch.setattr(_seal_guard, "_verdict", _broken)
         report = NIS2Exporter().build_nis2_report("INC-S4", cap, phase=2)
         by_field = {e.field_name: e for e in report.completeness_summary}
         assert "reason: evidence_edited" in by_field["actions_taken"].reason
+        assert (report.seal_status, report.seal_reason) == ("invalid", "evidence_edited")
 
 
 class TestNIS2LegacyEventFile:

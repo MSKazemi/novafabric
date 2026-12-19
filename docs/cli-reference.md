@@ -97,7 +97,7 @@ the source of truth:
 nova --help              # top-level commands, grouped into panels
 nova capture --help      # any sub-command's flags, defaults, and examples
 nova <group> <cmd> --help
-nova --version           # installed NovaFabric version
+nova --version           # installed version and its build: "novafabric X.Y.Z (build <sha>)" for a release build, "(git <sha>, not a release build)" from a source checkout, "(build unknown)" otherwise
 nova --install-completion  # shell tab-completion for commands, flags, and enums
 ```
 
@@ -3770,6 +3770,15 @@ Options:
 - `--json` — emit the full redaction proof as parseable JSON
 
 Exit codes: `0` (clean or below threshold), `1` (missing proof / invalid input), `2` (threshold exceeded).
+A capsule whose seal does not verify (for example a broken signature over unchanged files) is said
+on stderr with the reason (`--json` adds `seal_status` and `seal_reason`), and `--fail-on` does not
+exit `0` over it (works today).
+The recorded proof says nothing about a file added after sealing, so such files are scanned by
+this command with the same rules, listed on stderr as outside the seal, and counted by
+`--fail-on` (`--json` adds `outside_seal`). A sealed file edited after sealing is reported as
+**tampered**, and `--fail-on` does not exit `0` over one, over an uncovered proof, or over a file
+it could not scan. The dashboard route reports `outside_seal_files`, `tampered_files` and
+`not_scanned`.
 A proof that is not valid JSON, not an object, or holds a finding without a known severity is
 invalid input: one `malformed redaction-proof.json` line on stderr, exit `1`. The summary counts
 the `findings` list, the same list `--fail-on` gates on.
@@ -3787,12 +3796,12 @@ nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --format json > a
 nova assure ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --require LLM02,LLM05
 ```
 
-Performs 10 deterministic checks against capsule artifacts, and compares a sealed capsule's evidence digests with its files:
+Performs 10 deterministic checks against capsule artifacts, verifies a sealed capsule's seal, and fails evidence that is visibly incomplete:
 
 | Check | OWASP Category | What is verified |
 |---|---|---|
 | LLM01 | Prompt Injection | recorded attempts in `facets.safety.injection` and `.jailbreak`: FAIL for an allowed injection or an allowed `confirmed` jailbreak, WARN for an allowed jailbreak that is `suspected` or has no verdict, otherwise SKIP. Never PASS |
-| LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); FAIL when `redaction-proof.json` is absent, unusable, not this run's (`capsule_run_id` differs from `run_id`), or does not list its scanned files with none skipped |
+| LLM02 | Sensitive Info Disclosure | the redaction proof's `findings_count.total` is 0 and it records no `unsafe_skips` (a secret kept unredacted); FAIL when `redaction-proof.json` is absent, unusable, not this run's (`capsule_run_id` differs from `run_id`), or does not list its scanned files with none skipped; SKIP when the capsule's seal does not cover it |
 | LLM03 | Supply Chain | a non-empty `env.lock` + `novafabric_version` recorded |
 | LLM04 | Data/Model Poisoning | the sum of `gen_ai.usage.input_tokens` over the model calls < 100,000 |
 | LLM05 | Improper Output Handling | `tool-calls.jsonl` holds a record with a `tool_call_id` for every call `tool_call_count` records |
@@ -3803,6 +3812,8 @@ Performs 10 deterministic checks against capsule artifacts, and compares a seale
 | LLM10 | Unbounded Consumption | `duration_ms` < 1,800,000 (warn) / < 3,600,000 (fail) |
 
 Releases up to v0.107.0 read LLM02, LLM04 and LLM07 from fields no capsule carries (`secrets_found`, `tokens.input`, a `level: DEBUG` record with a `system_prompt` key), so the three passed for every capsule.
+
+A check never reports PASS on evidence the capsule's seal does not cover (a file added or changed after sealing, or any file besides `capsule.yaml` under a seal made before `evidence_digests`): it reports SKIP, insufficient evidence. A FAIL or WARN stays. `--require` of such a check exits `1`. A broken seal (unreadable, empty or not an envelope, or a manifest that is not the signed one) covers nothing. So on a capsule sealed before `evidence_digests`, every check that reads a file other than `capsule.yaml` (of LLM02 to LLM05 and LLM07 to LLM09, those whose file the capsule holds) reports SKIP, and the integrity line is `unbound_evidence`, so the command exits `1`: a seal that names no file vouches for none. The `Integrity:` line verifies the seal's signature (no signer required); only `nova verify` with trust anchors proves who sealed a capsule. Exports differ on purpose: a seal made before per-file digests is accepted by an export, which says so (`--strict` refuses it).
 
 Releases up to v0.110.0 reported LLM01 as PASS whenever `redaction-proof.json` existed, without reading it, and as FAIL when it did not. A redaction proof records secret scanning, not prompt injection, so neither verdict was supported. LLM01 no longer reads the proof. A capsule with no redaction proof still makes `nova assure` exit `1`: LLM02 now reports FAIL for it (up to v0.110.0 it reported SKIP), because the proof is a [required capsule file](concepts.md).
 
@@ -3818,12 +3829,12 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 |---|---|
 | A required file is missing, empty or the wrong shape (`redaction-proof.json`, `env.lock`, `replay.yaml`, `trace.jsonl`) | FAIL |
 | A redaction proof with no usable count, from another run, contradicting itself, or not showing what was scanned | FAIL |
-| Fewer tool call records than `tool_call_count` | FAIL |
+| Fewer distinct `tool_call_id`s than `tool_call_count` | FAIL |
 | A count or duration that is missing, negative or not a number; an absurdly large count | SKIP |
 | A model call with no input token count, or `0` (what is recorded when no usage was seen) | SKIP |
 | A model call with a system prompt but no recorded reply, as after a failed call or an unparsed response | SKIP (LLM07) |
 | Tool call records beside `tool_call_count: 0` | SKIP |
-| A JSON Lines file with an unreadable line (a finding in the readable lines still reports) | SKIP |
+| A JSON Lines file with an unreadable line (a finding in the readable lines still reports) | SKIP, and the report is `FAIL` as incomplete (see **Completeness** below) |
 | A file that cannot be parsed or read safely | no report, exit `2` |
 
 **What the verdicts do not cover.**
@@ -3835,20 +3846,24 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | Other detector observations (`facets.safety.decisions`) | Not read |
 | Authorization and enforcement decisions | Not read. A recorded decision is not proof that it was enforced |
 | Unknown: nothing in the capsule assesses it | SKIP, listed in `not_assessed`, never counted as a pass |
-| Evidence digests of a sealed capsule | Compared with the files and the manifest (see **Integrity** below) |
-| Seal signature, signer identity, timestamp, transparency log | **Not checked.** Run [`nova verify`](#nova-verify-capsule) |
+| Seal signature, timestamp, transparency log, evidence digests of a sealed capsule | Verified as `nova verify` does, with the anchors `novaseal.yaml` configures (see **Integrity** below) |
+| Signer identity | Reported as `signer_trust`, **not required**. Run [`nova verify --ca-bundle`](#nova-verify-capsule) to require yours |
+| Events that were never written | **Not visible.** `completeness` is never "complete" |
 
 **Integrity.** The report's `integrity` field (the `Integrity:` line of the text report) is:
 
 | `integrity` | Meaning | Effect |
 |---|---|---|
-| `digests_match` | every file the seal names has its sealed digest, and `capsule.yaml` matches the signed payload's fields | none |
+| `digests_match` | the seal verifies, every file it names has its sealed digest, and `capsule.yaml` matches the signed payload's fields | none |
 | `unsealed` | there is no `.seal`; no seal is required | none |
-| `no_digests` | the seal records no evidence digests (as older releases did); files were not compared | none |
 | `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
-| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope | FAIL, exit `1` |
+| `seal_invalid` | the files match the envelope and the seal does not verify: signature, certificate, timestamp token, log entry, capsule id, recorded capture tampering, or a link or special file in the capsule | FAIL, exit `1` |
+| `unbound_evidence` | the seal verifies but records no evidence digests at all (as older releases did), so it covers none of the files | FAIL, exit `1` |
+| `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or `novaseal.yaml` cannot be used | FAIL, exit `1` |
 
-A match is **not** proof that the capsule is authentic: whoever can edit the files can also rewrite the digests inside `.seal/manifest.dsse`, which only signature verification detects. Files derived after sealing (such as a C2PA manifest) do not count as a mismatch. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
+A seal that verifies is **not** proof of who sealed: anyone can seal a capsule with their own key. `signer_trust` (the `Signer:` line) is `self-asserted` unless an anchor configured in `novaseal.yaml` vouches for the signer (`local-ca-pinned`, `ca-anchored`), and `not_checked` when no seal verified. Other files derived after sealing (such as a C2PA manifest) do not fail. A file the signed manifest names with a `*_ref` field does count if it was added after sealing.
+
+**Completeness.** `completeness` (the `Completeness:` line) is `incomplete`, and the report FAIL with exit `1`, when a top-level `*.jsonl` file has an unreadable line or cannot be read, the capture stopped part way, or `tool-calls.jsonl` holds fewer distinct `tool_call_id`s than `tool_call_count`; `completeness_detail` names each. Otherwise it is `unknown`: nothing in a capsule shows that every event of the run was recorded.
 
 Removing `.seal` leaves an `unsealed` capsule, which can PASS: `nova assure` does not require a seal, and `--require` cannot demand one. A PASS on an unsealed capsule says nothing about whether it was edited.
 
@@ -3863,8 +3878,9 @@ A required check that is FAIL, WARN, SKIP or absent makes the command exit `1` a
 Options:
 - `--format {rich,json}` — Output format: `rich` (default, colored table) or `json`. Tab-completion available via `nova --install-completion`.
 - `--require IDS` — comma-separated check ids that must be PASS. Repeatable.
+- `--strict` — also exit `1` when the capsule holds a file its seal does not cover (added after sealing), as `nova verify --strict` does. Plain `nova assure` lists such files under `Not covered by the seal` (`--format json`: `not_covered_by_seal`), skips any check that would rest on them and exits `0`. An unsealed capsule has no such files.
 
-Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check or the digest comparison) or an unmet `--require`, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
+Exit codes: `0` = no FAIL and every `--require` check PASS, `1` = any FAIL (a check, the seal or completeness), an unmet `--require`, or `--strict` with a file outside the seal, `2` = unknown `--require` id, capsule path not found, or a file a check reads (`capsule.yaml`, `redaction-proof.json`, `env.lock`, `replay.yaml`, `model-calls.jsonl`, `trace.jsonl`, and `tool-calls.jsonl` when `capsule.yaml` records a tool call count) is present but unusable: a link (dangling ones too), FIFO or directory, or YAML or JSON that does not parse.
 
 ---
 
@@ -4160,7 +4176,7 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable capsule — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable capsule, or a `scores.jsonl` its seal covers — `capsule_unusable` — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
 
@@ -4174,7 +4190,22 @@ when `--sigstore` and `NOVA_REKOR_URL` are both set. The ZIP holds
 a copy of the capsule, its lineage edges, the JSON schemas, Ed25519-signed in-toto DSSE attestations, and a `manifest.json` with a SHA-256 for every file plus the verification recipe ([full list](architecture/sealing-and-verification.md#what-is-in-the-bundle)).
 
 A capsule whose `.seal/` is present and **fails verification** is refused: exit `2`, no file
-is written. An unsealed capsule, or one whose seal verifies, is exported. `nova verify` on a
+is written.
+
+**Every export that carries capsule files or signs a statement applies the same seal rule** (works
+today): `export-evidence`, `export-blob`, `export-rocrate`, `export-c2pa`, the finance
+packs, `export` (HTML), `lineage export-prov`, `eval export-inspect`, `session export`,
+`audit bundle`, the signed `evidence` statements and their HTTP routes (`409`). The regulatory
+reports (`export-annex-iv`, `export-nis2`, `export-hipaa-proof`, `euaiact export`) are written and
+carry a `seal_status` instead: see
+[which exporters refuse a broken seal](standards-conformance.md#which-exporters-refuse-a-broken-seal).
+
+- A sealed file edited after sealing refuses the export. No flag waives it.
+- A file added after sealing is left out of what is exported, and the command says so on stderr.
+- The seal is verified with the `novaseal.yaml` profile `nova assure` loads, so a `ca_bundle` pin
+  applies. A profile that cannot be loaded refuses a sealed capsule.
+- A seal made before per-file digests is accepted and said to be one.
+- A capsule with no `.seal` exports as before, unsigned. An unsealed capsule, or one whose seal verifies, is exported. `nova verify` on a
 bundle checks the bundle's signatures, **not** the seal inside the capsule copy, so for a
 bundle you received, unzip it and also run `nova verify` on the directory under
 `run-capsule/` (bundles built by earlier releases were not refused at export).
@@ -4189,8 +4220,22 @@ Options:
 - `--output, -o PATH` (required) — output ZIP path
 - `--allow-unsafe-skips` — permit export when redaction-proof.json contains `unsafe_skips`. The
   export policy still sees the real count and may refuse (exit 1), see
-  [Policy and governance](#policy-and-governance-v08).
-- `--require-seal` — refuse a capsule that carries no `.seal` (exit `2`, no file written). **Off by
+  [Policy and governance](#policy-and-governance-v08). The flag is also required for a
+  `redaction-proof.json` the capsule's seal does not cover. With it, the check is skipped, never
+  counted: the bundle carries no redaction attestation for that run, the signed run statement says
+  `redaction_check: LLM02 skipped (unsafe)`, and the policy sees one more unsafe skip.
+- **Files the seal does not cover** (works today; added after sealing) are **not in the
+  bundle**. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
+  the command says so on stderr, and `nova verify <bundle>.zip` prints the list. Derived files
+  written after sealing are therefore no longer exported.
+- **What the seal did not cover** (works today): a capsule sealed before per-file digests still
+  exports, and the signed run statement says `seal_coverage: files not individually covered by the
+  seal (seal predates per-file digests)`. `nova export-evidence`, `nova verify <bundle>.zip` and the dashboard
+  print both notes (API field `seal_notes`). A note does not fail verification.
+- `--strict` — **a seal that exists must cover everything.** Refuses a capsule holding any file its seal does not cover, added after sealing or
+  sealed before per-file digests: exit `1`, no file written, the files named (`files-not-covered`,
+  as `nova verify --strict`). A broken or edited seal is refused as without the flag (exit `2`).
+- `--require-seal` — **there must be a seal.** Refuses a capsule that carries no `.seal` (exit `2`, no file written). **Off by
   default:** an unsealed capsule, or one whose `.seal` was deleted, still exports. A `.seal` that fails
   verification is refused with or without the flag. It does not make `nova verify` check the seal inside
   a bundle. The dashboard (`POST /api/evidence/{run_id}`), the evidence cart export and the server
@@ -4371,7 +4416,7 @@ Options:
 - `--key PATH` — unencrypted PEM-encoded ed25519 private key; when given, output is a DSSE-signed in-toto envelope (predicate types `novafabric.io/{completeness,criterion-binding,reperformance}/v0`). `attest-replay` always requires it. A passphrase-protected key is refused with exit 1 and a "passphrase-protected" message, as is every other command's `--key`; there is no passphrase option.
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).
 - `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
-- `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`.
+- `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`; on a sealed capsule, an existing checkpoint is cited only if the seal covers it.
 - `--anchor` — (experimental, ADR-0094 A) append the attestation digest to `<capsule>/attestations.jsonl` and seal it via the accountability-ledger path (per-stream sidecar hash chains + a signed checkpoint with a local finalize anchor), making the attestation tamper-evident. Verify with `nova ledger verify`. Existing `.jsonl` evidence streams are never modified.
 - `--output, -o PATH` — output file.
 - `--output-dir PATH` — `attest-replay` only: base directory for the replay it performs (default: `$NOVAFABRIC_HOME/replays`).
@@ -4387,6 +4432,19 @@ does not back; the safety-case compiler counts a replay attestation only under t
 request for it (422). The packaged `replay_attestation` Rego gate, its input builder
 (`build_replay_gate_input`) and the maker-checker approval exception it reports are **planned**: they
 exist as a library policy with tests, and no CLI command or server route calls them.
+
+**A sealed capsule is attested only when its seal covers every file (works today).**
+`completeness --key`, `bind --key`, `attest-replay` and `bind-custody` (with or without `--key`)
+apply the exporters' `--strict` rule, with no flag to relax it: a file added after sealing, or a
+seal made before per-file digests, exits 1 with `files-not-covered`, and nothing is replayed,
+signed or written. A seal that fails verification exits 2, and a never-sealed capsule is attested
+as before. The unsigned `completeness` and `bind` reports are still written. Added files include
+derived ones, with one exception: the files anchoring writes (`attestations.jsonl`,
+`.ledger/checkpoint.json` and `.ledger/<stream>.chain.json` for each `.jsonl` stream in the
+capsule) do not cause a refusal. Added after sealing, they are never evidence: not counted or
+cited, left out of the custody hash, and not back-linked by `ledger_ref`. Any other file in
+`.ledger/` is refused. The exporters' `--strict` and `nova verify --strict` have no such
+exception. The checkpoint `--anchor` signs still chains whatever `attestations.jsonl` holds.
 
 A signed `bind --key` statement's subject is the digest of `capsule.yaml`. With no
 `capsule.yaml` nothing is signed ("capsule.yaml missing: nothing to bind"), never a digest
@@ -4411,7 +4469,8 @@ or all of the capsule's evidence streams (the same stream set knowledge-graph in
 a second, non-blocking code, `seal_unbound` (works today), on the same bindings: the seal is
 still cited, the finding only says an edit to those streams would not be detected by the seal
 (it does not say the capsule was edited), and `nova evidence bind` prints it as a `Notice`, not
-an error line; the exit code is unchanged. The same finding is carried by
+an error line; the exit code is unchanged (`bind --key` can instead refuse, under the coverage
+rule above). The same finding is carried by
 `POST /api/evidence/{run_id}/bind`. A valid seal means the bytes it names are unchanged since
 sealing, not who signed them (a capsule re-sealed with another key also verifies, and the signer is never
 anchored here).
@@ -4443,6 +4502,9 @@ Checks (all must pass for exit 0; a check that could not run is printed `⊘ …
 | Manifest binding | the manifest the capsule was sealed with (`capsule.yaml`; the signed payload names it as `_novaseal.manifest`, and any seal carrying `evidence_digests` implies it) exists and matches the signed DSSE payload, and `capsule_id` is recomputed from that payload rather than read from `log-entry.json` (ADR-0251). A deleted or renamed sealed manifest **fails**; so does any other manifest-named file (`capsule.yaml`, `capsule.json`) the seal does not cover that differs from the payload — readers accept `capsule.json` as a manifest. Only a seal that names no manifest (made before `evidence_digests`) prints `NOT PRESENT` for a missing one |
 | Evidence binding | every file listed in the manifest's `evidence_digests` still hashes to the value that was signed (ADR-0251). A file a signed `*_ref` field names but that was added after sealing **fails**; other post-seal files (`c2pa-manifest.json`, …) are printed as `not covered by the seal` and do not fail |
 
+**Completeness is not checked** (the `Completeness: UNKNOWN` line, `completeness: "not_checked"`
+with `--json`): a valid seal does not show that every event of the run was recorded.
+
 The first three prove *a* manifest was signed by *a* key at *a* time. The last two prove
 that manifest describes **this** directory. Without them, editing a recorded token count
 in `model-calls.jsonl` — or the `status` field in `capsule.yaml` itself — left all three
@@ -4450,8 +4512,8 @@ original checks green.
 
 Options:
 - `--seal-config PATH` — path to `novaseal.yaml` (default: `$NOVAFABRIC_HOME/novaseal.yaml`, i.e. `~/.novafabric/novaseal.yaml` only when `NOVAFABRIC_HOME` is unset; env: `NOVAFABRIC_SEAL_CONFIG`)
-- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
-- `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`. A pass needs a CA-validated signer, a TSA-anchored timestamp or none, and the entry found in the sealer's log. Capsule directories with the local backend only (otherwise exit 2). Not an evidence failure: no seal-verify alert is raised
+- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `completeness` (always `not_checked`: a seal does not show that every event was recorded); additive: `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
+- `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`, `files-not-covered` (the capsule holds a file the seal does not cover, or the seal names no files, as before `evidence_digests`). A pass needs a CA-validated signer, a TSA-anchored timestamp or none, the entry found in the sealer's log, and every file covered. Plain `nova verify` lists uncovered files and still exits 0. Anything under `.seal/` other than `manifest.dsse`, `manifest.dsse.tsr` and `log-entry.json` counts as uncovered. Capsule directories with the local backend only (otherwise exit 2), plus `export-manifest.json`, where it exits 1 when a member holds anything its seal does not cover. Not an evidence failure: no seal-verify alert is raised
 - `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`)
 - `--capsule-id TEXT` — capsule ID for Sigstore bundle lookup (required when `--backend sigstore`)
 - `--home PATH` — `NOVAFABRIC_HOME` override (used for Sigstore bundle path)
@@ -4595,6 +4657,8 @@ are not invalid, they are unbound — and a check that did not run is never repo
 **Files added after sealing** — `nova export-c2pa` writes `c2pa-manifest.json`, for
 instance — are listed as `not covered by the seal` but never fail the capsule. Adding a
 derived artifact next to a capsule is normal; failing on it would make the check unusable.
+`nova verify --strict` and the commands that sign an attestation over a capsule do refuse such
+a file. If a capsule still has to be attested, write exports outside it (`--output`).
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or
@@ -4612,6 +4676,8 @@ unsigned capsules are valid; sealing is opt-in).
 (instead of a capsule directory), `nova verify` runs the offline batch-export
 verification instead — DSSE ed25519 signature, batch digest, and every member's
 bytes at the destination (`--public-key <pem>` required; optional `--dest` override).
+A member holding files its seal does not cover is still `VALID` (its bytes are the ones exported),
+and every such file is listed; `--strict` exits 1 on them.
 See [`nova export-blob`](#nova-export-blob---dest-uri) (experimental, ADR-0141).
 
 **Dashboard equivalent:** SealTab → Capsule Integrity Verify panel (run ID input + DSSE/TSA/Merkle result display). Runs → Integrity → **Verify seal** also lists every check above as its own row (passed / failed / not established / not applicable) with the reason, the files it looked at and the offline `nova verify` command for it (experimental, #271; see [Dashboard](dashboard.md)).
@@ -4794,6 +4860,10 @@ Options:
 - `--capsule PATH` — capsule directory to derive the guarantees from
 - `--capsule-id TEXT` — label the radar with this capsule id. **A label only** — it selects nothing; use `--capsule` to read from a capsule
 - `--json` — emit the radar model as JSON
+
+A capsule holding files its seal does not cover, or sealed before per-file digests, is never
+`attested`: the radar says `partial` at best, and lists the files (`not_covered_by_seal`). Beside
+uncovered files the secret-scan and redaction axes are not `ok`: nothing read those files.
 
 Exit codes: `0` (attested / partial / unsealed — informational), `1` (critical: a seal-integrity anchor — signature or log-integrity — failed), `2` (missing or malformed input).
 
@@ -5186,6 +5256,13 @@ ISO-8601, precedes `given_at`, or lies more than 5 minutes in the future. `--jso
 to the capsule root is transitive; for a signed binding use `attest`). Exit `0`
 intact, `1` defective, `2` nothing to check. `show` exits `1` on a malformed entry.
 
+`attest` refuses a sealed capsule whose seal does not cover every file (works today), by the
+rule signed evidence attestations follow (see `nova evidence`): a file added after sealing or a
+seal made before per-file digests exits `1`, a seal that fails verification exits `2`, and
+nothing is written. A `record` or `withdraw` with `--force-unseal` leaves a seal that fails, and
+no command re-seals a capsule, so `attest` refuses that capsule too: record and withdraw before
+sealing. A never-sealed capsule is attested as before.
+
 `attest` (**experimental**) signs an in-toto Statement v1 (DSSE, the shared writer in
 `evidence/intoto.py`, ed25519 `LocalSigner`) with predicate type
 `https://novafabric.io/consent-attestation/v0`. It has one subject per receipt
@@ -5444,7 +5521,7 @@ Options:
 - `--deployment-id TEXT` (required) — operator-assigned deployment identifier
 - `--pdf / --no-pdf` — also render a PDF (requires `weasyprint`, included in `novafabric[compliance]`). Every value is HTML-escaped before rendering, so the PDF shows capsule and operator text literally.
 
-Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written, but those elements are `unverifiable` with no reference, and a warning log line names the seal reason.
+Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -5478,8 +5555,9 @@ a denial may be missing. Events read from the legacy file make `actions_taken` `
 because the capsule reference does not digest that file.
 
 A field read from the capsule is `capsule_verified` only if the capsule is unsealed or its seal
-verifies. If a `.seal` is present and fails verification, the report is still written, but
-those fields are `unverifiable` and the reason names the seal failure.
+verifies. If a `.seal` is present and fails verification, the report is still written (exit `0`,
+with a warning): those fields are `unverifiable`, the reason names the seal failure, and
+`seal_status` and `seal_reason` sit at the top of the report.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -5723,8 +5801,10 @@ request messages and response choices (the prompt and response text are never
 copied out); the capsule's `inputs/` files, each checked against the capsule's
 sealed `evidence_digests`; the recorded `facets.feature_attribution` principal
 reasons **in the order and with the rank recorded — never re-ranked, re-scored or
-computed**; and whether the capsule carries a NovaSeal envelope (presence only —
-re-verify with `nova verify`). A capsule with no attribution facet reports
+computed**; and the capsule's NovaSeal seal, verified against the `novaseal.yaml`
+profile like every export (a pinned `ca_bundle` applies; with none, the signer is not
+anchored). A seal that does not verify is refused (exit 2); a seal that verifies without covering every file read is
+reported `partial`. A capsule with no attribution facet reports
 `principal_reasons` as `missing` with the reason; NovaFabric does not infer
 reasons. **Today that row is always `missing` on schema-valid capsules:**
 `feature_attribution` is not yet in the closed run-capsule facet registry
@@ -5755,7 +5835,8 @@ Exit codes: `0` (rendered, including `missing` rows), `2` (capsule not found; a
 symlinked `capsule.yaml` / `model-calls.jsonl`; a file recorded in `evidence_digests`
 that is absent, a symlink, or not a regular file; a sealed digest that does not match
 the bytes on disk; malformed manifest, model-call line, or attribution facet, including
-one nested deeper than the parser follows; `--out` inside the capsule or unwritable).
+one nested deeper than the parser follows; a `.seal` that does not verify; `--out`
+inside the capsule or unwritable).
 
 ---
 
@@ -5803,8 +5884,8 @@ Exit codes: `0` (rendered, including `missing` / `partial` stages), `2` (capsule
 found; a symlinked capsule file; a stream recorded in `evidence_digests` that is
 absent or not a regular file; a sealed digest that does not match the bytes on
 disk; a malformed manifest or event line, including one nested deeper than the parser
-follows; an over-long field; an unparseable or offset-less timestamp; `--out` inside the
-capsule or unwritable).
+follows; an over-long field; an unparseable or offset-less timestamp; a `.seal` that does
+not verify; `--out` inside the capsule or unwritable).
 
 ---
 
@@ -6371,6 +6452,9 @@ nova export-rocrate ~/.novafabric/capsules/01HX.../
 nova export-rocrate ~/.novafabric/capsules/01HX.../ --output ./out.rocrate.zip
 ```
 
+A capsule whose `.seal` does not verify is refused (exit `1`, no archive; the dashboard API
+answers `409`). An unsealed capsule exports as before.
+
 Options:
 - `--output, -o PATH` — output ZIP file path (default: `<capsule_dir>.rocrate.zip` next to the capsule dir)
 
@@ -6523,6 +6607,10 @@ proof's `unreadable_files` and sets `evidence_status` to `incomplete`; with ever
 is `complete`. `evidence_status` says whether the evidence was read, never whether Safe Harbor
 is met.
 
+The proof is written over a capsule whose `.seal` fails verification too (exit `0`, with a
+warning): `seal_status` and `seal_reason` sit at its top, and every identifier carries
+`evidence_source: unverifiable` and a `reason`.
+
 **DISCLAIMER:** This is a technical evidence artifact only. It is NOT legal
 advice, NOT a compliance certification, and does NOT guarantee Safe Harbor
 legal sufficiency.
@@ -6624,6 +6712,9 @@ nova export-c2pa ~/.novafabric/capsules/01HX.../ --output manifest.json
 nova export-c2pa ~/.novafabric/capsules/01HX.../ --training-mining   # adds notAllowed assertion
 ```
 
+A capsule whose `.seal` does not verify is refused (exit `1`, no manifest; the dashboard API
+answers `409`).
+
 Options:
 - `--output, -o PATH` — output JSON file (default: `<capsule_dir>/c2pa-manifest.json`)
 - `--training-mining` — include `c2pa.training-mining: notAllowed` assertion (opt-in)
@@ -6637,6 +6728,10 @@ is written in place, but a symlink, FIFO or device there is refused. A refusal p
 `x` line and exits 1; nothing is written. A `capsule.yaml` that is not valid YAML is refused
 the same way ("not valid YAML", exit 1); unquoted YAML timestamps in it are written as
 ISO 8601 text, and `model-calls.jsonl` lines that are not JSON objects are skipped.
+
+A file a capsule's seal covers is never overwritten (works today): on a capsule captured
+with `--mark-provenance`, `c2pa-manifest.json` is sealed, so the default output is refused
+(exit 2, nothing written). Write the export outside the capsule with `--output`.
 
 Note: the manifest is structurally valid for TSP signing. Hard-binding C2PA verification
 requires operator enrollment with a C2PA-certified Trust Service Provider (TSP signing
@@ -6748,6 +6843,20 @@ A member whose `redaction-proof.json` records `unsafe_skips` refuses the whole b
 (redaction never ran), one that is not valid JSON (a torn write), or one that is not a JSON
 object. `--allow-unsafe-skips` overrides both. Releases up to v0.107.0 read a missing or
 truncated proof as "0 unsafe skips" and exported the capsule.
+A proof the member's seal does not cover refuses the batch the same way. A member whose `.seal`
+fails verification refuses the batch (exit 2) even with `--allow-unsafe-skips`, as
+`nova export-evidence` does. The manifest lists, under
+`extensions["dev.novafabric.seal_coverage"]`, each member waived that way (`LLM02`,
+`skipped (unsafe)`), each member sealed before per-file digests and each member's files the seal
+does not cover (`not_covered_by_seal`), and `nova export-blob` prints them. A file the seal does
+not cover is not packed in the member; the member itself names it (path and sha256, in archive
+headers inside the bytes the signed manifest pins), and `nova verify` prints that. `--strict`
+refuses the export (exit `1`, nothing written, the files named) when a member holds any file its
+seal does not cover, added after sealing or sealed before per-file digests: a seal that exists
+must cover everything. An unsealed member still exports, and `export-blob` has no
+`--require-seal`. That list is informational: it is **not covered by the manifest signature**. `nova verify`
+does not read it; it derives the same notes from each member's own seal, inside the bytes the
+signed manifest pins, so removing or adding an entry changes nothing it reports.
 The store that imports a batch keeps one capsule per id, so two **different** capsules with the
 same id (for example an edited copy of a capsule directory in the scan root) refuse the batch
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
@@ -6925,6 +7034,11 @@ Options:
   it is written as an empty list, replacing an earlier export at that path
 - `--pretty` — Rich table output instead of JSON on stdout; with `--output` the JSON file is
   still written
+
+A run whose `.seal` fails verification is still listed (exit `0`, with a warning): its
+record starts with `seal_status`, `seal_reason` and `evidence_source: unverifiable`, and
+`secret_redaction_proof` and `pii_redaction_manifest` read `unverifiable` (or
+`not_covered_by_seal`), never `present` or `absent`.
 
 A record lists `interaction_timestamp` only when `capsule.yaml` has a `created_at` that reads
 as a date or datetime. A record that holds none of the event types has an empty list.
@@ -7356,7 +7470,7 @@ Options:
 - `--cert PATH` — X.509 PEM certificate matching `--key`
 - `--target-env TEXT` — target deployment environment (default: `staging`)
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
-- `--data-dir PATH` — root directory for bundle storage (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — root directory for bundle storage (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 
 Exit codes: `0` (proposal created), `1` (validation error, signing error, or no policy found).
 
@@ -7388,7 +7502,7 @@ Options:
 - `--key PATH` — ECDSA P-256 PEM private key (approver key)
 - `--cert PATH` — X.509 PEM certificate matching `--key`
 - `--db PATH` — accepted for compatibility and ignored: this command does not read the policy (`nova seal propose` and `nova seal verify` do).
-- `--data-dir PATH` — bundle storage root (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — bundle storage root (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 - `--ca-bundle PATH` — PEM CA bundle the proposer's certificate must chain to before its
   details are shown (default: `$NOVAFABRIC_PROMOTE_CA_BUNDLE`; see *Promote trust root* below)
 - `--insecure-self-signed` — accept any self-signed proposer certificate (development only)
@@ -7470,7 +7584,7 @@ Options:
 
 - `--offline` — skip any network calls (accepted; fully functional in v0.1 since no Rekor calls are made at verify time)
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
-- `--data-dir PATH` — bundle storage root (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — bundle storage root (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 - `--ca-bundle PATH` — PEM CA bundle every promote signer must chain to (default:
   `$NOVAFABRIC_PROMOTE_CA_BUNDLE`)
 - `--insecure-self-signed` — accept any self-signed signer (development only)
@@ -7516,7 +7630,7 @@ Options:
 - `--duration TEXT` — validity window, e.g. `24h`, `7d` (default: `24h`, maximum `168h`). A window longer than the latest policy's `--bypass-valid-hours` is refused: nothing is stored and the command exits 1. When no policy can be read, the bypass is stored with a warning and `nova seal verify` decides
 - `--target-env TEXT` — target environment (default: `production`)
 - `--notify EMAIL` — address to notify (repeatable). Signed into the bypass as `mailto:<addr>` and passed to the configured channel in the event's `recipients`; NovaFabric itself sends no email, and a warning says so when no channel is configured
-- `--data-dir PATH` — promote-bundle data directory (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — promote-bundle data directory (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 - `--db PATH` — promotion-policy SQLite DB, read only for the `--duration` limit above (default: as for `nova seal verify`)
 
 The bypass is recorded in the NovaSeal bypass log. The dashboard **SealTab** shows all active and expired bypasses with approver identity.
@@ -7880,10 +7994,22 @@ it never falls back to a keyring key. An unreadable key file, or one that does n
 Ed25519 public key, exits `2`. Use `--trusted-key … --require-signature` in CI gates. `nova eval score
 add` refuses a `--card` ref that does not resolve to a registered eval card. Judge models
 are referenced by identity + a configurable endpoint (`env:NOVA_JUDGE_ENDPOINT`); no
-external URL is hardcoded. **Writing a score into a `--capsule` directory seals it:** the
-score log (`scores.jsonl`) is covered by the capsule Merkle root, so any Evidence Bundle
-built from that capsule (`nova export-evidence`) detects score tampering — no separate
-re-seal step is required.
+external URL is hardcoded. **A score in an unsealed capsule is part of its evidence:** the
+score log (`scores.jsonl`) is covered by the capsule Merkle root, so an Evidence Bundle
+built from that capsule (`nova export-evidence`) detects score tampering.
+
+**What a sealed capsule accepts** (works today). A write that would change a file the seal covers
+(one listed in the seal's per-file digests) is refused and nothing is written. Any other file may be
+added: `nova verify` lists it as added after sealing and exports leave it out. So the first score of
+a capsule sealed without a `scores.jsonl` is accepted, but it is not covered by the seal; a
+`scores.jsonl` that existed at sealing time takes no new record. A seal made before per-file
+digests, or one that cannot be read, refuses every write. This applies to `eval score add`,
+`eval offline --emit-score`, `annotate submit`, `score submit` (also the SDK and the server
+endpoints) and `eval import-inspect`.
+
+The rule follows the file, not how it is named. A `--scores-file` that leads anywhere inside a
+sealed capsule (a subdirectory, a linked directory, a path with `..`) is checked the same way,
+and nothing is ever written into `.seal/`.
 
 ### nova eval score config (experimental)
 
@@ -7990,6 +8116,13 @@ nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
 nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 ```
 
+**Sealed capsules** (works today): `import-inspect` exits 2 and writes nothing when the import
+would change a file the seal covers (see [what a sealed capsule accepts](#nova-eval-card--nova-eval-score-experimental)).
+Otherwise it adds its files, and they are reported as added after sealing. The `.eval` archive
+importer refuses every sealed capsule.
+A capsule that holds a symlink, or a `--capsule` path that is itself one, is refused the same way:
+nothing is written through it or beside it.
+
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
 Inspect `"C"`/`"I"` verdict strings stay `categorical` (no lossy coercion), numbers become `numeric`,
 booleans `boolean`; `model_graded_*` scorers map to `source: judge`, everything else to `source: code`.
@@ -8042,8 +8175,9 @@ nova eval offline --capsule ./my-capsule --check metamorphic --spec check-spec.y
 `contract` validates `--field` (default `output`) of each record in `--records-file` (a JSONL file
 inside the capsule, default `tool-calls.jsonl`).
 
-`--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is sealed by the capsule
-Merkle root (see `nova eval score`). Because the capsule is already on disk, these checks spend **zero
+`--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is covered by the capsule
+Merkle root (see `nova eval score`); a `scores.jsonl` the capsule's seal covers is refused (exit 2),
+and the check without `--emit-score` still runs on it. Because the capsule is already on disk, these checks spend **zero
 tokens** — they are pure arithmetic/validation over recorded events.
 
 The `contract` schema is validated **offline**: a `$ref` resolves only inside the `--schema` file
@@ -10577,7 +10711,8 @@ once per distinct environment in the set, and any refusal refuses the export.
 
 The same input carries `input.resource.unsafe_skips`, the number of `unsafe_skips` entries in the
 redaction proofs being exported, and `input.resource.unsafe_skips_waived`, `true` when
-`--allow-unsafe-skips` was passed. The built-in `evidence_export.rego` accepts a waived count. A
+`--allow-unsafe-skips` was passed. A redaction proof the seal does not cover counts as one skip.
+The built-in `evidence_export.rego` accepts a waived count. A
 custom policy that requires `unsafe_skips == 0` refuses the export even with the flag
 (`nova export-evidence` exits 1); the production-only rule below does that. Releases up to
 v0.110.0 reported `0` to the policy for a waived export.
@@ -11033,7 +11168,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 
 | Endpoint | What it does |
 |---|---|
-| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
+| `POST /api/evidence/{bundle_id}/verify` | The same verifier as `nova verify <bundle>.zip` (artifact digests, `manifest_hash`, every DSSE signature, signed subjects recomputed from the bundle) + RFC 3161 TSR + NovaSeal Merkle log inclusion. Returns `{valid, signature_ok, manifest_hash_ok, artifacts_ok, complete, no_extras, subjects_ok, attestations_verified, signer_trust, signer_fingerprints, members_signed, unsigned_members, seal_notes, timestamp_ok, timestamp_trust, log_integrity_ok, seal_available, errors[]}`. `signer_trust` is `anchored` only when every signer is in the operator's trust list (`NOVAFABRIC_EVIDENCE_TRUSTED_KEYS`, default `$NOVAFABRIC_HOME/evidence-trusted-keys.pem` — the server-side `--public-key`); without one it is `unanchored`: `valid` then proves consistency, not origin. |
 | `POST /api/runs/{run_id}/validate` | Capsule schema + required-file check. Returns `{valid, errors[], run_id}`. |
 | `GET /api/runs/{run_id}/redaction-proof` | Returns the full `redaction-proof.json` for a capsule (404 if not yet scanned). |
 | `GET /api/assets/{name}/diff` | Field-by-field diff of two asset spec versions (`?from_version=&to_version=`). Returns `{added, removed, changed, identical}`. |
@@ -11072,7 +11207,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `POST /api/compliance/export/rocrate` | RO-Crate v1.1 ZIP export for a run ID. Body: `{run_id}`. Returns `{ok, filename, zip_base64, size_bytes, note}`. Mirrors `nova export-rocrate`. Dashboard: **ComplianceTab → RO-Crate Export** (one-click browser download). |
 | `POST /api/lineage/export-prov` | W3C PROV-JSON lineage document for a run ID. Body: `{run_id}`. Returns `{ok, run_id, document, note}`. Mirrors `nova lineage export-prov`. Dashboard: **LineageTab → PROV-JSON Export**. |
 | `POST /api/compliance/export/c2pa` | C2PA v2.3 manifest for a run ID. Body: `{run_id, include_training_mining?}`. Returns `{ok, run_id, manifest, note}`. Mirrors `nova export-c2pa`. Dashboard: **ComplianceTab → C2PA Export**. |
-| `POST /api/compliance/export/ropa` | GDPR Art.30 RoPA entry for a run ID. Body: `{run_id, controller_name?, controller_contact?}`. Returns `{ok, run_id, document, completeness, missing_fields, note}`. Mirrors `nova export-ropa`. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = the message that names `nova verify <capsule>`, no document (the CLI exits `2`); an unsealed capsule still exports, unsigned. Dashboard: **ComplianceTab → GDPR Art.30 RoPA Export**. |
+| `POST /api/compliance/export/ropa` | GDPR Art.30 RoPA entry for a run ID. Body: `{run_id, controller_name?, controller_contact?}`. Returns `{ok, run_id, document, completeness, missing_fields, note}`. Mirrors `nova export-ropa`. A capsule whose `.seal` fails verification is refused: HTTP 409, `detail` = a message that names the run id and `nova verify`, never a server path, no document (the CLI exits `2`); an unsealed capsule still exports, unsigned. Dashboard: **ComplianceTab → GDPR Art.30 RoPA Export**. |
 | `POST /api/compliance/export/aibom` | CycloneDX 1.7 AI-SBOM for a run ID. Body: `{run_id}`. Returns `{ok, run_id, bom_format, serial_number, component_count, components, generated_at, note}`. Mirrors `nova export-aibom`. Dashboard: **ComplianceTab → AI-SBOM Export**. |
 | `POST /api/compliance/export/nist-rmf` | NIST AI RMF 1.0 quantitative risk report for a run ID. Body: `{run_id}`. Returns `{ok, run_id, overall_score, risk_level, metrics, missing_evidence, generated_at, note}`. Mirrors `nova export-nist-rmf`. Dashboard: **ComplianceTab → NIST AI RMF Report**. |
 | `GET /api/aibom/status` | CRA SBOM compliance coverage across all capsules. Returns `{ok, regulation, cra_deadline, spec_version, capsule_directory, total_capsules, capsules_with_aibom, capsules_missing_aibom, capsules_invalid_aibom, coverage_status}`. Mirrors `nova aibom status`, A capsule is covered only when its `aibom.json` passes the `nova aibom validate` check. `capsules_invalid_aibom` counts the files that do not (empty, corrupt, schema-invalid or linked); `capsules_missing_aibom` counts capsules with no file. Dashboard: **ComplianceTab → AI-SBOM Coverage Status**. |
@@ -11597,7 +11732,10 @@ optional: `evidence_modified` (a file the seal binds was edited, removed or subs
 `signature_invalid`, `certificate_not_bound` (a signature entry carries a certificate whose
 public key is not the key the signature verified under), `seal_is_a_link`,
 `seal_not_a_directory`, `seal_unreadable`, `capsule_id_mismatch`, `capture_tampered`, `special_entry`, `log_integrity_failed`,
-`timestamp_invalid`, `verification_error` or `seal_failed` for a seal that fails, and
+`timestamp_invalid`, `signing_intent_mismatch`, `signer_chain_invalid` (the `ca_bundle` in
+`novaseal.yaml` does not vouch for the signer), `timestamp_untrusted` (its `tsa_ca_certs` do not
+vouch for the timestamp, or there is none), `verification_error` or `seal_failed` for a seal that
+fails, and
 `unbound_files` or `no_evidence_digests` for one that verifies but does not bind the evidence
 streams. `nova verify <capsule>` still prints every failed check in full.
 
@@ -11738,7 +11876,8 @@ message names `nova verify <capsule>`. A capsule with no `.seal` still bags, and
 nothing (it means the bytes it names are unchanged since sealing; it does not say who signed them). A
 capsule holding a symbolic link, a symlinked `.seal` included, is refused first by the rule above (exit
 `1`). The bag is not a forensic copy of a damaged capsule; copy such a capsule with an ordinary archive
-tool. `POST /api/compliance/examiner/bagit` answers HTTP 409 with the same message.
+tool. `POST /api/compliance/examiner/bagit` answers HTTP 409; its message names the run id, not the capsule's
+path, which goes to the server log.
 
 **Output:** BagIt ZIP containing `bagit.txt`, `bag-info.txt`, `manifest-sha256.txt`, `tagmanifest-sha256.txt`, and the capsule payload under `data/`. The payload is **every regular file of the capsule** — the streams, `inputs/`, `outputs/` and `.seal/` included — streamed and checksummed; a special file (FIFO, socket, device) is named in `bag-info.txt` as `Payload-Omitted`, and a capsule holding a symbolic link is refused. Releases up to v0.107.0 bagged only `capsule.yaml`, top-level ZIPs and `audit-report.json`, yet the checksums verified clean.
 
@@ -11770,7 +11909,8 @@ verification (edited after sealing, or damaged, substituted or not a directory),
 `2`, writes no file, and names `nova verify <capsule>`; an unsealed capsule next to it does not hide that.
 
 `POST /api/compliance/examiner/pccp` (dashboard) refuses the same capsule differently: HTTP 409, `detail`
-= `examiner export failed:` plus the same message, and no document. An unsealed capsule still exports, unsigned.
+= `examiner export failed:` plus a message naming the run id and `nova verify`, never a server path, and no
+document. An unsealed capsule still exports, unsigned.
 
 ### nova export-examiner iso42001
 
@@ -11796,8 +11936,8 @@ clause's topic, not the standard's heading. Keep the official wording in your li
 a `.seal` that fails verification (edited after sealing, or damaged, substituted or not a directory), the
 command exits `2`, writes nothing (not even the output directory) and names `nova verify <capsule>`; a
 capsule with no `.seal`, or a valid one, still exports, and a broken seal on a capsule outside the period
-does not block the package. `POST /api/compliance/examiner/iso42001` answers HTTP 409 with the same
-message. (`nova export-compliance iso42001 --capsule DIR` is a different command with the same rule.)
+does not block the package. `POST /api/compliance/examiner/iso42001` answers HTTP 409, naming the run id
+and not the capsule's path. (`nova export-compliance iso42001 --capsule DIR` is a different command with the same rule.)
 
 **Reference:** `src/novafabric/compliance/export/examiner.py`, `src/novafabric/cli/export_examiner.py`.
 
@@ -13613,6 +13753,10 @@ such as the SLURM runner's `sacct` total, are kept; the printed count covers the
 receipts only. If the existing file cannot be read, the command exits 2 and leaves it unchanged.
 A counter value in `energy-samples.jsonl` that is not a number also exits 2, and nothing is
 written.
+
+When the capsule's seal covers `energy-receipts.jsonl` (job-level receipts the runner added
+before sealing), the command exits 2 and writes nothing: writing the file again would break
+the seal (works today).
 
 ```bash
 nova energy attest ./my-capsule

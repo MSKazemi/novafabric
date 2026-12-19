@@ -19,6 +19,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+from _sealed_capsule import seal_home, sealed_capsule, tree, verifies
+from click.testing import Result
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -63,6 +66,136 @@ def test_import_inspect_writes_scores_record_and_facet(tmp_path: Path) -> None:
     facets = list((cap / "extensions" / "dev.novafabric.dataset-provenance").glob("*.json"))
     assert len(facets) == 1
     assert json.loads(facets[0].read_text())["name"] == "hello-dataset"
+
+
+_FACET = "extensions/dev.novafabric.dataset-provenance/hello-dataset.json"
+
+
+def _import(capsule: Path) -> Result:
+    return runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(capsule)]
+    )
+
+
+@pytest.mark.parametrize("covered", [SCORES_FILENAME, IMPORT_RECORD_PATH, _FACET])
+def test_import_inspect_refuses_to_change_a_sealed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covered: str
+) -> None:
+    seal_home(tmp_path / "nfhome", monkeypatch)
+    cap = sealed_capsule(tmp_path / "capsule", {covered: ""})
+    before = tree(cap)
+    result = _import(cap)
+    assert result.exit_code == 2, result.output
+    assert "sealed" in result.output
+    assert "Imported" not in result.output
+    assert tree(cap) == before
+    assert verifies(cap)
+
+
+def test_import_inspect_adds_files_a_seal_does_not_cover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seal_home(tmp_path / "nfhome", monkeypatch)
+    cap = sealed_capsule(tmp_path / "capsule")
+    result = _import(cap)
+    assert result.exit_code == 0, result.output
+    assert len(read_scores(cap / SCORES_FILENAME)) == 7
+    assert verifies(cap)  # the new files are listed as not covered, nothing changed
+
+
+@pytest.mark.parametrize("seal", ["no-digest-list", "no-envelope"])
+def test_import_inspect_refuses_a_seal_that_cannot_say_what_it_covers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seal: str
+) -> None:
+    cap = tmp_path / "capsule"
+    if seal == "no-digest-list":
+        seal_home(tmp_path / "nfhome", monkeypatch)
+        sealed_capsule(cap, digests=False)
+    else:
+        (cap / ".seal").mkdir(parents=True)
+    before = tree(cap)
+    result = _import(cap)
+    assert result.exit_code == 2, result.output
+    assert tree(cap) == before
+
+
+def test_import_inspect_into_an_existing_unsealed_capsule(tmp_path: Path) -> None:
+    cap = tmp_path / "capsule"
+    cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: open-run\n", encoding="utf-8")
+    result = runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+    )
+    assert result.exit_code == 0, result.output
+    assert len(read_scores(cap / SCORES_FILENAME)) == 7
+    assert (cap / IMPORT_RECORD_PATH).is_file()
+    assert (cap / "capsule.yaml").read_text(encoding="utf-8") == "run_id: open-run\n"
+
+
+_LINKS = [
+    "scores.jsonl",
+    "extensions",
+    "extensions/org.inspect",
+    "extensions/org.inspect/import.json",
+    "extensions/dev.novafabric.dataset-provenance",
+]
+
+
+@pytest.mark.parametrize("linked", _LINKS)
+def test_import_inspect_never_follows_a_link_in_the_capsule(tmp_path: Path, linked: str) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cap = tmp_path / "capsule"
+    link = cap / linked
+    link.parent.mkdir(parents=True)
+    if link.suffix:
+        (outside / "target").write_text("keep\n", encoding="utf-8")
+        link.symlink_to(outside / "target")
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    before_cap, before_outside = tree(cap), tree(outside)
+    result = runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "symlink" in result.output
+    assert tree(outside) == before_outside
+    assert tree(cap) == before_cap
+
+
+def test_import_inspect_refuses_a_capsule_root_that_is_a_link(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "capsule"
+    link.symlink_to(real, target_is_directory=True)
+    result = _import(link)
+    assert result.exit_code == 2, result.output
+    assert "symlink" in result.output
+    assert list(real.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("planted", "exit_code"), [(SCORES_FILENAME, 2), (_FACET, 0), (IMPORT_RECORD_PATH, 0)]
+)
+def test_import_inspect_does_not_follow_a_link_planted_after_its_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, planted: str, exit_code: int
+) -> None:
+    outside = tmp_path / "outside"
+    outside.write_text("keep\n", encoding="utf-8")
+    cap = tmp_path / "capsule"
+    cap.mkdir()
+
+    def check_then_plant(root: Path, **_kwargs: object) -> None:
+        link = root / planted
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(outside)
+
+    monkeypatch.setattr("novafabric._capsule_fs.refuse_capsule_links", check_then_plant)
+    result = _import(cap)
+    assert result.exit_code == exit_code, result.output
+    assert outside.read_text(encoding="utf-8") == "keep\n"
+    # A file written by rename replaces the link; an append refuses it.
+    assert (cap / planted).is_symlink() is (exit_code == 2)
 
 
 def test_import_inspect_invalid_log_fails(tmp_path: Path) -> None:

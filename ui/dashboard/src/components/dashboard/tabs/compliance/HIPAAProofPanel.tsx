@@ -3,6 +3,7 @@ import { api } from '../../../../lib/api';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import CopyButton from '../../../ui/CopyButton';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 
 // ---------- HIPAA Safe Harbor proof panel (nova export-hipaa-proof) ----------
 
@@ -76,6 +77,7 @@ export default function HIPAAProofPanel({ runIds }: { runIds: string[] }) {
 
       {result?.ok && current && (
         <div className="space-y-3">
+          <SealStatusNotice source={result} />
           <p className="text-[10px] font-mono text-[var(--color-text-faint)]">for run {resultFor}</p>
           <div className="flex items-center gap-3 flex-wrap">
             <span className="text-[10px] font-semibold text-[var(--color-text)]">

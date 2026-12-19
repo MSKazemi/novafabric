@@ -1,8 +1,9 @@
 """The Anthropic SDK end to end: a block replay does not serve is not compared.
 
-Kept out of ``tests/replay/fidelity``: the golden job runs that directory and allows no
-skip, and ``anthropic`` is not a dependency. The same streams are checked there without
-the SDK.
+Kept out of ``tests/replay/fidelity``: the golden job runs that directory and does not
+install ``anthropic``. The same streams are checked there without the SDK. The SDK is a
+development dependency, so here it is imported outright: a test run without it fails
+rather than skips.
 """
 
 from __future__ import annotations
@@ -10,9 +11,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import anthropic  # noqa: F401 - missing means a failed run, not a skipped case
 import pytest
 
-pytest.importorskip("anthropic")
 pytest.importorskip("openai")
 
 from replay.fidelity.test_fidelity_stream_chunks import (  # noqa: E402

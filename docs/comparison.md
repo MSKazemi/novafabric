@@ -67,7 +67,7 @@ Use something else if:
   record is complete.
 - **Replaying a run against its recorded model responses** — recorded model calls on the
   supported surfaces are served from the capsule, so those calls are never sent live and
-  spend no model tokens: OpenAI and Anthropic SDK calls (sync or async, streamed or not)
+  spend no model tokens: OpenAI and Anthropic SDK calls (sync or async, streamed or not; Anthropic: experimental, tested mostly against a stand-in SDK)
   and, experimental, Ollama, AWS Bedrock `Converse` and other model-provider hosts in the
   URL registry ([support matrix](architecture/replay-modes.md#support-matrix)). A strict
   replay refuses, before anything runs, a capsule holding a recorded model call it cannot

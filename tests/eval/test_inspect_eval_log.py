@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from novafabric._capsule_fs import CapsuleLinkError
 from novafabric.eval.inspect_eval_log import (
     EVAL_LEDGER_PATH,
     EVAL_SOURCE_PATH,
@@ -155,6 +156,52 @@ def test_not_a_zip_oversize_sealed_and_repeat_are_refused(tmp_path: Path) -> Non
     import_eval_archive(source, tmp_path / "c3")
     with pytest.raises(InspectLogError, match="already"):
         import_eval_archive(source, tmp_path / "c3")
+
+
+def test_sealed_capsule_is_left_untouched_and_an_unsealed_one_imports(tmp_path: Path) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: r\n", encoding="utf-8")
+    (capsule / ".seal").mkdir()
+    before = sorted(capsule.rglob("*"))
+    with pytest.raises(InspectLogError, match="sealed"):
+        import_eval_archive(source, capsule)
+    assert sorted(capsule.rglob("*")) == before
+
+    (capsule / ".seal").rmdir()
+    report = import_eval_archive(source, capsule)
+    assert report.ledger_path.is_file()
+    assert (capsule / "scores.jsonl").is_file()
+
+
+@pytest.mark.parametrize("linked", ["scores.jsonl", "extensions", "extensions/org.inspect"])
+def test_a_link_in_the_capsule_is_refused_before_anything_is_written(
+    tmp_path: Path, linked: str
+) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    capsule = tmp_path / "capsule"
+    link = capsule / linked
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside / "target" if link.suffix else outside)
+    before = sorted(capsule.rglob("*"))
+    with pytest.raises(CapsuleLinkError, match="symlink"):
+        import_eval_archive(source, capsule, include_content=True)
+    assert sorted(capsule.rglob("*")) == before
+    assert list(outside.iterdir()) == []
+
+
+def test_a_capsule_root_that_is_a_link_is_refused(tmp_path: Path) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "capsule"
+    link.symlink_to(real, target_is_directory=True)
+    with pytest.raises(CapsuleLinkError, match="symlink"):
+        import_eval_archive(source, link)
+    assert list(real.iterdir()) == []
 
 
 def _zstd_zip(name: str, data: bytes, compressed: bytes) -> bytes:

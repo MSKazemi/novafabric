@@ -45,6 +45,11 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     replace_capsule_file,
 )
+from novafabric.capsule._manifest_write import (
+    SealedCapsuleError,
+    sealed_capsule_protecting,
+)
+from novafabric.compliance.export._seal_guard import sealed_export
 
 _CLAIM_GENERATOR = "NovaFabric"
 
@@ -153,6 +158,7 @@ class C2PAManifestExporter:
         """
         self._include_training_mining = include_training_mining
 
+    @sealed_export()
     def build_manifest(self, capsule_dir: Path) -> dict[str, Any]:
         """Build a C2PA manifest document from the capsule at *capsule_dir*.
 
@@ -275,7 +281,17 @@ class C2PAManifestExporter:
         Raises:
             CapsuleLinkError: a link at *output_path* or on its path in the capsule.
             CapsuleSpecialFileError: *output_path* is a FIFO, socket or device.
+            SealedCapsuleError: *output_path* is a file a capsule's seal covers
+                (the marker of ``nova capture --mark-provenance``, the manifest,
+                the seal itself); nothing is written.
         """
+        protected = sealed_capsule_protecting(output_path)
+        if protected is not None:
+            raise SealedCapsuleError(
+                f"capsule {protected} is sealed and the seal covers {output_path.name}; "
+                "writing it would break the seal. Nothing was written. Write the export "
+                "outside the capsule with --output."
+            )
         doc = self.build_manifest(capsule_dir)
         data = json.dumps(doc, indent=2).encode("utf-8")
         inside = _capsule_relative(capsule_dir, output_path)

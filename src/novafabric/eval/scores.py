@@ -51,6 +51,7 @@ from novafabric._capsule_fs import (
     replace_capsule_file,
 )
 from novafabric._capsule_incomplete import is_partial_record
+from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_protecting
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
@@ -288,6 +289,16 @@ def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:
     return outcomes
 
 
+def _refuse_sealed(score_log: Path) -> None:
+    """Refuse a write that would change what a capsule's seal covers, wherever the path is."""
+    capsule_dir = sealed_capsule_protecting(score_log)
+    if capsule_dir is not None:
+        raise SealedCapsuleError(
+            f"capsule {capsule_dir} is sealed and the seal covers {score_log.name}; "
+            "writing it would break the seal. Nothing was written."
+        )
+
+
 def append_score(path: str | Path, score: Score) -> None:
     """Append one ``Score`` as a JSONL line, creating the file if needed.
 
@@ -297,8 +308,15 @@ def append_score(path: str | Path, score: Score) -> None:
     :class:`~novafabric._capsule_fs.CapsuleSpecialFileError`), never written
     through, and a hard-linked file gets a private copy before the append. The
     parent directory may be a link the caller named.
+
+    A log the capsule's seal covers is refused. One it does not cover may be
+    written: it is reported as added after sealing.
+
+    Raises:
+        SealedCapsuleError: the seal covers the log; nothing is written.
     """
     p = Path(path)
+    _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:
@@ -312,8 +330,12 @@ def write_scores(path: str | Path, scores: Iterable[Score]) -> None:
 
     The file is replaced by an atomic rename, so a link or hard link at *path*
     is replaced, never written through.
+
+    Raises:
+        SealedCapsuleError: the seal covers the log; nothing is written.
     """
     p = Path(path)
+    _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     data = "".join(s.model_dump_json(exclude_none=True) + "\n" for s in scores)
     replace_capsule_file(p.parent, p.name, data.encode("utf-8"), operation="write_scores")

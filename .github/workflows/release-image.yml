@@ -48,6 +48,9 @@ jobs:
     # commit (ADR-0316) — v0.106.0 shipped while it was red.
     if: github.repository == 'MSKazemi/novafabric'
     uses: ./.github/workflows/require-green-ci.yml
+    # A dispatch from a branch only builds and scans, so it needs CI alone.
+    with:
+      publishes: ${{ startsWith(github.ref, 'refs/tags/v') }}
     permissions:
       actions: read
       contents: read
@@ -150,12 +153,29 @@ jobs:
           push: true
           tags: ${{ env.CANDIDATE_REPO }}:candidate
           labels: ${{ steps.meta.outputs.labels }}
+          # The commit, stamped into the wheel inside the image (nova --version, /api/version).
+          build-args: |
+            NOVA_BUILD_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Attach an SBOM and SLSA build provenance to the image as OCI
           # referrers — the provenance product attesting its own build.
           sbom: true
           provenance: mode=max
+
+      - name: Check the candidate reports its build commit (fails on "unknown")
+        # A candidate and the release cut from it share a version; the commit is what tells
+        # them apart. Run the exact digest on each platform and require this commit.
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          for platform in linux/amd64 linux/arm64; do
+            out=$(docker run --rm --pull always --platform "$platform" --entrypoint nova \
+              "$CANDIDATE_REPO@$DIGEST" --version)
+            echo "$platform: $out"
+            python3 -I scripts/check_build_stamp.py version-output --text "$out" --sha "${{ github.sha }}"
+          done
 
       - name: Scan the candidate digest on every shipped platform (trivy gate)
         # The release scan policy, applied to the exact digest that will be promoted and

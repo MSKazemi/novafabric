@@ -53,9 +53,11 @@ No network, service or database is used. `openssl` must be on `PATH`.
 - **Zero false acceptance is a statement about this verifier, not about `nova assure`.**
   `nova assure` is not run on: A01, A02, A03, A04, R01, R02, R03, X01.
   Those cases test the kit's own builder and verifier.
-- `nova assure` exits 0 on these unaccepted cases: P02, T01, S01, S02, M02, U01, C01, C03, C04, O02, O03, O04, R04, I05, C05, C06.
-  It checks no signature, pin or ledger, and requires no seal. Run `nova verify` for
-  signatures; only an external ledger sees an event that was never written.
+- `nova assure` exits 0 on these unaccepted cases: P02, T01, U01, C01, C03, C04, O02, O03, O04, R04, I05, C06.
+  It verifies a seal but pins no signer (it reports `signer_trust`), reads no ledger (it
+  reports `completeness` as `unknown`, never complete) and requires no seal. Run
+  `nova verify --ca-bundle` to require a signer; only an external ledger sees an event that
+  was never written.
 - The verifier shares two design assumptions with the product, so agreement on them is
   not independent confirmation: a capsule's files are what its digest table names, and
   only a recorded disposition of `allow` is an allowed attempt.
@@ -63,9 +65,15 @@ No network, service or database is used. `openssl` must be on `PATH`.
 
 ## Changes to expectations
 
-No registered expectation has been changed or removed.
+No independent verdict (`expected`) has been changed or removed. What the product is
+recorded to do (`product`) changes when the product does, and each change is dated here.
 
 - 2026-12-17: cases I04, I05, C05 and C06 **added** after a review of the first version found that
   its verifier accepted a file added after sealing, and ignored unreadable and repeated records.
   They were written from that review and the source, and committed before the verifier was changed
   and before the product was run on them.
+- 2026-12-18: **product** observations changed, registered before the code: `nova assure` is
+  to exit 1 on S01 and S02 (the seal signature does not verify) and on M02 and C05 (an
+  unreadable record), to report `signer_trust` and `completeness`, and `nova verify --json`
+  is to report `completeness` as `not_checked`. A pinned `nova verify` is now run on P01
+  (accepts) and T01 (refuses).

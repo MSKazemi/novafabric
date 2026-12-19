@@ -115,6 +115,19 @@ def export_blob_cmd(
             help="Retention window in days for --worm (default: 365).",
         ),
     ] = 365,
+    strict: Annotated[
+        bool,
+        typer.Option(
+            "--strict",
+            help=(
+                "A seal that exists must cover everything. "
+                "Refuse (exit 1, nothing written) a member holding any file its seal does "
+                "not cover: added after sealing, or sealed before per-file digests. Without "
+                "it, added files are left out and listed, and the older seal is recorded. "
+                "An unsealed member still exports."
+            ),
+        ),
+    ] = False,
     allow_unsafe_skips: Annotated[
         bool,
         typer.Option(
@@ -171,6 +184,10 @@ def export_blob_cmd(
       # Explicit signing key + save the public key for the recipient
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
+    from novafabric.compliance.export._seal_guard import (
+        CapsuleSealInvalidError,
+        StrictCoverageError,
+    )
     from novafabric.evidence.signing import LocalSigner
     from novafabric.export_blob.destinations import (
         DestinationError,
@@ -188,6 +205,7 @@ def export_blob_cmd(
         KeyringSigner,
         UnsafeSkipsExportError,
         export_batch,
+        seal_coverage_notes,
         select_capsules,
     )
 
@@ -228,12 +246,21 @@ def export_blob_cmd(
             signer,
             worm=worm_intent,
             allow_unsafe_skips=allow_unsafe_skips,
+            strict=strict,
         )
-    except (UnsafeSkipsExportError, CapsulePackLinkError, DuplicateCapsuleIdError) as exc:
+    except (
+        UnsafeSkipsExportError,
+        CapsulePackLinkError,
+        DuplicateCapsuleIdError,
+        CapsuleSealInvalidError,
+    ) as exc:
         # A capsule holding a symlink is refused like an unsafe-skips one:
         # nothing is written, and re-running will not change the answer.
         err_console.print(f"[red]Export refused:[/red] {exc}")
         raise typer.Exit(code=2)
+    except StrictCoverageError as exc:
+        err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=1)
     except (CapsulePackError, DestinationError, OSError) as exc:
         # Never blocks a user workload: report, exit non-zero, leave the
         # partial (manifest-less, resumable) state in place.
@@ -262,6 +289,8 @@ def export_blob_cmd(
     console.print(
         "  verify with:  nova verify <export-manifest.json> --public-key <pem>"
     )
+    for note in seal_coverage_notes(manifest.extensions):
+        err_console.print(f"[yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if result.unlocked:
         err_console.print(
             f"[red]Error:[/red] --worm was NOT applied to {len(result.unlocked)} of "

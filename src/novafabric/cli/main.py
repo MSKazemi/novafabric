@@ -9,6 +9,7 @@ from typer.core import TyperGroup
 
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric.buildinfo import detect_build
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
 from novafabric.cli.a2a_card import app as a2a_card_app
@@ -181,7 +182,10 @@ def _get_version() -> str:
 
 def _version_callback(value: bool) -> None:
     if value:
-        typer.echo(f"novafabric {_get_version()}")
+        # "build <sha>" only for a stamped release build; a source checkout's git commit is
+        # labelled as not a release build; otherwise "build unknown". One line, so
+        # `awk '{print $2}'` still reads the version.
+        typer.echo(f"novafabric {_get_version()} ({detect_build().describe()})")
         # stdout stays one line for scripts; the invitation is stderr, terminal only.
         if sys.stderr.isatty() and hint_enabled():
             typer.echo(VERSION_INVITE, err=True)
@@ -211,11 +215,26 @@ class _NovaGroup(TyperGroup):
     """
 
     def invoke(self, ctx: Any) -> Any:  # typer's vendored click Context
-        try:
-            return super().invoke(ctx)
-        except (CapsuleEntryError, YamlLimitError) as exc:
-            typer.echo(f"error: {exc}", err=True)
-            raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+        # Lazy: the gate imports the seal verifier, which `nova --help` does not need.
+        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+            CapsuleSealInvalidError,
+            collect_export_notes,
+        )
+
+        with collect_export_notes() as notes:
+            try:
+                return super().invoke(ctx)
+            except (CapsuleEntryError, YamlLimitError) as exc:
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+            except CapsuleSealInvalidError as exc:
+                # An export that carries files or signs refuses a broken seal.
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
+            finally:
+                # stderr: stdout may carry the exported document.
+                for note in notes:
+                    typer.echo(f"note: {note}", err=True)
 
     def list_commands(self, ctx: Any) -> list[str]:
         """Top-level commands in help-panel order (``cli/help_panels.py``)."""

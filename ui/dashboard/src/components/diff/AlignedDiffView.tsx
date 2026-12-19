@@ -324,7 +324,7 @@ function OverallVerdict({ c }: { c: AlignedComparison }) {
   }
   return c.hasChanges
     ? <p className="text-sm text-[var(--color-text)]">The runs differ.</p>
-    : <p className="text-sm text-[var(--color-text)]">No differences: the server found no changed, added or removed entry in any section.</p>;
+    : <p className="text-sm text-[var(--color-text)]">No differences: the server found no changed, added or removed entry in any section. Trace spans are not part of this comparison.</p>;
 }
 
 function pairName(row: AlignedRow): string {

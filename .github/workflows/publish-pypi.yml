@@ -64,7 +64,17 @@ jobs:
           python-version: "3.12"
 
       - name: Build sdist and wheel
+        # The wheel is stamped with this commit (scripts/build_stamp_hook.py), so a candidate
+        # and the release cut from it can be told apart. The wheel is built from the sdist,
+        # which has no .git: the commit travels in the environment, and a build with no
+        # commit fails here instead of shipping "unknown".
+        env:
+          NOVA_BUILD_SHA: ${{ github.sha }}
+          NOVA_REQUIRE_BUILD_SHA: "1"
         run: uv build
+
+      - name: Check the wheel carries this commit (fails on "unknown")
+        run: python3 -I scripts/check_build_stamp.py wheel dist/novafabric-*.whl --sha "${{ github.sha }}"
 
       - name: Check distribution metadata
         # An exact version, like every other tool run here (tests/docs/test_build_inputs_are_pinned.py).

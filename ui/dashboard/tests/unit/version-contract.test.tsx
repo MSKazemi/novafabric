@@ -152,6 +152,14 @@ describe('diagnoseContract', () => {
   it('an unknown build SHA is not shown as one', () => {
     expect(diagnoseContract(ok({ build_sha: 'unknown' })).buildSha).toBeNull();
   });
+
+  it('a source checkout\'s git commit is not shown as a build', () => {
+    const sha = 'a'.repeat(40);
+    expect(diagnoseContract(ok({ build_sha: sha, build_sha_source: 'git' })).buildSha).toBeNull();
+    expect(diagnoseContract(ok({ build_sha: sha, build_sha_source: 'stamp' })).buildSha).toBe(sha);
+    // A server that predates the field reports none: keep showing its build.
+    expect(diagnoseContract(ok({ build_sha: sha })).buildSha).toBe(sha);
+  });
 });
 
 describe('VersionNotice', () => {
