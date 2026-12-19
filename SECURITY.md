@@ -89,6 +89,15 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.115.0
+
+- **Bundle verification** no longer accepts a member it cannot read when a crafted manifest names it
+  (affected since 0.107.0).
+- **The `novafabric server` replay event stream** re-checks its credential while it is open, and the
+  dashboard's Topology button no longer puts the token in a URL.
+- **Inspect log import** masks secret-shaped names and ids. Capsules imported earlier are not rewritten.
+- Details: the CHANGELOG `[0.115.0]` section and the [release note](docs/releases/v0.115.0.md).
+
 ### 0.114.0
 
 - **Users an older server deleted over SCIM are now blocked.** `nova server` of 0.114.0 writes the
