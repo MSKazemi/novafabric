@@ -148,7 +148,10 @@ test.describe('live alert → evidence journey', () => {
       // A stream ticket changes nothing: the Runs view asks for one per visit (four
       // here), and more than that would be a stream that keeps reconnecting.
       const ticket = 'POST /api/stream-ticket';
-      expect(writes.filter((w) => w !== ticket)).toEqual([`POST /api/runs/${runId}/verify`]);
+      // The seeded token is exchanged once, at load, for a cookie session.
+      const session = 'POST /api/session';
+      expect(writes.filter((w) => w !== ticket && w !== session)).toEqual([`POST /api/runs/${runId}/verify`]);
+      expect(writes.filter((w) => w === session).length).toBeLessThanOrEqual(1);
       expect(writes.filter((w) => w === ticket).length).toBeLessThanOrEqual(4);
     });
   }
