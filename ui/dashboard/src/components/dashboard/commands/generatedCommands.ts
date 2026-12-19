@@ -6220,7 +6220,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "NovaSeal promote-bundle data directory.",
+        "hint": "NovaSeal promote-bundle data directory. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       },
       {
@@ -12966,7 +12966,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       },
       {
@@ -13059,7 +13059,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       }
     ],
@@ -13199,7 +13199,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       }
     ],
@@ -13334,7 +13334,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "data-dir",
         "label": "--data-dir",
         "type": "text",
-        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/",
+        "hint": "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
         "flag": "--data-dir"
       },
       {
