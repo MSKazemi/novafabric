@@ -739,7 +739,7 @@ always reported as a gap, never fabricated. Each source is capped
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/assets` | list assets endpoint |
+| `GET` | `/api/assets` | One page of assets without specs; each carries `eval_results_total`, its number of recorded eval results. |
 | `POST` | `/api/assets` | register asset endpoint |
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
