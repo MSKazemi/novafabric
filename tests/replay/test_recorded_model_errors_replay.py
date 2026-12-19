@@ -444,10 +444,15 @@ def test_legacy_capsule_replays_until_its_unrebuildable_error_then_fails_closed(
     assert obs[3]["error"] == "ReplayRecordedErrorUnreconstructableError"
     assert result.status == "failure"
     assert result.replay_contract is not None
-    first = result.replay_contract["divergences"][0]
-    assert first["kind"] == "recorded_error_unreconstructable"
-    assert first["error_type"] == "BadRequestError"
-    assert "re-capture" in first["reason"]
+    # The fixture's prompts are not the ones this agent sends, so the changed
+    # requests are listed too.
+    refused = next(
+        d for d in result.replay_contract["divergences"]
+        if d["kind"] != "model_request_mismatch"
+    )
+    assert refused["kind"] == "recorded_error_unreconstructable"
+    assert refused["error_type"] == "BadRequestError"
+    assert "re-capture" in refused["reason"]
 
 
 # ── units: allow-list, capture detail, counters ──────────────────────────────

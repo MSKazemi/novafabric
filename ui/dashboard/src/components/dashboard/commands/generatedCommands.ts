@@ -11820,6 +11820,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--permissive"
       },
       {
+        "key": "allow-request-changes",
+        "label": "--allow-request-changes",
+        "type": "toggle",
+        "hint": "mocked mode only: a replayed model request whose model or messages differ from the recorded one is only reported (advisory model_request_content check), instead of failing the replay. Use it when you changed a prompt or model on purpose.",
+        "flag": "--allow-request-changes"
+      },
+      {
         "key": "require-faithful",
         "label": "--require-faithful",
         "type": "toggle",

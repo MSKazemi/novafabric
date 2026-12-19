@@ -54,7 +54,7 @@ from novafabric.replay._errors import (
     ReplayOverrideUnenforceableError,
     ToolSurfaceNotServedError,
 )
-from novafabric.replay._fidelity import compute_fidelity, recorded_file_signatures
+from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import (
@@ -74,6 +74,12 @@ from novafabric.replay._replayability import (
     not_reexecutable_reason,
     refusal_message,
     require_reexecution_plan,
+)
+from novafabric.replay._request_compare import (
+    REQUEST_CHANGES_ENV,
+    REQUEST_CHANGES_FAIL,
+    mark_rewritten,
+    masked_sides,
 )
 from novafabric.replay._result import ReplayResult, write_replay_result
 from novafabric.replay._servability import (
@@ -181,6 +187,20 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
                 except json.JSONDecodeError:
                     pass
     return records
+
+
+def _mark_rewritten_calls(
+    capsule_dir: Path, model_calls: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """*model_calls* for the replayed process, marked where a masker rewrote them
+    at capture, so their requests are not compared (issue #697)."""
+    proof = load_proof(capsule_dir)
+    if proof is None:
+        return model_calls
+    text = read_required_capsule_member(
+        capsule_dir / "model-calls.jsonl", operation="nova replay"
+    )
+    return mark_rewritten(model_calls, masked_sides(text or "", proof))
 
 
 def _servable_tool_count(tool_calls: list[dict[str, Any]]) -> int:
@@ -1053,7 +1073,8 @@ class ReplayEngine:
             self._capsule_dir, manifest, cwd=Path.cwd(), home=Path.home()
         )
         exit_code, run_error, events, outputs = self._run_replay_subprocess(
-            plan.command, model_calls, tool_calls, divergence_policy=policy,
+            plan.command, _mark_rewritten_calls(self._capsule_dir, model_calls), tool_calls,
+            divergence_policy=policy,
             tool_policy=evaluator.tool_policy_table(),
             install_required=evaluator.has_deny_override(),
             sandbox=sandbox,
@@ -1152,6 +1173,7 @@ class ReplayEngine:
             cwd=Path.cwd(),
             home=Path.home(),
             files_before=files_before,
+            enforce_requests=not self._flags.allow_request_changes,
         )
 
         result = ReplayResult(
@@ -1255,6 +1277,7 @@ class ReplayEngine:
             env["NOVAFABRIC_REPLAY_EVENTS_PATH"] = str(events_path)
             env["NOVAFABRIC_REPLAY_DIVERGENCE_POLICY"] = divergence_policy
             env["NOVAFABRIC_REPLAY_MODE"] = "mocked"
+            env.pop(REQUEST_CHANGES_ENV, None)
             # ADR-0319: every Python process of the replayed tree
             # reports in to the same event log; the one started here is `root`.
             env[OBSERVE_ENV] = str(events_path)
@@ -1265,6 +1288,10 @@ class ReplayEngine:
             # --permissive only for these. From the command line, never the capsule.
             flags = getattr(self, "_flags", None) or ReplayFlags()
             env[TOOL_LADDER_ENV] = ",".join(c for c in MUTATION_CLASSES if flags.permits(c))
+            # A changed model request diverges in `mocked` only: an intervention
+            # changes what is sent on purpose.
+            if flags.mode == "mocked" and not flags.allow_request_changes:
+                env[REQUEST_CHANGES_ENV] = REQUEST_CHANGES_FAIL
             env.pop("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", None)
             env.pop(TOOL_POLICY_ENV, None)
             env.pop(INSTALL_REQUIRED_ENV, None)

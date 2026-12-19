@@ -186,10 +186,13 @@ def test_a_different_tool_result_is_reported_by_the_echo_check(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The replayed workload sends back another tool result than at capture: the
-    report-only echo check (ADR-0306 D10) names it; serving stays positional."""
+    report-only echo check (ADR-0306 D10) names it; serving stays positional. The
+    changed request fails the replay unless it is allowed."""
     plan = [{"op": "converse", "tools": True, "tool_result": "x"}]
     capsule, captured, _ = _capture(env, monkeypatch, plan)
-    result, replay, replayed = _replay(env, monkeypatch, capsule, tool_result="STORMY")
+    result, replay, replayed = _replay(
+        env, monkeypatch, capsule, tool_result="STORMY", args=("--allow-request-changes",)
+    )
     assert result.exit_code == 0, result.output
     assert replayed == captured
     echo = replay["replay_contract"]["tool_result_echo"]
@@ -310,3 +313,27 @@ def test_langchain_chat_bedrock_converse_with_tools_round_trips(
     assert captured[0]["second"]
     result, replay, replayed = _replay(env, monkeypatch, capsule)
     _assert_faithful(env, result, replay, captured, replayed, model_calls=2)
+
+
+@pytest.mark.parametrize("changed", ["model", "messages"])
+@pytest.mark.parametrize("op", ["converse", "stream"])
+def test_a_changed_converse_request_fails_the_replay(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, op: str, changed: str
+) -> None:
+    """Bedrock names the model in the URL, not in the body (issue #697). The
+    record is edited, so the request the replay sends is not the recorded one."""
+    capsule, _captured, _hit = _capture(env, monkeypatch, [{"op": op}])
+    (record,) = _records(capsule)
+    if changed == "model":
+        record["gen_ai.request.model"] = "another.model-v1:0"
+    else:
+        record["gen_ai.request.messages"] = [{"role": "user", "content": [{"text": "other"}]}]
+    (capsule / "model-calls.jsonl").write_text(json.dumps(record) + "\n")
+
+    result, replay, _replayed = _replay(env, monkeypatch, capsule)
+
+    assert result.exit_code == 1, (result.output, replay)
+    (divergence,) = replay["replay_contract"]["divergences"]
+    assert divergence["kind"] == "model_request_mismatch"
+    assert divergence["fields"] == [changed]
+    assert _hits(env) == []
