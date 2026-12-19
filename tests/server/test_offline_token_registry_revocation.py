@@ -232,8 +232,8 @@ def test_an_unreadable_revocation_store_fails_closed(
 
     resp = client.get("/v0/assets", headers=_bearer(target))
 
-    assert resp.status_code == 401, resp.text
-    assert "revocation store could not be read" in resp.text
+    assert resp.status_code == 503, resp.text
+    assert "registry could not be read" in resp.text
 
 
 # -- store ---------------------------------------------------------------------

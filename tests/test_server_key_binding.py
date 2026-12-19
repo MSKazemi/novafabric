@@ -181,7 +181,10 @@ class TestEnforced:
         client = _client(db_path, enforce=True)
         key = _key(db_path, "ml")
         monkeypatch.setattr(workspace_store, "_get_conn", boom)
-        assert _get(client, key).status_code == 403
+        resp = _get(client, key)
+        assert resp.status_code == 503  # refused, and not called a missing workspace
+        assert resp.json()["error"]["code"] == "registry_unavailable"
+        assert _audit_rows(audit_file) == []
 
 
 class TestAuditWindow:

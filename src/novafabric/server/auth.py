@@ -12,8 +12,11 @@ from __future__ import annotations
 import logging
 import math
 import secrets
+import sqlite3
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,46 @@ from novafabric.server.config import ServerConfig
 from novafabric.server.local_token import LOCAL_ADMIN_SUBJECT, ensure_local_token
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# A registry that cannot be asked
+# ---------------------------------------------------------------------------
+
+#: ``Retry-After`` on the 503 a request gets while the registry cannot be read.
+REGISTRY_RETRY_AFTER_SECONDS = 5
+REGISTRY_UNAVAILABLE_MESSAGE = (
+    "The server registry could not be read, so the request was not authenticated. "
+    "Retry shortly."
+)
+
+
+class RegistryUnavailableError(Exception):
+    """A store the credential check has to ask could not answer (503).
+
+    Not an ``_Unauthenticated``: nothing is known about the credential, and the
+    ``insecure_no_auth`` fallbacks that swallow a refusal do not apply.
+    """
+
+
+@contextmanager
+def registry_check(what: str) -> Iterator[None]:
+    """Turn any failure of the store read inside into a refusal; log the detail."""
+    try:
+        yield
+    except Exception as exc:
+        logger.exception("%s failed; refusing the request", what)
+        raise RegistryUnavailableError(what) from exc
+
+
+async def registry_unavailable_handler(
+    request: Request, exc: RegistryUnavailableError
+) -> JSONResponse:
+    from novafabric.server.errors import error_response
+
+    response = error_response(503, "registry_unavailable", REGISTRY_UNAVAILABLE_MESSAGE)
+    response.headers["Retry-After"] = str(REGISTRY_RETRY_AFTER_SECONDS)
+    return response
+
 
 # ---------------------------------------------------------------------------
 # AuthContext
@@ -299,7 +342,8 @@ def _try_api_key(request: Request) -> AuthContext | None:
     follow the existing paths unchanged). Raises ``_Unauthenticated`` when an
     ``nvfk_``-shaped key is malformed, unknown, revoked, or expired, or when
     its owner was de-provisioned by SCIM (``active: false`` or deleted;
-    ADR-0139). A SCIM store that cannot be read refuses the key.
+    ADR-0139). Raises ``RegistryUnavailableError`` when the registry cannot be
+    read.
     """
     auth_header = request.headers.get("Authorization", "")
     if not auth_header.startswith("Bearer "):
@@ -313,7 +357,8 @@ def _try_api_key(request: Request) -> AuthContext | None:
     config = getattr(request.app.state, "config", None)
     configured = getattr(config, "db_path", None)
     db_path = Path(configured) if configured else None
-    ctx = verify_key(raw_token, db_path=db_path)
+    with registry_check("API-key lookup"):
+        ctx = verify_key(raw_token, db_path=db_path)
     if ctx is None:
         raise _unauthenticated("Invalid, revoked, or expired API key")
     _refuse_if_deprovisioned(ctx.subject, credential="API key", db_path=db_path)
@@ -355,23 +400,21 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
         ctx, token_id = verify_offline_token(
             raw_token, Path(config.offline_key_path), return_token_id=True
         )
-    except Exception as exc:  # noqa: BLE001 — any failure is a clean 401
+    except sqlite3.Error as exc:  # the revocation list could not be read
+        logger.exception("Offline-token audit lookup failed; refusing the request")
+        raise RegistryUnavailableError("offline-token audit lookup") from exc
+    except Exception as exc:  # noqa: BLE001 — any other failure is a clean 401
         raise _unauthenticated(f"Invalid offline token: {exc}")
 
     # A13: revocations recorded in the server registry (POST
     # /v0/admin/offline-tokens/{token_id}/revoke). The file beside the key, which
     # verify_offline_token already consulted, is absent on a server given only
-    # the .pub. An unreadable registry fails closed.
+    # the .pub. An unreadable registry fails closed (503).
     from novafabric.server import offline_revocations
 
-    try:
+    with registry_check("Offline-token revocation check"):
         revoked = offline_revocations.is_revoked(
             token_id, db_path=Path(config.db_path) if config.db_path else None
-        )
-    except Exception:  # noqa: BLE001 — an unreadable revocation store fails closed
-        logger.exception("Offline-token revocation check failed; refusing the token")
-        raise _unauthenticated(
-            "Offline token refused: the revocation store could not be read"
         )
     if revoked:
         raise _unauthenticated(f"Offline token '{token_id}' has been revoked")
@@ -381,10 +424,11 @@ def _try_offline_token(request: Request, config: ServerConfig) -> AuthContext | 
         # tokens at verification time, independent of per-token revocation.
         from novafabric.server import workspace_store
 
-        account = workspace_store.get_service_account_by_name(
-            ctx.subject.removeprefix("svc:"),
-            db_path=Path(config.db_path) if config.db_path else None,
-        )
+        with registry_check("Service-account lookup"):
+            account = workspace_store.get_service_account_by_name(
+                ctx.subject.removeprefix("svc:"),
+                db_path=Path(config.db_path) if config.db_path else None,
+            )
         if account is None or account["disabled"]:
             raise _unauthenticated(
                 f"Service account for subject {ctx.subject!r} is disabled or unknown"
@@ -408,19 +452,12 @@ def _refuse_if_deprovisioned(subject: str, *, credential: str, db_path: Path | N
     role rows, but an offline token minted with roles and an API key both carry
     their whole grant and never read those rows, so without this check they kept
     working. Covers ``active: false`` and a hard DELETE (tombstone). An
-    unreadable identity store fails closed.
+    unreadable identity store fails closed (503).
     """
     from novafabric.server import scim_store
 
-    try:
+    with registry_check(f"SCIM de-provisioning check of the {credential.lower()}"):
         deprovisioned = scim_store.is_deprovisioned(subject, db_path=db_path)
-    except Exception:  # noqa: BLE001 — an unreadable identity store fails closed
-        logger.exception(
-            "SCIM de-provisioning check failed; refusing the %s", credential.lower()
-        )
-        raise _unauthenticated(
-            f"{credential} refused: the SCIM identity store could not be read"
-        )
     if deprovisioned:
         raise _unauthenticated(
             f"{credential} refused: subject {subject!r} was de-provisioned by SCIM"
