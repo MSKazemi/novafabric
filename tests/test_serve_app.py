@@ -75,8 +75,9 @@ def test_health_endpoint_works_without_token(client: TestClient) -> None:
     assert res.status_code == 200
     body = res.json()
     assert body["ok"] is True
-    assert body["service"] == "nova-serve"
-    assert body["experimental"] is True
+    detail = client.get("/api/health", headers=AUTH_HEADERS).json()
+    assert detail["service"] == "nova-serve"
+    assert detail["experimental"] is True
 
 
 # ---------- Auth ----------

@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -1200,7 +1200,18 @@ When the server is running, it describes the same routes:
   and loads nothing. To browse or try the routes, load the OpenAPI document into a tool you run.
 - OpenAPI JSON: `http://127.0.0.1:4321/api/openapi.json`
 
-Both pages are `public` and need no token; the routes they describe still do. The OpenAPI
+#### What a caller without a token gets
+
+**works today.** `GET /api/health` answers anyone `{"ok": true, "version": "…"}`. The other
+fields (database path, key store, OPA, NovaSeal) need a token that can read. `/api/docs` is always
+open. `/api/openapi.json` is open only on a local server; on a shared one (a non-loopback
+`--host`, a [listed host](cli-reference.md#allowed-hosts) or OIDC) it needs a token:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://nova.example.org:4321/api/openapi.json
+```
+
+The routes the document describes always need a token. The OpenAPI
 document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 `include_in_schema=False`), the documentation pages themselves, and the WebSocket routes.
 
@@ -1237,7 +1248,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   and on the SSE and WebSocket stream routes too, so the secret stays out of
   shell history, proxy logs, and `Referer`. The eight `public` routes are open: `POST` and `DELETE
   /api/session`, the probes `GET /api/health`, `GET /livez`
-  and `GET /readyz`, the API docs (`GET /api/docs`, `GET /api/openapi.json`) and the no-dashboard placeholder `GET /` (`/metrics` requires
+  and `GET /readyz`, the API docs (`GET /api/docs`, `GET /api/openapi.json`; see [what a caller without a token gets](#what-a-caller-without-a-token-gets)) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects
   a `Host` header that is neither a loopback name nor a
   [listed host](cli-reference.md#allowed-hosts).

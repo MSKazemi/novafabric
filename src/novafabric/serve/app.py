@@ -76,6 +76,7 @@ from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import coverage_state
 from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
+from novafabric.serve.anonymous import OpenAPIGuard, may_read
 from novafabric.serve.auth import (
     extract_bearer,
     oidc_configured,
@@ -1279,6 +1280,11 @@ def create_app(
     # wrap its 413 like any other answer.
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
     install_bounded_validation_errors(app)
+    # Inside the session middleware, so that a signed-in dashboard page passes.
+    if is_shared_server(
+        loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+    ):
+        app.add_middleware(OpenAPIGuard, server_token=token)
 
     # A dashboard page signs in with a cookie instead of a token in its link; inside
     # the host guard, so a refused Host never reaches the session store.
@@ -1559,9 +1565,11 @@ def create_app(
     # ---------- routes ----------
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
-        # Health is unauthenticated by design — useful for browser open-redirect
-        # check. Returns nothing sensitive.
+    async def health(request: Request) -> dict[str, Any]:
+        # Health is unauthenticated by design — useful for probes and the connect
+        # form — so without a credential it says only that it is up, and its version.
+        if not may_read(request.headers.get("authorization"), token):
+            return {"ok": True, "version": _get_version()}
         import shutil
 
         # Extended system health — each check is wrapped so one failure never breaks the response.
@@ -1578,8 +1586,8 @@ def create_app(
             # The same resolution the connection uses ($NOVAFABRIC_DB_PATH, then
             # $NOVAFABRIC_HOME), so the health panel names the file actually read.
             resolved_db_path = str(db_path or _resolved_registry_db())
-            # Unauthenticated route: home-relative, never the absolute path with
-            # the user's home directory in it (review serve-15).
+            # Home-relative, never the absolute path with the user's home
+            # directory in it (review serve-15).
             home = str(Path.home())
             if resolved_db_path == home or resolved_db_path.startswith(home + os.sep):
                 resolved_db_path = "~" + resolved_db_path[len(home):]

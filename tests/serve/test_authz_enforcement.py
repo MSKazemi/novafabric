@@ -75,7 +75,8 @@ def test_server_token_still_reaches_every_tier(client: TestClient) -> None:
 
 
 def test_public_routes_need_no_credential(client: TestClient) -> None:
-    for path in ("/api/health", "/livez", "/readyz", "/api/openapi.json"):
+    # /api/openapi.json is public on a local server only: test_console_hardening.py.
+    for path in ("/api/health", "/livez", "/readyz"):
         assert client.get(path, headers=HEADERS).status_code == 200, path
 
 

@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 
 from novafabric.serve.app import create_app
 
-LOCALHOST_HEADERS = {"host": "127.0.0.1:4321"}
+#: The detail needs a credential; an anonymous caller gets ``ok`` and ``version``.
+LOCALHOST_HEADERS = {"host": "127.0.0.1:4321", "Authorization": "Bearer testtoken"}
 
 
 @pytest.fixture()
@@ -75,7 +76,7 @@ def test_health_db_path_is_string(client: TestClient) -> None:
 
 def test_health_unauthenticated(client: TestClient) -> None:
     """Health must not require a token."""
-    resp = client.get("/api/health", headers=LOCALHOST_HEADERS)
+    resp = client.get("/api/health", headers={"host": "127.0.0.1:4321"})
     assert resp.status_code == 200
 
 
