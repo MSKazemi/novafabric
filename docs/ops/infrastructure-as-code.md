@@ -83,7 +83,11 @@ LTS (Python 3.12, the minimum NovaFabric supports). cloud-init reads it on the
   the instance gets only the security group this example creates.
 - **No cloud identity by default.** The AWS example attaches no instance
   profile and the GCP example no service account. Grant one yourself, scoped
-  to what the host must read.
+  to what the host must read. The AWS example can create one that allows only
+  Session Manager (`enable_session_manager`, off by default).
+- **AWS operators:** [NovaFabric on one AWS EC2 instance](aws-ec2.md) covers
+  access, the Compose bundle, TLS, audit checks and cost (experimental, not
+  verified on AWS).
 - **No public IP by default** in either example.
 
 ## Validate offline
@@ -345,8 +349,8 @@ labels on this page stay as they are.
 ## Limits of this slice
 
 - No automated container install: the templates install the PyPI release. The
-  [Compose bundle steps](#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested)
-  are manual and GCP only.
+  [Compose bundle steps for GCP](#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested)
+  are manual, and so is running the [AWS bootstrap script](aws-ec2.md#compose-release-bundle-on-the-instance).
 - No secret-store fetch on the host: you write the env file.
 - No object-storage input, managed database, DNS, certificate or load balancer;
   see [staged cloud extensions](#staged-cloud-extensions-not-tested) for what

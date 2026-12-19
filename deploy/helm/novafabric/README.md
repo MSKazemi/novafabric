@@ -145,15 +145,16 @@ You supply an existing cluster, a PostgreSQL the cluster can reach (no Cloud SQL
 been used with it) and the password Secret:
 
 ```bash
-kubectl create namespace nova
-kubectl create secret generic nova-db --namespace=nova --from-literal=password='<db password>'
-helm install nova deploy/helm/novafabric --namespace=nova \
+kubectl create namespace nova-gke
+kubectl create secret generic nova-db -n nova-gke --from-literal=password='<db password>'
+helm install -n nova-gke \
   -f deploy/helm/novafabric/values-production.yaml \
   -f deploy/helm/novafabric/values-gke.yaml \
   --set externalDatabase.host=<postgres host> \
-  --set externalDatabase.existingSecret=nova-db
-kubectl rollout status deploy/nova-novafabric -n nova
-kubectl port-forward svc/nova-novafabric 4321:4321 -n nova   # then, in another shell:
+  --set externalDatabase.existingSecret=nova-db \
+  nova deploy/helm/novafabric
+kubectl rollout status deploy/nova-novafabric -n nova-gke
+kubectl port-forward svc/nova-novafabric 4321:4321 -n nova-gke   # then, in another shell:
 curl -fsS http://127.0.0.1:4321/readyz
 ```
 
@@ -174,8 +175,8 @@ A run on a real cluster creates billed resources and needs the
 first. Cleanup after a throwaway test with no evidence to keep:
 
 ```bash
-helm uninstall --namespace=nova nova                 # the data PVC is kept
-kubectl delete pvc nova-novafabric-data -n nova      # deletes the disk and its capsules
+helm uninstall -n nova-gke nova                      # the data PVC is kept
+kubectl delete pvc nova-novafabric-data -n nova-gke      # deletes the disk and its capsules
 gcloud compute disks list --project <project> --filter="name~^pvc-"
 ```
 

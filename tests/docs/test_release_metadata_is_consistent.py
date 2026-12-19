@@ -98,7 +98,7 @@ def test_current_version_statements_match_pyproject(rel: str, pattern: str) -> N
 
 
 #: Runbooks that pin the release an operator downloads. Every pin in them moves with the release.
-_PINNING_RUNBOOKS = ["docs/ops/infrastructure-as-code.md"]
+_PINNING_RUNBOOKS = ["docs/ops/aws-ec2.md", "docs/ops/infrastructure-as-code.md"]
 
 
 @pytest.mark.parametrize("rel", _PINNING_RUNBOOKS)

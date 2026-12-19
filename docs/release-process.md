@@ -434,8 +434,8 @@ Registry metadata draft. `tests/docs/test_mcp_registry_draft.py` fails until it 
 `pyproject.toml`. Nothing publishes that file; a registry listing is a separate, manual step
 ([checklist](integrations/mcp-registry-checklist.md)).
 
-So do the download pins in `docs/ops/infrastructure-as-code.md` (`V=` and the
-`novafabric-compose-x.y.z` directory).
+So do the download pins in `docs/ops/infrastructure-as-code.md` and `docs/ops/aws-ec2.md`
+(`V=` and every `novafabric-compose-x.y.z` name).
 
 The pages and metadata files that state the current release move with it too: `README.md`
 (`Beta: vx.y.z.` and the `@software` citation entry), `llms.txt` (two statements),
@@ -531,7 +531,7 @@ The wider decision that would also block on authorization and promotion state is
 ```bash
 git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yaml \
     integrations/mcp-registry/server.json README.md llms.txt CITATION.cff publiccode.yml \
-    docs/ops/infrastructure-as-code.md
+    docs/ops/infrastructure-as-code.md docs/ops/aws-ec2.md
 git commit -m "chore: release vx.y.z"
 git push origin main                  # the commit only, no tag yet
 
