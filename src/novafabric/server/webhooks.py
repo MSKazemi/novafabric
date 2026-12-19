@@ -30,6 +30,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -486,17 +487,66 @@ def validate_url(
     return url
 
 
-_MASKED_PASSWORD = "***"
+_MASK = "***"
+_MASKED_URL_REFUSED = "the webhook url is masked (***); send the whole real URL"
 
 
-def mask_password(url: str) -> str:
-    """*url* as served: the password of ``user:password@host`` reads ``***``."""
+def mask_url(url: str) -> str:
+    """*url* as the API serves it: every part that can carry a token reads ``***``.
+
+    Scheme, host, port and query parameter names stay, and so does a user name
+    that comes with a password; a user name on its own is taken for a token.
+    The first path segment stays when more follow and it looks like a name
+    (``/services/***/***``); a lone segment is often the token itself. The rest
+    are masked whatever they look like, because a token cannot be told from a route name.
+    """
     parts = urlsplit(url)
-    if not parts.password:
-        return url
-    userinfo, _, host = parts.netloc.rpartition("@")
-    user = userinfo.partition(":")[0]
-    return urlunsplit(parts._replace(netloc=f"{user}:{_MASKED_PASSWORD}@{host}"))
+    try:
+        _ = parts.port
+    except ValueError:  # stored before ports were checked: netloc may hold a password
+        return f"{parts.scheme}://{_MASK}"
+    userinfo, at, host = parts.netloc.rpartition("@")
+    if userinfo:
+        user, _colon, password = userinfo.partition(":")
+        userinfo = f"{user}:{_MASK}" if password else _MASK
+    query = "&".join(_mask_query_item(item) for item in parts.query.split("&"))
+    return urlunsplit(
+        (
+            parts.scheme,
+            f"{userinfo}{at}{host}",
+            _mask_path(parts.path),
+            query,
+            _MASK if parts.fragment else "",
+        )
+    )
+
+
+def _looks_like_name(segment: str) -> bool:
+    """A short route name: no run of 12 or more that mixes letters and digits."""
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,24}", segment) is None:
+        return False
+    return all(
+        len(run) < 12 or run.isalpha() or run.isdigit()
+        for run in re.split(r"[_-]", segment)
+    )
+
+
+def _mask_path(path: str) -> str:
+    """Every segment as ``***``, except a name that is the first of two or more."""
+    segments = path.split("/")
+    named = [i for i, segment in enumerate(segments) if segment]
+    keep_first = len(named) > 1 and _looks_like_name(segments[named[0]])
+    for i in named[1:] if keep_first else named:
+        segments[i] = _MASK
+    return "/".join(segments)
+
+
+def _mask_query_item(item: str) -> str:
+    """``name=***``; an item with no value may itself be the token."""
+    name, _eq, value = item.partition("=")
+    if value:
+        return f"{name}={_MASK}"
+    return _MASK if item else ""
 
 
 def _validate_event_types(event_types: list[str] | None) -> list[str] | None:
@@ -632,6 +682,8 @@ def create_webhook(
         allow_insecure_url=allow_insecure_url,
         allow_internal_targets=allow_internal_targets,
     )
+    if _MASK in url:
+        raise InvalidWebhookUrlError(_MASKED_URL_REFUSED)
     type_list = _validate_event_types(event_types)
     _validate_workspace(workspace, db_path)
 
@@ -751,14 +803,12 @@ def update_webhook(
             allow_insecure_url=allow_insecure_url,
             allow_internal_targets=allow_internal_targets,
         )
-        if urlsplit(url).password != _MASKED_PASSWORD:
+        if _MASK not in url:
             updates["url"] = url
             changed["url"] = redact_url(url)
-        elif url != mask_password(get_webhook(hook_id, db_path=db_path)["url"]):
+        elif url != mask_url(get_webhook(hook_id, db_path=db_path)["url"]):
             # The served form sent back keeps the stored URL; an edited one cannot.
-            raise InvalidWebhookUrlError(
-                "the webhook url password is masked; send the real password"
-            )
+            raise InvalidWebhookUrlError(_MASKED_URL_REFUSED)
     if description is not _UNSET:
         updates["description"] = description
         changed["description"] = description
