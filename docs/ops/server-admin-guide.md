@@ -487,7 +487,8 @@ Operating notes:
   blocked address in `last_error`, and retried on the normal schedule.
   `last_error` is bounded and names the endpoint by scheme, host and port only:
   no URL credentials, path or query, and no response body, reason phrase or
-  redirect target from the receiver. Each
+  redirect target from the receiver. The `webhook.create` and `webhook.update`
+  audit entries name the URL the same way. Each
   attempt resolves the host once and connects to an address that lookup
   returned (the `Host` header and TLS server name still name the original
   host), so a direct connection always goes where the check looked. A name that

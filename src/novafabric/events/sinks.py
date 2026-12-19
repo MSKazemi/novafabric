@@ -14,6 +14,7 @@ import logging
 import time
 import urllib.request
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -35,6 +36,19 @@ MAX_RETRIES_CAP = 5
 MAX_BACKOFF_S = 5.0
 #: Longest delivery error that is returned, logged or recorded.
 MAX_ERROR_CHARS = 512
+
+
+#: True while this thread or task is POSTing to a webhook.
+_DELIVERING: ContextVar[bool] = ContextVar("novafabric_webhook_delivering", default=False)
+
+
+def _outside_delivery(_record: logging.LogRecord) -> bool:
+    return not _DELIVERING.get()
+
+
+# httpx logs every request's full URL, userinfo included, and the receiver's
+# reason phrase at INFO. The sink logs its own failures, with a redacted URL.
+logging.getLogger("httpx").addFilter(_outside_delivery)
 
 
 class EventSink(Protocol):
@@ -275,6 +289,7 @@ class WebhookSink:
         last_error: Exception = RuntimeError("nothing was sent")
         last_status: int | None = None
         for attempt in range(self._max_retries + 1):
+            quiet = _DELIVERING.set(True)
             try:
                 response = self._post(payload, merged)
                 last_status = response.status_code
@@ -286,6 +301,8 @@ class WebhookSink:
                 last_error = exc
                 if attempt < self._max_retries and self._backoff > 0:
                     time.sleep(min(self._backoff * (2**attempt), MAX_BACKOFF_S))
+            finally:
+                _DELIVERING.reset(quiet)
         error = _delivery_error(last_error, self._url, self._shown_url)
         logger.warning(
             "lifecycle webhook delivery failed url=%s after %d attempt(s): %s",

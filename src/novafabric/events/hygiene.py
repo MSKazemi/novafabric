@@ -153,3 +153,41 @@ def scrub_url(text: str, url: str) -> str:
                 # "/hook" also occurs in "https://hooks.example.com/…".
                 text = shown.join(_literal(piece, needle) for piece in text.split(shown))
     return redact_secrets_in_text(text)
+
+
+#: Delivery errors stored before they were composed by the sink: an HTTP client's
+#: own message, which quotes the URL and text chosen by the receiver.
+_STORED_STATUS_RE = re.compile(
+    r"^(?:(?:Informational|Success|Redirect) response|(?:Client|Server) error) '(\d{3})"
+)
+_STORED_PROXY_RE = re.compile(r"^(\d{3}) ")
+#: A bytes literal (a broken reply is quoted as one). Not the host in "'b'".
+_STORED_BYTES_RE = re.compile(r"""(?:bytearray\(|(?<![\w'"]))b['"].*""")
+#: ``got '<url>'`` in a refusal. Greedy: the URL may hold spaces and quotes.
+_STORED_REFUSED_RE = re.compile(r"""\bgot (['"])(.*)\1""")
+
+
+def _shown_in_text(match: re.Match[str]) -> str:
+    found = match.group()
+    opener = match.string[match.start() - 1] if match.start() else ""
+    closer = _CLOSERS.get(opener)
+    if closer and found.endswith(closer):
+        return redact_url(found[: -len(closer)]) + closer
+    return redact_url(found)
+
+
+def sanitize_stored_error(text: str) -> str:
+    """A stored delivery error, made safe to serve.
+
+    For rows written by an earlier version; an error composed by the current
+    sink comes back unchanged.
+    """
+    text = text.split("\n", 1)[0]
+    status = _STORED_STATUS_RE.match(text) or _STORED_PROXY_RE.match(text)
+    if status:
+        return f"HTTP {status.group(1)}"
+    if text.startswith("Invalid URL in location header"):
+        return "RemoteProtocolError"
+    text = _STORED_BYTES_RE.sub("…", text)
+    text = _STORED_REFUSED_RE.sub(lambda m: f"got {m[1]}{redact_url(m[2])}{m[1]}", text)
+    return redact_secrets_in_text(_URL_IN_TEXT_RE.sub(_shown_in_text, text))

@@ -40,7 +40,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
-from novafabric.events.hygiene import redact_url
+from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
 from novafabric.trust.novaseal.signing_backend import (
     KeyWrappingBackend,
@@ -458,7 +458,14 @@ def validate_url(
     (``server.webhooks.allow_internal_targets``, default false). Loopback
     remains permitted — local webhooks are a supported feature.
     """
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port  # raises for a port that is not a number in 0-65535
+    except ValueError:
+        # "from None": the parser's message quotes part of the URL.
+        raise InvalidWebhookUrlError(
+            "webhook url has an invalid host or port"
+        ) from None
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise InvalidWebhookUrlError(
             f"webhook url must be an absolute http(s) URL, got {redact_url(url)!r}"
@@ -665,7 +672,7 @@ def create_webhook(
         actor,
         hook_id,
         {
-            "url": url,
+            "url": redact_url(url),
             "event_types": type_list,
             "workspace": workspace,
             "disabled": disabled,
@@ -732,7 +739,7 @@ def update_webhook(
             allow_internal_targets=allow_internal_targets,
         )
         updates["url"] = url
-        changed["url"] = url
+        changed["url"] = redact_url(url)
     if description is not _UNSET:
         updates["description"] = description
         changed["description"] = description
@@ -1033,7 +1040,15 @@ def get_delivery(
         conn.close()
     if row is None:
         raise UnknownDeliveryError(f"delivery '{delivery_id}' not found")
-    return dict(row)
+    return _row_to_delivery(row)
+
+
+def _row_to_delivery(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    """One delivery row as served: ``last_error`` is cleaned on the way out too."""
+    d = dict(row)
+    if d.get("last_error"):
+        d["last_error"] = sanitize_stored_error(d["last_error"])[:_ERROR_TRUNCATE]
+    return d
 
 
 def list_deliveries(
@@ -1060,4 +1075,4 @@ def list_deliveries(
             ).fetchall()
     finally:
         conn.close()
-    return [dict(row) for row in rows]
+    return [_row_to_delivery(row) for row in rows]
