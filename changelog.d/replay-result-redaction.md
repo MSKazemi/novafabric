@@ -1,5 +1,5 @@
 ---
-section: Security
+section: Fixed
 ---
 
 - **Secret redaction now covers more of what a replay writes** (works today). The capture secret
