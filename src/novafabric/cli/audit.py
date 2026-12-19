@@ -27,6 +27,7 @@ from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric.cli._markup import safe
 from novafabric.compliance.audit import (
     BUILT_IN_PROFILES,
     AuditEngine,
@@ -165,8 +166,8 @@ def _print_findings(report: AuditReport) -> None:
             else "scored; --require-seal leaves them out"
         )
         console.print(
-            f"  [yellow]Notice[/yellow]   : integrity_not_established — {unsealed} capsule(s) "
-            f"without a seal; their files are {scored}"
+            f"  [yellow]Notice[/yellow]   : integrity_not_established — "
+            f"{safe(unsealed)} capsule(s) without a seal; their files are {safe(scored)}"
         )
 
 

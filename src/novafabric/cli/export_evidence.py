@@ -16,6 +16,7 @@ from rich.markup import escape
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.cli._markup import safe
 from novafabric.cli._sealed_output import refuse_sealed_output
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
@@ -531,7 +532,7 @@ def export_evidence_cmd(
                     f"[green]✓[/green] Rekor transparency log entry: {_log_uuid}"
                 )
             elif refusal := publish_refusal():
-                console.print(f"[yellow]⚠[/yellow] Rekor publish refused: {refusal}")
+                console.print(f"[yellow]⚠[/yellow] Rekor publish refused: {safe(refusal)}")
             else:
                 console.print(
                     "[yellow]⚠[/yellow] Rekor publish skipped "

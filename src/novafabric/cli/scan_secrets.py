@@ -11,6 +11,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric.cli._markup import safe
 
 console = Console()
 err_console = Console(stderr=True)
@@ -154,7 +155,7 @@ def scan_secrets_cmd(
         )
     if replay_unread:
         err_console.print(
-            f"[yellow]⚠[/yellow] not scanned {REPLAY_RESULT_FILE}", soft_wrap=True
+            f"[yellow]⚠[/yellow] not scanned {safe(REPLAY_RESULT_FILE)}", soft_wrap=True
         )
     if outside.tampered:
         err_console.print(
