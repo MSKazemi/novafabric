@@ -6,10 +6,17 @@ backup API included, creates or writes its ``-shm`` index. So there are two ways
 
 With no ``-wal``, every transaction is in the main file, which is read in place with
 ``immutable=1``: no locks, no files, no copy. SQLite then never looks for changes, so
-each read is checked afterwards: the same inode, size and time and still no ``-wal``,
-or it is repeated, and after that taken from a copy. On a kernel with coarse file
-times a writer that appends and leaves within one clock tick of an earlier write,
-without changing the size, would go unnoticed.
+each read is checked afterwards: still no ``-wal``, and the same inode, size,
+modification and change times and header change counter. Otherwise it is repeated, and
+after that taken from a copy.
+
+The change time is what catches a page rewritten in place with the size kept and the
+modification time put back, which ``os.utime`` can do and cannot do to the change time.
+The counter adds little in WAL mode, where a commit does not bump it: it moves when a
+checkpoint writes a changed header page (the database grew or was vacuumed) or another
+database is copied over the file. So on a kernel with coarse file times a writer that
+appends into existing pages and leaves within one clock tick of an earlier write would
+go unnoticed.
 
 With a ``-wal``, the database and its WAL are copied into a private temporary
 directory, SQLite recovers the copy there, and the result is loaded into memory. A
@@ -42,7 +49,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar
+from typing import NamedTuple, TypeVar
 
 __all__ = ["NoWriteReader", "read_without_writing"]
 
@@ -58,6 +65,9 @@ _WAL_HEADER_BYTES = 32
 #: Bytes 18-19 of the database header: the file format versions, 2 for WAL.
 _VERSIONS_AT = 18
 _WAL_VERSIONS = b"\x02\x02"
+#: Bytes 24-27 of the database header: the file change counter.
+_COUNTER_AT = 24
+_COUNTER_BYTES = 4
 _FLAGS = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
@@ -204,13 +214,27 @@ def _open_snapshot(db: Path) -> sqlite3.Connection:
     return memory
 
 
-def _idle_state(db: Path) -> tuple[int, int, int] | None:
-    """Inode, size and time of a database with no WAL; ``None`` when a WAL is there."""
+class _IdleState(NamedTuple):
+    """What an in-place read is checked against."""
+
+    inode: int
+    size: int
+    modified_ns: int
+    changed_ns: int
+    counter: bytes
+
+
+def _idle_state(db: Path) -> _IdleState | None:
+    """The state of a database with no WAL; ``None`` when a WAL is there."""
     wal = Path(f"{db}-wal")
     if wal.exists() or wal.is_symlink():
         return None
-    info = os.stat(db)
-    return info.st_ino, info.st_size, info.st_mtime_ns
+    with _LOCK:  # the kept descriptor: closing one of our own would drop SQLite's locks
+        fd = _held_descriptor(db)
+        os.lseek(fd, _COUNTER_AT, os.SEEK_SET)
+        counter = os.read(fd, _COUNTER_BYTES)
+        info = os.fstat(fd)
+    return _IdleState(info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, counter)
 
 
 class NoWriteReader:
@@ -234,7 +258,7 @@ class NoWriteReader:
 
     def _open(self) -> None:
         #: The file as it was when opened in place; ``None`` when reads need no check.
-        self._in_place: tuple[int, int, int] | None = None
+        self._in_place: _IdleState | None = None
         uri = f"{self._db.as_uri()}?mode=ro"
         if not _in_wal_mode(self._db):
             self.connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
@@ -271,7 +295,7 @@ class NoWriteReader:
                 self._overtaken += 1
                 self._open()
 
-    def _unchanged(self, connection: sqlite3.Connection, state: tuple[int, int, int]) -> bool:
+    def _unchanged(self, connection: sqlite3.Connection, state: _IdleState) -> bool:
         return connection is self.connection and _idle_state(self._db) == state
 
     def close(self) -> None:
