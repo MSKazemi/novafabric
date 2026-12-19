@@ -24,7 +24,7 @@ dependency.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Optional
 
 import typer
@@ -57,11 +57,13 @@ def import_inspect_cmd(
     text. None is silently dropped. A conformance summary is printed.
 
     A sealed capsule is refused and nothing is written; import before sealing.
+    A capsule that holds a symlink is refused the same way.
 
     \b
     Examples:
       nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
     """
+    from novafabric._capsule_fs import make_capsule_dir, refuse_capsule_links, replace_capsule_file
     from novafabric.capsule._manifest_write import is_sealed
     from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
     from novafabric.eval.inspect_interop import (
@@ -80,17 +82,20 @@ def import_inspect_cmd(
     except (FileNotFoundError, InspectLogError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
+    # Refuse a planted link before the first write, not at whichever write meets it.
+    if capsule.is_dir():
+        refuse_capsule_links(capsule, operation="import-inspect")
     capsule.mkdir(parents=True, exist_ok=True)
+    record_rel = PurePosixPath(IMPORT_RECORD_PATH)
+    for parent in reversed(record_rel.parents[:-1]):
+        make_capsule_dir(capsule, parent, operation="import-inspect")
     for score in result.scores:
         append_score(capsule / SCORES_FILENAME, score)
 
     # Preserve the honesty ledger under the org.inspect extension namespace.
     record_path = capsule / IMPORT_RECORD_PATH
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(
-        json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str),
-        encoding="utf-8",
-    )
+    record = json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str)
+    replace_capsule_file(capsule, record_rel, record.encode("utf-8"), operation="import-inspect")
 
     # NF-028 tie-in: record the dataset facet (no hashes in Inspect logs → unknown).
     if result.provenance.dataset_name:

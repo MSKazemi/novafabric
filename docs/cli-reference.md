@@ -7993,6 +7993,7 @@ nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 **Import before sealing** (works today): `import-inspect` refuses a sealed capsule (a `.seal/`
 directory is present), exits 2 and writes nothing. Files added after sealing would be outside what
 the seal covers.
+A capsule that holds a symlink is refused the same way: nothing is written through it or beside it.
 
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
 Inspect `"C"`/`"I"` verdict strings stay `categorical` (no lossy coercion), numbers become `numeric`,

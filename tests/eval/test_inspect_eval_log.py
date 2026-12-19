@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from novafabric._capsule_fs import CapsuleLinkError
 from novafabric.eval.inspect_eval_log import (
     EVAL_LEDGER_PATH,
     EVAL_SOURCE_PATH,
@@ -172,6 +173,24 @@ def test_sealed_capsule_is_left_untouched_and_an_unsealed_one_imports(tmp_path: 
     report = import_eval_archive(source, capsule)
     assert report.ledger_path.is_file()
     assert (capsule / "scores.jsonl").is_file()
+
+
+@pytest.mark.parametrize("linked", ["scores.jsonl", "extensions", "extensions/org.inspect"])
+def test_a_link_in_the_capsule_is_refused_before_anything_is_written(
+    tmp_path: Path, linked: str
+) -> None:
+    source = _write(tmp_path / "log.eval", _members())
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    capsule = tmp_path / "capsule"
+    link = capsule / linked
+    link.parent.mkdir(parents=True)
+    link.symlink_to(outside / "target" if link.suffix else outside)
+    before = sorted(capsule.rglob("*"))
+    with pytest.raises(CapsuleLinkError, match="symlink"):
+        import_eval_archive(source, capsule, include_content=True)
+    assert sorted(capsule.rglob("*")) == before
+    assert list(outside.iterdir()) == []
 
 
 def _zstd_zip(name: str, data: bytes, compressed: bytes) -> bytes:

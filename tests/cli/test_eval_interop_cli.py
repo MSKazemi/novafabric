@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -98,6 +99,37 @@ def test_import_inspect_into_an_existing_unsealed_capsule(tmp_path: Path) -> Non
     assert len(read_scores(cap / SCORES_FILENAME)) == 7
     assert (cap / IMPORT_RECORD_PATH).is_file()
     assert (cap / "capsule.yaml").read_text(encoding="utf-8") == "run_id: open-run\n"
+
+
+_LINKS = [
+    "scores.jsonl",
+    "extensions",
+    "extensions/org.inspect",
+    "extensions/org.inspect/import.json",
+    "extensions/dev.novafabric.dataset-provenance",
+]
+
+
+@pytest.mark.parametrize("linked", _LINKS)
+def test_import_inspect_never_follows_a_link_in_the_capsule(tmp_path: Path, linked: str) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cap = tmp_path / "capsule"
+    link = cap / linked
+    link.parent.mkdir(parents=True)
+    if link.suffix:
+        (outside / "target").write_text("keep\n", encoding="utf-8")
+        link.symlink_to(outside / "target")
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    before_cap, before_outside = _tree(cap), _tree(outside)
+    result = runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+    )
+    assert result.exit_code == 2, result.output
+    assert "symlink" in result.output
+    assert _tree(outside) == before_outside
+    assert _tree(cap) == before_cap
 
 
 def test_import_inspect_invalid_log_fails(tmp_path: Path) -> None:
