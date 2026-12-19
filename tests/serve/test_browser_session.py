@@ -193,6 +193,39 @@ def test_a_link_file_of_another_user_is_refused(
     assert _open_with(built, ticket) == 401
 
 
+@pytest.mark.parametrize("mode", [0o720, 0o702, 0o777], ids=["group", "other", "both"])
+def test_a_link_in_a_directory_others_can_write_is_refused(
+    built: Built, tmp_path: Path, mode: int
+) -> None:
+    directory = tmp_path / "links"
+    ticket = link_files.create_link(directory)
+    directory.chmod(mode)
+    assert _open_with(built, ticket) == 401
+    directory.chmod(0o700)
+    assert _open_with(built, ticket) == 200, "nothing was used up by the refusal"
+
+
+def test_a_link_in_a_directory_of_another_user_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = tmp_path / "links"
+    ticket = link_files.create_link(directory)
+    real = os.stat
+
+    def stat_of_another_users_directory(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        info = real(path, *args, **kwargs)
+        if os.fspath(path) != str(directory):
+            return info
+        fields = list(info)
+        fields[4] = info.st_uid + 1  # st_uid; the file inside stays ours
+        return os.stat_result(fields)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "stat", stat_of_another_users_directory)
+        assert link_files.take_link(directory, ticket) is False
+    assert link_files.take_link(directory, ticket) is True
+
+
 def test_an_odd_ticket_is_just_refused(built: Built, tmp_path: Path) -> None:
     link_files.create_link(tmp_path / "links")
     assert _open_with(built, "../../etc/passwd") == 401

@@ -31,6 +31,17 @@ def _entry(directory: Path, ticket: str) -> Path:
     return directory / hashlib.sha256(ticket.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+def _only_mine_to_write(directory: Path) -> bool:
+    """False when another user owns *directory* or may write to it (POSIX only)."""
+    if not hasattr(os, "geteuid"):
+        return True
+    try:
+        info = os.stat(directory)
+    except OSError:
+        return False
+    return info.st_uid == os.geteuid() and not info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+
+
 def create_link(directory: Path) -> str:
     """A new ticket; expired ones are removed first.
 
@@ -48,7 +59,12 @@ def create_link(directory: Path) -> str:
 
 
 def take_link(directory: Path, ticket: str) -> bool:
-    """Use *ticket* up. True if this user made it and it has not expired."""
+    """Use *ticket* up. True if this user made it and it has not expired.
+
+    Nothing is taken from a directory that another user owns or can write to.
+    """
+    if not _only_mine_to_write(directory):
+        return False
     path = _entry(directory, ticket)
     try:
         info = path.lstat()
