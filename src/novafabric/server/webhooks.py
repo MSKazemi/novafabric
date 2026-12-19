@@ -495,8 +495,9 @@ def mask_url(url: str) -> str:
 
     Scheme, host, port and query parameter names stay, and so does a user name
     that comes with a password; a user name on its own is taken for a token.
-    Every path segment is masked, because a token cannot be told from a route
-    name by its look.
+    The first path segment stays when more follow (``/services/***/***``); a
+    lone segment is often the token itself. The rest are masked whatever they
+    look like, because a token cannot be told from a route name.
     """
     parts = urlsplit(url)
     try:
@@ -512,11 +513,20 @@ def mask_url(url: str) -> str:
         (
             parts.scheme,
             f"{userinfo}{at}{host}",
-            "/".join(_MASK if segment else "" for segment in parts.path.split("/")),
+            _mask_path(parts.path),
             query,
             _MASK if parts.fragment else "",
         )
     )
+
+
+def _mask_path(path: str) -> str:
+    """Every segment as ``***``, except the first of two or more."""
+    segments = path.split("/")
+    named = [i for i, segment in enumerate(segments) if segment]
+    for i in named[1:] if len(named) > 1 else named:
+        segments[i] = _MASK
+    return "/".join(segments)
 
 
 def _mask_query_item(item: str) -> str:

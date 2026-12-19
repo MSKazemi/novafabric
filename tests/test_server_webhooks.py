@@ -686,9 +686,12 @@ class TestDeliveryLogPrimitives:
         ("https://bot:pw@h.example.com:8443", "https://bot:***@h.example.com:8443"),
         (
             "https://h.example.com/services/T0/B0/s3cret/",
-            "https://h.example.com/***/***/***/***/",
+            "https://h.example.com/services/***/***/***/",
         ),
+        # A lone segment is often the token itself.
         ("https://h.example.com/s3cret", "https://h.example.com/***"),
+        ("https://h.example.com/s3cret/", "https://h.example.com/***/"),
+        ("https://h.example.com/api/s3cret", "https://h.example.com/api/***"),
         (
             "https://h.example.com?key=s3cret&flag&empty=&s3cret=",
             "https://h.example.com?key=***&***&***&***",
@@ -706,7 +709,7 @@ def test_mask_url(url: str, masked: str) -> None:
 def test_answers_mask_the_url_and_sending_it_back_keeps_the_stored_one(tmp_path: Path) -> None:
     client, admin = _client(tmp_path), _bearer(TEST_TOKEN)
     url = "https://us3r:s3cretpw@hooks.example.com/services/s3cretpath?token=s3cretq"
-    masked = "https://us3r:***@hooks.example.com/***/***?token=***"
+    masked = "https://us3r:***@hooks.example.com/services/***?token=***"
     created = client.post("/v0/webhooks", json={"url": url}, headers=admin).json()["webhook"]
     path = f"/v0/webhooks/{created['hook_id']}"
     listed = client.get("/v0/webhooks", headers=admin).json()["webhooks"][0]

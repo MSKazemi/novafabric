@@ -508,9 +508,10 @@ Operating notes:
 - **Credentials in the URL:** percent-encode reserved characters (`/ ? # @ : %`)
   in a webhook user name or password; an unencoded `/` ends the host part.
   Create, list, get and update answers show `***` for a password, for a user
-  name given on its own, for every path segment, for every query value and for
-  the fragment (`https://hooks.example.com/***/***?token=***`). Scheme, host,
-  port and query names stay; a token placed in the host name stays visible.
+  name given on its own, for every path segment after the first (for a lone
+  segment too), for every query value and for the fragment
+  (`https://hooks.example.com/services/***?token=***`). Scheme, host, port, the
+  first of two or more path segments and query names stay; a token placed in the host name stays visible.
   Sending the masked URL back unchanged keeps the stored one. To change it, send
   the whole new URL: one that still holds `***` is refused. Deliveries use the
   full URL.
