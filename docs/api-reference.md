@@ -543,6 +543,10 @@ The last two verify at most the newest 1,000 sealed runs in the window. When the
 `seal_unchecked_count` (column `seal_unchecked_runs`) says how many were not checked, so a missing
 `seal_invalid_count` then does not mean that every seal verifies.
 
+On `nova server`, `GET /v0/capsules` flags each listed capsule whose seal does not verify with
+`seal_invalid: true` (absent otherwise). Only the returned page is verified.
+`GET /v0/capsules/{run_id}` does not check the seal.
+
 ## Health & meta  (10)
 
 | Method | Path | Summary |
@@ -962,7 +966,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  No body is needed. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. |
-| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. |
+| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included. |
 | `POST` | `/api/kg/init` | Initialise the KG schema (idempotent) — mirrors `nova kg init`. |
 | `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). |
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |

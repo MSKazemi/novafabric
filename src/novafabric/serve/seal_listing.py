@@ -136,10 +136,16 @@ class SealListing:
         return rows
 
     def count(self, capsule_paths: Iterable[object]) -> SealCounts:
-        """Count the invalid seals among *capsule_paths*, given newest first.
+        """:meth:`invalid_among` as counts, for an answer that sums runs."""
+        invalid, unchecked = self.invalid_among(capsule_paths)
+        return SealCounts(invalid=len(invalid), unchecked=unchecked)
 
-        At most :data:`MAX_AGGREGATE_SEAL_CHECKS` sealed capsules are verified;
-        the older sealed ones are counted as unchecked.
+    def invalid_among(self, capsule_paths: Iterable[object]) -> tuple[list[str], int]:
+        """The invalid-seal paths among *capsule_paths*, and the unchecked count.
+
+        *capsule_paths* is given newest first. At most
+        :data:`MAX_AGGREGATE_SEAL_CHECKS` sealed capsules are verified; the older
+        sealed ones are counted as unchecked.
         """
         sealed = [
             path
@@ -150,10 +156,8 @@ class SealListing:
             {"capsule_path": path} for path in sealed[:MAX_AGGREGATE_SEAL_CHECKS]
         ]
         self.flag(rows)
-        return SealCounts(
-            invalid=sum(1 for row in rows if row.get(SEAL_INVALID_FIELD)),
-            unchecked=len(sealed) - len(rows),
-        )
+        invalid = [row["capsule_path"] for row in rows if row.get(SEAL_INVALID_FIELD)]
+        return invalid, len(sealed) - len(rows)
 
     def _invalid(
         self, capsule_dir: Path, loader: Callable[[], Any], trust: str | None

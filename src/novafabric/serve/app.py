@@ -179,7 +179,12 @@ from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
-from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealCounts, SealListing
+from novafabric.serve.seal_listing import (
+    SEAL_INVALID_FIELD,
+    SEAL_UNCHECKED_COUNT_FIELD,
+    SealCounts,
+    SealListing,
+)
 from novafabric.serve.shown_paths import (
     full_paths,
     shown_fields,
@@ -1163,6 +1168,27 @@ def create_app(
         probes: list[dict[str, Any]] = [{"capsule_path": str(d)} for d in dict.fromkeys(dirs)]
         await asyncio.to_thread(_seal_listing.flag, probes)
         return {p["capsule_path"] for p in probes if p.get(SEAL_INVALID_FIELD)}
+
+    def _seal_run_fields(dirs: Iterable[Path]) -> dict[str, Any]:
+        """``seal_invalid_runs`` and ``seal_unchecked_count`` for *dirs*, when not empty.
+
+        Bounded: the newest sealed directories are verified, the rest counted.
+        Blocking, so call it off the event loop.
+        """
+        def _changed(path: Path) -> float:
+            try:
+                return path.stat().st_mtime
+            except OSError:  # removed since it was discovered
+                return 0.0
+
+        newest = sorted(dirs, key=_changed, reverse=True)
+        invalid, unchecked = _seal_listing.invalid_among(str(d) for d in newest)
+        fields: dict[str, Any] = {}
+        if invalid:
+            fields["seal_invalid_runs"] = sorted(Path(d).name for d in invalid)
+        if unchecked:
+            fields[SEAL_UNCHECKED_COUNT_FIELD] = unchecked
+        return fields
 
     # Mutable holder so that topology startup hooks (defined later in the
     # topology_enabled block) are visible to _lifespan at runtime.  The
@@ -8645,6 +8671,8 @@ def create_app(
         tracked in the IngestTracker are skipped.
 
         Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.
+        ``seal_invalid_runs`` names the directories, skipped ones included, whose
+        seal does not verify.
         """
         capsule_base_str: str = body.get("capsule_base", "") if body else ""
         base: Path = _confine_read(capsule_base_str) if capsule_base_str else capsule_dir
@@ -8688,6 +8716,8 @@ def create_app(
                 newly_ingested += 1
             else:
                 skipped += 1
+        # Over every directory: a skipped one is not in outcomes.
+        seal_fields = await asyncio.to_thread(_seal_run_fields, dirs)
         if failure:
             return {
                 "ok": False,
@@ -8696,6 +8726,7 @@ def create_app(
                 "newly_ingested": newly_ingested,
                 "skipped": len(dirs) - newly_ingested - failed,
                 "failed": failed,
+                **seal_fields,
             }
 
         return {
@@ -8707,6 +8738,7 @@ def create_app(
             # Additive: capsules whose .seal exists but failed verification (ingested as
             # unverified, like an unsealed one, but not the same thing).
             "tampered_capsules": tampered,
+            **seal_fields,
             "capsule_base": shown_path(base, full=full_paths(request)),
             "kg_path": shown_path(kg_path, full=full_paths(request)),
         }
