@@ -60,7 +60,7 @@ evidence has to be produced on `main` before the tag (rule 2 below).
 | Who supplies the policy | The candidate's own checkout | The evaluated manifest must equal a trusted digest the candidate cannot set |
 | Owner authorization | Implicit in pushing a tag | Explicit record bound to tag, SHA and policy digest, else `BLOCK` (not in the gate yet) |
 | Duplicate / partial promotion | Not modelled | `BLOCK`, with a reconciliation instruction (not in the gate yet) |
-| Unimplemented check | n/a | Never passes (`BLOCK`); the gate lists it as not enforced |
+| Unimplemented check | n/a | Never passes (`BLOCK`); the gate and `--pre-tag` list it as `not implemented: skipped` |
 
 ## The verdict
 

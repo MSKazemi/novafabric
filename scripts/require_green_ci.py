@@ -1033,6 +1033,15 @@ def enforced_checks(policy: tuple[CheckSpec, ...]) -> tuple[CheckSpec, ...]:
     return tuple(s for s in policy if s.level == "mandatory" and s.implemented)
 
 
+def skipped_checks(policy: tuple[CheckSpec, ...]) -> list[str]:
+    """One line per mandatory check the gate cannot require, so none is skipped silently."""
+    return [
+        f"{s.key}: not implemented: skipped ({s.owner_issue})"
+        for s in policy
+        if s.level == "mandatory" and not s.implemented
+    ]
+
+
 def tag_pushed_at(fetch: Fetch, repo: str, tag: str, sha: str) -> datetime:
     """When *tag* was pushed: GitHub's time of the first workflow run that push started."""
     runs = parse_runs(
@@ -1083,11 +1092,7 @@ def wait_for_release(
         return Verdict("fail", "not a release: " + "; ".join(problems))
 
     required = enforced_checks(policy)
-    skipped = [
-        f"{s.key}: not enforced, not implemented yet ({s.owner_issue})"
-        for s in policy
-        if s.level == "mandatory" and not s.implemented
-    ]
+    skipped = skipped_checks(policy)
     evidence: dict[str, Evidence | EvidenceError] = {}
     waiting = required
     start = clock()
@@ -1133,6 +1138,7 @@ def pre_tag_report(fetch: Fetch, repo: str, tag: str, sha: str) -> tuple[bool, l
         state, reason = _evaluate(spec, evidence[spec.key], req, _utcnow())
         ready = ready and state == "PASS"
         lines.append(f"  {state:<8} {reason}")
+    lines.extend(f"  SKIPPED  {line}" for line in skipped_checks(RELEASE_POLICY_V1))
     lines.append(
         "ready to tag: every enforced check passed; push the tag before the evidence is 24h old"
         if ready

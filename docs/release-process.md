@@ -488,6 +488,13 @@ answer that cannot be read all block the release. A run of the same workflow on 
 never counts as evidence, but a failed one blocks. A run that is still going is waited for, up to
 100 minutes.
 
+A manual run (`workflow_dispatch`) of `publish-pypi.yml` or `publish-chart.yml` on a ref that is
+not a `v*` tag publishes nothing: the gate fails it, and the jobs that hold a publishing
+permission also require a `v*` tag themselves. `release.yml` starts on a tag push only. A manual
+run uses the workflow file of its ref, so these conditions do not protect against a branch that
+edits them; the environment rules in "Maintainer settings" do, and only repository admins can
+create `v*` tags.
+
 #### What the gate does not check
 
 The release verdict is enforced in part only. The first four rows are mandatory checks of the

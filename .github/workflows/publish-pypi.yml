@@ -39,7 +39,7 @@ jobs:
     # CI and every other action belong to the PUBLIC repository. The private
     # mirror carries the same .github/ tree, so without this it runs the whole
     # suite again on billable minutes and leaves that repo permanently red.
-    if: github.repository == 'MSKazemi/novafabric'
+    if: github.repository == 'MSKazemi/novafabric' && startsWith(github.ref, 'refs/tags/v')
     timeout-minutes: 10
     permissions:
       contents: read
@@ -132,7 +132,8 @@ jobs:
     timeout-minutes: 10
     # Publish only from the public repo. PyPI's Trusted Publisher trusts
     # MSKazemi/novafabric — a tag in the private mirror must not attempt to publish.
-    if: github.repository == 'MSKazemi/novafabric'
+    # The tag test holds even without the gate: a manual run from a branch skips this job.
+    if: github.repository == 'MSKazemi/novafabric' && startsWith(github.ref, 'refs/tags/v')
     # Must match the "Environment name" configured in the PyPI Trusted Publisher.
     environment:
       name: pypi
