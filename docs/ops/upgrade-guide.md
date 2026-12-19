@@ -498,6 +498,18 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.117.0 — replay says when the request changed
+
+Read the [release note](../releases/v0.117.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading. It adds no database migration.
+
+- **Mocked replay** ends with `status: failure` when the model request changed; pass `--allow-request-changes` after an
+  intended prompt or model change.
+- **Dashboard links** work once; run `nova serve --new-link` for another.
+- **Reverse proxy on the same host:** set `FORWARDED_ALLOW_IPS=127.0.0.1`.
+- **CI gates:** `nova audit` with NovaSeal configured stops counting capsules that were never sealed.
+- **Commands with an output option** exit 2 when it names a file a capsule's seal covers.
+
 ### v0.116.0 — seal coverage is enforced
 
 Read the [release note](../releases/v0.116.0.md#behaviour-changes-and-upgrade-notes)

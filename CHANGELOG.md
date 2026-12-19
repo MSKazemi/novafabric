@@ -11,6 +11,273 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.117.0] - 2026-12-19
+
+A security and correctness minor release with behaviour changes; **read the upgrade notes.** A mocked replay now
+fails when the model request changed, the dashboard link no longer carries the token, `nova audit` counts only
+sealed evidence where sealing is configured, commands with an output option no longer write over sealed files, and
+the remaining export and evidence refusals stop repeating internal text.
+
+### Added
+
+- **A replay verdict says whether any recorded call was substituted (experimental).** A capsule
+  whose call inventory is empty now carries `nothing_recorded: true` in `replayability.json`, and
+  `nova capture` says that nothing was recorded instead of "would serve every recorded call (0 model,
+  0 tool)". A mocked replay's `fidelity` block carries the optional
+  `recorded_call_substitution_exercised`: `true` when a recorded model or tool call was served,
+  `false` when the launched process was observed and none was, and absent when that is unknown (for
+  example a non-Python command). `nova replay` prints one extra line when it is `false`. Both fields
+  are additive and optional, coverage facts rather than safety claims, and change no verdict, exit
+  code or signed record. See [replay modes](docs/architecture/replay-modes.md#fidelity-verdict-adr-0321-experimental).
+
+- **Trust Center: redaction, recorded inputs and capture completeness** (works today). Each check row
+  now says how it was checked and what it does not show, and its accessible name carries its status.
+  The verdict says when a signature is valid but the signer is not trusted, and no longer reads
+  "Every check passed" while files in the capsule are not covered by the seal. The cart export
+  confirmation lists what the server will write, including a signing key when it has none.
+
+### Changed
+
+- **Where sealing is configured, `nova audit` scores only files that a verifying seal covers, so
+  deleting a capsule's seal no longer raises the score.** The new `--require-seal` flag of
+  `nova audit map`, `report`, `bundle` and `coverage` applies the same rule on any host. A file under
+  a broken seal is no longer counted anywhere. Capsules with no seal are reported with a
+  non-blocking `integrity_not_established` finding (additive report fields `seal_required`,
+  `evidence_integrity_not_established` and `integrity_not_established_capsule_ids`).
+  Who is affected: setups with sealing configured, runs with `--require-seal`, and capsules with a
+  broken seal. With NovaSeal configured, capsules that were never sealed stop counting, so a
+  gate that passed can now fail. Without NovaSeal, unsealed capsules are counted as before.
+
+- **`nova server` answers 503 `registry_unavailable`, with `Retry-After`, when its registry cannot
+  be read during a credential or role check.** Before, such a failure was a 500, a 401 (SCIM and
+  revocation checks) or a 403 (workspace bindings and role bindings). Access is refused as before;
+  clients should retry instead of treating it as a bad credential.
+
+- **The Python client retries a `POST` the server turned away before running it** (experimental).
+  A `503` with the header `X-Nova-Admission: busy`, which `nova server` sets when it had no room and
+  no handler saw the request, is sent again after the `Retry-After` time, at most 3 times, then raised
+  as `ServerBusyError` (a `ServerError`). Every other `POST` failure is raised at once, as before, and
+  `GET` retries are unchanged. `RetryConfig(max_attempts=1)` switches retrying off.
+
+- **A dashboard link works once, so bookmarked and copied links no longer sign in again.** This
+  includes `/dashboard?token=…` and `/topology/?token=…` links, which now only have the token removed
+  from the address bar. For another link, run `nova serve --new-link` (add `--topology` for the
+  topology view, `--port` for another port) with the server's `NOVAFABRIC_HOME`, or paste the token
+  into the connect form (experimental).
+- **`?token=` no longer opens the live streams** of `nova serve` (`/api/runs/stream`,
+  `/metrics/stream`, `/topology/stream`, `/api/tv5/ws`); it was deprecated in 0.114.0. Use a
+  single-use stream ticket (`POST /api/stream-ticket`, then `?ticket=`), or send
+  `Authorization: Bearer` from a client that can set headers.
+- **`nova serve` no longer trusts `X-Forwarded-*` headers from `127.0.0.1` by default.** Behind a
+  reverse proxy on the same host, set `FORWARDED_ALLOW_IPS=127.0.0.1`; without it, redirects use
+  `http` and the session cookie of a TLS proxy is not marked `Secure`.
+
+- **A 400 from the export-kind routes (`POST /api/compliance/export/{kind}`) now quotes only the
+  start of a long submitted value**, lists at most ten unknown keys, escapes unprintable characters
+  and is at most 1000 characters. It still names the field and the allowed values.
+
+- **A policy denial of an evidence cart export now answers with a rule id and a fixed sentence**
+  (`policy.denied`, `policy.engine_missing`, `policy.engine_error`, `policy.timeout`,
+  `policy.not_boolean`) instead of the decision's own text. That text, including a reason written by
+  your Rego, is in the audit log and the server log.
+
+- **Anchoring no longer breaks a capsule's seal.** On a capsule sealed after it was anchored,
+  `nova ledger anchor` and `attest-replay --anchor` rewrote files the seal covers, so the seal
+  stopped verifying. They now exit 1 and write nothing; the existing checkpoint still verifies.
+  Such a capsule cannot be anchored again: no command re-seals a capsule. (If the seal covers
+  only `attestations.jsonl`, `nova ledger anchor` still works.) A capsule sealed by
+  `nova capture` is anchored afterwards as before.
+
+- **`nova ledger anchor` and `attest-replay --anchor` refuse an `attestations.jsonl` line that
+  carries no signature.** Lines written before lines were signed cannot be re-anchored. Nothing is
+  written, and the existing checkpoint still verifies the lines it was made over
+  (`nova ledger verify`).
+- **They also refuse a line signed by a different key.** Anchor with the key that signed the
+  lines. The refusal names that key's id, and the existing checkpoint still verifies.
+
+- **Tighter release workflow checks.** The chart is pushed only from a release tag, the image
+  check also requires the released version, `scripts/check_build_stamp.py` requires `--sha`,
+  and GitHub values reach release scripts through `env:`.
+
+- **Behaviour changes: a mocked replay now fails when the model request changed.** Replay
+  serves responses by position, so another prompt or model used to get every recorded
+  response and be reported as successful. Such a request is now the divergence
+  `model_request_mismatch`: the recorded response is still served, and the replay ends
+  `status: failure` (exit `1`; `4` under `--require-faithful`; verdict `diverged`). The
+  message names the first differing call and where the difference is, without prompt text.
+  This applies to existing capsules. A request that cannot be compared gives the verdict
+  `not_compared`. Upgrade step: if you change a prompt or model on purpose, pass
+  `nova replay --allow-request-changes`. The tool-result echo check itself stays
+  report-only, but a request that carries another tool result is a changed request and now
+  fails. A prompt that holds a UUID or a temporary path made by the workload, and parallel
+  model calls that start in another order, are reported as changed. A request that differs
+  only in text written like a date or a time of day is noted as
+  `request changed: time values only` and does not fail (a heuristic: an edited date is
+  noted the same way). See
+  [changed model requests](docs/architecture/replay-modes.md#changed-model-requests-experimental).
+
+- **A replay now says when a process loaded `grpcio` or `uvloop` (experimental).** Both open their
+  TCP connections in native code, which the replay's network observer does not see, so a model
+  client built on either could reach a live service while the replay reported zero live calls and
+  complete coverage. `replay_contract.network_observation_gaps` (additive, absent when empty) now
+  names the transport, `network_observation_coverage` is `partial` (the connection count is a lower
+  bound), and `nova replay` prints the gap next to the fidelity verdict. The transport is reported
+  when it is loaded, not when a connection is proven. The fidelity verdict and
+  `model_calls_live` are unchanged by it, so such a run can read `faithful`; `nova replay
+  --require-faithful` now exits `4` whenever `network_observation_coverage` is `partial`, whatever
+  made it partial (a loaded `grpc` or `uvloop`, or a child process that could not report in), and
+  prints the reason. The gate is opt-in; default verdicts, exit codes and output are unchanged.
+
+- **`nova server` now bounds the request-body bytes it holds at once** (experimental). Beyond
+  `server.max_inflight_body_bytes` (default 64 MiB), or for capsule uploads
+  `server.ingest.max_inflight_upload_bytes` (default 1 GiB), a request is answered `503`
+  `server_busy` with `Retry-After`; it was accepted before. Under heavy parallel writing, retry after
+  the stated delay or raise the setting; `0` switches it off. With rate limits enabled, a refused
+  request still spends a token. See
+  [request bodies in hand](docs/operator-guide.md#request-bodies-in-hand-nova-server).
+
+- **`NOVA_CAPTURE_LEVEL=air_gapped` now stops every connection to the public Sigstore
+  services.** Sigstore signing is refused (`nova seal sign --backend sigstore` exits 1, the
+  dashboard route answers 503) and verification uses only an already cached trust root
+  (otherwise it says the signature was not checked). `nova export-evidence --sigstore`,
+  `nova seal approve` and `nova seal bypass` publish only to a private Rekor named in
+  `NOVA_REKOR_URL`; `sigstore.dev`, `sigstage.dev` and unclear URLs are refused. The
+  air-gap check matches host names; an alias or IP pointing at public Sigstore is the
+  operator's responsibility. Other
+  network calls are still not blocked.
+
+- **The dashboard's Sigstore sign never starts a browser sign-in.**
+  `POST /api/seal/sigstore/sign` now needs an ambient OIDC credential on the server (a CI or
+  workload identity). Without one it answers **503** at once and names the `nova seal sign` command;
+  nothing is sent to Sigstore. **If you relied on the sign-in page opening from a local dashboard,
+  sign with `nova seal sign … --backend sigstore` instead**, which keeps the interactive flow.
+  Signing no longer blocks other requests, one signing runs at a time (the same capsule is answered
+  **409** until it ends), and after 60 seconds the answer is **504** (the signing may still complete;
+  its bundle is then stored, so check the capsule's seal status before retrying). A server without
+  the `sigstore` extra answers **501** instead of 500.
+- **`nova verify --backend sigstore` now exits 3, not 1, when the trust root is unavailable.**
+  It prints `NOT CHECKED`: the signature was not judged, so it is no longer reported as
+  invalid (a bad signature still exits 1). When the fetch fails but an earlier run cached a
+  root, the command uses it and says so.
+- **The dashboard's Sigstore verify uses the cached trust root and no longer blocks other
+  requests.** It fetches a root only when there is none: one fetch for all who wait, logged as
+  a warning with the host, and none with `NOVA_CAPTURE_LEVEL=air_gapped`. Without a root it answers
+  **503** (not judged), after 30 seconds **504**. Run `nova verify --backend sigstore` as the
+  server's user to refresh its cached root.
+
+- **The TypeScript SDK retries a request the server turned away before running it** (experimental).
+  A `503` with the header `X-Nova-Admission: busy` is sent again after the `Retry-After` time, at most
+  3 times, then thrown as `ServerBusyError` (a `NovaFabricApiError`), as the Python client does.
+  Nothing else is retried. `busyMaxAttempts: 1` switches it off. See
+  [retries](packages/nova-sdk-ts/README.md#retries).
+
+- **The usage listing and export of `nova server` answer 503 `registry_unavailable` when the
+  caller's workspace memberships cannot be read.** Before, the answer was 200 with no rows, which
+  reads as "no usage".
+
+- **A shared `nova serve` also limits the routes that load a whole run.** Diagnose, the four replay
+  routes, validate, the system card, the assurance report, evidence completeness and export, and the
+  PROV, AI-BOM, RO-Crate and C2PA exports answer **413** when a run exceeds the limits the run detail
+  is held to (100,000 model-call and tool-call records, 60,000,000 bytes of record files, 2,400,000
+  parsed values or 100 levels of nesting, unless set with the `--max-diff-*` options or
+  `NOVA_SERVE_MAX_DIFF_*` variables). **This is a change of default behaviour there:** such a run was
+  processed before. Raise the limit, or use the `nova` command line, which has none. A local loopback
+  server has no default limit.
+
+### Fixed
+
+- **The start panel of `nova serve` keeps `nova serve --new-link` on a line of its own,** so on an
+  80-column terminal the command is no longer split across two lines where it cannot be selected and
+  pasted.
+- **Commands with an output option no longer write over a sealed file.** `nova export-aibom`,
+  `nova export-hipaa-proof`, `nova export-system-card`, `nova lineage export-prov` and the other
+  commands with an output option (`--output`, `-o`, `--out`, `--report` and the like) wrote over a
+  file a capsule's seal covers when the option named one, after which `nova verify` failed. They
+  now exit 2 and write nothing. Outputs outside the capsule, and new files inside it, work as
+  before.
+
+- **The seal check before a delete counts a name that is not a single directory name as sealed.**
+- **The verify route reports an unusable `unseal-record.json` with a fixed message**; `nova verify`
+  still says why it cannot be used.
+
+- **`nova replay --permissive` no longer says that a recorded model call it cannot serve "ran
+  live" when nothing ran live.** A call on a surface replay intercepts (the OpenAI and Anthropic
+  SDK methods) whose response was not recorded is intercepted and gets no recorded response; it
+  does not reach the network. The `model_surface_not_servable` divergence and the console line now
+  say that such calls were not served from the capsule and how many model calls were counted live
+  (`model_calls_live`), and a strict replay's refusal no longer predicts that they would run live.
+  Which calls go live is unchanged. The old wording dates from 0.109.0. A replay still exits non-zero with `model_queue_exhausted` and a not-faithful verdict for such a call.
+
+- **Secret redaction now covers more of what a replay writes** (works today). The capture secret
+  rules are applied to intervention check details, in `replay_result.yaml` and in the intervention
+  capsule's `capsule.yaml`, and to replay schema-drift messages. `nova scan-secrets` also reads
+  `replay_result.yaml` when the directory holds one. Only what the secret rules recognise is masked.
+  Files written earlier are not rewritten: run `nova scan-secrets` on a replay directory to check it.
+
+- **The dashboard run detail holds less memory for a record near the byte limit.** A single record of
+  4,000,000 bytes of emoji text peaked at 6.2 times its size unpaged and 8.2 times paged; it now peaks
+  at about 3.3 and 3.5 times. The response is unchanged.
+
+- **Verifying a seal no longer writes to the Merkle log or creates files beside it.** With a
+  `-wal` present, a read-only open created or rewrote `-shm`; such a log is now read from a
+  private temporary copy of one committed state, and an idle log in place. A process appending
+  during verification can no longer make it report an inconsistent log or a database error. `nova seal verify` (and
+  the server's seal verify routes) no longer add the promotion-policy table to the log, and
+  `nova ledger verify --merkle-db` and the seal-log check of a restore open the log read-only
+  instead of read-write.
+
+- **A member name that is not valid UTF-8 no longer ends bundle verification with a traceback.**
+  When only the entry's local header was damaged this way, `nova verify` still stopped with a
+  traceback; it now reports the member as unreadable and exits `1`. When the archive cannot be
+  opened for this reason, the message now shows the member's name. The assessment-cycle comparison
+  (experimental, Python API) refuses such a bundle, or one of a newer ZIP version, with
+  `AssessmentCycleError`.
+
+### Security
+
+- **`nova audit` no longer counts files a capsule's seal does not cover as evidence.** A stream or
+  `redaction_manifest.json` added after sealing satisfied controls, so coverage could rise without
+  anything from the run. Behaviour change: `nova audit map`, `coverage` and `report` (CLI and HTTP)
+  can report lower coverage for sealed capsules, and a capsule with an older seal that passed
+  `nova audit coverage` before can now FAIL its threshold: added or edited files are not counted, and a seal
+  made before per-file digests leaves its capsule's streams unverifiable, so they are not counted
+  either. Never-sealed capsules are counted as before where sealing is not set up. Re-run audits of
+  sealed capsules.
+
+- **The `nova serve` dashboard link no longer carries the token.** Printed and opened links carry a
+  single-use `?ticket=` that expires after 10 minutes. The dashboard and the topology viewer remove
+  it from the address bar and exchange it (`POST /api/session`) for an `HttpOnly`, `SameSite=Strict`
+  session cookie (the server ends the session after 8 hours). The cookie counts only on same-origin requests that also carry, as
+  `X-Nova-Session`, the page key returned by the exchange; `Authorization: Bearer` clients and the
+  CLI are unchanged. A start whose output
+  is not a terminal prints no ticket and no token (experimental).
+
+- **The accountability ledger no longer signs a checkpoint over files a capsule's seal does not
+  cover, or over attestation lines its key did not sign.** `nova ledger anchor` had no seal check,
+  and `attestations.jsonl` lines were unsigned, so a planted line was chained into the signed
+  checkpoint. `attest-replay --anchor` now signs each line it appends. Behaviour changes:
+  `nova ledger anchor` exits 2 on a broken seal and 1 on a file added after sealing or a seal made
+  before per-file digests; it and `attest-replay --anchor` exit 1, writing nothing, when a line is
+  unsigned, signed by another key or copied from another capsule. A capsule anchored before this
+  change holds unsigned lines and cannot be anchored again; its checkpoint still verifies.
+
+- **Refusals of the compliance audit and EU AI Act export routes, and of `POST /v0/evidence`, no
+  longer repeat the underlying error.** They answer with the same status, a
+  short fixed message and an error reference; the detail is in the server log.
+
+- **Errors from the export and evidence routes of `nova serve` no longer repeat internal text.** A
+  refused export (403, 409, 422), an evidence bundle that cannot be read (413, 422), an unusable signer
+  trust list (500), a refused request path (400, 403) and a missing optional module (501) answer with
+  the same status, a short fixed message, the run id where there is one, and an error reference. The
+  detail, such as a policy's reason or the files in the way, is in the server log.
+
+- **The remaining `nova serve` and `nova server` refusals that could quote a server path, an OS or
+  library error, subprocess output or a policy's reason now answer with fixed text.** Status codes
+  and error codes are unchanged; the detail is in the server log under the error reference. A
+  blocked capsule deletion no longer lists server file paths in `error.details`, and a promotion
+  denied by policy shows a rule id (`policy.denied`, `policy.engine_missing`, ...). A refused score
+  correction quotes at most 64 characters of a `score_id`, `supersedes` or score name.
+
 ## [0.116.0] - 2026-12-19
 
 A security and correctness minor release: **several commands now refuse input they accepted before; read the
