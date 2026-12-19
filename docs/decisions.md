@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**315 decisions recorded** — **298** accepted · **14** proposed · **3** superseded.
+**325 decisions recorded** — **308** accepted · **14** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -346,5 +346,15 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0329` | Evidence server diff and lineage tools | accepted | 2026-12-07 |
 | `ADR-0330` | Helm chart keeps its data volumes on uninstall | accepted | 2026-12-07 |
 | `ADR-0331` | Console frontend stays on Astro + React | proposed | 2026-12-11 |
-| `ADR-0336` | nova assure verdicts: no pass on presence, opt-in --require, integrity check | accepted | 2026-12-12 |
+| `ADR-0336` | nova assure verdicts: no pass on presence, opt-in --require, seal and completeness checks | accepted | 2026-12-12 |
+| `ADR-0337` | Request size bounds for nova server | accepted | 2026-12-15 |
 | `ADR-0338` | Redaction of a sealed capsule: refused unless the seal is removed on the record | accepted | 2026-12-18 |
+| `ADR-0339` | Comparing long runs: streamed responses, opt-in paging, configurable limits on the API diff | accepted | 2026-12-18 |
+| `ADR-0340` | nova serve: operator-listed Host names beside loopback | accepted | 2026-12-18 |
+| `ADR-0341` | Ansible role: opt-in nginx TLS reverse proxy | accepted | 2026-12-18 |
+| `ADR-0342` | YAML reads: one loader with expansion and depth limits | accepted | 2026-12-18 |
+| `ADR-0343` | Server request body cap | accepted | 2026-12-18 |
+| `ADR-0344` | OTLP ingest: one capsule per trace and tested producer versions | accepted | 2026-12-18 |
+| `ADR-0345` | Credentials on dashboard live streams | accepted | 2026-12-18 |
+| `ADR-0346` | Evidence a capsule seal does not cover | accepted | 2026-12-18 |
+| `ADR-0347` | Nothing exercised in a mocked replay | accepted | 2026-12-19 |
