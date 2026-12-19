@@ -8,6 +8,7 @@ kills the server before the pool has told its worker to exit; the worker (and wi
 from __future__ import annotations
 
 import json
+import multiprocessing
 import os
 import signal
 import socket
@@ -86,7 +87,11 @@ def test_close_stops_a_worker_that_is_still_computing(monkeypatch: pytest.Monkey
     assert not _running(pid, started[2])
 
 
-def test_sigterm_leaves_no_child_of_serve_topology(tmp_path: Path) -> None:
+@pytest.mark.parametrize("method", ["fork", "forkserver", "spawn"])
+def test_sigterm_leaves_no_child_of_serve_topology(tmp_path: Path, method: str) -> None:
+    """Whatever the start method: Python 3.14 defaults to ``forkserver`` on Linux, 3.12 to ``fork``."""
+    if method not in multiprocessing.get_all_start_methods():
+        pytest.skip(f"no {method} start method on this platform")
     capsule = tmp_path / "runs" / "r1"
     capsule.mkdir(parents=True)
     (capsule / "capsule.yaml").write_text("run_id: r1\nexit_code: 0\n")
@@ -105,10 +110,18 @@ def test_sigterm_leaves_no_child_of_serve_topology(tmp_path: Path) -> None:
     log = tmp_path / "serve.log"
     children: dict[int, str] = {}
     with log.open("w") as out:
+        # The server is started as the CLI is, after choosing the start method the way a
+        # Python whose default it is would have.
+        argv = ["serve", "--experimental", "--topology", "--no-browser", "--port", str(port),
+                "--capsule-dir", str(capsule.parent)]
+        launcher = (
+            "import multiprocessing, sys; "
+            f"multiprocessing.set_start_method({method!r}); "
+            f"sys.argv = ['nova', *{argv!r}]; "
+            "from novafabric.cli.main import app; app()"
+        )
         server = subprocess.Popen(
-            [sys.executable, "-m", "novafabric.cli.main", "serve", "--experimental",
-             "--topology", "--no-browser", "--port", str(port),
-             "--capsule-dir", str(capsule.parent)],
+            [sys.executable, "-c", launcher],
             env=env, cwd=tmp_path, stdout=out, stderr=subprocess.STDOUT,
         )
     try:
