@@ -34,7 +34,7 @@ def thinking(signature: str = RANDOM, text: str = "weigh it") -> dict[str, Any]:
 
 @pytest.fixture(autouse=True)
 def opted_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
 
 
 @pytest.fixture

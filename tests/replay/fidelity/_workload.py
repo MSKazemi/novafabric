@@ -886,7 +886,7 @@ def _responses_status(out: dict) -> None:
         elif event.type == "error":
             code = event.code
     # What the doc promises after an ``error`` event: the delivered text, that event, no terminal
-    # one. The full event list goes to a side log: replay rebuilds the lifecycle events itself.
+    # one. The full event list goes to a side log, compared between capture and replay.
     _append("FIDELITY_SHAPE_LOG", json.dumps(types))
     calls.append(
         {

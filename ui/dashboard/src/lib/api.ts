@@ -236,6 +236,20 @@ export interface CapsuleFileMeta {
   size_bytes: number;
 }
 
+/** Body of `POST /api/runs/{run_id}/scores` (schemas/score-submission-request). */
+export interface ScoreSubmission {
+  name: string;
+  value: number | boolean | string;
+  value_type: 'numeric' | 'boolean' | 'categorical';
+  source: 'human' | 'heuristic' | 'code' | 'judge';
+  evaluator_id: string;
+  subject: string;
+  subject_kind: 'span' | 'capsule';
+  eval_card_digest: string;
+  score_id?: string;
+  supersedes?: string;
+}
+
 export interface FullCapsule {
   run_id: string;
   capsule_path: string;
@@ -268,6 +282,8 @@ export interface AssetSummary {
   created_at: string;
   promoted_at: string | null;
   git_commit_sha: string | null;
+  /** Recorded eval results; sent by the asset list. */
+  eval_results_total?: number;
 }
 
 export interface AssetDetail extends AssetSummary {
@@ -1743,6 +1759,16 @@ export const api = {
   },
 
   getRun: (run_id: string) => request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`),
+  /** The run record with a one-line record page: the manifest is whole, however long the run. */
+  getRunManifest: (run_id: string) =>
+    request<FullCapsule & { findings?: Array<{ code: string; message: string }> }>(
+      `/api/runs/${encodeURIComponent(run_id)}`, { limit: 1 },
+    ),
+  // nova score submit (needs the operate scope)
+  submitScore: (run_id: string, body: ScoreSubmission) =>
+    postJson<{ score: { score_id: string }; idempotent_replay: boolean; config_bound: boolean }>(
+      `/api/runs/${encodeURIComponent(run_id)}/scores`, body,
+    ),
 
   // Filter bar (ADR-0232 D1/D3, ADR-0233) — same predicates as `nova query --where`.
   parseFilter: (f: string) => request<FilterParseResult>('/api/filter/parse', { f }),

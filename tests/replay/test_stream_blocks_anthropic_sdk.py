@@ -35,19 +35,17 @@ pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity
 
 
 @pytest.mark.parametrize(
-    ("opted_in", "extra", "verdict"),
-    [(False, "none", "faithful"), (False, "thinking", "not_compared"),
-     (False, "redacted_thinking", "not_compared"), (False, "citation", "not_compared"),
-     (True, "thinking", "faithful"), (True, "redacted_thinking", "faithful"),
-     (True, "citation", "not_compared")],
+    ("level", "extra", "verdict"),
+    [("standard", "none", "faithful"), ("standard", "thinking", "not_compared"),
+     ("standard", "redacted_thinking", "not_compared"), ("standard", "citation", "not_compared"),
+     ("forensic", "thinking", "faithful"), ("forensic", "redacted_thinking", "faithful"),
+     ("forensic", "citation", "not_compared")],
 )
 def test_the_verdict_says_whether_each_block_was_served_as_it_arrived(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server,
-    opted_in: bool, extra: str, verdict: str,
+    level: str, extra: str, verdict: str,
 ) -> None:
-    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
-    if opted_in:
-        monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
     env["agent"].write_text(MESSAGES_AGENT)
     server.events = _messages_events(extra)
     capsule = _capture(env, monkeypatch, "messages")

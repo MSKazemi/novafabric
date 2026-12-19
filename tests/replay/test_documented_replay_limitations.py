@@ -191,7 +191,9 @@ class Outcome:
     ran_live: list[str]
 
 
-def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome:
+def _run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, level: str | None = None
+) -> Outcome:
     agent = tmp_path / "agent.py"
     agent.write_text(_AGENT)
     registry = tmp_path / "url_registry.yaml"
@@ -217,6 +219,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome
             "id": "msg_1", "model": "claude-x", "stop_reason": "end_turn",
             "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "ok"}],
         }])
+    if level is not None:
+        env["NOVA_CAPTURE_LEVEL"] = level
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
@@ -233,6 +237,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome
 
     monkeypatch.setenv("PHASE", "replay")
     monkeypatch.delenv("FAKE_ANTHROPIC_CANNED", raising=False)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)  # the level is a capture setting
     result = _runner.invoke(app, ["replay", str(capsule), "-o", str(replays)])
     made = list(replays.iterdir()) if replays.exists() else []
     if len(made) != 1:
@@ -263,10 +268,18 @@ def test_an_undeclared_function_does_not_run_during_replay(tmp_path, monkeypatch
     assert outcome.ran_live == []
 
 
-@_limitation(696, "Generic wire serving covers `httpx`/`httpx2` and `requests` only")
+@_limitation(696, "By default an `aiohttp` response body is stored only when captured with")
 def test_a_model_call_over_aiohttp_is_served(tmp_path, monkeypatch) -> None:
     outcome = _run(tmp_path, monkeypatch, "aiohttp_model_call")
     assert outcome.replayed == outcome.captured
+
+
+def test_a_model_call_over_aiohttp_is_served_when_opted_in(tmp_path, monkeypatch) -> None:
+    """The limitation above is the default; this is the opt-in that removes it."""
+    outcome = _run(tmp_path, monkeypatch, "aiohttp_model_call", level="forensic")
+    assert outcome.replayed == outcome.captured
+    assert outcome.ran_live == []
+    assert outcome.report["status"] == "success"
 
 
 def test_an_ollama_call_over_requests_is_served_by_the_generic_wire_layer(
@@ -284,7 +297,6 @@ def test_a_changed_prompt_is_not_reported_as_success(tmp_path, monkeypatch) -> N
     assert outcome.report["status"] != "success"
 
 
-@_limitation(698, "so the event sequence can differ from the delivered one")
 def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
     tmp_path, monkeypatch
 ) -> None:
@@ -294,15 +306,13 @@ def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
 
 @_limitation(699, "only the type and count of such a block are kept")
 def test_an_anthropic_thinking_block_is_served_back(tmp_path, monkeypatch) -> None:
-    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
     outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
     assert outcome.replayed == outcome.captured
 
 
-def test_an_anthropic_thinking_block_is_served_back_when_opted_in(tmp_path, monkeypatch) -> None:
-    """The limitation above is the default; this is the opt-in that removes it."""
-    monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
-    outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
+def test_an_anthropic_thinking_block_is_served_back_at_forensic(tmp_path, monkeypatch) -> None:
+    """The limitation above is the default; a capture at this level does not have it."""
+    outcome = _run(tmp_path, monkeypatch, "anthropic_thinking", level="forensic")
     assert outcome.replayed == outcome.captured
 
 
@@ -322,7 +332,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         for mark in getattr(case, "pytestmark", [])
         if mark.name == "xfail"
     ]
-    assert len(quoted) == 4
+    assert len(quoted) == 3
     reasons = [
         mark.kwargs["reason"]
         for name, case in list(globals().items())
@@ -331,7 +341,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         if mark.name == "xfail"
     ]
     assert sorted(re.findall(r"see #(\d+) ", " ".join(reasons))) == [
-        "695", "696", "698", "699"
+        "695", "696", "699"
     ]
     missing = [says for says in quoted if not re.search(re.escape(says), page)]
     assert missing == []

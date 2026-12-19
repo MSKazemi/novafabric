@@ -173,3 +173,29 @@ def test_real_panel_api_is_backed_by_client_and_server() -> None:
         "real-panel 'api' value not found under src/novafabric/serve/ for: "
         f"{not_in_server} — downgrade to builder-only or fix the endpoint."
     )
+
+
+#: The panels that show HITL records read them from the run record; the commands below
+#: also re-check something (a context root, a signature, a delegation hop) that no panel does.
+_HITL_WITH_PANEL = ("thread show", "override list", "rationale show")
+_HITL_NEEDS_A_CHECK = ("context show", "context verify", "handoff list", "acted-as")
+
+
+def test_hitl_panel_claims_stop_at_what_the_panel_does() -> None:
+    parity = _parity()
+    for name in _HITL_WITH_PANEL:
+        assert parity[f"nova hitl {name}"] == {
+            "status": "real-panel", "tab": "governance", "api": "/api/runs/",
+        }, name
+    for name in _HITL_NEEDS_A_CHECK:
+        assert parity[f"nova hitl {name}"]["status"] == "builder-only", name
+
+
+def test_only_score_submit_has_the_score_panel() -> None:
+    parity = _parity()
+    assert parity["nova score submit"] == {
+        "status": "real-panel", "tab": "eval", "api": "/scores",
+    }
+    # `eval score add` takes a card ref and `list` reads stored scores: no route for either.
+    for name in ("add", "list"):
+        assert parity[f"nova eval score {name}"]["status"] == "builder-only", name

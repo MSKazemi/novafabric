@@ -530,17 +530,16 @@ def test_responses_output_items_fed_back_are_not_a_change(
 
 
 @pytest.mark.parametrize(
-    ("opted_in", "kinds"),
-    [(False, ["text", "tool_use"]),
-     (True, ["thinking", "redacted_thinking", "text", "tool_use"])],
+    ("level", "kinds"),
+    [("standard", ["text", "tool_use"]),
+     ("forensic", ["thinking", "redacted_thinking", "text", "tool_use"])],
 )
 def test_thinking_blocks_passed_back_are_not_a_change(  # type: ignore[no-untyped-def]
-    capture, monkeypatch: pytest.MonkeyPatch, opted_in: bool, kinds: list[str],
+    capture, monkeypatch: pytest.MonkeyPatch, level: str, kinds: list[str],
 ) -> None:
-    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
-    if opted_in:
-        monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
     run = capture("anthropic_thinking")
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL")  # the level is a capture setting
     result, report = run.replay()
     _assert_unchanged(result, report, calls=2)
     assert run.seen() == [kinds]

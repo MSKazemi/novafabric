@@ -266,6 +266,10 @@ def test_the_recorded_pieces_and_argument_bytes_are_served(
     (record,) = [r for r in _records(capsule) if EXT in (r.get("extensions") or {})]
     jsonschema.validate(record, _CALL_SCHEMA)
     assert "Zürich" not in json.dumps(record["extensions"][EXT], ensure_ascii=False)
+    if kind == "responses":
+        delivered = [event["type"] for event in server.events]
+        recorded = [t for t, _, n in record["extensions"][EXT]["events"] for _ in range(n)]
+        assert recorded == delivered
 
     fidelity, check = _replay(env, capsule)
 

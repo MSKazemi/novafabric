@@ -11,6 +11,7 @@ import {
   EuAiActStatusPanel,
   EvalComparePanel,
   ManualClassifyPanel,
+  OversightRecordsPanel,
   VocabulariesPanel,
 } from './governance';
 
@@ -55,6 +56,8 @@ export default function GovernanceTab() {
       <EuAiActStatusPanel />
 
       <EuAiActExportPanel />
+
+      <OversightRecordsPanel runIds={runIds} />
 
       {/* About section */}
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-4 space-y-2">

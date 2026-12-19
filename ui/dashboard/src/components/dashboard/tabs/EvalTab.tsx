@@ -3,6 +3,7 @@
  *   nova eval list     → registered suite adapters
  *   nova eval run      → run a suite against a captured run
  *   nova eval compare  → statistical baseline-vs-candidate regression check
+ *   nova score submit  → append an externally computed score (./eval/SubmitScoreForm)
  */
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../../../lib/api';
@@ -12,6 +13,7 @@ import DataTable, { type Column } from '../../ui/DataTable';
 import ActionButton from '../../ui/ActionButton';
 import EmptyState from '../../ui/EmptyState';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import SubmitScoreForm from './eval/SubmitScoreForm';
 
 interface Suite {
   suite_id: string;
@@ -68,7 +70,7 @@ export default function EvalTab() {
     <TabShell
       title="Evaluation Suites"
       subtitle="Run standard eval suites and detect regressions against a baseline."
-      cli={['nova eval list', 'nova eval run', 'nova eval compare']}
+      cli={['nova eval list', 'nova eval run', 'nova eval compare', 'nova score submit']}
       help="Standard suites (GAIA, SWE-bench, AgentBench, MMLU, Smoke) run in OCI-pinned containers. Compare uses a paired statistical test to flag significant regressions."
       actions={<ActionButton onClick={loadSuites} pending={suitesLoading} variant="ghost" size="sm">Refresh</ActionButton>}
     >
@@ -200,6 +202,8 @@ export default function EvalTab() {
           </div>
         )}
       </section>
+
+      <SubmitScoreForm />
     </TabShell>
   );
 }

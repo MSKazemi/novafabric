@@ -1014,7 +1014,7 @@ def test_blocking_steps_live_in_plain_sync_functions() -> None:
         assert not inspect.iscoroutinefunction(fn), f"{name} must be sync"
     unpack = inspect.getsource(mod._unpack_and_publish)
     assert "extract_archive" in unpack
-    assert "os.rename" in unpack
+    assert "store.publish" in unpack
 
 
 def test_concurrent_unpack_is_bounded_and_configurable() -> None:

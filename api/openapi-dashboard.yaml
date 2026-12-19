@@ -2508,6 +2508,12 @@ paths:
       x-nova-contract: pending
   /api/assets:
     get:
+      description: 'One page of assets, without specs.
+
+
+        Each asset carries ``eval_results_total``, its number of recorded eval
+
+        results; the results themselves are on ``GET /api/assets/{asset_id}``.'
       parameters:
       - in: query
         name: type

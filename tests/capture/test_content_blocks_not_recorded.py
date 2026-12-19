@@ -1,8 +1,8 @@
 """By default a reply block other than text and tool call is only named, by type and count.
 
 Nothing of its content (thinking text, signature, redacted data, server tool input) is stored
-unless ``NOVAFABRIC_CAPTURE_REPLY_BLOCKS=1`` is set (``test_reply_blocks.py``). The record and
-replay say that the block is missing.
+unless the run starts at ``NOVA_CAPTURE_LEVEL=forensic`` (``test_reply_blocks.py``). The record
+and replay say that the block is missing.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from novafabric.replay._dispatcher import _mock_anthropic_response
 
 EXT = "io.novafabric.content_blocks_not_recorded"
 KEPT_EXT = "io.novafabric.content_blocks"
-OPT_IN = "NOVAFABRIC_CAPTURE_REPLY_BLOCKS"
+LEVEL = "NOVA_CAPTURE_LEVEL"
 SECRET = "chain of thought that must not be stored"
 SIGNATURE = "c2lnbmF0dXJl-must-not-be-stored"
 
@@ -31,8 +31,8 @@ def ns(**fields: Any) -> Any:
 
 
 @pytest.fixture(autouse=True)
-def opt_in_unset(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(OPT_IN, raising=False)
+def level_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(LEVEL, raising=False)
 
 
 @pytest.fixture
@@ -83,11 +83,13 @@ def test_blocks_that_are_not_kept_are_counted_by_type_without_their_content(
     assert SIGNATURE not in capsule_text(writer)
 
 
-@pytest.mark.parametrize("value", ["", "0", "off", "true"])
-def test_only_the_value_1_opts_in(
+@pytest.mark.parametrize(
+    "value", ["", "minimal", "standard", "air_gapped", "FORENSIC", "full"],
+)
+def test_no_level_but_forensic_stores_the_content(
     writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch, value: str,
 ) -> None:
-    monkeypatch.setenv(OPT_IN, value)
+    monkeypatch.setenv(LEVEL, value)
 
     record = capture(writer, reply(THINKING, TEXT))
 

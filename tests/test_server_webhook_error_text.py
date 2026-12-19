@@ -86,6 +86,15 @@ def _hook(db: Path, url: str = _URL) -> str:
     return str(record["hook_id"])
 
 
+def test_creating_a_webhook_logs_the_host_only(
+    tmp_path: Path, audit: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger=store.__name__):
+        hook_id = _hook(tmp_path / "registry.db")
+    assert f"Created webhook {hook_id} -> http://hooks.invalid" in caplog.text
+    _assert_no_secrets(caplog.text)
+
+
 def test_a_refused_delivery_keeps_url_secrets_out_of_the_row_and_the_audit_log(
     tmp_path: Path, audit: Path
 ) -> None:
