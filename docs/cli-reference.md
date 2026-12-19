@@ -1490,7 +1490,7 @@ with every matching path listed if the id exists in more than one of them (see
 (**experimental**): a seal that does not verify refuses the replay
 (`CapsuleSealInvalid`, exit `1`), an unsealed capsule is replayed and reported as
 `capsule seal: unsealed`, and the result holds `capsule_seal: {state, reason?}`. See
-[the seal check](architecture/replay-modes.md#the-seal-check-mocked-and-intervention-experimental).
+[the seal check](architecture/replay-modes.md#the-seal-check-experimental).
 
 A capsule whose capture stopped part way (no `capsule.yaml`, or one that still carries
 `metadata.capture_incomplete`) is still replayed, but `nova replay` first prints one
