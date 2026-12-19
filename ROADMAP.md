@@ -1,6 +1,6 @@
 # NovaFabric Roadmap
 
-> **Label glossary:** `experimental` — ships and works, interface may change before v1.0 schema freeze; `prototype` — implemented but not validated at target scale or runtime; `planned` — not yet implemented; `research` — lives only in the maintainers' private `design/research/`. No item is listed as shipped until tests pass and the feature ships in a release.
+> **Label glossary:** `experimental` — ships and works, interface may change before v1.0 schema freeze; `prototype` — implemented but not validated at target scale or runtime; `planned` — not yet implemented; `research` — lives only in the maintainers' internal design record. No item is listed as shipped until tests pass and the feature ships in a release.
 >
 > **Compliance note:** NovaFabric produces evidence that *supports* compliance workflows. It does not guarantee compliance with any regulation or standard.
 
@@ -8,7 +8,7 @@
 
 ## Now / Next / Later — the 10-second version
 
-851 lines is a reference, not an orientation. This is where the project actually is,
+The rest of this file is a reference, not an orientation. This is where the project actually is,
 and where an outside contributor fits.
 
 ### Now — being worked
@@ -25,7 +25,7 @@ been stale for a month — re-derived 2026-09-04.)*
 ### Landed — v0.102.0, first batch (2026-09-24)
 
 Ten accepted-but-unbuilt ADR slices, all **experimental**, none changing `schemas/run-capsule.*`
-(detail: CHANGELOG `[0.102.0]` → Added; rows in the private `design/architecture/implementation-status.md`):
+(detail: CHANGELOG `[0.102.0]` → Added; rows in the internal implementation-status record):
 
 | ADR | Slice | Surface | Still open |
 |---|---|---|---|
@@ -376,7 +376,7 @@ Real-time monitoring and alerting · a hosted SaaS · a prompt playground.
 | v0.98.0 | **Enterprise-readiness + trust surfaces** — server-mode app factory + `nova server start --workers N` (closes the audit's structurally-impossible-workers finding), opt-in Postgres connection pool (ADR-0221) wired through the factory with live `nova_db_pool_*` gauges, request-ID correlation + `--log-format json`, cosign/SBOM/SLSA attestation for published images and wheels, and a container/Helm path that can run `nova server start` with real `httpGet /livez`+`/readyz` probes (opt-in via `NOVA_MODE=server`; the default is still the `--insecure` dashboard, so that audit finding is only partly closed). Six P0 security fixes (bearer token off the logger, CSPRNG audit sampling, fail-closed legal holds, webhook SSRF guard, replay read auth). **Trust-surface views (ADR-0173/0174)** — SVG radar glyph + redaction heat overlay in the Seal tab on the already-shipped endpoints; an unverifiable guarantee renders n/a and is excluded from the claim polygon. Opt-in orphan pruning for the runs index. Dashboard-architecture ADRs re-statused with their deviations recorded. See CHANGELOG `[0.98.0]` + [docs/releases/v0.98.0.md](docs/releases/v0.98.0.md). | **experimental** |
 | v0.97.0 | **Dashboard modernization program** — design-system layer (`web/src/components/ui/primitives/`: 14 primitives, tokens v2, lucide icons, 10px type floor), balanced 7-group navigation with stable `g`-key shortcuts (all 29 tab ids unchanged — zero parity churn), monolith decompositions behavior-frozen (ComplianceTab 2,531→81-line `?sub=` hub over `tabs/compliance/`; RunsTab 2,110→327; RegistryTab 1,561→342; shared `PanelScaffold`), big-data UI layer (`useQuery`/`usePaginatedQuery` + ADR-0199 'Showing N of ~M' truncation affordance + DataTable infinite scroll), serve hardening: `/api/tv5/*` auth hole closed (HTTP token + WS host/token pre-accept), Bearer-header auth, hash-then-compare token check, `/v0/replays` reads reader-gated; bounded-pagination retrofit (true keyset `/api/runs/search`, policy tail reads, lineage-edges cursor+truncated, kg-queue/admin/assets limits), ETag/304 on 8 hot polled endpoints, event-loop offload (asyncio.to_thread, sqlite lifecycle in-thread), registry schema DDL once per process. vitest harness in `web/` (55+ tests, previously zero). See CHANGELOG `[0.97.0]` + [docs/releases/v0.97.0.md](docs/releases/v0.97.0.md). New dep: lucide-react (ISC, Tier-A); removed unused `motion`. | **experimental** |
 | v0.96.0 | **ADR-0220 follow-up: real per-call NATS events for `nova kg ingest --source nats`** — `capture/orchestrator.py` re-emits each locally-captured model/tool call as a `ModelCallCompleted`/`ModelCallFailed`/`ToolCallCompleted`/`ToolCallFailed` spool event (no `*Started` variant — the source data has one record per completed/failed call). New `spool_sink.emit_call_events_from_capsule()`. Also fixed a second producer/consumer field-shape mismatch: `KGIngestionPipeline.ingest_event()` now reads a real envelope's nested `payload` for `model_id`/`tool_name`/`url`. Verified end-to-end (`tests/kg/test_kg.py::test_real_producer_to_kg_pipeline_end_to_end`) — real producer, real spool envelopes, real pipeline, real KuzuDB store. Event Envelope v1 enum widened additively (4 more values), `.sha256` repinned. See CHANGELOG `[0.96.0]` and [ADR-0220](docs/decisions.md). Zero new required deps. | **experimental** |
-| v0.95.0 | **ADR-0220 accepted + implemented (Option A)** — resolves the v0.94.0 NATS event-taxonomy gap: `capture/orchestrator.py`'s real event producer now emits canonical `RunStarted`/`RunCompleted`/`RunFailed` (was `run.start`/`capsule.finalize`) and threads `parent_run_id` through, so `nova lineage consume` derives real `SPAWNED_BY` edges from real captured runs — verified by a new producer-to-consumer end-to-end test. The investigation found the original "Go vs. Python taxonomy" framing was itself wrong: the Go collector's `EventType` constants were dead code; the real mismatch was within Python. Event Envelope v1 schema widened additively (4 new enum values, `.sha256` repinned); `EndpointRouted` added to the canonical `CapsuleEventType` enum. Also: PAR-ADR-002 resolved (BDFL kept the shipped 86400s/24h `pending_parent_timeout` default over the spec's 300s — see the private `design/governance/acceptance-record.md`); a missed `pyproject.toml` version bump from v0.94.0's release commit was caught and fixed. See CHANGELOG `[0.95.0]` and [ADR-0220](docs/decisions.md). Zero new required deps. | **experimental** |
+| v0.95.0 | **ADR-0220 accepted + implemented (Option A)** — resolves the v0.94.0 NATS event-taxonomy gap: `capture/orchestrator.py`'s real event producer now emits canonical `RunStarted`/`RunCompleted`/`RunFailed` (was `run.start`/`capsule.finalize`) and threads `parent_run_id` through, so `nova lineage consume` derives real `SPAWNED_BY` edges from real captured runs — verified by a new producer-to-consumer end-to-end test. The investigation found the original "Go vs. Python taxonomy" framing was itself wrong: the Go collector's `EventType` constants were dead code; the real mismatch was within Python. Event Envelope v1 schema widened additively (4 new enum values, `.sha256` repinned); `EndpointRouted` added to the canonical `CapsuleEventType` enum. Also: PAR-ADR-002 resolved (BDFL kept the shipped 86400s/24h `pending_parent_timeout` default over the spec's 300s — see the internal sign-off record); a missed `pyproject.toml` version bump from v0.94.0's release commit was caught and fixed. See CHANGELOG `[0.95.0]` and [ADR-0220](docs/decisions.md). Zero new required deps. | **experimental** |
 | v0.94.0 | **Backlog-audit batch: `nova lineage consume` daemon, ADR-0219 KuzuDB bulk-COPY (write-path bug fix + published throughput benchmark), multi-TSA RFC 3161 fallback (REG-ADR-007), `nova doctor --check-scheduler` (PAR-ADR-003 OQ-06), pgBouncer mutant-leak test fix, cross-batch NATS dedup fix (SCALE-ADR-001)** — see CHANGELOG `[0.94.0]` for full detail. Also documented a real, unresolved gap rather than hiding it: no in-repo NATS producer spoke the event taxonomy either lineage or KG consumer expected (ADR-0061/ADR-0220, proposed at the time) — **resolved in v0.95.0**. Zero new required deps. | **experimental** |
 | v0.93.0 | **Counterfactual root-cause search (ADR-0101 §NF-018, completes the NF-017/018 pair)** — `diagnose/verify.py`: `search_root_cause` sweeps the §NF-019 causal-root candidates in their existing shallowest/earliest-ranked order — the pruning the ADR called for over a naive linear sweep — driving a bounded (default 8, ceiling 50) number of zero-token mocked intervention replays until one confirms an outcome flip; every attempt is recorded so the search is auditable. Also ships §NF-020: a top-level `taxonomy` field on both `HypothesisVerification` and the new `RootCauseAttempt`. Exposed as `nova diagnose --search-root-cause [--max-interventions N]`. Reuses the shared `_verify_step` replay-driving core with `--intervene` (NF-017) — no duplicated orchestration. ADR-0101 moves to fully accepted; only NF-021's semantic conflicting-claim half stays future design. Zero new deps. | **experimental** |
 | v0.92.0 | **Span-level claim grounding audit (ADR-0101 §NF-021, structural)** — `diagnose/claim_audit.py`: `audit_claims` classifies model spans as claims + tool spans as evidence over the span tree and marks a claim `ungrounded` when no evidence precedes it on the answer path — a deterministic, no-NLP hallucination-**risk** finding (not a semantic verdict). Reuses the diagnose step loader; composes with the v0.90.0 causal-graph attribution; feeds the ADR-0099 eval layer. Conflicting-claim (semantic) half deferred. Zero new deps. | **experimental** |
@@ -469,7 +469,7 @@ Real-time monitoring and alerting · a hosted SaaS · a prompt playground.
 | v0.22.0 | **Gap-closure sprint (nova-design audit 2026-05-19)** — closes all 7 Tier-A correctness gaps and all Tier-B partial implementations: **A-1** DeltaBuffer pub-sub (live delta push ≤1 s); **A-2** Arrow IPC binary transport for all 7 TDP delta event types; **A-3** Collector file-based dead-letter queue (`dlq.go`, `dlq_entries_total` metric); **A-4** Postgres v002 quarterly RANGE partitions (16 child tables 2024-Q1→2027-Q4); **A-5** lineage migration reads from OCS capsule zip (ADR-0022 derived-index); **A-6** `get_capsule(verify_chain=True)` walks `prev_commit_hash` chain, raises `ChainIntegrityError`; **A-7** Python NovaSeal verifier now accepts Ed25519 in addition to ECDSA P-256. **B-1** TV-5 3D completions: `LODController.tsx`, `TimeSlider.tsx`, `tv5Store.ts` (Zustand 5), msgpack browser, TTL retention, Prometheus metrics. **B-2** KG Tier 2/3: `AliasTableResolver` (asyncpg+TTL), `ReviewQueue` (SQLite), `CapsuleEventConsumer` (NATS), `GCounter`/`ORSet` WAL CRDT. **B-3** Evidence Fabric scale: ClickHouse `AggregatingMergeTree` MV (`cost_by_model_mv`), `DualObjectStore` S3 routing, `LineageConsumer` NATS JetStream pull + KuzuDB bulk COPY. 3330 tests green. | **experimental** |
 | v0.23.0 | **OAS v1.0 spec track — V-0, V-1, V-2** — All 8 version-bearing JSON schemas locked to `schema_version ^1\.` (ADR-0034 §1); all 9 v1 spec docs promoted to "pre-freeze ready"; OAS umbrella doc updated with technical gate checklist. 41 new schema lock tests (8 schemas × 5 assertions + 1 migrate round-trip). `nova migrate` (V-3) already shipped in v0.22.0. 3373 tests green. Remaining gate: ≥3 design partner sign-offs (V-5, 1/3). | **experimental** |
 | v0.24.0 | **B-tier feature completeness sprint** — 7 deferred implementation gaps closed: (B-5) OCS zstd dict compression (`ZstdDictRegistry`, `[ocs-compress]` extra); (B-6) maker-checker bypass notification dispatch (`BypassNotifier` protocol, File+Webhook notifiers, env-var config); (B-7) NovaSeal Cloud KMS signing (`AwsKmsSigningBackend`, `AzureKvSigningBackend`, `GcpKmsSigningBackend`, `[seal-aws/azure/gcp]` extras); (B-8) metadata DB 100K-row scale benchmark + 1% checksum assertion; (B-9) JanusGraph lineage backend with real Gremlin queries + LDBC SNB BI adaptations + Helm chart; (B-4) Python cffi spool wrapper (`NovaPySpool`) + OCB builder config; (B-10) 5 new TypeScript test files for dashboard (AdsValidator, FA2 worker, renderer, tc-001–tc-010 contracts, TDP client). 6 new optional extras. 160 dashboard TS tests; 3500+ Python tests. | **experimental** |
-| v0.25.0 | **C-tier compliance documentation sprint** — research-backed audit of all C-tier compliance/standards gaps across 6 regulatory domains (GDPR, HIPAA/FDA, RFC 3161, RO-Crate/PROV-JSON, Sigstore, 10-year AI governance forecast). OQ-021 resolved: `schemas/lineage-edge.schema.json` updated to Phase 3 four-type edge vocabulary (contains/spawned/delegated_to/replayed_from). 9 new compliance ADRs (ADR-0069–0077): GDPR Art.17 crypto-shredding (design; implemented for `nova capture --pii-subject` by ADR-0314, experimental), RFC 3161 trust chain, Sigstore keyless, PQC migration, AIBOM/CycloneDX, C2PA content credentials, DID/VC identity, EU AI Act Art.12 compliance mode, multi-region log sovereignty. 12 new compliance docs in the private `design/compliance/`. | **experimental** |
+| v0.25.0 | **C-tier compliance documentation sprint** — research-backed audit of all C-tier compliance/standards gaps across 6 regulatory domains (GDPR, HIPAA/FDA, RFC 3161, RO-Crate/PROV-JSON, Sigstore, 10-year AI governance forecast). OQ-021 resolved: `schemas/lineage-edge.schema.json` updated to Phase 3 four-type edge vocabulary (contains/spawned/delegated_to/replayed_from). 9 new compliance ADRs (ADR-0069–0077): GDPR Art.17 crypto-shredding (design; implemented for `nova capture --pii-subject` by ADR-0314, experimental), RFC 3161 trust chain, Sigstore keyless, PQC migration, AIBOM/CycloneDX, C2PA content credentials, DID/VC identity, EU AI Act Art.12 compliance mode, multi-region log sovereignty. 12 new compliance docs (internal, not published). | **experimental** |
 | v0.25.1 | **Compliance exporters + OWASP assure + Evidence Fabric** — cap-007 `nova export-ropa` (GDPR Art.30 RoPA, JSON-LD); cap-008 `nova export-aibom` (CycloneDX 1.6 AI-SBOM, no SDK); cap-009 `nova export-nist-rmf` (NIST AI RMF 1.0, GOVERN/MAP/MEASURE/MANAGE scoring, 8 metrics); `nova assure` (OWASP LLM Top 10 2025, 10 checks, E-10); `nova mcp scan` (25 OWASP rules, E-9); `novafabric.evidence_fabric` (`DuckDBAccumulator`, `EventQueueConsumer`, `LocalPIITable`); OpenSSF Scorecard CI; PgBouncer deploy config; 6-phase cluster-scale migration guide. | **experimental** |
 | v0.26.0 | **Dashboard scale hardening + KG Protocol fix** — BL-1 6 SQL indexes on `SQLiteMetadataStore` (runs/assets/lineage); BL-5 TanStack Virtual scroll in `RunsTab`; BL-6 `RegistryTab` cursor-pagination; SSE `/api/events/runs`; B-2 KG Protocol type fix. | **experimental** |
 | v0.26.1 | **Ecosystem adapters + doc-sync** — (E-5..E-8, ADR-0078) four framework adapters: OpenAI Agents SDK `TracingProcessor`, Google ADK `BasePlugin`, Bedrock AgentCore EventStream wrapper, A2A `ClientCallInterceptor`; executable differentiation table (E-3, `scripts/verify_differentiation_table.py`, 10 checks, D-01..D-10). Full CLI reference gap-fill: `nova run`, `nova kg alias`, `nova kg entity-queue`, `nova storage`, `nova policy capture-level`, `nova mcp risk-report`, `nova lineage-store`, `nova lineage rebuild`. Release notes, CHANGELOG, architecture docs updated. | **experimental** |
@@ -478,7 +478,7 @@ Real-time monitoring and alerting · a hosted SaaS · a prompt playground.
 | v0.26.4 | **Test isolation patch** — `asyncio.run()` in 4 test files; hardcoded worktree path fix in `test_differentiation_table.py`. | **experimental** |
 | v0.26.5 | **OPA policy-source evaluation + 3 dashboard UX fixes** — `OpaEngine` now evaluates user-supplied Rego source via `policy_source`; `HomeTab` cost 401 fix; `RegistryTab` sparkline re-fetch after eval run; `MCPScanPanel` repositioned above footer. | **experimental** |
 | v0.27.0 | **Full CLI-to-dashboard parity** — 11 new backend endpoints + frontend panels: seal bypass (`BypassSodPanel`), admin role assign/revoke, JWKS flush, DB upgrade, capsule migrate, validate-spec (`ValidateSpecPanel`), asset report (`ReportPanel`), MCP risk report (`MCPRiskReportPanel`), capsule delete, lineage import (`LineageImportPanel`), eval compare (`EvalComparePanel`). 59 new tests. | **experimental** |
-| v0.27.1 | **Two-tier Docker stack + deploy docs** — `make dev-up` (Postgres + dashboard) and `make prod-up` (full: + ClickHouse + NATS + Kafka + PgBouncer + JanusGraph); `novafabric-` container naming; comprehensive Data layer section in the private `design/architecture/cluster-scale.md`; `NOVA_JANUSGRAPH_URL` env var. | **experimental** |
+| v0.27.1 | **Two-tier Docker stack + deploy docs** — `make dev-up` (Postgres + dashboard) and `make prod-up` (full: + ClickHouse + NATS + Kafka + PgBouncer + JanusGraph); `novafabric-` container naming; comprehensive Data layer section in the internal cluster-scale record; `NOVA_JANUSGRAPH_URL` env var. | **experimental** |
 | v0.28.0 | **G-A correctness gap closure** — G-A7: `ECDSAP256Signer` in Go collector aligns with Python NovaSeal DER format (15 new tests); G-A3: `NOVA_DLQ_DIR` wired into HPC leaf spool store (DLQ struct existed since v0.22.0 but was never instantiated); G-A6: `get_capsule()` defaults to `verify_chain=True` (OQ-027). G-A1/A2/A4/A5 + G-B1/B2/B3 confirmed already closed. | **experimental** |
 | v0.29.0 | **KG multi-layer topology + Policy UX + Rekor + Evidence Fabric scale tier + Compliance + v1 criteria** — `MCPServer`/`SERVED_BY` auto-discovery; `GET /api/kg/topology`; Policy Explain autocomplete; `nova export-evidence --sigstore`; `NATSJetStreamConsumer` + `ClickHouseAccumulator` + `AvroSerializer` scale backends (`NOVA_NATS_URL`/`NOVA_CLICKHOUSE_URL` env routing; `pip install novafabric[nats\|clickhouse\|avro]`) (G-B3); RFC 3161 full trust chain + CRL/OCSP revocation; `export_ro_crate()` RO-Crate v1.1 + `export_prov_json()` W3C PROV-JSON library functions (CLI shipped v0.32.0: `nova export-rocrate`, `nova lineage export-prov`) (G-C); `nova migrate-schema` batch capsule migration + pgBouncer deploy config + cluster-scale migration runbook (G-F). | **experimental** |
 | v0.29.1 | **Patch** — bundle sync, `nova migrate-schema` Rich markup fix, avro test skip guard. | **experimental** |
@@ -583,8 +583,7 @@ Dates represent mandatory or significant regulatory milestones relevant to NovaF
 
 Cluster-scale Phases 0–5 (NovaSeal, Event Envelope, Collector, Parent/Child, Object
 Capsule Store, Metadata Store + RLS) are shipped; per-phase maturity labels are in the
-Shipped table above. Research documentation lives in this repo under the private
-`design/` directory.
+Shipped table above. Research documentation is kept in the maintainers' internal design record, not in this public repository.
 
 **Phase 6 (Lineage at scale) is shipped.** The default `SqliteLineageStore` works
 today, the DuckDB multi-hop summary tier ships (v0.60), and — corrected 2026-07-29;
@@ -631,7 +630,7 @@ Goal: close all six asset lifecycle gaps; add dashboard compare shortcut.
 
 | Track | Feature | Status |
 |---|---|---|
-| ~~AI-2~~ | `nova asset-diff agent@v1 agent@v2` — spec-level diff (unified + JSON output) | **experimental** (v0.11.1, 2026-05-14) |
+| ~~AI-2~~ | `nova asset diff agent@v1 agent@v2` — spec-level diff (unified + JSON output) | **experimental** (v0.11.1, 2026-05-14) |
 | ~~AI-3~~ | `nova rollback my-agent` — atomic archive + restore of previous production version | **experimental** (v0.12.0, 2026-05-14) |
 | ~~AI-4~~ | `nova list --stale [--stale-days N]` — surface assets inactive > N days | **experimental** (v0.12.0, 2026-05-14) |
 | ~~AI-5~~ | Asset status at consumption — `status_at_consumption` written to `assets.jsonl` + lineage | **experimental** (v0.11.1, 2026-05-14) |
@@ -696,14 +695,13 @@ Goal: polish the 13-tab dashboard based on a full stress-test walkthrough.
 
 ## Shipped — Regulated-Industries ADR Formalizations
 
-Goal: formalize the seven regulated-industries design decisions from the private `design/`
-SoA2Prod study as first-class ADRs in the main series. Status `Proposed` = design frozen,
+Goal: formalize the seven regulated-industries design decisions from an internal SoA2Prod study (not published) as first-class ADRs in the main series. Status `Proposed` = design frozen,
 code not yet implemented unless noted.
 
 | ADR | Title | Status |
 |---|---|---|
 | ADR-0054 | DSSE Signing Envelope — PAE encoding, ECDSA P-256/SHA-256, `.seal/` layout | **Proposed** (x509 path ships as **experimental** in NovaSeal v0.12; 2026-05-14) |
-| ADR-0055 | Dual-Mode Signing Identity — `profile: sigstore` (Fulcio+Rekor) vs `profile: x509` (PKCS#11 HSM / PKCS#12) | **experimental** — both modes shipped (`nova seal-propose --backend local\|sigstore`, Cloud KMS backends); PKCS#11 real-HSM verification still infra-gated (2026-07-15 audit) · **CA-bundle chain validation experimental** (2026-09-24, v0.102.0: `nova verify --ca-bundle`) |
+| ADR-0055 | Dual-Mode Signing Identity — `profile: sigstore` (Fulcio+Rekor) vs `profile: x509` (PKCS#11 HSM / PKCS#12) | **experimental** — both modes shipped (`nova seal sign --backend sigstore`, Cloud KMS backends); PKCS#11 real-HSM verification still infra-gated (2026-07-15 audit) · **CA-bundle chain validation experimental** (2026-09-24, v0.102.0: `nova verify --ca-bundle`) |
 | ADR-0056 | Rules-Based Risk-Tier Classifier — deterministic YAML vocabularies, EU AI Act / NIST RMF / OMB M-24-10 tiers | **works today** — shipped v0.16.0 (`nova classify`, `src/novafabric/governance/`; label was stale, corrected 2026-07-15) |
 | ADR-0057 | Per-Tenant Merkle Log — Trillian-compatible append-only log (SQLite dev / Postgres prod); RFC 6962 tree; signed leaf entries | **experimental** — SQLite + `PostgresMerkleLog` (`seal-postgres` extra) both shipped, consistency proofs via `--consistency` (v0.50.0; label corrected 2026-07-15) |
 | ~~ADR-0058~~ | Maker-Checker Dual-Approval for `nova promote` — `propose`/`approve` sub-commands, Ed25519 keyring, SoD at crypto level, opt-in Rego gate | **experimental** (v0.13.0, 2026-05-15) |
@@ -785,9 +783,7 @@ compute nodes, and their communication patterns. Phase 5 + Phase 6 blockers now 
 **Status: ADRs Accepted; all three feature cores shipped (released v0.55.0, experimental).
 Follow-up slices released v0.56.0, 2026-06-19 (experimental).** Three linked features grounded
 in the 2026 "accountable autonomy" research corpus
-(D3 ex-post evidence is the load-bearing moat). Integrating overview (both private):
-`design/architecture/accountability-spine.md`; research→feature provenance:
-`design/research/accountability-spine-traceability.md`. None is a third top-level format
+(D3 ex-post evidence is the load-bearing moat). Integrating overview and research→feature provenance record (both internal, not published). None is a third top-level format
 (ADR-0034); all are additive/opt-in and reuse the shipped NovaSeal/Evidence machinery.
 The follow-up slices add: the energy sampler + measured time-share attribution + Slurm `sacct`
 capture + the signed `PREDICATE_ENERGY` bundle attestation (Spine-A); the FRE-902(14)
@@ -966,8 +962,8 @@ These are design intent only. No implementation scheduled.
 > state by design. Security-Architect review remains a pre-production blocking condition
 > for 0178/0184/0185/0186 (and is recommended for 0193). The assessment, phasing, and
 > rationale live in
-> the private `design/enterprise-readiness-plan-2026-07.md`;
-> sign-off record in `design/governance/acceptance-record.md`. Both are private.
+> the maintainers' internal enterprise-readiness plan;
+> sign-off record kept internally. Both are private.
 
 | Feature | ADR |
 |---|---|
@@ -1007,8 +1003,7 @@ features (27 category-defining). Sequenced additive-first, structural-later:
 | **W4** | Agent identity/authz + compliance exporters | **shipped `experimental`** (corrected 2026-07-30 — previously listed as all future design): delegation-chain "acted-as" evidence (ADR-0106, v0.76.0), EU AI Act Art.12/72/50 exporters (ADR-0107, v0.80.0/v0.85.0/v0.86.0), GPAI Art.53 form (ADR-0107, v0.87.0), ISO 42001 mapping (ADR-0107, v0.84.0; ISO 42006 not addressed). **future design:** SPIFFE identity binding (ADR-0035) | shipped (`experimental`) |
 | **W5** | Fine-grained lineage at scale + planet-scale | **shipped `experimental`** (corrected 2026-07-30): cell/row-level + transformation-level lineage facets (NF-061/062, ADR-0109, v0.77.0). **future design:** sparse-Merkle verifiable map (NF-049), KuzuDB hot lineage tier (NF-064), planet-scale multi-region catalog federation (NF-100) | partially implemented (`experimental`) |
 
-Design artifacts (private `design/`): register `research/novafabric-100-features-2026/FEATURE_REGISTER.md`,
-roadmap `architecture/100-feature-roadmap.md`, ADRs 0096–0110. **Compliance note:** exporters produce
+Design artifacts (internal, not published): feature register, roadmap, ADRs 0096–0110. **Compliance note:** exporters produce
 evidence that *supports* compliance workflows; they do not guarantee compliance with any regulation.
 
 ---
@@ -1019,7 +1014,7 @@ evidence that *supports* compliance workflows; they do not guarantee compliance 
 > optional `[spkg]` extra where RDF is involved; the detector needs no extra). Later phases remain
 > `future design` / `planned`. Records the direction from a 2026-07 open-source landscape sweep
 > (151 tools + 44 papers, all SPDX-verified against [ADR-0024]) synthesized in **[ADR-0111]** and spec
-> `design/architecture/security-provenance-knowledge-graph.md` (private `design/`).
+> kept in the internal design record (not published).
 
 Unify siloed provenance (capsules, lineage, evidence, identity ADR-0106, AI-BOM ADR-0105,
 cross-node proofs ADR-0110) into one queryable, temporally-versioned knowledge graph, and
@@ -1067,8 +1062,7 @@ Tier-A substitutes chosen for every capability.
 > as the primary surface, cost *recommendations*, inference serving/gateways, variant *allocation* /
 > A-B orchestration, agent orchestration, vector-DB/RAG management, SaaS-first hosting.
 
-Design artifacts (private `design/`): umbrella record `governance/langfuse-parity-record.md`,
-consolidated plan `spec/langfuse-parity-implementation-plan.md`, ADRs **0112–0141** + companion specs.
+Design artifacts (internal, not published): umbrella record, consolidated plan, ADRs **0112–0141** + companion specs.
 Authored in six themed batches:
 
 | Theme | ADRs | Features | Status |
@@ -1158,7 +1152,7 @@ was written by checking "does the primitive exist?" rather than "what breaks dow
 took a `ROADMAP.md` label as fact without checking code — the exact failure the project's own working rules warn
 about.**
 
-**Pre-implementation gates (2026-08-06): 8 of 10 closed.** Draft schemas + fixtures (`52/52` verified, re-checkable by the maintainers via `design/spec/fixtures/verify_dashboard_fixtures.py`), a **dashboard-mode threat-model delta** (`nova serve` had shipped since v0.7 with none), a deployment-migration note, a test plan, and a delivery plan covering rollback, RFC-vs-PR, performance budgets, and doc surfaces. **7 of 12 ADRs require an RFC.** Two gates stay open and are *not* self-closeable: a **security review** of the authorization model (must be done by someone who did not design it) and a **`serve` OpenAPI contract** (~206 undocumented endpoints — deserves its own ADR, copying the conformance-test pattern ADR-0227 just established for `server/`).
+**Pre-implementation gates (2026-08-06): 8 of 10 closed.** Draft schemas + fixtures (`52/52` verified, re-checkable by the maintainers from internal fixtures), a **dashboard-mode threat-model delta** (`nova serve` had shipped since v0.7 with none), a deployment-migration note, a test plan, and a delivery plan covering rollback, RFC-vs-PR, performance budgets, and doc surfaces. **7 of 12 ADRs require an RFC.** Two gates stay open and are *not* self-closeable: a **security review** of the authorization model (must be done by someone who did not design it) and a **`serve` OpenAPI contract** (~206 undocumented endpoints — deserves its own ADR, copying the conformance-test pattern ADR-0227 just established for `server/`).
 
 **Companion breadth sweep (2026-08-06).** `spec/dashboard-improvement-catalog.md` — a
 30-round, deliberately low-bar sweep producing **206 entries**: 160 new, 17 already
@@ -1173,8 +1167,7 @@ keep-or-cut decision on the TV-5 3D view, hot-field denormalization, an annotati
 surface, and cohort HTML export. **Unvalidated proposals** — read from code and docs, not
 tested with users.
 
-Design artifacts (private `design/`): consolidated plan `spec/dashboard-enterprise-program.md`,
-ADRs **0228–0239**, companion specs (`dashboard-authz-v0`, `audit-event-ocsf-v0`,
+Design artifacts (internal, not published): consolidated plan, ADRs **0228–0239**, companion specs (`dashboard-authz-v0`, `audit-event-ocsf-v0`,
 `dashboard-widget-v0`, `view-state-url-v0`, `evidence-cart-v0`), the competitive-scan dossier
 `vision/library/2026-08-06-llm-observability-competitive-scan.md`, and ten idea cards under
 `vision/ideas/2026-08-06-*.md` (of which nine scored **go** and one — the time-travel
@@ -1192,8 +1185,8 @@ dashboard — scored **watch**).
 > kept.** It is strictly *additive* to the 2026 program (NF-001..100) and the Langfuse-parity cohort
 > (NF/ADR 0112–0141) — zero feature or ID overlap (grep-verified).
 
-Design artifacts (private `design/`): study `research/novafabric-next-100-agentic-2027/`
-(register `FEATURE_REGISTER.md` = **NF-101..NF-200**; SoA/gap/PRD/architecture/eval/build outputs),
+Design artifacts (internal, not published): study
+(register = **NF-101..NF-200**; SoA/gap/PRD/architecture/eval/build outputs),
 roadmap `architecture/next-100-feature-roadmap.md`, ADRs **0142–0151** + companion specs
 `spec/features/NF-1NN-….md`. Sequenced into five waves **W6–W10** (continuing W1–W5):
 
@@ -1225,8 +1218,7 @@ RAG-corpus management, cost optimization, and dispute adjudication.
 > shipped `nova export-*` pattern (NF-090..094) — **not** a compliance product (regulations are design
 > input, per non-goals).
 
-Design artifacts (private `design/`): study `research/novafabric-third-100-ecosystem-2027/` (register
-`FEATURE_REGISTER.md` = **NF-201..NF-300**; SoA/gap/PRD/architecture/eval/build outputs), roadmap
+Design artifacts (internal, not published): study (register **NF-201..NF-300**; SoA/gap/PRD/architecture/eval/build outputs), roadmap
 `architecture/third-100-feature-roadmap.md`, ADRs **0152–0161** + specs `spec/features/NF-2NN-….md`.
 Sequenced into five waves **W11–W15** (continuing W1–W10):
 
@@ -1265,8 +1257,7 @@ retained; ICH E6(R3)). Excluded out-of-mission ideas are listed in the study's
 > exporters** in the shipped `nova export-*` pattern (NF-090..094) — **not** a fintech / registry /
 > insurance product (those are non-goals; regulations & markets are design input).
 
-Design artifacts (private `design/`): study `research/novafabric-fourth-100-frontier-2027/` (register
-`FEATURE_REGISTER.md` = **NF-301..NF-400**; SoA/gap/PRD/architecture/eval/build outputs), roadmap
+Design artifacts (internal, not published): study (register **NF-301..NF-400**; SoA/gap/PRD/architecture/eval/build outputs), roadmap
 `architecture/fourth-100-feature-roadmap.md`, ADRs **0162–0171** + specs `spec/features/NF-3NN-….md`.
 Sequenced into five waves **W16–W20** (continuing W1–W15):
 
@@ -1292,7 +1283,7 @@ catalogued in the study's `output/03_gap_analysis.md` boundary appendix.
 
 ## Out of scope (forever)
 
-See the private `design/strategy/non-goals.md` for the full list (published summary: [What NovaFabric is not](docs/architecture.md#what-novafabric-is-not)). Key exclusions:
+See the internal non-goals record for the full list (published summary: [What NovaFabric is not](docs/architecture.md#what-novafabric-is-not)). Key exclusions:
 - NovaFabric does not train, fine-tune, or serve models.
 - NovaFabric does not replace your observability stack (Grafana, Prometheus, Jaeger).
 - NovaFabric does not manage secrets at rest (use Vault, AWS Secrets Manager, etc.).

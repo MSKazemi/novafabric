@@ -6,8 +6,10 @@
 **Comment window:** not started
 **Related:** issue [#236](https://github.com/MSKazemi/novafabric/issues/236) (this decision), issue [#237](https://github.com/MSKazemi/novafabric/issues/237) (implementation, blocked on this RFC), epic [#228](https://github.com/MSKazemi/novafabric/issues/228), [ADR-0022](../decisions.md)
 
-**Implementation status of everything below: future design.** No server code uses the Object Capsule
-Store today. The server stores capsules on the filesystem, and that stays the default. Nothing in
+**Implementation status of everything below: future design**, except that an **experimental**,
+opt-in S3 store for upload, get and list has since been added without the Object Capsule Store
+([what it does and refuses](../ops/server-deployment.md#s3-capsule-store-experimental)). No server
+code uses the Object Capsule Store today. The server stores capsules on the filesystem, and that stays the default. Nothing in
 this RFC is implemented, and accepting it would not by itself change a default, a schema or a CLI
 flag. The whole document is a design baseline from a source review on public `main` at v0.110.0;
 no part of it was executed or load-tested.

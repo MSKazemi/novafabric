@@ -27,6 +27,10 @@ const DefaultHubDomain = "nova-hub"
 // configured stream in the configured domain. The event stays in the spool.
 var ErrNotFromHub = errors.New("forwarder: acknowledgement is not from the destination stream")
 
+// ErrStreamDropsEvents reports a destination stream that can acknowledge an
+// event and then not keep it, so its acknowledgement must not empty a spool.
+var ErrStreamDropsEvents = errors.New("forwarder: stream does not keep what it acknowledges")
+
 // NATSConfig says where the events go and whose acknowledgement counts.
 type NATSConfig struct {
 	// URL is the NATS server to connect to: on a compute node, the local leaf node.
@@ -129,7 +133,8 @@ func NewNATSPublisher(cfg NATSConfig) (*NATSPublisher, error) {
 // ensureStream makes the stream named name cover subject without resetting it.
 // A missing stream is created with that one subject. An existing stream keeps
 // every setting an operator gave it (limits, retention, replicas): when none of
-// its subjects covers subject, subject is appended and nothing else changes.
+// its subjects covers subject, subject is appended and nothing else changes. One
+// that does not keep what it acknowledges is refused (see checkKeeps), unchanged.
 // CreateOrUpdateStream would replace the whole config, so every forwarder start
 // would set the operator's limits back to their defaults.
 func ensureStream(ctx context.Context, js jetstream.JetStream, name, subject string) error {
@@ -150,6 +155,9 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, name, subject str
 		return err
 	}
 	cfg := info.Config
+	if err := checkKeeps(cfg); err != nil {
+		return err
+	}
 	for _, filter := range cfg.Subjects {
 		if subjectCovers(filter, subject) {
 			return nil
@@ -162,6 +170,27 @@ func ensureStream(ctx context.Context, js jetstream.JetStream, name, subject str
 			"subjects to cover it or change --subject-prefix: %w", subject, name, existing, err)
 	}
 	return nil
+}
+
+// checkKeeps refuses a stream configuration under which the server acknowledges
+// an event and then does not keep it: the forwarder would delete the event from
+// its spool. It is checked when the forwarder starts, not on every publish. Age,
+// count and size limits are the operator's retention policy and are not refused.
+func checkKeeps(cfg jetstream.StreamConfig) error {
+	var reason string
+	switch {
+	case cfg.Retention == jetstream.InterestPolicy:
+		reason = "interest retention stores nothing while no consumer is interested"
+	case cfg.MaxMsgsPerSubject > 0:
+		reason = fmt.Sprintf("its limit of %d message(s) per subject drops a run's older events",
+			cfg.MaxMsgsPerSubject)
+	case cfg.Storage == jetstream.MemoryStorage:
+		reason = "memory storage is lost when the server stops"
+	default:
+		return nil
+	}
+	return fmt.Errorf("%w: %s; use file storage, limits retention and no per-subject limit",
+		ErrStreamDropsEvents, reason)
 }
 
 // subjectCovers reports whether filter matches every subject that subject

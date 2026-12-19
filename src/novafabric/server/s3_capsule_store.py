@@ -1,0 +1,474 @@
+"""Server capsules in an S3-compatible bucket (experimental, opt-in).
+
+One capsule is a set of content-addressed file objects and one commit object::
+
+    <prefix>/blobs/<run_id>/<sha256>    one per distinct file content
+    <prefix>/commits/<run_id>.json      names every file, its size and sha256
+
+The commit is created last, with ``If-None-Match: *``, so a capsule is there
+whole or not at all and a stored one is never replaced. Publishing reads every
+file back before the commit. Reading downloads into a temporary directory and
+checks the sizes, the digests, the run id and the capsule's own seal.
+
+Rules:
+
+* only capsules whose NovaSeal seal verifies are taken;
+* a store that does not answer raises
+  :class:`~novafabric.server.capsule_store.CapsuleStoreUnavailableError`, never
+  "not found", and nothing falls back to the local capsule directory;
+* the runs index behind the list is derived, kept in its own database file and
+  rebuilt from the commit objects.
+
+Nothing here deletes or rewrites a stored capsule. ``boto3`` is imported only
+when this store is configured (extra ``worm-s3`` or ``scale``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+import os
+import secrets
+import shutil
+import sqlite3
+import stat
+import tempfile
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager, suppress
+from pathlib import Path
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from novafabric import _bounded_yaml
+from novafabric._paths import registry_db_path
+from novafabric._safe_path import is_safe_path_segment, require_path_segment
+from novafabric.registry.runs_cache import upsert_run
+from novafabric.server import capsule_index
+from novafabric.server.capsule_store import (
+    CapsuleAlreadyStoredError,
+    CapsuleNotSealedError,
+    CapsuleNotStoredError,
+    CapsuleRejectedError,
+    CapsuleStoreError,
+    CapsuleStoreIntegrityError,
+    CapsuleStoreUnavailableError,
+    CapsuleStoreUnsupportedError,
+)
+from novafabric.server.config import CapsuleStoreConfig
+from novafabric.storage.nova_object_store import NovaObjectStore
+
+logger = logging.getLogger(__name__)
+
+#: Status of a list row whose stored capsule fails its checks.
+UNREADABLE_STATUS = "unreadable"
+
+_MAX_COMMIT_BYTES = 32 * 1024 * 1024
+_MAX_ENTRIES = 100_000
+_MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+_MANIFEST = "capsule.yaml"
+_CLIENT_OPTIONS: dict[str, Any] = {
+    "connect_timeout": 10,
+    "read_timeout": 60,
+    "retries": {"max_attempts": 3, "mode": "standard"},
+}
+
+
+def _require_relative(path: str) -> str:
+    for segment in path.split("/"):
+        require_path_segment(segment, "capsule file path")
+    return path
+
+
+class _FileEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    path: str
+    size: int = Field(ge=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    _safe = field_validator("path")(_require_relative)
+
+
+class _Commit(BaseModel):
+    """The commit object: everything a stored capsule is made of."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    format: Literal[1] = 1
+    run_id: str
+    publish_id: str  # tells this writer's commit from another writer's equal one
+    directories: list[str] = Field(max_length=_MAX_ENTRIES)
+    files: list[_FileEntry] = Field(max_length=_MAX_ENTRIES)
+
+    _safe = field_validator("directories")(lambda v: [_require_relative(p) for p in v])
+
+    @model_validator(mode="after")
+    def _one_tree(self) -> _Commit:
+        files = [entry.path for entry in self.files]
+        folders = set(self.directories)
+        for path in [*files, *self.directories]:
+            parts = path.split("/")
+            folders.update("/".join(parts[:i]) for i in range(1, len(parts)))
+        if len(set(files)) != len(files) or folders & set(files):
+            raise ValueError("the commit names one path twice")
+        return self
+
+
+def _sha256_of(path: Path) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    size = 0
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
+
+
+def _walk(root: Path) -> tuple[list[str], list[str]]:
+    """Relative ``(directories, files)`` under *root*; anything else is refused."""
+    directories: list[str] = []
+    files: list[str] = []
+    def _unlisted(error: OSError) -> None:
+        raise error  # os.walk skips a directory it cannot list, silently by default
+
+    for parent, dirs, names in os.walk(root, followlinks=False, onerror=_unlisted):
+        for name in [*dirs, *names]:
+            path = Path(parent) / name
+            relative = path.relative_to(root).as_posix()
+            mode = path.lstat().st_mode
+            if stat.S_ISDIR(mode):
+                directories.append(relative)
+            elif stat.S_ISREG(mode):
+                files.append(relative)
+            else:
+                raise CapsuleRejectedError(f"{relative!r} is not a regular file or directory")
+            if len(directories) + len(files) > _MAX_ENTRIES:
+                raise CapsuleRejectedError("the capsule has too many entries")
+    return sorted(directories), sorted(files)
+
+
+def _seal_problem(capsule_dir: Path) -> str | None:
+    """Why *capsule_dir* does not carry a seal that verifies, or None."""
+    from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
+    from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
+
+    verdict = capsule_seal_verdict(capsule_dir, profile_loader=load_signing_profile)
+    if verdict.coverage == "bound":
+        return None
+    return "it is not sealed" if verdict.coverage == "absent" else str(verdict.reason)
+
+
+class S3CapsuleStore:
+    """:class:`~novafabric.server.capsule_store.CapsuleStore` over an S3-compatible bucket."""
+
+    def __init__(self, objects: NovaObjectStore, *, prefix: str, staging_dir: Path) -> None:
+        self._objects = objects
+        self._prefix = f"{prefix}/" if prefix else ""
+        self._staging_dir = staging_dir
+
+    @property
+    def staging_dir(self) -> Path:
+        return self._staging_dir
+
+    def check(self) -> None:
+        """Refuse a store that cannot create an object only when it is absent.
+
+        Some S3-compatible servers ignore ``If-None-Match`` and overwrite.
+
+        Raises:
+            CapsuleStoreUnsupportedError: the second create of one key succeeded.
+            CapsuleStoreUnavailableError: the store did not answer.
+        """
+        key = f"{self._prefix}probe/{secrets.token_hex(16)}"
+        with self._reaching("the start-up check"):
+            first = self._objects.put_object_if_absent(key, b"first")
+            second = self._objects.put_object_if_absent(key, b"second")
+            stored = self._read(key, limit=64)
+        with suppress(Exception):  # the probe is not evidence; a locked bucket keeps it
+            self._objects.delete_object(key)
+        if not first or second or stored != b"first":
+            raise CapsuleStoreUnsupportedError(
+                "the object store does not honour conditional create (If-None-Match: *), "
+                "so a stored capsule could be overwritten"
+            )
+
+    def exists(self, run_id: str) -> bool:
+        key = self._commit_key(run_id)
+        with self._reaching("a lookup"):
+            return self._objects.object_exists(key)
+
+    def has_capsule(self, run_id: str, *, field: str = "run_id") -> bool:
+        require_path_segment(run_id, field)
+        return self.exists(run_id)
+
+    def publish(self, staged: Path, run_id: str) -> None:
+        """Store the capsule tree at *staged*; return only once the commit is confirmed.
+
+        Raises:
+            CapsuleAlreadyStoredError: *run_id* is taken; *staged* is left alone.
+            CapsuleNotSealedError: the seal is missing or does not verify.
+            CapsuleRejectedError: the tree cannot be kept exactly.
+            CapsuleStoreUnavailableError: the outcome is not a confirmed commit.
+            CapsuleStoreIntegrityError: a file did not read back as written.
+        """
+        if self.exists(run_id):
+            raise CapsuleAlreadyStoredError(run_id)
+        directories, names = _walk(staged)
+        try:
+            for name in [*directories, *names]:
+                _require_relative(name)
+        except ValueError as exc:
+            raise CapsuleRejectedError(str(exc)) from exc
+        problem = _seal_problem(staged)
+        if problem is not None:
+            raise CapsuleNotSealedError(problem)
+
+        entries = []
+        for name in names:
+            sha256, size = _sha256_of(staged / name)
+            key = self._blob_key(run_id, sha256)
+            with self._reaching("a write"):
+                self._objects.put_object_from_file(key, staged / name)
+                stored = self._digest(key, size)
+            if stored != (sha256, size):
+                raise CapsuleStoreIntegrityError(f"{name!r} did not read back as written")
+            entries.append(_FileEntry(path=name, size=size, sha256=sha256))
+
+        commit = _Commit(
+            run_id=run_id,
+            publish_id=secrets.token_hex(16),
+            directories=directories,
+            files=entries,
+        ).model_dump_json().encode()
+        if len(commit) > _MAX_COMMIT_BYTES:
+            raise CapsuleRejectedError("the capsule has too many entries")
+        self._commit(run_id, commit)
+        shutil.rmtree(staged, ignore_errors=True)
+
+    def materialize(self, run_id: str) -> AbstractContextManager[Path]:
+        """Download the capsule of *run_id*, check it, and lend it until the context exits.
+
+        Raises:
+            CapsuleNotStoredError: no commit for *run_id*.
+            CapsuleStoreIntegrityError: what is stored fails a check.
+            CapsuleStoreUnavailableError: the store did not answer.
+        """
+        commit = self._load_commit(run_id)
+        self._staging_dir.mkdir(parents=True, exist_ok=True)
+        scratch = Path(tempfile.mkdtemp(prefix="materialized-", dir=self._staging_dir))
+        try:
+            capsule = scratch / run_id
+            capsule.mkdir()
+            for directory in commit.directories:
+                (capsule / directory).mkdir(parents=True, exist_ok=True)
+            for entry in commit.files:
+                self._download(run_id, entry, capsule / entry.path)
+            problem = _seal_problem(capsule)
+            if problem is not None:
+                raise self._damaged(run_id, f"its seal does not verify: {problem}")
+            if str(self._manifest_of(run_id, capsule / _MANIFEST).get("run_id")) != run_id:
+                raise self._damaged(run_id, "its manifest names another run")
+        except BaseException:
+            shutil.rmtree(scratch, ignore_errors=True)
+            raise
+        return _lent(capsule, scratch)
+
+    def open_index(self, db_path: Path | None) -> sqlite3.Connection:
+        """A database of its own, so no row of a local capsule is ever listed or pruned."""
+        base = db_path if db_path is not None else registry_db_path()
+        where = f"{self._objects.endpoint_url}\n{self._objects.bucket}\n{self._prefix}"
+        tag = hashlib.sha256(where.encode()).hexdigest()[:12]
+        return capsule_index.open_index(base.with_name(f"{base.stem}.capsules-{tag}.db"))
+
+    def index_published(
+        self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
+    ) -> None:
+        """Nothing to do: :meth:`sync_index` backfills from the commits."""
+
+    def sync_index(self, conn: sqlite3.Connection) -> None:
+        stored = set(self._run_ids())
+        rows = conn.execute("SELECT run_id, status FROM runs_cache").fetchall()
+        for row in rows:
+            if row["run_id"] not in stored:
+                capsule_index.remove_run(conn, row["run_id"])
+        # An unreadable capsule is looked at again, in case the bucket was repaired.
+        known = {r["run_id"] for r in rows if r["status"] != UNREADABLE_STATUS}
+        for run_id in sorted(stored - known):
+            self._index_one(conn, run_id, self._listed_manifest(run_id))
+        conn.commit()
+
+    def scan_manifests(self) -> Iterator[dict[str, Any]]:
+        for run_id in sorted(self._run_ids(), reverse=True):
+            yield self._listed_manifest(run_id)
+
+    # ---------- internals ----------
+
+    def _commit_key(self, run_id: str) -> str:
+        return f"{self._prefix}commits/{require_path_segment(run_id, 'run_id')}.json"
+
+    def _blob_key(self, run_id: str, sha256: str) -> str:
+        return f"{self._prefix}blobs/{require_path_segment(run_id, 'run_id')}/{sha256}"
+
+    @contextmanager
+    def _reaching(self, action: str) -> Iterator[None]:
+        """Turn any failure of the object store into "unavailable", never "absent"."""
+        try:
+            yield
+        except CapsuleStoreError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "capsule_store_unavailable action=%r error_type=%s", action, type(exc).__name__
+            )
+            raise CapsuleStoreUnavailableError(
+                f"the capsule store did not complete {action}"
+            ) from exc
+
+    def _damaged(self, run_id: str, what: str) -> CapsuleStoreIntegrityError:
+        logger.error("capsule_store_integrity_failed run_id=%r: %s", run_id, what)
+        return CapsuleStoreIntegrityError(f"stored capsule {run_id!r}: {what}")
+
+    def _read(self, key: str, *, limit: int) -> bytes | None:
+        """At most ``limit + 1`` bytes of *key*, or None when it is not there."""
+        chunks = self._objects.read_object_chunks(key)
+        if chunks is None:
+            return None
+        data = bytearray()
+        for chunk in chunks:
+            data += chunk
+            if len(data) > limit:
+                break
+        return bytes(data[: limit + 1])
+
+    def _digest(self, key: str, expected_size: int) -> tuple[str, int] | None:
+        chunks = self._objects.read_object_chunks(key)
+        if chunks is None:
+            return None
+        digest = hashlib.sha256()
+        size = 0
+        for chunk in chunks:
+            digest.update(chunk)
+            size += len(chunk)
+            if size > expected_size:
+                break
+        return digest.hexdigest(), size
+
+    def _commit(self, run_id: str, commit: bytes) -> None:
+        """Create the commit object; settle an unclear answer by reading it back."""
+        key = self._commit_key(run_id)
+        failure: Exception | None = None
+        try:
+            if self._objects.put_object_if_absent(key, commit):
+                return
+        except Exception as exc:  # noqa: BLE001 — the answer may be lost after the write
+            failure = exc
+        with self._reaching("the confirmation of a write"):
+            stored = self._read(key, limit=len(commit))
+        if stored == commit:  # ours: the write happened although its answer did not arrive
+            return
+        if stored is not None:
+            raise CapsuleAlreadyStoredError(run_id)
+        raise CapsuleStoreUnavailableError(
+            "the capsule store did not confirm the write"
+        ) from failure
+
+    def _load_commit(self, run_id: str) -> _Commit:
+        key = self._commit_key(run_id)
+        with self._reaching("a read"):
+            data = self._read(key, limit=_MAX_COMMIT_BYTES)
+        if data is None:
+            raise CapsuleNotStoredError(run_id)
+        if len(data) > _MAX_COMMIT_BYTES:
+            raise self._damaged(run_id, "its commit is too large")
+        try:
+            commit = _Commit.model_validate_json(data)
+        except ValueError as exc:
+            raise self._damaged(run_id, "its commit is not readable") from exc
+        if commit.run_id != run_id:
+            raise self._damaged(run_id, "its commit names another run")
+        return commit
+
+    def _download(self, run_id: str, entry: _FileEntry, target: Path) -> None:
+        digest = hashlib.sha256()
+        size = 0
+        with self._reaching("a read"):
+            chunks = self._objects.read_object_chunks(self._blob_key(run_id, entry.sha256))
+            if chunks is None:
+                raise self._damaged(run_id, f"{entry.path!r} is missing")
+            with target.open("xb") as fh:
+                for chunk in chunks:
+                    size += len(chunk)
+                    if size > entry.size:
+                        break
+                    digest.update(chunk)
+                    fh.write(chunk)
+        if (digest.hexdigest(), size) != (entry.sha256, entry.size):
+            raise self._damaged(run_id, f"{entry.path!r} is not the stored file")
+
+    def _manifest_of(self, run_id: str, path: Path) -> dict[str, Any]:
+        try:
+            if path.stat().st_size > _MAX_MANIFEST_BYTES:
+                raise ValueError("too large")
+            manifest = _bounded_yaml.safe_load(path.read_bytes())
+        except Exception as exc:  # noqa: BLE001 — any unreadable manifest is damage
+            raise self._damaged(run_id, f"its {_MANIFEST} is not readable") from exc
+        if not isinstance(manifest, dict):
+            raise self._damaged(run_id, f"its {_MANIFEST} is not a mapping")
+        return manifest
+
+    def _run_ids(self) -> list[str]:
+        head = f"{self._prefix}commits/"
+        with self._reaching("a listing"):
+            names = [key[len(head) :] for key in self._objects.list_keys(head)]
+        stems = (name[: -len(".json")] for name in names if name.endswith(".json"))
+        return [stem for stem in stems if is_safe_path_segment(stem)]
+
+    def _index_one(
+        self, conn: sqlite3.Connection, run_id: str, manifest: dict[str, Any]
+    ) -> None:
+        where = f"s3://{self._objects.bucket}/{self._commit_key(run_id)}"
+        try:
+            upsert_run(conn, capsule_index.summary_row(run_id, manifest, where))
+        except (sqlite3.Error, TypeError, ValueError, OverflowError):
+            # A value the index cannot hold must not take the whole list down.
+            logger.warning("capsule_store_unindexable_manifest run_id=%r", run_id)
+            unreadable = {"run_id": run_id, "status": UNREADABLE_STATUS}
+            upsert_run(conn, capsule_index.summary_row(run_id, unreadable, where))
+
+    def _listed_manifest(self, run_id: str) -> dict[str, Any]:
+        """The manifest for the list. A damaged capsule is listed as unreadable."""
+        try:
+            entry = next(
+                (f for f in self._load_commit(run_id).files if f.path == _MANIFEST), None
+            )
+            if entry is None:
+                raise self._damaged(run_id, f"it has no {_MANIFEST}")
+            self._staging_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix="materialized-", dir=self._staging_dir
+            ) as scratch:
+                self._download(run_id, entry, Path(scratch) / _MANIFEST)
+                manifest = self._manifest_of(run_id, Path(scratch) / _MANIFEST)
+        except (CapsuleStoreIntegrityError, CapsuleNotStoredError):
+            return {"run_id": run_id, "status": UNREADABLE_STATUS}
+        return {**manifest, "run_id": run_id}
+
+
+@contextmanager
+def _lent(capsule: Path, scratch: Path) -> Iterator[Path]:
+    try:
+        yield capsule
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def build_s3_capsule_store(config: CapsuleStoreConfig, staging_dir: Path) -> S3CapsuleStore:
+    """The configured store, checked. Credentials come from the usual AWS sources."""
+    objects = NovaObjectStore(bucket=config.bucket, client_options=_CLIENT_OPTIONS)
+    # The configured endpoint only: NOVA_S3_ENDPOINT_URL does not redirect a server.
+    objects.endpoint_url = config.endpoint_url
+    objects._get_client()  # a missing boto3 says so, not "store unavailable"
+    store = S3CapsuleStore(objects, prefix=config.prefix, staging_dir=staging_dir)
+    store.check()
+    return store

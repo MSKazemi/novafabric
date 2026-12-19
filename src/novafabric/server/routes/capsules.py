@@ -51,7 +51,9 @@ from novafabric.server import capsule_delete, capsule_index, ingest
 from novafabric.server.auth import AuthContext
 from novafabric.server.capsule_store import (
     CapsuleAlreadyStoredError,
+    CapsuleNotSealedError,
     CapsuleNotStoredError,
+    CapsuleRejectedError,
     CapsuleStore,
     FilesystemCapsuleStore,
 )
@@ -62,6 +64,7 @@ from novafabric.server.deps import (
     get_config,
     get_db_path,
     get_metadata_store_dep,
+    require_local_capsules,
 )
 from novafabric.server.errors import (
     BadRequestError,
@@ -312,10 +315,12 @@ async def list_capsules(
                 code="invalid_cursor",
             )
         # Legacy path, unchanged behavior + deprecation signal (ADR-0188).
-        summaries = [
-            _capsule_summary(m) | {"capsule_path": str(getattr(m, "capsule_dir", ""))}
-            for m in store.scan_manifests()
-        ]
+        summaries = await run_in_threadpool(
+            lambda: [
+                _capsule_summary(m) | {"capsule_path": str(getattr(m, "capsule_dir", ""))}
+                for m in store.scan_manifests()
+            ]
+        )
         page, next_cursor = paginate(summaries, limit, parsed.offset)
         await _flag_broken_seals(request, page)
         response.headers["Deprecation"] = "true"
@@ -323,12 +328,15 @@ async def list_capsules(
 
     from novafabric.registry.runs_cache import query_runs
 
-    conn = capsule_index.open_index(db_path)
-    try:
-        store.sync_index(conn)
-        rows, total = query_runs(conn, limit=limit + 1, after=parsed.key)
-    finally:
-        conn.close()
+    def _page() -> tuple[list[dict[str, Any]], int]:
+        conn = store.open_index(db_path)
+        try:
+            store.sync_index(conn)
+            return query_runs(conn, limit=limit + 1, after=parsed.key)
+        finally:
+            conn.close()
+
+    rows, total = await run_in_threadpool(_page)
 
     has_more = len(rows) > limit
     rows = rows[:limit]
@@ -376,7 +384,6 @@ async def list_capsules(
 async def upload_capsule(
     request: Request,
     capsule: UploadFile,
-    capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
     store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     config: Annotated[ServerConfig, Depends(get_config)] = None,  # type: ignore[assignment]
@@ -422,7 +429,7 @@ async def upload_capsule(
         )
 
     return await run_in_threadpool(
-        _index_and_meter, request, run_id, manifest, dest, db_path, capsule_dir, _auth
+        _index_and_meter, request, run_id, manifest, dest, db_path, store, _auth
     )
 
 
@@ -431,7 +438,7 @@ def _unpack_and_publish(
     spool_dir: Path,
     store: CapsuleStore,
     limits: Any,
-) -> tuple[str, dict[str, Any], Path]:
+) -> tuple[str, dict[str, Any], Path | None]:
     """Steps 3-7, off the event loop. Raises the same errors as before.
 
     Returns ``(run_id, manifest, dest)``. The cleanup invariant is unchanged:
@@ -502,6 +509,12 @@ def _unpack_and_publish(
             dest = store.publish(tmp_root, run_id)
         except CapsuleAlreadyStoredError as exc:
             raise ConflictError(f"Capsule '{run_id}' already exists.") from exc
+        except CapsuleNotSealedError as exc:
+            raise ValidationError(
+                f"This server stores sealed capsules only: {exc}.", code="capsule_not_sealed"
+            ) from exc
+        except CapsuleRejectedError as exc:
+            raise BadRequestError(f"The capsule cannot be stored: {exc}.") from exc
         tmp_root = None
     except (
         zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, UnicodeDecodeError
@@ -523,9 +536,9 @@ def _index_and_meter(
     request: Request,
     run_id: str,
     manifest: dict[str, Any],
-    dest: Path,
+    dest: Path | None,
     db_path: Path | None,
-    capsule_dir: Path,
+    store: CapsuleStore,
     _auth: AuthContext | None,
 ) -> dict[str, Any]:
     """Step 8 — indexing, metering, webhooks, response. Also blocking.
@@ -563,11 +576,7 @@ def _index_and_meter(
     # upload time. Best-effort — the index is derived and rebuildable; the
     # lazy list-time backfill repairs any miss.
     try:
-        _conn = capsule_index.open_index(db_path)
-        try:
-            capsule_index.upsert_capsule(_conn, capsule_dir, run_id, manifest)
-        finally:
-            _conn.close()
+        store.index_published(db_path, run_id, manifest)
     except Exception as exc:  # noqa: BLE001 — never blocks the upload
         # The runs-cache is rebuildable via list-time sync_index, but without
         # an operator-visible warning the missing row looks like lost evidence.
@@ -581,7 +590,8 @@ def _index_and_meter(
     # attributed at ingest. Fail-safe; inert unless rate_limits.enabled AND
     # usage.metering_enabled. Duplicate-safe: the 409 above plus the ledger's
     # (metric, ref) unique index make a retried upload count exactly once.
-    _record_usage_capsule_created(request, str(run_id), dest, _auth)
+    if dest is not None:  # metering is refused at start-up for a store without one
+        _record_usage_capsule_created(request, str(run_id), dest, _auth)
 
     # ADR-0205 (experimental): notify registered webhooks — non-blocking,
     # fail-safe, inert unless server.webhooks.enabled.
@@ -616,7 +626,7 @@ async def get_capsule(
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     with _refusing(run_id):
-        lease = store.materialize(run_id)
+        lease = await run_in_threadpool(store.materialize, run_id)
     with lease as cdir:
         return await _capsule_detail(cdir)
 
@@ -667,7 +677,10 @@ def _index_store(auth: AuthContext) -> tuple[Any, uuid.UUID | None]:
 @router.delete(
     "/{run_id}",
     response_model=None,
-    dependencies=[Depends(require_step_up("capsule.delete"))],
+    dependencies=[
+        Depends(require_local_capsules),
+        Depends(require_step_up("capsule.delete")),
+    ],
 )
 async def delete_capsule(
     request: Request,
@@ -769,7 +782,10 @@ class BulkDeleteRequest(BaseModel):
 @router.post(
     "/bulk-delete",
     response_model=None,
-    dependencies=[Depends(require_step_up("capsule.bulk_delete"))],
+    dependencies=[
+        Depends(require_local_capsules),
+        Depends(require_step_up("capsule.bulk_delete")),
+    ],
 )
 async def bulk_delete_capsules(
     request: Request,
@@ -915,6 +931,7 @@ async def bulk_delete_capsules(
     "/{run_id}/scores",
     status_code=201,
     response_model=None,
+    dependencies=[Depends(require_local_capsules)],
     operation_id="submitCapsuleScore",
     summary="Append an externally-computed score to a capsule",
     openapi_extra=request_body(

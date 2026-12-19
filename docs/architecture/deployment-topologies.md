@@ -67,7 +67,7 @@ bind is `127.0.0.1:7433`. `--workers N` runs several worker processes and requir
 | Authorization | RBAC, and API keys via `nova server api-key create / list / revoke / rotate` | experimental |
 | Identity provisioning | SCIM, and SAML behind an opt-in | experimental / partial |
 | Metadata store | SQLite (the `nova server start` default, `server/config.py:ServerConfig.backend`) or Postgres via `--backend postgres`; Postgres applies row-level security per transaction (`metadata_store/postgres.py`, `metadata_store/rls.py`). The packaged Compose file sets `postgres` (`deploy/docker/docker-compose.yml`). Whatever the backend, `GET /v0/capsules` pages from the SQLite runs-cache in `registry.db`, which every worker writes on upload (`server/capsule_index.py`) | experimental |
-| Capsule bytes | A filesystem directory on the server (`server/deps.py:get_capsule_dir`), filled by `POST /v0/capsules` (`server/ingest.py`) or by indexing a directory | experimental |
+| Capsule bytes | A filesystem directory on the server (`server/deps.py:get_capsule_dir`), filled by `POST /v0/capsules` (`server/ingest.py`) or by indexing a directory. Opt-in: an S3-compatible bucket for upload, get and list (`server/s3_capsule_store.py`, [S3 capsule store](../ops/server-deployment.md#s3-capsule-store-experimental)) | experimental |
 | Tenancy | **Single-tenant today.** The server refuses to start with more than one organization unless the operator explicitly accepts a shared capsule store (`server/config.py`). | experimental |
 | Packaging | `deploy/docker/` (Compose defaults to `nova serve`; `NOVA_MODE=server` selects the API server) and `deploy/helm/novafabric` (Helm defaults to authenticated `server` mode) | experimental |
 
@@ -77,8 +77,9 @@ MinIO, Ceph RGW, Azure Blob, GCS (`object_capsule_store/worm/gcs.py`, selectable
 as `gcs` in `object_capsule_store/backend_router.py`), and an in-memory `local`
 backend for tests. It is used today by backup, batch
 export and import, and rebuild. It is **not** wired into the server's capsule
-routes. The library is experimental, and serving capsules from it in server mode
-is not implemented.
+routes; the library is experimental. The server's opt-in
+[S3 capsule store](../ops/server-deployment.md#s3-capsule-store-experimental) is
+a separate, smaller module (`server/s3_capsule_store.py`).
 
 ## Cluster-scale (experimental, partial)
 

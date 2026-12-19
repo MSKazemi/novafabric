@@ -1,0 +1,27 @@
+# Optional Google Kubernetes Engine overlay for the novafabric chart (experimental).
+#
+# Never installed on GKE by this project: it is checked by rendering only.
+# Layer it on top of the production values, which keep the auth, hardening and
+# external-database settings:
+#
+#   helm install nova deploy/helm/novafabric \
+#     -f deploy/helm/novafabric/values-production.yaml \
+#     -f deploy/helm/novafabric/values-gke.yaml \
+#     --set externalDatabase.host=my-pg.example.com \
+#     --set externalDatabase.existingSecret=nova-db
+#
+# See deploy/helm/novafabric/README.md, "Google Kubernetes Engine values".
+
+persistence:
+  # GKE's Compute Engine persistent disk CSI class (balanced disk), named so the
+  # volume type does not depend on the cluster's default. Its reclaim policy is
+  # Delete: deleting the PVC deletes the disk and the capsules on it.
+  storageClass: standard-rwo
+
+# No public exposure. An Ingress on GKE with no class annotation creates an
+# external load balancer, so enabling one is a separate, deliberate step.
+service:
+  type: ClusterIP
+
+ingress:
+  enabled: false

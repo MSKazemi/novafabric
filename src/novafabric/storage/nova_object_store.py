@@ -8,9 +8,15 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+class ObjectListingIncompleteError(Exception):
+    """An S3 listing could not be followed to its last page."""
 
 
 class ObjectLockNotSupportedError(Exception):
@@ -38,6 +44,14 @@ NO_DEFAULT_RETENTION = "none"
 
 #: S3 error codes meaning "this bucket has no Object Lock configuration".
 _NO_OBJECT_LOCK_CODES = ("ObjectLockConfigurationNotFoundError", "NoSuchObjectLockConfiguration")
+
+
+def _error_code(exc: BaseException) -> str:
+    """The S3 error code of a botocore ``ClientError``, or ``""``."""
+    response = getattr(exc, "response", None)
+    error = response.get("Error") if isinstance(response, dict) else None
+    code = error.get("Code") if isinstance(error, dict) else None
+    return code if isinstance(code, str) else ""
 
 
 def _is_no_object_lock_error(exc: BaseException) -> bool:
@@ -71,7 +85,10 @@ class NovaObjectStore:
         bucket: str | None = None,
         access_key: str | None = None,
         secret_key: str | None = None,
+        client_options: dict[str, Any] | None = None,
     ) -> None:
+        """*client_options* are ``botocore.config.Config`` arguments (timeouts, retries)."""
+        self._client_options = client_options
         self.endpoint_url = endpoint_url or os.getenv("NOVA_S3_ENDPOINT_URL")
         self.bucket = bucket or os.getenv("NOVA_S3_BUCKET", "nova-capsules")
         self.access_key = access_key or os.getenv("NOVA_S3_ACCESS_KEY")
@@ -94,6 +111,10 @@ class NovaObjectStore:
             if self.access_key and self.secret_key:
                 kwargs["aws_access_key_id"] = self.access_key
                 kwargs["aws_secret_access_key"] = self.secret_key
+            if self._client_options:
+                from botocore.config import Config
+
+                kwargs["config"] = Config(**self._client_options)
             self._client = boto3.client(**kwargs)
         return self._client
 
@@ -196,3 +217,80 @@ class NovaObjectStore:
             "size": resp.get("ContentLength"),
             "etag": resp.get("ETag"),
         }
+
+    def put_object_if_absent(self, key: str, data: bytes) -> bool:
+        """Create *key* with ``If-None-Match: *``. False when it already exists.
+
+        Every other failure raises, including the 409 a store answers to two
+        conditional writes in flight: the caller cannot tell from it what is stored.
+        """
+        client = self._get_client()
+        try:
+            client.put_object(Bucket=self.bucket, Key=key, Body=data, IfNoneMatch="*")
+        except Exception as exc:
+            if _error_code(exc) == "PreconditionFailed":
+                return False
+            raise
+        return True
+
+    def put_object_from_file(self, key: str, path: Path) -> None:
+        """Put the content of *path* under *key* without reading it into memory."""
+        client = self._get_client()
+        with path.open("rb") as body:
+            client.put_object(Bucket=self.bucket, Key=key, Body=body)
+
+    def read_object_chunks(
+        self, key: str, chunk_size: int = 1024 * 1024
+    ) -> Iterator[bytes] | None:
+        """The content of *key* in chunks, or None when there is no such key.
+
+        Any other failure raises (a missing bucket is not a missing key).
+        """
+        client = self._get_client()
+        try:
+            body = client.get_object(Bucket=self.bucket, Key=key)["Body"]
+        except Exception as exc:
+            if _error_code(exc) == "NoSuchKey":
+                return None
+            raise
+
+        def _chunks() -> Iterator[bytes]:
+            try:
+                while chunk := body.read(chunk_size):
+                    yield chunk
+            finally:
+                body.close()
+
+        return _chunks()
+
+    def object_exists(self, key: str) -> bool:
+        """Whether *key* is stored. Asked as a listing: ``HeadObject`` answers 404
+        for a missing bucket as well as for a missing key."""
+        client = self._get_client()
+        resp = client.list_objects_v2(Bucket=self.bucket, Prefix=key, MaxKeys=1)
+        return any(item["Key"] == key for item in resp.get("Contents", []))
+
+    def list_keys(self, prefix: str) -> Iterator[str]:
+        """Every key under *prefix*, across all ``ListObjectsV2`` pages.
+
+        Raises:
+            ObjectListingIncompleteError: a truncated page gives no new
+                continuation token.
+        """
+        client = self._get_client()
+        kwargs: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix}
+        followed: set[str] = set()
+        while True:
+            resp = client.list_objects_v2(**kwargs)
+            for item in resp.get("Contents", []):
+                yield item["Key"]
+            if not resp.get("IsTruncated"):
+                return
+            token = resp.get("NextContinuationToken")
+            if not token or token in followed:
+                raise ObjectListingIncompleteError(
+                    f"bucket {self.bucket!r}: a truncated listing page "
+                    "gave no new continuation token"
+                )
+            followed.add(token)
+            kwargs["ContinuationToken"] = token

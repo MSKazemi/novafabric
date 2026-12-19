@@ -24,7 +24,9 @@ _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
 _CENTRAL_SIZE: Final = 46
 _END: Final = struct.Struct("<4sHHHHIIH")
 _END64: Final = struct.Struct("<4sQHHIIQQQQ")
-_LOCATOR_SIZE: Final = 20
+_LOCATOR: Final = struct.Struct("<4sIQI")
+# what each field of the end record states when the ZIP64 record holds the value
+_DEFERRED: Final = (0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
 _CHUNK: Final = 64 * 1024
 
 
@@ -50,6 +52,13 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _dos_stamp(info: zipfile.ZipInfo) -> int:
+    """The directory's modification time and date, packed as a header states them."""
+    year, month, day, hour, minute, second = info.date_time
+    date = (year - 1980) << 9 | month << 5 | day
+    return date << 16 | hour << 11 | minute << 5 | second // 2
+
+
 def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> int:
     """Check one member against its own header; return the offset after its data."""
     handle.seek(info.header_offset)
@@ -57,12 +66,13 @@ def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> i
     if len(head) < _LOCAL.size or head[:4] != b"PK\x03\x04":
         found.append(DISAGREE)
         return info.header_offset
-    _, _, flags, method, _, crc, csize, size, name_len, extra_len = _LOCAL.unpack(head)
+    _, version, flags, method, stamp, crc, csize, size, name_len, extra_len = _LOCAL.unpack(head)
     name = handle.read(name_len)
     encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
-    stated = (flags, method, crc, csize, size, name)
+    stated = (version, flags, method, stamp, crc, csize, size, name)
     listed = (
-        info.flag_bits, info.compress_type, info.CRC, info.compress_size, info.file_size,
+        info.extract_version | info.reserved << 8, info.flag_bits, info.compress_type,
+        _dos_stamp(info), info.CRC, info.compress_size, info.file_size,
         info.orig_filename.encode(encoding, "replace"),
     )
     if stated != listed:
@@ -117,15 +127,21 @@ def _check_directory(
     if end < 0 or tail[:4] != b"PK\x05\x06" or tail[-2:] != b"\0\0":
         found.append(COMMENT if _has_comment(handle, total) else OUTSIDE)
         return
-    _, disk, start_disk, here, count, size, offset, _ = _END.unpack(tail)
-    if count == 0xFFFF or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:  # ZIP64
-        end -= _LOCATOR_SIZE + _END64.size
+    stated = _END.unpack(tail)[1:-1]
+    values = stated
+    handle.seek(max(end - _LOCATOR.size, 0))
+    locator = handle.read(_LOCATOR.size)
+    if end >= _LOCATOR.size and locator[:4] == b"PK\x06\x07":  # ZIP64
+        end -= _LOCATOR.size + _END64.size
         handle.seek(max(end, 0))
         record = handle.read(_END64.size)
-        if end < 0 or record[:4] != b"PK\x06\x06":
+        if end < 0 or record[:4] != b"PK\x06\x06" or _LOCATOR.unpack(locator)[2] != end:
             found.append(OUTSIDE)
             return
-        _, _, _, _, disk, start_disk, here, count, size, offset = _END64.unpack(record)
+        values = _END64.unpack(record)[4:]
+        if any(s not in (d, v) for s, d, v in zip(stated, _DEFERRED, values, strict=True)):
+            found.append(DISAGREE)
+    disk, start_disk, here, count, size, offset = values
     if disk or start_disk or here != len(infos) or count != len(infos):
         found.append(DISAGREE)
     if offset != directory or directory + size != end:

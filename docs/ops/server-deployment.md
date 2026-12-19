@@ -930,7 +930,8 @@ observability:           # self-observability surface (ADR-0182, experimental)
   self_tracing_endpoint: null  # OTLP/HTTP traces URL; null = local serve OTLP ingest
 ```
 
-Further blocks, each documented with its feature: `ingest` (below), `saml`,
+Further blocks, each documented with its feature: `capsule_store` and `ingest`
+(below), `saml`,
 `bulk`, `usage`, `api_keys`, `pagination`, `webhooks`, `step_up`; and the
 acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `i_accept_shared_capsule_store`, `demo_device_grant`. There are no `workers`,
@@ -952,6 +953,59 @@ acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `NOVAFABRIC_OFFLINE_KEY_PATH`, `NOVAFABRIC_SCIM_TOKEN`, `NOVAFABRIC_SERVER_TOKEN`
 (pins the local bearer token). If you put `postgres_dsn` or `offline_key_path` in
 the YAML file it is dropped silently — no warning is logged.
+
+---
+
+## S3 capsule store (experimental)
+
+> **Status: experimental.** Off by default: a server keeps capsules in its
+> capsule directory. This first slice covers upload, get and list, for one
+> organization. It is not a high-availability, multi-replica or legal-retention
+> feature, and it sets no Object Lock.
+
+The server can keep accepted capsules in an S3-compatible bucket you operate.
+The bucket must exist, and the service must honour conditional create
+(`If-None-Match: *`): the server checks this at start-up and refuses to start
+otherwise. `boto3` comes with the `worm-s3` or `scale` extra.
+
+```yaml
+capsule_store:
+  backend: s3                  # default: filesystem
+  bucket: nova-capsules        # required
+  prefix: nova                 # key prefix inside the bucket
+  endpoint_url: https://s3.example.org   # omit for AWS S3
+  allow_insecure_endpoint: false         # plain http is otherwise loopback only
+```
+
+Env overrides: `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND`, `_BUCKET`, `_PREFIX`,
+`_ENDPOINT_URL` and `NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT`
+(it allows plain http beyond loopback). `NOVA_S3_*` variables never select this store. Credentials come from the usual AWS environment variables,
+files or instance role, never from the config file. The server needs to list,
+read and write objects under the prefix.
+
+What changes with `backend: s3`:
+
+- **Only sealed capsules** are accepted. An upload without a seal that verifies
+  is `422 capsule_not_sealed`.
+- A `201` means every file was written, read back and compared, and the commit
+  object was created. A stored run id is never overwritten; a second upload of
+  it is `409`, also when the content is the same.
+- A get downloads the capsule into a temporary directory and checks every size
+  and digest, the run id and the seal. A failed check is
+  `500 capsule_integrity_failed`; the list shows such a capsule as
+  `unreadable`.
+- A store that does not answer is `503 capsule_store_unavailable`. Nothing is
+  read from or written to the local capsule directory instead.
+- **Refused with `501 unsupported_with_object_store`:** delete and bulk delete,
+  score submission, replay, evidence export, seal verification, registration
+  suggestions and usage reports.
+- The server refuses to start with storage quotas or usage metering configured,
+  or with more than one organization.
+- Capsules already in the capsule directory are **not** migrated and are not
+  listed. Switching back to `filesystem` does not copy bucket capsules back.
+- The list index is a second SQLite file beside `db_path`. It is derived: you can
+  delete it and it is rebuilt from the bucket.
+- Back up the bucket yourself: `nova backup` does not read it.
 
 ---
 

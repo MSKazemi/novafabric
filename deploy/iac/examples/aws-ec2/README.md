@@ -10,13 +10,16 @@ pricing for your region before applying, and destroy what you do not use.
 
 A thin wrapper around the provider-neutral module
 [`../../modules/novafabric-single-host`](../../modules/novafabric-single-host);
-read [`../../README.md`](../../README.md) for what it renders and why.
+read [`../../README.md`](../../README.md) for what it renders and why. Access,
+the Compose release bundle, TLS, audit checks and a cost estimate are in
+[`docs/ops/aws-ec2.md`](../../../../docs/ops/aws-ec2.md) (not verified on AWS).
 
 ## What it creates
 
 | Resource | Default |
 |---|---|
 | `aws_security_group` | **no ingress rule**; one rule per CIDR you name in `admin_cidrs` (tcp/22) or `client_cidrs` (tcp/443). Egress: tcp/80 and tcp/443 for OS and Python packages (`egress_cidrs`), plus tcp/5432 to `postgres_cidrs` with `backend = "postgres"` |
+| `aws_iam_role` + policy + `aws_iam_instance_profile` | **not created** unless `enable_session_manager = true`; then only the five Session Manager actions |
 | `aws_instance` | Ubuntu 24.04 AMI you pin (`ami_id`), in an **existing** VPC/subnet, **no public IP**, **no instance profile**, IMDSv2 required (hop limit 1), encrypted gp3 root volume of `os_disk_gib` (20) for the OS only; `user_data` from the neutral module, read on first boot and ignored after creation |
 | `aws_ebs_volume` + `aws_volume_attachment` | The **data volume**: encrypted gp3 of `disk_gib` (50), in the subnet's zone, mounted at `/var/lib/novafabric` (capsules, SQLite registry, server token). Protected by `prevent_destroy` while `keep_disk_on_destroy = true` (the default). The instance is stopped before the volume is detached |
 
@@ -29,8 +32,9 @@ volume never appears and the service does not start.
 This example needs **OpenTofu 1.12 or later** (`prevent_destroy` is set from a
 variable).
 
-It creates no VPC, subnet, database, secret, DNS record, certificate, IAM role
-or load balancer. Bring those yourself, or leave them out.
+It creates no VPC, subnet, database, secret, DNS record, certificate or load
+balancer, and no IAM role unless you enable Session Manager. Bring those
+yourself, or leave them out.
 
 ## Use
 

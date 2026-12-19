@@ -8139,13 +8139,12 @@ score log (`scores.jsonl`) is covered by the capsule Merkle root, so an Evidence
 built from that capsule (`nova export-evidence`) detects score tampering.
 
 **What a sealed capsule accepts** (works today). A write that would change a file the seal covers
-(one listed in the seal's per-file digests) is refused and nothing is written. Any other file may be
-added: `nova verify` lists it as added after sealing and exports leave it out. So the first score of
-a capsule sealed without a `scores.jsonl` is accepted, but it is not covered by the seal; a
-`scores.jsonl` that existed at sealing time takes no new record. A seal made before per-file
-digests, or one that cannot be read, refuses every write. This applies to `eval score add`,
-`eval offline --emit-score`, `annotate submit`, `score submit` (also the SDK and the server
-endpoints) and `eval import-inspect`.
+(one listed in the seal's per-file digests) is refused and nothing is written. A score given to the
+capsule itself (`--capsule`, or its own `scores.jsonl`) goes to the score store, and `eval
+import-inspect` writes nothing into a sealed capsule. `eval score add` refuses any other file in a
+sealed capsule. Library writers may still add a file the seal does not cover: `nova verify` lists it
+as added after sealing and exports leave it out. A seal made before per-file digests, or one that
+cannot be read, lets no writer change the capsule.
 
 The rule follows the file, not how it is named. A `--scores-file` that leads anywhere inside a
 sealed capsule (a subdirectory, a linked directory, a path with `..`) is checked the same way,
@@ -8256,9 +8255,10 @@ nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
 nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 ```
 
-**Sealed capsules** (works today): `import-inspect` exits 2 and writes nothing when the import
-would change a file the seal covers (see [what a sealed capsule accepts](#nova-eval-card--nova-eval-score-experimental)).
-Otherwise it adds its files, and they are reported as added after sealing. The `.eval` archive
+**Sealed capsules** (works today): `import-inspect` writes nothing into a sealed capsule. Its
+scores go to the [score store](#score-store-experimental); the import record (with the unmapped
+fields) and the dataset facet are not written, and the command says so, so import before sealing
+to keep them. A `--capsule` directory inside a sealed capsule exits 2. The `.eval` archive
 importer refuses every sealed capsule.
 A capsule that holds a symlink, or a `--capsule` path that is itself one, is refused the same way:
 nothing is written through it or beside it.

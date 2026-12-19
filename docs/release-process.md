@@ -434,6 +434,9 @@ Registry metadata draft. `tests/docs/test_mcp_registry_draft.py` fails until it 
 `pyproject.toml`. Nothing publishes that file; a registry listing is a separate, manual step
 ([checklist](integrations/mcp-registry-checklist.md)).
 
+So do the download pins in `docs/ops/infrastructure-as-code.md` and `docs/ops/aws-ec2.md`
+(`V=` and every `novafabric-compose-x.y.z` name).
+
 The pages and metadata files that state the current release move with it too: `README.md`
 (`Beta: vx.y.z.` and the `@software` citation entry), `llms.txt` (two statements),
 `CITATION.cff` (`version`, `date-released`) and `publiccode.yml` (`softwareVersion`,
@@ -527,7 +530,8 @@ The wider decision that would also block on authorization and promotion state is
 
 ```bash
 git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yaml \
-    integrations/mcp-registry/server.json README.md llms.txt CITATION.cff publiccode.yml
+    integrations/mcp-registry/server.json README.md llms.txt CITATION.cff publiccode.yml \
+    docs/ops/infrastructure-as-code.md docs/ops/aws-ec2.md
 git commit -m "chore: release vx.y.z"
 git push origin main                  # the commit only, no tag yet
 
@@ -588,8 +592,7 @@ them; the hash file is not signed
 clean runner, and needs no manual step. Its daily run takes the latest GitHub Release: it downloads
 the wheel and sdist from PyPI, the image digest from GHCR and the chart from the OCI registry, checks
 their hashes, signatures and attestations against the tag and its commit, compares the chart with the
-tagged source and checks that it deploys that image. From v0.116.0 (**experimental**: no tag has
-run it yet) the chart must also carry the signature and attestation `publish-chart.yml` makes for its
+tagged source and checks that it deploys that image. From v0.116.0 (**experimental**: v0.116.0 is the first tag to run it, and no check of its chart signature is recorded yet) the chart must also carry the signature and attestation `publish-chart.yml` makes for its
 OCI digest; a chart of an earlier release is checked against the source only. A separate job with no token installs the wheel
 and runs `nova --version` in the image. When everything passes and the Release has no manifest
 yet, it signs `release-manifest.json` keyless and attaches it with its Sigstore bundle

@@ -165,9 +165,15 @@ def check_control(name: str, record: Any) -> None:
 
 
 def _against_faithful(
-    cap: PhaseObservation, report: dict[str, Any], claims: tuple[str, ...]
+    cap: PhaseObservation,
+    report: dict[str, Any],
+    claims: tuple[str, ...],
+    fidelity: str = "faithful",
 ) -> list[str]:
-    """What the engine's own report must not say about a run the oracles call faithful."""
+    """What the engine's own report must not say about a run the oracles call faithful.
+
+    *fidelity* is ``not_compared`` for a ``not-compared`` run: all else is held to the same.
+    """
     out: list[str] = []
     if cap.output_digest is None:
         out.append("faithful without a recorded output to reproduce")
@@ -177,7 +183,7 @@ def _against_faithful(
     for key in _LIVE_COUNTERS:
         if report[key] != 0:
             out.append(f"faithful, yet {key} is {report[key]}")
-    if report["fidelity_verdict"] != "faithful":
+    if report["fidelity_verdict"] != fidelity:
         out.append("faithful, against the report's fidelity verdict")
     if report["divergences"]:
         out.append("faithful, yet the report names divergences")
@@ -234,6 +240,8 @@ def contradictions(run: dict[str, Any], claims: tuple[str, ...] | None) -> list[
                 out.append(f"capture never saw the claimed {kind} activity")
     if recorded == "faithful":
         out += _against_faithful(cap, report, claims or ())
+    if recorded == "not-compared":
+        out += _against_faithful(cap, report, claims or (), "not_compared")
     if recorded in ("refused", "refused-mid-run"):
         # mid-run the engine may have served calls before it refused; before the start it
         # cannot have served any
@@ -263,6 +271,10 @@ def control_claims(name: str) -> tuple[str, ...] | None:
             "drop-tool-record": "S15",
             "extra-live-tool": "S15",
             "structured-content": "S15",
+            "tool-live": "S25",
+            "facet-removed": "S25",
+            "entry-changed": "S25",
+            "second-run": "S25",
         }.get(kind, "")
     return SCENARIOS[sid].claims if sid in SCENARIOS else None
 
@@ -295,7 +307,15 @@ def own_failure(name: str, record: dict[str, Any]) -> list[str]:
     elif kind == "force-live":
         if not (rep.model_hits and rep.canary_in_output):
             out.append("no live model call with its canary")
-    elif kind == "tool-not-served":
+    elif kind in ("facet-removed", "entry-changed"):
+        if rep.started or report["status"] != "aborted":
+            out.append("the replay was not aborted before the workload")
+    elif kind == "second-run":
+        if "adapter_run_count_mismatch" not in report["divergences"]:
+            out.append("the second run was not reported")
+        if any(record["live"].values()):
+            out.append("the second run reached something live")
+    elif kind in ("tool-not-served", "tool-live"):
         if not rep.tool_bodies:
             out.append("the tool body never ran")
     elif kind in ("mutated-output", "changed-source"):

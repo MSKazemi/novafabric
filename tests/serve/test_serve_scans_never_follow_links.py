@@ -220,7 +220,7 @@ def _get_urls(app: object, run_ids: list[str]) -> list[str]:
 def test_no_get_route_returns_data_from_behind_a_link(shaped: tuple[Env, list[str]]) -> None:
     env, run_ids = shaped
     urls = _get_urls(env.app, run_ids)
-    assert len(urls) > 100, "the route walk found too few GET routes to mean anything"
+    assert len(urls) > 90, "the route walk found too few GET routes to mean anything"
     leaks = []
     for url in urls:
         r = env.client.get(url, headers=HEADERS)

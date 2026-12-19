@@ -50,11 +50,12 @@ def run_settings(writer: Any = None) -> RunSettings:
     if isinstance(settings, RunSettings):
         return settings
     from novafabric.capture.event_recorder import get_current_writer
-    from novafabric.capture.hooks._lifecycle import live_captures
+    from novafabric.capture.hooks._lifecycle import peek_captures
 
     settings = getattr(get_current_writer(), "run_settings", None)
     if isinstance(settings, RunSettings):
         return settings
-    live = sorted((c for c in live_captures() if c.live), key=lambda c: not c.process_wide)
+    # A record can be written as a call is collected, so this never takes a lock.
+    live = sorted((c for c in peek_captures() if c.live), key=lambda c: not c.process_wide)
     settings = getattr(live[0].writer, "run_settings", None) if live else None
     return settings if isinstance(settings, RunSettings) else read_run_settings()

@@ -128,7 +128,7 @@ Flags use Go's `flag` package, so `-spool` and `--spool` are the same flag.
 | `--nats-ca FILE` | the system's CA certificates | `NOVAFABRIC_SPOOL_NATS_CA` | PEM file the server's certificate is verified against |
 | `--stream NAME` | `NOVA_EVIDENCE` | `NOVAFABRIC_SPOOL_STREAM` | JetStream stream that must acknowledge each event |
 | `--hub-domain D` | `nova-hub` (empty with `--create-stream`) | `NOVAFABRIC_SPOOL_HUB_DOMAIN` | JetStream domain the acknowledgement must name; `nova-hub` is what the HPC hub reference config declares. `--hub-domain=` turns the check off, which is safe only when `--nats` is the server that holds the stream |
-| `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create `--stream` at start to cover `<subject-prefix>.>`. A stream that already exists keeps its settings (limits, retention, replicas); its subjects gain `<subject-prefix>.>` only when none already covers it. The forwarder never changes an existing stream's limits: set them with your NATS tooling, for example `nats stream edit NOVA --max-age 72h --max-bytes 10GB`, and they survive every forwarder restart. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received |
+| `--create-stream` | off | `NOVAFABRIC_SPOOL_CREATE_STREAM` | Create `--stream` at start to cover `<subject-prefix>.>`. A stream that already exists keeps its settings (limits, retention, replicas); its subjects gain `<subject-prefix>.>` only when none already covers it. The forwarder never changes an existing stream's limits: set them with your NATS tooling, for example `nats stream edit NOVA --max-age 72h --max-bytes 10GB`, and they survive every forwarder restart. Only for a single NATS server that is the destination. Never on a leaf node: its own stream would acknowledge events the hub never received. The forwarder refuses to start (exit `1`, spool untouched, stream unchanged) on a stream that can acknowledge an event and not keep it: interest retention, a per-subject message limit, or memory storage. It checks this at start only, and only with this flag: without it, confirm the stream yourself with `nats stream info` |
 | `--subject-prefix P` | `nova.evidence` | `NOVAFABRIC_SPOOL_SUBJECT` | Each event goes to `<P>.<run_id>`; an event with no parseable `run_id`, or a `run_id` that is not one NATS subject token (it contains a space, control character, `.`, `*` or `>`, or is over 256 bytes), goes to `<P>.unknown` |
 | `--interval D` | `500ms` | — | Pause between drain passes (Go duration: `500ms`, `2s`). Must be positive |
 | `--max-events N` | `1000` | — | Most events read and published in one pass. Must be positive |
@@ -196,7 +196,7 @@ never calls that code, so the variable has no effect on it. The same is true of
 | Code | Meaning |
 |---|---|
 | `0` | Stopped cleanly on SIGINT/SIGTERM; also `-h` / `--help` |
-| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created (`--create-stream`), a spool read failed, or an event was not acknowledged |
+| `1` | The spool could not be opened, NATS was unreachable, the stream could not be created or was refused (`--create-stream`), a spool read failed, or an event was not acknowledged |
 | `2` | Usage error: no spool directory (neither `--spool` nor `NOVAFABRIC_SPOOL_DIR`), a zero or negative `--interval` or `--max-events`, a server URL that is not `tls://`, a credential in `--nats`, or an unknown flag |
 
 **Files** (in the spool directory):

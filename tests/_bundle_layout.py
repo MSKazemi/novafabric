@@ -12,7 +12,10 @@ _OUTSIDE = "bundle has bytes outside its listed members"
 _COMMENT = "bundle has a ZIP comment"
 _DISAGREE = "bundle ZIP headers disagree"
 # offset in the header in front of the data: what is stated there
-_LOCAL_FIELDS = {"flags": 6, "method": 8, "crc": 14, "compressed-size": 18, "size": 22}
+_LOCAL_FIELDS = {
+    "version": 4, "flags": 6, "method": 8, "time": 10, "date": 12, "crc": 14,
+    "compressed-size": 18, "size": 22,
+}
 
 
 def _end(data: bytes) -> int:
@@ -55,6 +58,31 @@ def _insert(data: bytes, at: int, extra: bytes) -> bytes:
 def _second_member(data: bytes) -> int:
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         return sorted(i.header_offset for i in zf.infolist())[1]
+
+
+# the fields of the end record, in order, and the value that says "see the ZIP64 record"
+_END_FIELDS = {
+    "disk": 0xFFFF, "directory-disk": 0xFFFF, "entries-on-disk": 0xFFFF, "entries": 0xFFFF,
+    "directory-size": 0xFFFFFFFF, "directory-offset": 0xFFFFFFFF,
+}
+
+
+def _zip64(data: bytes, *, saturate: bool = True, wrong: str | None = None) -> bytes:
+    """*data* with its index closed by ZIP64 records.
+
+    The end record defers to them (*saturate*) or repeats their values; the field named
+    *wrong* does neither.
+    """
+    at = _end(data)
+    values = list(struct.unpack("<4sHHHHIIH", data[at:])[1:-1])
+    record = struct.pack("<4sQHHIIQQQQ", b"PK\x06\x06", 44, 45, 45, *values)
+    locator = struct.pack("<4sIQI", b"PK\x06\x07", 0, at, 1)
+    stated = list(_END_FIELDS.values()) if saturate else list(values)
+    if wrong is not None:
+        index = list(_END_FIELDS).index(wrong)
+        stated[index] = values[index] + 1
+    end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", *stated, 0)
+    return data[:at] + record + locator + end
 
 
 def _commented(data: bytes) -> bytes:
