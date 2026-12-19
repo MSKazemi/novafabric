@@ -3780,6 +3780,12 @@ with a warning that counts the skipped commits; those capsules are not in the re
 Read-only inspection of a capsule's `redaction-proof.json`. Reports findings without
 modifying the capsule. Designed as a CI gate.
 
+A replay result directory can be given too (works today). Its `replay_result.yaml` is read with the
+same secret rules, whether or not the directory holds a proof; findings name that file and count for
+`--fail-on` (`--json` adds `replay_result`). Without a proof the command still exits `1`, or `2` when
+`--fail-on` is met. A `replay_result.yaml` that cannot be read is listed as not scanned, and
+`--fail-on` does not exit `0` over it.
+
 ```bash
 nova scan-secrets ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/
 nova scan-secrets <capsule> --fail-on critical    # exit 2 on any critical finding
@@ -8925,7 +8931,7 @@ At capture time the same verdict is attached automatically whenever a tool-call 
 schema_ref — record-only, never raised into the workload. At replay time stored tool calls are
 re-validated against their current schemas, under the same resolution rule as `--schemas` (an
 absolute schema_ref outside the packaged schemas is `schema-unresolved`, never read): drift is recorded as `schema_drift` in
-`replay_result.yaml` in every mode, and blocks eligibility (`exact_eligible: false`) in `exact`
+`replay_result.yaml` (secret rules applied to the error messages) in every mode, and blocks eligibility (`exact_eligible: false`) in `exact`
 mode only.
 
 ---

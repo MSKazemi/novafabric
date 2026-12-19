@@ -59,19 +59,33 @@ def scan_secrets_cmd(
     Reads redaction-proof.json and displays all flagged findings. Use
     --fail-on to block CI pipelines when findings exceed a threshold.
 
-    Scope: single capsule.
+    A replay result directory also holds replay_result.yaml: it is read with the
+    same rules, and its findings count for --fail-on.
+
+    Scope: single capsule or replay result directory.
 
     \b
     Examples:
       nova scan-secrets path/to/my-capsule/
       nova scan-secrets path/to/my-capsule/ --fail-on high
     """
+    from novafabric.capture.seal_scan import (  # noqa: PLC0415
+        REPLAY_RESULT_FILE,
+        scan_replay_result,
+    )
+
+    replay_findings, replay_unread = scan_replay_result(capsule_dir)
     proof_path = capsule_dir / "redaction-proof.json"
     if not proof_path.exists():
         console.print(
             f"[red]✗[/red] missing redaction-proof.json in {capsule_dir}\n"
             "  hint: run `nova redact <capsule>` to scan and redact."
         )
+        _report_replay_result(replay_findings, replay_unread)
+        if fail_on is not None and any(
+            _severity_at_or_above(fail_on.value, f["severity"]) for f in replay_findings
+        ):
+            raise typer.Exit(code=2)
         raise typer.Exit(code=1)
 
     # Present but unusable (a link, FIFO, directory): CapsuleRequiredFileError.
@@ -126,10 +140,22 @@ def scan_secrets_cmd(
                     "not_scanned": list(outside.not_scanned),
                 }
             }
+        if replay_findings or replay_unread:
+            shown = shown | {
+                "replay_result": {"findings": replay_findings, "not_scanned": replay_unread}
+            }
         typer.echo(json.dumps(shown, indent=2))
         # When --json is set, --fail-on still gates exit code.
     else:
-        _render_human(proof, capsule_dir)
+        _render_human(
+            proof | {"findings": [*proof["findings"], *replay_findings]}
+            if replay_findings else proof,
+            capsule_dir,
+        )
+    if replay_unread:
+        err_console.print(
+            f"[yellow]⚠[/yellow] not scanned {REPLAY_RESULT_FILE}", soft_wrap=True
+        )
     if outside.tampered:
         err_console.print(
             "[red]✗[/red] tampered: changed since sealing "
@@ -163,7 +189,7 @@ def scan_secrets_cmd(
             )
             raise typer.Exit(code=1)
         triggers = [
-            f for f in [*proof["findings"], *outside.findings]
+            f for f in [*proof["findings"], *outside.findings, *replay_findings]
             if _severity_at_or_above(threshold, f["severity"])
         ]
         if triggers:
@@ -173,10 +199,23 @@ def scan_secrets_cmd(
                     f"severity={threshold}"
                 )
             raise typer.Exit(code=2)
-        if failed.status or uncovered or outside.tampered or outside.not_scanned:
+        if (failed.status or uncovered or outside.tampered or outside.not_scanned
+                or replay_unread):
             # A gate must not turn green over a seal that fails, on a proof that was
             # never sealed, on tampered files, or over files nothing scanned.
             raise typer.Exit(code=1)
+
+
+def _report_replay_result(findings: list[dict[str, Any]], unread: bool) -> None:
+    """What ``replay_result.yaml`` holds, when there is no proof to report beside it."""
+    for finding in findings:
+        err_console.print(
+            f"  [yellow]![/yellow] {escape(finding['severity'])} "
+            f"{escape(finding['rule_id'])} in {escape(finding['target_ref'])}",
+            soft_wrap=True,
+        )
+    if unread:
+        err_console.print("[yellow]⚠[/yellow] not scanned replay_result.yaml", soft_wrap=True)
 
 
 #: Finding fields the human table reads.

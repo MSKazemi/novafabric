@@ -10665,14 +10665,19 @@ def create_app(
             )
         except (json.JSONDecodeError, CapsuleEntryError) as exc:
             raise HTTPException(status_code=500, detail=f"corrupt proof: {exc}") from exc
-        from novafabric.capture.seal_scan import scan_outside_seal  # noqa: PLC0415
+        from novafabric.capture.seal_scan import (  # noqa: PLC0415
+            scan_outside_seal,
+            scan_replay_result,
+        )
 
         outside = await asyncio.to_thread(scan_outside_seal, cdir)
-        findings = [*proof.get("findings", []), *outside.findings]
+        replay_findings, replay_unread = await asyncio.to_thread(scan_replay_result, cdir)
+        unproven = [*outside.findings, *replay_findings]
+        findings = [*proof.get("findings", []), *unproven]
         counts = proof.get("findings_count", {})
-        if outside.findings:
+        if unproven:
             by_severity = dict(counts.get("by_severity", {}))
-            for finding in outside.findings:
+            for finding in unproven:
                 by_severity[finding["severity"]] = by_severity.get(finding["severity"], 0) + 1
             counts = counts | {"total": len(findings), "by_severity": by_severity}
         triggered_count = 0
@@ -10696,7 +10701,10 @@ def create_app(
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
         failed = await asyncio.to_thread(broken_seal, cdir)
-        unsound = bool(failed.status or uncovered or outside.tampered or outside.not_scanned)
+        unsound = bool(
+            failed.status or uncovered or outside.tampered or outside.not_scanned
+            or replay_unread
+        )
         return {
             "ok": True,
             "run_id": run_id,
@@ -10706,7 +10714,9 @@ def create_app(
             "proof_not_covered_by_seal": uncovered,
             "outside_seal_files": list(outside.added),
             "tampered_files": list(outside.tampered),
-            "not_scanned": list(outside.not_scanned),
+            "not_scanned": [
+                *outside.not_scanned, *(["replay_result.yaml"] if replay_unread else [])
+            ],
             "findings_count": counts,
             "findings": findings,
             "fail_on": fail_on,
