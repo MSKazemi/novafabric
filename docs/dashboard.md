@@ -444,6 +444,9 @@ example with the disk full) leaves a `capsule.yaml` that still carries
 
 ### Broken seals in the run lists *(experimental)*
 
+The run lists are a cached view; `nova verify` is authoritative. A change that moves no file
+timestamp (a memory-mapped write) can go unseen in a list for up to five minutes.
+
 `GET /api/runs`, `GET /api/runs/search` (every `scope`) and `GET /api/filter/runs` check the
 seal of each sealed run they return. A run whose seal does not verify has no `sealed` field and
 carries `seal_invalid: true`; the run list badges it **seal invalid** and keeps redaction off.
