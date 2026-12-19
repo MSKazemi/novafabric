@@ -79,20 +79,30 @@ def test_it_runs_the_command_and_returns_its_exit_status(tmp_path: pathlib.Path)
     assert bad.returncode == 7
 
 
-def test_a_second_pool_waits_and_gives_up_with_75(tmp_path: pathlib.Path) -> None:
+def _holder_argv(*cmd: str, delay: float = 0.0) -> list[str]:
+    """The wrapper running *cmd*, started *delay* seconds late (a loaded machine's slow start)."""
+    if not delay:
+        return ["bash", str(POOL), *cmd]
+    return ["bash", "-c", f'sleep {delay}; exec "$@"', "_", "bash", str(POOL), *cmd]
+
+
+@pytest.mark.parametrize("delay", [0.0, 6.0], ids=["prompt-holder", "slow-holder"])
+def test_a_second_pool_waits_and_gives_up_with_75(tmp_path: pathlib.Path, delay: float) -> None:
     lock = tmp_path / "lock"
     holder = subprocess.Popen(
-        ["bash", str(POOL), "sleep", "30"],
+        _holder_argv("sleep", "30", delay=delay),
         env=_env(lock),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         preexec_fn=_default_signals,
     )
     try:
-        for _ in range(100):  # wait until the holder has written who it is
-            if (tmp_path / "lock.holder").exists() and (tmp_path / "lock.holder").read_text():
-                break
-            time.sleep(0.05)
+        holder_file = tmp_path / "lock.holder"
+        # Until the holder has written who it is, it may not hold the lock yet, and the
+        # second run would then take it. Wait for that, whatever the load.
+        assert _wait_for(lambda: holder_file.exists() and holder_file.read_text(), 60), (
+            "the holder never took the lock"
+        )
         second = _pool(lock, "true", NOVA_TEST_POOL_WAIT="1")
     finally:
         holder.kill()
@@ -168,7 +178,7 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
     """
     release = lock.with_name("release")
     holder = subprocess.Popen(
-        ["bash", str(POOL), "bash", "-c", f'until [ -e "{release}" ]; do sleep 0.05; done'],
+        _holder_argv("bash", "-c", f'until [ -e "{release}" ]; do sleep 0.05; done'),
         env=_env(lock),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -177,10 +187,9 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
     err_path = lock.with_name("second.err")
     try:
         holder_file = lock.with_name(lock.name + ".holder")
-        for _ in range(400):
-            if holder_file.exists() and holder_file.read_text():
-                break
-            time.sleep(0.05)
+        assert _wait_for(lambda: holder_file.exists() and holder_file.read_text(), 60), (
+            "the holder never took the lock"
+        )
         with err_path.open("w") as err:
             second = subprocess.Popen(
                 ["bash", str(POOL), *_SHOW],
@@ -190,13 +199,13 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
                 text=True,
                 preexec_fn=_default_signals,
             )
-            for _ in range(400):
-                if (
+            assert _wait_for(
+                lambda: (
                     "another test pool is running" in err_path.read_text()
                     or second.poll() is not None
-                ):
-                    break
-                time.sleep(0.05)
+                ),
+                60,
+            ), "the second run never said it was waiting"
             release.touch()
             out, _ = second.communicate(timeout=60)
     finally:
