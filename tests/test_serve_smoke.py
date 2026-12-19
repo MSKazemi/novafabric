@@ -96,8 +96,7 @@ def test_nova_serve_subprocess_starts_and_responds(tmp_path: Path) -> None:
                 if r.status_code == 200:
                     body = r.json()
                     assert body["ok"] is True
-                    assert body["service"] == "nova-serve"
-                    assert body["experimental"] is True
+                    assert set(body) == {"ok", "version"}  # no credential sent
                     break
             except Exception as e:  # noqa: BLE001 — retry until timeout
                 last_err = e

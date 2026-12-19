@@ -50,6 +50,7 @@ from novafabric import _paths as _nf_paths
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
     CapsuleLinkError,
     CapsuleRequiredFileError,
     is_capsule_regular_file,
@@ -75,9 +76,15 @@ from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import coverage_state
-from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
+from novafabric.serve.allowed_hosts import (
+    is_allowed_host,
+    is_own_origin,
+    resolve_allowed_hosts,
+)
+from novafabric.serve.anonymous import OpenAPIGuard, may_read
 from novafabric.serve.auth import (
     extract_bearer,
+    is_localhost_host,
     oidc_configured,
     token_fingerprint,
     token_matches,
@@ -128,7 +135,11 @@ from novafabric.serve.inflight_bodies import (
     max_inflight_body_bytes as resolve_max_inflight_body_bytes,
 )
 from novafabric.serve.json_stream import streamed_json_response
-from novafabric.serve.lineage_scan import LineageAnswerTooLargeError, LineageScan
+from novafabric.serve.lineage_scan import (
+    MAX_VALIDATE_LINEAGE_BYTES,
+    LineageAnswerTooLargeError,
+    LineageScan,
+)
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.object_store_view import read_manifest_chain, read_storage_stats
 from novafabric.serve.pagination import (
@@ -167,6 +178,7 @@ from novafabric.serve.stream_auth import (
     StreamAuth,
     StreamCredential,
     StreamRefusedError,
+    TooManyStreamsError,
     recheck_seconds,
 )
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -204,6 +216,9 @@ SECURITY_HEADERS: dict[str, str] = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
 }
+
+#: One year, this host name only (no ``includeSubDomains``).
+HSTS_VALUE = "max-age=31536000"
 
 
 #: Body of the 401 a request gets when ``?token=`` was its only credential.
@@ -1279,6 +1294,11 @@ def create_app(
     # wrap its 413 like any other answer.
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
     install_bounded_validation_errors(app)
+    # Inside the session middleware, so that a signed-in dashboard page passes.
+    if is_shared_server(
+        loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+    ):
+        app.add_middleware(OpenAPIGuard, server_token=token)
 
     # A dashboard page signs in with a cookie instead of a token in its link; inside
     # the host guard, so a refused Host never reaches the session store.
@@ -1369,6 +1389,10 @@ def create_app(
         response.headers.setdefault("Content-Security-Policy", policy)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
+        # Over TLS (here or at a trusted proxy) only. Never for a loopback name: a
+        # browser applies it to the name on every port, plain HTTP services included.
+        if request.url.scheme == "https" and not is_localhost_host(request.headers.get("host")):
+            response.headers.setdefault("Strict-Transport-Security", HSTS_VALUE)
         return response
 
     @app.middleware("http")
@@ -1414,6 +1438,8 @@ def create_app(
     run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
     # RO-Crate exports hold a whole capsule and its ZIP in memory: one at a time too.
     rocrate_exports = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
+    # Validations apart from the run reads, which a long one would stall.
+    validations = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
 
     async def _hold_to_run_limits(cdir: Path, request: Request) -> None:
         """413 for a run too large for a route that loads it whole (ADR-0339).
@@ -1559,9 +1585,11 @@ def create_app(
     # ---------- routes ----------
 
     @app.get("/api/health")
-    async def health() -> dict[str, Any]:
-        # Health is unauthenticated by design — useful for browser open-redirect
-        # check. Returns nothing sensitive.
+    async def health(request: Request) -> dict[str, Any]:
+        # Health is unauthenticated by design — useful for probes and the connect
+        # form — so without a credential it says only that it is up, and its version.
+        if not may_read(request.headers.get("authorization"), token):
+            return {"ok": True, "version": _get_version()}
         import shutil
 
         # Extended system health — each check is wrapped so one failure never breaks the response.
@@ -1578,8 +1606,8 @@ def create_app(
             # The same resolution the connection uses ($NOVAFABRIC_DB_PATH, then
             # $NOVAFABRIC_HOME), so the health panel names the file actually read.
             resolved_db_path = str(db_path or _resolved_registry_db())
-            # Unauthenticated route: home-relative, never the absolute path with
-            # the user's home directory in it (review serve-15).
+            # Home-relative, never the absolute path with the user's home
+            # directory in it (review serve-15).
             home = str(Path.home())
             if resolved_db_path == home or resolved_db_path.startswith(home + os.sep):
                 resolved_db_path = "~" + resolved_db_path[len(home):]
@@ -2498,6 +2526,7 @@ def create_app(
                 media_type="text/event-stream",
             )
 
+        release = _reserve_stream(credential)
         q = _run_bus.subscribe()
 
         async def event_generator() -> AsyncGenerator[str, None]:
@@ -2518,9 +2547,10 @@ def create_app(
             finally:
                 _run_bus.unsubscribe(q)
 
-        return StreamingResponse(
-            _stream_auth.guard(event_generator(), credential),
-            media_type="text/event-stream",
+        return _stream_auth.event_stream(
+            event_generator(),
+            credential,
+            release,
             headers={
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
@@ -3239,6 +3269,12 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
             ) from None
+
+    def _reserve_stream(credential: StreamCredential) -> Callable[[], None]:
+        try:
+            return _stream_auth.reserve(credential)
+        except TooManyStreamsError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from None
 
     def _metrics_credential(
         ticket: str | None = Query(default=None),
@@ -5366,80 +5402,97 @@ def create_app(
         cdir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cdir, request)
 
-        _CAPSULE_SCHEMAS = {
-            "capsule.yaml": "run-capsule.schema.json",
-            "env.lock": "environment.schema.json",
-            "redaction-proof.json": "secret-redaction.schema.json",
-        }
+        # Reading and schema checks are slow: off the event loop, one at a time.
+        def _validate() -> dict[str, Any]:
+            _CAPSULE_SCHEMAS = {
+                "capsule.yaml": "run-capsule.schema.json",
+                "env.lock": "environment.schema.json",
+                "redaction-proof.json": "secret-redaction.schema.json",
+            }
 
-        schema_dir = Path(__file__).parents[1] / "schemas"
+            schema_dir = Path(__file__).parents[1] / "schemas"
 
-        def _load_schema(name: str) -> dict[str, object]:
-            return _json.loads((schema_dir / name).read_text())  # type: ignore[no-any-return]
+            def _load_schema(name: str) -> dict[str, object]:
+                return _json.loads((schema_dir / name).read_text())  # type: ignore[no-any-return]
 
-        errors: list[str] = []
+            errors: list[str] = []
 
-        # Validate schema-governed files
-        for filename, schema_name in _CAPSULE_SCHEMAS.items():
-            artifact = cdir / filename
-            if not artifact.exists():
-                errors.append(f"missing: {filename}")
-                continue
-            try:
-                schema = _load_schema(schema_name)
-                text = read_capsule_text(cdir, filename, operation="nova serve")
-                if filename.endswith(".json"):
-                    data = _json.loads(text)
-                else:
-                    data = _bounded_yaml.safe_load(text)
-                jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
-            except jsonschema.ValidationError as exc:
-                errors.append(f"{filename}: {exc.message}")
-            except (ValueError, yaml.YAMLError, YamlLimitError) as exc:
-                # What is wrong inside the caller's own file.
-                errors.append(f"{filename}: {exc}")
-            except Exception as exc:  # noqa: BLE001 — an OS error names server paths
-                errors.append(
-                    f"{filename}: "
-                    + client_error_text(
-                        exc, where=f"reading {filename}", message="cannot be read"
-                    )
-                )
-
-        # Required JSONL files
-        for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
-            if not (cdir / fname).exists():
-                errors.append(f"missing: {fname}")
-
-        # Optional lineage.jsonl — validate if present
-        lineage_path = cdir / "lineage.jsonl"
-        if lineage_path.exists():
-            lineage_schema = _load_schema("lineage-edge.schema.json")
-            lineage_text = read_capsule_text(cdir, "lineage.jsonl", operation="nova serve")
-            for i, line in enumerate(lineage_text.splitlines(), 1):
-                line = line.strip()
-                if not line:
+            # Validate schema-governed files
+            for filename, schema_name in _CAPSULE_SCHEMAS.items():
+                artifact = cdir / filename
+                if not artifact.exists():
+                    errors.append(f"missing: {filename}")
                     continue
                 try:
-                    record = _json.loads(line)
-                    jsonschema.validate(record, lineage_schema,
-                                       format_checker=jsonschema.FormatChecker())
-                except _json.JSONDecodeError as exc:
-                    errors.append(f"lineage.jsonl line {i}: invalid JSON: {exc}")
+                    schema = _load_schema(schema_name)
+                    text = read_capsule_text(cdir, filename, operation="nova serve")
+                    if filename.endswith(".json"):
+                        data = _json.loads(text)
+                    else:
+                        data = _bounded_yaml.safe_load(text)
+                    jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
                 except jsonschema.ValidationError as exc:
-                    errors.append(f"lineage.jsonl line {i}: {exc.message}")
+                    errors.append(f"{filename}: {exc.message}")
+                except (ValueError, yaml.YAMLError, YamlLimitError) as exc:
+                    # What is wrong inside the caller's own file.
+                    errors.append(f"{filename}: {exc}")
+                except Exception as exc:  # noqa: BLE001 — an OS error names server paths
+                    errors.append(
+                        f"{filename}: "
+                        + client_error_text(
+                            exc, where=f"reading {filename}", message="cannot be read"
+                        )
+                    )
 
-        # Required subdirectories
-        for dname in ("inputs", "outputs"):
-            if not (cdir / dname).is_dir():
-                errors.append(f"missing directory: {dname}")
+            # Required JSONL files
+            for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
+                if not (cdir / fname).exists():
+                    errors.append(f"missing: {fname}")
 
-        # Well-formed files that are not the signed ones are not a valid capsule.
-        seal = await asyncio.to_thread(broken_seal, cdir)
-        if seal.broken:
-            errors.append(f"seal: the capsule's seal does not verify (reason: {seal.reason})")
+            # Optional lineage.jsonl — validate if present
+            lineage_path = cdir / "lineage.jsonl"
+            if lineage_path.exists():
+                lineage_schema = _load_schema("lineage-edge.schema.json")
+                try:
+                    lineage_text = read_capsule_text(
+                        cdir,
+                        "lineage.jsonl",
+                        operation="nova serve",
+                        max_bytes=MAX_VALIDATE_LINEAGE_BYTES,
+                    )
+                except CapsuleFileTooLargeError as exc:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Not validated: lineage.jsonl is over "
+                        f"{MAX_VALIDATE_LINEAGE_BYTES:,} bytes, the API limit. "
+                        "`nova validate <capsule_dir>` has no such limit.",
+                    ) from exc
+                for i, line in enumerate(lineage_text.splitlines(), 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = _json.loads(line)
+                        jsonschema.validate(record, lineage_schema,
+                                           format_checker=jsonschema.FormatChecker())
+                    except _json.JSONDecodeError as exc:
+                        errors.append(f"lineage.jsonl line {i}: invalid JSON: {exc}")
+                    except jsonschema.ValidationError as exc:
+                        errors.append(f"lineage.jsonl line {i}: {exc.message}")
 
-        return {"valid": len(errors) == 0, "errors": errors, "run_id": run_id, **seal.fields()}
+            # Required subdirectories
+            for dname in ("inputs", "outputs"):
+                if not (cdir / dname).is_dir():
+                    errors.append(f"missing directory: {dname}")
+
+            # Well-formed files that are not the signed ones are not a valid capsule.
+            seal = broken_seal(cdir)
+            if seal.broken:
+                errors.append(f"seal: the capsule's seal does not verify (reason: {seal.reason})")
+
+            return {"valid": len(errors) == 0, "errors": errors, "run_id": run_id, **seal.fields()}
+
+        return await asyncio.get_running_loop().run_in_executor(validations, _validate)
 
     # ---------- Layer B: External score submission (ADR-0119, experimental) ----------
 
@@ -11195,20 +11248,35 @@ def create_app(
             # WebSocket scope bypasses the HTTP host-guard middleware and the
             # verify_token HTTP dependency, so enforce both inline before accept:
             # token auth + the DNS-rebinding localhost host check.
-            if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
+            # A browser also lets another site open the socket: refuse its Origin.
+            if not is_allowed_host(
+                websocket.headers.getlist("host"), app.state.allowed_hosts
+            ) or not is_own_origin(
+                websocket.headers.getlist("origin"),
+                websocket.headers.get("host", ""),
+                app.state.allowed_hosts,
+            ):
                 await websocket.close(code=4403)
                 return
             try:
-                _stream_auth.open(
+                credential = _stream_auth.open(
                     "/topology/stream",
                     token=extract_bearer(websocket.headers.get("authorization")),
                     ticket=websocket.query_params.get("ticket"),
                 )
+                release = _stream_auth.reserve(credential)
+            except TooManyStreamsError:
+                await websocket.close(code=4429)
+                return
             except StreamRefusedError:
                 await websocket.close(code=4401)
                 return
 
-            await websocket.accept(subprotocol="nova-tdp-v1")
+            try:
+                await websocket.accept(subprotocol="nova-tdp-v1")
+            except BaseException:
+                release()
+                raise
 
             # Per-connection asyncio Queue for outbound binary frames.
             # Each item is a bytes object (Arrow IPC frame).
@@ -11291,6 +11359,7 @@ def create_app(
             except Exception:
                 pass
             finally:
+                release()
                 heartbeat_task.cancel()
                 sender_task.cancel()
                 _topo_delta.unsubscribe(sub_id)
@@ -11338,12 +11407,10 @@ def create_app(
                         if await request.is_disconnected():
                             return
 
-            return StreamingResponse(
-                content=_stream_auth.guard(
-                    _generate(),  # type: ignore[no-untyped-call]
-                    credential,
-                ),
-                media_type="text/event-stream",
+            return _stream_auth.event_stream(
+                _generate(),  # type: ignore[no-untyped-call]
+                credential,
+                _reserve_stream(credential),
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 

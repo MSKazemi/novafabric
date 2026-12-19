@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -164,6 +164,16 @@ stream when the token is no longer active. A revocation through
 `DELETE /api/admin/tokens/{fingerprint}` on the same server ends it at once. Set the interval with
 `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0, at most 30). The server token has no record in
 the token store and lasts as long as the server does.
+
+**WebSocket `Origin`.** A browser says which page opens a socket. Both WebSockets refuse one whose
+`Origin` names neither the same host and port as `Host` nor a
+[listed host](cli-reference.md#allowed-hosts) (close code `4403`). A client that sends no `Origin`
+is not affected. A reverse proxy passes the public `Host` on, or, if it rewrites `Host`, the public
+name is listed with `--allowed-host`.
+
+**Open streams.** One token holds at most 32 event streams and WebSockets together; one more is
+refused with **429** (WebSocket close `4429`). `NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL` sets
+another number.
 
 A dashboard connected to a server without `POST /api/stream-ticket` (older than 0.114.0) shows
 "Live updates need server >= 0.114.0" on the Runs list; the list then changes only when reloaded.
@@ -449,7 +459,7 @@ or an issued token, like every other route, and need `read`.
 
 WebSocket routes are outside the scope table (the app-level authorization dependency does not run
 for WebSocket connections). Each checks, before it accepts the connection, that the `Host` header is
-localhost (close code **4403**) and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
+localhost or listed and that any `Origin` matches it (close code **4403**), and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
 in `?ticket=`, or the server token (`.serve-token`) as `Authorization: Bearer` (close code **4401**).
 Browsers cannot set headers on a WebSocket connect, so they use a ticket. A WebSocket to any other
 path is closed with code
@@ -529,7 +539,7 @@ pinned signer CA applies.
 | `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule. |
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
-| `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. |
+| `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. 413 when `lineage.jsonl` is over 16,000,000 bytes (`nova validate` has no such limit). |
 | `POST` | `/api/runs/{run_id}/validate-distributed` | Check a distributed parent capsule's own child counts; worker capsules are not opened (nova run validate-distributed). |
 | `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`, `not_covered_by_seal` (the capsule-relative paths of files added that the seal does not cover; they never fail `valid`; `[]` when every file is covered, `null` when that was not checked), `redaction_proof` (`present`, `usable`, `sha256`, `findings_total`, `unsafe_skips`), `recorded_inputs` (`input_files`, `asset_records`) and `capture_incomplete` (why the capture did not finish, or `null`): counts and one digest, never content. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule (except `not_covered_by_seal`, which is `null`), for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). A capsule whose seal was removed with `nova redact --force-unseal` returns `sealed: false`, `unsealed: true` and `unseal` (the latest record entry); where no record explains a kept seal it returns `inconsistent: true`, `kept_seals` and `unseal: null`. |
 
@@ -1200,7 +1210,23 @@ When the server is running, it describes the same routes:
   and loads nothing. To browse or try the routes, load the OpenAPI document into a tool you run.
 - OpenAPI JSON: `http://127.0.0.1:4321/api/openapi.json`
 
-Both pages are `public` and need no token; the routes they describe still do. The OpenAPI
+#### What a caller without a token gets
+
+**works today.** `GET /api/health` answers anyone `{"ok": true, "version": "…"}`. The other
+fields (database path, key store, OPA, NovaSeal) need a token that can read. `/api/docs` is always
+open. `/api/openapi.json` is open only on a local server; on a shared one (a non-loopback
+`--host`, a [listed host](cli-reference.md#allowed-hosts) or OIDC) it needs a token:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://nova.example.org:4321/api/openapi.json
+```
+
+The routes the document describes always need a token.
+
+**works today.** Over TLS (`--tls-cert`, or a trusted proxy that reports `https`), every response
+to a host name that is not loopback carries `Strict-Transport-Security: max-age=31536000`. A
+browser then uses only HTTPS for that host name, on every port, for a year, so do not serve plain
+HTTP on the same name. The OpenAPI
 document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 `include_in_schema=False`), the documentation pages themselves, and the WebSocket routes.
 
@@ -1237,7 +1263,7 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   and on the SSE and WebSocket stream routes too, so the secret stays out of
   shell history, proxy logs, and `Referer`. The eight `public` routes are open: `POST` and `DELETE
   /api/session`, the probes `GET /api/health`, `GET /livez`
-  and `GET /readyz`, the API docs (`GET /api/docs`, `GET /api/openapi.json`) and the no-dashboard placeholder `GET /` (`/metrics` requires
+  and `GET /readyz`, the API docs (`GET /api/docs`, `GET /api/openapi.json`; see [what a caller without a token gets](#what-a-caller-without-a-token-gets)) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects
   a `Host` header that is neither a loopback name nor a
   [listed host](cli-reference.md#allowed-hosts).

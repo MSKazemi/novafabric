@@ -113,7 +113,7 @@ def test_get_endpoint_does_not_crash(client: TestClient, path: str) -> None:
 def test_health_unauthenticated(client: TestClient) -> None:
     r = client.get("/api/health", headers=HEADERS)
     assert r.status_code == 200
-    assert r.json().get("service") == "nova-serve"
+    assert r.json().get("ok") is True
 
 
 def test_missing_token_rejected(client: TestClient) -> None:

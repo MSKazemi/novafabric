@@ -20,6 +20,8 @@ from novafabric._capsule_fs import open_capsule_member_or_none
 
 MAX_LINEAGE_LINE_BYTES = 1_000_000
 MAX_LINEAGE_ANSWER_BYTES = 8_000_000
+#: The largest ``lineage.jsonl`` the validate route reads; it parses every line.
+MAX_VALIDATE_LINEAGE_BYTES = 16_000_000
 _DRAIN_BYTES = 65_536
 
 logger = logging.getLogger(__name__)

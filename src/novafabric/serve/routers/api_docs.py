@@ -22,6 +22,8 @@ _PAGE = """<!doctype html>
 <h1>NovaFabric API</h1>
 <p>The API is described by its OpenAPI document:
 <a href="openapi.json">openapi.json</a>.</p>
+<p>If that link answers 401, fetch the same address with your token:
+<code>curl -H "Authorization: Bearer YOUR_TOKEN" ADDRESS</code></p>
 <p>This server has no interactive API browser. To browse or try the routes, load
 that document into an OpenAPI client you run yourself.</p>
 </body>

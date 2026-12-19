@@ -2215,8 +2215,8 @@ API docs:  http://127.0.0.1:4321/api/docs
 ```
 
 The API docs link carries no token: `/api/docs` (a page without script that links to the
-OpenAPI document) and `/api/openapi.json` are public, while the routes they describe still
-need one.
+OpenAPI document) is public, and so is `/api/openapi.json` on a local server (a shared server
+asks for the token), while the routes they describe still need one.
 
 Click the link to open the dashboard in your browser. It works once, within 10
 minutes; the dashboard exchanges it for a session cookie, good for up to 8 hours,

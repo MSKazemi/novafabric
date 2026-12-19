@@ -330,15 +330,16 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
       .catch(() => { /* ClickHouse not configured — leave null */ });
   }, []);
 
-  // One-time system health fetch (unauthenticated — uses ping, not api.*)
+  // One-time system health fetch. The detail needs the credential: without it the server
+  // answers only `ok` and `version`, and the card stays empty.
   useEffect(() => {
-    const { base } = (() => {
-      try { return { base: localStorage.getItem('novafabric.serve-base') ?? 'http://127.0.0.1:4321' }; }
-      catch { return { base: 'http://127.0.0.1:4321' }; }
-    })();
-    fetch(`${base}/api/health`)
+    const { token, base } = getConnection();
+    if (!token) return;
+    fetch(`${base}/api/health`, withBearer(token))
       .then(r => r.ok ? r.json() : Promise.reject(new Error('health failed')))
-      .then((data: SystemHealth & Record<string, unknown>) => setSystemHealth(data as SystemHealth))
+      .then((data: Partial<SystemHealth>) => {
+        if (typeof data.db_path === 'string') setSystemHealth(data as SystemHealth);
+      })
       .catch(() => { /* leave null */ });
   }, []);
 

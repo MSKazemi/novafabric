@@ -32,7 +32,7 @@ v1.0 freeze.
 | `/readyz` | both | none | Itemized dependency readiness; 503 when any check fails |
 | `/metrics` | both | server: `reader` role (exemptable); serve: dashboard token | Prometheus text exposition |
 | `/v0/version` | server only | `reader` role | Structured build/deployment identity |
-| `/health` (server), `/api/health` (serve) | both | none | Pre-existing compatibility aliases, unchanged |
+| `/health` (server), `/api/health` (serve) | both | none | Compatibility aliases. `/api/health` without a token says only `ok` and `version` |
 
 `/metrics` requires `prometheus-client`, which ships in the `[server]` extra
 (`pip install 'novafabric[server]'`). Without it the apps still run and
