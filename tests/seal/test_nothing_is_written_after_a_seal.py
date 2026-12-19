@@ -74,6 +74,21 @@ def _mocked_replay(tmp_path: Path) -> None:
     ReplayEngine(capsule_dir=capsule, flags=flags, base_dir=tmp_path / "replays").run()
 
 
+def _intervention_replay(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "capsule.yaml").write_text("run_id: source\n")
+    (source / "tool-calls.jsonl").write_text(
+        json.dumps({"tool_call_id": "t1", "tool_name": "db", "result": {"rows": 3}}) + "\n"
+    )
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(
+        "target: {stream: tool-calls, event_index: 0}\nreplace_tool_result: {rows: 0}\n"
+    )
+    flags = ReplayFlags(mode="intervention", intervention_file=spec)
+    ReplayEngine(capsule_dir=source, flags=flags, base_dir=tmp_path / "replays").run()
+
+
 def _decorated_agent(tmp_path: Path) -> None:
     @agent(name="guard", version="1.0", capsule_dir=tmp_path / "runs")
     def _run() -> str:
@@ -109,6 +124,7 @@ def _otel_import(tmp_path: Path) -> None:
     [
         (_capture, 1),
         (_mocked_replay, 2),
+        (_intervention_replay, 1),
         (_decorated_agent, 1),
         (_test_report_import, 1),
         (_otel_import, 1),

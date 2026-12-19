@@ -9,3 +9,5 @@ section: Security
   `replay_result.yaml` remains.
   Secrets in a check's name are masked too, and when the scan fails `replay_result.yaml`
   records that the capsule was removed (`intervention.output_capsule_removed`).
+  The capsule is finalized like every other capsule: it gets evidence digests and, when
+  signing is configured, a seal.

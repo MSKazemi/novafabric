@@ -588,7 +588,17 @@ class ReplayEngine:
                 "message": f"Replayed command exited with code {exit_code}",
             }
         write_replay_result(result, result_dir)
-        removed = write_intervention_capsule(
+        def _finish_capsule(removed: str | None) -> None:
+            # The capsule's last file, so it is not written again after a seal.
+            if removed is None:
+                result.replay_capsule_ref = REPLAY_CAPSULE_FILE
+            else:  # a reader must not look for the capsule
+                intervention_meta["output_capsule_removed"] = removed
+                result.replay_capsule_ref = None
+            result.capsule_seal = self._source_seal
+            write_replay_result(result, result_dir)
+
+        write_intervention_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
             source_run_id=run_id,
@@ -598,10 +608,8 @@ class ReplayEngine:
             model_calls=mutated_model_calls,
             tool_calls=mutated_tool_calls,
             check_outcomes=check_outcomes,
+            finish=_finish_capsule,
         )
-        if removed is not None:  # a reader must not look for the capsule
-            intervention_meta["output_capsule_removed"] = removed
-            write_replay_result(result, result_dir)
         return result
 
     def _forensic(
