@@ -1233,6 +1233,7 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES` | none (local), `4000000` (shared) | Largest `capsule.yaml` or `env.lock` read by `GET /api/diff` and `GET /api/runs/{id}` (also `--max-diff-manifest-bytes`) |
 | `NOVA_SERVE_MAX_DIFF_CONCURRENCY` | none (local), `2` (shared) | Most `GET /api/diff` requests `nova serve` answers at once (also `--max-diff-concurrency`); a further one is a 503 with `Retry-After`. [Local or shared](api-reference.md#long-runs-paging-and-the-comparison-limits) |
 | `NOVA_SERVE_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova serve` request-body cap: a larger body is a 413. The OTLP routes (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap |
+| `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` | `67108864` (64 MiB) on a shared server, off on a loopback-only one | Request-body bytes `nova serve` holds at once, all routes together; a request beyond it is a 503 with `Retry-After`. `0` switches it off. [Bodies in hand](#request-bodies-in-hand-nova-serve) (**experimental**) |
 
 ### Request body limits (`nova server`)
 
@@ -1348,6 +1349,64 @@ has arrived in full. Clients behind one NAT address share a `limit_conn` count. 
 or a load balancer in front, limit by the real client address, not the last hop.
 
 Not bounded by these settings: responses that are built and not yet sent.
+
+### Request bodies in hand (`nova serve`)
+
+*Status: experimental.*
+
+`NOVA_SERVE_MAX_BODY_BYTES` bounds one request body (16 MiB by default). Memory under load is about
+the number of bodies in flight times that cap, so `nova serve` also bounds the bodies it holds
+together:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` | `67108864` (64 MiB, four bodies of the default cap) on a **shared** server; **off** on a server only this machine reaches | Request-body bytes held at once, all routes together, the OTLP routes included. `0` switches it off |
+
+- **Which server is shared** is decided as for the [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits):
+  it binds beyond loopback, has OIDC configured, or lists a host (`--allowed-host`). A setting in
+  the environment applies to both kinds. An unusable value (not a whole number of bytes) is not read as
+  "no limit": the default is used and the log says so.
+- **Upgrading.** A server only this machine reaches behaves as before. A shared server now answers
+  **503** `server is busy`, with `Retry-After: 5`, to a request that would take the bodies in hand
+  past 64 MiB; with the default per-request cap that is the fifth 16 MiB body at once. There is no
+  queue. Set `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES=0` to keep the earlier behaviour.
+- Bytes are counted as the server reads them and given back when the request ends. A declared
+  `Content-Length` reserves nothing; one that already does not fit is answered without reading the
+  body, and the answer carries `X-Nova-Admission: busy` (no handler saw the request, so sending it
+  again is safe). A refusal while a body is being read carries no mark. A request is never refused
+  for its own size: with nothing else in hand it is served, and the per-request cap bounds it.
+- The check of the credential comes first for a body with no declared length; one whose declared
+  length does not fit is refused before the credential is looked at, as for the per-request cap.
+- The total is per server process: with several processes, multiply by their number.
+
+**Measured** (2026-12-19; one `nova serve` process, CPython 3.12, AMD Ryzen 5 PRO 4650U laptop at
+load 5 to 10, one run per row; `scripts/bench_serve_bodies.py`). Each client sends a 16 MiB JSON body
+of padding to `POST /api/query`, all but its last MiB, and the server's peak resident memory is read
+while they are held. The server is 93 MB when idle. Plain text, not the worst content: parsed JSON of
+other content takes more memory per byte received. These are measurements, not guarantees.
+
+| Sent at once | Without the budget | With 64 MiB (served / refused) |
+|---|---|---|
+| 4 | 155 MB | 155 MB (4 / 0) |
+| 8 | 229 MB | 179 MB (4 / 4) |
+| 16 | 337 MB | 203 MB (4 / 12) |
+
+Repeat it with `python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 0` (or
+the budget in bytes). Longer runs, other content and other sizes are not measured here.
+
+#### Connections and clients (`nova serve`)
+
+**A reverse proxy stays the recommended outer limit.** The setting bounds body bytes only.
+`nova serve` does not limit connections, or requests per client, and sets no time limit on receiving
+a body or sending a response. For any server reached beyond loopback, set those limits at the proxy;
+the nginx starting point for [`nova server`](#connections-and-clients) applies unchanged (a
+`limit_conn` per client address, `client_max_body_size` at least the per-request cap,
+`client_header_timeout`, `client_body_timeout` and `send_timeout`). Keep `proxy_request_buffering on`,
+so that a body reaches `nova serve` only once it has arrived in full. With several proxies or a load
+balancer in front, limit by the real client address, not the last hop.
+
+Not bounded by this setting: responses that are built and not yet sent, and a send that makes no
+progress.
 
 ### Object store and paths
 

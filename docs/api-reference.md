@@ -268,6 +268,11 @@ before the body is read; a chunked body is read no further than the cap. The OTL
 (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap, and
 `/api/dashboards/validate` and `/api/dashboards/apply` their lower 256 KiB one.
 
+`nova serve` also bounds the body bytes of all requests together (**experimental**): a request that would
+take the total past `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` (default 64 MiB on a shared server, off on
+one only this machine reaches) is answered **503** with `Retry-After: 5`. See
+[request bodies in hand](operator-guide.md#request-bodies-in-hand-nova-serve).
+
 `nova serve` and `nova server` check the credential first: with a body within the size limit, a
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
 length is not read for it. Role and scope checks (**403**) apply as usual within the limit.
