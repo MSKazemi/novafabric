@@ -6729,6 +6729,10 @@ is written in place, but a symlink, FIFO or device there is refused. A refusal p
 the same way ("not valid YAML", exit 1); unquoted YAML timestamps in it are written as
 ISO 8601 text, and `model-calls.jsonl` lines that are not JSON objects are skipped.
 
+A file a capsule's seal covers is never overwritten (works today): on a capsule captured
+with `--mark-provenance`, `c2pa-manifest.json` is sealed, so the default output is refused
+(exit 2, nothing written). Write the export outside the capsule with `--output`.
+
 Note: the manifest is structurally valid for TSP signing. Hard-binding C2PA verification
 requires operator enrollment with a C2PA-certified Trust Service Provider (TSP signing
 path deferred to a future release).
@@ -13749,6 +13753,10 @@ such as the SLURM runner's `sacct` total, are kept; the printed count covers the
 receipts only. If the existing file cannot be read, the command exits 2 and leaves it unchanged.
 A counter value in `energy-samples.jsonl` that is not a number also exits 2, and nothing is
 written.
+
+When the capsule's seal covers `energy-receipts.jsonl` (job-level receipts the runner added
+before sealing), the command exits 2 and writes nothing: writing the file again would break
+the seal (works today).
 
 ```bash
 nova energy attest ./my-capsule

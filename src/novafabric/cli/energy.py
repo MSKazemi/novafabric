@@ -17,6 +17,7 @@ from typing import Annotated
 import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.energy._attribution import (
     EnergySamplesError,
     attest_capsule,
@@ -84,6 +85,8 @@ def attest(
         raise typer.Exit(code=2) from exc
     try:
         path = write_receipts(capsule_dir, [*job_receipts(capsule_dir), *receipts])
+    except SealedCapsuleError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     except ValueError as exc:
         # An existing file that cannot be read may hold a measurement: keep it.
         typer.echo(

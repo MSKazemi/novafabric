@@ -359,8 +359,22 @@ def write_receipts(capsule_dir: Path, receipts: list[EnergyReceipt]) -> Path:
 
     Raises :class:`~novafabric._capsule_fs.CapsuleLinkError` when the receipts
     file is a symlink: a link planted in a capsule is never written through.
+    Raises :class:`~novafabric.capsule._manifest_write.SealedCapsuleError`, writing
+    nothing, when the capsule's seal covers the file (the runner's job-level
+    receipts are sealed with the capsule).
     """
+    from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+        SealedCapsuleError,
+        sealed_capsule_protecting,
+    )
+
     path = capsule_dir / RECEIPTS_FILE
+    protected = sealed_capsule_protecting(path)
+    if protected is not None:
+        raise SealedCapsuleError(
+            f"capsule {protected} is sealed and the seal covers {RECEIPTS_FILE}; "
+            "writing it would break the seal. Nothing was written."
+        )
     body = "".join(
         json.dumps(receipt.to_record(), separators=(",", ":")) + "\n" for receipt in receipts
     )
