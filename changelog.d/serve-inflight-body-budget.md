@@ -9,6 +9,6 @@ section: Added
   (non-loopback bind, OIDC, or a listed host) and off on a server only this machine reaches; `0`
   switches it off. A shared server that holds more than four 16 MiB bodies at once now refuses the
   later ones until earlier ones end; set the variable to `0` to keep the earlier behaviour. The
-  operator guide has the measurements (peak memory at 4, 8 and 16 bodies of 16 MiB), the nginx limits
-  to set at a reverse proxy, and what is not bounded: responses built and not yet sent. The measuring
-  script is `scripts/bench_serve_bodies.py`.
+  operator guide states the default, the nginx limits to set at a reverse proxy, and what is not
+  bounded: responses built and not yet sent. The bound is the design; its memory under load is not yet
+  measured on a VM. The measuring script is `scripts/bench_serve_bodies.py`.

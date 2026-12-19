@@ -1379,20 +1379,20 @@ together:
   length does not fit is refused before the credential is looked at, as for the per-request cap.
 - The total is per server process: with several processes, multiply by their number.
 
-**Measured** (2026-12-19; one `nova serve` process, CPython 3.12, AMD Ryzen 5 PRO 4650U laptop at
-load 5 to 10, one run per row; `scripts/bench_serve_bodies.py`). Each client sends a 16 MiB JSON body
-of padding to `POST /api/query`, all but its last MiB, and the server's peak resident memory is read
-while they are held. The server is 93 MB when idle. Plain text, not the worst content: parsed JSON of
-other content takes more memory per byte received. These are measurements, not guarantees.
+**Memory under load: designed bound, not yet measured on a VM.** With the limit, the memory held for
+request bodies is bounded by the larger of the setting and the per-request cap, plus what the framework
+makes of the bytes it has read (parsed JSON takes more memory than the bytes received). That is the
+design, labelled as such until a measurement on a VM, not on a laptop, is recorded here. The script
+that makes it is `scripts/bench_serve_bodies.py`: it starts one `nova serve` process, holds N bodies
+of 16 MiB at once (each sent but for its last MiB) and reads the process's peak resident memory and how
+many requests were served or turned away. For each N in 4, 8 and 16, with and without the limit:
 
-| Sent at once | Without the budget | With 64 MiB (served / refused) |
-|---|---|---|
-| 4 | 155 MB | 155 MB (4 / 0) |
-| 8 | 229 MB | 179 MB (4 / 4) |
-| 16 | 337 MB | 203 MB (4 / 12) |
+```bash
+python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 0          # without
+python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 67108864   # 64 MiB
+```
 
-Repeat it with `python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 0` (or
-the budget in bytes). Longer runs, other content and other sizes are not measured here.
+Other content than padded JSON, and longer runs, are not covered by the script.
 
 #### Connections and clients (`nova serve`)
 

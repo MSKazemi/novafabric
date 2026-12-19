@@ -40,3 +40,31 @@ def test_a_budget_turns_the_bodies_beyond_it_away_with_503() -> None:
 def test_a_body_no_larger_than_one_piece_is_refused_as_a_request() -> None:
     with pytest.raises(ValueError):
         _bench().measure(1, MIB)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--clients", "0"],
+        ["--body-mib", "1"],
+        ["--budget", "-1"],
+        ["--clients", "many"],
+        ["--no-such-flag"],
+    ],
+)
+def test_unusable_arguments_are_refused_before_a_server_starts(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as refused:
+        _bench().main(argv)
+
+    assert refused.value.code == 2
+
+
+def test_the_flags_are_documented_in_help(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as shown:
+        _bench().main(["--help"])
+    help_text = capsys.readouterr().out
+
+    assert shown.value.code == 0
+    for flag in ("--clients", "--body-mib", "--budget"):
+        assert flag in help_text
+    assert "NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES" in help_text
