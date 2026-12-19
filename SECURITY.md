@@ -91,6 +91,15 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.117.0
+
+- **The `nova serve` dashboard link** no longer carries the token; a link works once.
+- **`nova audit`** no longer counts files a capsule's seal does not cover as evidence, and **the accountability ledger**
+  no longer signs a checkpoint over such files.
+- **Refusals of the export and evidence routes** of `nova serve` and `nova server` answer with fixed text instead of
+  repeating server paths, library errors or a policy's reason.
+- Details: the CHANGELOG `[0.117.0]` section and the [release note](docs/releases/v0.117.0.md).
+
 ### 0.116.0
 
 - **Exports, reports and signed attestations** no longer speak for files added to a capsule after it was sealed,

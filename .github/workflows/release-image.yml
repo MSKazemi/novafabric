@@ -178,13 +178,19 @@ jobs:
           else
             version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           fi
+          # One digest names both platforms. A pulled copy keeps that name in the runner's
+          # docker store: the next platform's pull cannot overwrite it (exit 125), and the
+          # scan below must read the registry, not a copy of one platform. So remove it.
+          forget() { docker image rm -f "$CANDIDATE_REPO@$DIGEST" >/dev/null 2>&1 || true; }
           for platform in linux/amd64 linux/arm64; do
+            forget
             out=$(docker run --rm --pull always --platform "$platform" --entrypoint nova \
               "$CANDIDATE_REPO@$DIGEST" --version)
             echo "$platform: $out"
             python3 -I scripts/check_build_stamp.py version-output --text "$out" \
               --sha "$GIT_SHA" --version "$version"
           done
+          forget
 
       - name: Scan the candidate digest on every shipped platform (trivy gate)
         # The release scan policy, applied to the exact digest that will be promoted and
