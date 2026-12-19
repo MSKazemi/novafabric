@@ -2,6 +2,7 @@
  * #265 — the onboarding command builder emits only real `nova capture` flags, quotes every
  * value, and refuses shell syntax instead of silently changing what the user typed.
  */
+import { splitCommandLine } from '@/lib/shell';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -10,7 +11,6 @@ import {
   CAPTURE_LEVELS,
   WORKLOAD_PRESETS,
   buildCaptureCommand,
-  splitCommandLine,
 } from '@/components/dashboard/onboarding/captureCommand';
 
 describe('flags come from the generated CLI registry', () => {

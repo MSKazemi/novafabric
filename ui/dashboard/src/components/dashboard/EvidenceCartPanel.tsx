@@ -13,7 +13,7 @@
  *   429 (another export running), 503 (audit unavailable, nothing written) —
  *   shown with the server's own message, never collapsed to "failed".
  */
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type CartExportFailure, type CartExportOk } from '../../lib/api';
 import { MAX_CART_ITEMS, useEvidenceCart } from '../../lib/evidenceCart';
@@ -41,6 +41,17 @@ export default function EvidenceCartPanel({ onFlash }: {
   const cart = useEvidenceCart();
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const [open, setOpen] = useState(false);
+  // The confirmation is inline, not a modal: focus goes into it when it opens and back
+  // to the button that opened it when it is cancelled.
+  const openerRef = useRef<HTMLButtonElement>(null);
+  const confirmRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (phase.kind === 'confirm') confirmRef.current?.focus();
+  }, [phase.kind]);
+  const cancelConfirm = () => {
+    openerRef.current?.focus();
+    setPhase({ kind: 'idle' });
+  };
   // #283: disabled, with the reason and the CLI alternative, only when
   // /api/version says POST /api/evidence/cart/export is not mounted. A 401/403
   // from the export itself reads as a refusal; the server stays authoritative.
@@ -99,6 +110,7 @@ export default function EvidenceCartPanel({ onFlash }: {
             className="px-2 py-0.5 rounded border border-[var(--color-border)] text-[10px] text-[var(--color-text-muted)] hover:text-[var(--color-text)] disabled:opacity-40"
           >Clear</button>
           <button
+            ref={openerRef}
             type="button"
             data-testid="cart-export"
             onClick={() => setPhase({ kind: 'confirm' })}
@@ -147,7 +159,14 @@ export default function EvidenceCartPanel({ onFlash }: {
       )}
 
       {phase.kind === 'confirm' && (
-        <div role="dialog" aria-label="Confirm cart export" className="mt-2 rounded border border-[var(--color-border)] p-2 space-y-1">
+        <div
+          ref={confirmRef}
+          role="dialog"
+          aria-label="Confirm cart export"
+          tabIndex={-1}
+          onKeyDown={e => { if (e.key === 'Escape') cancelConfirm(); }}
+          className="mt-2 rounded border border-[var(--color-border)] p-2 space-y-1"
+        >
           <p>
             Export {cart.items.length} reference{cart.items.length === 1 ? '' : 's'} as one signed Evidence Bundle.
             The bundle states it is an <strong>operator-curated subset</strong>, discloses any legal holds,
@@ -160,7 +179,7 @@ export default function EvidenceCartPanel({ onFlash }: {
           </ul>
           <div className="flex gap-2">
             <button type="button" onClick={() => runExport(false)} className="px-2 py-0.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)]">Export</button>
-            <button type="button" onClick={() => setPhase({ kind: 'idle' })} className="px-2 py-0.5 rounded border border-[var(--color-border)]">Cancel</button>
+            <button type="button" onClick={cancelConfirm} className="px-2 py-0.5 rounded border border-[var(--color-border)]">Cancel</button>
           </div>
         </div>
       )}

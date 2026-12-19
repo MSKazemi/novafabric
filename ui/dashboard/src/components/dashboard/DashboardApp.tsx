@@ -15,6 +15,7 @@ import KeyboardHelp from '../ui/KeyboardHelp';
 import { AboutVersions, VersionNotice } from './VersionDiagnostics';
 import ErrorBoundary from '../ui/ErrorBoundary';
 import CommandPalette, { type Command } from '../ui/CommandPalette';
+import { createPaletteSearch } from './commands/paletteSearch';
 import { navPaletteCommands } from './paletteCommands';
 import { COMPLIANCE_GROUPS } from './tabs/compliance/groups';
 import { stripRunsViewParams } from './tabs/runs/viewState';
@@ -435,40 +436,11 @@ function DashboardInner() {
   }, [handleDisconnect]);
 
   // Live entity search for the palette: jump to any run / asset / incident by id.
-  const paletteSearch = useCallback(async (q: string): Promise<Command[]> => {
-    const ql = q.toLowerCase();
-    const [runs, assets, incidents] = await Promise.all([
-      api.searchRuns({ q, limit: 6 }).then(r => r.items).catch(() => []),
-      api.listAssets({ limit: 100 }).then(r => r.assets).catch(() => []),
-      api.incidentList().then(r => r.incidents).catch(() => []),
-    ]);
-    const out: Command[] = [];
-    for (const r of runs) {
-      out.push({
-        id: `ent:run:${r.run_id}`,
-        label: `Run ${r.run_id}`,
-        group: r.status ?? 'run',
-        run: () => handleOpenRun(r.run_id),
-      });
-    }
-    for (const a of assets.filter(a => `${a.name} ${a.version}`.toLowerCase().includes(ql)).slice(0, 6)) {
-      out.push({
-        id: `ent:asset:${a.id}`,
-        label: `${a.name} @ ${a.version}`,
-        group: 'asset',
-        run: () => handleTabChange('registry'),
-      });
-    }
-    for (const i of incidents.filter(i => i.title.toLowerCase().includes(ql)).slice(0, 6)) {
-      out.push({
-        id: `ent:incident:${i.id}`,
-        label: `Incident: ${i.title}`,
-        group: 'incident',
-        run: () => handleTabChange('incidents'),
-      });
-    }
-    return out;
-  }, [handleTabChange, handleOpenRun]);
+  // Rebuilt on each opening, so what it has read lasts no longer than the palette.
+  const paletteSearch = useMemo(
+    () => createPaletteSearch(handleOpenRun, handleTabChange),
+    [showPalette, handleOpenRun, handleTabChange],
+  );
 
   if (!connected) {
     return (

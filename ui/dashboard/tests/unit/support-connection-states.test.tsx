@@ -72,7 +72,9 @@ describe('a token the server no longer accepts', () => {
   it('gives denied-token guidance when a connected session expires', async () => {
     storeSession();
     let expired = false;
-    serve({ ...HEALTHY, '/api/doctor': () => (expired ? status(401)() : 'hang') });
+    // The dashboard signs out only when the authenticated probe is refused as well.
+    const refused = () => (expired ? status(401)() : 'hang' as const);
+    serve({ ...HEALTHY, '/api/doctor': refused, '/api/version': refused });
     render(<DashboardApp />);
     await screen.findByText('connected');
 

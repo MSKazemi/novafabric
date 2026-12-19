@@ -81,6 +81,16 @@
   }
 }
 
+/* Text fields carry `focus:outline-none` and only tint their border on focus. Unlayered,
+   so it wins over that utility: a focused field keeps a visible outline, inside its own
+   box so that a clipping container cannot cut it off. */
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
 @layer components {
   /* Compact density: tighten sidebar nav rows */
   [data-density="compact"] nav button {

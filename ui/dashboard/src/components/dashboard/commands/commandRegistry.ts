@@ -1,4 +1,4 @@
-import { splitCommandLine } from '../onboarding/captureCommand';
+import { shellQuote, splitCommandLine } from '../../../lib/shell';
 import { GENERATED_COMMANDS } from './generatedCommands';
 
 export type FieldType = 'text' | 'number' | 'select' | 'toggle';
@@ -23,11 +23,6 @@ export interface CommandDef {
   nativeTabNote?: string;
   /** True for defs derived automatically from the Typer app (vs. hand-curated). */
   generated?: boolean;
-}
-
-/** POSIX-shell quoting: bare when safe, else `'…'` with embedded `'` as `'\\''`. */
-export function shellQuote(value: string): string {
-  return /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 export function buildCommandString(
