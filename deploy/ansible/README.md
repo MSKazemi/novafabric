@@ -5,7 +5,7 @@ itself experimental) on one Linux host. CI runs `ansible-lint` (production profi
 `ansible-playbook --syntax-check` on every change under `deploy/ansible/`. A manual
 CI job ([`ansible-idempotence.yml`](../../docs/ops/ansible-idempotence.md)) installs it
 twice in a systemd container and checks that the second run changes nothing; it has passed on
-test VMs but is manual-only, and there is no Molecule job. Read the tasks before you run them; they are short on purpose.
+test VMs and on GitHub Actions, but is manual-only, and there is no Molecule job. Read the tasks before you run them; they are short on purpose.
 
 This is separate from [`deploy/hpc/ansible/`](../hpc/ansible/install.yml), which
 deploys Slurm prolog/epilog scripts and is unchanged.
