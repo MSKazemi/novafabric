@@ -33,7 +33,13 @@ def build_api_docs_router(path: str) -> APIRouter:
     """A router with the one docs page at *path*, beside its ``openapi.json``."""
     router = APIRouter()
 
-    @router.get(path, response_class=HTMLResponse, include_in_schema=False)
+    @router.get(
+        path,
+        response_class=HTMLResponse,
+        include_in_schema=False,
+        operation_id="dashboard_api_docs_page",
+        responses={200: {"description": "A static page that links to the OpenAPI document."}},
+    )
     async def api_docs_page() -> HTMLResponse:
         """Page without script that links to the OpenAPI document."""
         return HTMLResponse(_PAGE, headers={"Content-Security-Policy": NO_SCRIPT_POLICY})
