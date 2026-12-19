@@ -20,7 +20,7 @@ variables {
   vpc_id               = "vpc-0123456789abcdef0"
   subnet_id            = "subnet-0123456789abcdef0"
   ami_id               = "ami-0123456789abcdef0"
-  novafabric_version   = "0.117.0"
+  novafabric_version   = "0.118.0"
   keep_disk_on_destroy = false
 }
 
