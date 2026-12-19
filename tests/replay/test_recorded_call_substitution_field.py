@@ -408,3 +408,59 @@ def test_the_adapter_capture_mode_is_the_one_the_fidelity_rule_uses() -> None:
     from novafabric.replay import _fidelity
 
     assert rs._ADAPTER_CAPTURE_MODE == _fidelity._ADAPTER_CAPTURE_MODE
+
+
+# --------------------------------------------------------------------- dispatcher not installed
+
+
+def _dispatcher_verdict(tmp_path: Path, *, install_failed: bool) -> Fidelity:
+    """Fidelity of a replay whose launched process was observed (so the field is knowable)."""
+    import yaml as _yaml
+    from _observed_launch import OBSERVED_LAUNCH, root_events
+
+    from novafabric.replay._contract import summarize
+    from novafabric.replay._fidelity import compute_fidelity
+
+    capsule = tmp_path / "capsule"
+    (capsule / "outputs").mkdir(parents=True)
+    (capsule / "outputs" / "stdout.txt").write_bytes(b"hi\n")
+    (capsule / "capsule.yaml").write_text(
+        _yaml.safe_dump({"run_id": "R1", "capture_mode": "cli-wrapper", "exit_code": 0})
+    )
+    events = root_events()
+    if install_failed:
+        events.append({"event": "install_failed", "pid": 1, "error": "ImportError: x"})
+    report = summarize(
+        [],
+        [],
+        events,
+        divergence_policy="fail",
+        substitute_tools=True,
+        launched_program=OBSERVED_LAUNCH,
+    )
+    return compute_fidelity(
+        capsule_dir=capsule,
+        manifest=_yaml.safe_load((capsule / "capsule.yaml").read_text()),
+        model_calls=[],
+        tool_calls=[],
+        events=events,
+        report=report,
+        exit_code=0,
+        run_error=None,
+        stdout=b"hi\n",
+        stderr=b"",
+        replay_capsule=None,
+    )
+
+
+def test_a_dispatcher_that_was_not_installed_writes_no_substitution_value(
+    tmp_path: Path,
+) -> None:
+    """The process was observed, yet nothing was substituted because nothing could be: the
+    run is ``failed`` and the field is absent, never ``false``."""
+    healthy = _dispatcher_verdict(tmp_path / "ok", install_failed=False).as_dict()
+    assert healthy[FIELD] is False  # the same observed launch, nothing served: knowable
+    failed = _dispatcher_verdict(tmp_path / "failed", install_failed=True).as_dict()
+    assert failed["verdict"] == "failed"
+    assert "dispatcher could not be installed" in failed["reason"]
+    assert FIELD not in failed
