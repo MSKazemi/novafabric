@@ -22,8 +22,9 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import yaml
 
@@ -39,6 +40,8 @@ from novafabric.replay._contract import (
 from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
 
 logger = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
 
 #: Extension key on a record the replay capsule holds for a call that was not
 #: served from the capsule.
@@ -204,11 +207,15 @@ def write_mocked_replay_capsule(
     stderr: bytes | None,
     created_at: str,
     finished_at: str,
-) -> bool:
-    """Write the mocked replay's capsule into *result_dir*.
+    finish: Callable[[Path | None], _T],
+) -> _T:
+    """Write the mocked replay's capsule into *result_dir* and return what *finish* does.
 
-    Returns whether the output streams were stored after a successful secret
-    scan (``False``: the fidelity check falls back to the raw digests).
+    *finish* writes the capsule's last file, ``replay_result.yaml``. It runs
+    before the capsule is sealed, so the seal covers that file, and is given the
+    capsule directory, or ``None`` when the output streams were not stored after a
+    successful secret scan (the fidelity check then uses the raw digests). What it
+    raises is raised here.
     """
     from novafabric.capture.capsule import CapsuleWriter
     from novafabric.capture.finalize import finalize_in_process_capsule
@@ -244,10 +251,25 @@ def write_mocked_replay_capsule(
         "tool_call_count": len(served_tools),
         "exit_code": exit_code,
     }
-    finalize_in_process_capsule(result_dir, manifest, run_id=replay_id, writer=writer)
+    finished: list[_T] = []
+    failed: list[Exception] = []
+
+    def _last_file() -> None:
+        try:
+            finished.append(finish(result_dir))
+        except Exception as exc:  # finalization swallows it; the replay must not
+            failed.append(exc)
+            raise
+
+    finalize_in_process_capsule(
+        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file
+    )
+    if failed:
+        raise failed[0]
     scanned = (result_dir / "redaction-proof.json").is_file()
     if not scanned:  # never leave replayed output on disk unscanned
         logger.warning("novafabric: replay capsule secret scan failed; output streams removed")
         for name in ("stdout.txt", "stderr.txt"):
             (result_dir / "outputs" / name).unlink(missing_ok=True)
-    return scanned
+    # Finalization stopped before the last file (the capsule is unsealed).
+    return finished[0] if finished else finish(result_dir if scanned else None)

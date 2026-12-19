@@ -1179,7 +1179,9 @@ nothing records them, so they do not make the verdict `not_compared`, and
 `faithful` does not cover them (see above).
 
 **The replay capsule.** A mocked replay that ran writes a minimal Run Capsule
-into its replay directory, beside `replay_result.yaml`
+into its replay directory, beside `replay_result.yaml` (when NovaSeal is configured it is
+sealed after `replay_result.yaml` is written, so the seal covers that file and nothing is
+written into the capsule afterwards)
 (`replay/_replay_capsule.py`): `capsule.yaml` hard-marked `replay_mode: mocked`
 with `replay_of_run_id`, the replayed exit code and status; `model-calls.jsonl`
 and `tool-calls.jsonl` holding the recorded records the replay served (and those
