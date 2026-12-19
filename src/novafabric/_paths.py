@@ -95,6 +95,27 @@ def nova_home() -> Path:
     return Path(env) if env else Path.home() / ".novafabric"
 
 
+def seal_data_dir() -> Path:
+    """Default ``--data-dir`` of the ``nova seal`` commands, resolved when asked.
+
+    ``$NOVAFABRIC_HOME`` when it is set, else ``$XDG_DATA_HOME/novafabric`` when that is an
+    absolute path, else ``~/.local/share/novafabric``. With neither variable set this is the
+    directory those commands have always used. Resolved at call time, so a process that
+    changes ``HOME`` or either variable is followed.
+    """
+    if os.environ.get("NOVAFABRIC_HOME"):
+        return nova_home()
+    xdg = os.environ.get("XDG_DATA_HOME", "")
+    if xdg and Path(xdg).is_absolute():
+        return Path(xdg) / "novafabric"
+    return Path.home() / ".local" / "share" / "novafabric"
+
+
+def user_config_dir() -> Path:
+    """``~/.config/novafabric``, resolved when asked (server config, stored credentials)."""
+    return Path.home() / ".config" / "novafabric"
+
+
 def keys_dir() -> Path:
     """Local signing-key store: ``$NOVAFABRIC_HOME/keys``."""
     return nova_home() / "keys"

@@ -146,7 +146,7 @@ def check_config(config_path: Path | None) -> tuple[PreflightResult, ServerConfi
             None,
         )
 
-    path = config_path if config_path is not None else server_config._DEFAULT_CONFIG_PATH
+    path = config_path if config_path is not None else server_config.default_config_path()
     if config_path is not None and not config_path.is_file():
         return (
             _result(

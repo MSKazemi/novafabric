@@ -7356,7 +7356,7 @@ Options:
 - `--cert PATH` — X.509 PEM certificate matching `--key`
 - `--target-env TEXT` — target deployment environment (default: `staging`)
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
-- `--data-dir PATH` — root directory for bundle storage (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — root directory for bundle storage (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 
 Exit codes: `0` (proposal created), `1` (validation error, signing error, or no policy found).
 
@@ -7388,7 +7388,7 @@ Options:
 - `--key PATH` — ECDSA P-256 PEM private key (approver key)
 - `--cert PATH` — X.509 PEM certificate matching `--key`
 - `--db PATH` — accepted for compatibility and ignored: this command does not read the policy (`nova seal propose` and `nova seal verify` do).
-- `--data-dir PATH` — bundle storage root (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — bundle storage root (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 - `--ca-bundle PATH` — PEM CA bundle the proposer's certificate must chain to before its
   details are shown (default: `$NOVAFABRIC_PROMOTE_CA_BUNDLE`; see *Promote trust root* below)
 - `--insecure-self-signed` — accept any self-signed proposer certificate (development only)
@@ -7470,7 +7470,7 @@ Options:
 
 - `--offline` — skip any network calls (accepted; fully functional in v0.1 since no Rekor calls are made at verify time)
 - `--db PATH` — promotion-policy SQLite DB (default: the NovaSeal Merkle log file — `NOVAFABRIC_SEAL_DB_PATH`, then `merkle_db` in `novaseal.yaml`, then `$NOVAFABRIC_HOME/novaseal-merkle.db`; see [NovaSeal Configuration Reference](novaseal-configuration.md#31-path-resolution-order)). This is the store the dashboard SealTab reads. **Default changed:** up to v0.106.0 the code defaulted to `~/.local/share/novafabric/merkle.db` although this reference already named the resolved log; pass that path with `--db` to use a policy signed there.
-- `--data-dir PATH` — bundle storage root (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — bundle storage root (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 - `--ca-bundle PATH` — PEM CA bundle every promote signer must chain to (default:
   `$NOVAFABRIC_PROMOTE_CA_BUNDLE`)
 - `--insecure-self-signed` — accept any self-signed signer (development only)
@@ -7516,7 +7516,7 @@ Options:
 - `--duration TEXT` — validity window, e.g. `24h`, `7d` (default: `24h`, maximum `168h`). A window longer than the latest policy's `--bypass-valid-hours` is refused: nothing is stored and the command exits 1. When no policy can be read, the bypass is stored with a warning and `nova seal verify` decides
 - `--target-env TEXT` — target environment (default: `production`)
 - `--notify EMAIL` — address to notify (repeatable). Signed into the bypass as `mailto:<addr>` and passed to the configured channel in the event's `recipients`; NovaFabric itself sends no email, and a warning says so when no channel is configured
-- `--data-dir PATH` — promote-bundle data directory (default: `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
+- `--data-dir PATH` — promote-bundle data directory (default: `$NOVAFABRIC_HOME` when set, else `$XDG_DATA_HOME/novafabric` when set, else `~/.local/share/novafabric`; bundles live under `<data-dir>/promote/<capsule-id>/…`)
 - `--db PATH` — promotion-policy SQLite DB, read only for the `--duration` limit above (default: as for `nova seal verify`)
 
 The bypass is recorded in the NovaSeal bypass log. The dashboard **SealTab** shows all active and expired bypasses with approver identity.

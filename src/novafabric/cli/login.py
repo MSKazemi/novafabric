@@ -36,8 +36,18 @@ import typer
 
 from novafabric._safe_path import write_private_file
 
-_CRED_DIR = Path.home() / ".config" / "novafabric"
-_CRED_FILE = _CRED_DIR / "credentials.json"
+#: A test or caller sets either to move the credentials; ``None`` means "ask when needed".
+_CRED_DIR: Path | None = None
+_CRED_FILE: Path | None = None
+
+
+def _cred_file() -> Path:
+    """The stored-credentials file, resolved when asked (``~/.config/novafabric``)."""
+    if _CRED_FILE is not None:
+        return _CRED_FILE
+    from novafabric._paths import user_config_dir
+
+    return (_CRED_DIR if _CRED_DIR is not None else user_config_dir()) / "credentials.json"
 
 _DEVICE_CODE_PATH = "/v0/auth/device/code"
 
@@ -67,21 +77,21 @@ def _load_credentials() -> dict[str, object]:
             UTF-8, not JSON, or not a JSON object. It is never read as "no
             credentials": the file may still hold tokens.
     """
-    if not _CRED_FILE.exists():
+    if not _cred_file().exists():
         return {}
     try:
-        data = json.loads(_CRED_FILE.read_text(encoding="utf-8"))
+        data = json.loads(_cred_file().read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:  # ValueError: JSONDecodeError, UnicodeDecodeError
-        raise CredentialsUnreadableError(f"{_CRED_FILE}: {exc}") from exc
+        raise CredentialsUnreadableError(f"{_cred_file()}: {exc}") from exc
     if not isinstance(data, dict):
-        raise CredentialsUnreadableError(f"{_CRED_FILE}: not a JSON object")
+        raise CredentialsUnreadableError(f"{_cred_file()}: not a JSON object")
     return data
 
 
 def _save_credentials(creds: dict[str, object]) -> None:
     # Owner-only from the first byte, durable, never written through a link
     # (write_text then chmod left the tokens at the umask mode meanwhile).
-    write_private_file(_CRED_FILE, json.dumps(creds, indent=2).encode("utf-8"))
+    write_private_file(_cred_file(), json.dumps(creds, indent=2).encode("utf-8"))
 
 
 def get_token(server_url: str) -> str | None:
@@ -289,7 +299,7 @@ def login_cmd(
     _save_credentials(creds)
 
     typer.echo(f"Logged in to {server_url} as {poll_data.get('subject', 'unknown')}.")
-    typer.echo(f"Credentials stored in {_CRED_FILE}")
+    typer.echo(f"Credentials stored in {_cred_file()}")
     typer.echo(
         "warning: this is a demo device-grant token, not accepted by the server's API "
         f"verifier (requests with it get 401). {_REAL_AUTH_HINT}",
@@ -334,7 +344,7 @@ def logout_cmd(
             )
             raise typer.Exit(code=1) from None
         _save_credentials({})
-        typer.echo(f"Cleared an unreadable credentials file: {_CRED_FILE}")
+        typer.echo(f"Cleared an unreadable credentials file: {_cred_file()}")
         typer.echo("Logged out of all servers.")
         return
     if not creds:

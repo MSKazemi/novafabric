@@ -30,10 +30,15 @@ from novafabric.support_bundle._redact import (
 )
 from novafabric.support_bundle._scrub import LocalIdentity, scrub_value
 
-#: Default server config location (ADR-0029; mirrors
-#: ``novafabric.server.config._DEFAULT_CONFIG_PATH`` without importing the
-#: server stack, which requires the ``server`` extra).
-DEFAULT_SERVER_CONFIG_PATH = Path.home() / ".config" / "novafabric" / "server.yaml"
+
+def default_server_config_path() -> Path:
+    """Default server config location (ADR-0029), resolved when asked.
+
+    Mirrors ``novafabric.server.config.default_config_path`` without importing the
+    server stack, which requires the ``server`` extra.
+    """
+    return Path.home() / ".config" / "novafabric" / "server.yaml"
+
 
 #: Env-var name prefixes included (names only, never values) in ``env.txt``.
 _ENV_NAME_PREFIXES = ("NOVAFABRIC_", "NOVA_")
@@ -327,7 +332,7 @@ def collect_redacted_config(
     parsed values, before dumping, because the YAML dumper may fold a long path
     across lines where a text-level rewrite would miss it.
     """
-    path = config_path or DEFAULT_SERVER_CONFIG_PATH
+    path = config_path or default_server_config_path()
     try:
         if not stat_module.S_ISREG(path.stat().st_mode):
             return None
