@@ -9,12 +9,18 @@
  *   treemap   — cluster sizes at a glance (area ∝ agent count)
  *   table     — sortable / searchable exact list
  *   tv5       — experimental 3D view (Three.js); kept, not default
+ *
+ * Without WebGL the cluster, call-graph and 3D views cannot be drawn: the page then
+ * opens on the table with a plain notice, and those three views say why they are off.
+ * A server started without `--topology` answers HTTP 404 for the topology routes: the
+ * page then says topology is not enabled and gives the command that enables it.
  */
 
 import { useEffect, useRef, useState } from "react";
 import { TDPClient } from "./tdp/client.js";
 import { GraphologyModel } from "./graph/model.js";
 import { SigmaRenderer } from "./renderer/renderer.js";
+import { NO_WEBGL_NOTICE, NO_WEBGL_TITLE, webglAvailable } from "./renderer/webgl.js";
 import { TV5Panel } from "./components/topology/TV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
 import { TableView } from "./components/topology/TableView.js";
@@ -46,13 +52,33 @@ const VIEW_MODES: Array<{ id: ViewMode; label: string }> = [
 // A graph mode renders into the shared Sigma container.
 const GRAPH_MODES: ViewMode[] = ["cluster", "callgraph"];
 
+// The views that draw with WebGL.
+const WEBGL_MODES: ViewMode[] = ["cluster", "callgraph", "tv5"];
+
+/** Shown when the topology routes answer 404: the server runs without --topology. */
+export const TOPOLOGY_NOT_ENABLED =
+  "Live topology is not enabled on this server: it answers HTTP 404 for the topology routes, " +
+  "which nova serve mounts only when started with --topology.";
+export const TOPOLOGY_ENABLE_COMMAND = "nova serve --experimental --topology";
+
+/** A failed request that carries its HTTP status. */
+class HttpError extends Error {
+  constructor(public readonly status: number) {
+    super(`HTTP ${status}`);
+    this.name = "HttpError";
+  }
+}
+
 export default function App(): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null);
   const rendererRef = useRef<SigmaRenderer | null>(null);
   const clientRef = useRef<TDPClient | null>(null);
   const [metrics, setMetrics] = useState<MetricSummaryEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [mode, setMode] = useState<ViewMode>("cluster");
+  const [notEnabled, setNotEnabled] = useState(false);
+  // Asked once: without a WebGL context the graph renderer cannot start.
+  const [graphOff, setGraphOff] = useState(() => !webglAvailable());
+  const [mode, setMode] = useState<ViewMode>(() => (graphOff ? "table" : "cluster"));
   // The URL hand-off (stripped from the address bar), this tab's sessionStorage copy,
   // or the dashboard's same-origin connection (#278). Read once: after a 401 the
   // module stops offering the token, and the refusal message must stay on screen.
@@ -86,8 +112,18 @@ export default function App(): React.ReactElement {
     model.setFA2Worker(worker);
 
     let renderer: SigmaRenderer | null = null;
-    if (containerRef.current) {
-      renderer = new SigmaRenderer(containerRef.current, model);
+    if (containerRef.current && !graphOff) {
+      try {
+        renderer = new SigmaRenderer(containerRef.current, model);
+      } catch {
+        // A context the probe got but the renderer cannot use (e.g. a blocklisted
+        // driver): the same fallback as no WebGL at all, never a blank page.
+        renderer = null;
+        setGraphOff(true);
+        setMode((m) => (WEBGL_MODES.includes(m) ? "table" : m));
+      }
+    }
+    if (renderer) {
       rendererRef.current = renderer;
       renderer.setNodeClickHandler((clusterId) => {
         if (clusterId !== null) {
@@ -111,7 +147,7 @@ export default function App(): React.ReactElement {
       headers: { Accept: "application/vnd.apache.arrow.stream" },
     })
       .then((r) => {
-        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        if (!r.ok) throw new HttpError(r.status);
         return r.arrayBuffer();
       })
       .then((buf) => {
@@ -127,7 +163,14 @@ export default function App(): React.ReactElement {
         rendererRef.current?.fit();
       })
       .catch((e: unknown) => {
-        if (!rejected) setError(String(e));
+        if (rejected) return;
+        if (e instanceof HttpError && e.status === 404) {
+          // The routes are not mounted: stop the streams, which would only fail too.
+          client.disconnect();
+          setNotEnabled(true);
+          return;
+        }
+        setError(String(e));
       });
 
     // WebSocket and EventSource cannot set a header: each connection asks for a ticket.
@@ -144,6 +187,8 @@ export default function App(): React.ReactElement {
       rendererRef.current = null;
       clientRef.current = null;
     };
+  // graphOff is read at mount only: a renderer that fails to start sets it, and that
+  // must not tear down and restart the streams.
   }, [token]);
 
   // Swap layout when moving between the two graph modes.
@@ -162,6 +207,19 @@ export default function App(): React.ReactElement {
     clientRef.current?.sendExpandRequest(clusterId);
     setMode("cluster");
   };
+
+  if (notEnabled) {
+    return (
+      <div role="note" style={{ padding: 24, fontFamily: "monospace", color: "#374151", lineHeight: 1.6 }}>
+        <strong>{TOPOLOGY_NOT_ENABLED}</strong>
+        <p style={{ margin: "12px 0 4px" }}>To enable it, restart the server on its host with:</p>
+        <code>{TOPOLOGY_ENABLE_COMMAND}</code>
+        <p style={{ margin: "12px 0 0" }}>
+          Then reopen this view from the dashboard&apos;s Topology button.
+        </p>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -183,7 +241,7 @@ export default function App(): React.ReactElement {
     borderRadius: 4,
   });
 
-  const isGraph = GRAPH_MODES.includes(mode);
+  const isGraph = GRAPH_MODES.includes(mode) && !graphOff;
 
   return (
     <div style={{ width: "100vw", height: "100vh", display: "flex", flexDirection: "column" }}>
@@ -207,13 +265,39 @@ export default function App(): React.ReactElement {
           </>
         )}
         <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
-          {VIEW_MODES.map((m) => (
-            <button key={m.id} style={tabBtnStyle(m.id)} onClick={() => setMode(m.id)}>
-              {m.label}
-            </button>
-          ))}
+          {VIEW_MODES.map((m) => {
+            const off = graphOff && WEBGL_MODES.includes(m.id);
+            return (
+              <button
+                key={m.id}
+                style={{ ...tabBtnStyle(m.id), ...(off ? { opacity: 0.5, cursor: "not-allowed" } : {}) }}
+                onClick={() => setMode(m.id)}
+                disabled={off}
+                title={off ? NO_WEBGL_TITLE : undefined}
+                aria-pressed={mode === m.id}
+              >
+                {m.label}
+              </button>
+            );
+          })}
         </div>
       </div>
+
+      {graphOff && (
+        <div
+          role="status"
+          style={{
+            padding: "6px 12px",
+            background: "#fffbeb",
+            borderBottom: "1px solid #e5e7eb",
+            color: "#374151",
+            fontSize: 12,
+            fontFamily: "monospace",
+          }}
+        >
+          {NO_WEBGL_NOTICE}
+        </div>
+      )}
 
       {/* Main view area */}
       <div style={{ flex: 1, position: "relative", minHeight: 0 }}>
@@ -252,7 +336,7 @@ export default function App(): React.ReactElement {
         {mode === "table" && (
           <TableView token={token} onSelectCluster={handleSelectCluster} />
         )}
-        {mode === "tv5" && (
+        {mode === "tv5" && !graphOff && (
           <div style={{ position: "absolute", inset: 0, background: "#111827" }}>
             <TV5Panel token={token} />
           </div>
