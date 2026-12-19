@@ -42,6 +42,11 @@ export class SigmaRenderer {
       settings: {
         renderEdgeLabels: false,
         labelRenderedSizeThreshold: LABEL_SIZE_THRESHOLD,
+        // sigma 4 defaults to "positions": a node `size` is then in graph units and is
+        // scaled by the pixels per unit, so a graph of one node (a degenerate bounding
+        // box) draws it as large as the canvas. Our sizes (and fit(), and the label
+        // threshold) are screen pixels, as they were in sigma 3.
+        itemSizesReference: "screen",
       },
       styles: {
         nodes: {

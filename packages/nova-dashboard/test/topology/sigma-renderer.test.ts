@@ -86,6 +86,14 @@ describe("SigmaRenderer on the sigma 4 API", () => {
     expect(sigma.options).not.toHaveProperty("labelRenderedSizeThreshold");
   });
 
+  it("sizes nodes in screen pixels: sigma 4 defaults to graph units, which draws a lone node as large as the canvas", () => {
+    const { sigma } = build();
+    // Found in a real browser (jsdom and this fake cannot draw): with sigma 4's default
+    // `itemSizesReference: "positions"` the one-cluster graph's node covered ~99% of the
+    // canvas. Node sizes here (16 px and so on), fit() and the label threshold are pixels.
+    expect(sigma.options.settings.itemSizesReference).toBe("screen");
+  });
+
   it("does not register per-type node programs (removed in sigma 4)", () => {
     const { sigma } = build();
     expect(sigma.options).not.toHaveProperty("nodeProgramClasses");
