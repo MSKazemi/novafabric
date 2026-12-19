@@ -978,8 +978,8 @@ capsule_store:
 ```
 
 Env overrides: `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND`, `_BUCKET`, `_PREFIX`,
-`_ENDPOINT_URL` and `_ALLOW_INSECURE_ENDPOINT`. `NOVA_S3_*` variables never
-select this store. Credentials come from the usual AWS environment variables,
+`_ENDPOINT_URL` and `NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT`
+(it allows plain http beyond loopback). `NOVA_S3_*` variables never select this store. Credentials come from the usual AWS environment variables,
 files or instance role, never from the config file. The server needs to list,
 read and write objects under the prefix.
 

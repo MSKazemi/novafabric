@@ -146,8 +146,8 @@ been used with it) and the password Secret:
 
 ```bash
 kubectl create namespace nova
-kubectl create secret generic nova-db -n nova --from-literal=password='<db password>'
-helm install nova deploy/helm/novafabric -n nova \
+kubectl create secret generic nova-db --namespace=nova --from-literal=password='<db password>'
+helm install nova deploy/helm/novafabric --namespace=nova \
   -f deploy/helm/novafabric/values-production.yaml \
   -f deploy/helm/novafabric/values-gke.yaml \
   --set externalDatabase.host=<postgres host> \
@@ -174,7 +174,7 @@ A run on a real cluster creates billed resources and needs the
 first. Cleanup after a throwaway test with no evidence to keep:
 
 ```bash
-helm uninstall nova -n nova                          # the data PVC is kept
+helm uninstall --namespace=nova nova                 # the data PVC is kept
 kubectl delete pvc nova-novafabric-data -n nova      # deletes the disk and its capsules
 gcloud compute disks list --project <project> --filter="name~^pvc-"
 ```
