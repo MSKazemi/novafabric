@@ -529,11 +529,21 @@ def test_responses_output_items_fed_back_are_not_a_change(
     assert "msg_provider" not in ids  # replay made up other item ids
 
 
-def test_thinking_blocks_passed_back_are_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize(
+    ("opted_in", "kinds"),
+    [(False, ["text", "tool_use"]),
+     (True, ["thinking", "redacted_thinking", "text", "tool_use"])],
+)
+def test_thinking_blocks_passed_back_are_not_a_change(  # type: ignore[no-untyped-def]
+    capture, monkeypatch: pytest.MonkeyPatch, opted_in: bool, kinds: list[str],
+) -> None:
+    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
+    if opted_in:
+        monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
     run = capture("anthropic_thinking")
     result, report = run.replay()
     _assert_unchanged(result, report, calls=2)
-    assert run.seen() == [["thinking", "redacted_thinking", "text", "tool_use"]]
+    assert run.seen() == [kinds]
 
 
 def test_an_ollama_reply_passed_back_is_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]

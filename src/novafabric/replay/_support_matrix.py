@@ -243,8 +243,9 @@ ROWS: tuple[SurfaceRow, ...] = (
         replay="served",
         replay_note=(
             "raw stream events; a plain text stream is compared byte for byte, a citation, "
-            "a withheld block or a block that arrived in more pieces than replay serves is "
-            "reported as not compared"
+            "a block the capsule does not hold (by default every `thinking` and "
+            "`redacted_thinking` block), a withheld block or a block that arrived in more "
+            "pieces than replay serves is reported as not compared"
         ),
         streaming="served",
         asynchronous="not tested against the real SDK (stand-in only; see the row above)",
@@ -260,13 +261,16 @@ ROWS: tuple[SurfaceRow, ...] = (
             "(for example `thinking`)"
         ),
         capture=(
-            "the block is kept as delivered, under "
-            '`extensions["io.novafabric.content_blocks"]` (experimental), and redacted and '
-            "withheld like other response text"
+            "by default only the type and count of such a block are kept, in "
+            '`extensions["io.novafabric.content_blocks_not_recorded"]`; with '
+            "`NOVAFABRIC_CAPTURE_REPLY_BLOCKS=1` the block is stored as delivered, under "
+            '`extensions["io.novafabric.content_blocks"]`, redacted and withheld like other '
+            "response text (experimental)"
         ),
         replay="served",
         replay_note=(
-            "a block is served only while it is what was delivered: one that redaction or "
+            "by default without those blocks, with a warning that the reply is incomplete. "
+            "A stored block is served only while it is what was delivered: one that redaction or "
             "masking rewrote, or that a redaction rule matches, is left out with a warning "
             "that says why. Long signatures and `redacted_thinking` data often match a "
             "rule by chance, and such a block is left out. A block between two text blocks "
@@ -276,6 +280,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         asynchronous="served",
         status="experimental (tested against a stand-in `anthropic` package)",
         evidence=(
+            "tests/capture/test_content_blocks_not_recorded.py::"
+            "test_blocks_that_are_not_kept_are_counted_by_type_without_their_content",
             "tests/capture/test_reply_blocks.py::test_every_block_is_served_back_in_its_place",
             "tests/capture/test_reply_blocks.py::"
             "test_a_streamed_reply_is_served_back_with_its_blocks",

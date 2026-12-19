@@ -35,14 +35,19 @@ pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity
 
 
 @pytest.mark.parametrize(
-    ("extra", "verdict"),
-    [("none", "faithful"), ("thinking", "faithful"),
-     ("redacted_thinking", "faithful"), ("citation", "not_compared")],
+    ("opted_in", "extra", "verdict"),
+    [(False, "none", "faithful"), (False, "thinking", "not_compared"),
+     (False, "redacted_thinking", "not_compared"), (False, "citation", "not_compared"),
+     (True, "thinking", "faithful"), (True, "redacted_thinking", "faithful"),
+     (True, "citation", "not_compared")],
 )
 def test_the_verdict_says_whether_each_block_was_served_as_it_arrived(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server,
-    extra: str, verdict: str,
+    opted_in: bool, extra: str, verdict: str,
 ) -> None:
+    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
+    if opted_in:
+        monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
     env["agent"].write_text(MESSAGES_AGENT)
     server.events = _messages_events(extra)
     capsule = _capture(env, monkeypatch, "messages")
@@ -51,5 +56,5 @@ def test_the_verdict_says_whether_each_block_was_served_as_it_arrived(
     fidelity, check = _replay(env, capsule)
 
     assert server.hits == 1, "the replay reached the server"
-    assert check["equal"] is (None if extra == "citation" else True), check
+    assert check["equal"] is (True if verdict == "faithful" else None), check
     assert fidelity["verdict"] == verdict, fidelity

@@ -292,7 +292,16 @@ def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
     assert outcome.replayed == outcome.captured
 
 
+@_limitation(699, "only the type and count of such a block are kept")
 def test_an_anthropic_thinking_block_is_served_back(tmp_path, monkeypatch) -> None:
+    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
+    outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
+    assert outcome.replayed == outcome.captured
+
+
+def test_an_anthropic_thinking_block_is_served_back_when_opted_in(tmp_path, monkeypatch) -> None:
+    """The limitation above is the default; this is the opt-in that removes it."""
+    monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
     outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
     assert outcome.replayed == outcome.captured
 
@@ -313,7 +322,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         for mark in getattr(case, "pytestmark", [])
         if mark.name == "xfail"
     ]
-    assert len(quoted) == 3
+    assert len(quoted) == 4
     reasons = [
         mark.kwargs["reason"]
         for name, case in list(globals().items())
@@ -322,7 +331,7 @@ def test_every_limitation_quotes_a_sentence_the_docs_still_hold() -> None:
         if mark.name == "xfail"
     ]
     assert sorted(re.findall(r"see #(\d+) ", " ".join(reasons))) == [
-        "695", "696", "698"
+        "695", "696", "698", "699"
     ]
     missing = [says for says in quoted if not re.search(re.escape(says), page)]
     assert missing == []

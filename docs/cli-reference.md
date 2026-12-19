@@ -1749,7 +1749,8 @@ check; stderr does not count). A zero count of live calls is never enough by its
 **A streamed call's content and tool-call argument strings are compared, piece by
 piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses API and
 Anthropic Messages): a difference makes the verdict `diverged`. A chunk or block that
-replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
+replay does not serve as it arrived (Anthropic citation blocks, `thinking` blocks unless
+`NOVAFABRIC_CAPTURE_REPLY_BLOCKS=1` was set at capture,
 an extra delta field) makes it `not_compared`. Not checked: the values of other fields
 of a chunk (ids, timestamps, usage counts). Ollama and Bedrock streams are compared as
 bytes, apart from the random padding field of Bedrock events: one replay cannot rebuild is
@@ -10680,6 +10681,7 @@ failed).
 | `NOVAFABRIC_COMMUNITY_HINT` | `1` | Set to `0` to hide the one-line pointer to GitHub Discussions that `nova capture` prints after the first capsule in a directory, and that `nova --version` prints to stderr. Shown only on an interactive terminal; it is plain text, never a network call. |
 | `NOVAFABRIC_ENVIRONMENT` | — | Deployment-environment tag recorded on captured capsules as `deployment_environment` with `environment_source: env-var` (ADR-0126). Overridden by `nova capture --environment`; overrides the SDK `deployment_environment=` argument. Distinct from the `env.lock` technical environment. |
 | `NOVAFABRIC_CAPTURE_WIRE_RESPONSES` | on | `off` (also `0`, `false`, `no`) stores no response bodies for generic wire calls — registry model hosts reached through `httpx`/`httpx2` or `requests` outside an SDK call (ADR-0324, **experimental**). By default those bodies are stored at every capture level, like OpenAI responses. With it off the records say why (`io.novafabric.response_not_recorded`) and a strict `nova replay` refuses them (`ModelSurfaceNotServable`). Read at call time. |
+| `NOVAFABRIC_CAPTURE_REPLY_BLOCKS` | off | `1` (no other value) stores the content of Anthropic reply blocks other than `text` and `tool_use`, including the model's `thinking` text, signatures and `redacted_thinking` data, so mocked replay can serve them back (**experimental**). By default only their type and count are stored. Redaction and content policies still apply. It governs replies only: a block your code sends back in a later request is recorded with that request, with or without this setting. Read at call time. |
 | `NOVAFABRIC_CAPTURE_STRICT` | off | Truthy (`1`/`true`/`yes`/`on`) makes a capture that would overlap another in the same process raise `ConcurrentCaptureRefused` instead of degrading to a scoped, contended capsule (ADR-0224 OQ-2; **works today**, opt-in). Equivalent to `install_all(..., strict=True)`. See [multi-agent capture](tutorials/multi-agent-capture.md#several-captures-in-one-process-scope-and-strict-mode). |
 | `NOVAFABRIC_VARIANT` | — | ADR-0116 (**experimental**, record-only): id of the externally assigned A/B variant (arm), recorded verbatim as `variant.variant_id`. Must be set together with `NOVAFABRIC_VARIANT_EXPERIMENT` and `NOVAFABRIC_VARIANT_SOURCE` (an incomplete set warns and is ignored). Overridden by the `nova capture --experiment/--variant/--variant-source` flags; overrides the SDK `variant=` argument. |
 | `NOVAFABRIC_VARIANT_EXPERIMENT` | — | ADR-0116: experiment id recorded verbatim as `variant.experiment_id`. |

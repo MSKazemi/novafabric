@@ -1,4 +1,5 @@
-"""Reply blocks other than ``text`` / ``tool_use`` are kept and served back by replay.
+"""With ``NOVAFABRIC_CAPTURE_REPLY_BLOCKS=1``, reply blocks other than ``text`` / ``tool_use``
+are kept and served back by replay. The default is in ``test_content_blocks_not_recorded.py``.
 
 Seen live on 2026-12-10: a Claude reply of ``thinking``, ``text``, ``tool_use`` was stored as
 text and tool call only. A kept block goes through the capsule's redaction like any other
@@ -63,6 +64,11 @@ def make_writer(tmp_path: Path, **kwargs: Any) -> CapsuleWriter:
     w = CapsuleWriter(run_id=RUN_ID, base_dir=tmp_path, **kwargs)
     w.open()
     return w
+
+
+@pytest.fixture(autouse=True)
+def opted_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
 
 
 @pytest.fixture
