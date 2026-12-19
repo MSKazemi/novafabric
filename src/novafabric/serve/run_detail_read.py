@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import sys
+from codecs import getincrementaldecoder
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -32,6 +33,8 @@ from novafabric.serve.diff_limits import PAGED_READ_FACTOR
 _log = logging.getLogger(__name__)
 _OPERATION = "the dashboard"
 _CHUNK = 1 << 20
+#: A line is decoded in pieces of this size (see ``_decode``).
+_DECODE_PIECE = 1 << 16
 _MODEL_CALLS = "model-calls.jsonl"
 _TOOL_CALLS = "tool-calls.jsonl"
 #: Each record file and the list of the run detail it fills.
@@ -67,10 +70,32 @@ def _record_file(capsule_dir: Path, name: str) -> Iterator[BinaryIO | None]:
         yield handle
 
 
+def _decode(line: bytes) -> str:
+    """*line* as text, with at most the text and its pieces held at once.
+
+    ``bytes.decode`` sizes its buffer for the worst case, four characters a byte, then
+    shrinks it: a 4 MB line of emoji peaked at 16 MB above the 4 MB of text. Decoding in
+    pieces and joining them holds the pieces and the text, twice the text.
+
+    Raises:
+        UnicodeDecodeError: *line* is not UTF-8, as ``bytes.decode`` does.
+    """
+    if len(line) <= _DECODE_PIECE:
+        return line.decode("utf-8")
+    decoder = getincrementaldecoder("utf-8")()
+    view = memoryview(line)
+    pieces = [
+        decoder.decode(view[at : at + _DECODE_PIECE])
+        for at in range(0, len(line), _DECODE_PIECE)
+    ]
+    pieces.append(decoder.decode(b"", final=True))
+    return "".join(pieces)
+
+
 def _parse(line: bytes) -> dict[str, Any] | None:
     """The record on *line*; ``None`` when it is not a JSON object."""
     try:
-        record = json.loads(line.decode("utf-8"))
+        record = json.loads(_decode(line))
     except (ValueError, RecursionError):
         return None
     return record if isinstance(record, dict) else None
@@ -157,13 +182,17 @@ class RunRead:
                     if len(line) > most:
                         raise ComparisonTooLargeError("bytes", most)
                     if line.strip():
-                        yield line
+                        held = [line]
+                        del line
+                        yield held.pop()  # the reader is then the line's only holder
                 elif size > most:
                     raise ComparisonTooLargeError("bytes", most)
         line = b"".join(parts)
         parts = []
         if line.strip():
-            yield line
+            held = [line]
+            del line
+            yield held.pop()
 
     def _keep(self, line: bytes) -> dict[str, Any] | None:
         """Parse a line whose record goes into the response."""
@@ -224,16 +253,7 @@ class RunRead:
             if handle is not None:
                 first = os.fstat(handle.fileno())
                 end = _end_digest(handle, first.st_size)
-                for number, line in enumerate(self._lines(handle, upto=first.st_size)):
-                    # Bounds what is held of every record, so of the file not the page.
-                    self._budget.take_records(1)
-                    self._budget.check_dropped_line(line)
-                    record = _parse(line)
-                    if record is None:
-                        skipped += 1
-                        continue
-                    lines_of.append(number)
-                    slim.append(role_projection(record))
+                skipped = self._first_read(handle, first.st_size, lines_of, slim)
                 wanted: dict[int, list[dict[str, Any]]] = {}
                 for number, role in zip(lines_of, classify_model_calls(slim), strict=True):
                     which = 0 if role.counts else 1
@@ -247,6 +267,31 @@ class RunRead:
         self.totals["model_calls"], self.totals["transport_model_calls"] = totals
         _log_skipped(capsule_dir, _MODEL_CALLS, skipped)
         return logical, transport, skipped
+
+    def _first_read(
+        self, handle: BinaryIO, size: int, lines_of: list[int], slim: list[dict[str, Any]]
+    ) -> int:
+        """Fill *lines_of* and *slim* from the first *size* bytes; the lines skipped.
+
+        A method of its own so that no line or record is still held when the second
+        read starts: the last of each would otherwise stay a record's size above it.
+        """
+        skipped = 0
+        number = -1
+        # Not ``enumerate``: it keeps the last item it gave until it gives the next.
+        for line in self._lines(handle, upto=size):
+            number += 1
+            # Bounds what is held of every record, so of the file not the page.
+            self._budget.take_records(1)
+            self._budget.check_dropped_line(line)
+            record = _parse(line)
+            del line  # not held while the projection is built
+            if record is None:
+                skipped += 1
+                continue
+            lines_of.append(number)
+            slim.append(role_projection(record))
+        return skipped
 
     def _second_read(
         self, handle: BinaryIO, wanted: dict[int, list[dict[str, Any]]], size: int
