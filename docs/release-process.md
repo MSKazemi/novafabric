@@ -470,9 +470,9 @@ passes only when each of these checks has evidence on the tagged commit:
 | `ci` | `ci.yml` | every push |
 | `pip-audit` | `pip-audit.yml` | every push |
 | `license-policy` | `license-policy.yml` | every push |
-| `collector-ci` | `collector-ci.yml` | only when its paths change |
-| `npm-audit` | `npm-audit.yml` | only when its paths change |
-| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | only when its paths change |
+| `collector-ci` | `collector-ci.yml` | a push that changes its paths, `pyproject.toml` or `docs/releases/` |
+| `npm-audit` | `npm-audit.yml` | a push that changes its paths, `pyproject.toml` or `docs/releases/` |
+| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | a push that changes its paths, `pyproject.toml` or `docs/releases/` |
 | `golden-capsule` | the `golden-capsule` job of `ci.yml` | every push |
 | `oci-candidate-scan` | `release-image.yml` on `main` (scan-only) | a push that changes `pyproject.toml` or `docs/releases/` |
 | `helm-candidate-smoke` | `helm-kind.yml` | a push that changes `pyproject.toml` or `docs/releases/`; also nightly |
@@ -531,12 +531,9 @@ git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yam
 git commit -m "chore: release vx.y.z"
 git push origin main                  # the commit only, no tag yet
 
-# while that commit is still the head of main:
-gh workflow run collector-ci.yml --ref main
-gh workflow run npm-audit.yml --ref main
-gh workflow run metadata_store_security_gate.yml --ref main
-# The push of the release commit starts helm-kind.yml and a scan-only release-image.yml
-# by itself. Only if one is missing or older than 24 hours: gh workflow run <file> --ref main
+# The push of the release commit starts every check in the table above by itself, the
+# path-filtered ones too (release-image.yml scan-only). Only if one is missing or older than
+# 24 hours, while that commit is still the head of main: gh workflow run <file> --ref main
 
 # when every run is green, ask the gate's question before there is a tag:
 GITHUB_TOKEN=$(gh auth token) python3 scripts/require_green_ci.py \
@@ -547,7 +544,7 @@ git push origin vx.y.z                # within 24 hours of the oldest run
 ```
 
 Do not push the commit and the tag together: the runs on `main` would not be there before the tag.
-A manual run takes the head of `main`, so hold other merges until the runs have started. The
+A manual run takes the head of `main`, so hold other merges if you have to start one. The
 `--pre-tag` command prints one line per check, with the command for each missing one, and exits `0`
 only when the gate would accept the commit (`1` when it would not, `2` when it cannot tell).
 
