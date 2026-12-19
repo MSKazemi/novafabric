@@ -174,26 +174,54 @@ The match is deliberately **not** a bare `huggingface.co`: the Hub itself (metad
 files) lives there and is not a model call. `match_kind` is an optional registry field; every existing
 entry stays a substring match.
 
-The identity fields are parsed from the **request only**. Since ADR-0324 the wire hook also stores the
-response body (`io.novafabric.wire.response`, copied as your code reads it, never read ahead), but no
-Hugging Face decoder parses its identity fields. A Hugging Face model-call record therefore carries an
+The identity block is built from the **request**, and from the **reply** where the reply names a model.
+Since ADR-0324 the wire hook also stores the response body (`io.novafabric.wire.response`, copied as your
+code reads it, never read ahead). A Hugging Face model-call record carries an
 `io.novafabric.model_identity` block that says exactly what is and is not known:
 
 | Field | Value | Meaning |
 |---|---|---|
 | `requested_model` | the `model` you sent, minus a routing selector (router only) | observed |
 | `requested_selector` / `selector_kind` | `fastest`, `cheapest`, `preferred` (a policy) or a known provider name (an explicit provider); any other `:tag` such as `:latest` stays part of the model; none for a dedicated endpoint | what you *asked for* — not what happened |
-| `reported_model` | `null` | **not parsed** into this block — see `gen_ai.response.model` below |
-| `served_provider` | `null` | **not parsed** — the router selects a provider server-side, and nothing decodes it from the response |
-| `identity_source` | `request_only` | |
+| `reported_model` | the `model` the reply names | **observed in the reply** (**experimental**): read from a successful OpenAI Chat Completions reply or its streamed chunks, bounded to 256 characters; `null` when the reply is an error, names no model, or has a shape the decoder does not know — it is never copied from the request |
+| `served_provider` | `null` | **not parsed** — the router selects a provider server-side, and no response field names it; the selector you sent and the route it took are what you *asked for*, not who answered |
+| `identity_source` | `request_and_reply` or `request_only` | `request_and_reply` once a reply has named a model, `request_only` otherwise |
 
-The block is built from the request only. Outside it, `gen_ai.response.model`, token counts and the finish reason are read from the recorded response when it has the
-OpenAI Chat Completions shape (**experimental**); otherwise `gen_ai.response.model` mirrors the request, and counts stay 0 / absent. A Hub commit is a repository revision, not proof of
-which weights a provider served.
+`gen_ai.response.model`, token counts and the finish reason are read from the same recorded response, in
+the same shape (**experimental**); when the reply names no model, `gen_ai.response.model` mirrors the
+request and counts stay 0 / absent. The router can answer with a model other than the one you named, which
+is why `reported_model` and `requested_model` are separate fields. A Hub commit is a repository revision,
+not proof of which weights a provider served.
 
 Limits: every classified route, including embeddings, is labelled `operation: chat`; the
 Responses API (beta) has no route-specific handling. Replay serves these records from the recorded
-bytes (generic wire, ADR-0324, **experimental**).
+bytes (generic wire, ADR-0324, **experimental**), and a replay records the same identity block, with the
+reported model read from the served bytes.
+
+**A mocked replay does not ask the Hub which provider serves your model** (**experimental**). A client
+given an explicit provider (`provider="hf-inference"`, and `"together"` on some `huggingface_hub`
+versions; seen with 1.8.0, 2.1.0 and 2.5.0) first sends an anonymous
+`GET https://huggingface.co/api/models/<id>`. Capture does not record it, so a capsule has no answer for
+it. For a client that sends through `httpx` or `httpx2`, a default `nova replay` therefore refuses it
+before any connection is opened: the workload sees an error, and the replay ends `failure` with a `hub_lookup_unserved`
+divergence, followed by `model_calls_unconsumed` for the recorded call the workload never got to make.
+With `--permissive` the lookup runs live and is reported as a divergence. A call made without
+an explicit provider (the router's default) makes no such lookup and replays faithfully. Serving the
+lookup from the capsule is not built. Tested against the real client with `huggingface_hub` installed
+(not a NovaFabric dependency); the tests skip without it.
+
+**The client's background registry fetch is answered locally, not sent** (**experimental**). `huggingface_hub`
+2.x clients also fetch, at most once a day and anonymously, a registry of AI-agent harnesses
+(`GET /api/agent-harnesses`; seen with 2.1.0 and 2.5.0, not with 1.8.0). The client treats it as optional
+and swallows any error, `HF_HUB_OFFLINE=1` turns it off, and it caches the answer in `HF_HOME`, so a replay
+on a machine or after a day where the cache is cold would ask the Hub again. A mocked replay of a capsule
+that recorded a Hugging Face model call does not send it: the replay answers it itself with a `404`, under
+the strict and the `--permissive` policy alike, before any connection is opened. It is no model call and no
+divergence: the replay status is unchanged, and `replay_result.yaml` lists it under
+`replay_contract.side_requests_unserved` (`method`, `host`, `path`, `status`, `count`; absent when there was
+none). Capture may still record the request, being a network call the client made. Only this one request
+is answered that way; every other request the replayed process sends stays under the rules above and the
+unserved-network rule.
 
 ## Privacy: what a capsule holds by default
 
@@ -311,9 +339,18 @@ show that the benchmark is uncontaminated.
 
 - **Replay:** Hugging Face model calls are served from recorded bytes since ADR-0324 (experimental; a
   capsule recorded before is refused by a strict replay, ADR-0319); `smolagents` tools are never served.
+  A strict replay of a call made with an explicit provider is refused at the client's Hub lookup (above)
+  and, because the call that would follow it never happens, also reports `model_calls_unconsumed` for the
+  recorded call: two divergences, one cause (strict replay cannot replay an explicit-provider workload
+  faithfully). `--permissive` runs the lookup live. The refusal covers clients that send through
+  `httpx` or `httpx2` (`huggingface_hub` 1.x and later do, so this covers the supported clients; 1.8.0,
+  2.1.0 and 2.5.0 were tested), not clients that send through `requests` or `urllib3`: for those, neither
+  the lookup refusal nor the local 404 for `/api/agent-harnesses` applies. The two Hub requests that
+  mocked replay intercepts are the model lookup (refused) and the 2.x registry fetch (answered with a
+  local 404).
 - **`CodeAgent`:** tools called from generated code are not individually visible.
-- **Identity:** the reported model and served provider of an Inference Providers call are recorded as
-  unknown (`null`), not guessed.
+- **Identity:** the reported model of an Inference Providers call is the one its reply names; the served
+  provider is recorded as unknown (`null`), not guessed.
 - **Prompts** are stored by default for every provider, including Hugging Face (above); the Hugging Face
   token itself is not written.
 - **Coverage:** a custom `base_url` is not captured without a registry override; Hub downloads are never

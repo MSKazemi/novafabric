@@ -71,6 +71,15 @@ class ReplayWireRequestMismatchError(ReplayDivergenceError):
     kind = "wire_request_mismatch"
 
 
+class ReplayHubLookupUnservedError(ReplayDivergenceError):
+    """A lookup of a model on the Hugging Face Hub (``GET https://huggingface.co/api/models/<id>``)
+    in a replay of a capsule that recorded Hugging Face model calls. The capsule holds no
+    answer for it (capture records model calls, not Hub lookups), so a strict replay refuses
+    it instead of opening a connection (``_hub_lookup``)."""
+
+    kind = "hub_lookup_unserved"
+
+
 class ReplayStreamMismatchError(ReplayDivergenceError):
     """A call asks for a stream where the recorded call returned a response, or the
     reverse. Serving it would hand the workload something capture never received."""

@@ -48,6 +48,7 @@ import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
@@ -119,6 +120,7 @@ from novafabric.replay._contract import (
 )
 from novafabric.replay._errors import (
     ReplayDivergenceError,
+    ReplayHubLookupUnservedError,
     ReplayModelRequestMismatchError,
     ReplayOrderMismatchError,
     ReplayProviderMismatchError,
@@ -134,6 +136,15 @@ from novafabric.replay._errors import (
     ReplayWireRequestMismatchError,
 )
 from novafabric.replay._flags import LADDER_FLAG, ladder_flag
+from novafabric.replay._hub_lookup import (
+    HUB_HOST,
+    HUB_LOOKUP_TARGET,
+    HUB_SIDE_REQUEST_TARGET,
+    SIDE_REQUEST_BODY,
+    SIDE_REQUEST_STATUS,
+    is_hub_agent_registry_request,
+    is_hub_model_lookup,
+)
 from novafabric.replay._model_errors import (
     UnreconstructableError,
     is_recorded_model_error,
@@ -1173,6 +1184,11 @@ class MockModelDispatcher:
         self._recorded_model_systems = recorded_model_systems(
             model_calls if isinstance(model_calls, list) else []
         )
+        #: The capsule recorded a Hugging Face model call: a lookup of a model on the
+        #: Hub is then not run live (:meth:`_refuse_hub_lookup`).
+        self._refuses_hub_lookup = any(
+            system.startswith("huggingface") for system in self._recorded_model_systems
+        )
         #: The patched transport request methods (``HTTPTransport.handle_request``
         #: and friends): a client transport that resolves to one needs no wrapper.
         self._seam_functions: tuple[Any, ...] = ()
@@ -1290,6 +1306,14 @@ class MockModelDispatcher:
         url = str(request.url)
         if self._wire_claims(url):
             return GENERIC_WIRE_QUEUE
+        if self._refuses_hub_lookup and is_hub_model_lookup(
+            str(getattr(request, "method", "") or ""), url
+        ):
+            return HUB_LOOKUP_TARGET
+        if self._refuses_hub_lookup and is_hub_agent_registry_request(
+            str(getattr(request, "method", "") or ""), url
+        ):
+            return HUB_SIDE_REQUEST_TARGET
         if not self._count_unserved_live(url):
             self._count_unrecorded_live(str(getattr(request, "method", "") or ""), url)
         return None
@@ -1300,6 +1324,11 @@ class MockModelDispatcher:
     ) -> Any | None:
         """The served ``Response`` for a claimed request, or ``None`` when a tolerated
         divergence (``warn``) lets it run live (already counted)."""
+        if target == HUB_LOOKUP_TARGET:
+            self._refuse_hub_lookup(str(request.url))
+            return None
+        if target == HUB_SIDE_REQUEST_TARGET:
+            return self._answer_hub_side_request(module_name, request)
         if target == GENERIC_WIRE_QUEUE:
             wire = self._serve_wire(
                 str(request.method), str(request.url), content, asynchronous=asynchronous
@@ -1307,6 +1336,36 @@ class MockModelDispatcher:
             return None if wire is None else _wire_transport_response(module_name, wire, request)
         served = self._serve_transport(target, request_json(content), asynchronous=asynchronous)
         return None if served is None else _transport_response(module_name, served, request)
+
+    def _refuse_hub_lookup(self, url: str) -> None:
+        """Refuse (fail) or let through live with a warning (warn) a lookup of a model on
+        the Hugging Face Hub: no recorded answer exists for it, and a run that says it
+        is mocked does not ask the Hub (``_hub_lookup``)."""
+        _report_divergence(self._events, self._policy, ReplayHubLookupUnservedError(
+            f"the lookup of a model on the Hugging Face Hub ({urlsplit(url).path}) has no "
+            "recorded answer: capture records model calls, not Hub lookups; "
+            + ("running it live" if self._policy == "warn" else "refusing to send it"),
+            provider="huggingface",
+            host=HUB_HOST,
+            path=urlsplit(url).path,
+        ))
+
+    def _answer_hub_side_request(self, module_name: str, request: Any) -> Any:
+        """Answer a client's background Hub fetch with a local ``404``: it is no model call
+        and no divergence, but a mocked replay opens no connection for it either. Reported
+        as ``side_request_unserved`` (informational, ``_hub_lookup``), under any policy."""
+        path = urlsplit(str(request.url)).path
+        self._events.emit(
+            "side_request_unserved", method=str(request.method), host=HUB_HOST, path=path,
+            status=SIDE_REQUEST_STATUS,
+        )
+        module = importlib.import_module(module_name)
+        return module.Response(
+            SIDE_REQUEST_STATUS,
+            headers={"content-type": "application/json"},
+            content=SIDE_REQUEST_BODY,
+            request=request,
+        )
 
     def _make_transport(self, module_name: str, is_async: bool, original: Any) -> Any:
         dispatcher = self

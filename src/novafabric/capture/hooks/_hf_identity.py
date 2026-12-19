@@ -8,12 +8,17 @@ different questions with three different answers, and the record must not blur t
   (``:fastest``, ``:cheapest``, ``:preferred``) or an explicit provider (``:groq``). What the
   caller *asked for*, not what happened. (Documented at
   https://huggingface.co/docs/inference-providers/index, checked 2026-10-28.)
-* **reported model / served provider** -- what the response says ran. The router selects the
-  provider server-side by default and the docs promise no field that discloses it, and the
-  wire hook never reads the response, so both are ``None`` ("not observed"), never guessed.
+* **reported model** -- the model the *reply* names (``model`` of an OpenAI-shaped chat
+  completion or chunk). Observed, and only from a reply: it is ``None`` until a recorded
+  successful reply of a known shape names one, and never mirrors the request.
+* **served provider** -- who ran it. The router selects the provider server-side by default and
+  the docs promise no response field that discloses it, so it is ``None`` ("not observed"),
+  never guessed -- not from the request's selector, and not from the route it was sent to.
 
-This block is request-only. ``gen_ai.response.model`` is separate: a generic-wire record takes
-it from a recorded reply of a known shape (``_wire_usage``), else it mirrors the request.
+``identity_source`` says which of the two parts were read: ``request_only`` until a reply names
+a model, then ``request_and_reply`` (:func:`note_reported_model`). ``gen_ai.response.model`` is
+separate: a generic-wire record takes it from the same recorded reply (``_wire_usage``), else it
+mirrors the request.
 """
 from __future__ import annotations
 
@@ -21,6 +26,9 @@ import re
 from typing import Any
 
 IDENTITY_EXT = "io.novafabric.model_identity"
+#: ``identity_source`` values: what the block was built from.
+REQUEST_ONLY = "request_only"
+REQUEST_AND_REPLY = "request_and_reply"
 HF_SYSTEM_PREFIX = "huggingface"
 _POLICIES = frozenset({"fastest", "cheapest", "preferred"})
 #: Provider names the router accepts after ``:``. Any other tail (``:latest``, ``:8b``, ``:fp8``)
@@ -63,5 +71,23 @@ def identity_extension(gen_ai_system: str, model: Any) -> dict[str, Any] | None:
         "selector_kind": kind,
         "reported_model": None,
         "served_provider": None,
-        "identity_source": "request_only",
+        "identity_source": REQUEST_ONLY,
     }
+
+
+def note_reported_model(record: dict[str, Any], model: Any) -> None:
+    """Set the identity block's ``reported_model`` from a reply that names *model*.
+
+    Does nothing unless *record* already carries the Hugging Face identity block (no other
+    system gets one) and *model* is a non-empty string; the value is bounded like the
+    requested model. ``served_provider`` is not touched. Never raises.
+    """
+    try:
+        extensions = record.get("extensions")
+        block = extensions.get(IDENTITY_EXT) if isinstance(extensions, dict) else None
+        if not isinstance(block, dict) or not isinstance(model, str) or not model:
+            return
+        block["reported_model"] = model[:_MAX_MODEL_LEN]
+        block["identity_source"] = REQUEST_AND_REPLY
+    except Exception:  # noqa: BLE001 -- capture must never fail the workload
+        pass

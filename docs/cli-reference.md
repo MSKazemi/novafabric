@@ -1676,6 +1676,14 @@ the divergence `unserved_network` and fails the replay (`âœ— unserved network: â
 counts are report-only, except that an unobserved child keeps the fidelity verdict from `faithful`. Up to v0.108.0 a child whose
 environment was stripped was not observed and the replay reported `0` connections for it.
 
+**Hugging Face Hub requests in a mocked replay** (experimental). A `huggingface_hub` client with an explicit
+provider asks the Hub which provider serves the model (`GET /api/models/<id>`), a request no capsule has an
+answer for. A strict replay refuses it before any connection is opened: the divergence `hub_lookup_unserved`
+(new), replay status `failure`; `--permissive` lets it run live and reports it. A 2.x client's background
+`GET /api/agent-harnesses` is not a divergence: it is answered locally with a `404`, never sent, and listed
+in `replay_contract.side_requests_unserved` (informational, status unchanged). See
+[Hugging Face](integrations/huggingface.md).
+
 **A model call the capture never recorded** (experimental). A `POST` sent through an `httpx`/`httpx2`
 client to a `host:port` the capsule recorded a model call to, or to a host the URL registry classifies
 as a provider the capsule recorded calls for (`api.anthropic.com` for a capsule of Anthropic calls,

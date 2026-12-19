@@ -58,6 +58,15 @@ def _ok(request: Any) -> Any:
     })
 
 
+def _unnamed(request: Any) -> Any:
+    """A reply of the OpenAI shape that does not say which model answered."""
+    return httpx2.Response(200, json={
+        "id": "c1", "object": "chat.completion", "created": 1,
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": "hi"},
+                     "finish_reason": "stop"}],
+    })
+
+
 @pytest.fixture(autouse=True)
 def _clean_global_hook_state() -> Iterator[None]:
     from novafabric.capture.hooks import uninstall_all
@@ -176,14 +185,14 @@ def test_unrelated_hub_traffic_leaves_no_model_call_and_no_ai_egress_event(capsu
 def test_the_request_selector_is_separated_from_the_model_and_marked_as_requested(
     capsule: Path, sent: str, base: str, selector: str | None, kind: str | None
 ) -> None:
-    _post(_client(), body={**BODY, "model": sent})
+    _post(_client(_unnamed), body={**BODY, "model": sent})
     (record,) = _calls(capsule)
     identity = record["extensions"][IDENTITY_EXT]
     assert identity == {
         "requested_model": base,
         "requested_selector": selector,
         "selector_kind": kind,
-        "reported_model": None,  # the response was never read
+        "reported_model": None,  # the reply named no model: unknown, not mirrored from the request
         "served_provider": None,  # the router chooses server-side; nothing observed it
         "identity_source": "request_only",
     }
@@ -195,6 +204,73 @@ def test_a_requested_provider_is_never_reported_as_the_served_provider(capsule: 
     (record,) = _calls(capsule)
     assert record["extensions"][IDENTITY_EXT]["requested_selector"] == "groq"
     assert record["extensions"][IDENTITY_EXT]["served_provider"] is None
+
+
+# ── the reported model: taken from the reply, never from the request ─────────
+
+
+def _identity_of_only_call(capsule: Path) -> dict[str, Any]:
+    (record,) = _calls(capsule)
+    return record["extensions"][IDENTITY_EXT]
+
+
+def test_the_reported_model_is_what_the_reply_named_not_what_was_requested(capsule: Path) -> None:
+    _post(_client(), body={**BODY, "model": "acme/tiny:cheapest"})
+    identity = _identity_of_only_call(capsule)
+    assert (identity["requested_model"], identity["requested_selector"]) == ("acme/tiny", "cheapest")
+    assert identity["reported_model"] == "acme/tiny-x"  # differs from the request: it is the reply's
+    assert identity["identity_source"] == "request_and_reply"
+    assert identity["served_provider"] is None  # no response field names the provider
+
+
+def test_a_streamed_reply_reports_the_model_its_chunks_named(capsule: Path) -> None:
+    chunk = {"id": "c", "object": "chat.completion.chunk", "created": 1, "model": "acme/tiny-x",
+             "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": None}]}
+    body = f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n"
+    client = _client(lambda r: httpx2.Response(200, content=body.encode(),
+                                               headers={"content-type": "text/event-stream"}))
+    _post(client, body={**BODY, "stream": True})
+    assert _identity_of_only_call(capsule)["reported_model"] == "acme/tiny-x"
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        pytest.param(httpx2.Response(200, json={"object": "chat.completion", "choices": []}),
+                     id="the-reply-names-no-model"),
+        pytest.param(httpx2.Response(200, json={"object": "chat.completion", "model": "",
+                                                "choices": []}), id="an-empty-model"),
+        pytest.param(httpx2.Response(200, json={"object": "chat.completion", "model": 7,
+                                                "choices": []}), id="a-model-that-is-not-text"),
+        pytest.param(httpx2.Response(200, json={"model": "acme/other", "result": 1}),
+                     id="a-shape-the-decoder-does-not-know"),
+        pytest.param(httpx2.Response(200, content=b"not json"), id="not-json"),
+        pytest.param(httpx2.Response(500, json={"object": "chat.completion", "model": "acme/x",
+                                                "choices": []}), id="an-error-status"),
+    ],
+)
+def test_a_reply_that_names_no_usable_model_leaves_the_identity_request_only(
+    capsule: Path, reply: Any
+) -> None:
+    _post(_client(lambda r: reply))
+    identity = _identity_of_only_call(capsule)
+    assert identity["reported_model"] is None
+    assert identity["identity_source"] == "request_only"
+    assert identity["requested_model"] == "acme/tiny"  # the request side is untouched
+
+
+def test_an_overlong_reported_model_is_bounded_like_the_requested_one(capsule: Path) -> None:
+    reply = httpx2.Response(200, json={"object": "chat.completion", "model": "m" * 5000,
+                                       "choices": []})
+    _post(_client(lambda r: reply))
+    assert len(_identity_of_only_call(capsule)["reported_model"]) == 256
+
+
+def test_a_reply_never_adds_an_identity_block_to_another_provider(capsule: Path) -> None:
+    _post(_client(), url="https://api.openai.com/v1/chat/completions")
+    (record,) = _calls(capsule)
+    assert record["gen_ai.response.model"] == "acme/tiny-x"  # the reply is read as before
+    assert IDENTITY_EXT not in record["extensions"]
 
 
 def test_other_providers_records_carry_no_identity_block(capsule: Path) -> None:
@@ -359,17 +435,23 @@ def test_a_hugging_face_record_is_a_generic_wire_call_with_its_response(capsule:
     assert is_replayable_model_call(record) is True
     wire = record["extensions"]["io.novafabric.wire.response"]
     assert json.loads("".join(wire["chunks"]))["model"] == "acme/tiny-x"
-    # The OpenAI-shaped reply names its model; the HF identity block stays request-only.
+    # The OpenAI-shaped reply names its model; the identity block reports it as the reply's.
     assert record["gen_ai.response.model"] == "acme/tiny-x"
-    assert record["extensions"]["io.novafabric.model_identity"]["reported_model"] is None
+    identity = record["extensions"]["io.novafabric.model_identity"]
+    assert identity["reported_model"] == "acme/tiny-x"
+    assert identity["identity_source"] == "request_and_reply"
+    assert identity["served_provider"] is None  # the reply does not say; never guessed
 
 
 def test_the_replay_support_matrix_states_hugging_face_is_served_by_the_generic_engine() -> None:
     row = next(r for r in ROWS if "Hugging Face" in r.surface and "InferenceClient" in r.surface)
-    # Served from the recorded bytes (ADR-0324); experimental, and not tested end to end
-    # through the real InferenceClient (the generic engine is, with other providers' shapes).
+    # Served from the recorded bytes (ADR-0324); experimental, and tested end to end through
+    # the real InferenceClient (tests/replay/test_hf_inference_replay_e2e.py).
     assert row.replay == "served" and row.status == "experimental"
     assert "ADR-0324" in row.replay_note
+    assert "not tested end to end" not in row.replay_note
+    assert "hub_lookup_unserved" in row.replay_note  # the Hub lookup is refused, never sent
+    assert "reported model is read from" in row.capture  # not "not parsed"
     assert not row.servers
     assert "request" in row.capture.lower() and "response" in row.capture.lower()
 
@@ -409,7 +491,8 @@ def test_real_inference_client_sync_chat_is_recorded_once_with_honest_identity(
     assert [r["gen_ai.system"] for r in records] == ["huggingface"]
     identity = records[0]["extensions"][IDENTITY_EXT]
     assert (identity["requested_model"], identity["selector_kind"]) == ("acme/tiny", "policy")
-    assert identity["reported_model"] is None and identity["served_provider"] is None
+    assert identity["reported_model"] == "acme/tiny-x"  # what the reply said ran
+    assert identity["served_provider"] is None  # the reply does not say; never guessed
     assert all(TOKEN not in json.dumps(r) for r in records)
 
 
