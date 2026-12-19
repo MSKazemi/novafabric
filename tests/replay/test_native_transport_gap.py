@@ -8,7 +8,7 @@ transport (``network_observation_gaps``) and its coverage is ``partial``: the co
 is a lower bound, and "zero live calls" is not evidence that none were made.
 
 This reports the gap. It does not change the fidelity verdict, which stays what it was
-(the strict-mode verdict rule is planned, not implemented), and it does not turn a socket
+(a `--require-faithful` gate on it is planned, not implemented), and it does not turn a socket
 exchange into a model call (``model_calls_live`` is untouched).
 
 Real ``nova capture`` + ``nova replay`` runs; the oracle is a listener on 127.0.0.1 in the
@@ -54,7 +54,7 @@ _SCHEMAS = [
 runner = CliRunner()
 
 AGENT = r'''
-import json, os, socket
+import json, os, socket, sys
 PORT = int(os.environ["LISTENER_PORT"])
 STEP = os.environ["STEP"]
 out = {"step": STEP}
@@ -90,6 +90,17 @@ elif STEP == "uvloop":
 elif STEP == "grpc-and-socket":
     import grpc
     socket.create_connection(("127.0.0.1", PORT), timeout=5).close()
+elif STEP == "novafabric":
+    # what an instrumented workload loads from NovaFabric: capture, OTel exporter, client
+    import importlib, pkgutil
+    for pkg in ("novafabric.capture", "novafabric.otel", "novafabric.client"):
+        mod = importlib.import_module(pkg)
+        for info in pkgutil.walk_packages(getattr(mod, "__path__", []), pkg + "."):
+            try:
+                importlib.import_module(info.name)
+            except Exception:  # an optional extra that is not installed
+                pass
+    out["transports_loaded"] = [n for n in ("grpc", "uvloop") if n in sys.modules]
 elif STEP == "nothing":
     pass
 with open(os.environ["AGENT_OUT"], "w") as f:
@@ -216,6 +227,20 @@ def test_a_replay_that_loads_neither_is_unchanged(work: Workload, step: str) -> 
     assert "network_observation_gaps" not in contract
     assert contract["network_observation_coverage"] == "complete"
     assert contract["network_connections_live"] == (0 if step == "nothing" else 1)
+    assert "native transport" not in _flat(result.output)
+
+
+def test_a_replayed_workload_importing_novafabric_exporters_has_no_gap(work: Workload) -> None:
+    """Our own capture, OTel exporter and client modules, loaded by a replayed workload that has
+    no grpc of its own, create no gap and leave the coverage complete. If one of them ever loads
+    grpc or uvloop, this fails: document it in replay-modes.md, do not hide it."""
+    result, doc = work.run("novafabric")
+    assert result.exit_code == 0, result.output
+    assert json.loads((work.root / "out.json").read_text())["transports_loaded"] == []
+    contract = doc["replay_contract"]
+    assert "network_observation_gaps" not in contract
+    assert contract["network_observation_coverage"] == "complete"
+    assert contract["network_connections_live"] == 0
     assert "native transport" not in _flat(result.output)
 
 

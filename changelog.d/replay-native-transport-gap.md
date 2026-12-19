@@ -9,4 +9,4 @@ section: Added
   names the transport, `network_observation_coverage` is `partial` (the connection count is a lower
   bound), and `nova replay` prints the gap next to the fidelity verdict. The transport is reported
   when it is loaded, not when a connection is proven. This is report-only: the fidelity verdict and
-  `model_calls_live` are unchanged, and a verdict rule for the strict policy is planned.
+  `model_calls_live` are unchanged, and a `--require-faithful` gate on it is planned.
