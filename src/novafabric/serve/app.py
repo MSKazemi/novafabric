@@ -5020,10 +5020,7 @@ def create_app(
                 detail="redaction proof not found — run `nova redact <capsule>` first",
             )
         try:
-            import json as _json
-            data: dict[str, Any] = _json.loads(
-                read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
-            )
+            data = _proof_document(cdir)
             from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
                 redaction_proof_not_covered,
             )
@@ -5033,6 +5030,8 @@ def create_app(
                 redaction_proof_not_covered, cdir
             )
             return data
+        except HTTPException:
+            raise
         except Exception as e:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(e, where="reading the redaction proof")
@@ -10721,12 +10720,8 @@ def create_app(
                 status_code=404,
                 detail="missing redaction-proof.json — run `nova redact` first",
             )
-        try:
-            proof = json.loads(
-                read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
-            )
-        except (json.JSONDecodeError, CapsuleEntryError) as exc:
-            raise HTTPException(status_code=500, detail=f"corrupt proof: {exc}") from exc
+        proof = _proof_document(cdir)
+        _require_countable_findings(proof)
         from novafabric.capture.seal_scan import (  # noqa: PLC0415
             scan_outside_seal,
             scan_replay_result,
@@ -10735,7 +10730,7 @@ def create_app(
         outside = await asyncio.to_thread(scan_outside_seal, cdir)
         replay_findings, replay_unread = await asyncio.to_thread(scan_replay_result, cdir)
         unproven = [*outside.findings, *replay_findings]
-        findings = [*proof.get("findings", []), *unproven]
+        findings = [*proof["findings"], *unproven]
         counts = proof.get("findings_count", {})
         if unproven:
             by_severity = dict(counts.get("by_severity", {}))
@@ -12601,6 +12596,41 @@ def _evidence_facts(cdir: Path) -> dict[str, Any]:
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
         "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
     }
+
+
+_UNUSABLE_PROOF_DETAIL = (
+    "redaction-proof.json cannot be used: it is not a well-formed redaction proof"
+)
+
+
+def _proof_document(cdir: Path) -> dict[str, Any]:
+    """The capsule's redaction proof; a 422 with fixed text unless it is a JSON object."""
+    try:
+        proof = json.loads(
+            read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
+        )
+    except (ValueError, RecursionError, CapsuleEntryError) as exc:
+        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL) from exc
+    if not isinstance(proof, dict):
+        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
+    return proof
+
+
+def _require_countable_findings(proof: dict[str, Any]) -> None:
+    """A 422 unless the proof's findings can be listed and its counts added to.
+
+    A finding with no severity is allowed: it is listed, and ranks lowest.
+    """
+    findings = proof.get("findings")
+    counts = proof.get("findings_count", {})
+    by_severity = counts.get("by_severity", {}) if isinstance(counts, dict) else None
+    if not (
+        isinstance(findings, list)
+        and all(isinstance(finding, dict) for finding in findings)
+        and isinstance(by_severity, dict)
+        and all(type(number) is int for number in by_severity.values())
+    ):
+        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
 
 
 def _strip_spec(asset_row: dict[str, Any]) -> dict[str, Any]:
