@@ -25,6 +25,8 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
+from novafabric.serve.body_types import require_types
+
 
 def build_maintenance_router(
     verify_token: Callable[..., Any],
@@ -37,8 +39,9 @@ def build_maintenance_router(
 
     @router.post("/api/admin/reindex-runs")
     async def reindex_runs(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
-        if not body.get("confirmed"):
+        if body.get("confirmed") is not True:
             raise HTTPException(status_code=400, detail="reindex requires confirmed=true")
+        require_types(body, booleans=("prune",))
         if db_path is None:
             return {"ok": False, "error": "no database configured"}
         from novafabric.registry.runs_cache import (

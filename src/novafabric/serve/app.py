@@ -91,6 +91,7 @@ from novafabric.serve.auth import (
 )
 from novafabric.serve.authz import build_authz_dependency, record_scope
 from novafabric.serve.body_limits import BodyLimitMiddleware, max_body_bytes
+from novafabric.serve.body_types import require_types
 from novafabric.serve.browser_session import BrowserSessions, SessionCookieMiddleware
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
@@ -297,9 +298,17 @@ def _utc_bound(value: Any, *, end_of_day: bool = False) -> _dt.datetime | None:
 def _number_field[N: (int, float)](
     body: dict[str, Any], key: str, default: N, cast: type[N]
 ) -> N:
-    """``body[key]`` as a number; a value that is not one is a 422, not a 500."""
+    """``body[key]`` as a number; a value that is not one is a 422, not a 500.
+
+    A boolean is not a number, and a fraction is not cut down to an integer.
+    """
+    value = body.get(key, default)
+    if isinstance(value, bool):
+        raise HTTPException(status_code=422, detail=f"{key} must be a number")
+    if cast is int and isinstance(value, float) and not value.is_integer():
+        raise HTTPException(status_code=422, detail=f"{key} must be a whole number")
     try:
-        return cast(body.get(key, default))
+        return cast(value)
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
 
@@ -3857,6 +3866,7 @@ def create_app(
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Import capsule lineage events into the store — mirrors `nova lineage import`."""
+        require_types(body, strings=("capsule_path",))
         capsule_path_str: str = body.get("capsule_path", "")
         if not capsule_path_str:
             raise HTTPException(status_code=422, detail="capsule_path is required")
@@ -4373,7 +4383,8 @@ def create_app(
         Same rules as ``POST /api/assets``: the asset enters as ``development``; a spec
         declaring any other status is refused (``ok: false``).
         """
-        spec_yaml = body.get("spec_yaml", "")
+        require_types(body, strings=("spec_yaml",))
+        spec_yaml = body.get("spec_yaml") or ""
         if not spec_yaml.strip():
             raise HTTPException(status_code=422, detail="spec_yaml required")
         import tempfile as _tempfile
@@ -4510,8 +4521,9 @@ def create_app(
     @app.post("/api/eval/compare", dependencies=[Depends(verify_token)])
     async def eval_compare_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Compare two EvalResult JSON objects for regression — mirrors `nova eval compare`."""
-        baseline_json: str = body.get("baseline_json", "")
-        candidate_json: str = body.get("candidate_json", "")
+        require_types(body, strings=("baseline_json", "candidate_json"))
+        baseline_json: str = body.get("baseline_json") or ""
+        candidate_json: str = body.get("candidate_json") or ""
         alpha: float = _number_field(body, "alpha", 0.05, float)
         min_samples: int = _number_field(body, "min_samples", 5, int)
         if not baseline_json.strip():
@@ -5620,6 +5632,7 @@ def create_app(
         from novafabric.policy import OpaEngine, OpaNotFoundError, PolicyInput
         from novafabric.serve.authz import Scope, require_held_scope
 
+        require_types(body, booleans=("explain",))
         explain = bool(body.pop("explain", False))
         raw_source = body.pop("policy_source", None)
         if raw_source is not None and not isinstance(raw_source, str):
@@ -6303,6 +6316,7 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/audit/report"),
             ) from exc
 
+        require_types(body, strings=("profile",))
         run_id = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
@@ -6362,6 +6376,7 @@ def create_app(
                 detail=client_error_text(exc, where="POST /api/compliance/examiner/{format}"),
             ) from exc
 
+        require_types(body, strings=("baseline_run_id",))
         run_id = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
@@ -6678,7 +6693,8 @@ def create_app(
         The resulting Sigstore bundle v0.3 is persisted to disk alongside
         capsule metadata.
         """
-        capsule_id = str(body.get("capsule_id", "")).strip()
+        require_types(body, strings=("capsule_id",))
+        capsule_id = str(body.get("capsule_id") or "").strip()
         if not capsule_id:
             raise HTTPException(status_code=422, detail="capsule_id is required")
         # Joined into <home>/<bundle dir>/<capsule_id>.bundle.json: one segment only.
@@ -6837,7 +6853,8 @@ def create_app(
         verification run off the event loop, each with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
-        capsule_id = str(body.get("capsule_id", "")).strip()
+        require_types(body, strings=("capsule_id",))
+        capsule_id = str(body.get("capsule_id") or "").strip()
         if not capsule_id:
             raise HTTPException(status_code=422, detail="capsule_id is required")
         # Joined into <home>/<bundle dir>/<capsule_id>.bundle.json: one segment only.
@@ -7054,10 +7071,11 @@ def create_app(
         )
         from novafabric.promote.service_data_dir import service_seal_data_dir
 
-        reason: str = body.get("reason", "")
+        require_types(body, strings=("reason", "key_pem", "cert_pem", "target_env"))
+        reason: str = body.get("reason") or ""
         duration_hours: int = _number_field(body, "duration_hours", 24, int)
-        key_pem: str = body.get("key_pem", "")
-        cert_pem: str = body.get("cert_pem", "")
+        key_pem: str = body.get("key_pem") or ""
+        cert_pem: str = body.get("cert_pem") or ""
         target_env: str = body.get("target_env", "production")
 
         if len(reason) < 50:
@@ -8287,6 +8305,7 @@ def create_app(
     @app.post("/api/kg/ingest", dependencies=[Depends(verify_token)])
     async def kg_ingest_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Ingest a capsule directory into the KG — mirrors `nova kg ingest`."""
+        require_types(body, strings=("capsule_path",))
         capsule_path_str: str = body.get("capsule_path", "")
         if not capsule_path_str:
             raise HTTPException(status_code=422, detail="capsule_path is required")
@@ -8375,6 +8394,7 @@ def create_app(
         finding carries a MITRE ATT&CK technique (R2 — never a bare score). Pure-stdlib
         detector, so this needs no optional extra.
         """
+        require_types(body, strings=("capsule_path",))
         capsule_path_str: str = body.get("capsule_path", "")
         top: int = _number_field(body, "top", 5, int)
         if not capsule_path_str:
@@ -8412,6 +8432,7 @@ def create_app(
         Read-only. Builds an in-process SPKG LPG from the capsule's lineage, then runs a
         bounded shortest-path query. Requires the ``[spkg]`` extra.
         """
+        require_types(body, strings=("capsule_path", "from_entity", "to_entity"))
         capsule_path_str: str = body.get("capsule_path", "")
         from_entity: str = body.get("from_entity", "")
         to_entity: str = body.get("to_entity", "")
@@ -8457,6 +8478,7 @@ def create_app(
         Read-only. ``downstream`` (default) lists what the entity affects; ``upstream``
         lists its provenance. Requires the ``[spkg]`` extra.
         """
+        require_types(body, strings=("capsule_path", "entity"), booleans=("upstream",))
         capsule_path_str: str = body.get("capsule_path", "")
         entity: str = body.get("entity", "")
         upstream: bool = bool(body.get("upstream", False))
@@ -8744,9 +8766,11 @@ def create_app(
 
         from novafabric.kg.alias_resolver import AliasEntry, AliasTableResolver
 
-        alias_val = str(body.get("alias", "")).strip()
-        canonical_val = str(body.get("canonical", "")).strip()
-        entity_type_val = str(body.get("entity_type", "")).strip()
+        require_types(body, strings=("alias", "canonical", "entity_type", "registered_by"))
+        confidence = _number_field(body, "confidence", 1.0, float)
+        alias_val = str(body.get("alias") or "").strip()
+        canonical_val = str(body.get("canonical") or "").strip()
+        entity_type_val = str(body.get("entity_type") or "").strip()
         if not alias_val or not canonical_val or not entity_type_val:
             return {"ok": False, "error": "alias, canonical, and entity_type are required"}
         resolver = AliasTableResolver(db_path=_alias_db_path())
@@ -8754,8 +8778,8 @@ def create_app(
             alias=alias_val,
             canonical=canonical_val,
             entity_type=entity_type_val,
-            confidence=float(body.get("confidence", 1.0)),
-            source=str(body.get("registered_by", "api")),
+            confidence=confidence,
+            source=str(body.get("registered_by", "api") or "api"),
             created_at=datetime.now(timezone.utc),
         )
         try:
@@ -8821,6 +8845,7 @@ def create_app(
         ``resolved_by`` is the calling token; a value in the body is ignored.
         404 when no pending item has this id.
         """
+        require_types(body, strings=("canonical",))
         canonical = body.get("canonical", "")
         if not canonical:
             raise HTTPException(status_code=422, detail="canonical is required")
@@ -9516,6 +9541,7 @@ def create_app(
                 status_code=501,
                 detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
             ) from exc
+        require_types(body, strings=("profile",))
         profile = body.get("profile", "nist-ai-rmf")
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
@@ -9929,6 +9955,7 @@ def create_app(
                 status_code=501,
                 detail=client_error_text(exc, where="POST /api/compliance/euaiact/export"),
             ) from exc
+        require_types(body, strings=("from_date", "to_date"))
         cfg = EuAiActConfig()
         try:
             from_dt = _utc_bound(body.get("from_date"))
@@ -10073,6 +10100,7 @@ def create_app(
         run_id: str = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
+        require_types(body, booleans=("include_training_mining",))
         include_training_mining: bool = bool(body.get("include_training_mining", False))
         try:
             from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
@@ -10119,6 +10147,7 @@ def create_app(
         run_id: str = body.get("run_id", "")
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
+        require_types(body, strings=("controller_name", "controller_contact"))
         controller_name: str = body.get("controller_name", "")
         controller_contact: str = body.get("controller_contact", "")
         try:
@@ -10252,6 +10281,7 @@ def create_app(
         actor_fp: str = Depends(verify_token),
     ) -> Any:
         """Destroy a data subject's DEK — nova pii erase (experimental, --pii-subject PII)."""
+        require_types(body, strings=("subject_id",), string_arrays=("capsule_ids",))
         subject_id: str = body.get("subject_id", "")
         if not subject_id:
             raise HTTPException(status_code=422, detail="subject_id is required")
@@ -10485,6 +10515,7 @@ def create_app(
         from novafabric.evals._seal import broken_seal_finding, not_passed  # noqa: PLC0415
         from novafabric.evals.exceptions import EvalSuiteError  # noqa: PLC0415
 
+        require_types(body, strings=("suite",), objects=("config",))
         run_id: str = body.get("run_id", "")
         suite: str = body.get("suite", "")
         if not run_id or not suite:
@@ -10583,6 +10614,11 @@ def create_app(
             validate_predicate,
         )
 
+        require_types(
+            body,
+            strings=("db_path",),
+            string_arrays=("proposer_subjects", "approver_subjects"),
+        )
         key_raw = str(body.get("key_path", "") or "")
         cert_raw = str(body.get("cert_path", "") or "")
         db_raw = body.get("db_path")
@@ -10597,7 +10633,12 @@ def create_app(
             raise HTTPException(status_code=422, detail="key_path and cert_path are required")
         proposers = [str(s) for s in (body.get("proposer_subjects") or []) if str(s).strip()]
         approvers = [str(s) for s in (body.get("approver_subjects") or []) if str(s).strip()]
-        bypass_valid_hours = int(body.get("bypass_valid_hours", 24) or 24)
+        raw_hours = body.get("bypass_valid_hours")
+        bypass_valid_hours = (
+            24
+            if raw_hours in (None, "")
+            else _number_field(body, "bypass_valid_hours", 24, int) or 24
+        )
 
         if not proposers:
             raise HTTPException(status_code=400, detail="proposer_subjects must not be empty")
@@ -10684,8 +10725,13 @@ def create_app(
             RiskTierClassifier,
         )
 
+        require_types(
+            body,
+            strings=("name", "description", "use_case_domain", "deployment_context"),
+            booleans=("uses_biometrics", "affects_fundamental_rights", "is_general_purpose"),
+        )
         for field in ("name", "description", "use_case_domain", "deployment_context"):
-            if not str(body.get(field, "")).strip():
+            if not str(body.get(field) or "").strip():
                 raise HTTPException(status_code=422, detail=f"{field} is required")
         record = AISystemRecord(
             name=str(body["name"]),
@@ -10713,6 +10759,7 @@ def create_app(
         from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
         from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
 
+        require_types(body, strings=("run_id",), booleans=("all", "force"))
         run_id = body.get("run_id") or None
         all_capsules = bool(body.get("all", False))
         force = bool(body.get("force", False))
@@ -10792,6 +10839,7 @@ def create_app(
         """Index capsule(s) into the runs metadata store — nova ingest-capsule."""
         from novafabric.serve.capsule_watcher import CapsuleWatcher  # noqa: PLC0415
 
+        require_types(body, strings=("run_id",), booleans=("all",))
         run_id = body.get("run_id") or None
         all_capsules = bool(body.get("all", False))
         if not all_capsules and not run_id:
@@ -11454,7 +11502,8 @@ def create_app(
         """Validate an asset YAML spec without registering — mirrors `nova validate <spec>`."""
         import tempfile  # noqa: PLC0415
 
-        spec_yaml: str = body.get("spec_yaml", "")
+        require_types(body, strings=("spec_yaml",))
+        spec_yaml: str = body.get("spec_yaml") or ""
         if not spec_yaml.strip():
             raise HTTPException(status_code=422, detail="spec_yaml is required")
         try:
@@ -11708,8 +11757,20 @@ def create_app(
         )
         from novafabric.compliance.incident.store import IncidentStore
 
-        title = str(body.get("title", "")).strip()
-        classification = str(body.get("classification", "")).strip()
+        try:
+            require_types(
+                body,
+                strings=("title", "classification", "severity", "occurred_at", "aware_at"),
+                string_arrays=("run_ids",),
+            )
+        except HTTPException as exc:
+            _audit_incident(
+                action="incident_open", args={}, actor_fp=actor_fp,
+                cli_equivalent="nova incident open", error=str(exc.detail),
+            )
+            raise
+        title = str(body.get("title") or "").strip()
+        classification = str(body.get("classification") or "").strip()
         for field, value in (("title", title), ("classification", classification)):
             if not value:
                 _audit_incident(
@@ -11944,6 +12005,7 @@ def create_app(
         run_id: str, body: dict[str, Any] = Body(default={})
     ) -> dict[str, Any]:
         """Build criterion-evidence bindings for a capsule against a profile."""
+        require_types(body, strings=("profile",))
         profile = _profile_arg(body.get("profile", "nist-ai-rmf"))
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
@@ -11992,7 +12054,8 @@ def create_app(
     @app.post("/api/seal/ratchet/init", dependencies=[Depends(verify_token)])
     async def api_ratchet_init(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Provision epoch-0 ratchet state for a node."""
-        node_id = str(body.get("node_id", "")).strip()
+        require_types(body, strings=("node_id",))
+        node_id = str(body.get("node_id") or "").strip()
         if not node_id:
             raise HTTPException(status_code=422, detail="node_id is required")
         node_id = _require_path_segment(node_id, "node_id")
@@ -12015,8 +12078,9 @@ def create_app(
     @app.post("/api/seal/ratchet/rotate", dependencies=[Depends(verify_token)])
     async def api_ratchet_rotate(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Advance to the next signing epoch; erase the previous chain key."""
-        node_id = str(body.get("node_id", "")).strip()
-        if not body.get("confirmed"):
+        require_types(body, strings=("node_id",))
+        node_id = str(body.get("node_id") or "").strip()
+        if body.get("confirmed") is not True:
             raise HTTPException(status_code=400, detail="rotate requires confirmed=true")
         if not node_id:
             raise HTTPException(status_code=422, detail="node_id is required")
@@ -12104,10 +12168,11 @@ def create_app(
 
         Gated: requires confirmed=true (destructive, global scope).
         """
-        if not body.get("confirmed"):
+        if body.get("confirmed") is not True:
             raise HTTPException(status_code=400, detail="rebuild requires confirmed=true")
-        prefix = str(body.get("prefix", ""))
-        backend = str(body.get("backend", "local"))
+        require_types(body, strings=("prefix", "backend"))
+        prefix = str(body.get("prefix") or "")
+        backend = str(body.get("backend") or "local")
         # The target DB is written, so it is confined to the write roots; a
         # relative name (including the default) lands in $NOVAFABRIC_HOME/exports
         # rather than in whatever directory the server happened to start in.
