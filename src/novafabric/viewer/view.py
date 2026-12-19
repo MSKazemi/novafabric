@@ -28,6 +28,8 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.eval.score_store import stored_score_logs
+from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.lineage._types import node_ref_from_edge_dict
 
 _OPERATION = "nova export --html"
@@ -261,6 +263,15 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
             skipped.append(filename)
             return []
 
+    def _scores() -> list[dict[str, Any]]:
+        records = _section(SCORES_FILENAME)
+        for log in stored_score_logs(capsule_dir):
+            try:
+                records += _read_jsonl(log.parent, log.name)
+            except (CapsuleEntryError, ValueError, OSError) as exc:
+                warnings.append(f"stored scores unreadable — left out ({exc})")
+        return records
+
     view: dict[str, Any] = {
         "schema_version": CAPSULE_VIEW_SCHEMA_VERSION,
         "generator": {"name": "novafabric", "version": _generator_version()},
@@ -272,7 +283,7 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
         ],
         "tool_calls": [_tool_call_row(r) for r in _section("tool-calls.jsonl")],
         "scores": [
-            _score_row(r) for r in _effective_score_records(_section("scores.jsonl"))
+            _score_row(r) for r in _effective_score_records(_scores())
         ],
         "lineage_refs": _lineage_refs(_section("lineage.jsonl")),
     }

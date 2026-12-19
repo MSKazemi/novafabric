@@ -73,7 +73,8 @@ def suite_chain_verify_cmd(
         load_suite_provenance,
         verify_suite_chain,
     )
-    from novafabric.eval.scores import SCORES_FILENAME, read_scores
+    from novafabric.eval.score_store import capsule_scores
+    from novafabric.eval.scores import SCORES_FILENAME
 
     try:
         provenance = load_suite_provenance(document)
@@ -86,7 +87,7 @@ def suite_chain_verify_cmd(
         if not capsule.is_dir():
             _input_error(f"capsule directory not found: {capsule}")
         try:
-            scores = read_scores(capsule / SCORES_FILENAME, capsule_member=True)
+            scores = capsule_scores(capsule)
         except (ValueError, OSError) as exc:
             _input_error(f"could not read {SCORES_FILENAME}: {exc}")
 

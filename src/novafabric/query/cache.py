@@ -53,6 +53,7 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from novafabric._paths import nova_home
+from novafabric.eval.score_store import stored_score_logs
 from novafabric.query.indexer import (
     INDEXED_FILENAMES,
     CallRow,
@@ -93,9 +94,12 @@ CACHE_SCHEMA_VERSION = 1
 #: ``supersedes`` is no longer indexed. Load-bearing: a version-3 cache would keep
 #: averaging the original with its correction.
 #:
+#: ``6``: scores of a sealed capsule are read from the score store too, and a row
+#: records the store files it was built from.
+#:
 #: ``5``: a number that is not finite (``.nan``, ``.inf``) or does not fit a float is
 #: indexed as missing. A version-4 cache would keep serving it.
-INDEXER_SCHEMA_VERSION = 5
+INDEXER_SCHEMA_VERSION = 6
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.
@@ -155,7 +159,24 @@ def capsule_signature(capsule_dir: Path) -> str:
     return "|".join(parts)
 
 
-def _encode(calls: list[CallRow], scores: list[ScoreRow]) -> str:
+def _stamp(path: Path) -> str:
+    try:
+        st = path.stat()
+    except OSError:
+        return "-"
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def _store_stamps(capsule_dir: Path) -> list[list[str]]:
+    """``[path, stamp]`` of each score-store file of a capsule.
+
+    The files live outside the capsule, so the directory signature cannot see them.
+    Taken before the rows are read: a later append then costs a rescan, never a stale row.
+    """
+    return [[str(log), _stamp(log)] for log in stored_score_logs(capsule_dir)]
+
+
+def _encode(calls: list[CallRow], scores: list[ScoreRow], stamps: list[list[str]]) -> str:
     """Serialize one capsule's index rows as a single compact payload.
 
     Rows are stored positionally rather than as objects: the field names are
@@ -166,6 +187,7 @@ def _encode(calls: list[CallRow], scores: list[ScoreRow]) -> str:
         {
             "calls": [[getattr(r, f) for f in _CALL_FIELDS] for r in calls],
             "scores": [[getattr(r, f) for f in _SCORE_FIELDS] for r in scores],
+            "stores": stamps,
         },
         separators=(",", ":"),
     )
@@ -178,6 +200,8 @@ def _decode(payload: str) -> tuple[list[CallRow], list[ScoreRow]]:
     payload is a cache problem, never a query failure (D3).
     """
     data = json.loads(payload)
+    if any(_stamp(Path(path)) != stamp for path, stamp in data["stores"]):
+        raise ValueError("the score store changed")
     return (
         [CallRow(**dict(zip(_CALL_FIELDS, values))) for values in data["calls"]],
         [ScoreRow(**dict(zip(_SCORE_FIELDS, values))) for values in data["scores"]],
@@ -322,7 +346,7 @@ def scan_capsule_dir_cached(
     calls: list[CallRow] = []
     score_rows: list[ScoreRow] = []
     capsule_count = 0
-    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow]]] = {}
+    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]] = {}
     live_keys: list[str] = []
 
     for key, child, signature in discovered:
@@ -340,6 +364,7 @@ def scan_capsule_dir_cached(
                 score_rows.extend(capsule_scores)
                 continue
 
+        stamps = _store_stamps(child)
         scanned = scan_capsule(child)
         if scanned is None:
             continue  # not a capsule
@@ -347,7 +372,7 @@ def scan_capsule_dir_cached(
         capsule_calls, capsule_scores = scanned
         calls.extend(capsule_calls)
         score_rows.extend(capsule_scores)
-        refreshed[key] = (signature, capsule_calls, capsule_scores)
+        refreshed[key] = (signature, capsule_calls, capsule_scores, stamps)
 
     # One cache file serves every capsule directory: only this directory's own
     # children can be stale here — never a sibling's or a nested directory's.
@@ -363,7 +388,7 @@ def scan_capsule_dir_cached(
 
 def _write_back(
     path: Path,
-    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow]]],
+    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]],
     stale: set[str],
     *,
     rebuild: bool,
@@ -399,11 +424,12 @@ def _write_back(
                 "INSERT OR REPLACE INTO capsules (capsule_key, signature, payload) "
                 "VALUES (?, ?, ?)",
                 [
-                    (key, signature, _encode(capsule_calls, capsule_scores))
+                    (key, signature, _encode(capsule_calls, capsule_scores, stamps))
                     for key, (
                         signature,
                         capsule_calls,
                         capsule_scores,
+                        stamps,
                     ) in refreshed.items()
                 ],
             )

@@ -18,11 +18,10 @@ from novafabric.eval.regression_diff import (
     DEFAULT_P1,
     significance_diff,
 )
+from novafabric.eval.score_store import scores_at
 from novafabric.eval.scores import (
-    SCORES_FILENAME,
     ScoreValueType,
     effective_scores,
-    read_scores,
 )
 from novafabric.registry.service import AssetNotFoundError, get_asset
 
@@ -336,15 +335,11 @@ def _capsule_diff(
             )
 
 
-def _resolve_scores(path: Path) -> Path:
-    return path / SCORES_FILENAME if path.is_dir() else path
-
-
 def _read_outcomes(path: Path, metric: str) -> list[int]:
     """Read a boolean metric from a scores.jsonl (or capsule dir) as a 0/1 sequence."""
-    # A capsule dir's scores.jsonl is a capsule member: never through a link.
+    # A capsule's scores are read as capsule members: never through a link.
     try:
-        all_scores = read_scores(_resolve_scores(path), capsule_member=path.is_dir())
+        all_scores = scores_at(path)
     except ValueError as exc:  # unreadable (a link, FIFO) or invalid score log
         raise typer.BadParameter(str(exc)) from exc
     scores = [s for s in effective_scores(all_scores) if s.name == metric]

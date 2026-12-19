@@ -67,13 +67,13 @@ from novafabric.eval.registry import (
 )
 from novafabric.eval.score_config import ScoreConfigViolation, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
+from novafabric.eval.score_store import capsule_scores, scores_at
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
     ScoreSource,
     ScoreValueType,
     append_score,
-    read_scores,
 )
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, fingerprint_of
 
@@ -471,11 +471,12 @@ def score_list(
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON instead of a table.")] = False,
 ) -> None:
     """List Scores in a scores.jsonl file (or a capsule's score log)."""
-    # --capsule names a capsule: its scores.jsonl is read as a capsule member
-    # (never through a link, never a FIFO). --scores-file is a file you named.
     try:
-        scores = read_scores(
-            _resolve_scores_path(scores_file, capsule), capsule_member=capsule is not None
+        # --capsule names a capsule; a typed file may be a capsule's own log.
+        scores = (
+            capsule_scores(capsule)
+            if capsule is not None
+            else scores_at(_resolve_scores_path(scores_file, None))
         )
     except ValueError as exc:  # unreadable (a link, FIFO) or invalid score log
         raise typer.BadParameter(str(exc)) from exc

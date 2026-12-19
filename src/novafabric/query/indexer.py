@@ -47,11 +47,11 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
 )
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     ScoreValueType,
     effective_scores,
-    read_scores,
 )
 from novafabric.query.errors import QueryIndexError
 from novafabric.query.model import LOG_LEVEL_ALIASES, LOG_LEVEL_RANKS
@@ -298,13 +298,10 @@ def _model_call_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[CallRow]:
 
 
 def _score_rows(capsule_dir: Path, dims: dict[str, Any]) -> list[ScoreRow]:
-    path = capsule_dir / SCORES_FILENAME
-    if not (path.is_file() or path.is_symlink()):
-        return []
     try:
-        scores = read_scores(path, capsule_member=True)
+        scores = capsule_scores(capsule_dir)
     except ValueError as exc:
-        raise QueryIndexError(f"{path}: invalid scores.jsonl: {exc}") from exc
+        raise QueryIndexError(f"{capsule_dir}: invalid scores.jsonl: {exc}") from exc
     rows: list[ScoreRow] = []
     for score in effective_scores(scores):  # a correction replaces what it supersedes
         if score.value_type is ScoreValueType.NUMERIC and isinstance(score.value, (int, float)):
