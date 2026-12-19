@@ -381,14 +381,17 @@ class TestSiblingRoutes:
     def test_upload_parent_run_id_cannot_probe_outside_the_store(
         self, layout: dict[str, Path]
     ) -> None:
+        from novafabric.server.capsule_store import FilesystemCapsuleStore
         from novafabric.server.errors import BadRequestError
         from novafabric.server.routes.capsules import _check_parent_exists
 
+        store = FilesystemCapsuleStore(layout["store"])
+
         for parent in ("../outside/foreign", str(layout["outside"] / "foreign"), "a\x00"):
             with pytest.raises(BadRequestError):
-                _check_parent_exists({"parent_run_id": parent}, layout["store"])
+                _check_parent_exists({"parent_run_id": parent}, store)
         # A clean parent that exists is still accepted.
-        _check_parent_exists({"parent_run_id": RUN_ID}, layout["store"])
+        _check_parent_exists({"parent_run_id": RUN_ID}, store)
 
     def test_run_id_validator_shares_the_one_rule(self) -> None:
         from novafabric.server.capsule_delete import is_valid_run_id
