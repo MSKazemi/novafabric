@@ -6502,7 +6502,16 @@ paths:
       x-nova-contract: pending
   /api/infra/collector:
     get:
-      description: 'Return collector health. Returns {detected: false} if not running.
+      description: 'Return collector health. Returns {detected: false} if no health file is found.
+
+
+        Nothing in NovaFabric writes the health file and the collector binary
+
+        exports no metrics endpoint, so this reports only what an external writer
+
+        put in the file (``spool_lag``, ``signing_p99_ms``, ``events_per_sec``,
+
+        ``last_heartbeat``, ``version``).
 
 
         ``stale: true`` means the only source is a health file that has not been
@@ -11487,9 +11496,15 @@ paths:
       description: 'Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
 
-        Loads the bundle written by ``/api/seal/sigstore/sign`` and runs
+        Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
 
-        Sigstore''s offline verification against the stored inclusion proof.
+        against the stored inclusion proof with the cached Sigstore trust root,
+
+        fetching one only if there is none, never with NOVA_CAPTURE_LEVEL=air_gapped;
+
+        with neither it answers 503 and does not judge the signature. Fetch and
+
+        verification run off the event loop, each with a time limit.
 
         Requires novafabric[sigstore] to be installed.'
       parameters:

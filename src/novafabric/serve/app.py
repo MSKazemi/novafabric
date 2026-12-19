@@ -5488,7 +5488,12 @@ def create_app(
 
     @app.get("/api/infra/collector", dependencies=[Depends(verify_token)])
     async def collector_status_endpoint() -> dict[str, Any]:
-        """Return collector health. Returns {detected: false} if not running.
+        """Return collector health. Returns {detected: false} if no health file is found.
+
+        Nothing in NovaFabric writes the health file and the collector binary
+        exports no metrics endpoint, so this reports only what an external writer
+        put in the file (``spool_lag``, ``signing_p99_ms``, ``events_per_sec``,
+        ``last_heartbeat``, ``version``).
 
         ``stale: true`` means the only source is a health file that has not been
         updated recently (``age_seconds`` says for how long); ``stale: null``
@@ -5528,32 +5533,6 @@ def create_app(
                     stale_report = stale_report or report
                 except Exception:  # noqa: BLE001
                     pass
-
-        try:
-            import urllib.request
-
-            collector_url = os.environ.get(
-                "NOVA_COLLECTOR_METRICS_URL", "http://localhost:9464/metrics"
-            )
-            with urllib.request.urlopen(collector_url, timeout=1) as resp:  # noqa: S310
-                raw = resp.read().decode()
-            spool_lag = _parse_prom_gauge(raw, "nova_spool_queue_depth")
-            # A counter since start, not a rate: reported under its own name.
-            processed = _parse_prom_gauge(raw, "nova_events_processed_total")
-            return {
-                "detected": True,
-                "stale": False,
-                "age_seconds": None,
-                "spool_lag": spool_lag,
-                "signing_p99_ms": None,
-                "events_per_sec": None,
-                "events_processed_total": processed,
-                "last_heartbeat": None,
-                "collector_version": "running",
-                "source": collector_url,
-            }
-        except Exception:  # noqa: BLE001
-            pass
 
         return stale_report or {"detected": False}
 
@@ -12133,19 +12112,6 @@ def create_app(
 
 
 # ---------- helpers ----------
-
-
-def _parse_prom_gauge(text: str, metric_name: str) -> float | None:
-    """Parse a single gauge value from Prometheus text exposition format."""
-    for line in text.splitlines():
-        if line.startswith(metric_name + " ") or line.startswith(metric_name + "{"):
-            parts = line.rsplit(" ", 1)
-            if len(parts) == 2:
-                try:
-                    return float(parts[1])
-                except ValueError:
-                    pass
-    return None
 
 
 def _require_path_segment(value: object, field: str) -> str:

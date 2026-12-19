@@ -1987,8 +1987,6 @@ export const api = {
       spool_lag?: number | null;
       signing_p99_ms?: number | null;
       events_per_sec?: number | null;
-      /** Events since the collector started (from its metrics endpoint). */
-      events_processed_total?: number | null;
       last_heartbeat?: string | null;
       collector_version?: string;
       source?: string;
