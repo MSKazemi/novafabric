@@ -104,10 +104,12 @@ if [ "$STAMP_DIGEST" = "$DIGEST" ] && [ "$STAMP_TIER" = "full" ]; then
   exit 0
 fi
 
+# Without a venv (a fresh worktree) `uv run` creates one; --all-extras, because the
+# suite imports extras that a bare `uv run` leaves out.
 PY=".venv/bin/python"
-[ -x "$PY" ] || PY="uv run python"
+[ -x "$PY" ] || PY="uv run --all-extras python"
 PYTEST=".venv/bin/pytest"
-[ -x "$PYTEST" ] || PYTEST="uv run pytest"
+[ -x "$PYTEST" ] || PYTEST="uv run --all-extras pytest"
 
 TIER=full
 SELECTION=""

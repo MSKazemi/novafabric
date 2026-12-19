@@ -146,13 +146,16 @@ test:
 # tests in that tier — which is how a docstring regression survived seven passes
 # of this gate. tests/integration stays ignored: it is CI-only by design.
 #
+# --all-extras: the push gate runs this target, and in a fresh worktree `uv run`
+# creates the venv, which without the flag lacks extras the suite imports.
+#
 # Full `make test` / `make test-par` remain the release gates and still run the
 # container tier.
 #
 # scripts/test-pool.sh holds a machine-wide lock for the run, so a second
 # `make test-fast` from another session waits instead of starting a second pool.
 test-fast:
-	./scripts/test-pool.sh uv run pytest -n auto --dist=loadgroup --benchmark-disable -q \
+	./scripts/test-pool.sh uv run --all-extras pytest -n auto --dist=loadgroup --benchmark-disable -q \
 		-m "not container" \
 		--ignore=tests/integration
 

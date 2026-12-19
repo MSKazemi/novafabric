@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _public_tree import tracked_paths
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -360,16 +361,14 @@ def test_04_an_expired_npm_waiver_fails_the_release() -> None:
     assert any("npm-audit" in x for x in v.reasons)
 
 
-def _tracked_npm_trees() -> list[str]:
-    """Every directory of this repository that has a tracked npm lockfile."""
-    listed = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*package-lock.json"],
-        cwd=REPO,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    return sorted(str(Path(p).parent) for p in listed.split("\0") if p)
+def _tracked_npm_trees(repo: Path = REPO) -> list[str]:
+    """Every directory of the published repository that has a tracked npm lockfile.
+
+    ``tests/_public_tree.py`` drops what a checkout tracks but never publishes; in a
+    public clone that is nothing.
+    """
+    lockfiles = tracked_paths(repo, "*package-lock.json")
+    return sorted(str(Path(p).parent) for p in lockfiles)
 
 
 NPM_TREES = _tracked_npm_trees()
@@ -379,6 +378,30 @@ def test_04d_the_manifest_requires_one_npm_audit_job_per_tracked_lockfile() -> N
     assert NPM_TREES, "no tracked lockfile found: the listing is broken"
     spec = spec_of("npm-audit", gate.RELEASE_POLICY_V1)
     assert sorted(spec.required_jobs) == [f"npm-audit ({tree})" for tree in NPM_TREES]
+
+
+@pytest.mark.parametrize(
+    ("allow", "expected"),
+    [
+        # A public clone carries no classification: every tracked lockfile needs a job.
+        (None, ["notes/spike", "web", "web/added"]),
+        # A checkout that also tracks unpublished files: only what is published does,
+        # including a lockfile newly added under a published directory.
+        ("web\n", ["web", "web/added"]),
+    ],
+)
+def test_04h_the_npm_trees_are_those_of_the_published_files(
+    tmp_path: Path, allow: str | None, expected: list[str]
+) -> None:
+    for tree in ("web", "web/added", "notes/spike"):
+        (tmp_path / tree).mkdir(parents=True, exist_ok=True)
+        (tmp_path / tree / "package-lock.json").write_text("{}", encoding="utf-8")
+    if allow is not None:
+        (tmp_path / ".dualgit").mkdir()
+        (tmp_path / ".dualgit" / "public.allow").write_text(allow, encoding="utf-8")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A", "-f"], cwd=tmp_path, check=True)
+    assert _tracked_npm_trees(tmp_path) == expected
 
 
 def _npm_world(jobs: list[dict[str, Any]], **over: Any) -> dict[str, Any]:
