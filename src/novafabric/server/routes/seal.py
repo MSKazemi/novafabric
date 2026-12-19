@@ -22,6 +22,7 @@ from novafabric._safe_path import (
     require_path_segment,
     safe_child,
 )
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.promote.bundle_store import PromoteBundleStore
 from novafabric.promote.exceptions import BundleNotFoundError, PolicyNotFoundError
 from novafabric.promote.policy_store import PolicyStore
@@ -107,13 +108,15 @@ async def get_seal_policy(
 ) -> PolicyResponse:
     """Return the latest promotion policy predicate, or 404 if none exists."""
     db_path = _merkle_db_path()
-    policy_store = PolicyStore(db_path)
+    # Inside a sealed capsule the store is read without writing anything.
+    policy_store = PolicyStore(db_path, read_only=sealed_capsule_containing(db_path) is not None)
     try:
         try:
             version = policy_store.get_latest_version()
             bundle_json = policy_store.get_latest()
         except PolicyNotFoundError:
             raise NotFoundError("No promotion policy found — run `nova policy sign` to create one.")
+        created_at = policy_store.get_latest_created_at()
     finally:
         policy_store.close()
 
@@ -127,19 +130,6 @@ async def get_seal_policy(
         predicate: dict[str, Any] = json.loads(base64.urlsafe_b64decode(raw))
     else:
         predicate = bundle
-
-    # Retrieve the created_at from the DB row
-    import sqlite3
-
-    conn = sqlite3.connect(str(db_path))
-    try:
-        row = conn.execute(
-            "SELECT created_at FROM promote_policy "
-            "WHERE namespace = 'default' ORDER BY version DESC LIMIT 1"
-        ).fetchone()
-        created_at = str(row[0]) if row else ""
-    finally:
-        conn.close()
 
     return PolicyResponse(
         version=version,

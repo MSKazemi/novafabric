@@ -47,6 +47,7 @@ from typing import Final, Literal
 
 from pydantic import BaseModel, ConfigDict
 
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.server import usage
 
 ExportFormat = Literal["csv", "ndjson"]
@@ -139,6 +140,10 @@ def open_usage_db_read_only(db_path: Path | None = None) -> sqlite3.Connection |
     resolved = (db_path or get_db_path()).resolve()
     if not resolved.is_file():
         return None
+    if sealed_capsule_containing(resolved) is not None:
+        raise UsageStoreUnavailableError(
+            f"the usage registry {resolved} is in a sealed capsule; it was not opened"
+        )
     try:
         conn = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True)
     except sqlite3.Error as exc:

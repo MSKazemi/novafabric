@@ -25,8 +25,10 @@ from typing import Callable, Optional
 from novafabric import _capsule_fs
 from novafabric._capsule_fs import CapsuleLinkError, open_capsule_file
 from novafabric._paths import capsule_dir_for_home
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
+from novafabric.capsule._manifest_write import SealedCapsuleError
 
 
 def default_audit_log_path() -> Path:
@@ -171,6 +173,11 @@ def strip_external_prefix(arc_path: str) -> str:
 
 def sqlite_snapshot(src_db: Path, dst_db: Path) -> None:
     """Consistent SQLite snapshot via the online-backup API (ADR-0181 D5)."""
+    try:
+        refuse_database_in_sealed_capsule(src_db)
+        refuse_database_in_sealed_capsule(dst_db)
+    except SealedCapsuleError as exc:
+        raise CoverageError(str(exc)) from exc
     src = sqlite3.connect(src_db)
     try:
         dst = sqlite3.connect(dst_db)

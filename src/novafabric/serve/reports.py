@@ -13,6 +13,8 @@ from typing import Any
 from fastapi import HTTPException
 
 from novafabric._safe_path import is_safe_path_segment
+from novafabric._sqlite_util import read_database
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.serve.capsule_loader import list_run_summaries
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -22,6 +24,17 @@ from novafabric.serve.capsule_loader import list_run_summaries
 # push their reduction into SQL; the one row-level report (run history) caps at
 # this many rows per response until the cursor-paged route envelope lands.
 MAX_REPORT_ROWS = 10_000
+
+
+def _read_rows(db_path: Path, sql: str, params: list[Any]) -> list[Any]:
+    """Rows of a report query, as mappings; writes nothing inside a sealed capsule."""
+    import sqlite3
+
+    def query(con: sqlite3.Connection) -> list[Any]:
+        con.row_factory = sqlite3.Row
+        return con.execute(sql, params).fetchall()
+
+    return read_database(db_path, query)
 
 
 def _cache_conn(db_path: Path) -> Any | None:
@@ -35,6 +48,8 @@ def _cache_conn(db_path: Path) -> Any | None:
 
     from novafabric.registry.runs_cache import count_cached_runs, ensure_runs_cache
 
+    if sealed_capsule_containing(db_path) is not None:
+        return None  # building the cache writes: the caller reads the capsules instead
     try:
         con = sqlite3.connect(str(db_path))
         con.row_factory = sqlite3.Row
@@ -437,10 +452,7 @@ def report_eval_regression(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return EVAL_REGRESSION_COLS, []
-    import sqlite3
     try:
-        con = sqlite3.connect(str(db_path))
-        con.row_factory = sqlite3.Row
         sql = "SELECT suite_name, passed, score_json, run_at FROM eval_results WHERE 1=1"
         params: list[Any] = []
         if from_ts:
@@ -453,8 +465,7 @@ def report_eval_regression(
             sql += " AND suite_name = ?"
             params.append(suite)
         sql += " ORDER BY run_at DESC LIMIT 500"
-        rows = con.execute(sql, params).fetchall()
-        con.close()
+        rows = _read_rows(db_path, sql, params)
         import json as _json
         out = []
         for r in rows:
@@ -485,10 +496,7 @@ def report_policy_audit(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return POLICY_AUDIT_COLS, []
-    import sqlite3
     try:
-        con = sqlite3.connect(str(db_path))
-        con.row_factory = sqlite3.Row
         sql = "SELECT policy_id, run_id, result, message, checked_at FROM policy_checks WHERE 1=1"
         params: list[Any] = []
         if from_ts:
@@ -504,8 +512,7 @@ def report_policy_audit(
             sql += " AND result = ?"
             params.append(result)
         sql += " ORDER BY checked_at DESC LIMIT 500"
-        rows = con.execute(sql, params).fetchall()
-        con.close()
+        rows = _read_rows(db_path, sql, params)
         return POLICY_AUDIT_COLS, [dict(r) for r in rows]
     except Exception:  # noqa: BLE001
         return POLICY_AUDIT_COLS, []
@@ -520,10 +527,7 @@ def report_seal_verification(
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if not db_path or not db_path.exists():
         return SEAL_VERIFICATION_COLS, []
-    import sqlite3
     try:
-        con = sqlite3.connect(str(db_path))
-        con.row_factory = sqlite3.Row
         sql = "SELECT capsule_id, proposer, status, proposed_at FROM seal_proposals WHERE 1=1"
         params: list[Any] = []
         if from_ts:
@@ -533,8 +537,7 @@ def report_seal_verification(
             sql += " AND proposed_at <= ?"
             params.append(to_ts)
         sql += " ORDER BY proposed_at DESC LIMIT 500"
-        rows = con.execute(sql, params).fetchall()
-        con.close()
+        rows = _read_rows(db_path, sql, params)
         return SEAL_VERIFICATION_COLS, [dict(r) for r in rows]
     except Exception:  # noqa: BLE001
         return SEAL_VERIFICATION_COLS, []
@@ -582,17 +585,15 @@ def report_release_comparison(
     if not db_path or not db_path.exists():
         return RELEASE_COMPARISON_COLS, []
     import json as _json
-    import sqlite3
     try:
-        con = sqlite3.connect(str(db_path))
-        con.row_factory = sqlite3.Row
 
         def _latest_scores(version: str) -> dict[str, float | None]:
-            rows = con.execute(
+            rows = _read_rows(
+                db_path,
                 "SELECT suite_name, score_json FROM eval_results "
                 "WHERE novafabric_version = ? ORDER BY run_at DESC LIMIT 200",
-                (version,),
-            ).fetchall()
+                [version],
+            )
             seen: dict[str, float | None] = {}
             for r in rows:
                 sn = r["suite_name"]
@@ -605,7 +606,6 @@ def report_release_comparison(
 
         scores_a = _latest_scores(version_a)
         scores_b = _latest_scores(version_b)
-        con.close()
         suites = sorted(set(scores_a) | set(scores_b))
         out = []
         for s in suites:

@@ -62,6 +62,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 from novafabric._dsn import libpq_args
 from novafabric._safe_path import fsync_dir
+from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
@@ -89,6 +90,7 @@ from novafabric.backup.models import (
     VerifyResult,
 )
 from novafabric.backup.verify import BackupVerifyError, read_manifest, verify_backup
+from novafabric.capsule._manifest_write import SealedCapsuleError, check_export_directory
 
 #: Where displaced pre-existing data goes under the home when ``force`` is used.
 _PRE_RESTORE_PREFIX = ".pre-restore-"
@@ -196,6 +198,10 @@ def restore_backup(
             has not been modified.
     """
     home = home.expanduser()
+    try:
+        check_export_directory(home)
+    except SealedCapsuleError as exc:
+        raise RestoreError(str(exc)) from exc
     steps: list[RestoreStepResult] = []
 
     # --- 1. verify the set first (abort before touching the home) -----------
@@ -2049,11 +2055,12 @@ def _subjects_with_fingerprints(
     from novafabric.pii.dek.store import dek_fingerprint  # noqa: PLC0415
 
     try:
-        conn = sqlite3.connect(dek_db)
-        try:
-            rows = conn.execute("SELECT subject_id, dek_hex FROM data_subject_deks").fetchall()
-        finally:
-            conn.close()
+        rows = read_database(
+            dek_db,
+            lambda conn: conn.execute(
+                "SELECT subject_id, dek_hex FROM data_subject_deks"
+            ).fetchall(),
+        )
     except sqlite3.Error:
         return None
     matched: list[tuple[str, str]] = []
@@ -2152,13 +2159,12 @@ def _dek_exists(dek_db: Path, subject_id: str) -> Optional[bool]:
     None, not False: an unreadable store must not count as "already absent".
     """
     try:
-        conn = sqlite3.connect(dek_db)
-        try:
-            row = conn.execute(
+        row = read_database(
+            dek_db,
+            lambda conn: conn.execute(
                 "SELECT 1 FROM data_subject_deks WHERE subject_id = ?", (subject_id,)
-            ).fetchone()
-        finally:
-            conn.close()
+            ).fetchone(),
+        )
     except sqlite3.Error:
         return None
     return row is not None
@@ -2170,6 +2176,8 @@ def _try_force_shred(dek_db: Path, subject_id: str) -> Optional[str]:
         _force_shred_dek(dek_db, subject_id)
     except sqlite3.Error as exc:
         return f"could not destroy ({type(exc).__name__})"
+    except SealedCapsuleError as exc:
+        return f"could not destroy: {exc}"
     return None
 
 
@@ -2181,6 +2189,7 @@ def _force_shred_dek(dek_db: Path, subject_id: str) -> None:
     already cleared it. Mirrors ``DEKStore.erase_subject`` destruction
     semantics: overwrite the key bytes, then delete the row.
     """
+    refuse_database_in_sealed_capsule(dek_db)
     conn = sqlite3.connect(dek_db)
     try:
         with conn:

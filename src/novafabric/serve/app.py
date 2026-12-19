@@ -60,6 +60,8 @@ from novafabric._capsule_fs import (
     read_required_capsule_text,
 )
 from novafabric._safe_path import is_safe_path_segment
+from novafabric._sqlite_util import read_database
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.registry.runs_cache import (
     count_cached_runs,
 )
@@ -6469,13 +6471,15 @@ def create_app(
         console error on every load. ``nova policy sign`` creates one.
         """
         import json as _json
-        import sqlite3
 
         from novafabric.promote.exceptions import PolicyNotFoundError
         from novafabric.promote.policy_store import PolicyStore
 
         db_path = _seal_db_path()
-        policy_store = PolicyStore(db_path)
+        # Inside a sealed capsule the store is read without writing anything.
+        policy_store = PolicyStore(
+            db_path, read_only=sealed_capsule_containing(db_path) is not None
+        )
         try:
             try:
                 version = policy_store.get_latest_version()
@@ -6488,6 +6492,7 @@ def create_app(
                     "created_at": None,
                     "detail": "No promotion policy — run `nova policy sign` to create one.",
                 }
+            created_at = policy_store.get_latest_created_at()
         finally:
             policy_store.close()
 
@@ -6500,16 +6505,6 @@ def create_app(
             predicate: dict[str, Any] = _json.loads(base64.urlsafe_b64decode(raw))
         else:
             predicate = bundle
-
-        conn = sqlite3.connect(str(db_path))
-        try:
-            row = conn.execute(
-                "SELECT created_at FROM promote_policy "
-                "WHERE namespace = 'default' ORDER BY version DESC LIMIT 1"
-            ).fetchone()
-            created_at = str(row[0]) if row else ""
-        finally:
-            conn.close()
 
         return {
             "configured": True,
@@ -8638,22 +8633,21 @@ def create_app(
                 "aliases": [],
                 "note": "Alias DB not initialised yet.",
             }
-        conn = _sqlite3.connect(str(db_path))
-        conn.row_factory = _sqlite3.Row
-        try:
+
+        def _query(conn: _sqlite3.Connection) -> list[_sqlite3.Row]:
+            conn.row_factory = _sqlite3.Row
             if canonical:
-                rows = conn.execute(
+                return conn.execute(
                     "SELECT alias, canonical, entity_type, confidence, source, created_at"
                     " FROM alias_table WHERE canonical = ? ORDER BY alias",
                     (canonical,),
                 ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT alias, canonical, entity_type, confidence, source, created_at"
-                    " FROM alias_table ORDER BY canonical, alias"
-                ).fetchall()
-        finally:
-            conn.close()
+            return conn.execute(
+                "SELECT alias, canonical, entity_type, confidence, source, created_at"
+                " FROM alias_table ORDER BY canonical, alias"
+            ).fetchall()
+
+        rows = read_database(db_path, _query)
         aliases = [dict(r) for r in rows]
         return {"ok": True, "count": len(aliases), "aliases": aliases}
 
