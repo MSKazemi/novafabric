@@ -3,6 +3,7 @@ import { defineConfig } from 'astro/config';
 import react from '@astrojs/react';
 import sitemap from '@astrojs/sitemap';
 import tailwindcss from '@tailwindcss/vite';
+import { ajvStandalone } from './scripts/ajv-standalone.mjs';
 import { frontendDigest } from './scripts/frontend-digest.mjs';
 
 // The novafabric release this dashboard is built from (pyproject.toml `version`),
@@ -37,7 +38,7 @@ export default defineConfig({
     sitemap({ filter: (page) => !page.endsWith('/dashboard/') }),
   ],
   vite: {
-    plugins: [tailwindcss()],
+    plugins: [tailwindcss(), ajvStandalone()],
     define: {
       __NOVA_BUILD_VERSION__: JSON.stringify(novafabricVersion()),
       __NOVA_BUILD_DIGEST__: JSON.stringify(buildDigest()),

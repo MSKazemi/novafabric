@@ -15,11 +15,9 @@ What the policy allows and why:
   ``/_astro/*`` and ``/topology/assets/*`` chunks load; injected inline scripts,
   inline event handlers (``onclick=…``), ``javascript:`` URLs and scripts from any
   other origin do not.
-* ``'unsafe-eval'``, on the dashboard pages only: the run inspector validates a
-  capsule in the browser with Ajv, which compiles each JSON Schema with
-  ``Function(…)``; it is the only use of ``Function``/``eval`` in the built bundle.
-  The topology viewer (``/topology/…``) has none, so its pages are served without it
-  (:data:`EVAL_FREE_PREFIXES`).
+  There is no ``'unsafe-eval'`` either: the run inspector's JSON Schema validators
+  are compiled when the dashboard is built, so nothing in the bundle needs
+  ``eval``/``Function``.
 * ``worker-src 'self'``: the topology view starts one module worker from
   ``/topology/assets/``. Its 3D text renderer typesets on the main thread (its worker
   would load code with ``importScripts(blob:…)``), so no ``blob:`` worker is needed.
@@ -140,19 +138,9 @@ CONNECT_SOURCES: tuple[str, ...] = (
     ),
 )
 
-#: Path prefixes whose pages are served without ``'unsafe-eval'``: the topology
-#: viewer and its assets never call ``Function``/``eval``.
-EVAL_FREE_PREFIXES: tuple[str, ...] = ("/topology/",)
-
-
-def build_content_security_policy(script_hashes: Iterable[str], *, allow_eval: bool = True) -> str:
-    """The dashboard policy: :data:`BASE_DIRECTIVES` plus the fetch directives.
-
-    ``allow_eval=False`` leaves ``'unsafe-eval'`` out of ``script-src``.
-    """
+def build_content_security_policy(script_hashes: Iterable[str]) -> str:
+    """The dashboard policy: :data:`BASE_DIRECTIVES` plus the fetch directives."""
     script_sources = ["'self'"]
-    if allow_eval:
-        script_sources.append("'unsafe-eval'")
     script_sources += [f"'{h}'" for h in sorted(set(script_hashes))]
     return "; ".join(
         (
@@ -171,8 +159,3 @@ def build_content_security_policy(script_hashes: Iterable[str], *, allow_eval: b
 def dashboard_content_security_policy(static_dir: Path | None) -> str:
     """:func:`build_content_security_policy` over the inline scripts of *static_dir*."""
     return build_content_security_policy(inline_script_hashes(static_dir))
-
-
-def eval_free_path(path: str) -> bool:
-    """Whether the page at *path* is served without ``'unsafe-eval'``."""
-    return path.startswith(EVAL_FREE_PREFIXES)

@@ -1376,17 +1376,13 @@ def create_app(
         csp_static_dir if csp_static_dir is not None else static_dir
     )
     dashboard_csp = _csp.build_content_security_policy(_csp_hashes)
-    # The topology viewer needs no 'unsafe-eval' (only the run inspector's Ajv does).
-    eval_free_csp = _csp.build_content_security_policy(_csp_hashes, allow_eval=False)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
         # Registered after the host guard, so it wraps that guard's 403s too; a
         # route that sets one of these headers itself keeps its own value.
         response = await call_next(request)
-        path = request.url.path
-        policy = eval_free_csp if _csp.eval_free_path(path) else dashboard_csp
-        response.headers.setdefault("Content-Security-Policy", policy)
+        response.headers.setdefault("Content-Security-Policy", dashboard_csp)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         # Over TLS (here or at a trusted proxy) only. Never for a loopback name: a
