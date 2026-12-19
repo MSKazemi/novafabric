@@ -215,7 +215,10 @@ def write_facet(capsule_dir: str | Path, facet: DatasetProvenanceFacet) -> Path:
     and the facet file is replaced by an atomic rename, so a link or hard link
     planted at its name is replaced, never written through.
     """
+    from novafabric.capsule._manifest_write import refuse_covered_write  # noqa: PLC0415
+
     capsule_dir = Path(capsule_dir)
+    refuse_covered_write(capsule_dir / facet_relpath(facet.name))
     capsule_dir.mkdir(parents=True, exist_ok=True)
     parts = FACET_DIRNAME.parts
     for depth in range(1, len(parts) + 1):

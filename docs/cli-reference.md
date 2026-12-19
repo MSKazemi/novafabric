@@ -4709,7 +4709,13 @@ Name a path outside the capsule with `--output` (in place of `aibom generate`, u
 `--output` inside a sealed capsule still adds the file, with one warning on stderr that the seal
 does not cover it; `--strict` then refuses it.
 An output option (`--output`, `-o`, `--out`, `--report`, …) that names a file the seal covers is
-refused on every command: exit `2`, nothing written (works today).
+refused on every command: exit `2`, nothing written (works today). The same holds for database
+file options (`--db`, `--db-path`, `--alias-db`, `--queue-db`, `--path`, …). A directory that the
+command fills with its own file names (`--output-dir`, `--dest`, `--session-dir`, `--home`, …, or
+an output option that names an existing directory) is refused anywhere in a sealed capsule. A
+server request that names such a path to write answers `409`. The Python writers that add to a
+finished capsule (comments, dataset facets, lineage, asset consumption) raise
+`SealedCapsuleError` for a file the seal covers.
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or

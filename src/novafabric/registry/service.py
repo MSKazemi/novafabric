@@ -344,6 +344,9 @@ def record_asset_consumption(
         "status_at_consumption": status_at_consumption,
     }
     line = json.dumps(record, separators=(",", ":")) + "\n"
+    from novafabric.capsule._manifest_write import refuse_covered_write  # noqa: PLC0415
+
+    refuse_covered_write(capsule_dir / "assets.jsonl")
     with open_capsule_member_for_write(
         capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
     ) as fh:

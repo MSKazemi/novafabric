@@ -1394,10 +1394,24 @@ def create_app(
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
     def _confine_write(candidate: str | Path) -> Path:
-        """A path the request asks the server to write: the export/evidence dirs only."""
-        return _confine_path(
+        """A path the request asks the server to write: the export/evidence dirs only.
+
+        Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        """
+        from novafabric.cli._sealed_output import (  # noqa: PLC0415
+            sealed_directory_reason,
+            sealed_output_reason,
+        )
+
+        target = _confine_path(
             candidate, lambda c: _serve_paths.confine(c, _serve_paths.write_roots())
         )
+        reason = sealed_output_reason(target) or (
+            sealed_directory_reason(target) if target.is_dir() else None
+        )
+        if reason is not None:
+            raise HTTPException(status_code=409, detail=reason)
+        return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
         """Resolve a ``capsule_path`` field: a bare run id, or a confined directory path.
