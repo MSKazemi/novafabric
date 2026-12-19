@@ -128,6 +128,33 @@ Things it still cannot cover, so a tag run is their first execution:
 
 After a release, check those in the run log rather than assuming them.
 
+### The build commit is stamped into every artifact (works today)
+
+A release candidate and the release cut from it carry the same version, so each release
+artifact records the commit it was built from (`build_sha`), and a release run fails when one
+reports `unknown`:
+
+- **Wheel** — `scripts/build_stamp_hook.py` (a hatch build hook) writes `novafabric/_build_info.py`
+  into the wheel from `NOVA_BUILD_SHA`, else from `git rev-parse HEAD`. `publish-pypi.yml` sets
+  `NOVA_BUILD_SHA` to the tag's commit and `NOVA_REQUIRE_BUILD_SHA=1` (a build with no commit
+  fails), then runs `scripts/check_build_stamp.py wheel` before attesting anything.
+- **Image** — `release-image.yml` passes `--build-arg NOVA_BUILD_SHA=<commit>`; the Dockerfile's
+  builder stage stamps the wheel it builds. After the build, before the scan, the workflow runs the
+  candidate digest on each platform and requires `nova --version` to print that commit.
+- **Chart** — `publish-chart.yml` writes the commit into the `novafabric.io/build-sha` annotation of
+  `Chart.yaml` before `helm package`, and checks the packaged chart. The Deployment carries it as
+  the same annotation.
+- **After publication** — `verify-release.yml` installs the published wheel, runs the published image
+  and pulls the chart, and requires each to report the tagged commit.
+
+`nova --version` prints `novafabric X.Y.Z (build <commit>)` for a stamped build, and `/api/version`
+reports `build_sha` with `build_sha_source: "stamp"`. An installed wheel or image made without a
+commit (for example a plain `docker build`) is unstamped and says `unknown`. A source checkout shows
+its git commit labelled as not a release build (`novafabric X.Y.Z (git <commit>, not a release
+build)`, `build_sha_source: "git"`); the release checks accept only a stamp, so that form fails them.
+The commit is never guessed. The airgap bundle's wheel and chart are
+not stamped yet (**planned**).
+
 ### The image gate: scan the candidate before any production tag exists (experimental)
 
 *Status: experimental. The ordering below is implemented and covered by tests, but no tag run has

@@ -1369,6 +1369,14 @@ components:
         build_sha:
           title: Build Sha
           type: string
+        build_sha_source:
+          default: unknown
+          enum:
+          - stamp
+          - git
+          - unknown
+          title: Build Sha Source
+          type: string
         capabilities:
           items:
             type: string

@@ -54,7 +54,6 @@ import os
 import queue
 import re
 import sqlite3
-import subprocess
 import threading
 import time
 import urllib.parse
@@ -64,6 +63,8 @@ from typing import TYPE_CHECKING, Any
 
 from fastapi import Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
+
+from novafabric.buildinfo import detect_build, detect_build_sha
 
 if TYPE_CHECKING:
     from novafabric.server.config import ServerConfig
@@ -789,9 +790,13 @@ def build_version_payload(
     features: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Structured build/deployment identity per the spec's /v0/version table."""
+    build = detect_build()
     return {
         "version": _package_version(),
-        "git_sha": detect_git_sha(),
+        "git_sha": build.sha,
+        # Additive: "stamp" (release build or NOVA_BUILD_SHA), "git" (a source checkout,
+        # not a release build) or "unknown".
+        "build_sha_source": build.source,
         "schema_revision": schema_revision,
         "extras": detect_extras(),
         "features": features or {},
@@ -805,39 +810,13 @@ def _package_version() -> str:
         return "unknown"
 
 
-_GIT_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
-_git_sha_cache: str | None = None
-
-
 def detect_git_sha() -> str:
-    """Git SHA of the running build.
+    """Git SHA of the running build (``"unknown"`` when none is known; never fabricated).
 
-    Resolution order: ``NOVA_BUILD_SHA`` env var (set by build/deploy
-    pipelines), then ``git rev-parse HEAD`` when running from a source
-    checkout; ``"unknown"`` otherwise (spec: never fabricate).
+    ``NOVA_BUILD_SHA``, then the commit stamped into a release build, then
+    ``git rev-parse HEAD`` from a source checkout: see :mod:`novafabric.buildinfo`.
     """
-    env_sha = os.environ.get("NOVA_BUILD_SHA", "").strip()
-    if env_sha:
-        return env_sha
-    global _git_sha_cache  # noqa: PLW0603
-    if _git_sha_cache is not None:
-        return _git_sha_cache
-    sha = "unknown"
-    try:
-        proc = subprocess.run(  # noqa: S603, S607 — fixed argv, no user input
-            ["git", "-C", str(Path(__file__).resolve().parent), "rev-parse", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=2,
-            check=False,
-        )
-        candidate = proc.stdout.strip()
-        if proc.returncode == 0 and _GIT_SHA_RE.fullmatch(candidate):
-            sha = candidate
-    except Exception:  # noqa: BLE001 — git absent, timeout, sandbox…
-        sha = "unknown"
-    _git_sha_cache = sha
-    return sha
+    return detect_build_sha()
 
 
 def detect_schema_revision(db_path: Path | None) -> str:

@@ -545,6 +545,10 @@ novacap = "novafabric.daemon.client:main"
 [tool.hatch.metadata.hooks.custom]
 path = "scripts/pypi_readme_hook.py"
 
+# Stamps the commit into the wheel (scripts/build_stamp_hook.py); see novafabric.buildinfo.
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "scripts/build_stamp_hook.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/novafabric"]
 include = [

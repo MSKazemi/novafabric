@@ -76,6 +76,7 @@ class TestEndpoint:
         assert body["version"] == _installed_version()
         assert body["api_contract"] == API_CONTRACT_VERSION
         assert isinstance(body["build_sha"], str) and body["build_sha"]
+        assert body["build_sha_source"] in {"stamp", "git", "unknown"}
         assert body["capabilities"] == sorted(body["capabilities"])
         assert set(body["capabilities"]) == ALWAYS_SERVED
         assert body["flag_dependent"] == sorted(FLAG_DEPENDENT_CAPABILITIES)
@@ -153,7 +154,23 @@ class TestDerivation:
             body = c.get("/api/version").json()
         assert body["version"] == "1.2.3"
         assert body["build_sha"] == "abc1234"
+        assert body["build_sha_source"] == "unknown", "no source injected: never claimed"
         assert body["capabilities"] == []  # only /api/version itself is mounted
+
+    @pytest.mark.parametrize("source", ["stamp", "git", "unknown"])
+    def test_router_reports_the_injected_source(self, source: str) -> None:
+        app = FastAPI()
+        app.include_router(
+            build_version_contract_router(
+                lambda: None,
+                package_version=lambda: "1.2.3",
+                build_sha=lambda: "abc1234",
+                build_sha_source=lambda: source,
+            )
+        )
+        with TestClient(app) as c:
+            body = c.get("/api/version").json()
+        assert (body["build_sha"], body["build_sha_source"]) == ("abc1234", source)
 
 
 class TestCapabilityMapIsReal:

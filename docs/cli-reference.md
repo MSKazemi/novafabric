@@ -97,7 +97,7 @@ the source of truth:
 nova --help              # top-level commands, grouped into panels
 nova capture --help      # any sub-command's flags, defaults, and examples
 nova <group> <cmd> --help
-nova --version           # installed NovaFabric version
+nova --version           # installed version and its build: "novafabric X.Y.Z (build <sha>)" for a release build, "(git <sha>, not a release build)" from a source checkout, "(build unknown)" otherwise
 nova --install-completion  # shell tab-completion for commands, flags, and enums
 ```
 
