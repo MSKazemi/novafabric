@@ -299,6 +299,7 @@ def build_evidence_cart_router(
         )
         from novafabric.evidence.signing import LocalSigner
         from novafabric.policy import PolicyDeniedError
+        from novafabric.policy._denial import public_denial
 
         actor_label, identity_source = _identity(actor_fp)
 
@@ -494,25 +495,47 @@ def build_evidence_cart_router(
         except PolicyDeniedError as exc:
             partial.unlink(missing_ok=True)
             _record_failure(f"policy denied: {exc}")
-            raise HTTPException(status_code=403, detail=f"policy denied export: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="evidence cart export",
+                message=f"policy denied export {public_denial(exc.reason)}; nothing was exported",
+            )
+            raise HTTPException(status_code=403, detail=detail) from exc
         except CapsuleSealInvalidError as exc:
             partial.unlink(missing_ok=True)
-            detail = (
-                exc.client_text(tail="nothing was exported")
-                if isinstance(exc, CapsuleSealRequiredError)
-                else f"capsule {exc.capsule_dir.name}: seal verification failed "
-                f"(reason: {exc.reason}); nothing was exported"
+            detail = client_error_text(
+                exc,
+                where="evidence cart export",
+                run_id=exc.capsule_dir.name,
+                message=(
+                    "no .seal and a seal was required; nothing was exported"
+                    if isinstance(exc, CapsuleSealRequiredError)
+                    else f"seal verification failed (reason: {exc.reason}); nothing was exported"
+                ),
             )
             _record_failure(detail)
             raise HTTPException(status_code=409, detail=detail) from exc
         except UnsafeSkipsError as exc:
             partial.unlink(missing_ok=True)
             _record_failure(str(exc))
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc,
+                where="evidence cart export",
+                message="a capsule in the cart records unsafe_skips; nothing was exported",
+            )
+            raise HTTPException(status_code=409, detail=detail) from exc
         except CapsuleValidationError as exc:
             partial.unlink(missing_ok=True)
             _record_failure(str(exc))
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc,
+                where="evidence cart export",
+                message=(
+                    "a capsule in the cart is incomplete or malformed, or two share a "
+                    "run id; nothing was exported"
+                ),
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         except PolicyAuditUnavailableError as exc:
             # The builder's policy decision rides the same chained audit log; if
             # it cannot be recorded, nothing was built and nothing is exported.

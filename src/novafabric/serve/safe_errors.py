@@ -67,27 +67,44 @@ def _refuse_broken_seal(exc: BaseException, *, where: str) -> None:
     ) from exc
 
 
-def client_error_text(exc: BaseException, *, where: str) -> str:
+def client_error_text(
+    exc: BaseException, *, where: str, message: str | None = None, run_id: str | None = None
+) -> str:
     """Log *exc* under a fresh reference and return text that is safe for a caller.
 
-    The exception's type, message and traceback are logged at ERROR, redacted.
-    The returned text says *where* the failure happened and gives the reference;
-    it never contains anything taken from *exc*.
+    The exception's type, message and traceback are logged, redacted: at ERROR for
+    a failure, at WARNING for a refusal (*message* given). The returned text is
+    *message*, a sentence written by the caller, or else says *where* the failure
+    happened; it is prefixed with *run_id* when one is given and ends with the
+    reference. It never contains anything taken from *exc*.
 
     A capsule whose seal does not verify is not a server failure: every export
-    refuses it, so this raises ``409`` with a fixed text naming the capsule only.
+    refuses it, so a caller that wrote no *message* for it gets a ``409`` raised
+    with a fixed text naming the capsule only.
     """
-    _refuse_broken_seal(exc, where=where)
+    if message is None:
+        _refuse_broken_seal(exc, where=where)
     ref = _reference()
-    logger.error(
-        "nova serve: %s failed [error ref %s]\n%s", where, ref, redacted_exception_text(exc)
+    level, outcome = (
+        (logging.ERROR, "failed") if message is None else (logging.WARNING, "refused")
     )
-    if isinstance(exc, ImportError):
-        return (
-            f"{where} failed: an optional dependency could not be imported "
-            f"(details in the server log, error ref {ref})"
+    logger.log(
+        level,
+        "nova serve: %s %s [error ref %s]\n%s",
+        where,
+        outcome,
+        ref,
+        redacted_exception_text(exc),
+    )
+    if message is None:
+        cause = (
+            ": an optional dependency could not be imported"
+            if isinstance(exc, ImportError)
+            else ""
         )
-    return f"{where} failed (details in the server log, error ref {ref})"
+        message = f"{where} failed{cause}"
+    subject = f"capsule {run_id}: " if run_id else ""
+    return f"{subject}{message} (details in the server log, error ref {ref})"
 
 
 def withheld_text(detail: str, *, where: str) -> str:
