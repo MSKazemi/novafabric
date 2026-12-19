@@ -13,14 +13,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import secrets
 import shutil
 import time
 import uuid
 import zipfile
 import zlib
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Iterator
+from contextlib import AbstractAsyncContextManager, contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 
@@ -34,16 +34,9 @@ from starlette.concurrency import run_in_threadpool
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
-    read_capsule_member_or_none,
     read_required_capsule_member,
 )
-from novafabric._safe_path import (
-    PathEscapeError,
-    UnsafePathSegmentError,
-    fsync_dir,
-    fsync_tree,
-    safe_child,
-)
+from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError
 
 # Imported eagerly, unlike the rest of this module's novafabric.eval imports:
 # the route decorator needs the model at import time to describe the request
@@ -55,9 +48,16 @@ from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_re
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.server import capsule_delete, capsule_index, ingest
 from novafabric.server.auth import AuthContext
+from novafabric.server.capsule_store import (
+    CapsuleAlreadyStoredError,
+    CapsuleNotStoredError,
+    CapsuleStore,
+    FilesystemCapsuleStore,
+)
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import (
     get_capsule_dir,
+    get_capsule_store,
     get_config,
     get_db_path,
     get_metadata_store_dep,
@@ -265,7 +265,7 @@ async def list_capsules(
     response: Response,
     limit: int = Query(default=50, ge=1, le=500),
     cursor: str | None = Query(default=None),
-    capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
+    store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     config: Annotated[ServerConfig, Depends(get_config)] = None,  # type: ignore[assignment]
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
@@ -292,7 +292,7 @@ async def list_capsules(
                 code="invalid_cursor",
             )
         # Legacy path, unchanged behavior + deprecation signal (ADR-0188).
-        summaries = _collect_summaries(capsule_dir)
+        summaries = [_capsule_summary(m) for m in store.scan_manifests()]
         page, next_cursor = paginate(summaries, limit, parsed.offset)
         response.headers["Deprecation"] = "true"
         return {"items": page, "next_cursor": next_cursor, "total": len(summaries)}
@@ -301,7 +301,7 @@ async def list_capsules(
 
     conn = capsule_index.open_index(db_path)
     try:
-        capsule_index.sync_index(conn, capsule_dir)
+        store.sync_index(conn)
         rows, total = query_runs(conn, limit=limit + 1, after=parsed.key)
     finally:
         conn.close()
@@ -351,6 +351,7 @@ async def upload_capsule(
     request: Request,
     capsule: UploadFile,
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
+    store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     config: Annotated[ServerConfig, Depends(get_config)] = None,  # type: ignore[assignment]
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
@@ -372,7 +373,7 @@ async def upload_capsule(
     ingest.check_content_length(request.headers.get("content-length"), limits)
 
     # Step 2 — chunked spool to disk; authoritative size enforcement.
-    spool_dir = capsule_dir / ingest.SPOOL_DIR_NAME
+    spool_dir = store.staging_dir
     spool_path, received = await ingest.spool_upload(capsule, spool_dir, limits)
     if received == 0:
         spool_path.unlink(missing_ok=True)
@@ -391,7 +392,7 @@ async def upload_capsule(
     # extraction.
     async with _unpack_slot(request, limits):
         run_id, manifest, dest = await run_in_threadpool(
-            _unpack_and_publish, spool_path, spool_dir, capsule_dir, limits
+            _unpack_and_publish, spool_path, spool_dir, store, limits
         )
 
     return await run_in_threadpool(
@@ -402,7 +403,7 @@ async def upload_capsule(
 def _unpack_and_publish(
     spool_path: Path,
     spool_dir: Path,
-    capsule_dir: Path,
+    store: CapsuleStore,
     limits: Any,
 ) -> tuple[str, dict[str, Any], Path]:
     """Steps 3-7, off the event loop. Raises the same errors as before.
@@ -452,14 +453,14 @@ def _unpack_and_publish(
             # The run_id becomes a path component of the capsule store —
             # never let it traverse (the same rule as the read routes).
             try:
-                dest = safe_child(capsule_dir, run_id, field="run_id")
+                taken = store.exists(run_id)
             except (UnsafePathSegmentError, PathEscapeError) as exc:
                 refusal = path_refusal(exc, field="run_id")
                 raise BadRequestError(f"capsule.yaml has an invalid run_id: {refusal}") from exc
 
-            _check_parent_exists(manifest, capsule_dir)
+            _check_parent_exists(manifest, store)
 
-            if dest.exists():
+            if taken:
                 raise ConflictError(f"Capsule '{run_id}' already exists.")
 
             # Step 5 — streamed, guarded extraction into a temp dir.
@@ -469,13 +470,12 @@ def _unpack_and_publish(
             # A capsule that cannot be read is not an ingested capsule.
             ingest.assert_capsule_at_root(tmp_root)
 
-        # Step 6 — atomic publish (re-check the duplicate right before the
-        # rename; TOCTOU narrowing).
-        if dest.exists():
-            raise ConflictError(f"Capsule '{run_id}' already exists.")
-        fsync_tree(tmp_root)
-        os.rename(tmp_root, dest)
-        fsync_dir(dest.parent)
+        # Step 6 — atomic publish (the store re-checks the duplicate right
+        # before publishing; TOCTOU narrowing).
+        try:
+            dest = store.publish(tmp_root, run_id)
+        except CapsuleAlreadyStoredError as exc:
+            raise ConflictError(f"Capsule '{run_id}' already exists.") from exc
         tmp_root = None
     except (
         zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, UnicodeDecodeError
@@ -579,10 +579,16 @@ def _index_and_meter(
 )
 async def get_capsule(
     run_id: str,
-    capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
+    store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
-    cdir = _resolve(run_id, capsule_dir)
+    with _refusing(run_id):
+        lease = store.materialize(run_id)
+    with lease as cdir:
+        return await _capsule_detail(cdir)
+
+
+async def _capsule_detail(cdir: Path) -> dict[str, Any]:
     manifest = _load_manifest(cdir)
     detail = _capsule_summary(manifest)
     detail["schema_version"] = manifest.get("schema_version")
@@ -950,7 +956,8 @@ async def submit_score(
             error=error,
         )
 
-    cdir = _resolve(run_id, capsule_dir)
+    with _refusing(run_id):
+        cdir = FilesystemCapsuleStore(capsule_dir).locate(run_id)
     try:
         request = ScoreSubmissionRequest.model_validate(body)
     except _PydanticValidationError as exc:
@@ -1009,7 +1016,7 @@ async def submit_score(
 # ---------- helpers ----------
 
 
-def _check_parent_exists(manifest: dict[str, Any], capsule_dir: Path) -> None:
+def _check_parent_exists(manifest: dict[str, Any], store: CapsuleStore) -> None:
     """Reject child capsules whose parent doesn't yet exist in the store.
 
     Unchanged ADR-era semantics (lineage-injection guard): the upload is
@@ -1021,11 +1028,10 @@ def _check_parent_exists(manifest: dict[str, Any], capsule_dir: Path) -> None:
     if not parent_run_id:
         return
     try:
-        parent_dest = safe_child(capsule_dir, str(parent_run_id), field="parent_run_id")
+        parent_exists = store.has_capsule(str(parent_run_id), field="parent_run_id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
         refusal = path_refusal(exc, field="parent_run_id")
         raise BadRequestError(f"capsule.yaml has an invalid parent_run_id: {refusal}") from exc
-    parent_exists = parent_dest.is_dir() and (parent_dest / "capsule.yaml").exists()
     if parent_exists:
         return
     within_window = True
@@ -1077,32 +1083,12 @@ def _capsule_summary(manifest: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _collect_summaries(capsule_dir: Path) -> list[dict[str, Any]]:
-    summaries: list[dict[str, Any]] = []
-    if not capsule_dir.exists():
-        return summaries
-    for entry in sorted(capsule_dir.iterdir(), key=lambda p: p.name, reverse=True):
-        if entry.is_symlink() or not entry.is_dir():
-            continue  # a scan never lists a linked entry (novafabric._capsule_fs)
-        yaml_path = entry / "capsule.yaml"
-        if not yaml_path.exists():
-            continue
-        try:
-            capsule_text = (
-                read_capsule_member_or_none(yaml_path, operation="nova server") or ""
-            )
-            manifest = _bounded_yaml.safe_load(capsule_text) or {}
-            summaries.append(_capsule_summary(manifest))
-        except Exception:  # noqa: BLE001
-            pass
-    return summaries
-
-
-def _resolve(run_id: str, capsule_dir: Path) -> Path:
+@contextmanager
+def _refusing(run_id: str) -> Iterator[None]:
+    """Answer a store's refusal of the requested *run_id*: 400 for the id, 404 for absence."""
     try:
-        candidate = safe_child(capsule_dir, run_id, field="run_id")
+        yield
     except (UnsafePathSegmentError, PathEscapeError) as exc:
         raise BadRequestError(path_refusal(exc, field="run_id")) from exc
-    if candidate.is_dir() and (candidate / "capsule.yaml").exists():
-        return candidate
-    raise NotFoundError(f"Capsule '{run_id}' not found.")
+    except CapsuleNotStoredError as exc:
+        raise NotFoundError(f"Capsule '{run_id}' not found.") from exc
