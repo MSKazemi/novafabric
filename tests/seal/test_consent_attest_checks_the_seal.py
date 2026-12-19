@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -72,3 +73,24 @@ def test_a_covered_or_never_sealed_capsule_still_attests_consent(
 
     assert code == 0, output
     assert out.is_file()
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs POSIX permissions that apply to the current user",
+)
+@pytest.mark.parametrize("sealed", [True, False])
+def test_consent_is_not_signed_over_a_file_that_cannot_be_read(
+    tmp_path: Path, sealed: bool
+) -> None:
+    capsule = _consented(tmp_path, "covered" if sealed else "unsealed")
+    unreadable = capsule / PROOF
+    mode = unreadable.stat().st_mode
+    unreadable.chmod(0)
+    try:
+        code, output, out = _attest(capsule, tmp_path)
+    finally:
+        unreadable.chmod(mode)
+    assert code != 0, output
+    assert not out.exists()
+    assert "Traceback" not in output
