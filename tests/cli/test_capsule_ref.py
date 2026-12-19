@@ -193,6 +193,8 @@ def test_a_store_configured_as_the_project_dir_is_not_ambiguous_with_itself(
     work.mkdir()
     monkeypatch.chdir(work)
     monkeypatch.delenv("NOVAFABRIC_HOME", raising=False)
+    # The data root falls back to HOME when NOVAFABRIC_HOME is unset: keep it under tmp.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", ".novafabric/runs")
     _make_capsule(work / ".novafabric" / "runs", RUN_ID)
     notes: list[str] = []

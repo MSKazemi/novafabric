@@ -498,6 +498,17 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.115.0 — run detail limits and replay verdicts
+
+Read the [release note](../releases/v0.115.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading. It adds no database migration.
+
+- **Shared `nova serve`:** the run detail is refused (`413`) over the comparison limits; page large runs.
+- **SCITT (experimental):** upgrade verifiers before signers.
+- **CI gates on replay:** streamed calls in older capsules read `not_compared`; record them again.
+- **Knowledge graph damaged by the earlier crash:** move it aside and rebuild it
+  ([recovery](../cli-reference.md#the-graph-in-nova-serve-isolation-and-recovery)).
+
 ### v0.114.0 — stricter verdicts and limits
 
 Read the [release note](../releases/v0.114.0.md#behaviour-changes-and-upgrade-notes)

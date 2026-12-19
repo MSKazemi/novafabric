@@ -154,12 +154,14 @@ class TestNonceStore:
         assert resolved == tmp_path / "tsa_nonces.db"
 
     def test_nonce_store_path_none_falls_back_to_home(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         """When NOVAFABRIC_HOME is unset, path falls back to ~/.novafabric/."""
         monkeypatch.delenv("NOVAFABRIC_HOME", raising=False)
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         resolved = _resolve_nonce_store_path(None)
         assert resolved.name == "tsa_nonces.db"
+        assert resolved == tmp_path / "home" / ".novafabric" / "tsa_nonces.db"
         assert ".novafabric" in str(resolved)
 
 
