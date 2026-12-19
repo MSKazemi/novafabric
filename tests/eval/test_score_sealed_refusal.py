@@ -159,7 +159,7 @@ def test_offline_emit_score(tmp_path: Path) -> None:
     before = tree(broken)
     refused = check(broken, "--emit-score")
     assert refused.exit_code == 2, refused.output
-    assert "sealed" in refused.output
+    assert "verification" in refused.output
     assert tree(broken) == before
 
 
@@ -204,7 +204,7 @@ def test_score_add(tmp_path: Path, target: str) -> None:
     before = tree(broken)
     refused = add(broken)
     assert refused.exit_code == 2, refused.output
-    assert "sealed" in refused.output
+    assert "verification" in refused.output
     assert tree(broken) == before
 
 
@@ -223,7 +223,7 @@ def test_annotation_submit(tmp_path: Path) -> None:
     broken = _broken_seal(tmp_path)
     before = tree(broken)
     item_id = claimed(broken)
-    with pytest.raises(ItemStateError, match="sealed"):
+    with pytest.raises(ItemStateError, match="seal verification failed"):
         submit_item(item_id, {"factuality": "true"}, db_path=db)
     assert tree(broken) == before
     assert get_item(item_id, db_path=db).state is ItemState.ASSIGNED
@@ -271,7 +271,7 @@ def test_submission(tmp_path: Path) -> None:
 
     broken = _broken_seal(tmp_path)
     before = tree(broken)
-    with pytest.raises(CapsuleSealedError, match="sealed"):
+    with pytest.raises(CapsuleSealedError, match="seal verification failed"):
         submit(broken, **kwargs)
     assert tree(broken) == before
 

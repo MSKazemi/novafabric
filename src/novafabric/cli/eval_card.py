@@ -69,6 +69,7 @@ from novafabric.eval.score_config import ScoreConfigViolation, validate_score_ag
 from novafabric.eval.score_config_catalog import find_config_for_score
 from novafabric.eval.score_store import (
     ScoreStoreError,
+    broken_seal_message,
     capsule_scores,
     names_capsule_log,
     score_target,
@@ -495,6 +496,8 @@ def score_list(
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON instead of a table.")] = False,
 ) -> None:
     """List Scores in a scores.jsonl file (or a capsule's score log)."""
+    if capsule is None and scores_file is not None and names_capsule_log(scores_file):
+        capsule = scores_file.parent
     try:
         # --capsule names a capsule; a typed file may be a capsule's own log.
         scores = (
@@ -504,6 +507,9 @@ def score_list(
         )
     except ValueError as exc:  # unreadable (a link, FIFO) or invalid score log
         raise typer.BadParameter(str(exc)) from exc
+    broken = None if capsule is None else broken_seal_message(capsule)
+    if broken is not None:  # stderr: --json output stays the list of scores
+        typer.echo(f"seal_invalid: {broken}", err=True)
     if source is not None:
         scores = [s for s in scores if s.source is source]
     if as_json:

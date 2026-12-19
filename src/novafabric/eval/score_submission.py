@@ -71,6 +71,7 @@ from novafabric.capture._line_append import (
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
 from novafabric.eval.score_store import (
+    ScoreSealBrokenError,
     ScoreStoreError,
     ScoreTarget,
     capsule_scores,
@@ -89,6 +90,7 @@ from novafabric.eval.scores import (
 
 __all__ = [
     "CapsuleNotFoundError",
+    "CapsuleSealBrokenError",
     "CapsuleSealedError",
     "CapsuleUnusableError",
     "IdempotencyConflictError",
@@ -156,6 +158,13 @@ class CapsuleSealedError(CapsuleUnusableError):
 
     As a :class:`CapsuleUnusableError` it keeps that error's CLI exit code and
     HTTP status.
+    """
+
+
+class CapsuleSealBrokenError(CapsuleSealedError):
+    """The capsule carries a ``.seal`` that does not verify (409).
+
+    As a :class:`CapsuleUnusableError` it keeps that error's CLI exit code.
     """
 
 
@@ -309,6 +318,8 @@ def submit_request(
     try:
         destination: ScoreTarget | None = score_target(root)
         no_place = ""
+    except ScoreSealBrokenError as exc:  # before any read: not even a replay is answered
+        raise CapsuleSealBrokenError(str(exc)) from exc
     except ScoreStoreError as exc:
         destination, no_place = None, str(exc)
     try:

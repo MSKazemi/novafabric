@@ -591,6 +591,11 @@ async def get_capsule(
     detail["tool_call_count"] = manifest.get("tool_call_count", 0)
     detail["mutating_tool_count"] = manifest.get("mutating_tool_count", 0)
     detail["capture_mode"] = manifest.get("capture_mode")
+    from novafabric.eval.score_store import seal_findings
+
+    findings = await asyncio.to_thread(seal_findings, cdir)
+    if findings:
+        detail["findings"] = findings
     return detail
 
 
@@ -920,6 +925,7 @@ async def submit_score(
     from novafabric.eval.score_submission import (
         RETRY_AFTER_S,
         CapsuleNotFoundError,
+        CapsuleSealBrokenError,
         CapsuleUnusableError,
         IdempotencyConflictError,
         ScoresStreamBusyError,
@@ -974,6 +980,9 @@ async def submit_score(
         busy = error_response(503, "stream_busy", score_refusal(exc, run_id=run_id))
         busy.headers["Retry-After"] = str(RETRY_AFTER_S)
         return busy
+    except CapsuleSealBrokenError as exc:  # names the directory and reason only
+        _audit("error", str(exc))
+        raise ConflictError(str(exc), code="seal_invalid")
     except CapsuleUnusableError as exc:
         # Same code as a present-but-unusable capsule.yaml (_load_manifest).
         _audit("error", str(exc))

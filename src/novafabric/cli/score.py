@@ -36,6 +36,7 @@ import typer
 from novafabric.eval.score_config import ScoreConfigViolation
 from novafabric.eval.score_submission import (
     CapsuleNotFoundError,
+    CapsuleSealBrokenError,
     CapsuleUnusableError,
     IdempotencyConflictError,
     ScoresStreamBusyError,
@@ -60,6 +61,7 @@ _ERROR_CODES: tuple[tuple[type[Exception], str], ...] = (
     (SubmissionInvalidError, "invalid_score"),
     (CapsuleNotFoundError, "capsule_not_found"),
     (ScoresStreamBusyError, "stream_busy"),  # before its base, CapsuleUnusableError
+    (CapsuleSealBrokenError, "seal_invalid"),  # likewise
     (CapsuleUnusableError, "capsule_unusable"),
     (SubjectNotFoundError, "subject_not_found"),
     (IdempotencyConflictError, "idempotency_conflict"),

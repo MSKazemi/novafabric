@@ -2608,6 +2608,11 @@ def create_app(
             except RunChangedError as exc:
                 detail_text = "Not shown: run changed while reading, retry."
                 raise HTTPException(status_code=409, detail=detail_text) from exc
+        from novafabric.eval.score_store import seal_findings  # noqa: PLC0415
+
+        findings = await asyncio.to_thread(seal_findings, cdir)
+        if findings:  # the records are still returned, never without saying this
+            detail["findings"] = findings
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 
@@ -5398,6 +5403,7 @@ def create_app(
         from novafabric.eval.score_submission import (  # noqa: PLC0415
             RETRY_AFTER_S,
             CapsuleNotFoundError,
+            CapsuleSealBrokenError,
             CapsuleUnusableError,
             IdempotencyConflictError,
             ScoresStreamBusyError,
@@ -5448,6 +5454,9 @@ def create_app(
                 detail=score_refusal(exc, run_id=run_id),
                 headers={"Retry-After": str(RETRY_AFTER_S)},
             )
+        except CapsuleSealBrokenError as exc:  # names the directory and reason only
+            _audit("error", error=str(exc))
+            raise HTTPException(status_code=409, detail=str(exc))
         except CapsuleUnusableError as exc:
             _audit("error", error=str(exc))
             raise HTTPException(status_code=422, detail=score_refusal(exc, run_id=run_id))
