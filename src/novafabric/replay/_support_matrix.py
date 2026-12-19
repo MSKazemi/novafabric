@@ -138,8 +138,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         streaming=(
             "served: the record is replayed as the event sequence, incl. "
-            "`responses.stream()`; the events between the first and the closing one "
-            "are rebuilt, so the sequence can differ from the delivered one"
+            "`responses.stream()`, in the recorded event order (experimental)"
         ),
         asynchronous="served",
         status="works today",

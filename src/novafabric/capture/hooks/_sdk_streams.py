@@ -53,6 +53,7 @@ from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._lifecycle import begin_call
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
+    EventOrder,
     StreamFragments,
     chat_chunk_kind,
     messages_event_kind,
@@ -360,8 +361,10 @@ class OpenAIResponsesStreamAccumulator:
         self._text_indexes: set[int] = set()
         self._fragments = StreamFragments()
         self._in_progress = False
+        self._order = EventOrder()
 
     def add(self, event: Any) -> None:
+        self._order.add(event)
         self._fragments.kinds.add(responses_event_kind(event))
         kind = _get(event, "type")
         if kind == "response.in_progress":
@@ -389,18 +392,20 @@ class OpenAIResponsesStreamAccumulator:
 
     def fragments_extension(self) -> dict[str, Any]:
         if self.final is not None:
-            calls = [
-                (index, item) for index, item in enumerate(_get(self.final, "output") or [])
-                if _get(item, "type") == "function_call"
-            ]
+            output = list(enumerate(_get(self.final, "output") or []))
+            messages = [index for index, item in output if _get(item, "type") == "message"]
+            calls = [(index, item) for index, item in output
+                     if _get(item, "type") == "function_call"]
         else:
+            messages = sorted(self._text_indexes)
             calls = list(zip(self._item_indexes, self._items, strict=True))
+        calls = [(index, item) for index, item in calls if _get(item, "name")]
         return self._fragments.extension(
-            [(0, index, _get(item, "arguments") or "")
-             for index, item in calls if _get(item, "name")],
+            [(0, index, _get(item, "arguments") or "") for index, item in calls],
             # The record joins every message's text into one string.
             regrouped=len(self._text_indexes) > 1,
             in_progress=self._in_progress,
+            events=self._order.runs(messages, [index for index, _ in calls]),
         )
 
     def response(self) -> Any:
