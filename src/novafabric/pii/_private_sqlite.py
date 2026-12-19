@@ -13,6 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from novafabric._safe_path import ensure_private_file
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 
 _SIDECARS = ("-wal", "-shm", "-journal")
 
@@ -23,6 +24,7 @@ def prepare_private_database(db_path: Path) -> None:
     Raises:
         PathEscapeError: the database or a sidecar is a link or not a regular file.
     """
+    refuse_database_in_sealed_capsule(db_path)  # before the empty file is made
     ensure_private_file(db_path)
     for suffix in _SIDECARS:
         sidecar = db_path.with_name(db_path.name + suffix)

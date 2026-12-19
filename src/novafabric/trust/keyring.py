@@ -97,6 +97,9 @@ def ensure_keypair(
         )
     else:
         private_key = Ed25519PrivateKey.generate()
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(path.parent)
         path.parent.mkdir(parents=True, exist_ok=True)
         pem = private_key.private_bytes(
             serialization.Encoding.PEM,

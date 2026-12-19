@@ -215,6 +215,9 @@ def save_session(manifest: SessionManifest, root: Path | None = None) -> Path:
     """
     validate_ordering(manifest)
     path = session_manifest_path(manifest.session_id, root)
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(
         path,

@@ -145,6 +145,9 @@ class OrphanManager:
 
     def _write_capsule_atomic(self, run_id: str, data: dict[str, Any]) -> Path:
         run_dir = self._run_dir(run_id)
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
         dest = run_dir / "capsule.json"
         tmp = dest.with_suffix(".tmp")

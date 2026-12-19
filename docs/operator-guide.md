@@ -1429,6 +1429,14 @@ project-local `./.novafabric/` directories — and the hash-chained audit log, w
 home must not hide the existing trail or start a second hash chain beside it. Move it
 explicitly with `NOVAFABRIC_AUDIT_LOG_PATH` (deployments put it on the data volume that way).
 
+**Directory variables and sealed capsules (works today).** Do not point `NOVAFABRIC_HOME`,
+`NOVAFABRIC_SESSION_DIR`, `NOVAFABRIC_EVIDENCE_DIR`, `NOVAFABRIC_KEYRING_DIR`,
+`NOVAFABRIC_RATCHET_DIR` or `TV5_SNAPSHOT_DIR` into a sealed capsule. The sessions, keys,
+tokens, holds, dashboards and bundles that would be written there are refused: a command exits
+`2`, and the HTTP API answers `409`. A spool (`NOVAFABRIC_SPOOL_DIR`) or OTLP log store
+(`NOVAFABRIC_OTLP_LOG_DIR`) in a sealed capsule is skipped with a warning, so the workload
+goes on.
+
 | Variable | Default | Effect |
 |---|---|---|
 | `NOVA_S3_ACCESS_KEY` / `NOVA_S3_SECRET_KEY` | — | ⚠ **Credentials.** Prefer an instance role or a mounted secret; a value here is visible to anything that can read the process environment |

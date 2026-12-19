@@ -346,7 +346,7 @@ nova seal init                   # optional next step: local, self-asserted seal
 
 | Flag | Description |
 |---|---|
-| `--home PATH` | Override `NOVAFABRIC_HOME` for this run |
+| `--home PATH` | Override `NOVAFABRIC_HOME` for this run. A home inside a sealed capsule is refused (exit 2) |
 | `--force` | Regenerate the Ed25519 keypair even if one already exists. The old pair is **moved** to `keys/archive/<UTC>/` (mode 700), never deleted, and a warning says Evidence Bundles signed with it verify only with the archived public key. Refused (exit 1) when `novaseal.yaml` signs capsules with that same key — rotate with `nova seal init --force` instead |
 
 **Created paths**
@@ -7573,6 +7573,7 @@ user name. `nova verify` reports capsules sealed with it as
 | `--force` with the CA key missing | exit 1; restore it or pass `--new-ca` |
 | `--force` with the local CA expired | exit 1, nothing archived; pass `--new-ca`. On first setup an expired CA left in `keys/novaseal/` is archived and replaced |
 | `--new-ca` without `--force` | exit 1 |
+| an identity to be created or rotated under a home inside a sealed capsule | refused, nothing written; exit 2 |
 | `NOVAFABRIC_SEAL_CONFIG` points elsewhere | warns that capture reads that file instead |
 
 The leaf is valid 5 years and the CA 10 years. `--ca-bundle` validates the chain at
@@ -10732,7 +10733,7 @@ failed).
 | `NOVAFABRIC_KMS_LOCAL_WAL` | `0` | Set to `1` to use local dev key (dev only; never in production) |
 | `NOVAFABRIC_ENV` | — | Set to `production` to block LocalWAL key usage |
 | `NOVAFABRIC_SPOOL_BASE` | `/tmp/novafabric` | Base directory for per-job HPC spool (Slurm Prolog) |
-| `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental) |
+| `NOVAFABRIC_SPOOL_DIR` | `$NOVAFABRIC_HOME/spool` | Local event spool drained by `novafabric-spool-forwarder`; written by `nova capture --emit-spool` (ADR-0092 slice C, experimental). Inside a sealed capsule it is skipped with a warning and the run goes on |
 | `NOVAFABRIC_SPOOL_MAX_MB` | `256` | Byte bound (MiB, minimum 16) on the spool `nova capture --emit-spool` writes; full of unforwarded events → the new event is dropped, counted and logged, never blocking (experimental, see `--emit-spool`) |
 | `NOVAFABRIC_SPOOL_STREAM` | `NOVA_EVIDENCE` | JetStream stream the spool forwarder publishes to (`novafabric-spool-forwarder --stream`) |
 | `NOVAFABRIC_SPOOL_SUBJECT` | `nova.evidence` | JetStream subject prefix for the spool forwarder; per-run subject is `<prefix>.<run_id>` |
@@ -10774,7 +10775,7 @@ failed).
 | `NOVAFABRIC_REPLAY_OBSERVE_EVENTS_PATH`, `NOVAFABRIC_REPLAY_OBSERVER_ROLE` | — | Given to a Python child process of a mocked replay whose environment dropped the replay's variables (an MCP stdio server): where its observe-only bootstrap reports its connections, child processes and file writes, and its role. It serves nothing. Set automatically; **experimental** (ADR-0319). |
 | `NOVAFABRIC_CAPTURE_OBSERVE_CAPSULE_DIR`, `NOVAFABRIC_CAPTURE_SITE_DIR` | — | Given by `nova capture` (local runner) to a Python child process whose environment dropped the capture's variables: the capsule its observe-only bootstrap hands its file writes to (for `file-effects.json`), and the bootstrap's site directory. It records no model or tool calls and no network events. Set automatically; **experimental** (ADR-0321 amendment). |
 | `NOVAFABRIC_REPLAY_DIVERGENCE_POLICY` | `fail` | `fail` (raise and fail the replay on divergence) or `warn` (`--permissive`; intervention mode). Set automatically by `nova replay`. |
-| `NOVAFABRIC_EVIDENCE_DIR` | `$NOVAFABRIC_HOME/evidence` | Override directory for compliance evidence bundles (cap-001/002/004/005). Used by `nova assure` and serve endpoints. |
+| `NOVAFABRIC_EVIDENCE_DIR` | `$NOVAFABRIC_HOME/evidence` | Override directory for compliance evidence bundles (cap-001/002/004/005). Used by `nova assure` and serve endpoints. A bundle is not written to it when it is inside a sealed capsule. |
 | `NOVAFABRIC_TOOL_PERMISSION_DB_PATH` | — | SQLite path for the tool-permission policy DB. Defaults to in-memory when unset (permissions are not persisted across restarts). |
 | `NOVAFABRIC_GAIA_OCI_IMAGE` | — | OCI image reference for the GAIA eval container. **Required to run the suite, no default:** NovaFabric publishes no eval image, so set this to an image you built or host. Unset, the run fails before Docker starts and names this variable (ADR-0308). |
 | `NOVAFABRIC_GAIA_OCI_DIGEST` | — | `sha256:<64-hex>` digest that pins the GAIA image. **Required, no default.** Unset, the run fails before Docker starts and names this variable (ADR-0308). |
@@ -11533,7 +11534,7 @@ nova serve --experimental --tv5 --port 8080
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `TV5_SNAPSHOT_DIR` | `$NOVAFABRIC_HOME/tv5_snapshots` | Directory for fine and coarse snapshot tiers. |
+| `TV5_SNAPSHOT_DIR` | `$NOVAFABRIC_HOME/tv5_snapshots` | Directory for fine and coarse snapshot tiers. Refused (exit 2) inside a sealed capsule. |
 | `TV5_MAX_FINE_SNAPSHOTS` | `288` | Maximum number of fine-tier snapshots to retain. |
 | `TV5_MAX_COARSE_SNAPSHOTS` | `168` | Maximum number of coarse-tier snapshots to retain. |
 

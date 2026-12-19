@@ -65,6 +65,9 @@ def _only_mine_to_write(directory: Path) -> bool:
 
 def _prepare(directory: Path) -> None:
     """Make *directory* private and remove the expired entries in it."""
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(directory)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     directory.chmod(0o700)  # mkdir's mode is masked, and ignored for one that exists
     for old in directory.iterdir():
@@ -161,6 +164,9 @@ def end_all_sessions(directory: Path) -> int:
         OSError: the mark or the token store cannot be written, or a pending link
             cannot be removed.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(directory)
     write_private_file(end_mark_path(directory), secrets.token_urlsafe(16).encode("ascii"))
     if directory.is_dir():
         for entry in directory.iterdir():

@@ -128,6 +128,9 @@ def _write_state(state_dir: Path, state: RatchetState, *, erase_previous: bool =
     old or the new one), and the previous chain key does not survive in the
     replaced file (best effort, as before: a filesystem may keep old blocks).
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
     path = _state_path(state_dir, state.node_id)
     old_fd: int | None = None

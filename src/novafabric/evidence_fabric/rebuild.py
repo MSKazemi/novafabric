@@ -131,6 +131,9 @@ def rebuild_from_events(
     is created exclusively: a target that already holds one raises
     :class:`RebuildError` rather than appending a second pass to it.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(target_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     counts: dict[str, int] = {}
     hashers: dict[str, hashlib._Hash] = {}  # noqa: SLF001 - stdlib type alias

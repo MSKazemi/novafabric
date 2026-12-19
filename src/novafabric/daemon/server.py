@@ -93,6 +93,9 @@ class CaptureDaemon:
         self._stop = False
 
     def bind(self) -> None:
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(self.socket_path.parent)
         _ensure_private_dir(self.socket_path.parent)
         _remove_stale_socket(self.socket_path)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

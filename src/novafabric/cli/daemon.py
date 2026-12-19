@@ -73,6 +73,9 @@ def start(
     daemon = CaptureDaemon(
         socket_path=daemon_socket_path(), max_concurrency=max_concurrency
     )
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(daemon_run_dir())
     try:
         daemon.bind()
     except DaemonSocketError as exc:

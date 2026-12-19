@@ -383,6 +383,9 @@ class NovaPySpool:
         max_files: int = DEFAULT_MAX_FILES,
     ) -> None:
         self._spool_dir = Path(spool_dir)
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(self._spool_dir)
         self._backend: _PurePythonSpool | _CFFISpool
 
         lib_path = _find_libnovaspool()
