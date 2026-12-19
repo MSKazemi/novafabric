@@ -16,6 +16,8 @@ silently swallowed; ``fatal: true`` aborts the replay.
 from __future__ import annotations
 
 import copy
+import json
+import logging
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,7 +25,13 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from novafabric import _bounded_yaml
-from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
+from novafabric.capture.secrets import (
+    SecretScannerV0,
+    redact_json_strings,
+    redact_secrets_in_text,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class InterventionError(Exception):
@@ -339,6 +347,10 @@ def write_intervention_capsule(
 
     Hard-marked: ``replay_mode: intervention`` + an ``intervention`` block so
     the output can never be mistaken for an original run.
+
+    The files get capture's secret scan, since a substitution comes from the
+    spec and not from a scanned capsule; the workload was already given the
+    value as written. A capsule that could not be scanned is removed.
     """
     from novafabric.replay._replay_capsule import write_capsule_streams
 
@@ -352,5 +364,17 @@ def write_intervention_capsule(
             "matched_event_index": matched_index,
             "checks": [o.model_dump() for o in check_outcomes],
         },
+        "redaction_proof_ref": "redaction-proof.json",
     }
-    write_capsule_streams(result_dir, manifest, model_calls, tool_calls)
+    written = write_capsule_streams(result_dir, manifest, model_calls, tool_calls)
+    try:
+        proof = SecretScannerV0(capsule_dir=result_dir, run_id=replay_id).scan_and_redact()
+        (result_dir / "redaction-proof.json").write_text(json.dumps(proof, indent=2))
+    except Exception:  # noqa: BLE001 -- the replay result stands without the capsule
+        logger.warning(
+            "novafabric: intervention capsule secret scan failed; capsule removed",
+            exc_info=True,
+        )
+        for name in (written.name, "model-calls.jsonl", "tool-calls.jsonl",
+                     "redaction-proof.json"):
+            (result_dir / name).unlink(missing_ok=True)
