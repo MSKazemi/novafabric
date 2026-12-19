@@ -68,6 +68,12 @@ describe('the run list redact button', () => {
     expect(onAction).not.toHaveBeenCalled();
   });
 
+  it('badges a run whose seal is invalid and keeps redact disabled', async () => {
+    renderList({ ...RUN, seal_invalid: true });
+    expect(screen.getByText('seal invalid')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'redact' })).toBeDisabled();
+  });
+
   it('works for a run that is not flagged as sealed', async () => {
     const onAction = renderList(RUN);
     await userEvent.click(await screen.findByRole('button', { name: 'redact' }));

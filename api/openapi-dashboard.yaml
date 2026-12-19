@@ -1246,6 +1246,16 @@ components:
         run_id:
           title: Run Id
           type: string
+        seal_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Seal Reason
+        seal_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Seal Status
       required:
       - run_id
       - recorded_state
@@ -2498,6 +2508,12 @@ paths:
       x-nova-contract: pending
   /api/assets:
     get:
+      description: 'One page of assets, without specs.
+
+
+        Each asset carries ``eval_results_total``, its number of recorded eval
+
+        results; the results themselves are on ``GET /api/assets/{asset_id}``.'
       parameters:
       - in: query
         name: type

@@ -98,8 +98,11 @@ _MEDIA_TYPE_RE = re.compile(r"^[a-z]+/[A-Za-z0-9.+-]+\Z")
 
 
 def media_capture_enabled() -> bool:
-    """True when byte capture is opted in via ``NOVAFABRIC_CAPTURE_MEDIA=1``."""
-    return os.environ.get(MEDIA_CAPTURE_ENV) == "1"
+    """True when byte capture is opted in via ``NOVAFABRIC_CAPTURE_MEDIA=1``, as the
+    variable read when the run started."""
+    from novafabric.capture.run_settings import run_settings
+
+    return run_settings().media
 
 
 def media_max_bytes() -> int:

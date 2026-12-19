@@ -598,7 +598,12 @@ def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, An
                 )
             values[f_spec.key] = str(raw)
         elif f_spec.type == "boolean":
-            values[f_spec.key] = bool(raw)
+            if not isinstance(raw, bool):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"field '{f_spec.key}' must be a boolean",
+                )
+            values[f_spec.key] = raw
         else:  # "json" — a list or object; a JSON-encoded string is accepted
             if isinstance(raw, str):
                 try:

@@ -2,7 +2,8 @@
 # Second-run idempotence check for the single-host Ansible role (#235).
 #
 # Status: EXPERIMENTAL. On 2026-12-18 the recap and preservation checks passed on test VMs
-# (Ubuntu 24.04 and Debian 13) installing 0.111.0; the current default has not been run.
+# (Ubuntu 24.04 and Debian 13) installing 0.111.0, and on GitHub Actions installing 0.114.0;
+# the current default has not been run.
 #
 # Starts a systemd-capable container, applies deploy/ansible/site.yml to it twice,
 # and fails unless the PLAY RECAP of the SECOND run reports changed=0 and failed=0

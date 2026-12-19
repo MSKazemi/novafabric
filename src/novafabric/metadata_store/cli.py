@@ -22,10 +22,13 @@ from typing import Annotated, Any, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._dsn import redact_dsn
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._extras import rich_install_command
 
 console = Console()
@@ -103,6 +106,12 @@ def migrate_to_postgres_cmd(
         f"[bold]MetadataStore migration[/bold] "
         f"[cyan]{source}[/cyan] → [cyan]{_redact_dsn(target)}[/cyan]"
     )
+
+    try:
+        refuse_database_in_sealed_capsule(source)
+    except SealedCapsuleError as exc:
+        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from exc
 
     # --- import psycopg --------------------------------------------------
     try:
@@ -414,7 +423,6 @@ def db_upgrade_cmd(
     # with code 1" and the registry track as "(ModuleNotFoundError)".
     missing = _missing_migration_modules()
     if missing:
-        from rich.markup import escape  # noqa: PLC0415
 
         # escape(): Rich would otherwise swallow "[server]" as a markup tag.
         console.print(

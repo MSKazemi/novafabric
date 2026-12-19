@@ -6,10 +6,11 @@ travels in ``?token=``, so any outbound link would otherwise hand it to the link
 site.
 
 Issue #278 adds ``script-src``: ``'self'`` plus the SHA-256 hash of each inline
-script in the HTML being served, never ``'unsafe-inline'``. The Swagger UI page
-(``/api/docs``) loads its script from a CDN, so it keeps the base policy only.
-It also adds ``default-src 'self'`` and a loopback-only ``connect-src``, and serves
-the topology viewer without ``'unsafe-eval'`` (only the run inspector's Ajv needs it).
+script in the HTML being served, never ``'unsafe-inline'``. The API docs page
+(``/api/docs``) runs no script at all and loads nothing, so nothing on the dashboard
+origin comes from another host (no Swagger UI from a CDN).
+It also adds ``default-src 'self'`` and a loopback-only ``connect-src``. No page is
+served with ``'unsafe-eval'``: the run inspector's validators are compiled at build time.
 """
 
 from __future__ import annotations
@@ -95,12 +96,68 @@ def test_the_policy_closes_framing_plugins_base_and_referrer() -> None:
     assert SECURITY_HEADERS["X-Frame-Options"] == "DENY"
 
 
-def test_swagger_ui_keeps_the_base_policy(client: TestClient) -> None:
-    # Swagger UI's CDN script and inline bootstrap would be blocked by script-src.
-    res = client.get("/api/docs", headers=AUTH_HEADERS)
-    assert res.headers[CSP] == SECURITY_HEADERS[CSP]
-    assert "script-src" not in res.headers[CSP]
+#: An element that makes the browser load (or run) something from another host.
+#: ``<a href>`` is a link a person follows, not a load, so it is not matched.
+_EXTERNAL_LOAD = re.compile(
+    r"<(?!link\b[^>]*\brel=[\"']canonical)"  # names the page's address; loads nothing
+    r"(?:script|link|img|iframe|frame|source|embed|object|video|audio)\b[^>]*?"
+    r"\s(?:src|href|data)\s*=\s*[\"']?\s*(?:https?:)?//",
+    re.IGNORECASE,
+)
+
+
+def test_the_external_load_pattern_catches_what_it_must() -> None:
+    for sample in (
+        '<script src="https://cdn.example.org/x.js"></script>',
+        "<link rel='stylesheet' href='//cdn.example.org/x.css'>",
+        '<img alt="" src=http://example.org/favicon.png>',
+    ):
+        assert _EXTERNAL_LOAD.search(sample), sample
+    for sample in (
+        '<a href="https://example.org/">docs</a>',
+        '<script type="module" src="/_astro/x.js"></script>',
+        '<link rel="icon" href="/favicon.svg">',
+        '<link rel="canonical" href="https://example.org/dashboard/">',
+    ):
+        assert not _EXTERNAL_LOAD.search(sample), sample
+
+
+def test_the_api_docs_page_loads_nothing_and_runs_no_script(client: TestClient) -> None:
+    res = client.get("/api/docs", headers=HOST)  # public: no token
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("text/html")
+    assert not _EXTERNAL_LOAD.search(res.text)
+    assert "<script" not in res.text.lower()
+    assert 'href="openapi.json"' in res.text
+    directives = _directives(res.headers[CSP])
+    assert directives["script-src"] == ["'none'"]
+    assert directives["default-src"] == ["'none'"]
+    for directive in csp.BASE_DIRECTIVES:
+        assert directive in res.headers[CSP], directive
     assert res.headers["Referrer-Policy"] == "no-referrer"
+
+
+def test_swagger_ui_and_redoc_are_not_mounted(client: TestClient) -> None:
+    # FastAPI's own docs pages load their script from a CDN by default.
+    app = client.app
+    assert app.docs_url is None  # type: ignore[attr-defined]
+    assert app.redoc_url is None  # type: ignore[attr-defined]
+    res = client.get("/docs/oauth2-redirect", headers=AUTH_HEADERS)
+    assert res.status_code == 404
+    assert "script-src" in res.headers[CSP]
+
+
+def test_no_page_of_the_shipped_bundle_loads_from_another_host() -> None:
+    if not SHIPPED_STATIC.is_dir():
+        pytest.skip("dashboard bundle not built in this checkout")
+    pages = sorted(SHIPPED_STATIC.rglob("*.html"))
+    assert pages, "the shipped bundle has no HTML"
+    offenders = [
+        f"{page.relative_to(SHIPPED_STATIC).as_posix()}: {match.group(0)}"
+        for page in pages
+        for match in _EXTERNAL_LOAD.finditer(page.read_text(encoding="utf-8"))
+    ]
+    assert offenders == []
 
 
 def test_an_inline_script_is_allowed_by_its_hash_not_by_unsafe_inline(tmp_path: Path) -> None:
@@ -155,32 +212,25 @@ def test_every_fetch_directive_is_set_so_none_falls_back_open() -> None:
         assert "https:" not in sources and "http:" not in sources, name
 
 
-def test_eval_is_allowed_only_off_the_topology_viewer() -> None:
-    with_eval = _directives(csp.build_content_security_policy(()))["script-src"]
-    without = _directives(csp.build_content_security_policy((), allow_eval=False))["script-src"]
-    assert "'unsafe-eval'" in with_eval
-    assert "'unsafe-eval'" not in without
-    assert csp.eval_free_path("/topology/")
-    assert csp.eval_free_path("/topology/assets/fa2-worker.js")
-    for path in ("/dashboard/", "/", "/api/runs", "/topologyx/", "/dashboard/topology/"):
-        assert not csp.eval_free_path(path), path
+def test_no_policy_allows_eval() -> None:
+    scripts = _directives(csp.build_content_security_policy(()))["script-src"]
+    assert scripts == ["'self'"]
 
 
-def test_the_topology_viewer_is_served_without_unsafe_eval(tmp_path: Path) -> None:
+def test_no_page_is_served_with_unsafe_eval(tmp_path: Path) -> None:
     capsules = tmp_path / "runs"
     capsules.mkdir()
     site = _site(tmp_path)
     (site / "topology").mkdir()
     (site / "topology" / "index.html").write_text(PAGE, encoding="utf-8")
     client = TestClient(create_app(token=TOKEN, capsule_dir=capsules, static_dir=site))
-    viewer = client.get("/topology/", headers=HOST)
-    dashboard = client.get("/dashboard/", headers=HOST)
-    assert viewer.status_code == dashboard.status_code == 200
-    viewer_scripts = _directives(viewer.headers[CSP])["script-src"]
-    assert "'unsafe-eval'" not in viewer_scripts
-    assert f"'{csp.script_hash(INLINE)}'" in viewer_scripts
-    assert "'unsafe-eval'" in _directives(dashboard.headers[CSP])["script-src"]
-    _assert_headers(viewer.headers)
+    for path in ("/topology/", "/dashboard/"):
+        response = client.get(path, headers=HOST)
+        assert response.status_code == 200, path
+        scripts = _directives(response.headers[CSP])["script-src"]
+        assert "'unsafe-eval'" not in scripts, path
+        assert f"'{csp.script_hash(INLINE)}'" in scripts, path
+        _assert_headers(response.headers)
 
 
 #: A call of ``eval`` or the ``Function`` constructor: bare (``eval(``, ``Function(``,
@@ -191,16 +241,6 @@ _EVAL_CALL = re.compile(
     r"(?:eval|Function)\s*\("
     r"|\(\s*0\s*,\s*(?:window\.|globalThis\.|self\.)?eval\s*\)\s*\("
 )
-
-#: Strings only Ajv's own build contains (its meta-schema reference and two of its
-#: internal error messages), so the eval caller is identified as Ajv, not as any chunk
-#: that happens to mention "ajv".
-_AJV_MARKERS = (
-    "ajv-validator/ajv/master/lib/refs/data.json",
-    "ajv implementation error",
-    "schema with key or id",
-)
-
 
 def test_the_eval_pattern_catches_every_spelling() -> None:
     for sample in (
@@ -229,23 +269,19 @@ def test_the_eval_pattern_catches_every_spelling() -> None:
         assert not _EVAL_CALL.search(sample), sample
 
 
-def test_the_shipped_bundle_needs_eval_only_for_ajv() -> None:
-    # 'unsafe-eval' is justified by Ajv alone, and the viewer is served without it: a new
-    # eval/Function user in the dashboard, or any in the viewer, must fail here first.
+def test_the_shipped_bundle_needs_no_eval() -> None:
+    # The policy has no 'unsafe-eval' (and no 'wasm-unsafe-eval'): a script that calls
+    # eval/Function or compiles WebAssembly would break in the browser, so fail here first.
     if not SHIPPED_STATIC.is_dir():
         pytest.skip("dashboard bundle not built in this checkout")
-    users = {
-        path.relative_to(SHIPPED_STATIC).as_posix(): path.read_text(
-            encoding="utf-8", errors="replace"
-        )
-        for path in sorted(SHIPPED_STATIC.rglob("*.js"))
-    }
-    assert users, "the shipped bundle has no scripts"
-    callers = {rel: text for rel, text in users.items() if _EVAL_CALL.search(text)}
-    assert callers, "no eval/Function caller found: drop 'unsafe-eval' or fix the pattern"
-    assert not [rel for rel in callers if csp.eval_free_path("/" + rel)], callers.keys()
-    not_ajv = [rel for rel, text in callers.items() if not all(m in text for m in _AJV_MARKERS)]
-    assert not_ajv == [], "an eval/Function caller that is not Ajv's build"
+    scripts = sorted(SHIPPED_STATIC.rglob("*.js"))
+    assert scripts, "the shipped bundle has no scripts"
+    offenders = []
+    for path in scripts:
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if _EVAL_CALL.search(text) or "WebAssembly." in text:
+            offenders.append(path.relative_to(SHIPPED_STATIC).as_posix())
+    assert offenders == []
 
 
 #: Hosts that serve scripts, styles or fonts to other sites. The viewer must not load
@@ -329,7 +365,7 @@ def test_scripts_with_src_and_empty_scripts_are_not_hashed() -> None:
 def test_no_static_dir_gives_self_only(tmp_path: Path) -> None:
     for missing in (None, tmp_path / "absent"):
         policy = csp.dashboard_content_security_policy(missing)
-        assert "script-src 'self' 'unsafe-eval'; " in policy
+        assert "script-src 'self'; " in policy
         assert "sha256-" not in policy
 
 

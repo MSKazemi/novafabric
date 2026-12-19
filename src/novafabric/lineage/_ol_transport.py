@@ -98,8 +98,15 @@ def emit_if_configured(events: list[dict[str, Any]]) -> None:
         from novafabric.capsule._manifest_write import (  # noqa: PLC0415
             SealedCapsuleError,
             say_skipped,
+            sealed_capsule_containing,
         )
 
+        # A log nobody named for this run: no new file is added to a sealed capsule
+        # either, where ``emit_file`` would write one for a caller who asked for it.
+        if sealed_capsule_containing(Path(file_path)) is not None:
+            say_skipped(f"OPENLINEAGE_FILE {file_path} is in a sealed capsule. "
+                        "Nothing was written.")
+            return
         try:
             emit_file(events, file_path)
         except SealedCapsuleError as exc:

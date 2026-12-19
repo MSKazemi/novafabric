@@ -67,10 +67,12 @@ def _get(tmp_path: Path, cap: Path, method: str, url: str):  # type: ignore[no-u
 
 @pytest.mark.parametrize("sealed", [True, False])
 def test_the_run_list_says_which_runs_are_sealed(tmp_path: Path, sealed: bool) -> None:
-    """The dashboard disables its redact button from this field."""
+    """The dashboard disables its redact button from these fields."""
     cap = _capsule(tmp_path, sealed=sealed)
     [row] = _get(tmp_path, cap, "GET", "/api/runs").json()["runs"]
-    assert row.get("sealed", False) is sealed
+    # The stand-in .seal here does not verify, so the run is not called sealed.
+    expected = (None, True) if sealed else (None, None)
+    assert (row.get("sealed"), row.get("seal_invalid")) == expected
 
 
 def test_verify_reports_a_recorded_unseal(tmp_path: Path) -> None:

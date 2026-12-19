@@ -48,7 +48,7 @@ const MAX_DEPTH = 3;
 const ALLOWED: Record<string, { count: number; why: string }> = {
   'components/ui/CommandPalette.tsx': {
     count: 1,
-    why: 'the palette search box has no outline; its --color-border rule is a divider above the result list',
+    why: 'the palette search box has no resting edge; its --color-border rule is a divider above the result list',
   },
 };
 

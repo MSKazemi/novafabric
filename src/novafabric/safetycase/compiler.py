@@ -235,6 +235,7 @@ class SafetyCaseCompiler:
         self._producer_version = producer_version
         self._replay_public_keys = tuple(replay_public_keys)
         self._evidence_counter = 0
+        self._seal_broken = False
 
     # -- public API ----------------------------------------------------------
 
@@ -250,6 +251,8 @@ class SafetyCaseCompiler:
         step (:meth:`sign`); the *signer* argument is accepted for API symmetry
         and, when given, the caller may pass the returned case to :meth:`sign`.
         """
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
         _ = signer  # signing is an explicit follow-up step via .sign()
         template = load_template(template_id)
         run_id = self._run_id(capsule_dir)
@@ -257,6 +260,7 @@ class SafetyCaseCompiler:
 
         nodes: list[Node] = []
         self._evidence_counter = 0
+        self._seal_broken = broken_seal(capsule_dir).broken
         root_state = self._compile_claim(
             template.root, capsule_dir, nodes
         )
@@ -356,6 +360,10 @@ class SafetyCaseCompiler:
         nodes: list[Node],
     ) -> BackingState:
         resolved = self._resolve_leaf(spec, capsule_dir)
+        if self._seal_broken and resolved.state is BackingState.SUPPORTED:
+            # Evidence read from a capsule whose seal does not verify supports nothing.
+            resolved.state = BackingState.CONTESTED
+            resolved.contest_reason = "The capsule's seal does not verify."
         evidence_ids: list[str] = []
         children: list[str] = []
 
@@ -777,8 +785,9 @@ class SafetyCaseCompiler:
         while the real seal — ``.seal/``, which nothing here looked at — never was.
         """
         from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-            capsule_seal_verifies,
+            capsule_seal_verdict,
         )
+        from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
 
         path = capsule_dir / ".seal" / "manifest.dsse"
         if not path.is_file():
@@ -793,7 +802,8 @@ class SafetyCaseCompiler:
             ),
             attestation_ref=None,
         )
-        if capsule_seal_verifies(capsule_dir):
+        verdict = capsule_seal_verdict(capsule_dir, profile_loader=load_signing_profile)
+        if verdict.coverage == "bound":
             return _Resolved(ev, BackingState.SUPPORTED)
         return _Resolved(
             ev,

@@ -35,14 +35,17 @@ pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity
 
 
 @pytest.mark.parametrize(
-    ("extra", "verdict"),
-    [("none", "faithful"), ("thinking", "not_compared"),
-     ("redacted_thinking", "not_compared"), ("citation", "not_compared")],
+    ("level", "extra", "verdict"),
+    [("standard", "none", "faithful"), ("standard", "thinking", "not_compared"),
+     ("standard", "redacted_thinking", "not_compared"), ("standard", "citation", "not_compared"),
+     ("forensic", "thinking", "faithful"), ("forensic", "redacted_thinking", "faithful"),
+     ("forensic", "citation", "not_compared")],
 )
-def test_a_block_replay_does_not_serve_is_not_compared(
+def test_the_verdict_says_whether_each_block_was_served_as_it_arrived(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server,
-    extra: str, verdict: str,
+    level: str, extra: str, verdict: str,
 ) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
     env["agent"].write_text(MESSAGES_AGENT)
     server.events = _messages_events(extra)
     capsule = _capture(env, monkeypatch, "messages")
@@ -51,5 +54,5 @@ def test_a_block_replay_does_not_serve_is_not_compared(
     fidelity, check = _replay(env, capsule)
 
     assert server.hits == 1, "the replay reached the server"
-    assert check["equal"] is (True if extra == "none" else None), check
+    assert check["equal"] is (True if verdict == "faithful" else None), check
     assert fidelity["verdict"] == verdict, fidelity

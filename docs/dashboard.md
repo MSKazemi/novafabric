@@ -65,7 +65,7 @@ You choose:
 |---|---|
 | **Workload** (Python script, Python module, uv-managed project, pytest suite, other) | Fills **Command to capture** with a starting command you can edit. |
 | **Command to capture** | Your command, after `--`, with each argument shell-quoted. |
-| **Capture level** (experimental) | `NOVA_CAPTURE_LEVEL=<level>` before `nova capture` for any level other than `standard`. The capture level comes only from that variable (`nova policy capture-level get --help`). Today only `forensic` and `air_gapped` change capture (they keep tool payloads instead of digests); `minimal` behaves like `standard`, and `air_gapped` blocks no network call. The Policy tab's **Capture Level Policy** panel shows the restart command for the level it was made for, and only while that level is selected. |
+| **Capture level** (experimental) | `NOVA_CAPTURE_LEVEL=<level>` before `nova capture` for any level other than `standard`. The capture level comes only from that variable (`nova policy capture-level get --help`). Today only `forensic` and `air_gapped` change capture (they keep tool payloads instead of digests; only `forensic` also stores Anthropic `thinking` and other reply blocks); `minimal` behaves like `standard`, and `air_gapped` blocks no network call. The Policy tab's **Capture Level Policy** panel shows the restart command for the level it was made for, and only while that level is selected. |
 | **Write the capsule where this server reads** | `--output-dir <dir>`, where `<dir>` is the capsule directory the server reports. Shown only when the server reports one; on by default. |
 | **More options** | `--timeout <seconds>` and `--environment <tag>` (development, test, staging, production). |
 
@@ -441,6 +441,25 @@ example with the disk full) leaves a `capsule.yaml` that still carries
 - **Not in this slice:** the comparison, Evidence and Lineage views, a status filter for
   incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
   directories that hold a `capsule.yaml`).
+
+### Broken seals in the run lists *(experimental)*
+
+The run lists are a cached view; `nova verify` is authoritative. A change that moves no file
+timestamp (a memory-mapped write) can go unseen in a list for up to five minutes.
+
+`GET /api/runs`, `GET /api/runs/search` (every `scope`) and `GET /api/filter/runs` check the
+seal of each sealed run they return. A run whose seal does not verify has no `sealed` field and
+carries `seal_invalid: true`; the run list badges it **seal invalid** and keeps redaction off.
+The check is the one the exports apply, with the signer rules of this host's `novaseal.yaml`,
+so a `novaseal.yaml` that cannot be used marks every sealed run. Files added after sealing do
+not make a seal invalid. Run `nova verify <capsule_dir>` for the details.
+
+Checking a seal reads every evidence file, so a result is kept in memory and reused while the
+capsule's files, the signing profile and the local Merkle log are unchanged (by inode, size,
+modification and change time), for at most five minutes. Nothing is kept for a file written in
+the last two seconds, or when the profile sets `ca_bundle`, `crl_dir` or `tsa_ca_certs` or
+logs to Postgres: those runs are checked on every request. The run detail, reports and counts
+do not carry this field.
 
 ### Replay workspace *(experimental)*
 
@@ -931,8 +950,8 @@ computable — instead of returning a zero or a partial total.
 | Endpoint | Refuses when | What the response holds then |
 |---|---|---|
 | `GET /api/analytics/summary` | no runs index while capsules exist (`source_unavailable`); the index holds fewer runs than the capsules on disk (`truncated_source`); the caller passes a filter-bar text `f`, a status other than `all`, or a search `q` it cannot apply (`unpushable_filter`) | `totals: null`, no buckets |
-| `GET /api/stats` | the runs index is behind the disk (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
-| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
+| `GET /api/stats` | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
+| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
 | `GET /api/reports/{cost-burn,throughput,executive-summary}` and their `/export` artifacts | the runs index is behind the disk (`truncated_source`) | JSON: no rows; CSV and HTML/PDF export: **409** with the verdict, so no downloaded file carries the numbers without the refusal |
 | `GET /api/runs/cost-summary` | (unchanged — the first consumer of the rule) | |
 
@@ -944,6 +963,9 @@ computable — instead of returning a zero or a partial total.
   `duration_samples`; buckets whose p95 rests on fewer than 20 runs are listed in
   `notes.small_sample_buckets`.
 - **A success rate over zero runs is `null`** (undefined) in the executive summary, not `0.0`.
+- With no runs index and more than 2,000 capsules, the Runs tab says **Partial list** with the
+  number read and the number on disk, shows the failed-run totals as `at least N`, and the sidebar
+  shows no run count. See [reads with no runs index](api-reference.md#reads-with-no-runs-index).
 - The ClickHouse branch of `/api/cost/report` does not read pricing coverage
   (`pricing_coverage_checked: false` in the notes); `/api/runs/cost-summary` does.
 
@@ -963,8 +985,8 @@ bars to filter (ADR-0234 D1 navigation) is **planned**.
 | Runs | Runs & Debug | v0.7 | Run list, search/filter, inspect capsule, validate, replay, verify; capsule tree, run lineage edges, secret scan (v0.46.0); **v0.64.0:** per-run **Forensics** timeline view (`/api/runs/{id}/forensics-timeline`, P5) + saved filter presets (E2); **v0.103.0 (experimental):** filter bar (`/api/filter/*`, ADR-0232/0233), full view state in the URL, capsule explorer with summary strip + **Integrity** and **Lineage** views — see [Runs view state](#dashboard-tabs-complete-inventory) |
 | Diff | Runs & Debug | v0.7 | N-run comparison (2–5), word-level diff, mutation badges; **experimental:** aligned A/B comparison with the first divergent step and the selected pair's fields side by side (see [Aligned comparison](#aligned-comparison-and-first-divergence-experimental)) |
 | Registry | Govern & Promote | v0.7 | Asset lifecycle: eval, promote, rollback, register, suggest-register, unregister |
-| Governance | Govern & Promote | v0.16.0 | Classify (EU AI Act/NIST/OMB), audit (6 profiles), export-examiner, policy sign. The audit, examiner, Annex IV and OWASP assurance panels name the run each result is for and show it only while the run field names that run |
-| Eval | Govern & Promote | v0.55.0 | Eval suites (`eval list`), run a suite (`eval run`), regression compare (`eval compare`) |
+| Governance | Govern & Promote | v0.16.0 | Classify (EU AI Act/NIST/OMB), audit (6 profiles), export-examiner, policy sign. The audit, examiner, Annex IV and OWASP assurance panels name the run each result is for and show it only while the run field names that run. **Experimental:** human-oversight records of one run (`hitl thread show`, `hitl override list`, `hitl rationale show`), read-only; signatures, context receipts and delegation hops are checked only by the CLI |
+| Eval | Govern & Promote | v0.55.0 | Eval suites (`eval list`), run a suite (`eval run`), regression compare (`eval compare`). **Experimental:** submit an externally computed score to a run (`score submit`, operate scope) |
 | Risk | Govern & Promote | v0.55.0 | OWASP LLM assurance (`assure`), secret scan, failure attribution (`diagnose`), risk-tier classify, MCP scan. Each result card names its run and shows only while the Run ID field names that run; a failed vocabulary read says so |
 | Lineage | Provenance & Trust | v0.7 | Provenance / blast-radius / replay-chain DAG, interactive query, OpenLineage/PROV export |
 | KG | Provenance & Trust | v0.17.0 | Capsule knowledge graph: query, audit, entity queue, alias mgmt, ingest |
@@ -1098,7 +1120,9 @@ the dashboard (the bundled case: `nova serve` serves both), the **Topology** but
 opens `/topology/` with no token in the URL, and the viewer reads the dashboard's
 stored connection (`localStorage`, `novafabric.serve-token` / `novafabric.serve-base`).
 It uses that token only when the stored server URL is the viewer's own origin, so a
-token saved for another server is never sent to this one. When the dashboard is
+token saved for another server is never sent to this one. What is stored is a cookie
+session's page key; a token the dashboard holds in memory only is handed over by the
+message described next. When the dashboard is
 connected to a server on another origin, the button opens the same `/topology/` URL,
 also with no token in it *(since v0.115.0)*. The viewer keeps a link to the dashboard
 tab and asks it for the token, and the dashboard answers with `postMessage`: only to a
@@ -1413,7 +1437,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **Single-pane audit log.** Every dashboard mutation appends to `~/.novafabric/dashboard-audit.jsonl`; the Audit tab shows recent entries newest-first with the equivalent CLI command. The CLI does not have an equivalent unified audit log for its own invocations (each command logs its own outputs). **v0.12.9 (DU-6):** action-type filter dropdown — derived dynamically from loaded entries — narrows the list to a single action type (promote / eval / rollback / approve / register / …).
 - **Context-aware autocomplete on all ref inputs (v0.12.7).** Every text input that accepts a database reference — lineage query ref, diff run A/B, holds registry name, policy resource ref — shows a live-filtered dropdown populated from data already on the page. Focus the field to browse the top eight items; type to filter. The CLI has shell-level completion (Tab) but no live database-backed suggestions.
 - **Staleness indicator on Home tab resume cards (v0.12.9, DU-7).** Resume cards older than 24 hours show an amber border and a "Last updated X — may be stale" tooltip. Useful for detecting runs that started but never completed.
-- **Open capsule folder from Capture tab (v0.12.9, DU-8).** The Capture tab's "Recent capsules" panel lists the 5 most recent runs; when `capsule_path` is present, an **Open folder** link opens the local directory in the system file manager via the `file://` protocol.
+- **Copy a capsule path from the Capture tab.** The "Recent capsules" panel lists the 5 most recent runs; when `capsule_path` is present, **Copy path** puts that directory's path on the clipboard. The path is on the server's machine, and the dashboard does not open it (a page cannot open a `file://` link).
 
 ---
 
@@ -1422,8 +1446,8 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **Localhost only** by default. `--host 0.0.0.0` is rejected without `--insecure`. With `--insecure`, serve over TLS: either first-party (`--tls-cert` / `--tls-key`, or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`; ADR-0241) or behind a TLS-terminating reverse proxy. If the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
 - **Token authentication.** A cryptographically random URL-safe token (`secrets.token_urlsafe(32)`) is generated at start-up and written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600); the start-up panel prints the resolved path. It is **not** rotated on every restart — an existing token file is reused so a restart does not invalidate a token pasted into the connect form, and the token therefore survives on disk after the server exits until something deletes it. The token must be passed on every protected `/api/*` request. On plain HTTP routes it goes in an `Authorization: Bearer …` header; since v0.111.0, `?token=…` is refused there. The event streams `/api/runs/stream` and `/metrics/stream` also accept `?token=` (the header wins when both are present), and the WebSockets `/topology/stream` and `/api/tv5/ws` accept only `?token=` ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). (Bearer support was added in v0.97.0; this paragraph previously stated that Bearer headers were rejected, which has not been accurate since.)
 - **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last so that nothing in a page URL (a link ticket, or a `?token=` someone types) leaks to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup.
-- **Script and connection policy** *(works today, issue #278)*. Every response except the Swagger UI page also carries `default-src 'self'`, `script-src 'self' 'unsafe-eval' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. `'unsafe-eval'` is there because the run inspector validates a capsule in the browser with Ajv, which compiles schemas with `Function(…)`; nothing else in the bundle needs it, and the topology viewer's pages (`/topology/…`) are served without it. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` (Swagger UI, which loads its script from a CDN) keeps the base policy only.
-- **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 8 hours, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it; revoking an issued token or restarting the server ends it too. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is kept in the browser's `localStorage`, as before. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
+- **Script and connection policy** *(works today, issue #278)*. Every response except `/api/docs` also carries `default-src 'self'`, `script-src 'self' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. There is no `'unsafe-eval'` either: the run inspector still validates a capsule in the browser against the JSON Schema, with validators that Ajv compiles when the dashboard is built. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` is a page without script that links to the OpenAPI document (it replaces the Swagger UI page, which loaded its script from a CDN); it is served with `default-src 'none'; script-src 'none'` and the base directives.
+- **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 30 minutes without a request and after 8 hours in any case, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it; revoking an issued token or restarting the server ends it too, and `nova serve --end-sessions` ends every session without a restart. `nova serve --new-link --scope read` (or `operate`) makes a link with less than admin rights. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is not stored either: the form exchanges it for the same cookie session and keeps only the page key, and a token an earlier version had stored is removed when the dashboard starts. Where there can be no cookie session (the form points at a server on another origin, or that server does not open one) the token is held in the page's memory, so a reload asks for it again. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
 - **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` and `?ticket=` from the address bar when it starts. It now does that even if saving the token fails. The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
 - **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, or relies on the session cookie, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). The **Topology** button sends none either, on any origin: the viewer reads the dashboard's stored connection, or asks the dashboard tab for the token and keeps it in memory only (since v0.115.0; see the topology viewer's token handling above). The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes other than the two event streams, where it is now deprecated ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if dashboard code puts a token into a URL.
 - **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. The start-up panel prints links with a single-use ticket only when stdout is a terminal; where stdout is collected (a container or a systemd journal) it prints neither a ticket nor the token. Read the token from `$NOVAFABRIC_HOME/.serve-token`.
@@ -1740,7 +1764,7 @@ report is shown as not available, never as `0`. The count from the metrics endpo
 
 - **Theme toggle** in the header — light / dark / system. Persisted in `localStorage`. An inline `<script>` runs before hydration to prevent flash.
 - **Link sign-in.** Click the link `nova serve` prints; the SPA strips its single-use ticket from the visible URL and exchanges it for a session cookie. No token is stored in the browser.
-- **Auto-bounce on 401.** Any in-flight request that returns 401 (e.g. server restart, token rotation) clears the cached token and shows the connect screen again.
+- **Auto-bounce on 401.** When a request returns 401, the dashboard asks `GET /api/version` with the same credential. Only if that is refused too (e.g. server restart, token rotation), or the server has no such route, does it clear the stored connection and show the connect screen. Otherwise the one request fails with HTTP 401 and you stay signed in.
 - **Confirm dialogs for every mutation.** Each shows a one-line description, the action's arguments where editable (e.g. promote target dropdown), the equivalent CLI command, and the audit-log notice.
 - **Toast notifications** for success and failure of mutations — visible bottom-right for ~4.5 seconds; hovering or focusing a toast keeps it on screen, and clicking it dismisses it.
 - **Auto-refresh on the runs tab.** Opt-in 5-second polling; off by default.
@@ -1893,8 +1917,8 @@ colour part, `FIELD_BORDER_COLOR`, next to their invalid state); focus still tur
 accent. Panels, cards, table rules and dividers keep `--color-border` and `--color-border-strong`,
 which stay below 3:1: they are decoration, which SC 1.4.11 does not cover. Checkboxes and radio
 buttons keep the browser's own rendering. One text field is a deliberate exception: the command
-palette's search box (**Ctrl/⌘ K**) has no outline of its own. It fills the top of the modal
-palette, which identifies it together with its placeholder and focus, and the rule under it
+palette's search box (**Ctrl/⌘ K**) has no resting edge of its own. It fills the top of the modal
+palette, which identifies it together with its placeholder and focus outline, and the rule under it
 (`--color-border`, about 1.2:1) is a divider between the box and the result list, not the
 field's edge. Warnings use `--color-status-warning` everywhere; the
 Cost tab's *unpriced calls* notice used an undeclared `--color-warning` with a hard-coded
@@ -2193,7 +2217,7 @@ button (it refreshes every 15 s):
 | `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
 | `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
-| `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 instead ends the session and returns to the connect screen. |
+| `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 that the credential check confirms (see *Auto-bounce on 401*) ends the session and returns to the connect screen. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 
 As for the Runs list, only `live` uses the green dot, and only the state word
@@ -2215,7 +2239,7 @@ read …*:
 | Paged loads (`usePaginatedQuery`) | Shared list hook | Clears every page held, not only the refused one; no further page is offered | The next successful first page |
 | Runs list and its live stream | Runs | Clears the list on a refused reload, **Load more** page or stream handshake; the refusal replaces it | The stream's next open reloads the list; any successful load (**Retry**) |
 
-Everything else is unchanged: a 401 answer to a request ends the session and returns to the connect
+Everything else is unchanged: a confirmed 401 (see *Auto-bounce on 401*) ends the session and returns to the connect
 screen, and network errors, timeouts and 5xx answers keep the last good data,
 labelled as not current. Panels that load their data with their own code rather
 than these shared paths (for example Home and the Infrastructure cards) do not

@@ -180,6 +180,12 @@ test.describe('replay error states (#269)', () => {
       [`/api/runs/${RUN}`]: { body: capsule },
       [FORENSIC]: { status: 401, body: { detail: 'token revoked' } },
     });
+    // One route's 401 does not sign out: the console asks /api/version first. Revoke
+    // the token for that probe too, from the moment the replay is refused.
+    let revoked = false;
+    await page.route('**/replay/forensic', (route) => { revoked = true; return route.fallback(); });
+    await page.route('**/api/version', (route) =>
+      revoked ? route.fulfill({ status: 401, json: { detail: 'token revoked' } }) : route.fallback());
     await confirmReplay(page, /^replay$/i, 'Run forensic replay', 'Run forensic replay');
 
     await expect(page.getByText('Session expired — please reconnect with the current token.')).toBeVisible();

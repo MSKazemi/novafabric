@@ -25,6 +25,13 @@ on:
   push:
     tags:
       - "v*"
+    # The push of a release commit to main runs it SCAN-ONLY (see below): that run is
+    # the release gate's image scan. Paths are not evaluated for a tag push.
+    branches:
+      - main
+    paths:
+      - "pyproject.toml"
+      - "docs/releases/**"
   # Manual run from the Actions tab. It runs the SAME job, so it cannot skip the
   # scan. On a v* tag ref (`--ref vX.Y.Z`) it is a full re-publish of that tag; on
   # any other ref it is SCAN-ONLY: build, scan and check the reports, and nothing
@@ -64,10 +71,10 @@ jobs:
     # (MSKazemi/novafabric-private) must never publish images.
     if: github.repository == 'MSKazemi/novafabric'
     # A release run (a v* tag ref) runs in the `release` environment, whose
-    # protection rules (tag-only deployment policy, required reviewer, the
-    # DOCKERHUB_TOKEN secret) are maintainer settings listed in
-    # docs/release-process.md. A scan-only run (any other ref) uses no
-    # environment: it reaches no production registry and needs no approval.
+    # protection rules (tag-only deployment policy, the DOCKERHUB_TOKEN secret)
+    # are maintainer settings listed in docs/release-process.md. It has no
+    # required reviewer: creating the v* tag is the release gate. A scan-only
+    # run (any other ref) uses no environment and reaches no production registry.
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: read

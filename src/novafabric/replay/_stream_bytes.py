@@ -76,6 +76,8 @@ class StreamPlan:
         self._role_chunks: dict[int, str] = {}
         #: A ``response.in_progress`` event arrived at capture.
         self.in_progress = False
+        #: ``(event type, output item, count)`` of a Responses stream, as delivered.
+        self.event_order: list[tuple[str, int | None, int]] | None = None
         ext = extensions.get(STREAM_FRAGMENTS_EXT)
         if not isinstance(ext, dict):
             return
@@ -96,6 +98,13 @@ class StreamPlan:
         self._differs = bool(ext.get("regrouped"))
         for item, tool, length in recorded:
             self._lengths.setdefault((item, tool), []).append(length)
+        try:
+            self.event_order = [
+                (str(kind), None if index is None else int(index), int(count))
+                for kind, index, count in ext["events"]
+            ]
+        except (KeyError, TypeError, ValueError):
+            pass  # not recorded, or not a shape capture writes
 
     def arguments(self, item: int, tool: int, parsed: Any) -> str | None:
         """The recorded argument string, or ``None`` when it cannot be rebuilt."""
@@ -121,6 +130,10 @@ class StreamPlan:
                 start += length
         self._served.extend((item, tool, len(piece)) for piece in pieces)
         return pieces
+
+    def served_in(self, strings: list[tuple[int, int | None, int]]) -> None:
+        """The order the pieces are sent in, when it is not the order they were built."""
+        self._served = strings
 
     def role_chunk(self, item: int) -> str | None:
         """``"alone"`` / ``"tool"``: the chunk the role of choice *item* arrived in,

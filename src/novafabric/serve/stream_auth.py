@@ -21,9 +21,13 @@ import contextlib
 import logging
 import math
 import os
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections import Counter
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
 from dataclasses import dataclass
 from typing import Final
+
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
 
 from novafabric.serve import token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
@@ -36,6 +40,10 @@ RECHECK_ENV: Final = "NOVA_SERVE_STREAM_RECHECK_SECONDS"
 DEFAULT_RECHECK_S: Final = 15.0
 #: The interval can be shortened, never stretched past this.
 MAX_RECHECK_S: Final = 30.0
+MAX_STREAMS_ENV: Final = "NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL"
+#: Open event streams and WebSockets together. A dashboard tab holds one, a
+#: topology viewer up to three.
+DEFAULT_MAX_STREAMS: Final = 32
 #: A stream ticket is used as soon as it is received.
 STREAM_TICKET_TTL_S: Final = 30.0
 
@@ -58,6 +66,10 @@ class ServerTokenRequiredError(StreamRefusedError):
     """This stream accepts only the server token."""
 
 
+class TooManyStreamsError(StreamRefusedError):
+    """This credential already holds as many streams as it may."""
+
+
 def recheck_seconds() -> float:
     """How often an open stream re-checks its token, from :data:`RECHECK_ENV`."""
     raw = os.environ.get(RECHECK_ENV, "").strip()
@@ -76,6 +88,35 @@ def recheck_seconds() -> float:
         logger.warning("%s=%r is above the limit; using %g", RECHECK_ENV, raw, MAX_RECHECK_S)
         return MAX_RECHECK_S
     return value
+
+
+def max_streams() -> int:
+    """How many streams one credential may hold open, from :data:`MAX_STREAMS_ENV`."""
+    raw = os.environ.get(MAX_STREAMS_ENV, "").strip()
+    if not raw:
+        return DEFAULT_MAX_STREAMS
+    if raw.isascii() and raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    logger.warning(
+        "%s=%r is not a positive integer; using %d", MAX_STREAMS_ENV, raw, DEFAULT_MAX_STREAMS
+    )
+    return DEFAULT_MAX_STREAMS
+
+
+class _SlotResponse(StreamingResponse):
+    """An event stream that gives its place back however it ends."""
+
+    def __init__(
+        self, body: AsyncIterator[str], release: Callable[[], None], headers: Mapping[str, str]
+    ) -> None:
+        super().__init__(body, media_type="text/event-stream", headers=headers)
+        self._release = release
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._release()
 
 
 @dataclass(frozen=True)
@@ -107,6 +148,9 @@ class StreamAuth:
         # The store's "bundle id" slot holds the stream's route path.
         self.tickets = DownloadTicketStore(ttl_s=STREAM_TICKET_TTL_S)
         self._guard = StreamGuard(recheck_s=recheck_s)
+        self.max_streams = max_streams()
+        # Keyed by token digest; None is the server token.
+        self._open: Counter[str | None] = Counter()
 
     # ---------- credentials ----------
 
@@ -169,6 +213,37 @@ class StreamAuth:
         raise StreamRefusedError("invalid or missing token")
 
     # ---------- open streams ----------
+
+    def reserve(self, credential: StreamCredential) -> Callable[[], None]:
+        """Count one more stream for *credential*; the result gives the place back.
+
+        Call both on the event loop.
+
+        Raises:
+            TooManyStreamsError: it already holds :attr:`max_streams`.
+        """
+        key = credential.token_digest
+        if self._open[key] >= self.max_streams:
+            logger.warning("refusing a stream: %d already open", self._open[key])
+            raise TooManyStreamsError(f"over {self.max_streams} open streams for this token")
+        self._open[key] += 1
+        held = [key]
+
+        def release() -> None:
+            if held:
+                self._open[held.pop()] -= 1
+
+        return release
+
+    def event_stream(
+        self,
+        body: AsyncIterator[str],
+        credential: StreamCredential,
+        release: Callable[[], None],
+        headers: Mapping[str, str],
+    ) -> StreamingResponse:
+        """The guarded event stream of *body*, which calls *release* when it ends."""
+        return _SlotResponse(self.guard(body, credential), release, headers)
 
     def token_revoked(self) -> None:
         """Make every open stream re-check now."""

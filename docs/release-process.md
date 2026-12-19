@@ -229,11 +229,13 @@ scan. What it does after the scan depends on the ref it is started on:
   the full release, identical to the tag push, including the immutable `X.Y.Z` and the `release`
   environment. It passes the same release gate, so evidence older than 24 hours is refused (step 7). A tag up to and including v0.109.0 has no `release-image.yml`; its old
   `publish-image.yml` is retired (see "Maintainer settings").
-- **From any other ref** (a branch): **scan-only**. The image is built from that commit into the
+- **From any other ref** (a branch): **scan-only**, like the run that a push of a release commit
+  to `main` starts (a change to `pyproject.toml` or `docs/releases/`). A scan-only run from `main` is the
+  release gate's `oci-candidate-scan` evidence. The image is built from that commit into the
   job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
   The run never logs in to GHCR or Docker Hub, and never promotes, signs, attests or tags anything;
   every step that could is skipped on a ref that is not a `v*` tag. The run uses no environment, so
-  it needs no approval and never sees the Docker Hub token. Use it to check an image before
+  it never sees the Docker Hub token. Use it to check an image before
   tagging; the reports are attached to the run as `trivy-report-<sha>`. Like every run, it first
   waits for a green `ci.yml` run on that exact commit (the `ci-green` job accepts a push or a
   manual `ci.yml` run, and push CI runs only on `main`), so start CI on the branch first:
@@ -282,7 +284,7 @@ suffix; real GHCR and Docker Hub wording is unverified, and a mismatch would fai
 closed rather than pass it), `cosign sign` and the attestation on the promoted digest, the run time
 of the copy for the real image, the
 automatic `scanned-…` stage-tag retry against a real registry, and the `release` environment: the
-approval on a tag run, and the expression that gives a scan-only run no environment (it evaluates
+expression that gives a scan-only run no environment (it evaluates
 to an empty name; GitHub's documentation does not state how an empty name is treated, so the first
 branch dispatch shows it; the production steps are skipped on such a run by their own conditions
 either way).
@@ -295,9 +297,9 @@ from the job, and `TRIVY_PLATFORM` reaches trivy through `aquasecurity/trivy-act
 arm64-only vulnerable fixture fails on `linux/arm64` and passes on `linux/amd64`, and each report
 names its own architecture).
 
-The release-verdict policy ([release verdict design](release-verdict-design.md), #316) must accept a
-scan that runs inside `release-image.yml` itself, as a separate class of check or via a standalone
-candidate-scan run; that open design question is recorded there and is not decided by this change.
+The release gate takes its image scan from a scan-only run of `release-image.yml` on `main`
+before the tag (step 7): the run the push of the release commit starts, or one started by hand. The scan inside the publishing run cannot be that evidence, since it
+starts after the gate.
 
 `publish-chart.yml` is a separate workflow: a failed image gate does not stop the Helm chart for the
 same tag from publishing.
@@ -344,20 +346,18 @@ settings pages before relying on them.
   always does. Settings to apply:
   - Deployment branches and tags: **Selected branches and tags**, with the single tag rule `v*`
     (no branch rules).
-  - Required reviewers: the maintainer. With a single maintainer, leave "Prevent self-review" off,
-    or no one can approve.
+  - Required reviewers: none. Creating the `v*` tag is the release gate (see "Tag rules" below).
   - Environment secret `DOCKERHUB_TOKEN`, moved from the repository secrets (delete the repository
     secret afterwards), so that only a job in this environment can read it.
-  The candidate registry lives only as long as one job, so the approval is given before the build
-  starts, not after the scan.
 - **GitHub Environment `pypi`**: `publish-pypi.yml` publishes from it, and the PyPI Trusted
   Publisher is bound to that name, so it is not renamed to `release`. Apply the same deployment
-  tag rule (`v*`) and required reviewer to it.
+  tag rule (`v*`) to it, also with no required reviewer.
 - **Docker Hub immutable tags** (repository settings → General → Immutable tags): enable for the
   rule `^\d+\.\d+\.\d+$`, so Docker Hub refuses to overwrite a released `X.Y.Z`. `latest` and `X.Y`
   stay mutable. GHCR has no equivalent setting.
-- **Tag rules** (Settings → Rules): `refs/tags/v*` cannot be updated or deleted, which is what keeps
-  a release tag, and so its concurrency group, pointing at one commit.
+- **Tag rules** (Settings → Rules): only repository admins can create `refs/tags/v*`, and a tag
+  cannot be updated or deleted, which keeps a release tag, and so its concurrency group, pointing
+  at one commit.
 
 ## 2. Run ruff
 
@@ -470,15 +470,18 @@ passes only when each of these checks has evidence on the tagged commit:
 | `ci` | `ci.yml` | every push |
 | `pip-audit` | `pip-audit.yml` | every push |
 | `license-policy` | `license-policy.yml` | every push |
-| `collector-ci` | `collector-ci.yml` | only when its paths change |
-| `npm-audit` | `npm-audit.yml` | only when its paths change |
-| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | only when its paths change |
+| `collector-ci` | `collector-ci.yml` | a push that changes its paths, `pyproject.toml` or `docs/releases/` |
+| `npm-audit` | `npm-audit.yml` | a push that changes its paths, `pyproject.toml` or `docs/releases/` |
+| `metadata-store-security-gate` | `metadata_store_security_gate.yml` | a push that changes its paths, `pyproject.toml` or `docs/releases/` |
+| `golden-capsule` | the `golden-capsule` job of `ci.yml` | every push |
+| `oci-candidate-scan` | `release-image.yml` on `main` (scan-only) | a push that changes `pyproject.toml` or `docs/releases/` |
+| `helm-candidate-smoke` | `helm-kind.yml` | a push that changes `pyproject.toml` or `docs/releases/`; also nightly |
 
 Evidence is a run that:
 
 - is about the tagged commit, in `MSKazemi/novafabric`, from the workflow above;
-- ran on `main` (a push, a manual run, or a scheduled audit) and **was started before the tag
-  was pushed**;
+- ran on `main` (a push, a manual run, or a scheduled audit or Helm smoke) and **was started
+  before the tag was pushed**;
 - is **at most 24 hours old** when the gate decides, counted from when the run was created
   (re-running it does not make it younger);
 - completed with every required job `success`.
@@ -488,18 +491,24 @@ answer that cannot be read all block the release. A run of the same workflow on 
 never counts as evidence, but a failed one blocks. A run that is still going is waited for, up to
 100 minutes.
 
+A manual run (`workflow_dispatch`) of `publish-pypi.yml` or `publish-chart.yml` on a ref that is
+not a `v*` tag publishes nothing: the gate fails it, and the jobs that hold a publishing
+permission also require a `v*` tag themselves. `release.yml` starts on a tag push only. A manual
+run uses the workflow file of its ref, so these conditions do not protect against a branch that
+edits them; the environment rules in "Maintainer settings" do, and only repository admins can
+create `v*` tags.
+
 #### What the gate does not check
 
-The release verdict is enforced in part only. The first four rows are mandatory checks of the
-policy that the gate skips and names in its log; requiring them now would block every release.
+The release verdict is enforced in part only. No mandatory check is skipped: one that the gate
+cannot evaluate blocks the release.
 
 | Not checked | What happens instead | Why it is not checked |
 |---|---|---|
-| Golden-capsule receipt (`golden-capsule`, #225) | The `golden-capsule` job of `ci.yml` must pass, as part of `ci`. The artifact it uploads is not verified. | The offline receipt check is not connected to the gate, and what the artifact must be evidence about (the source commit or the published wheel) is not decided. |
-| Candidate image scan (`oci-candidate-scan`, #218) | `release-image.yml` scans the image in its own publishing job, after the gate and before any release tag. | No workflow produces a scan of the release commit before the tag. |
-| Helm install smoke (`helm-candidate-smoke`, #224) | `publish-chart.yml` runs the Kind lifecycle after the gate and before it pushes the chart. | No workflow produces that run before the tag. |
-| Build integrity (`build-integrity`, #220) | The tests that require pinned build inputs run in `ci`. | No workflow produces build evidence for a release commit. |
-| Owner authorization | The publishing environments can require an approval (see "Maintainer settings"); `release.yml` uses none. | No record ties an approval to a tag, commit and policy version, and who may authorize and where that is stored is not decided. |
+| Golden-capsule artifact (#225) | The gate requires the `golden-capsule` job to succeed. The artifact it uploads is not downloaded or read. | The offline receipt check is not connected to the gate, and what the artifact must be evidence about (the source commit or the published wheel) is not decided. |
+| The published image and chart themselves | The gate's scan and Helm smoke are of the release commit, built before the tag. The publishing runs build again, then scan the image (`release-image.yml`) and install the chart (`publish-chart.yml`) before pushing. | Candidate artifacts are not built once and promoted. |
+| Build integrity (#220) | The tests that require pinned build inputs run in the `unit` jobs, so `ci` covers them. It was removed from the mandatory list. | No workflow or job produces separate build-integrity evidence for a commit, so a mandatory entry could never be met. |
+| Owner authorization | Only repository admins can create a `v*` tag. The publishing environments have no required reviewer (see "Maintainer settings"), and `release.yml` uses no environment. | No record ties an authorization to a tag, commit and policy version, and who may authorize and where that is stored is not decided. |
 | Promotion state (in progress, published, partial) | Each channel refuses or skips an existing version in its own way (see "When a channel is missing or wrong"). | Nothing records the state across channels. |
 
 Also outside the gate:
@@ -507,11 +516,11 @@ Also outside the gate:
 - Workflows that are not in the table of required checks, such as CodeQL and Scorecard, are not
   consulted.
 - A check that passed is not fetched again while the gate waits for another one, and nothing is
-  checked again while a publishing job waits for approval.
+  checked again after the gate job has passed.
 - The gate script is checked out from the tag itself, so it guards against mistakes, not against a
   commit that edits it.
 
-The wider decision that would block on the first six rows is report-only
+The wider decision that would also block on authorization and promotion state is report-only
 ([release verdict design](release-verdict-design.md)).
 
 ### Steps
@@ -522,10 +531,9 @@ git add CHANGELOG.md changelog.d pyproject.toml deploy/helm/novafabric/Chart.yam
 git commit -m "chore: release vx.y.z"
 git push origin main                  # the commit only, no tag yet
 
-# while that commit is still the head of main:
-gh workflow run collector-ci.yml --ref main
-gh workflow run npm-audit.yml --ref main
-gh workflow run metadata_store_security_gate.yml --ref main
+# The push of the release commit starts every check in the table above by itself, the
+# path-filtered ones too (release-image.yml scan-only). Only if one is missing or older than
+# 24 hours, while that commit is still the head of main: gh workflow run <file> --ref main
 
 # when every run is green, ask the gate's question before there is a tag:
 GITHUB_TOKEN=$(gh auth token) python3 scripts/require_green_ci.py \
@@ -536,9 +544,13 @@ git push origin vx.y.z                # within 24 hours of the oldest run
 ```
 
 Do not push the commit and the tag together: the runs on `main` would not be there before the tag.
-A manual run takes the head of `main`, so hold other merges until the runs have started. The
+A manual run takes the head of `main`, so hold other merges if you have to start one. The
 `--pre-tag` command prints one line per check, with the command for each missing one, and exits `0`
 only when the gate would accept the commit (`1` when it would not, `2` when it cannot tell).
+
+Pushing the tag is the decision to publish. Only repository admins can create a `v*` tag, and no
+human approval follows: the publishing jobs run as soon as the gate and their other prerequisite
+jobs pass.
 
 ### If the gate refuses
 
@@ -549,7 +561,6 @@ only when the gate would accept the commit (`1` when it would not, `2` when it c
   published; see "When a channel is missing or wrong" below.
 - **A later job of a tag workflow failed, after the gate passed:** use "Re-run failed jobs", which
   keeps the passed gate job. "Re-run all jobs" runs the gate again, and after 24 hours it refuses.
-  The gate is not asked again when a job waits for environment approval.
 
 The image job also fails closed on the vulnerability scan: when `release-image.yml` fails in its
 scan step, **no image tag for that version exists** in GHCR or Docker Hub (see §1c, "The image
@@ -598,9 +609,9 @@ gh workflow run verify-release.yml -f version=X.Y.Z
 gh workflow run verify-release.yml -f version=0.109.0 -f image-signer=publish-image.yml
 ```
 
-A release whose deployments are still waiting for approval fails the daily run (PyPI has no such
-version yet), and the scheduled-run alert opens an issue for it. That is expected: the issue closes
-on the first green daily run after every channel is published.
+A daily run that finds a channel not yet published (a publishing run still going, or one that
+failed) fails, for example because PyPI has no such version, and the scheduled-run alert opens an
+issue for it. The issue closes on the first green daily run after every channel is published.
 
 **Then refresh the operator playbook (manual).** [Operator playbook](ops/playbook.md) names one release,
 with its hashes, digests and signer identities, and nothing updates it. Once the release check has

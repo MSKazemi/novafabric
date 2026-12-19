@@ -149,7 +149,7 @@ export default function RunsTab({
   // Cursor search + load-more (B-1), SSE live prepend (B-3), cost summary.
   const {
     runs, setRuns, error, totalApprox, hasMore, loadingMore, liveConnected, liveNotice,
-    costMap, refresh, loadMore,
+    costMap, refresh, loadMore, truncation,
     liveTracker, capped, listMax,
   } = useRunSearch({
     search, statusFilter, since, until, refreshTick, onCountChange,
@@ -446,6 +446,15 @@ export default function RunsTab({
             selectedId={selected?.run_id ?? null}
             onOpen={setSelected}
           />
+        )}
+        {truncation && !filterActive && (
+          <p
+            role="status"
+            data-testid="runs-truncation"
+            className="shrink-0 border-b border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-status-pending)]"
+          >
+            Partial list: {truncation.reason}. To see every run, {truncation.remedy}.
+          </p>
         )}
         {/* A failed "Load more" (or reload) kept the list as it was and said nothing, so the
             click looked ignored and the loaded page read as all there is. */}

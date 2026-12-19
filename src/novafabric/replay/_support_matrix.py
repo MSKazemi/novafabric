@@ -82,6 +82,7 @@ _GEMINI = "tests/replay/test_gemini_vertex_not_servable_e2e.py"
 _UNSERVED_NET = "tests/replay/test_unserved_network.py"
 _WIRE = "tests/replay/test_generic_wire_replay_e2e.py"
 _WIRE_UNIT = "tests/replay/test_wire_serving.py"
+_AIOHTTP = "tests/replay/test_aiohttp_wire.py"
 _WIRE_CLIENT = "tests/replay/test_wire_custom_transport_e2e.py"
 _CLIENT_UNIT = "tests/replay/test_client_transport_serving.py"
 _FAITHFUL = "tests/replay/test_faithful_requires_evidence.py"
@@ -138,8 +139,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         streaming=(
             "served: the record is replayed as the event sequence, incl. "
-            "`responses.stream()`; the events between the first and the closing one "
-            "are rebuilt, so the sequence can differ from the delivered one"
+            "`responses.stream()`, in the recorded event order (experimental)"
         ),
         asynchronous="served",
         status="works today",
@@ -242,15 +242,17 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture="SDK hook: the stream is folded into one record when it ends",
         replay="served",
         replay_note=(
-            "raw stream events; a plain text stream is compared byte for byte and "
-            "`thinking`, `redacted_thinking` and citation blocks are reported as not compared"
+            "raw stream events; a plain text stream is compared byte for byte, a citation, "
+            "a block the capsule does not hold (by default every `thinking` and "
+            "`redacted_thinking` block), a withheld block or a block that arrived in more "
+            "pieces than replay serves is reported as not compared"
         ),
         streaming="served",
         asynchronous="not tested against the real SDK (stand-in only; see the row above)",
         status="works today (real SDK in CI: sync text stream)",
         evidence=(
             "tests/replay/test_stream_blocks_anthropic_sdk.py::"
-            "test_a_block_replay_does_not_serve_is_not_compared",
+            "test_the_verdict_says_whether_each_block_was_served_as_it_arrived",
         ),
     ),
     SurfaceRow(
@@ -259,17 +261,34 @@ ROWS: tuple[SurfaceRow, ...] = (
             "(for example `thinking`)"
         ),
         capture=(
-            "the block is not kept; its type and count are, in "
-            '`extensions["io.novafabric.content_blocks_not_recorded"]` (experimental)'
+            "by default only the type and count of such a block are kept, in "
+            '`extensions["io.novafabric.content_blocks_not_recorded"]`; with '
+            "`NOVA_CAPTURE_LEVEL=forensic` the block is stored as delivered, under "
+            '`extensions["io.novafabric.content_blocks"]`, redacted and withheld like other '
+            "response text (experimental)"
         ),
         replay="served",
-        replay_note="without those blocks, with a warning that the reply is incomplete",
+        replay_note=(
+            "by default without those blocks, with a warning that the reply is incomplete. "
+            "A stored block is served only while it is what was delivered: one that redaction or "
+            "masking rewrote, or that a redaction rule matches, is left out with a warning "
+            "that says why. The `signature` of a `thinking` block is not read by the rules "
+            "for keys without a prefix, which its random text matches by chance; "
+            "`redacted_thinking` data often matches one, and such a block is left out. "
+            "A block between two text blocks "
+            "is served after the joined text; text citations are not kept"
+        ),
         streaming="served",
         asynchronous="served",
-        status="partial",
+        status="experimental (tested against a stand-in `anthropic` package)",
         evidence=(
             "tests/capture/test_content_blocks_not_recorded.py::"
-            "test_replay_says_that_the_served_reply_is_missing_blocks",
+            "test_blocks_that_are_not_kept_are_counted_by_type_without_their_content",
+            "tests/capture/test_reply_blocks.py::test_every_block_is_served_back_in_its_place",
+            "tests/capture/test_reply_blocks.py::"
+            "test_a_streamed_reply_is_served_back_with_its_blocks",
+            "tests/capture/test_reply_blocks.py::"
+            "test_a_secret_in_a_thinking_block_is_redacted_and_the_block_withheld",
         ),
     ),
     SurfaceRow(
@@ -610,9 +629,9 @@ ROWS: tuple[SurfaceRow, ...] = (
     ),
     SurfaceRow(
         surface=(
-            "Any registry model host over `httpx`/`httpx2` or `requests` that no dedicated "
-            "server claims: Mistral, Cohere, Together, Gemini REST, OpenAI-compatible local "
-            "servers, raw HTTP (generic wire, ADR-0324)"
+            "Any registry model host over `httpx`/`httpx2`, `requests` or `aiohttp` that no "
+            "dedicated server claims: Mistral, Cohere, Together, Gemini REST, "
+            "OpenAI-compatible local servers, raw HTTP (generic wire, ADR-0324)"
         ),
         capture=(
             "wire hook: the request, a match key (method, path, digest of the canonical "
@@ -624,8 +643,11 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         replay="served",
         replay_note=(
-            "at the httpx/httpx2 transport and urllib3 `HTTPConnectionPool.urlopen` (how "
-            "`requests` sends), only when the capsule holds such a record; an httpx client "
+            "at the httpx/httpx2 transport, urllib3 `HTTPConnectionPool.urlopen` (how "
+            "`requests` sends) and aiohttp `ClientSession._request` (an `aiohttp` response "
+            "is stored only when captured with `NOVA_CAPTURE_LEVEL=forensic`; trace configs "
+            "and client middlewares do not run for a served call), "
+            "only when the capsule holds such a record; an httpx client "
             "with its own transport (`MockTransport`, a delegating `BaseTransport`, an "
             "`HTTPTransport` subclass overriding `handle_request`) is served before that "
             "transport runs, each request served or counted once; one ordered "
@@ -637,9 +659,14 @@ ROWS: tuple[SurfaceRow, ...] = (
         streaming=(
             "served as the recorded chunks (SSE, NDJSON or any text framing); `gzip`/`deflate` "
             "streams are served decompressed; a `br`/`zstd` stream over `httpx` or a binary "
-            "body is not recorded (refused)"
+            "body is not recorded (refused); over `aiohttp` a redirected response, a body "
+            "read with `auto_decompress=False` and compressed, or a request body that is "
+            "`FormData`, a file or an iterator is not recorded either"
         ),
-        asynchronous="served (httpx `AsyncClient`); `aiohttp`: not served (planned)",
+        asynchronous=(
+            "served (httpx `AsyncClient`; `aiohttp` `ClientSession` when captured with "
+            "`NOVA_CAPTURE_LEVEL=forensic`)"
+        ),
         status="experimental",
         evidence=(
             f"{_WIRE}::test_a_mistral_chat_completion_round_trips",
@@ -662,6 +689,10 @@ ROWS: tuple[SurfaceRow, ...] = (
             "test_a_refused_sdk_call_run_live_is_counted_once_and_never_served_on_the_wire",
             "tests/replay/fidelity/test_fidelity_errors_and_wire.py::"
             "test_capture_and_replay_write_the_registered_output",
+            f"{_AIOHTTP}::"
+            "test_a_call_is_recorded_with_its_response_and_served_without_the_provider",
+            f"{_AIOHTTP}::test_a_stream_is_served_as_delivered",
+            f"{_AIOHTTP}::test_a_request_the_capsule_does_not_hold_is_refused",
         ),
         patches=(
             ("httpx", "HTTPTransport", "handle_request"),
@@ -673,12 +704,14 @@ ROWS: tuple[SurfaceRow, ...] = (
             ("httpx2", "Client", "_transport_for_url"),
             ("httpx2", "AsyncClient", "_transport_for_url"),
             ("urllib3.connectionpool", "HTTPConnectionPool", "urlopen"),
+            ("aiohttp", "ClientSession", "_request"),
         ),
     ),
     SurfaceRow(
         surface=(
-            "Registry model calls over `aiohttp` or `urllib3` directly (e.g. Bedrock "
-            "`InvokeModel`), other providers' gRPC SDKs, a generic-wire body not recorded "
+            "Registry model calls over `urllib3` directly (e.g. Bedrock "
+            "`InvokeModel`) or over `aiohttp` captured below `forensic`, other providers' "
+            "gRPC SDKs, a generic-wire body not recorded "
             "(recording off, a `br`/`zstd` stream over `httpx`, binary, over the cap, the "
             "request raised), or a served surface whose response was not recorded"
         ),

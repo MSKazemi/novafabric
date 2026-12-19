@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 231 HTTP routes. All require a valid auth token except the nine `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -38,6 +38,19 @@ Two rules sit on top of the table:
 
 - **A derived route is never weaker than its base.** `GET /api/reports/{report_id}/export` needs the scope of `GET /api/reports/{report_id}`: exporting `dashboard-audit` or `policy-audit` needs `audit`, exporting `api-key-inventory` needs `admin`, and an unknown report id needs `admin` (so a non-admin gets 403, not 404).
 - **Rego the server did not ship needs `admin`.** `POST /api/policy/check` with a non-blank `policy_source`, and `POST /api/policy/test` with a `bundle_path`, return **403** below `admin` (audited like any other denial). A `read` credential evaluates and tests the packaged policies only.
+
+### Server paths in responses
+
+Only an `admin` credential gets an absolute server path. Every other scope gets the path
+relative to the server user's home (`~/...`) or, outside it, the last component alone. That
+form is for display: it cannot be sent back, or pasted into a command in place of the full
+path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `/api/kg/status`,
+`/api/doctor`), `bundle_path` (`POST /api/evidence/{run_id}`, `/api/policy/test` and its
+`output`, `/api/policy/list`), `policy_db`, `capsule_directory` (`/api/aibom/status`), the
+`directory` of `/api/infra/backups`, the `source` of `/api/infra/collector`, `socket_path`
+(`/api/ops/daemon-status`), the path details of `/api/doctor`, the saved-view routes
+(`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes. The
+audit trail and policy decisions are records and are returned as written.
 
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.
 
@@ -88,13 +101,14 @@ printed it. The page removes it from the address bar and exchanges it:
 | `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect). **403** without the session's page key. |
 
 The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict` and `Path=/`. It is a session
-cookie (no `Max-Age`), and the server ends the session after 8 hours however much it is used. It is
+cookie (no `Max-Age`). The server ends the session after 30 minutes without a request, and after
+8 hours however much it is used (a page that refreshes itself counts as using it). It is
 `Secure` over HTTPS, including behind a TLS proxy listed in `FORWARDED_ALLOW_IPS`; over plain HTTP on
 loopback a browser would not keep a `Secure` cookie, so it is not set. `nova serve` trusts no proxy's
 `X-Forwarded-*` headers unless that variable names it (for a proxy on the same host,
 `FORWARDED_ALLOW_IPS=127.0.0.1`). A session stands for the token it was opened with: same scope, same audit
 fingerprint, and it stops working when an issued token is revoked. Sessions are held in memory, so
-a server restart ends them.
+a server restart ends them; so does `nova serve --end-sessions`, below.
 
 **The cookie alone opens nothing.** Cookies are not separated by port, so another service on the
 same host receives it. The request must also carry, as `X-Nova-Session`, the session's **page key**:
@@ -115,6 +129,28 @@ there, once; so it needs the server's `NOVAFABRIC_HOME` and user, and takes noth
 directory that another user owns or can write to. A link that was used, has expired or
 is unknown opens the connect screen, which says so and names the command. The token can be pasted
 there instead.
+
+**A link with less than admin.** A link holds the server token's `admin` scope unless it is made
+with `nova serve --new-link --scope read` or `--scope operate`. The command then issues a token of
+that scope, labelled `dashboard-link`, and the link's session stands for it: routes above the scope
+answer **403**, `GET /api/admin/tokens` lists it, and revoking it ends the session. Only that token's
+digest is stored. It is derived from the server token and the ticket, so whoever holds the link gets
+the session and never a token; the entry in `serve-links` has its own name, so a server older than
+this option refuses the link rather than taking it for an admin one. Links the server prints or opens
+itself are `admin`.
+
+**Signing everyone out.** `nova serve --end-sessions` ends every session and unused link of the
+running server, without restarting it; it needs the server's `NOVAFABRIC_HOME` and user. It writes a
+new mark to `$NOVAFABRIC_HOME/serve-sessions-ended`, which the server reads on its next request (and
+while that file cannot be read, no session is honoured). It also revokes every token labelled
+`dashboard-link`, which exists only to back such a session. Other tokens stay valid: a script that
+holds one, a token the dashboard holds in memory, and a live event stream already open on the server token are
+not cut. Revoke an issued token to end its access.
+
+**A pasted token** is exchanged the same way (`POST /api/session` with `Authorization: Bearer`), and
+the dashboard stores only the page key; a token stored by an earlier version is removed when it
+starts. The exchange needs the page and the server to be one origin: a dashboard pointed at another
+server holds the token in memory only, so a reload asks for it again.
 
 ### Live streams: tickets and token re-checks
 
@@ -141,6 +177,16 @@ stream when the token is no longer active. A revocation through
 `DELETE /api/admin/tokens/{fingerprint}` on the same server ends it at once. Set the interval with
 `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0, at most 30). The server token has no record in
 the token store and lasts as long as the server does.
+
+**WebSocket `Origin`.** A browser says which page opens a socket. Both WebSockets refuse one whose
+`Origin` names neither the same host and port as `Host` nor a
+[listed host](cli-reference.md#allowed-hosts) (close code `4403`). A client that sends no `Origin`
+is not affected. A reverse proxy passes the public `Host` on, or, if it rewrites `Host`, the public
+name is listed with `--allowed-host`.
+
+**Open streams.** One token holds at most 32 event streams and WebSockets together; one more is
+refused with **429** (WebSocket close `4429`). `NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL` sets
+another number.
 
 A dashboard connected to a server without `POST /api/stream-ticket` (older than 0.114.0) shows
 "Live updates need server >= 0.114.0" on the Runs list; the list then changes only when reloaded.
@@ -256,6 +302,15 @@ they answer **400** and change nothing:
 `/api/runs/{run_id}/replay/{dry-run,exact,forensic,semantic}` routes. The flag is a guard
 against an accidental click, not an authorization step: the scope check
 runs first.
+`rebuild-metadata-db`, `reindex-runs` and `ratchet/rotate` accept only the JSON boolean `true`:
+a string such as `"false"` is answered **400**, as a missing flag is.
+
+### Body field types (works today)
+
+Routes that take a plain JSON object answer **422**, naming the field, when a value they read has
+another JSON type: text for a boolean (`"false"`), a string for a list, a number for text. An
+absent or `null` optional field and a key the route does not read are accepted. A path field that
+is checked against the allowed roots keeps its **400**.
 
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
@@ -426,27 +481,50 @@ or an issued token, like every other route, and need `read`.
 
 WebSocket routes are outside the scope table (the app-level authorization dependency does not run
 for WebSocket connections). Each checks, before it accepts the connection, that the `Host` header is
-localhost (close code **4403**) and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
+localhost or listed and that any `Origin` matches it (close code **4403**), and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
 in `?ticket=`, or the server token (`.serve-token`) as `Authorization: Bearer` (close code **4401**).
 Browsers cannot set headers on a WebSocket connect, so they use a ticket. A WebSocket to any other
 path is closed with code
 **1011**.
 
-## Health & meta  (11)
+## Reads of a capsule whose seal does not verify (experimental)
+
+*Status: **experimental**. Hand-maintained, like the section above.*
+
+The routes below still answer for a capsule whose seal does not verify, and say so: the
+response carries `seal_status` (`invalid` or `digest_mismatch`) and `seal_reason`. Both are
+absent for a sound or never-sealed capsule. The check uses the `novaseal.yaml` profile, so a
+pinned signer CA applies.
+
+| Route | What else changes |
+|---|---|
+| `POST /api/runs/{run_id}/validate` | `valid` is `false` and `errors` names the seal |
+| `GET /api/governance/classify` | `note` starts with a warning that the asset block cannot be trusted |
+| `GET /api/runs/{run_id}/safety-case` | no claim is `SUPPORTED` (those are `CONTESTED`) |
+| `GET /api/runs/{run_id}/diagnose` | the attribution's `note` starts with a warning |
+| `GET /api/evidence/completeness/{run_id}` | the flag only |
+| `GET /api/runs/{run_id}/replayability` | `current.replayable` is `none`, with `strict_mocked: refuse` and the refusal where `nova replay` refuses; `recorded` is withheld (`recorded_state: invalid`) |
+| `GET /api/runs/{run_id}/forensics-timeline` | the flag only |
+| `GET /api/runs/{run_id}/file/{path}` | the flag only |
+| `GET /api/runs/{run_id}/energy` | the flag only |
+| `GET /api/runs/{run_id}/ledger` | `ok` is `false` and `reasons` names the seal; a ledger that was OK reads `TAMPER` (`exit_code` 3) |
+| `GET /api/runs/{run_id}/redaction-proof` | the flag only |
+| `GET /api/runs/{run_id}/redaction-xray` | `coverage` is `null` |
+
+## Health & meta  (10)
 
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/` | serve no dashboard |
 | `GET` | `/api/adapters` | List registered Nova framework adapters with availability flags. |
-| `GET` | `/api/docs` | swagger ui html |
+| `GET` | `/api/docs` | Page without script that links to the OpenAPI document. |
 | `GET` | `/api/doctor` | Run diagnostic checks on the NovaFabric installation (nova doctor). |
 | `GET` | `/api/health` | health |
 | `GET` | `/api/openapi.json` | openapi |
 | `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope; `topology` and `tv5` need the server token). See [Live streams](#live-streams-tickets-and-token-re-checks). |
-| `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
+| `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
 | `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
-| `GET` | `/docs/oauth2-redirect` | swagger ui redirect |
 
 ## Runs & capsules  (34)
 
@@ -455,7 +533,7 @@ path is closed with code
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
 | `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). |
 | `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. |
-| `GET` | `/api/runs` | list runs |
+| `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. |
@@ -479,11 +557,11 @@ path is closed with code
 | `GET` | `/api/runs/{run_id}/run-lineage` | List spool lineage edges for a distributed run — nova run lineage. `skipped_lines` counts lines left out; see [routes that look through every run](#long-runs-paging-and-the-comparison-limits). |
 | `GET` | `/api/runs/{run_id}/safety-case` | Compile an evidence-grounded safety case for a run (ADR-0095). |
 | `GET` | `/api/runs/{run_id}/scan-secrets` | Report secret/PII findings from the redaction log — nova scan-secrets. |
-| `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run (``scores.jsonl``, or the score store when sealed). |
+| `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run (``scores.jsonl``, or the score store when sealed). 409 when the capsule's seal does not verify; the run detail routes then add a `seal_invalid` entry to `findings`. |
 | `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule. |
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
-| `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. |
+| `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. 413 when `lineage.jsonl` is over 16,000,000 bytes (`nova validate` has no such limit). |
 | `POST` | `/api/runs/{run_id}/validate-distributed` | Check a distributed parent capsule's own child counts; worker capsules are not opened (nova run validate-distributed). |
 | `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`, `not_covered_by_seal` (the capsule-relative paths of files added that the seal does not cover; they never fail `valid`; `[]` when every file is covered, `null` when that was not checked), `redaction_proof` (`present`, `usable`, `sha256`, `findings_total`, `unsafe_skips`), `recorded_inputs` (`input_files`, `asset_records`) and `capture_incomplete` (why the capture did not finish, or `null`): counts and one digest, never content. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule (except `not_covered_by_seal`, which is `null`), for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). A capsule whose seal was removed with `nova redact --force-unseal` returns `sealed: false`, `unsealed: true` and `unseal` (the latest record entry); where no record explains a kept seal it returns `inconsistent: true`, `kept_seals` and `unseal: null`. |
 
@@ -504,6 +582,22 @@ listed run.
 when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<file>": <count>}`
 naming each stream and how many non-blank lines were left out (**works today**, additive and
 optional: absent when every line parsed).
+
+### Reads with no runs index
+
+*(Experimental.)* With an empty runs index, `GET /api/runs`, `GET /api/runs/search`,
+`GET /api/stats` and the capsule fallback of `GET /api/cost/report` read the capsules on disk.
+One request reads at most 2,000 of them.
+
+| Route | Over the limit |
+|---|---|
+| `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
+| `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
+| `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
+
+Rebuild the index (`POST /api/admin/reindex-runs`) to list and count every run.
+`/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
+ClickHouse store.
 
 ### Long runs: paging and the comparison limits
 
@@ -693,7 +787,7 @@ always reported as a gap, never fabricated. Each source is capped
 
 | Method | Path | Summary |
 |---|---|---|
-| `GET` | `/api/assets` | list assets endpoint |
+| `GET` | `/api/assets` | One page of assets without specs; each carries `eval_results_total`, its number of recorded eval results. |
 | `POST` | `/api/assets` | register asset endpoint |
 | `POST` | `/api/assets/register-from-yaml` | Register an asset from a YAML spec string (used by suggest-register panel). |
 | `GET` | `/api/assets/{asset_id}` | Asset detail with its recent eval history (bounded: `eval_limit` default 50, max 500; adds `eval_results_total`/`eval_results_truncated`). |
@@ -828,9 +922,9 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/api/kg/agents/{agent_id}/edges` | Return models, tools, and MCP servers called by an agent (DB-KG-1). |
 | `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. |
 | `POST` | `/api/kg/aliases` | Register (upsert) an alias into the Tier-2 alias table. |
-| `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). |
-| `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). |
-| `POST` | `/api/kg/detect` | Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111). |
+| `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). **API only:** no dashboard panel. |
+| `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). **API only:** no dashboard panel. |
+| `POST` | `/api/kg/detect` | Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111). **API only:** no dashboard panel. |
 | `GET` | `/api/kg/entity-queue` | Return pending ReviewItems from the Tier-3 human review queue (bounded: `limit` default 200, max 1000; adds true `total` + `truncated`). |
 | `GET` | `/api/kg/entity-queue/stats` | Return pending/approved/rejected counts for the entity review queue. |
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
@@ -842,7 +936,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |
 | `GET` | `/v1/kg/audit` | KG health audit: node/edge counts, zero-call-count edges. |
 | `GET` | `/v1/kg/query` | Query models and tools for an agent.  Mirrors `nova kg query`. |
-| `GET` | `/v1/kg/status` | KG store health check (Tier 2+ aware).  Alias of /api/kg/status. |
+| `GET` | `/v1/kg/status` | KG store health check (Tier 2+ aware).  Alias of /api/kg/status. **API only:** no dashboard panel. |
 
 The routes that read or write the knowledge graph store run in a worker process and answer
 `503` with `KG unavailable: <reason>` when it cannot be used ([details](cli-reference.md)).
@@ -1145,14 +1239,32 @@ passing, because no tag is visible there.
 Bump once per release, not once per pull request: two pull requests that each add a field in
 the same release cycle both fit inside one MINOR bump over the tag.
 
-## Interactive API docs
+## API docs
 
-When the server is running, the same route table is browsable interactively:
+When the server is running, it describes the same routes:
 
-- Swagger UI: `http://127.0.0.1:4321/api/docs`
+- API docs page: `http://127.0.0.1:4321/api/docs`. It links to the OpenAPI document. There is no
+  interactive browser (no Swagger UI): the page shares the dashboard's origin, so it runs no script
+  and loads nothing. To browse or try the routes, load the OpenAPI document into a tool you run.
 - OpenAPI JSON: `http://127.0.0.1:4321/api/openapi.json`
 
-Both pages are `public` and need no token; the routes they describe still do. The OpenAPI
+#### What a caller without a token gets
+
+**works today.** `GET /api/health` answers anyone `{"ok": true, "version": "…"}`. The other
+fields (database path, key store, OPA, NovaSeal) need a token that can read. `/api/docs` is always
+open. `/api/openapi.json` is open only on a local server; on a shared one (a non-loopback
+`--host`, a [listed host](cli-reference.md#allowed-hosts) or OIDC) it needs a token:
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" https://nova.example.org:4321/api/openapi.json
+```
+
+The routes the document describes always need a token.
+
+**works today.** Over TLS (`--tls-cert`, or a trusted proxy that reports `https`), every response
+to a host name that is not loopback carries `Strict-Transport-Security: max-age=31536000`. A
+browser then uses only HTTPS for that host name, on every port, for a year, so do not serve plain
+HTTP on the same name. The OpenAPI
 document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
 `include_in_schema=False`), the documentation pages themselves, and the WebSocket routes.
 
@@ -1187,10 +1299,9 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   header. Since v0.111.0 the `?token=<token>` query parameter is **refused on plain HTTP
   routes** (see [`?token=` is refused on plain HTTP routes](#token-is-refused-on-plain-http-routes)),
   and on the SSE and WebSocket stream routes too, so the secret stays out of
-  shell history, proxy logs, and `Referer`. The nine `public` routes are open: `POST` and `DELETE
+  shell history, proxy logs, and `Referer`. The eight `public` routes are open: `POST` and `DELETE
   /api/session`, the probes `GET /api/health`, `GET /livez`
-  and `GET /readyz`, the interactive docs (`GET /api/docs`, `GET /api/openapi.json`,
-  `GET /docs/oauth2-redirect`) and the no-dashboard placeholder `GET /` (`/metrics` requires
+  and `GET /readyz`, the API docs (`GET /api/docs`, `GET /api/openapi.json`; see [what a caller without a token gets](#what-a-caller-without-a-token-gets)) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects
   a `Host` header that is neither a loopback name nor a
   [listed host](cli-reference.md#allowed-hosts).

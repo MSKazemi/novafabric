@@ -32,6 +32,7 @@ silent drop.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request, Response
 
 from novafabric.capture.record_roles import logical_model_calls
+from novafabric.compliance.export._seal_guard import broken_seal
 from novafabric.forensics.timeline import TimelineEvent, merge_timeline
 from novafabric.serve.capsule_loader import load_capsule_manifest, load_jsonl_counted
 from novafabric.serve.http_cache import conditional_json
@@ -179,6 +181,9 @@ def build_forensics_router(
         timeline = merge_timeline(run_id, records, gaps=gaps)
         # A sealed capsule's reconstructed timeline is immutable, so a content
         # ETag lets the polling dashboard skip re-downloading it (S6).
-        return conditional_json(request, timeline.model_dump(mode="json"), max_age=60)
+        seal = await asyncio.to_thread(broken_seal, cdir)
+        # In the payload, so a seal that breaks changes the ETag.
+        payload = {**timeline.model_dump(mode="json"), **seal.fields()}
+        return conditional_json(request, payload, max_age=60)
 
     return router

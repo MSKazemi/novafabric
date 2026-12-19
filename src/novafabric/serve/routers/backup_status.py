@@ -26,6 +26,7 @@ from fastapi import APIRouter, Depends, Request, Response
 
 from novafabric.backup.inventory import DEFAULT_LIMIT, list_backup_sets
 from novafabric.serve.http_cache import conditional_json
+from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
 
 BACKUP_DIR_ENV = "NOVA_BACKUP_DIR"
 
@@ -43,20 +44,28 @@ def build_backup_status_router(verify_token: Callable[..., Any]) -> APIRouter:
             }
         else:
             directory = Path(configured).expanduser()
+            full = full_paths(request)
+            shown = shown_path(directory, full=full)
             if not directory.is_dir():
                 payload = {
                     "detected": False,
                     "reason": f"{BACKUP_DIR_ENV} does not point to a directory",
-                    "directory": str(directory),
+                    "directory": shown,
                 }
             else:
                 summaries, truncated = list_backup_sets(directory, limit=DEFAULT_LIMIT)
                 payload = {
                     "detected": True,
-                    "directory": str(directory),
+                    "directory": shown,
                     "count": len(summaries),
                     "truncated": truncated,
-                    "backups": [s.model_dump(mode="json") for s in summaries],
+                    "backups": [
+                        {
+                            **s.model_dump(mode="json"),
+                            "error": s.error and shown_text(s.error, directory, full=full),
+                        }
+                        for s in summaries
+                    ],
                 }
         # Content ETag lets the InfraTab poll skip re-downloading an unchanged
         # backup listing (S6).

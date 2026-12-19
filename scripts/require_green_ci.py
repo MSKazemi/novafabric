@@ -18,7 +18,7 @@
 v0.106.0 was published while CI was red on the tagged commit, and v0.109.0 while
 ``Collector CI`` was. Every tag-triggered publishing workflow therefore ``needs:`` a job
 that runs this script on the release tag, and it **fails closed** unless every mandatory
-check of ``RELEASE_POLICY_V1`` that exists has evidence that:
+check of ``RELEASE_POLICY_V1`` has evidence that:
 
 * is about ``$GITHUB_SHA``, from this repository and the expected workflow file;
 * comes from a run on ``main`` that was started before the tag was pushed;
@@ -27,7 +27,7 @@ check of ``RELEASE_POLICY_V1`` that exists has evidence that:
 
 A check with no such run fails after a short grace; a run that is still going is waited
 for, up to ``--timeout``; an API error or an answer that cannot be read is a failure.
-Four checks of the manifest do not exist yet and are not enforced; the gate says so.
+A mandatory check that is not implemented blocks: none is skipped.
 
 ``--pre-tag vX.Y.Z --sha <commit>`` asks the same question before the tag exists.
 ``--ci-only`` (a run that publishes nothing) asks only whether ``ci.yml`` passed.
@@ -137,10 +137,9 @@ def wait_for_green(
 
 # ---------------------------------------------------------------------------
 # Release verdict (issue #219). The release gate below (``wait_for_release``) enforces
-# every mandatory check of ``RELEASE_POLICY_V1`` that exists. The full decision
-# (``decide_release``) also blocks on checks that do not exist yet, on owner
-# authorization and on promotion state; nothing records the last two, so only the
-# report-only dry run calls it (docs/release-verdict-design.md).
+# every mandatory check of ``RELEASE_POLICY_V1``. The full decision (``decide_release``)
+# also blocks on owner authorization and on promotion state; nothing records those, so
+# only the report-only dry run calls it (docs/release-verdict-design.md).
 #
 # Why the manifest: v0.109.0 was published while ``Collector CI`` (its ``govulncheck``
 # job) had failed on the very same commit, because the gate asked about ``ci.yml``
@@ -187,6 +186,9 @@ class CheckSpec:
     on_failure: str = "FAIL"
     implemented: bool = True
     owner_issue: str = ""
+    # A push of this workflow counts only from the default branch: its push of a v* tag
+    # is the publication itself, not a check of the commit.
+    push_on_main_only: bool = False
 
 
 _WF = ".github/workflows/"
@@ -250,39 +252,34 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
         f"{_WF}metadata_store_security_gate.yml",
         required_jobs=("MetadataStore Security Gate",),
     ),
-    # Not implemented yet: each is owned by its own issue and can never pass until it lands.
+    # The `golden-capsule` job of the same ci.yml run; its artifact is not verified here.
     CheckSpec(
         "golden-capsule",
         f"{_WF}ci.yml",
         required_jobs=("golden-capsule",),
         all_jobs_must_pass=False,
         on_failure="BLOCK",
-        implemented=False,
         owner_issue="#225",
     ),
+    # A scan-only run on main: the publishing workflow on the push of a release commit, or
+    # a manual run of it from a branch.
     CheckSpec(
         "oci-candidate-scan",
-        f"{_WF}candidate-scan.yml",
-        required_jobs=("candidate-scan",),
+        f"{_WF}release-image.yml",
+        required_jobs=("Build candidate, scan, promote by digest",),
+        events=("push", "workflow_dispatch"),
+        push_on_main_only=True,
         on_failure="BLOCK",
-        implemented=False,
         owner_issue="#218",
     ),
     CheckSpec(
         "helm-candidate-smoke",
-        f"{_WF}helm-smoke.yml",
+        f"{_WF}helm-kind.yml",
         required_jobs=("helm-smoke",),
+        events=("push", "schedule", "workflow_dispatch"),
+        push_on_main_only=True,
         on_failure="BLOCK",
-        implemented=False,
         owner_issue="#224",
-    ),
-    CheckSpec(
-        "build-integrity",
-        f"{_WF}build-integrity.yml",
-        required_jobs=("build-integrity",),
-        on_failure="BLOCK",
-        implemented=False,
-        owner_issue="#220",
     ),
     # Reported, never blocking, never a substitute for a mandatory check.
     CheckSpec(
@@ -540,6 +537,8 @@ def _evaluate(
     # evidence nor a reason to distrust the evidence: anyone can open a pull request whose head
     # is the release commit. Identity is enforced only on runs that could count.
     runs = [r for r in (ev.runs if ev else ()) if r["event"] in spec.events]
+    if spec.push_on_main_only:
+        runs = [r for r in runs if r["event"] != "push" or r["head_branch"] == DEFAULT_BRANCH]
     for r in runs:
         if r["head_sha"] != req.sha:
             return "INVALID", (
@@ -654,7 +653,7 @@ def decide_release(
 
 # ---------------------------------------------------------------------------
 # Golden-capsule receipt (issues #219, #225) -- NOT part of the verdict or the gate.
-# No workflow calls this, and ``golden-capsule`` stays unimplemented in the manifest.
+# No workflow calls this: ``golden-capsule`` in the manifest requires the CI job only.
 #
 # It answers one question offline: is this ``golden-capsule`` CI artifact evidence about
 # THIS release commit? A green job says the walkthrough passed somewhere in a run; the
@@ -801,8 +800,8 @@ def check_golden_receipt(
         return "INVALID", f"{key}: " + "; ".join(problems)
     if evidence is None:
         return "BLOCK", f"{key}: no run evidence was gathered"
-    # The manifest's own rules for this check, evaluated on a copy: the policy is unchanged.
-    spec = replace(next(s for s in RELEASE_POLICY_V1 if s.key == key), implemented=True)
+    # The manifest's own rules for this check.
+    spec = next(s for s in RELEASE_POLICY_V1 if s.key == key)
     state, reason = _evaluate(spec, evidence, req, now)
     if state != "PASS" or isinstance(evidence, EvidenceError):
         return state, reason
@@ -1029,8 +1028,8 @@ def verdict_dry_run(fetch: Fetch, repo: str, tag: str, *, sha: str = "") -> list
 
 
 def enforced_checks(policy: tuple[CheckSpec, ...]) -> tuple[CheckSpec, ...]:
-    """What the gate requires: every mandatory check that exists."""
-    return tuple(s for s in policy if s.level == "mandatory" and s.implemented)
+    """What the gate requires: every mandatory check. An unimplemented one blocks."""
+    return tuple(s for s in policy if s.level == "mandatory")
 
 
 def tag_pushed_at(fetch: Fetch, repo: str, tag: str, sha: str) -> datetime:
@@ -1069,7 +1068,7 @@ def wait_for_release(
     sleep: Callable[[float], None] = time.sleep,
     now: Callable[[], datetime] | None = None,
 ) -> Verdict:
-    """Pass only when every enforced check passed for *tag* at *sha*; otherwise fail."""
+    """Pass only when every mandatory check passed for *tag* at *sha*; otherwise fail."""
     if not _RELEASE_TAG.fullmatch(tag):
         return Verdict("fail", f"{tag!r} is not a release tag vX.Y.Z")
     policy = RELEASE_POLICY_V1
@@ -1083,11 +1082,6 @@ def wait_for_release(
         return Verdict("fail", "not a release: " + "; ".join(problems))
 
     required = enforced_checks(policy)
-    skipped = [
-        f"{s.key}: not enforced, not implemented yet ({s.owner_issue})"
-        for s in policy
-        if s.level == "mandatory" and not s.implemented
-    ]
     evidence: dict[str, Evidence | EvidenceError] = {}
     waiting = required
     start = clock()
@@ -1096,8 +1090,8 @@ def wait_for_release(
         evidence.update(gather_evidence(fetch, repo, sha, waiting))
         waited = clock() - start
         moment = (now or _utcnow)()
-        results = [(s, *_evaluate(s, evidence[s.key], req, moment)) for s in required]
-        report = "\n".join([*(reason for _, _, reason in results), *skipped])
+        results = [(s, *_evaluate(s, evidence.get(s.key), req, moment)) for s in required]
+        report = "\n".join(reason for _, _, reason in results)
         if any(state not in ("PASS", "PENDING") for _, state, _ in results):
             return Verdict("fail", report)
         waiting = tuple(s for s, state, _ in results if state == "PENDING")
@@ -1130,7 +1124,7 @@ def pre_tag_report(fetch: Fetch, repo: str, tag: str, sha: str) -> tuple[bool, l
     lines = [f"pre-tag check: {tag} at {sha}", *(f"  INVALID  {p}" for p in problems)]
     ready = not problems
     for spec in required:
-        state, reason = _evaluate(spec, evidence[spec.key], req, _utcnow())
+        state, reason = _evaluate(spec, evidence.get(spec.key), req, _utcnow())
         ready = ready and state == "PASS"
         lines.append(f"  {state:<8} {reason}")
     lines.append(

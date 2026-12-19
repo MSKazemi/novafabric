@@ -46,7 +46,7 @@ The dashboard's Connect panel shows `Could not connect: …`, or `curl` reports
 | `Connection refused` on `127.0.0.1:4321` | Is the process running? Does its `Listening:` line show the URL you typed? | Start it, or pass the URL it printed. If the port is taken, start it with `--port <n>` and use that port in the Connect panel |
 | HTTP 403 `{"error": "host_not_localhost", …}` | You reached the server under a name other than `127.0.0.1`, `localhost`, `[::1]` or a [listed host](../cli-reference.md#allowed-hosts). Every request with another `Host` header is refused as a DNS-rebinding defence | Open it as `http://127.0.0.1:<port>`. For an SSH tunnel, forward to a local port and browse to `localhost`. Behind a reverse proxy that keeps the public name, list that name: `--allowed-host nova.example.org` or `NOVAFABRIC_SERVE_ALLOWED_HOSTS` |
 
-`/api/health`, `/livez` and `/readyz` need no token. If `curl` gets JSON from one of
+`/api/health` (which then says only `ok` and `version`), `/livez` and `/readyz` need no token. If `curl` gets JSON from one of
 them, the server is up and the problem is the token (next section).
 
 ---
@@ -127,7 +127,7 @@ workload.
 
 | Message | Cause | Fix |
 |---|---|---|
-| No seal on new capsules, no message; `/api/health` returns `"novaseal_configured": false` | No NovaSeal config was found | `nova seal init` creates a local, self-asserted identity and `novaseal.yaml`, offline |
+| No seal on new capsules, no message; `/api/health`, asked with the token, returns `"novaseal_configured": false` | No NovaSeal config was found | `nova seal init` creates a local, self-asserted identity and `novaseal.yaml`, offline |
 | `NOVAFABRIC_SEAL_CONFIG points to missing file: <path>` | The variable names a file that does not exist | Correct the path, or unset the variable to use `$NOVAFABRIC_HOME/novaseal.yaml` |
 | `NovaSeal key_path not found: <path>` or `NovaSeal cert_path not found: <path>` | The config points at a key or certificate that was moved or deleted | Restore the file from backup. If `nova seal init` wrote the config, running `nova seal init` again reports that it does not load and names `nova seal init --force`. That command archives what is left and issues a new key from the same local CA |
 | `the local seal CA (…) is missing or unreadable, so a new leaf cannot be issued under it.` | Rotation needs the CA private key, which is gone too | Restore the CA, or run `nova seal init --force --new-ca`. Verifiers who pinned the old CA will not validate new capsules |

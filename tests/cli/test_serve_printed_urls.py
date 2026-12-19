@@ -19,6 +19,7 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.serve import token_store
 from novafabric.serve.browser_session import BrowserSessions
 
 runner = CliRunner()
@@ -135,9 +136,9 @@ def test_unusable_tls_material_fails_before_a_token_is_minted(
 def test_the_api_docs_link_never_carries_the_token(
     tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # /api/docs and /api/openapi.json are public pages (Scope.public) and the
-    # Swagger UI never reads a token from its own URL, so a token there could
-    # only end up in shell scrollback and browser history.
+    # /api/docs and /api/openapi.json are public pages (Scope.public) that read
+    # no token from their URL, so a token there could only end up in shell
+    # scrollback and browser history.
     monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
     monkeypatch.setenv("COLUMNS", "200")
     result = _serve(tmp_path)
@@ -241,6 +242,75 @@ def test_new_link_in_a_home_no_server_has_used_fails(
     assert result.exit_code == 1, result.output
     assert "NOVAFABRIC_HOME" in result.output
     assert "ticket=" not in result.output
+
+
+@pytest.mark.parametrize("scope", ["read", "operate"])
+def test_new_link_with_a_scope_prints_a_link_of_that_scope(
+    tmp_path: Path, running: int, scope: str
+) -> None:
+    result = runner.invoke(
+        app, ["serve", "--new-link", "--scope", scope, "--port", str(running)]
+    )
+    assert result.exit_code == 0, result.output
+    (ticket,) = re.findall(r"\?ticket=([\w-]+)", result.output)
+    assert f"{scope} scope" in result.output
+    assert "tok-abc" not in result.output
+    (record,) = token_store.load()
+    assert record["scope"] == scope
+    assert record["fingerprint"] in result.output
+    server = BrowserSessions("tok-abc", link_dir=tmp_path / "home" / "serve-links")
+    token = server.redeem_link_ticket(ticket)
+    assert token != "tok-abc" and token not in result.output
+    assert token_store.find_active(token) is not None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--new-link", "--scope", "admin"],
+        ["--new-link", "--scope", "audit"],
+        ["--experimental", "--scope", "read"],
+        ["--new-link", "--end-sessions"],
+    ],
+)
+def test_options_that_do_not_go_together_are_refused(running: int, args: list[str]) -> None:
+    result = runner.invoke(app, ["serve", *args, "--port", str(running)])
+    assert result.exit_code == 2, result.output
+    assert "ticket=" not in result.output
+    assert token_store.load() == []
+
+
+def test_end_sessions_ends_them_without_a_restart(tmp_path: Path, running: int) -> None:
+    server = BrowserSessions("tok-abc", link_dir=tmp_path / "home" / "serve-links")
+    session_id, page_key = server.open("tok-abc")
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+    assert result.exit_code == 0, result.output
+    assert "tok-abc" not in result.output
+    assert server.token_for(session_id, page_key) is None
+
+
+def test_end_sessions_revokes_the_tokens_of_scoped_links_only(
+    tmp_path: Path, running: int
+) -> None:
+    linked = runner.invoke(app, ["serve", "--new-link", "--scope", "read", "--port", str(running)])
+    assert linked.exit_code == 0, linked.output
+    token_store.issue("ci", "ci-token", "read")
+
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+
+    assert result.exit_code == 0, result.output
+    assert "revoked 1 dashboard-link token" in " ".join(result.output.split())
+    states = {r["label"]: bool(r.get("revoked")) for r in token_store.load()}
+    assert states == {"dashboard-link": True, "ci": False}
+
+
+def test_end_sessions_in_a_home_no_server_has_used_fails(
+    tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "other"))
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+    assert result.exit_code == 1, result.output
+    assert "NOVAFABRIC_HOME" in result.output
 
 
 @pytest.mark.parametrize("width", [60, 80, 200])

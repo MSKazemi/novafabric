@@ -1,12 +1,12 @@
 /**
  * Typed fetch client for `nova serve --experimental`.
  *
- * The dashboard runs in the browser; it reads a session token from
- * localStorage (set on the connect page), sends it as an
- * `Authorization: Bearer` header on every `fetch()` (never in the URL, #278;
- * only the `EventSource` run stream still needs `?token=`), and treats the
- * local server as untrusted enough to validate Host headers (handled
- * server-side).
+ * The dashboard runs in the browser. localStorage holds the server URL and the
+ * page key of a cookie session, never a token (`browserSession.ts`); a token
+ * that has no cookie session is held in memory and sent as an
+ * `Authorization: Bearer` header on every `fetch()` (never in the URL, #278).
+ * The local server is treated as untrusted enough to validate Host headers
+ * (handled server-side).
  *
  * All endpoints are read-only in v0.7 (Layer A per ADR-0027). Mutating
  * endpoints land in v0.8 / v0.9.
@@ -20,7 +20,7 @@ import type {
   DashboardWriteRequest,
   WidgetDataResponse,
 } from './dashboardTypes';
-import { queryString, withBearer } from './bearer';
+import { isCookieSession, queryString, withBearer } from './bearer';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
 export const TOKEN_KEY = 'novafabric.serve-token';
@@ -187,6 +187,9 @@ export interface RunSummary {
   /** Present (true) only when the capsule carries a seal; redaction is then refused. */
   sealed?: boolean;
   unsealed?: boolean;
+  /** Present (true) only when the capsule carries a seal that does not verify;
+   *  `sealed` is then absent. Run list, search and filter answers. */
+  seal_invalid?: boolean;
 }
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
@@ -233,6 +236,20 @@ export interface CapsuleFileMeta {
   size_bytes: number;
 }
 
+/** Body of `POST /api/runs/{run_id}/scores` (schemas/score-submission-request). */
+export interface ScoreSubmission {
+  name: string;
+  value: number | boolean | string;
+  value_type: 'numeric' | 'boolean' | 'categorical';
+  source: 'human' | 'heuristic' | 'code' | 'judge';
+  evaluator_id: string;
+  subject: string;
+  subject_kind: 'span' | 'capsule';
+  eval_card_digest: string;
+  score_id?: string;
+  supersedes?: string;
+}
+
 export interface FullCapsule {
   run_id: string;
   capsule_path: string;
@@ -265,6 +282,8 @@ export interface AssetSummary {
   created_at: string;
   promoted_at: string | null;
   git_commit_sha: string | null;
+  /** Recorded eval results; sent by the asset list. */
+  eval_results_total?: number;
 }
 
 export interface AssetDetail extends AssetSummary {
@@ -380,20 +399,42 @@ async function withDeadline<T>(
   }
 }
 
+/**
+ * A token that has no cookie session (a server on another origin, say), for this
+ * page only: in storage it would outlive the page. It lasts while the stored server
+ * URL is its own, so disconnecting in another tab forgets it here too.
+ */
+let held: { token: string; base: string } | null = null;
+
 function getCfg(): { token: string | null; base: string } {
   if (typeof localStorage === 'undefined') return { token: null, base: 'http://127.0.0.1:4321' };
-  return {
-    token: localStorage.getItem(TOKEN_KEY),
-    base: localStorage.getItem(BASE_KEY) ?? 'http://127.0.0.1:4321',
-  };
+  const base = localStorage.getItem(BASE_KEY) ?? 'http://127.0.0.1:4321';
+  const stored = localStorage.getItem(TOKEN_KEY);
+  if (stored && !isCookieSession(stored)) {
+    // An earlier version stored the token itself: take it out.
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.setItem(BASE_KEY, base);
+    held = { token: stored, base };
+  }
+  if (held && localStorage.getItem(BASE_KEY) !== held.base) held = null;
+  return held ? { ...held } : { token: localStorage.getItem(TOKEN_KEY), base };
 }
 
+/** Only a cookie session is stored; a token is held in memory. */
 export function setConnection(token: string, base: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(BASE_KEY, base.replace(/\/$/, ''));
+  const server = base.replace(/\/$/, '');
+  localStorage.setItem(BASE_KEY, server);
+  if (isCookieSession(token)) {
+    held = null;
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    held = { token, base: server };
+    localStorage.removeItem(TOKEN_KEY);
+  }
 }
 
 export function clearConnection(): void {
+  held = null;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(BASE_KEY);
 }
@@ -434,6 +475,46 @@ function bodyMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The route asked whether a credential is still good: authenticated, and cheap. */
+const SESSION_PROBE_PATH = '/api/version';
+/** Probes in flight, one per connection: failures that arrive together share it. */
+const sessionProbes = new Map<string, Promise<boolean>>();
+
+async function credentialRefused(token: string, base: string): Promise<boolean> {
+  try {
+    const res = await withDeadline((signal) =>
+      fetch(`${base}${SESSION_PROBE_PATH}`, withBearer(token, { signal })));
+    // 404: a server without the probe route cannot be asked, so the first 401 stands.
+    return res.status === 401 || res.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A request answered 401. One route's 401 does not end the session: the stored
+ * connection is cleared, and the app told, only when the probe is refused as well.
+ */
+async function refused401(token: string, base: string): Promise<ServeApiError> {
+  const key = `${base} ${token}`;
+  let probe = sessionProbes.get(key);
+  if (!probe) {
+    probe = credentialRefused(token, base).then((refused) => {
+      const now = getCfg();
+      // The connection may have been replaced while the probe was out.
+      if (refused && now.token === token && now.base === base) {
+        clearConnection();
+        emitAuthChange();
+      }
+      return refused;
+    }).finally(() => sessionProbes.delete(key));
+    sessionProbes.set(key, probe);
+  }
+  return new ServeApiError(401, (await probe)
+    ? 'session expired — reconnect with the current token from the terminal'
+    : 'the server refused this request (HTTP 401); you are still signed in');
+}
+
 async function request<T>(
   path: string,
   query: Record<string, unknown> = {},
@@ -454,12 +535,7 @@ async function request<T>(
     `${base}${path}${queryString(params, path.includes('?') ? '&' : '?')}`,
     withBearer(token, { signal }),
   );
-  if (res.status === 401) {
-    // Stale or invalid token — wipe localStorage and notify the app to drop back to the connect screen.
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect with the current token from the terminal');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -481,11 +557,7 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
     body: JSON.stringify(body),
     signal,
   }));
-  if (res.status === 401) {
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -562,11 +634,7 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   }));
-  if (res.status === 401) {
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   let payload: Record<string, unknown> = {};
   try { payload = (await res.json()) as Record<string, unknown>; } catch { /* empty body */ }
   if (res.ok) return payload as unknown as CartExportOk;
@@ -588,11 +656,7 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
   const params = new URLSearchParams(query);
   const res = await fetch(`${base}${path}${queryString(params)}`, withBearer(token, { method: 'DELETE' }));
-  if (res.status === 401) {
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -929,10 +993,20 @@ export interface RolesListResult {
 
 // ---------- B-1: cursor-based run search ----------
 
+/** With no runs index the server reads a bounded number of capsules; this says what it left out. */
+export interface RunListTruncation {
+  read: number;
+  on_disk: number;
+  reason: string;
+  remedy: string;
+}
+
 export interface RunSearchPage {
   items: RunSummary[];
   next_cursor: string | null;
   total_approx: number;
+  /** Present only when capsules were left unread: the items and `total_approx` are partial. */
+  truncation?: RunListTruncation;
 }
 
 // ---------- B-4: stats with approximate flag ----------
@@ -1128,8 +1202,7 @@ export async function probeRunStreamRefusal(
   try {
     const res = await fetch(`${base}/api/runs/stream`, withBearer(token, { signal: abort.signal }));
     if (res.status === 401) {
-      clearConnection();
-      emitAuthChange();
+      await refused401(token, base);
       return null;
     }
     if (res.status !== 403) return null;
@@ -1718,6 +1791,16 @@ export const api = {
   },
 
   getRun: (run_id: string) => request<FullCapsule>(`/api/runs/${encodeURIComponent(run_id)}`),
+  /** The run record with a one-line record page: the manifest is whole, however long the run. */
+  getRunManifest: (run_id: string) =>
+    request<FullCapsule & { findings?: Array<{ code: string; message: string }> }>(
+      `/api/runs/${encodeURIComponent(run_id)}`, { limit: 1 },
+    ),
+  // nova score submit (needs the operate scope)
+  submitScore: (run_id: string, body: ScoreSubmission) =>
+    postJson<{ score: { score_id: string }; idempotent_replay: boolean; config_bound: boolean }>(
+      `/api/runs/${encodeURIComponent(run_id)}/scores`, body,
+    ),
 
   // Filter bar (ADR-0232 D1/D3, ADR-0233) — same predicates as `nova query --where`.
   parseFilter: (f: string) => request<FilterParseResult>('/api/filter/parse', { f }),
@@ -1777,11 +1860,7 @@ export const api = {
     if (!token) throw new ServeApiError(401, 'no token configured — connect first');
     const prefix = kind === 'dashboard' ? '/api/dashboards' : '/api/dashboard-widgets';
     const res = await fetch(`${base}${prefix}/${encodeURIComponent(id)}/export`, withBearer(token));
-    if (res.status === 401) {
-      clearConnection();
-      emitAuthChange();
-      throw new ServeApiError(401, 'session expired — reconnect');
-    }
+    if (res.status === 401) throw await refused401(token, base);
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
       try {
@@ -2765,8 +2844,8 @@ export const api = {
         if (v !== undefined && v !== '') sp.set(k, v);
       }
       const res = await fetch(`${base}/api/reports/${type}?${sp.toString()}`, withBearer(token));
+      if (res.status === 401) throw await refused401(token, base);
       if (!res.ok) {
-        if (res.status === 401) { clearConnection(); emitAuthChange(); }
         throw new ServeApiError(res.status, `report ${type} failed: ${res.status}`);
       }
       if (format === 'csv') return res.blob();
@@ -2809,8 +2888,8 @@ export const api = {
         `${base}/api/reports/${encodeURIComponent(type)}/export?${sp.toString()}`,
         withBearer(token),
       );
+      if (res.status === 401) throw await refused401(token, base);
       if (!res.ok) {
-        if (res.status === 401) { clearConnection(); emitAuthChange(); }
         let detail = `report export failed: ${res.status}`;
         try {
           const body = (await res.json()) as { detail?: string };

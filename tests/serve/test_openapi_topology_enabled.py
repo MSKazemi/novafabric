@@ -67,7 +67,7 @@ def test_openapi_json_endpoint_200_with_topology_enabled(
 ) -> None:
     """The served ``/api/openapi.json`` must be 200, not a 500 traceback.
 
-    This is the exact request the dashboard's ``/api/docs`` page makes.
+    This is the document the dashboard's ``/api/docs`` page links to.
     """
     app = _topology_app(tmp_path, monkeypatch)
 

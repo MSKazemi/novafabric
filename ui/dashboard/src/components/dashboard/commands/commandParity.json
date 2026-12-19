@@ -661,13 +661,19 @@
     "status": "builder-only"
   },
   "nova hitl override list": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "governance",
+    "api": "/api/runs/"
   },
   "nova hitl rationale show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "governance",
+    "api": "/api/runs/"
   },
   "nova hitl thread show": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "governance",
+    "api": "/api/runs/"
   },
   "nova hold create": {
     "status": "real-panel",
@@ -1240,7 +1246,9 @@
     "status": "builder-only"
   },
   "nova score submit": {
-    "status": "builder-only"
+    "status": "real-panel",
+    "tab": "eval",
+    "api": "/scores"
   },
   "nova seal approve": {
     "status": "builder-only"

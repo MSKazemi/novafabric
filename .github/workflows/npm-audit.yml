@@ -31,6 +31,9 @@ on:
       - ".npm-audit-waivers.toml"
       - "scripts/npm_audit_gate.py"
       - ".github/workflows/npm-audit.yml"
+      # A release commit touches these: the release gate needs a run of this workflow on it.
+      - "pyproject.toml"
+      - "docs/releases/**"
   # No `paths:` filter here: a filtered run never reports, which would leave a
   # required check pending. The job decides instead (RFC-0002 D2).
   pull_request:

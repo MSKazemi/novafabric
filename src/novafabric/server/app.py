@@ -18,6 +18,7 @@ from typing import Any, AsyncGenerator
 
 from fastapi import Depends, FastAPI
 
+from novafabric.serve.routers.api_docs import build_api_docs_router
 from novafabric.serve.stream_auth import recheck_seconds
 from novafabric.serve.stream_guard import StreamGuard
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -311,7 +312,7 @@ def create_app(config: ServerConfig) -> FastAPI:
             "Multi-user REST API for the NovaFabric AI Asset Registry. "
             "ADR-0017 / ADR-0029. URL prefix /v0/."
         ),
-        docs_url="/docs",
+        docs_url=None,  # Swagger UI loads a CDN script; see the /docs router below
         redoc_url=None,
         openapi_url="/openapi.json",
         lifespan=lifespan,
@@ -404,6 +405,8 @@ def create_app(config: ServerConfig) -> FastAPI:
     # changes credentials, roles or memberships makes them do it at once.
     app.state.stream_guard = StreamGuard(recheck_s=recheck_seconds())
     authority = [Depends(recheck_streams_on_write)]
+
+    app.include_router(build_api_docs_router("/docs"))
 
     # Mount resource routers under /v0
     app.include_router(assets_router, prefix="/v0")

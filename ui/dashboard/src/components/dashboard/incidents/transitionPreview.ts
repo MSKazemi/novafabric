@@ -3,7 +3,7 @@
  * experimental). Built only from the listed record; the server decides whether it happens.
  */
 import type { IncidentView } from '../../../lib/api';
-import { shellQuote } from '../commands/commandRegistry';
+import { shellQuote } from '../../../lib/shell';
 
 export type IncidentTarget = 'reported' | 'closed';
 

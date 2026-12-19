@@ -48,7 +48,9 @@ def _keystore_ok(tmp_path: Path) -> bool:
     capsules = tmp_path / "runs"
     capsules.mkdir(exist_ok=True)
     app = create_app(token="t", capsule_dir=capsules, db_path=tmp_path / "registry.db")
-    resp = TestClient(app).get("/api/health", headers=LOCALHOST_HEADERS)
+    resp = TestClient(app).get(
+        "/api/health", headers={**LOCALHOST_HEADERS, "Authorization": "Bearer t"}
+    )
     assert resp.status_code == 200
     return bool(resp.json()["keystore_ok"])
 

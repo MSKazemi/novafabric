@@ -14,6 +14,7 @@ missing blob); manifest Artifact collection; and the ``nova media list`` /
 from __future__ import annotations
 
 import base64
+import dataclasses
 import hashlib
 import json
 import sys
@@ -385,7 +386,8 @@ def test_collect_media_artifacts_skips_reference_only_and_dedups(
     writer = make_writer(tmp_path)
     writer.append_model_call(_record([_anthropic_image_message()]))
     writer.append_model_call(_record([_anthropic_image_message()]))  # dedup
-    monkeypatch.setenv(MEDIA_CAPTURE_ENV, "0")
+    # The switch is fixed when the run starts, so turn this run's setting off.
+    writer.run_settings = dataclasses.replace(writer.run_settings, media=False)
     writer.append_model_call(_record([{
         "role": "user",
         "content": [{

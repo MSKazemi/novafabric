@@ -46,8 +46,11 @@ const HEALTHY = { ...UP, '/api/runs': ok() };
 const help = () => screen.getByRole('region', { name: 'Local troubleshooting' });
 const findHelp = () => screen.findByRole('region', { name: 'Local troubleshooting' });
 
-function storeToken() {
-  localStorage.setItem(TOKEN_KEY, 'tok-SECRET-123');
+/** What a sign-in leaves behind: the page key of a cookie session. */
+const SESSION = '@cookie:page-key';
+
+function storeSession() {
+  localStorage.setItem(TOKEN_KEY, SESSION);
   localStorage.setItem('novafabric.serve-base', 'http://127.0.0.1:4321');
 }
 
@@ -67,9 +70,11 @@ afterEach(() => {
 
 describe('a token the server no longer accepts', () => {
   it('gives denied-token guidance when a connected session expires', async () => {
-    storeToken();
+    storeSession();
     let expired = false;
-    serve({ ...HEALTHY, '/api/doctor': () => (expired ? status(401)() : 'hang') });
+    // The dashboard signs out only when the authenticated probe is refused as well.
+    const refused = () => (expired ? status(401)() : 'hang' as const);
+    serve({ ...HEALTHY, '/api/doctor': refused, '/api/version': refused });
     render(<DashboardApp />);
     await screen.findByText('connected');
 
@@ -82,11 +87,11 @@ describe('a token the server no longer accepts', () => {
   });
 
   it('gives denied-token guidance when a reload finds the stored token stale', async () => {
-    storeToken();
+    storeSession();
     serve({ ...UP, '/api/runs': status(401) });
     render(<DashboardApp />);
     expect(await findHelp()).toHaveTextContent(DENIED);
-    expect(screen.getByText(/Token rejected/)).toBeInTheDocument();
+    expect(screen.getByText(/Your dashboard session ended/)).toBeInTheDocument();
   });
 
   it('gives denied-token guidance when a typed token is rejected', async () => {
@@ -99,13 +104,13 @@ describe('a token the server no longer accepts', () => {
 
 describe('a request the server refuses with 403', () => {
   it('does not call the token expired or the server unreachable on reload', async () => {
-    storeToken();
+    storeSession();
     serve({ ...UP, '/api/runs': status(403) });
     render(<DashboardApp />);
     expect(await findHelp()).toHaveTextContent(FORBIDDEN);
     expect(help()).not.toHaveTextContent(DENIED);
     expect(screen.queryByText(/Could not reach the server/)).toBeNull();
-    expect(localStorage.getItem(TOKEN_KEY)).toBe('tok-SECRET-123');
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(SESSION);
   });
 
   it('gives the same guidance for a typed token', async () => {
@@ -123,7 +128,7 @@ describe('a server that does not answer', () => {
     ['the token check', UP, 300],
   ])('gives timeout guidance on reload when %s hangs, and keeps the token', async (_what, answers, seconds) => {
     vi.useFakeTimers();
-    storeToken();
+    storeSession();
     serve(answers);
     render(<DashboardApp />);
 
@@ -132,8 +137,8 @@ describe('a server that does not answer', () => {
     await advance(1_000);
 
     expect(help()).toHaveTextContent(TIMEOUT);
-    expect(screen.getByText(new RegExp(`No answer from .*within ${seconds} s.*Your token was kept`))).toBeInTheDocument();
-    expect(localStorage.getItem(TOKEN_KEY)).toBe('tok-SECRET-123');
+    expect(screen.getByText(new RegExp(`No answer from .*within ${seconds} s.*Your sign-in was kept`))).toBeInTheDocument();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(SESSION);
   });
 
   it('gives timeout guidance for a typed token and lets the user retry', async () => {
@@ -148,9 +153,13 @@ describe('a server that does not answer', () => {
 
   it('shows no stale startup timeout after a connect from the form succeeded', async () => {
     vi.useFakeTimers();
-    storeToken();
+    storeSession();
     let up = false;
-    serve({ '/api/health': () => (up ? UP['/api/health']() : 'hang'), '/api/runs': ok() });
+    serve({
+      '/api/health': () => (up ? UP['/api/health']() : 'hang'),
+      '/api/runs': ok(),
+      '/api/session': ok({ page_key: 'page-key' }),
+    });
     render(<DashboardApp />);
     up = true;
     submitToken();
@@ -167,7 +176,7 @@ describe('a server that does not answer', () => {
 
   it.each(['hang', 'hang-body'] as const)('gives timeout guidance when the doctor request stalls (%s)', async (stall) => {
     vi.useFakeTimers();
-    storeToken();
+    storeSession();
     serve({ '/api/doctor': () => stall });
     render(<DoctorPanel />);
     fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));
@@ -178,7 +187,7 @@ describe('a server that does not answer', () => {
 
   it('puts no deadline on other doctor readers, so a slow server still reports its extras', async () => {
     vi.useFakeTimers();
-    storeToken();
+    storeSession();
     serve({});
     let settled = false;
     void api.doctor().finally(() => { settled = true; });
@@ -189,14 +198,14 @@ describe('a server that does not answer', () => {
 
 describe('failures that are neither', () => {
   it('keeps the disconnected guidance for a network error', async () => {
-    storeToken();
+    storeSession();
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     render(<DashboardApp />);
     await waitFor(() => expect(help()).toHaveTextContent(DISCONNECTED));
   });
 
   it('keeps the health guidance when the doctor request fails with a 500', async () => {
-    storeToken();
+    storeSession();
     serve({ '/api/doctor': status(500) });
     render(<DoctorPanel />);
     fireEvent.click(screen.getByRole('button', { name: 'nova doctor' }));

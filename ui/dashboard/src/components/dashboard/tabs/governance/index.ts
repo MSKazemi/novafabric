@@ -9,3 +9,4 @@ export { default as VocabulariesPanel } from './VocabulariesPanel';
 export { default as EvalComparePanel } from './EvalComparePanel';
 export { default as EuAiActStatusPanel } from './EuAiActStatusPanel';
 export { default as EuAiActExportPanel } from './EuAiActExportPanel';
+export { default as OversightRecordsPanel } from './OversightRecordsPanel';

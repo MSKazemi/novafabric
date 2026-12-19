@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 
 import pytest
 
@@ -19,6 +19,9 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import novafabric.serve.app as serve_app  # noqa: E402
+from novafabric import _paths  # noqa: E402
+from novafabric.compliance.export import ro_crate  # noqa: E402
+from novafabric.compliance.incident.store import IncidentStore  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
 VALID_TOKEN = "test-token-1234567890abcdef"
@@ -81,3 +84,94 @@ class TestEventLoopOffload:
         for path in ("/api/runs", "/api/runs/search"):
             resp = client.get(f"{path}", headers={**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"})
             assert resp.status_code == 200, f"{path}: {resp.status_code}"
+
+
+def _assert_health_answers_during(
+    client: TestClient,
+    method: str,
+    path: str,
+    entered: threading.Event,
+    release: threading.Event,
+    **request: object,
+) -> None:
+    """Run the request in a thread and require /api/health while it is blocked."""
+    auth = {**HEADERS, "Authorization": f"Bearer {VALID_TOKEN}"}
+    statuses: list[int] = []
+
+    def call() -> None:
+        statuses.append(client.request(method, path, headers=auth, **request).status_code)  # type: ignore[arg-type]
+
+    t = threading.Thread(target=call, daemon=True)
+    t.start()
+    try:
+        assert entered.wait(timeout=5), f"{path} never reached its blocking work"
+        start = time.monotonic()
+        resp = client.get("/api/health", headers=HEADERS)
+        health_secs = time.monotonic() - start
+    finally:
+        release.set()
+        t.join(timeout=10)
+
+    assert resp.status_code == 200
+    assert health_secs < 2.0, f"/api/health took {health_secs:.2f}s while {path} was blocked"
+    assert statuses == [200]
+
+
+def _blocking(
+    entered: threading.Event, release: threading.Event, real: Callable[..., Any]
+) -> Callable[..., Any]:
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        release.wait(timeout=5)
+        return real(*args, **kwargs)
+
+    return slow
+
+
+class TestSlowRoutesLeaveTheLoopFree:
+    @pytest.mark.parametrize("path", ["/api/storage/stats", "/api/storage/manifest-chain"])
+    def test_object_store_routes(
+        self,
+        client: TestClient,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        path: str,
+    ) -> None:
+        store = tmp_path / "store"
+        store.mkdir()
+        monkeypatch.setenv("NOVA_OBJECT_STORE_PATH", str(store))
+        entered, release = threading.Event(), threading.Event()
+        monkeypatch.setattr(
+            _paths, "object_store_dir", _blocking(entered, release, lambda: store)
+        )
+        _assert_health_answers_during(client, "GET", path, entered, release)
+
+    def test_incident_list(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        entered, release = threading.Event(), threading.Event()
+        monkeypatch.setattr(
+            IncidentStore,
+            "list_recent",
+            _blocking(entered, release, IncidentStore.list_recent),
+        )
+        _assert_health_answers_during(client, "GET", "/api/incidents", entered, release)
+
+    def test_rocrate_export(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        capsule = tmp_path / "runs" / "run-a"
+        capsule.mkdir()
+        (capsule / "capsule.yaml").write_text("run_id: run-a\n", encoding="utf-8")
+        entered, release = threading.Event(), threading.Event()
+        monkeypatch.setattr(
+            ro_crate,
+            "export_ro_crate",
+            _blocking(entered, release, ro_crate.export_ro_crate),
+        )
+        _assert_health_answers_during(
+            client,
+            "POST",
+            "/api/compliance/export/rocrate",
+            entered,
+            release,
+            json={"run_id": "run-a"},
+        )

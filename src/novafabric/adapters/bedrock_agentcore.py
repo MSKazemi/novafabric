@@ -99,7 +99,7 @@ def _recorded(stream: Iterator[Any], cap: AdapterCapture) -> Iterator[Any]:
     logged, counted, and said in the capsule (``metadata.dropped_traces``, the
     number of events whose trace was not recorded).
     """
-    payloads = _payloads_enabled()
+    payloads = _payloads_enabled(cap.writer)
     dropped = 0
     for event in stream:
         try:

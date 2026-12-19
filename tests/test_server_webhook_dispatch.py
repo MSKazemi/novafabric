@@ -86,7 +86,9 @@ def receiver() -> Iterator[_Receiver]:
         def do_POST(self) -> None:  # noqa: N802 — http.server API
             length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(length)
-            received.append({"body": body, "headers": dict(self.headers)})
+            received.append(
+                {"body": body, "headers": dict(self.headers), "path": self.path}
+            )
             codes = getattr(self.server, "response_codes", None)
             if codes:
                 code = codes.pop(0)
@@ -903,3 +905,16 @@ class TestEvidencePrecedesState:
                     f"append(s) before it — evidence lags state: {order}"
                 )
         assert seen_state == 5, f"expected the 5-attempt schedule, saw {order}"
+
+
+def test_a_delivery_goes_to_the_full_url_after_the_masked_one_is_sent_back(
+    db: Path, dispatcher: WebhookDispatcher, receiver: _Receiver
+) -> None:
+    url = receiver.url.replace("//", "//tok3n@") + "/s3cret?sig=abc"
+    _, record = store.create_webhook(url, actor="test", db_path=db)
+    hook_id = record["hook_id"]
+    store.update_webhook(hook_id, actor="test", url=store.mask_url(url), db_path=db)
+    dispatcher.enqueue_event(_event())
+    assert _wait_for(lambda: bool(receiver.received))
+    assert receiver.received[0]["path"] == "/hook/s3cret?sig=abc"
+    assert receiver.received[0]["headers"]["Authorization"] == "Basic dG9rM246"

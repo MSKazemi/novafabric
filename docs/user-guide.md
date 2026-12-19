@@ -2214,17 +2214,22 @@ Dashboard: http://127.0.0.1:4321/dashboard?ticket=<ticket>
 API docs:  http://127.0.0.1:4321/api/docs
 ```
 
-The API docs link carries no token: the Swagger UI and `/api/openapi.json` are public
-pages, while the routes they describe still need one.
+The API docs link carries no token: `/api/docs` (a page without script that links to the
+OpenAPI document) is public, and so is `/api/openapi.json` on a local server (a shared server
+asks for the token), while the routes they describe still need one.
 
 Click the link to open the dashboard in your browser. It works once, within 10
-minutes; the dashboard exchanges it for a session cookie, good for up to 8 hours
-or until the browser closes (a reload or a second tab keeps working). For another link, run `nova serve --new-link` (add
+minutes; the dashboard exchanges it for a session cookie, good for up to 8 hours,
+until 30 minutes pass without a request, or until the browser closes (a reload or a second tab keeps working). For another link, run `nova serve --new-link` (add
+`--scope read` or `--scope operate` for a link with less than admin rights, and
 `--topology` for the topology view) with the same `NOVAFABRIC_HOME`; or, later or in another
 browser, open `/dashboard` and paste the session token into the connect form. The token is
 written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600) — the start-up panel
 prints the resolved path, which is `~/.novafabric/.serve-token` only when
 `NOVAFABRIC_HOME` is unset.
+
+`nova serve --end-sessions` signs every browser out without restarting the
+server; tokens stay valid.
 
 The token is **not** rotated on every restart. `nova serve` reuses an existing
 `.serve-token` file, so a token you pasted earlier keeps working after a

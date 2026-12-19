@@ -523,6 +523,9 @@ class ReplayabilityResponse(BaseModel):
     #: an older replay of this run may exist and not be listed.
     recorded_replays_dirs_not_scanned: int = 0
     recorded_replays_error: str | None = None
+    #: ``invalid`` or ``digest_mismatch`` when the capsule's seal does not verify; else absent.
+    seal_status: str | None = None
+    seal_reason: str | None = None
 
 
 def _error_text(exc: BaseException) -> str:
@@ -669,11 +672,19 @@ def replayability_view(
     *replay_roots* are the directories searched for this run's replay results;
     by default ``$NOVAFABRIC_HOME/replays`` and the capsule's parent directory.
     """
+    from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
     current, current_error, over_limit = _current(cdir)
     recorded, recorded_state, recorded_error = _recorded(cdir)
+    seal = broken_seal(cdir)
+    if seal.broken:
+        current = _over_broken_seal(cdir, current)
+        if recorded_state == "present":
+            recorded, recorded_state = None, "invalid"
+            recorded_error = "not shown: the capsule's seal does not verify"
     roots = replay_roots if replay_roots is not None else [replays_root(), cdir.parent]
     replays = recorded_replays(_capsule_run_id(run_id, cdir), roots)
-    return ReplayabilityResponse(
+    body = ReplayabilityResponse(
         run_id=run_id,
         current=current,
         current_error=current_error,
@@ -687,7 +698,30 @@ def replayability_view(
         recorded_replays_not_listed=replays.not_listed,
         recorded_replays_dirs_not_scanned=replays.dirs_not_scanned,
         recorded_replays_error=replays.error,
+        seal_status=seal.status,
+        seal_reason=seal.reason,
     ).model_dump(mode="json")
+    if seal.status is None:
+        del body["seal_status"], body["seal_reason"]
+    return body
+
+
+def _over_broken_seal(cdir: Path, current: dict[str, Any] | None) -> dict[str, Any] | None:
+    """*current* for a capsule whose seal does not verify: never read as replayable.
+
+    ``strict_mocked`` and ``refusal`` change only where ``nova replay`` itself refuses.
+    """
+    from novafabric.replay._capsule_seal import read_capsule_seal  # noqa: PLC0415
+    from novafabric.replay._errors import CapsuleSealError  # noqa: PLC0415
+
+    if current is None:
+        return None
+    current = {**current, "replayable": "none"}
+    seal = read_capsule_seal(cdir)
+    if seal.state == "invalid":
+        refusal = CapsuleSealError(cdir.name, str(seal.reason))
+        current |= {"strict_mocked": "refuse", "refusal": refusal.as_error()}
+    return current
 
 
 def build_replay_workspace_router(

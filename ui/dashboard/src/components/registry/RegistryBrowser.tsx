@@ -10,6 +10,13 @@ interface RegistryBrowserProps {
   evalResults?: EvalResult[];
   /** Empty state message when assets is empty. */
   emptyMessage?: string;
+  /**
+   * For callers that read spec and eval results per selected asset: how far that
+   * read is for `asset` (`name@version`). Absent when the records are complete.
+   */
+  detailStatus?: { asset: string; state: 'loading' | 'error' | 'ready'; error?: string };
+  /** Called with the shown asset, first and on every change. Must be stable. */
+  onSelectionChange?: (name: string, version: string) => void;
 }
 
 const TYPE_ICON: Record<AssetRecord['asset_type'], string> = {
@@ -36,6 +43,8 @@ export default function RegistryBrowser({
   assets: assetsInput,
   evalResults: evalResultsInput,
   emptyMessage = 'No assets registered yet. Try `nova register <spec.yaml>`.',
+  detailStatus,
+  onSelectionChange,
 }: RegistryBrowserProps = {}) {
   const assetsList = assetsInput ?? fixtureRegistry.assets;
   const evalResultsList = evalResultsInput ?? fixtureRegistry.eval_results;
@@ -64,12 +73,24 @@ export default function RegistryBrowser({
     if (current !== selected) setSelected(current);
   }, [assetsList, initial, selected]);
 
+  const selectedName = selected?.name;
+  const selectedVersion = selected?.version;
+  useEffect(() => {
+    if (selectedName !== undefined && selectedVersion !== undefined) {
+      onSelectionChange?.(selectedName, selectedVersion);
+    }
+  }, [selectedName, selectedVersion, onSelectionChange]);
+
   if (assetsList.length === 0 || !selected) {
     return <EmptyState message={emptyMessage ?? 'No assets registered yet.'} />;
   }
 
   const evalResults = evalResultsList.filter((r) => r.asset === `${selected.name}@${selected.version}`);
   const versions = grouped.get(selected.name) ?? [selected];
+  // Until this asset's detail is read, an empty spec or result list says nothing.
+  const detailState = !detailStatus
+    ? 'ready'
+    : detailStatus.asset === `${selected.name}@${selected.version}` ? detailStatus.state : 'loading';
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-4 min-h-[640px]">
@@ -139,6 +160,11 @@ export default function RegistryBrowser({
             </div>
           </div>
           <p className="mt-2 text-sm text-[var(--color-text-muted)]">{selected.description}</p>
+          {detailState === 'error' && (
+            <p role="alert" className="mt-2 text-sm text-[var(--color-status-failure)]">
+              Could not load this asset's spec and eval results: {detailStatus?.error}
+            </p>
+          )}
 
           {/* Version pills */}
           {versions.length > 1 && (
@@ -167,15 +193,25 @@ export default function RegistryBrowser({
           {/* Spec */}
           <div className="p-5 overflow-auto max-h-[420px]">
             <h4 className="text-xs uppercase tracking-wider text-[var(--color-text-faint)] mb-3">Spec</h4>
-            <pre className="text-xs font-mono leading-relaxed whitespace-pre-wrap text-[var(--color-text)]">
+            {detailState === 'ready' ? (
+              <pre className="text-xs font-mono leading-relaxed whitespace-pre-wrap text-[var(--color-text)]">
 {JSON.stringify(selected.spec, null, 2)}
-            </pre>
+              </pre>
+            ) : (
+              <p className="text-sm text-[var(--color-text-muted)]">
+                {detailState === 'loading' ? 'Loading spec…' : 'Not loaded.'}
+              </p>
+            )}
           </div>
 
           {/* Eval results */}
           <div className="p-5 overflow-auto max-h-[420px]">
             <h4 className="text-xs uppercase tracking-wider text-[var(--color-text-faint)] mb-3">Eval results</h4>
-            {evalResults.length === 0 ? (
+            {detailState !== 'ready' ? (
+              <p className="text-sm text-[var(--color-text-muted)]">
+                {detailState === 'loading' ? 'Loading eval results…' : 'Not loaded.'}
+              </p>
+            ) : evalResults.length === 0 ? (
               (() => {
                 const innerSpec = (selected.spec as Record<string, unknown>)?.spec as Record<string, unknown> | undefined;
                 const hasEvalSuites = Array.isArray(innerSpec?.evals) && (innerSpec!.evals as unknown[]).length > 0;

@@ -81,15 +81,19 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
     return () => { live = false; };
   }, []);
 
+  // Only a full path works as an argument: a caller without the admin scope is shown
+  // a shortened one (`~/...` or the name alone).
+  const argumentDir = capsuleDir && /^(\/|[A-Za-z]:[\\/])/.test(capsuleDir) ? capsuleDir : null;
+
   const result = useMemo(
     () => buildCaptureCommand({
       commandLine,
       level,
-      outputDir: useServerDir ? capsuleDir : null,
+      outputDir: useServerDir ? argumentDir : null,
       timeoutSeconds,
       environment,
     }),
-    [commandLine, level, useServerDir, capsuleDir, timeoutSeconds, environment],
+    [commandLine, level, useServerDir, argumentDir, timeoutSeconds, environment],
   );
 
   // A copy confirmation belongs to the command that was copied, so it shows only while
@@ -237,7 +241,7 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
             </p>
           </fieldset>
 
-          {capsuleDir && (
+          {argumentDir && (
             <div className="flex items-start gap-2">
               <input
                 id={ids.outputDir}
@@ -247,7 +251,7 @@ export default function OnboardingPanel({ onRunsFound, onNavigate }: OnboardingP
                 className={`mt-0.5 ${FOCUS_RING}`}
               />
               <label htmlFor={ids.outputDir} className="text-sm text-[var(--color-text)]">
-                Write the capsule where this server reads (<code className="font-mono text-xs break-all">--output-dir {capsuleDir}</code>)
+                Write the capsule where this server reads (<code className="font-mono text-xs break-all">--output-dir {argumentDir}</code>)
               </label>
             </div>
           )}

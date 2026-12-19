@@ -232,6 +232,17 @@ def revoke(fp: str) -> bool:
     return found
 
 
+def revoke_label(label: str) -> int:
+    """Revoke every active record issued under *label*; returns how many."""
+    records = load()
+    active = [r for r in records if r.get("label") == label and not r.get("revoked")]
+    for record in active:
+        record["revoked"] = True
+    if active:
+        _write_all(tokens_path(), records)
+    return len(active)
+
+
 def legacy_plaintext_count() -> int:
     """How many records still store the secret itself. For `nova doctor`."""
     return sum(1 for record in load() if isinstance(record.get("token"), str))

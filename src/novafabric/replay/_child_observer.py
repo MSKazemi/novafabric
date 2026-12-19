@@ -160,6 +160,31 @@ LOG_WRITER_KEY = "log_writer"
 LOG_LEDGER_SUFFIX = ".ledger"
 
 
+def _in_sealed_capsule(path: str) -> bool:
+    """As ``capsule._manifest_write.sealed_capsule_containing`` (a test pins the two)."""
+    try:
+        current = os.path.realpath(path)
+        while True:
+            if os.path.lexists(os.path.join(current, ".seal")):
+                return True
+            parent = os.path.dirname(current)
+            if parent == current:
+                return False
+            current = parent
+    except (OSError, ValueError):
+        return False
+
+
+@functools.lru_cache(maxsize=1)
+def _say_log_skipped() -> None:
+    """One warning per process: the workload is not failed for a log it was not given."""
+    import logging
+
+    logging.getLogger("novafabric.replay").warning(
+        "the replay event log is inside a sealed capsule; it was not written"
+    )
+
+
 class EventLog:
     """Append one JSON line per event to the replay's event log; never raises.
 
@@ -173,6 +198,9 @@ class EventLog:
 
     def __init__(self, path: str | os.PathLike[str] | None) -> None:
         self._path = os.fspath(path) if path else None
+        if self._path is not None and _in_sealed_capsule(self._path):
+            _say_log_skipped()
+            self._path = None
         self._writer = os.urandom(6).hex()
         self._seq = itertools.count(1)
         self._ledger: tuple[int, int, int] | None = None  # (pid, fd, first number)

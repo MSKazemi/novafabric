@@ -119,4 +119,26 @@ describe('EvidenceCartPanel', () => {
     await waitFor(() => expect(screen.getByTestId('cart-export-error')).toHaveTextContent('no bundle was kept'));
     expect(screen.getByTestId('cart-export-error')).toHaveTextContent('make the audit log writable');
   });
+
+  it('moves focus into the confirmation and back to the opener on cancel', () => {
+    seed('A');
+    render(<EvidenceCartPanel />);
+    const opener = screen.getByTestId('cart-export');
+    opener.focus();
+    fireEvent.click(opener);
+    expect(screen.getByRole('dialog', { name: 'Confirm cart export' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(opener).toHaveFocus();
+  });
+
+  it('cancels the confirmation on Escape, without exporting', () => {
+    seed('A');
+    render(<EvidenceCartPanel />);
+    fireEvent.click(screen.getByTestId('cart-export'));
+    fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('cart-export')).toHaveFocus();
+    expect(exportEvidenceCart).not.toHaveBeenCalled();
+  });
 });

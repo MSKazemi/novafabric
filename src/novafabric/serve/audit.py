@@ -21,6 +21,7 @@ from typing import Any, Final
 
 from novafabric._paths import dashboard_audit_path
 from novafabric._safe_path import ensure_private_file
+from novafabric.audit._log import refuse_sealed_log
 
 AUDIT_ENV: Final[str] = "NOVAFABRIC_DASHBOARD_AUDIT_FILE"
 
@@ -207,6 +208,7 @@ def append(
         }
 
     p = _path()
+    refuse_sealed_log(p)
     with _lock:
         ensure_private_file(p)  # owner-only before the first record is appended
         with p.open("a", encoding="utf-8") as f:

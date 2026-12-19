@@ -8,7 +8,8 @@ in-process stand-in server -- or that goes to a loopback model server is not
 ``POST`` to the same model host could replay with every recorded call served, the
 outcome reproduced, ``model_calls_live: 0`` and the verdict ``faithful``.
 
-The rule, at the ``httpx`` / ``httpx2`` transport seams:
+The rule, at the ``httpx`` / ``httpx2`` transport seams and the ``aiohttp``
+``ClientSession._request`` seam:
 
 * a ``POST`` that no seam served and that was not already counted above the seam
   (``handled_upstream``) is counted as a live model call (``model_calls_live``, event
@@ -35,9 +36,10 @@ provider (an Anthropic client with a custom ``base_url``, or a loopback host the
 did not record) is not a model call here (``unserved_network`` still sees it when it opens
 a non-loopback socket). Each redirect hop is judged on its own: a first hop to an
 unrecorded host is not counted, even when it redirects to a recorded one (that hop is).
-A call through ``requests`` / ``urllib3`` / ``aiohttp`` that never reaches an ``httpx``
-transport is not seen, nor is a request made straight into an SDK below the method replay
-replaced (an in-process stand-in), which reaches no transport at all. Pure functions; no
+A call through ``requests`` / ``urllib3`` that never reaches an ``httpx``
+transport or an ``aiohttp`` session is not seen, nor is a request made straight into an
+SDK below the method replay replaced (an in-process stand-in), which reaches no transport
+at all. Pure functions; no
 import-time IO.
 """
 

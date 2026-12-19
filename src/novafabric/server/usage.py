@@ -44,6 +44,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from ulid import ULID
 
+from novafabric.capsule._manifest_write import sealed_capsule_containing
+
 if TYPE_CHECKING:
     from novafabric.server.auth import AuthContext
     from novafabric.server.config import ServerConfig
@@ -156,6 +158,8 @@ _anchors_lock = threading.Lock()
 
 
 def _ensure_anchor(resolved: Path) -> None:
+    if sealed_capsule_containing(resolved) is not None:
+        return  # an anchor is only an optimisation; none is worth a write there
     key = str(resolved)
     with _anchors_lock:
         if key in _anchors:

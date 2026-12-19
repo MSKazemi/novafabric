@@ -67,6 +67,15 @@ class PolicyStore:
             return self._conn.execute(sql, params).fetchall()
         return self._reader.read(lambda connection: connection.execute(sql, params).fetchall())
 
+    def get_latest_created_at(self, namespace: str = "default") -> str:
+        """When the latest bundle of *namespace* was stored, or ``""`` when there is none."""
+        rows = self._query(
+            "SELECT created_at FROM promote_policy WHERE namespace = ? "
+            "ORDER BY version DESC LIMIT 1",
+            (namespace,),
+        )
+        return str(rows[0][0]) if rows else ""
+
     def put(self, bundle_json: str, namespace: str = "default") -> int:
         """Insert a new policy bundle and return its version number (= row id)."""
         created_at = datetime.now(UTC).isoformat()

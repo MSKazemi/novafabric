@@ -220,7 +220,7 @@ def test_a_file_the_seal_does_not_name_is_said_beside_the_verified_state(
     assert "does not cover every file" in " ".join(result.output.split())
 
 
-def test_a_mode_that_serves_nothing_is_unchanged(
+def test_a_mode_that_serves_nothing_reports_the_seal_and_does_not_refuse(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capsule = _capture(env, monkeypatch, sealed=True)
@@ -228,7 +228,8 @@ def test_a_mode_that_serves_nothing_is_unchanged(
     result, replay, _dir = _replay(env, capsule, "--mode", "forensic")
 
     assert result.exit_code == 0, result.output
-    assert "capsule_seal" not in replay
+    assert replay["capsule_seal"]["state"] == "invalid"
+    assert "capsule seal: invalid" in " ".join(result.output.split())
 
 
 def test_a_replay_refused_on_the_seal_is_not_attested(

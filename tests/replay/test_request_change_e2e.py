@@ -529,11 +529,20 @@ def test_responses_output_items_fed_back_are_not_a_change(
     assert "msg_provider" not in ids  # replay made up other item ids
 
 
-def test_omitted_thinking_blocks_are_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize(
+    ("level", "kinds"),
+    [("standard", ["text", "tool_use"]),
+     ("forensic", ["thinking", "redacted_thinking", "text", "tool_use"])],
+)
+def test_thinking_blocks_passed_back_are_not_a_change(  # type: ignore[no-untyped-def]
+    capture, monkeypatch: pytest.MonkeyPatch, level: str, kinds: list[str],
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", level)
     run = capture("anthropic_thinking")
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL")  # the level is a capture setting
     result, report = run.replay()
     _assert_unchanged(result, report, calls=2)
-    assert run.seen() == [["text", "tool_use"]]  # replay did not serve the thinking
+    assert run.seen() == [kinds]
 
 
 def test_an_ollama_reply_passed_back_is_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]

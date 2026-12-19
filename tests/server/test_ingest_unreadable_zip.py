@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from novafabric.server.capsule_store import FilesystemCapsuleStore
 from novafabric.server.config import IngestConfig
 from novafabric.server.errors import BadRequestError
 from novafabric.server.routes import capsules
@@ -59,7 +60,7 @@ def _unpack(payload: bytes, tmp_path: Path) -> None:
     store = tmp_path / "capsules"
     store.mkdir()
     try:
-        capsules._unpack_and_publish(spool, tmp_path, store, IngestConfig())
+        capsules._unpack_and_publish(spool, tmp_path, FilesystemCapsuleStore(store), IngestConfig())
     finally:
         assert not spool.exists()
         assert list(store.iterdir()) == []

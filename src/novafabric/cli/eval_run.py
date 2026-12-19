@@ -14,6 +14,7 @@ from rich.table import Table
 from novafabric.cli.eval_compare import eval_compare_cmd
 from novafabric.eval.runner import run_evals
 from novafabric.evals import EvalResult, EvalSuiteError, load_eval_suite
+from novafabric.evals._seal import broken_seal_finding, not_passed
 from novafabric.registry.service import AssetNotFoundError
 
 console = Console()
@@ -172,6 +173,9 @@ def eval_run_cmd(
     Each suite runs inside an OCI-pinned container. Promotion is
     blocked by policy if a regression is detected.
 
+    A capsule whose seal is present and does not verify is a FAIL, whatever the
+    metrics say. An unsealed capsule is evaluated as before.
+
     Scope: single capsule.
 
     \b
@@ -200,6 +204,9 @@ def eval_run_cmd(
         err_console.print(f"[red]Error: {escape(str(exc))}[/red]")
         raise typer.Exit(code=1)
 
+    # Read the seal before the suite reads the capsule.
+    finding = broken_seal_finding(capsule_path)
+
     # Run the suite
     try:
         result = adapter.run(capsule_path, config_dict)
@@ -218,6 +225,9 @@ def eval_run_cmd(
     inconsistent = _inconsistent_metrics(result)
     unverifiable = _unverifiable_metrics(result)
     passed = result.passed and not contradicting and not inconsistent and not unverifiable
+    if finding is not None:
+        passed = False
+        result = not_passed(result, finding)
 
     # ── Rich summary table ────────────────────────────────────────────────────
     # Every value below comes from the adapter or the capsule (a container suite
@@ -249,6 +259,8 @@ def eval_run_cmd(
         )
     console.print(metrics_table)
 
+    if finding is not None:
+        err_console.print(f"[red]{escape(finding.message)}[/red]", soft_wrap=True)
     if contradicting:
         err_console.print(
             "[red]The suite reported PASS, but these metrics failed or are not a "
@@ -270,8 +282,9 @@ def eval_run_cmd(
         )
 
     # ── Optional JSON output ──────────────────────────────────────────────────
-    # The file keeps the suite's own record, unchanged: it is the evidence of what
-    # the adapter reported, and `nova eval compare` reads the metrics, not `passed`.
+    # The file keeps the suite's own record: it is the evidence of what the adapter
+    # reported, and `nova eval compare` reads the metrics, not `passed`. The one
+    # change is a broken seal, which the file records as not passed.
     if output is not None:
         try:
             output.write_text(result.model_dump_json(indent=2))

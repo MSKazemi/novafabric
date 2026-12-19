@@ -233,6 +233,7 @@ def experiment_run_cmd(
         except ExperimentError as exc:
             _fail(str(exc))
 
+    refused: list[tuple[str, str]] = []
     try:
         experiment = run_experiment(
             loaded,
@@ -243,6 +244,7 @@ def experiment_run_cmd(
             score_config_ref=score_config,
             baseline_experiment_id=baseline_exp.experiment_id if baseline_exp else None,
             timeout_s=timeout_s,
+            on_score_refused=lambda item_id, why: refused.append((item_id, why)),
         )
     except ScoreConfigPinError as exc:
         _fail(str(exc))
@@ -258,6 +260,10 @@ def experiment_run_cmd(
         )
     _print_summary(experiment)
     console.print(f"  stored: {path}")
+    if refused:  # after the result: only the score store entries are missing
+        for item_id, why in refused:
+            typer.echo(f"Experiment error: item {item_id}: score not stored: {why}", err=True)
+        raise typer.Exit(code=2)
 
     if baseline_exp is not None:
         try:

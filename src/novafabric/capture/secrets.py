@@ -1108,6 +1108,67 @@ def merge_scan_results(
     return recompute_chain_hash(proof)
 
 
+#: Rules that know a key only by its length and alphabet. A thinking block's
+#: ``signature`` is random base64 that they match by chance, so it is exempt from them.
+_SHAPE_ONLY_IDS = frozenset(str(r["id"]) for r in _RULES if r.get("shape_only"))
+
+
+def exempt_signature(block: Any) -> Any:
+    """*block* as the rules are to read it: a ``thinking`` block whose ``signature``
+    only shape-only rules match gets a filler of the same length in its place. A
+    signature that any other rule matches is left to be read in full.
+    """
+    if not isinstance(block, dict) or block.get("type") != "thinking":
+        return block
+    signature = block.get("signature")
+    if not isinstance(signature, str):
+        return block
+    found = set(scan_text_rule_ids(signature))
+    if not found or not found <= _SHAPE_ONLY_IDS:
+        return block
+    # Random, so it stands for this signature only; no rule matches it.
+    mark = f"~{os.urandom(8).hex()}~".ljust(len(signature), "~")
+    return {**block, "signature": mark}
+
+
+def _shield_line(line: str, originals: dict[str, str]) -> str:
+    """One model-call record with the exempt signatures of its thinking blocks taken
+    out, each noted in *originals* under its filler. Only the block positions of a
+    record are read -- request message content and kept reply blocks -- and only a
+    line written as the capsule writer writes it; any other is returned as it is.
+    """
+    if '"thinking"' not in line:
+        return line
+    try:
+        record = json.loads(line)
+        if json.dumps(record, separators=(",", ":")) != line:
+            return line
+    except (ValueError, RecursionError):
+        return line
+    if not isinstance(record, dict):
+        return line
+
+    def shield(holder: Any, key: Any) -> None:
+        block = holder[key]
+        shielded = exempt_signature(block)
+        if shielded is not block:
+            originals[shielded["signature"]] = block["signature"]
+            holder[key] = shielded
+
+    messages = record.get("gen_ai.request.messages")
+    for message in messages if isinstance(messages, list) else []:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            for index in range(len(content)):
+                shield(content, index)
+    extensions = record.get("extensions")
+    kept = extensions.get("io.novafabric.content_blocks") if isinstance(extensions, dict) else None
+    for entry in kept if isinstance(kept, list) else []:
+        if isinstance(entry, dict) and "block" in entry:
+            shield(entry, "block")
+    return json.dumps(record, separators=(",", ":"))
+
+
 class SecretScannerV0:
     def __init__(
         self,
@@ -1337,8 +1398,14 @@ class SecretScannerV0:
         self, ref: str, kind: str, original: bytes, file_mode: int
     ) -> tuple[dict[str, Any], list[dict[str, Any]], int]:
         content = original.decode("utf-8", errors="replace")
+        signatures: dict[str, str] = {}
+        if ref == "model-calls.jsonl":
+            content = "\n".join(_shield_line(x, signatures) for x in content.split("\n"))
         findings = self._text_findings(content, kind, ref)
-        redacted = self._redact_text(content).encode("utf-8")
+        content = self._redact_text(content)
+        for mark, signature in signatures.items():
+            content = content.replace(mark, signature)
+        redacted = content.encode("utf-8")
         removed = 0
         if redacted != original:
             # An atomic rename: whatever is at *ref* now (a link swapped in

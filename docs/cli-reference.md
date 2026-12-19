@@ -1490,7 +1490,7 @@ with every matching path listed if the id exists in more than one of them (see
 (**experimental**): a seal that does not verify refuses the replay
 (`CapsuleSealInvalid`, exit `1`), an unsealed capsule is replayed and reported as
 `capsule seal: unsealed`, and the result holds `capsule_seal: {state, reason?}`. See
-[the seal check](architecture/replay-modes.md#the-seal-check-mocked-and-intervention-experimental).
+[the seal check](architecture/replay-modes.md#the-seal-check-experimental).
 
 A capsule whose capture stopped part way (no `capsule.yaml`, or one that still carries
 `metadata.capture_incomplete`) is still replayed, but `nova replay` first prints one
@@ -1573,7 +1573,7 @@ of served surfaces, so it cannot drift from the code. A capsule that records a m
 none of them serves — one whose response was not recorded, for example
 `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off`, a capsule recorded before the surface was served, a
 binary or non-UTF-8 body, a body over the size cap, or a client the wire layer does not read,
-such as `aiohttp` — is refused before anything is
+such as `urllib3` directly, or `aiohttp` captured below `NOVA_CAPTURE_LEVEL=forensic` — is refused before anything is
 spawned: `status: aborted`, `error.type: ModelSurfaceNotServable` (count and endpoint
 host per `gen_ai.system`), exit 1, also under `--dry-run`. `--permissive` runs it and
 reports `model_calls_not_servable` and
@@ -1702,7 +1702,7 @@ plane). Limits:
   recorded;
 - not counted: an Anthropic client with a custom `base_url` or a loopback host the capsule did not
   record (its recorded calls name no host; a non-loopback request is still `unserved_network`),
-  clients that bypass `httpx` (`requests`, `urllib3`, `aiohttp`), `GET` requests, and a redirect from
+  clients other than `httpx` and `aiohttp` (`requests`, `urllib3`), `GET` requests, and a redirect from
   an unrecorded first hop (each hop is judged on its own; the hop to a recorded host is counted);
 - an in-process stand-in that answers below the SDK method replay replaced cannot be seen: it
   reaches no transport at all.
@@ -1749,7 +1749,8 @@ check; stderr does not count). A zero count of live calls is never enough by its
 **A streamed call's content and tool-call argument strings are compared, piece by
 piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses API and
 Anthropic Messages): a difference makes the verdict `diverged`. A chunk or block that
-replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
+replay does not serve as it arrived (Anthropic citation blocks, `thinking` blocks unless
+the capture ran at `NOVA_CAPTURE_LEVEL=forensic`,
 an extra delta field) makes it `not_compared`. Not checked: the values of other fields
 of a chunk (ids, timestamps, usage counts). Ollama and Bedrock streams are compared as
 bytes, apart from the random padding field of Bedrock events: one replay cannot rebuild is
@@ -3137,7 +3138,7 @@ anyone holding the capsule confirms a guess by hashing candidates. Three layers 
 
 Raw typed text is stored **only** when byte capture is opted in (`NOVAFABRIC_CAPTURE_MEDIA=1`,
 ADR-0125) *and* the text survives the redaction pass. Opting in is not opting out of the
-secret rules.
+secret rules. The variable is read once, when a run starts.
 
 **Observations are ADR-0125 MediaParts, not a second blob store.** Screenshots and DOM
 snapshots carry `content_hash` and `byte_size` always, `blob_ref` only under the same opt-in.
@@ -4217,7 +4218,8 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable capsule, or a sealed one whose seal cannot be read — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable capsule — `capsule_unusable` — a seal that does not verify — `seal_invalid`, naming the
+capsule directory and reason code (the HTTP routes answer 409) — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
 
@@ -4237,7 +4239,13 @@ server-mode store is planned.
 
 - **Writers:** `nova experiment run`, `nova eval score add --capsule`, `nova eval offline
   --emit-score`, `nova score submit` (with the SDK and the server endpoints), `nova annotate
-  submit` and `nova eval import-inspect`. A seal that cannot be read refuses the write.
+  submit` and `nova eval import-inspect`. Each verifies the seal first: a seal that does not
+  verify refuses the write. `nova experiment run` still finalizes and prints its result, then
+  says which scores were not stored and exits 2; comparing such a record fails on them.
+- **Reading under a broken seal:** what exists is returned with a `seal_invalid` finding: on
+  stderr for `nova eval score list`, in `findings` for `GET /api/runs/{run_id}` and
+  `GET /v0/capsules/{run_id}`, and in the notes of the HTML capsule view. The dashboard does
+  not show the finding yet.
 - **Readers** see both the capsule's `scores.jsonl` and the store: `nova query`, `nova
   experiment compare`, `nova diff --significance`, `nova eval score list`, the inter-rater,
   suite-chain and Inspect export commands, the promotion gate and the capsule HTML view.
@@ -7872,8 +7880,17 @@ a FAIL: the command names those metrics and exits `1`. So is a metric whose `pas
 disagrees with `value >= threshold`, reported as an inconsistent metric, and one whose
 required `threshold` is not a finite number, reported as an unverifiable metric. The
 `--output` file keeps the
-suite's own record unchanged. An `--output` path that cannot be written (missing directory,
+suite's own record unchanged, except for a broken seal (below). An `--output` path that cannot be written (missing directory,
 a directory, no permission) is named on stderr and exits `1`, whatever the verdict.
+
+**Sealed capsules (works today).** When the capsule has a seal that does not verify (for
+example a sealed file was edited after sealing), the run is a FAIL whatever the metrics say:
+the command names the reason, exits `1`, and the `--output` file has `passed: false` with the
+same message in `notes`. An unsealed capsule is evaluated as before. The check is the one
+`nova verify` applies with your `novaseal.yaml` profile, so a pinned signer CA applies; without
+one it does not establish who signed. It does not fail a capsule for files the seal does not
+name (`nova verify --strict` does).
+`POST /api/eval/run` applies the same rule and lists the reason in `findings`.
 
 ### nova eval cost \<document\>
 
@@ -10663,7 +10680,7 @@ failed).
 | `NOVAFABRIC_SUGGEST` | `1` | Set to `0` to disable the asset registration suggestion prompt after `nova capture`. |
 | `NOVAFABRIC_COMMUNITY_HINT` | `1` | Set to `0` to hide the one-line pointer to GitHub Discussions that `nova capture` prints after the first capsule in a directory, and that `nova --version` prints to stderr. Shown only on an interactive terminal; it is plain text, never a network call. |
 | `NOVAFABRIC_ENVIRONMENT` | — | Deployment-environment tag recorded on captured capsules as `deployment_environment` with `environment_source: env-var` (ADR-0126). Overridden by `nova capture --environment`; overrides the SDK `deployment_environment=` argument. Distinct from the `env.lock` technical environment. |
-| `NOVAFABRIC_CAPTURE_WIRE_RESPONSES` | on | `off` (also `0`, `false`, `no`) stores no response bodies for generic wire calls — registry model hosts reached through `httpx`/`httpx2` or `requests` outside an SDK call (ADR-0324, **experimental**). By default those bodies are stored at every capture level, like OpenAI responses. With it off the records say why (`io.novafabric.response_not_recorded`) and a strict `nova replay` refuses them (`ModelSurfaceNotServable`). Read at call time. |
+| `NOVAFABRIC_CAPTURE_WIRE_RESPONSES` | on | `off` (also `0`, `false`, `no`) stores no response bodies for generic wire calls — registry model hosts reached through `httpx`/`httpx2`, `requests` or `aiohttp` outside an SDK call (ADR-0324, **experimental**). By default `httpx` and `requests` bodies are stored at every capture level, like OpenAI responses; `aiohttp` bodies only at `NOVA_CAPTURE_LEVEL=forensic`, and `off` wins over that too. With it off the records say why (`io.novafabric.response_not_recorded`) and a strict `nova replay` refuses them (`ModelSurfaceNotServable`). Read once, when a run starts. |
 | `NOVAFABRIC_CAPTURE_STRICT` | off | Truthy (`1`/`true`/`yes`/`on`) makes a capture that would overlap another in the same process raise `ConcurrentCaptureRefused` instead of degrading to a scoped, contended capsule (ADR-0224 OQ-2; **works today**, opt-in). Equivalent to `install_all(..., strict=True)`. See [multi-agent capture](tutorials/multi-agent-capture.md#several-captures-in-one-process-scope-and-strict-mode). |
 | `NOVAFABRIC_VARIANT` | — | ADR-0116 (**experimental**, record-only): id of the externally assigned A/B variant (arm), recorded verbatim as `variant.variant_id`. Must be set together with `NOVAFABRIC_VARIANT_EXPERIMENT` and `NOVAFABRIC_VARIANT_SOURCE` (an incomplete set warns and is ignored). Overridden by the `nova capture --experiment/--variant/--variant-source` flags; overrides the SDK `variant=` argument. |
 | `NOVAFABRIC_VARIANT_EXPERIMENT` | — | ADR-0116: experiment id recorded verbatim as `variant.experiment_id`. |
@@ -11357,6 +11374,8 @@ pip install 'novafabric[serve]'   # one-time, opt-in (FastAPI + uvicorn)
 nova serve --experimental
 nova serve --experimental --port 8080 --no-browser
 nova serve --new-link --port 8080                  # another link for that server
+nova serve --new-link --scope read                 # a link that can only look
+nova serve --end-sessions                          # sign every browser out, no restart
 nova serve --experimental --capsule-dir ~/runs/2026-04
 ```
 
@@ -11377,6 +11396,8 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |
 | `--new-link` | off | Print a new single-use dashboard link for the server already running on `--port` (with `--topology`, a topology link too), then exit; nothing is started. A link works once, within 10 minutes. Run it with the server's `NOVAFABRIC_HOME`, as the same user; it exits `1` when nothing listens on the port or no server has used that home (**experimental**). |
+| `--scope read\|operate` | unset: the link holds `admin` | With `--new-link` only (else exit `2`): issue a token of that scope and make the link stand for it; the token's fingerprint is printed, and revoking it ends the session ([API reference](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie), **experimental**). |
+| `--end-sessions` | off | End every dashboard session and unused link of the server that uses this `NOVAFABRIC_HOME`, without restarting it, and revoke the `dashboard-link` tokens of scoped links, then exit. Other tokens stay valid. Exits `1` when no server has used that home; not with `--new-link` (exit `2`) (**experimental**). |
 | `FORWARDED_ALLOW_IPS` (environment) | unset: no proxy is trusted | Addresses of the reverse proxies whose `X-Forwarded-Proto` / `X-Forwarded-For` `nova serve` believes. A TLS proxy on the same host needs `127.0.0.1`, or the session cookie is not marked `Secure` and redirects use `http`. |
 | `--allowed-host NAME` | none (env `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, comma-separated) | Also answer requests whose `Host` header is this name or IP address; repeatable ([Allowed hosts](#allowed-hosts), **experimental**). |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
@@ -12573,8 +12594,8 @@ nova policy capture-level get
 ### nova policy capture-level set
 
 **Status: experimental.** Validate a level and print the variable to export. It **persists nothing** —
-there is no policy store, and the level comes only from the environment of the process that captures.
-An unknown level exits `1`.
+there is no policy store, and the level comes only from the environment of the process that captures,
+read once as each run starts. An unknown level exits `1`.
 
 ```bash
 nova policy capture-level set --level forensic
@@ -12592,12 +12613,14 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 |---|---|---|
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
 | `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
-| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. | — |
-| `air_gapped` | Same as `forensic`. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
+| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. Anthropic SDK capture also stores reply blocks other than `text` and `tool_use`, including `thinking` text and signatures (**experimental**; read when the run starts). `aiohttp` model-call response bodies are stored, so mocked replay can serve them (**experimental**). | — |
+| `air_gapped` | Same as `forensic`, except that Anthropic `thinking` and other reply blocks are not stored (type and count only), nor are `aiohttp` response bodies. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default
-capture stores the full request messages and response text in `model-calls.jsonl`. Do not rely on a lower
-capture level to keep prompts out of a capsule.
+capture stores the full request messages and response text in `model-calls.jsonl` (over `aiohttp`, the request
+messages only: its response bodies need `forensic`). Do not rely on a lower capture level to keep prompts out of
+a capsule. Anthropic `thinking` and other non-text, non-tool reply blocks are stored only at `forensic`; a block
+your code sends back in a later request is recorded with that request at every level.
 
 The dashboard API says the same: `GET /api/policy/capture-level` returns the designed per-tier field
 allowlist under `tiers` together with `allowlist_enforced: false` and an `enforcement` map —
@@ -14065,6 +14088,10 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 Releases up to v0.107.0 decided these from the files' existence: an eval whose interval lay
 wholly below the threshold, a completeness assertion reporting dropped events, any parseable
 `seal.json`, and an unsigned hand-written replay file were all SUPPORTED.
+
+When the capsule has a seal that does not verify (with your `novaseal.yaml` profile, so a
+pinned signer CA applies), no claim is SUPPORTED: every claim that would be is CONTESTED with
+the reason "The capsule's seal does not verify."
 
 ```bash
 nova safety-case build ./my-capsule --template clymer-generic-v0 --output case.json

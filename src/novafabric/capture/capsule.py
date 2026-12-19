@@ -12,6 +12,7 @@ from novafabric.capture._line_append import append_line
 from novafabric.capture._locks import CaptureBusy, CaptureLock
 from novafabric.capture._tool_scope import mark_nested
 from novafabric.capture.log_level import validate_severity_fields
+from novafabric.capture.run_settings import read_run_settings
 
 if TYPE_CHECKING:
     from novafabric.capture._content_policy import RunContentPolicy
@@ -76,6 +77,8 @@ class CapsuleWriter:
         )
         self._omissions: dict[str, int] = {}
         self._omissions_lock = CaptureLock()
+        # The capture variables this run keeps to (capture/run_settings.py).
+        self.run_settings = read_run_settings()
 
     @property
     def content_policy(self) -> RunContentPolicy:
@@ -200,7 +203,7 @@ class CapsuleWriter:
         try:
             from novafabric.capture.media import annotate_model_call_media
 
-            annotate_model_call_media(record, self.capsule_dir)
+            annotate_model_call_media(record, self.capsule_dir, self.run_settings.media)
         except Exception:  # noqa: BLE001 — capture must never block the workload
             pass
         self._append("model-calls.jsonl", record)

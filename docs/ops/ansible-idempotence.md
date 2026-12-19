@@ -1,6 +1,8 @@
 # Ansible role: second-run idempotence check
 
-**Status: experimental, manual trigger only.** The check has been run five times on a
+**Status: experimental, manual trigger only.** On GitHub Actions it has run twice, both on
+2026-12-18 and both passing: Ubuntu 24.04 and Debian 13, installing 0.114.0. Before that, the
+check was run five times on a
 Docker CE 28 test VM. The fifth run was the first to pass: run 1 converged
 (`changed=16 failed=0`) and run 2 reported `changed=0 failed=0` on ansible-core 2.22.0. The first run stopped in the container's own `apt-get update` (`The repository
 'http://archive.ubuntu.com/ubuntu noble InRelease' is not signed`, exit 100); that did not
@@ -19,22 +21,22 @@ after the job had passed three times, so that failure is intermittent. The scrip
 systemd to settle before apt and retries the install once. Two runs on separate VMs then passed and
 never took the retry; that is consistent with the fix but does not prove it, since the failure
 hit 2 of the first 5 runs.
-One passing run on one
-VM is not a trend: the job stays experimental and manual-only until it has passed repeatedly. The workflow runs only when started by hand
+A few passing runs are
+not a trend: the job stays experimental and manual-only until it has passed repeatedly. The workflow runs only when started by hand
 (`workflow_dispatch`), not on pushes or pull requests. Next: run it again, then decide whether to let it run on pull requests that touch `deploy/ansible/`.
 
 `.github/workflows/ansible-idempotence.yml` runs `deploy/ansible/ci/idempotence.sh`. The
 script starts a systemd container, applies `deploy/ansible/site.yml` twice, and fails
 unless the second run's `PLAY RECAP` shows `changed=0` and `failed=0` for every host.
-The static lint and syntax checks stay in `ansible.yml` (works today). Until this job
-has a green run, treat the role's "safe to re-run" claim as untested by CI.
+The static lint and syntax checks stay in `ansible.yml` (works today). This job does not run
+on pull requests, so a later change to the role is untested until someone starts it.
 
 ## What the check proves
 
 | Check | Label |
 |---|---|
-| The second `site.yml` run reports `changed=0`, `failed=0` and `unreachable=0` | experimental: passed on test VMs (above), manual only |
-| The second run keeps a marker file planted in the data home, the token the server generated on first start, `secrets.env`, and the service's main PID (a restart would change it); `/readyz` still answers | experimental: passed on test VMs on 2026-12-18 (installing 0.111.0); not yet run through GitHub Actions |
+| The second `site.yml` run reports `changed=0`, `failed=0` and `unreachable=0` | experimental: passed on test VMs and on GitHub Actions (above), manual only |
+| The second run keeps a marker file planted in the data home, the token the server generated on first start, `secrets.env`, and the service's main PID (a restart would change it); `/readyz` still answers | experimental: passed on test VMs (installing 0.111.0) and on GitHub Actions (installing 0.114.0), both on 2026-12-18 |
 
 The preservation check covers the SQLite backend only (the script sets `novafabric_backend`
 to `sqlite`) and does not run the upgrade or restore playbooks.
@@ -51,8 +53,8 @@ distributions CI has actually applied it to:
 | Debian 13 (`jrei/systemd-debian:13`) | experimental: checked by the idempotence script on 2026-12-18; not a support promise beyond that |
 | Anything else (other Ubuntu or Debian releases, RHEL-family) | not tested; override `novafabric_os_packages` and `novafabric_python` at your own risk |
 
-The 2026-12-18 runs installed 0.111.0. The script now installs 0.118.0 by default, and that
-default has not been run yet.
+The 2026-12-18 runs installed 0.111.0 (test VMs) and 0.114.0 (GitHub Actions). The script now
+installs 0.118.0 by default, and that default has not been run yet.
 
 The container is a systemd container, not a full VM: it shares the host kernel and cgroups
 and does not exercise the unit's sandboxing the way a real host does. To run the other

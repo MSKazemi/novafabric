@@ -21,6 +21,7 @@ hold no state of their own.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import Callable
@@ -71,7 +72,9 @@ def build_trust_surfaces_router(
         resource. A proof that is present and unreadable, and every recorded
         masker error, is reported in ``masking_failures``.
         """
+        from novafabric.compliance.export._seal_guard import broken_seal
         from novafabric.masking.xray import (
+            XRayReport,
             build_field_xray,
             build_proof_xray,
             uncovered_proof_xray,
@@ -80,10 +83,18 @@ def build_trust_surfaces_router(
         from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
 
         cdir = resolve_capsule(run_id, capsule_dir)
+        seal = await asyncio.to_thread(broken_seal, cdir)
+
+        def answer(report: XRayReport) -> dict[str, Any]:
+            body = {**report.model_dump(mode="json"), **seal.fields()}
+            if seal.broken:
+                body["coverage"] = None  # never "fully protected" over a broken seal
+            return body
+
         if not os.path.lexists(cdir / "redaction-proof.json"):
-            return build_field_xray([], capsule_id=run_id).model_dump(mode="json")
+            return answer(build_field_xray([], capsule_id=run_id))
         if redaction_proof_not_covered(cdir):
-            return uncovered_proof_xray(run_id).model_dump(mode="json")
+            return answer(uncovered_proof_xray(run_id))
         try:
             proof = json.loads(
                 read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
@@ -93,6 +104,6 @@ def build_trust_surfaces_router(
             # Not a 500: a bad sidecar must not take the capsule detail view
             # down. Not an empty report either: that reads as nothing to hide.
             report = unreadable_proof_xray(run_id)
-        return report.model_dump(mode="json")
+        return answer(report)
 
     return router

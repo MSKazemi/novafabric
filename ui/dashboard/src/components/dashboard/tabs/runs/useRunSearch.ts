@@ -29,7 +29,7 @@
  */
 import { useState, useEffect, useCallback, useMemo, useRef, type Dispatch, type SetStateAction } from 'react';
 import { api, getConnection, openManagedRunStream, LIVE_UPDATES_UNSUPPORTED, type RunStreamHandle } from '../../../../lib/api';
-import type { RunSummary } from '../../../../lib/api';
+import type { RunListTruncation, RunSummary } from '../../../../lib/api';
 import { withBearer } from '../../../../lib/bearer';
 import type { RunCostEntry, StatusFilter } from './types';
 import { LIVE_RUNS_MAX, appendBounded, chunk, isAtCap, prependBounded, pruneRecord } from '../../../../lib/boundedList';
@@ -88,6 +88,8 @@ export interface RunSearchState {
   /** The named in-memory maximum for this list (`LIVE_RUNS_MAX`). */
   listMax: number;
   costMap: Record<string, RunCostEntry>;
+  /** What the server left unread; `null` when the list is over the whole store. */
+  truncation: RunListTruncation | null;
   refresh: () => Promise<void>;
   loadMore: () => Promise<void>;
 }
@@ -119,6 +121,8 @@ export function useRunSearch({
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [totalApprox, setTotalApprox] = useState(0);
   const totalApproxRef = useRef(0);
+  const [truncation, setTruncation] = useState<RunListTruncation | null>(null);
+  const partialRef = useRef(false);
   const onCountChangeRef = useRef(onCountChange);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -179,7 +183,10 @@ export function useRunSearch({
       setTotalApprox(r.total_approx);
       totalApproxRef.current = r.total_approx;
       setHasMore(r.next_cursor !== null);
-      onCountChange?.(r.total_approx);
+      setTruncation(r.truncation ?? null);
+      partialRef.current = Boolean(r.truncation);
+      // A count over part of the store is not the store's count: report none.
+      if (!r.truncation) onCountChange?.(r.total_approx);
       setRefusal(null);
       dispatchLive({ type: 'synced', at: Date.now() });
     } catch (e) {
@@ -253,7 +260,9 @@ export function useRunSearch({
         ));
         totalApproxRef.current = r.total_approx;
         setTotalApprox(r.total_approx);
-        onCountChangeRef.current?.(r.total_approx);
+        setTruncation(r.truncation ?? null);
+        partialRef.current = Boolean(r.truncation);
+        if (!r.truncation) onCountChangeRef.current?.(r.total_approx);
         // Only now is the list current; `synced` also clears this query's own earlier failure.
         dispatchLive({ type: syncBroke.current ? 'synced' : 'stream-message', at: Date.now() });
         syncBroke.current = false;
@@ -291,7 +300,7 @@ export function useRunSearch({
         const next = totalApproxRef.current + 1;
         totalApproxRef.current = next;
         setTotalApprox(next);
-        onCountChangeRef.current?.(next);
+        if (!partialRef.current) onCountChangeRef.current?.(next);
       },
       (connected, status) => {
         setLiveConnected(connected);
@@ -358,6 +367,6 @@ export function useRunSearch({
     // At the cap there is no further page to load: the UI says "showing the latest N".
     hasMore: hasMore && !capped,
     loadingMore, liveConnected, liveNotice, liveTracker, capped, listMax: LIVE_RUNS_MAX,
-    costMap, refresh, loadMore,
+    costMap, refresh, loadMore, truncation,
   };
 }

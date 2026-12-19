@@ -53,6 +53,7 @@ from novafabric.capture.hooks._fail_open import MODEL_CALLS_STREAM
 from novafabric.capture.hooks._lifecycle import begin_call
 from novafabric.capture.hooks._stream_fragments import (
     STREAM_FRAGMENTS_EXT,
+    EventOrder,
     StreamFragments,
     chat_chunk_kind,
     messages_event_kind,
@@ -272,6 +273,10 @@ class AnthropicStreamAccumulator:
                 "name": _get(block, "name"),
                 "input": _get(block, "input"),
                 "partial_json": [],
+                # Any other block is kept whole, its delta strings appended.
+                "block": None if _get(block, "type") in ("text", "tool_use") else block,
+                "thinking": [],
+                "signature": [],
             }
         elif kind == "content_block_delta":
             slot = self._blocks.setdefault(
@@ -283,6 +288,10 @@ class AnthropicStreamAccumulator:
             if _get(delta, "type") == "text_delta":
                 slot["text"].append(_get(delta, "text") or "")
                 self._fragments.add([(0, None, _get(delta, "text") or "")])
+            elif _get(delta, "type") == "thinking_delta":
+                slot.setdefault("thinking", []).append(_get(delta, "thinking") or "")
+            elif _get(delta, "type") == "signature_delta":
+                slot.setdefault("signature", []).append(_get(delta, "signature") or "")
             elif _get(delta, "type") == "input_json_delta":
                 slot["partial_json"].append(_get(delta, "partial_json") or "")
                 self._fragments.add(
@@ -313,8 +322,25 @@ class AnthropicStreamAccumulator:
                 return {"_unparsed": raw}
         return slot["input"] if isinstance(slot["input"], dict) else {}
 
+    def _kept_block(self, slot: dict[str, Any]) -> Any:
+        """A block the record keeps whole, with what its deltas carried."""
+        start = slot["block"]
+        try:
+            fields = dict(start) if isinstance(start, dict) else (
+                start.model_dump(mode="json", exclude_unset=True)
+                if callable(getattr(start, "model_dump", None)) else dict(vars(start))
+            )
+        except Exception:  # noqa: BLE001 -- unreadable: named as not recorded
+            return types.SimpleNamespace(type=slot["type"])
+        for name in ("thinking", "signature"):
+            if slot[name]:
+                fields[name] = (fields.get(name) or "") + "".join(slot[name])
+        if slot["partial_json"]:
+            fields["input"] = self._tool_input(slot)
+        return fields
+
     def response(self) -> Any:
-        content = []
+        content: list[Any] = []
         for index in sorted(self._blocks):
             slot = self._blocks[index]
             if slot["type"] == "tool_use":
@@ -324,6 +350,8 @@ class AnthropicStreamAccumulator:
                 ))
             elif slot["type"] == "text":
                 content.append(types.SimpleNamespace(type="text", text="".join(slot["text"])))
+            elif slot.get("block") is not None:
+                content.append(self._kept_block(slot))
             else:
                 # Type only: the record names it as not recorded.
                 content.append(types.SimpleNamespace(type=slot["type"]))
@@ -360,8 +388,10 @@ class OpenAIResponsesStreamAccumulator:
         self._text_indexes: set[int] = set()
         self._fragments = StreamFragments()
         self._in_progress = False
+        self._order = EventOrder()
 
     def add(self, event: Any) -> None:
+        self._order.add(event)
         self._fragments.kinds.add(responses_event_kind(event))
         kind = _get(event, "type")
         if kind == "response.in_progress":
@@ -389,18 +419,20 @@ class OpenAIResponsesStreamAccumulator:
 
     def fragments_extension(self) -> dict[str, Any]:
         if self.final is not None:
-            calls = [
-                (index, item) for index, item in enumerate(_get(self.final, "output") or [])
-                if _get(item, "type") == "function_call"
-            ]
+            output = list(enumerate(_get(self.final, "output") or []))
+            messages = [index for index, item in output if _get(item, "type") == "message"]
+            calls = [(index, item) for index, item in output
+                     if _get(item, "type") == "function_call"]
         else:
+            messages = sorted(self._text_indexes)
             calls = list(zip(self._item_indexes, self._items, strict=True))
+        calls = [(index, item) for index, item in calls if _get(item, "name")]
         return self._fragments.extension(
-            [(0, index, _get(item, "arguments") or "")
-             for index, item in calls if _get(item, "name")],
+            [(0, index, _get(item, "arguments") or "") for index, item in calls],
             # The record joins every message's text into one string.
             regrouped=len(self._text_indexes) > 1,
             in_progress=self._in_progress,
+            events=self._order.runs(messages, [index for index, _ in calls]),
         )
 
     def response(self) -> Any:

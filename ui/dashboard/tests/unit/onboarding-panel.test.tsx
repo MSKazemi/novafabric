@@ -60,6 +60,14 @@ describe('OnboardingPanel', () => {
     expect(command()).toBe('nova capture -- python agent.py');
   });
 
+  it('does not put a shortened server path into the command', async () => {
+    listRuns.mockResolvedValue({ runs: [], count: 0, total: 0, capsule_dir: '~/.novafabric/capsules' });
+    render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
+    await screen.findByText(/reads capsules from/);
+    expect(screen.queryByLabelText(/Write the capsule where this server reads/)).toBeNull();
+    expect(command()).toBe('nova capture -- python agent.py');
+  });
+
   it('does not offer --output-dir when the capsule directory is unknown', async () => {
     listRuns.mockRejectedValue(new Error('503'));
     render(<OnboardingPanel onRunsFound={() => {}} onNavigate={() => {}} />);
