@@ -21,6 +21,7 @@ import socket
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -248,7 +249,9 @@ def test_websockets_never_accept_a_revocable_token(build: Any, path: str) -> Non
     client = build().client
     with pytest.raises(WebSocketDisconnect) as refused:
         with client.websocket_connect(
-            f"{path}?token={VIEWER}", headers={"host": HOST}, subprotocols=["nova-tdp-v1"]
+            path,
+            headers={"host": HOST, "authorization": f"Bearer {VIEWER}"},
+            subprotocols=["nova-tdp-v1"],
         ):
             pass
     assert refused.value.code == 4401
@@ -431,21 +434,24 @@ def test_an_issued_token_gets_no_websocket_ticket(build: Any, name: str) -> None
     assert "ticket" not in res.json()
 
 
-def test_the_query_token_still_works_and_warns_once(
-    build: Any, caplog: pytest.LogCaptureFixture
-) -> None:
+@pytest.mark.parametrize("path", ["/api/runs/stream", "/metrics/stream"])
+def test_the_query_token_opens_no_event_stream(build: Any, path: str) -> None:
     built = build()
+    assert asyncio.run(_status(built.app, path, f"token={TOKEN}")) == 401
 
-    async def scenario() -> list[int]:
-        query = f"token={TOKEN}"
-        return [await _status(built.app, "/api/runs/stream", query) for _ in range(2)]
 
-    with caplog.at_level(logging.WARNING, logger="novafabric"):
-        assert asyncio.run(scenario()) == [200, 200]
-    warnings = [r.getMessage() for r in caplog.records if "deprecated" in r.getMessage()]
-    assert len(warnings) == 1, warnings
-    assert "/api/runs/stream" in warnings[0]
-    assert TOKEN not in caplog.text
+@pytest.mark.parametrize("path", ["/topology/stream", "/api/tv5/ws"])
+def test_a_websocket_takes_the_server_token_in_the_header_only(build: Any, path: str) -> None:
+    client = build().client
+    bearer = {"host": HOST, "authorization": f"Bearer {TOKEN}"}
+    with client.websocket_connect(path, headers=bearer, subprotocols=["nova-tdp-v1"]):
+        pass
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with client.websocket_connect(
+            f"{path}?token={TOKEN}", headers={"host": HOST}, subprotocols=["nova-tdp-v1"]
+        ):
+            pass
+    assert refused.value.code == 4401
 
 
 # ---------------------------------------------------------------------------
@@ -502,8 +508,10 @@ def test_uvicorn_logs_carry_no_token_or_ticket(
                     "Connection: close\r\n\r\n".encode()
                 )
                 assert b" 401 " in conn.recv(64)
-        with client_lib.connect(f"ws://{host}/api/tv5/ws?token={TOKEN}", open_timeout=5):
-            pass
+        # Refused now; its request line still reaches the log, which must redact it.
+        with suppress(Exception):
+            with client_lib.connect(f"ws://{host}/api/tv5/ws?token={TOKEN}", open_timeout=5):
+                pass
         time.sleep(0.2)
     lines = [r.getMessage() for r in caplog.records if r.name.startswith("uvicorn")]
     assert any("/api/runs/stream" in line for line in lines), json.dumps(lines)

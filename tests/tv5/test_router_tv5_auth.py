@@ -46,10 +46,10 @@ class TestHttpAuth:
             == 401
         )
 
-    def test_query_token_accepted(self, tv5_app) -> None:
+    def test_query_token_refused(self, tv5_app) -> None:
         app, _ = tv5_app
         client = TestClient(app)
-        assert client.get(f"/api/tv5/live?token={TEST_TOKEN}").status_code == 200
+        assert client.get(f"/api/tv5/live?token={TEST_TOKEN}").status_code == 401
 
     def test_bearer_token_accepted(self, tv5_app) -> None:
         app, _ = tv5_app
@@ -64,9 +64,8 @@ class TestHttpAuth:
         store.save("win1", {"data": 1})
         client = TestClient(app)
         assert client.get("/api/tv5/snapshot/win1").status_code == 401
-        assert (
-            client.get(f"/api/tv5/snapshot/win1?token={TEST_TOKEN}").status_code == 200
-        )
+        bearer = {"Authorization": f"Bearer {TEST_TOKEN}"}
+        assert client.get("/api/tv5/snapshot/win1", headers=bearer).status_code == 200
 
 
 class TestWebSocketAuth:
@@ -75,8 +74,8 @@ class TestWebSocketAuth:
         client = TestClient(app)
         with pytest.raises(WebSocketDisconnect) as exc_info:
             with client.websocket_connect(
-                f"/api/tv5/ws?token={TEST_TOKEN}",
-                headers={"host": "evil.example.com"},
+                "/api/tv5/ws",
+                headers={"host": "evil.example.com", "authorization": f"Bearer {TEST_TOKEN}"},
             ):
                 pass
         assert exc_info.value.code == 4403
@@ -104,9 +103,8 @@ class TestWebSocketAuth:
         client = TestClient(app)
         import json
 
-        with client.websocket_connect(
-            f"/api/tv5/ws?token={TEST_TOKEN}", headers=LOCALHOST_HEADERS
-        ) as ws:
+        headers = {**LOCALHOST_HEADERS, "authorization": f"Bearer {TEST_TOKEN}"}
+        with client.websocket_connect("/api/tv5/ws", headers=headers) as ws:
             ws.send_text(json.dumps({"type": "subscribe", "topologyId": "t1"}))
             msg = json.loads(ws.receive_text())
             assert msg == {"type": "subscribed", "topologyId": "t1"}

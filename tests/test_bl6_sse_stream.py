@@ -39,8 +39,7 @@ def test_sse_endpoint_returns_event_stream_for_invalid_token(tmp_path: Path) -> 
     client = _make_client(tmp_path)
     resp = client.get(
         "/api/runs/stream",
-        params={"token": "wrong-token"},
-        headers=LOCALHOST_HEADERS,
+        headers={**LOCALHOST_HEADERS, "authorization": "Bearer wrong-token"},
     )
     assert resp.status_code == 401
     ct = resp.headers.get("content-type", "")
@@ -129,7 +128,7 @@ def test_stream_ends_with_resync_event_after_overflow(
     )
 
     async def _read() -> list[str]:
-        response = await endpoint(t=TOKEN, authorization=None)
+        response = await endpoint(authorization=f"Bearer {TOKEN}")
         for i in range(100):
             buses[0].publish({"run_id": str(i)})
 

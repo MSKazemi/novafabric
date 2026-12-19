@@ -190,9 +190,8 @@ SOCKETS = ["/api/tv5/ws", "/topology/stream"]
 
 @pytest.mark.parametrize("path", SOCKETS)
 def test_a_websocket_accepts_a_listed_host(socket_client: TestClient, path: str) -> None:
-    with socket_client.websocket_connect(
-        f"{path}?token={TOKEN}", subprotocols=["nova-tdp-v1"], headers={"host": f"{PUBLIC}:443"}
-    ):
+    headers = {"host": f"{PUBLIC}:443", "authorization": f"Bearer {TOKEN}"}
+    with socket_client.websocket_connect(path, subprotocols=["nova-tdp-v1"], headers=headers):
         pass
 
 
@@ -200,8 +199,12 @@ def test_a_websocket_accepts_a_listed_host(socket_client: TestClient, path: str)
 def test_a_websocket_refuses_an_unlisted_host(socket_client: TestClient, path: str) -> None:
     with pytest.raises(WebSocketDisconnect) as refused:
         with socket_client.websocket_connect(
-            f"{path}?token={TOKEN}", subprotocols=["nova-tdp-v1"],
-            headers={"host": "evil.example.org", "x-forwarded-host": PUBLIC},
+            path, subprotocols=["nova-tdp-v1"],
+            headers={
+                "host": "evil.example.org",
+                "x-forwarded-host": PUBLIC,
+                "authorization": f"Bearer {TOKEN}",
+            },
         ):
             pass
     assert refused.value.code == 4403

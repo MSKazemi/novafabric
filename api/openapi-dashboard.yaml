@@ -1290,6 +1290,41 @@ components:
           type: boolean
       title: SemanticReplayRequest
       type: object
+    SessionClosedResponse:
+      description: The cookie's session is over (also when there was none).
+      properties:
+        ok:
+          title: Ok
+          type: boolean
+      required:
+      - ok
+      title: SessionClosedResponse
+      type: object
+    SessionRequest:
+      description: What opens the session when there is no ``Authorization`` header.
+      properties:
+        ticket:
+          anyOf:
+          - maxLength: 128
+            type: string
+          - type: 'null'
+          title: Ticket
+      title: SessionRequest
+      type: object
+    SessionResponse:
+      description: The session that was opened; its id travels only in the cookie.
+      properties:
+        expires_in:
+          title: Expires In
+          type: integer
+        page_key:
+          title: Page Key
+          type: string
+      required:
+      - expires_in
+      - page_key
+      title: SessionResponse
+      type: object
     StreamTicketRequest:
       description: Which stream the ticket is for.
       properties:
@@ -1577,7 +1612,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.114.0
-  x-nova-api-contract: '1.1'
+  x-nova-api-contract: '1.2'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
@@ -9720,18 +9755,10 @@ paths:
 
         ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
 
-        in the URL; ``?token=`` is deprecated. The stream ends when the issued
+        in the URL; ``?token=`` is refused. The stream ends when the issued
 
         token behind it is revoked.'
       parameters:
-      - in: query
-        name: token
-        required: false
-        schema:
-          anyOf:
-          - type: string
-          - type: 'null'
-          title: Token
       - in: query
         name: ticket
         required: false
@@ -9740,6 +9767,14 @@ paths:
           - type: string
           - type: 'null'
           title: Ticket
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
       - in: header
         name: authorization
         required: false
@@ -11653,6 +11688,85 @@ paths:
           description: Validation Error
       summary: Seal Verify Endpoint
       x-nova-contract: pending
+  /api/session:
+    delete:
+      description: End the session named by the cookie and clear it.
+      operationId: dashboardCloseSession
+      parameters:
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      - in: header
+        name: authorization
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionClosedResponse'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Close Session
+      tags:
+      - session
+    post:
+      description: Exchange a link ticket, or a Bearer token, for the session cookie.
+      operationId: dashboardOpenSession
+      parameters:
+      - in: query
+        name: token
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token
+      - in: header
+        name: authorization
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SessionRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SessionResponse'
+          description: Successful Response
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      summary: Open Session
+      tags:
+      - session
   /api/stats:
     get:
       description: 'Aggregate counts for the HomeTab.

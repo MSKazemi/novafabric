@@ -195,14 +195,15 @@ def satisfies(held: Scope, required: Scope) -> bool:
 #
 # Every HTTP route this app can mount, keyed by ``(method, path_template)`` —
 # the template exactly as FastAPI reports it on ``request.scope["route"].path``,
-# router prefixes included. 229 entries at the time of writing: 154 ``read``,
-# 31 ``admin``, 31 ``operate``, 7 ``public``, 6 ``audit``.
+# router prefixes included. 231 entries at the time of writing: 154 ``read``,
+# 31 ``admin``, 31 ``operate``, 9 ``public``, 6 ``audit``.
 #
 # How a route earned its classification, so the next person can apply the same
 # rule instead of guessing:
 #
-# * ``public`` — the six routes that carry no auth dependency today. Adding
-#   auth to any of them would be a behaviour change this slice does not make.
+# * ``public`` — the routes that carry no auth dependency: the ones that had
+#   none when the table was written, and ``/api/session``, which checks the
+#   ticket, token or cookie it is given itself.
 #   (``GET /api/runs/stream`` looks unauthenticated and is not: SSE cannot use
 #   a streaming ``Depends``, so it validates the token inline. It is ``read``.)
 # * ``admin`` — irreversible, privilege-affecting, key-handling, or it spawns
@@ -461,6 +462,10 @@ ROUTE_SCOPES: Final[dict[tuple[str, str], Scope]] = {
     ("POST", "/api/seal/{capsule_id}/bypass"): Scope.admin,
     ("GET", "/api/seal/{capsule_id}/proposals"): Scope.read,
     ("POST", "/api/seal/{capsule_id}/verify"): Scope.read,
+    # A browser session (cookie). Public because the route authenticates what it
+    # is given itself: a link ticket or a Bearer token to open, the cookie to end.
+    ("POST", "/api/session"): Scope.public,
+    ("DELETE", "/api/session"): Scope.public,
     # Mints a single-use ticket for one live stream; every stream is ``read``.
     ("POST", "/api/stream-ticket"): Scope.read,
     ("GET", "/api/stats"): Scope.read,

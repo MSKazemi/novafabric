@@ -126,7 +126,9 @@ def test_no_websocket_route_is_opened_by_what_a_browser_attaches_itself(
 def test_the_tv5_websocket_accepts_the_right_token(app: FastAPI) -> None:
     """The TV-5 route is reachable: the WebSocket catch-all must not shadow it."""
     client = TestClient(app)
-    with client.websocket_connect(f"/api/tv5/ws?token={TOKEN}", headers=HOST) as ws:
+    with client.websocket_connect(
+        "/api/tv5/ws", headers={**HOST, "authorization": f"Bearer {TOKEN}"}
+    ) as ws:
         ws.send_text('{"type": "subscribe", "topologyId": "default"}')
         assert ws.receive_json()["type"] == "subscribed"
 

@@ -43,7 +43,7 @@ from novafabric.serve.introspect import iter_routes
 #: The dashboard's copy (``DASHBOARD_API_CONTRACT`` in
 #: ``ui/dashboard/src/lib/versionContract.ts``) is checked against the value
 #: written into ``api/openapi-dashboard.yaml`` (``info.x-nova-api-contract``).
-API_CONTRACT_VERSION: Final[str] = "1.1"
+API_CONTRACT_VERSION: Final[str] = "1.2"
 
 #: Capability name -> the ``(METHOD, path template)`` whose presence on the
 #: running app means the capability is served. One representative route per

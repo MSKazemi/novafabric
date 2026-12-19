@@ -195,7 +195,10 @@ STRIDE analysis in the project's internal threat model:
     token (`NOVAFABRIC_SERVE_TOKEN`, else `$NOVAFABRIC_HOME/.serve-token`, mode
     `0600`, kept after the server exits) holds `admin`; tokens you issue from
     it are stored as SHA-256 digests and default to `admin` scope unless you
-    name a narrower one (`read`, `operate`, `audit`). It refuses a
+    name a narrower one (`read`, `operate`, `audit`). The links it prints carry
+    a single-use ticket, not the token; the dashboard exchanges it for a
+    short-lived `HttpOnly`, `SameSite=Strict` cookie that counts only on
+    same-origin requests that also carry a per-session page key. It refuses a
     non-loopback `--host` (exit 2) unless the hidden `--insecure` flag is
     given. `--insecure` lifts only that refusal: authentication stays on, and
     a DNS-rebinding guard still answers `403` to any request whose `Host`

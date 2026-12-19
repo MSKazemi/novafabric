@@ -4,9 +4,8 @@
  * Everything behind the token gate used to be untested end-to-end (see the
  * note at the top of dashboard-v08.spec.ts). These specs close that gap
  * without a `nova serve` process: the API is served from fixtures by
- * `tests/e2e/fixtures/dashboard.ts` and the session token is injected the way
- * a real operator gets it — `?token=` in the URL, consumed by
- * `DashboardApp.consumeTokenFromUrl` into localStorage.
+ * `tests/e2e/fixtures/dashboard.ts` and the connection is the one a Connect
+ * stores (`seedConnection`); a `nova serve` link is exchanged, not stored.
  */
 import { test, expect } from '@playwright/test';
 import {
@@ -14,6 +13,7 @@ import {
   mockApi,
   gotoDashboard,
   nav,
+  seedConnection,
   revealTab,
   tabButton,
   groupHeader,
@@ -32,33 +32,46 @@ const NAV_GROUP_LABELS = [
 ];
 
 test.describe('boot (journey 1)', () => {
-  test('?token= in the URL renders the authenticated shell, not ConnectPanel', async ({ page }) => {
+  test('a stored connection renders the authenticated shell, not ConnectPanel', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
+    await gotoDashboard(page);
 
-    await expect(nav(page)).toBeVisible();
     await expect(tabButton(page, 'Home')).toHaveAttribute('aria-current', 'page');
     // ConnectPanel's token field must be gone once connected.
     await expect(page.getByPlaceholder('paste token from terminal')).toHaveCount(0);
   });
 
-  test('the token is stashed in localStorage and scrubbed from the URL', async ({ page }) => {
-    await mockApi(page);
-    await gotoDashboard(page);
+  test('a ticket link is exchanged, and only the page key is stored', async ({ page }) => {
+    await mockApi(page, {
+      '/api/session': { body: { expires_in: 28800, page_key: 'e2e-page-key' } },
+    });
+    await page.goto('/dashboard?ticket=e2e-ticket');
+    await expect(nav(page)).toBeVisible();
 
     const stored = await page.evaluate(() => ({
       token: localStorage.getItem('novafabric.serve-token'),
       base: localStorage.getItem('novafabric.serve-base'),
     }));
-    expect(stored.token).toBe(TOKEN);
+    expect(stored.token).toBe('@cookie:e2e-page-key');
     expect(stored.base).toBe(new URL(page.url()).origin);
-    // consumeTokenFromUrl() rewrites history so the token is not left in the bar.
+    expect(page.url()).not.toContain('ticket=');
+  });
+
+  test('a link that carries the token does not sign in, and is scrubbed', async ({ page }) => {
+    await mockApi(page);
+    await page.goto(`/dashboard?token=${TOKEN}`);
+
+    await expect(page.getByPlaceholder('paste token from terminal')).toBeVisible();
+    await expect(page.getByText(/carries the token is no longer accepted/i)).toBeVisible();
+    await expect(nav(page)).toHaveCount(0);
     expect(page.url()).not.toContain('token=');
+    expect(await page.evaluate(() => localStorage.getItem('novafabric.serve-token'))).toBeNull();
   });
 
   test('a rejected token offers offline, copy-only troubleshooting', async ({ page }) => {
     await mockApi(page, { '/api/runs': { status: 401, body: { detail: 'unauthorized' } } });
-    await page.goto(`/dashboard?token=${TOKEN}`);
+    await seedConnection(page);
+    await page.goto('/dashboard');
 
     const help = page.getByRole('region', { name: 'Local troubleshooting' });
     await expect(help).toBeVisible();
@@ -66,13 +79,13 @@ test.describe('boot (journey 1)', () => {
     await expect(help.getByRole('button', { name: 'Copy nova support-bundle' })).toBeVisible();
     await expect(help).toContainText('did not accept this session token');
     await expect(help.getByText(/nothing is uploaded automatically/i)).toBeVisible();
-    expect(page.url()).not.toContain('token=');
   });
 
   test('a rejected token falls back to ConnectPanel with an explanation', async ({ page }) => {
     // validateToken() probes /api/runs; a 401 there is the "wrong token" path.
     await mockApi(page, { '/api/runs': { status: 401, body: { detail: 'unauthorized' } } });
-    await page.goto(`/dashboard?token=${TOKEN}`);
+    await seedConnection(page);
+    await page.goto('/dashboard');
 
     await expect(page.getByPlaceholder('paste token from terminal')).toBeVisible();
     await expect(page.getByText(/Token rejected/i)).toBeVisible();

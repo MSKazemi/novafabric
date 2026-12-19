@@ -44,6 +44,8 @@ def _writes(app: Any) -> list[tuple[str, str]]:
         (method, context.path)
         for context in iter_route_contexts(app.routes)
         for method in sorted((context.methods or set()) - {"GET", "HEAD", "OPTIONS"})
+        # Public: it is where a credential is exchanged; its body is bounded instead.
+        if context.path != "/api/session"
     ]
 
 
@@ -62,6 +64,13 @@ def test_every_write_route_checks_the_credential_first(
         )
         assert (answer.status, answer.reads) == (401, 0), f"{method} {path}"
         assert json.loads(answer.body) == {"detail": "missing or invalid token"}
+
+
+def test_the_public_session_route_reads_only_a_small_body(app: Any) -> None:
+    answer = send_request(
+        app, "POST", "/api/session", chunks=[b"a" * 8192] * 8, headers=JSON, chunked=True
+    )
+    assert (answer.status, answer.reads) == (413, 1), answer.body
 
 
 def test_the_credential_check_comes_before_a_chunked_read(app: Any) -> None:

@@ -6,12 +6,11 @@
  * request is answered from a small in-memory table, so the specs need no
  * server process, no real token, and no capsule store.
  *
- * Token mechanism (mirrors `DashboardApp.consumeTokenFromUrl`): the app reads
- * `?token=` from the URL on mount and stashes it via `setConnection()` into
- * localStorage under the keys owned by `src/lib/api.ts`:
+ * Token mechanism: a link carries no token, so {@link seedConnection} puts what a
+ * Connect leaves behind into localStorage, under the keys owned by `src/lib/api.ts`:
  *   - `novafabric.serve-token`
  *   - `novafabric.serve-base`  (set to `window.location.origin`)
- * Because the base becomes the page origin, every subsequent API call is
+ * Because the base is the page origin, every subsequent API call is
  * same-origin and therefore covered by the interceptor below.
  */
 import type { Page, Route } from '@playwright/test';
@@ -57,7 +56,7 @@ export const VERSION = {
   service: 'nova-serve',
   version: 'e2e-fixture',
   build_sha: 'unknown',
-  api_contract: '1.1',
+  api_contract: '1.2',
   capabilities: [
     'alerts', 'analytics', 'backup_status', 'dashboards', 'doctor_extras', 'evidence',
     'evidence_cart', 'forensics_timeline', 'holds', 'incidents', 'knowledge_graph', 'lineage',
@@ -208,12 +207,31 @@ export async function mockApi(page: Page, overrides: RouteTable = {}): Promise<v
 }
 
 /**
- * Open the dashboard with a token in the URL and wait for the authenticated
- * shell. `query` is appended verbatim (e.g. `tab=compliance&sub=privacy`).
+ * Before the page's scripts run, store the connection a Connect would have left:
+ * the token, for the page's own origin. Once per tab, so that what the app then
+ * does with it (a 401 removes it) is not undone by the next navigation.
+ */
+export async function seedConnection(page: Page, token: string = TOKEN): Promise<void> {
+  await page.addInitScript((value) => {
+    try {
+      const seeded = `e2e-seeded:${value}`;
+      if (sessionStorage.getItem(seeded)) return;
+      sessionStorage.setItem(seeded, '1');
+      localStorage.setItem('novafabric.serve-token', value);
+      localStorage.setItem('novafabric.serve-base', window.location.origin);
+    } catch {
+      // A frame without storage (about:blank) needs no connection.
+    }
+  }, token);
+}
+
+/**
+ * Open the dashboard connected and wait for the authenticated shell. `query` is
+ * appended verbatim (e.g. `tab=compliance&sub=privacy`).
  */
 export async function gotoDashboard(page: Page, query = ''): Promise<void> {
-  const qs = `token=${TOKEN}${query ? `&${query}` : ''}`;
-  await page.goto(`/dashboard?${qs}`);
+  await seedConnection(page);
+  await page.goto(`/dashboard${query ? `?${query}` : ''}`);
   await expect(nav(page)).toBeVisible();
 }
 

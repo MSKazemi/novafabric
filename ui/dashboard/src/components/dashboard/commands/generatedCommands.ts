@@ -13604,6 +13604,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "number",
         "hint": "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
         "flag": "--max-diff-concurrency"
+      },
+      {
+        "key": "new-link",
+        "label": "--new-link",
+        "type": "toggle",
+        "hint": "Print a new single-use dashboard link for the server already running on --port, then exit; nothing is started. With --topology, also a topology link. Use the server's NOVAFABRIC_HOME.",
+        "flag": "--new-link"
       }
     ],
     "docsPath": "/docs/cli-reference/",

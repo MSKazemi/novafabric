@@ -6,7 +6,8 @@ two things that follow from that:
 
 * **Stream tickets.** ``POST /api/stream-ticket`` (token in the header) returns a
   short-lived, single-use ticket for one stream, which the URL carries instead of
-  the token. ``?token=`` is still accepted on the stream routes, and deprecated.
+  the token. ``?token=`` is refused; a client that can set headers sends
+  ``Authorization: Bearer`` instead.
 * **Re-checking.** A Server-Sent Events stream opened by an issued token
   (ADR-0252) asks the token store again every :func:`recheck_seconds`, and at
   once when this server revokes a token, and ends when the token is no longer
@@ -106,7 +107,6 @@ class StreamAuth:
         # The store's "bundle id" slot holds the stream's route path.
         self.tickets = DownloadTicketStore(ttl_s=STREAM_TICKET_TTL_S)
         self._guard = StreamGuard(recheck_s=recheck_s)
-        self._warned: set[str] = set()
 
     # ---------- credentials ----------
 
@@ -154,7 +154,7 @@ class StreamAuth:
         return credential
 
     def open(self, path: str, *, token: str | None, ticket: str | None) -> StreamCredential:
-        """The credential for a connect that carries its secret in the URL.
+        """The credential for a WebSocket: *token* from its header, or a URL ticket.
 
         Raises:
             StreamRefusedError: neither opens the stream.
@@ -163,23 +163,10 @@ class StreamAuth:
             credential = self.credential_for(token)
             if path in SERVER_TOKEN_ONLY and credential.token_digest is not None:
                 raise ServerTokenRequiredError("this stream accepts only the server token")
-            self.warn_query_token(path)
             return credential
         if ticket:
             return self.redeem_ticket(ticket, path)
         raise StreamRefusedError("invalid or missing token")
-
-    def warn_query_token(self, path: str) -> None:
-        """Say once per stream that ``?token=`` is deprecated. Never logs the value."""
-        if path in self._warned:
-            return
-        self._warned.add(path)
-        logger.warning(
-            "?token= on %s is deprecated and will be removed in the next release; "
-            "send the token in the Authorization header, or use a ticket from "
-            "POST /api/stream-ticket",
-            path,
-        )
 
     # ---------- open streams ----------
 

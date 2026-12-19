@@ -8,6 +8,9 @@ material was detected only after the token was minted and the panel printed.
 from __future__ import annotations
 
 import datetime as dt
+import re
+import socket
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,7 @@ import pytest
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.serve.browser_session import BrowserSessions
 
 runner = CliRunner()
 
@@ -78,6 +82,16 @@ def _self_signed(tmp_path: Path) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
+class _InlineThread:
+    """Runs the browser-opening thread at once, so the test sees its URL."""
+
+    def __init__(self, target: Any, **kwargs: Any) -> None:
+        self._target = target
+
+    def start(self) -> None:
+        self._target()
+
+
 def _serve(tmp_path: Path, *extra: str) -> Any:
     return runner.invoke(
         app,
@@ -122,8 +136,7 @@ def test_the_api_docs_link_never_carries_the_token(
 ) -> None:
     # /api/docs and /api/openapi.json are public pages (Scope.public) and the
     # Swagger UI never reads a token from its own URL, so a token there could
-    # only end up in shell scrollback and browser history. The dashboard link
-    # keeps it: the browser app reads it from the URL.
+    # only end up in shell scrollback and browser history.
     monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
     monkeypatch.setenv("COLUMNS", "200")
     result = _serve(tmp_path)
@@ -133,4 +146,127 @@ def test_the_api_docs_link_never_carries_the_token(
     assert "/api/docs" in docs_lines[0]
     assert "tok-abc" not in docs_lines[0]
     assert "token=" not in docs_lines[0]
-    assert "/dashboard?token=tok-abc" in result.output
+    assert "/dashboard?ticket=" in result.output
+
+
+def test_a_printed_link_carries_a_single_use_ticket_not_the_token(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    monkeypatch.setattr("threading.Thread", _InlineThread)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setenv("COLUMNS", "200")
+    result = runner.invoke(
+        app,
+        ["serve", "--experimental", "--topology", "--capsule-dir", str(tmp_path / "caps")],
+    )
+    assert result.exit_code == 0, result.output
+    assert "tok-abc" not in result.output
+    printed = re.findall(r"\?ticket=([A-Za-z0-9_-]+)", result.output)
+    assert len(printed) == 2, result.output  # dashboard and topology
+    assert len(opened) == 1 and "tok-abc" not in opened[0]
+    # Every link has its own ticket: using the opened one leaves the printed ones.
+    assert len({*printed, opened[0].split("?ticket=")[1]}) == 3
+
+
+def test_a_start_that_is_not_interactive_prints_no_ticket_and_no_token(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: False)
+    monkeypatch.setenv("COLUMNS", "200")
+    result = _serve(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "ticket=" not in result.output
+    assert "token=" not in result.output
+    assert "tok-abc" not in result.output
+
+
+@pytest.fixture
+def running(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[int]:
+    """A NOVAFABRIC_HOME a server has used, and a port something listens on."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".serve-token").write_text("tok-abc")
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(home))
+    monkeypatch.setenv("COLUMNS", "60")
+    monkeypatch.delenv("NOVA_TLS_CERT_PATH", raising=False)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        yield listener.getsockname()[1]
+
+
+def test_new_link_prints_a_ticket_the_running_server_accepts(
+    tmp_path: Path, running: int
+) -> None:
+    result = runner.invoke(app, ["serve", "--new-link", "--port", str(running)])
+    assert result.exit_code == 0, result.output
+    (ticket,) = re.findall(
+        rf"^Dashboard: http://127\.0\.0\.1:{running}/dashboard\?ticket=([\w-]+)$",
+        result.output,
+        re.MULTILINE,
+    )
+    assert "tok-abc" not in result.output
+    assert "Topology:" not in result.output
+    server = BrowserSessions("tok-abc", link_dir=tmp_path / "home" / "serve-links")
+    assert server.redeem_link_ticket(ticket) == "tok-abc"
+
+
+def test_new_link_with_topology_prints_one_ticket_per_page(running: int) -> None:
+    result = runner.invoke(app, ["serve", "--new-link", "--topology", "--port", str(running)])
+    assert result.exit_code == 0, result.output
+    tickets = re.findall(r"\?ticket=([\w-]+)", result.output)
+    assert len(set(tickets)) == 2, result.output
+    assert "/topology/?ticket=" in result.output
+
+
+def test_new_link_without_a_server_fails_and_leaves_nothing(tmp_path: Path, running: int) -> None:
+    with socket.socket() as unused:
+        unused.bind(("127.0.0.1", 0))
+        port = unused.getsockname()[1]
+    result = runner.invoke(app, ["serve", "--new-link", "--port", str(port)])
+    assert result.exit_code == 1, result.output
+    assert "ticket=" not in result.output
+    assert not (tmp_path / "home" / "serve-links").exists()
+
+
+def test_new_link_in_a_home_no_server_has_used_fails(
+    tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "other"))
+    result = runner.invoke(app, ["serve", "--new-link", "--port", str(running)])
+    assert result.exit_code == 1, result.output
+    assert "NOVAFABRIC_HOME" in result.output
+    assert "ticket=" not in result.output
+
+
+def test_the_start_panel_says_how_to_get_another_link(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
+    monkeypatch.setenv("COLUMNS", "200")
+    result = _serve(tmp_path)
+    assert "nova serve --new-link" in result.output, result.output
+
+
+@pytest.mark.parametrize(
+    ("value", "trusted"), [(None, ""), ("", ""), ("127.0.0.1", "127.0.0.1")]
+)
+def test_proxy_headers_are_trusted_only_when_asked(
+    tmp_path: Path,
+    served: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    value: str | None,
+    trusted: str,
+) -> None:
+    """uvicorn's default trusts 127.0.0.1: any local process could claim https."""
+    if value is None:
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    else:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+    result = _serve(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert served["run"]["forwarded_allow_ips"] == trusted
+    assert served["run"]["proxy_headers"] is bool(trusted)
