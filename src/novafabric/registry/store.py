@@ -6,7 +6,7 @@ import threading
 from pathlib import Path
 
 from novafabric._paths import registry_db_path
-from novafabric._sqlite_util import ensure_wal
+from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
 
 # Databases whose schema this process has already ensured. The DDL below is
 # all idempotent CREATE IF NOT EXISTS, but parsing + executing the script on
@@ -29,6 +29,7 @@ def get_db_path() -> Path:
 
 def get_connection(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or get_db_path()
+    refuse_database_in_sealed_capsule(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path))
     conn.row_factory = sqlite3.Row

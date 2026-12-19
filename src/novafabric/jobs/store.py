@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._paths import nova_home
-from novafabric._sqlite_util import ensure_wal
+from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
 from novafabric.jobs.models import Job, JobState
 
 
@@ -90,6 +90,7 @@ class JobStore:
 
     def __init__(self, db_path: Path | None = None) -> None:
         self._db_path = db_path or default_jobs_db_path()
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.executescript(_SCHEMA)

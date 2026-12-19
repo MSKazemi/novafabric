@@ -18,7 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from novafabric._sqlite_util import connect_sqlite
+from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +72,7 @@ class HumanReviewQueueWriter:
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from novafabric._sqlite_util import connect_sqlite
+from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS redaction_subject_idx (
@@ -69,6 +69,7 @@ class RedactionSubjectIndex:
     # ------------------------------------------------------------------
 
     def open(self) -> None:
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(self._db_path), check_same_thread=False)
         self._conn.executescript(_DDL)

@@ -20,6 +20,7 @@ from typing import Any
 import duckdb
 import pyarrow as pa
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.cost.pricing_catalog import (
     load_merged_catalog,
     recorded_cost,
@@ -142,6 +143,7 @@ class DuckDBAccumulator:
     def __init__(self, db_path: Path) -> None:
         self._path = db_path
         self._lock = threading.Lock()
+        refuse_database_in_sealed_capsule(db_path)
         self._conn: duckdb.DuckDBPyConnection = duckdb.connect(str(db_path))
         self._ensure_schema()
 

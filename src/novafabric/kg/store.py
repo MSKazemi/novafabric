@@ -19,6 +19,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+
 logger = logging.getLogger(__name__)
 
 # Prometheus metrics — optional at runtime (prometheus_client is a dev dep).
@@ -240,6 +242,7 @@ class KGStore:
             ) from exc
 
         self.db_path = Path(db_path)
+        refuse_database_in_sealed_capsule(self.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
         self._db = _kuzu.Database(str(self.db_path))

@@ -49,6 +49,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.pii._private_sqlite import prepare_private_database
@@ -281,6 +282,7 @@ class ErasureQueue:
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
         self._lock = threading.Lock()
+        refuse_database_in_sealed_capsule(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         prepare_private_database(db_path)  # 0600 before SQLite writes a byte
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)

@@ -9,6 +9,8 @@ from urllib.parse import quote
 
 from pydantic import ValidationError
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+
 from .worm import IntegrityResult, WormEntry, WormReceipt
 
 #: Seconds a read waits for another connection's lock before reporting the
@@ -117,6 +119,7 @@ class LocalWormAdapter:
     """
 
     def __init__(self, db_path: Path) -> None:
+        refuse_database_in_sealed_capsule(db_path)
         self._db = db_path
         self._db.parent.mkdir(parents=True, exist_ok=True)
         with self._conn() as conn:

@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from novafabric._sqlite_util import ensure_wal
+from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
 
 
 @dataclass(frozen=True)
@@ -126,6 +126,7 @@ class SqliteLeaseStore(WriterLeaseStore):
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = db_path
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.executescript(_SQLITE_SCHEMA)

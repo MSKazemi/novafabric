@@ -46,6 +46,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.pii._private_sqlite import prepare_private_database
 
 logger = logging.getLogger(__name__)
@@ -264,6 +265,7 @@ class DEKStore:
         """Open (or create) the DEK store at *db_path*."""
         self._db_path = db_path
         self._lock = threading.Lock()
+        refuse_database_in_sealed_capsule(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         prepare_private_database(db_path)  # 0600 before the first key is written
         self._conn = sqlite3.connect(
