@@ -52,7 +52,7 @@ describe('a trace comparison that found nothing', () => {
     expect(container.textContent).not.toMatch(/identical|no differences/i);
   });
 
-  it('has no such note when it found a difference', () => {
+  it('has no "limited comparison" note when it found a difference', () => {
     graph([root], [root, tool]);
     expect(screen.getByText('+1 added')).toBeTruthy();
     expect(screen.queryByText(LIMITED)).toBeNull();
@@ -74,6 +74,37 @@ describe('a trace comparison that found nothing', () => {
     graph([], [], { unreadLines: 1 });
     expect(screen.getByText(/1 trace line could not be read and was not compared/)).toBeTruthy();
     expect(screen.queryByText(/No trace data available/)).toBeNull();
+  });
+});
+
+/** Wherever the view shows a result, it says that only these three things were compared. */
+const SCOPE = /only span names, nesting and duration/;
+
+describe('the scope of the trace comparison is always stated', () => {
+  it.each([
+    ['a span added', [root], [root, tool]],
+    ['a span removed', [root, tool], [root]],
+    ['a span retimed', [root], [{ ...root, duration_ms: 250 }]],
+  ])('says so beside a result with %s', (_name, a, b) => {
+    graph(a, b);
+    expect(screen.getAllByText(SCOPE)).toHaveLength(1);
+    expect(screen.getByText(/not what the spans contain/)).toBeTruthy();
+  });
+
+  it('says it once, not twice, when it found nothing', () => {
+    graph([root], [root]);
+    expect(screen.getAllByText(SCOPE)).toHaveLength(1);
+  });
+
+  it('says it once when the runs differ, in the note that points to the comparison', () => {
+    graph([root], [root, tool], { runDiffers: true });
+    expect(screen.getAllByText(SCOPE)).toHaveLength(1);
+    expect(screen.getByText(/The runs differ: see the comparison above/)).toBeTruthy();
+  });
+
+  it('says it beside unreadable trace lines', () => {
+    graph([root], [root, tool], { unreadLines: 1 });
+    expect(screen.getAllByText(SCOPE)).toHaveLength(1);
   });
 });
 
