@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_containing
+
 from ._models import AuditEntry, AuditEventType
 
 try:
@@ -35,6 +37,27 @@ _PATH_LOCKS_GUARD = threading.Lock()
 
 class AuditLogLockError(OSError):
     """The audit log kept being replaced while ``append`` tried to lock it."""
+
+
+class AuditLogSealedError(SealedCapsuleError, OSError):
+    """The log is inside a sealed capsule; nothing was written.
+
+    An ``OSError`` too, so callers treat it as any audit write that failed.
+    """
+
+
+def refuse_sealed_log(path: Path) -> None:
+    """Call before creating or appending to an audit log.
+
+    Raises:
+        AuditLogSealedError: *path* is inside a sealed capsule.
+    """
+    capsule = sealed_capsule_containing(path)
+    if capsule is not None:
+        raise AuditLogSealedError(
+            f"the audit log {path} is inside the sealed capsule {capsule}; writing it "
+            "would break the seal. Nothing was written. Use a path outside every capsule."
+        )
 
 
 def _path_lock(path: Path) -> threading.Lock:
@@ -169,7 +192,8 @@ class AuditLog:
 
     def __init__(self, path: Path) -> None:
         self._path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
+        if sealed_capsule_containing(path) is None:  # reading one there stays possible
+            path.parent.mkdir(parents=True, exist_ok=True)
         # The hash this instance last wrote. Informational only: ``append`` always
         # re-reads the tail under the lock, because another instance, thread or
         # process may have appended since.
@@ -232,6 +256,7 @@ class AuditLog:
         # Read-last-hash, write and fsync are one critical section across threads
         # and processes; without it two writers chain onto the same predecessor and
         # fork the chain (review r8: 12 prev_hash mismatches in 40 bypasses).
+        refuse_sealed_log(self._path)
         with self._locked_for_append() as fd:
             size = os.fstat(fd).st_size
             # A torn last line (crash mid-write) is terminated, never merged into.

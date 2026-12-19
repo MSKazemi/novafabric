@@ -19,6 +19,7 @@ from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member
 from novafabric._paths import default_replays_dir
 from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.capture._tool_codec import MUTATION_CLASSES
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.process_invocation import ADAPTER_RUNS_ENV
@@ -105,6 +106,12 @@ _MOCK_HOOK_LOADER = textwrap.dedent(f"""\
         except Exception as _e:
             print(f"[novafabric] mock dispatcher install failed: {{_e}}", file=_sys.stderr)
             _events = _os.environ.get("NOVAFABRIC_REPLAY_EVENTS_PATH", "")
+            _parts = _os.path.realpath(_events).split(_os.sep) if _events else []
+            if any(_os.path.lexists(_os.sep.join(_parts[:_n] + [".seal"]))
+                   for _n in range(2, len(_parts) + 1)):
+                print("[novafabric] replay event log is in a sealed capsule; not written",
+                      file=_sys.stderr)
+                _events = ""
             if _events:
                 try:
                     with open(_events, "a", encoding="utf-8") as _fh:
@@ -1280,6 +1287,16 @@ class ReplayEngine:
         """
         writable = list(writable or [])
         temp_parent = writable[-1] if sandbox is not None and writable else None
+        temp_root = temp_parent or Path(tempfile.gettempdir())
+        capsule = sealed_capsule_containing(temp_root)
+        if capsule is not None:  # the queues and the event log would be written there
+            return 1, {
+                "type": "ReplayLaunchError",
+                "message": (
+                    f"the replay's temporary directory {temp_root} is inside the sealed "
+                    f"capsule {capsule}; the command was not run"
+                ),
+            }, [], None
         if temp_parent is not None:
             temp_parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="nf_replay_", dir=temp_parent) as tmp:

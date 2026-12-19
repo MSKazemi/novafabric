@@ -12,6 +12,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.tree import Tree
 
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.lineage._importer import (
     ImportResult,
@@ -523,6 +524,12 @@ def emit_openlineage_cmd(
         url_env = os.environ.get("OPENLINEAGE_URL", "")
         file_env = os.environ.get("OPENLINEAGE_FILE", "")
         target = url_env or file_env or "-"
+        if target == file_env and file_env and sealed_capsule_containing(Path(file_env)):
+            typer.echo(
+                f"✗ OPENLINEAGE_FILE {file_env} is in a sealed capsule; nothing was written.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
 
     from novafabric.lineage._ol_transport import emit_to
     from novafabric.lineage._openlineage import build_events_from_capsule
