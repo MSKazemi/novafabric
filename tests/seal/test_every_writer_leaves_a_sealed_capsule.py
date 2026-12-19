@@ -11,9 +11,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.cli.main import app
 from novafabric.compliance.export.aibom import AIBOMExporter
 from novafabric.proxy.api_proxy import ApiProxy
 from novafabric.storage._migration import run_migration
@@ -149,3 +151,21 @@ def test_a_command_does_not_add_its_files_to_a_sealed_capsule(
         capsule,
         [a.format(dir=capsule / "added", source=source) for a in DIRECTORIES[name]],
     )
+
+
+@pytest.mark.usefixtures("sealing")
+@pytest.mark.parametrize("uri", ["file://{dir}", "FILE://{dir}", "file:{dir}"])
+def test_a_blob_export_to_a_file_uri_writes_nothing_into_a_sealed_capsule(
+    uri: str, tmp_path: Path
+) -> None:
+    """The option check reads no URI; the destination refuses before its first write."""
+    source = _capture(tmp_path)
+    capsule = _capture(tmp_path)
+    before = _state(capsule)
+    dest = uri.format(dir=capsule / "exports")
+
+    result = CliRunner().invoke(app, ["export-blob", "-c", str(source), "--dest", dest])
+
+    assert result.exit_code != 0, result.output
+    assert "Nothing was written" in f"{result.output}{result.exception}"
+    assert _state(capsule) == before and _verify(capsule) == 0
