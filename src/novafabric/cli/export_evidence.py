@@ -156,6 +156,17 @@ def _publish_bundle(tmp_path: Path, bundle_path: Path) -> None:
     fsync_dir(bundle_path.parent)
 
 
+def _write_entry(zf_out: zipfile.ZipFile, item: zipfile.ZipInfo, data: bytes) -> None:
+    """Write *data* as *item*, without the ZIP64 field and version of its old place.
+
+    ``writestr`` adds its own where the new archive needs them; a copied field would be
+    a second statement, which verification refuses.
+    """
+    item.extra = b""
+    item.extract_version = item.create_version = zipfile.DEFAULT_VERSION
+    zf_out.writestr(item, data)
+
+
 def _rewrite_zip_entry(bundle_path: Path, entry_name: str, new_data: bytes) -> None:
     """Replace a single file entry in a ZIP archive (atomic via temp file)."""
     tmp_path = bundle_path.with_suffix(".tmp.zip")
@@ -166,9 +177,9 @@ def _rewrite_zip_entry(bundle_path: Path, entry_name: str, new_data: bytes) -> N
         ):
             for item in zf_in.infolist():
                 if item.filename == entry_name:
-                    zf_out.writestr(item, new_data)
+                    _write_entry(zf_out, item, new_data)
                 else:
-                    zf_out.writestr(item, zf_in.read(item.filename))
+                    _write_entry(zf_out, item, zf_in.read(item.filename))
         _publish_bundle(tmp_path, bundle_path)
     except Exception:
         tmp_path.unlink(missing_ok=True)
@@ -271,11 +282,11 @@ def _add_timestamp_to_bundle(
         ):
             for item in zf_in.infolist():
                 if item.filename == "manifest.json":
-                    zf_out.writestr(item, new_manifest_bytes)
+                    _write_entry(zf_out, item, new_manifest_bytes)
                 elif item.filename == "README.md":
-                    zf_out.writestr(item, new_readme_bytes)
+                    _write_entry(zf_out, item, new_readme_bytes)
                 else:
-                    zf_out.writestr(item, zf_in.read(item.filename))
+                    _write_entry(zf_out, item, zf_in.read(item.filename))
             # Add the TSR as a new entry
             zf_out.writestr("manifest.dsse.tsr", tsr_der)
         _publish_bundle(tmp_path, bundle_path)

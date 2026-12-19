@@ -4,7 +4,8 @@ ZIP states most member facts twice (the header in front of the data and the cent
 directory) and lets an archive carry bytes a given reader skips. A bundle may do neither:
 every byte belongs to the header or data of a listed member, to the central directory or
 to the end record, and the two statements about a member agree. This is what the
-NovaFabric builders write; the browser verifier applies the same rules.
+NovaFabric builders write; the browser verifier applies the same rules, except that it
+reports a member with ZIP64 fields as not verified.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ _LOCATOR: Final = struct.Struct("<4sIQI")
 # what each field of the end record states when the ZIP64 record holds the value
 _DEFERRED: Final = (0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
 _CHUNK: Final = 64 * 1024
+_IN_ZIP64: Final = 0xFFFFFFFF  # a 32-bit field whose value is in the ZIP64 extra field
 
 
 def layout_problems(zf: zipfile.ZipFile) -> list[str]:
@@ -48,7 +50,7 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
     directory = int(zf.start_dir)
     if position != directory:
         found.append(OUTSIDE)
-    _check_directory(handle, infos, directory, found)
+    _check_directory(handle, zf.infolist(), directory, found)
     return list(dict.fromkeys(found))
 
 
@@ -57,6 +59,42 @@ def _dos_stamp(info: zipfile.ZipInfo) -> int:
     year, month, day, hour, minute, second = info.date_time
     date = (year - 1980) << 9 | month << 5 | day
     return date << 16 | hour << 11 | minute << 5 | second // 2
+
+
+def _past_limit(value: int) -> bool:
+    return value > zipfile.ZIP64_LIMIT
+
+
+def _zip64_field(*values: int) -> bytes:
+    """The ZIP64 extra field holding *values*; empty when there are none."""
+    if not values:
+        return b""
+    return struct.pack(f"<HH{len(values)}Q", 1, 8 * len(values), *values)
+
+
+def _header_zip64(info: zipfile.ZipInfo) -> bytes:
+    """The extra field ``zipfile`` writes in front of the data of this member."""
+    # ``ZipFile.open(..., "w")`` decides before compressing, with this margin
+    if info.file_size * 1.05 <= zipfile.ZIP64_LIMIT:
+        return b""
+    return _zip64_field(info.file_size, info.compress_size)
+
+
+def _directory_zip64(info: zipfile.ZipInfo) -> tuple[bytes, tuple[int, int, int]]:
+    """What ``zipfile`` writes in the directory for this member.
+
+    The extra field, then the compressed size, size and header offset fields.
+    """
+    sizes = info.compress_size, info.file_size
+    values: list[int] = []
+    if _past_limit(max(sizes)):
+        values += [info.file_size, info.compress_size]
+        sizes = _IN_ZIP64, _IN_ZIP64
+    offset = info.header_offset
+    if _past_limit(offset):
+        values.append(offset)
+        offset = _IN_ZIP64
+    return _zip64_field(*values), (*sizes, offset)
 
 
 def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> int:
@@ -68,17 +106,26 @@ def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> i
         return info.header_offset
     _, version, flags, method, stamp, crc, csize, size, name_len, extra_len = _LOCAL.unpack(head)
     name = handle.read(name_len)
+    extra = handle.read(extra_len)
     encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
+    listed_version = info.extract_version | info.reserved << 8
+    sizes = info.compress_size, info.file_size
+    if extra or info.extra:  # only the ZIP64 fields ``zipfile`` itself writes
+        if (extra, info.extra) != (_header_zip64(info), _directory_zip64(info)[0]):
+            found.append(OUTSIDE)
+        elif listed_version != zipfile.ZIP64_VERSION:
+            found.append(DISAGREE)
+        elif extra:
+            sizes = _IN_ZIP64, _IN_ZIP64
+        else:  # only the directory needs ZIP64, so the header was not raised to its version
+            listed_version = zipfile.DEFAULT_VERSION
     stated = (version, flags, method, stamp, crc, csize, size, name)
     listed = (
-        info.extract_version | info.reserved << 8, info.flag_bits, info.compress_type,
-        _dos_stamp(info), info.CRC, info.compress_size, info.file_size,
-        info.orig_filename.encode(encoding, "replace"),
+        listed_version, info.flag_bits, info.compress_type, _dos_stamp(info), info.CRC,
+        *sizes, info.orig_filename.encode(encoding, "replace"),
     )
     if stated != listed:
         found.append(DISAGREE)
-    if extra_len or info.extra:
-        found.append(OUTSIDE)
     if info.comment:
         found.append(COMMENT)
     start = info.header_offset + _LOCAL.size + name_len + extra_len
@@ -148,11 +195,15 @@ def _check_directory(
         found.append(OUTSIDE)
         return
     position = directory
-    for _ in infos:
+    for info in infos:  # in directory order
         handle.seek(position)
         record = handle.read(_CENTRAL_SIZE)
         if len(record) < _CENTRAL_SIZE or record[:4] != b"PK\x01\x02":
             break
+        if info.extra:
+            fields = struct.unpack("<II", record[20:28]) + struct.unpack("<I", record[42:46])
+            if fields != _directory_zip64(info)[1]:
+                found.append(DISAGREE)
         position += _CENTRAL_SIZE + sum(struct.unpack("<HHH", record[28:34]))
     if position != end:
         found.append(OUTSIDE)

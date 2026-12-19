@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import random
 import struct
 import zipfile
 from pathlib import Path
@@ -28,6 +29,7 @@ from _bundle_layout import (
 )
 from typer.testing import CliRunner
 
+from novafabric.cli.export_evidence import _rewrite_zip_entry
 from novafabric.cli.main import app
 from novafabric.evidence.bundle import EvidenceBundleBuilder
 from novafabric.evidence.bundle_verify import verify_bundle_archive
@@ -40,11 +42,13 @@ def bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return _build(tmp_path_factory.mktemp("one-reading"))
 
 
-def _build(root: Path) -> Path:
+def _build(root: Path, outputs: dict[str, bytes] | None = None) -> Path:
     capsule = root / "run-one"
     (capsule / "outputs").mkdir(parents=True)
     (capsule / "outputs" / "stdout.txt").write_text("hello\n" * 20)
     (capsule / "env.lock").write_text("python=3.13\n")
+    for name, body in (outputs or {}).items():
+        (capsule / "outputs" / name).write_bytes(body)
     (capsule / "capsule.yaml").write_text(
         yaml.safe_dump({"run_id": "run-one", "status": "success", "command": ["true"]})
     )
@@ -210,5 +214,145 @@ def test_a_wrong_zip64_locator_offset_is_never_verified(bundle: Path, shift: int
         problems = _problems(bytes(data))
     except zipfile.BadZipFile:
         return  # the standard library would not open it
+
+    assert [p for p in problems if p.startswith(_OUTSIDE)], problems
+
+
+# Past zipfile.ZIP64_LIMIT the standard library writes ZIP64 extra fields. The limit is
+# lowered here so that small files cross it.
+def _blobs(size: int, *names: str) -> dict[str, bytes]:
+    return {name: random.Random(name).randbytes(size) for name in names}
+
+
+# name -> (limit, incompressible outputs, has ZIP64 in a header, has ZIP64 in the directory)
+_PAST_THE_LIMIT = {
+    "large-members": (20_000, _blobs(40_000, "a.bin", "b.bin"), True, True),
+    "size-near-the-limit": (4_190_000, _blobs(4_000_000, "a.bin"), True, False),
+    "members-past-the-limit": (50_000, _blobs(40_000, "a.bin", "b.bin"), False, True),
+}
+
+
+@pytest.mark.parametrize("case", list(_PAST_THE_LIMIT))
+def test_a_bundle_our_exporter_writes_past_the_zip64_limit_verifies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    limit, blobs, in_header, in_directory = _PAST_THE_LIMIT[case]
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", limit)
+    built = _build(tmp_path, blobs)
+
+    with zipfile.ZipFile(built) as zf:
+        outcome = verify_bundle_archive(zf)
+        readme = zf.read("README.md")
+        data = built.read_bytes()
+        assert any(data[i.header_offset + 28] for i in zf.infolist()) is in_header
+        assert any(i.extra for i in zf.infolist()) is in_directory
+    assert outcome.container_problems == [] and outcome.ok, outcome.problems()
+
+    _rewrite_zip_entry(built, "README.md", readme)  # as `export-evidence` does to timestamp
+
+    assert _problems(built.read_bytes()) == []
+
+
+def _archive(extra: bytes = b"") -> bytes:
+    """An archive as our builders write one; call with the limit lowered to 1000."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, size in (("large", 3000), ("near", 980), ("far", 10)):
+            info = zipfile.ZipInfo(name, date_time=(2026, 1, 2, 3, 4, 6))
+            info.compress_type, info.extra = zipfile.ZIP_DEFLATED, extra
+            zf.writestr(info, random.Random(name).randbytes(size))
+    return buffer.getvalue()
+
+
+def _layout(data: bytes) -> list[str]:
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        return layout_problems(zf)
+
+
+def _header(data: bytes, name: str) -> int:
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        return zf.getinfo(name).header_offset
+
+
+def _record(data: bytes, name: str) -> int:
+    """Offset of the directory record of *name*."""
+    return data.rindex(name.encode()) - 46
+
+
+def _added(data: bytes, at: int, delta: int) -> bytes:
+    return data[:at] + bytes([(data[at] + delta) % 256]) + data[at + 1 :]
+
+
+def _put(data: bytes, at: int, value: bytes) -> bytes:
+    return data[:at] + value + data[at + len(value) :]
+
+
+# name -> one changed byte or field in the ZIP64 statements of `_archive()`
+_TAMPERED = {
+    "header-size-value": lambda d: _added(d, _header(d, "large") + 30 + 5 + 4, 1),
+    "header-compressed-value": lambda d: _added(d, _header(d, "large") + 30 + 5 + 12, 1),
+    "header-field-id": lambda d: _added(d, _header(d, "large") + 30 + 5, 1),
+    "header-field-length": lambda d: _added(d, _header(d, "large") + 30 + 5 + 2, -8),
+    "header-size-not-deferred": lambda d: _put(
+        d, _header(d, "large") + 22, struct.pack("<I", 3000)
+    ),
+    "header-version": lambda d: _put(d, _header(d, "far") + 4, struct.pack("<H", 45)),
+    "directory-field-id": lambda d: _added(d, _record(d, "large") + 46 + 5, 1),
+    "directory-size-not-deferred": lambda d: _put(
+        d, _record(d, "large") + 24, struct.pack("<I", 3000)
+    ),
+    "directory-offset-not-deferred": lambda d: _put(
+        d, _record(d, "far") + 42, struct.pack("<I", _header(d, "far"))
+    ),
+    "directory-version": lambda d: _put(d, _record(d, "far") + 6, struct.pack("<H", 20)),
+}
+
+
+def test_the_zip64_fields_of_the_standard_library_are_one_reading(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1000)
+
+    assert _layout(_archive()) == []
+
+
+@pytest.mark.parametrize("name", list(_TAMPERED))
+def test_a_changed_zip64_statement_is_refused(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1000)
+    data = _archive()
+    changed = _TAMPERED[name](data)
+    assert changed != data
+
+    try:
+        problems = _layout(changed)
+    except zipfile.BadZipFile:
+        return  # the standard library would not open it
+
+    assert problems
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [struct.pack("<HH", 0xCAFE, 0), struct.pack("<HHQ", 1, 8, 7)],
+    ids=["another-field", "second-zip64-field"],
+)
+def test_a_field_besides_the_zip64_one_is_refused(
+    monkeypatch: pytest.MonkeyPatch, extra: bytes
+) -> None:
+    monkeypatch.setattr(zipfile, "ZIP64_LIMIT", 1000)
+
+    problems = _layout(_archive(extra))
+
+    assert [p for p in problems if p.startswith(_OUTSIDE)], problems
+
+
+def test_zip64_fields_that_no_value_needs_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as lowered:
+        lowered.setattr(zipfile, "ZIP64_LIMIT", 1000)
+        data = _archive()
+
+    problems = _layout(data)
 
     assert [p for p in problems if p.startswith(_OUTSIDE)], problems
