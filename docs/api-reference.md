@@ -526,6 +526,22 @@ field is absent otherwise); they refuse nothing. `GET /api/runs/{run_id}/tree` f
 edges read from such a capsule. The last two also carry `seal_status` and `seal_reason` for the
 run asked about. `POST /api/lineage/import` still imports, and lists those capsules in
 `seal_invalid_runs`.
+`GET /api/runs/{run_id}/tree` takes the status of a sealed run from the signed manifest, not from
+`capsule.json`.
+
+The reports and the analytics summary refuse nothing either. Each field below is present only when
+it applies:
+
+| Route | With an invalid seal |
+|---|---|
+| `GET /api/reports/run-history` | `seal_invalid: true` on the run's row; `seal_invalid_count` counts the rows of that page. The CSV always has a `seal_invalid` column |
+| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true`, `false`, or empty for a run that was not found) and `seal_invalid_count` |
+| `GET /api/reports/executive-summary` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column |
+| `GET /api/analytics/summary` | the runs stay in the totals; `seal_invalid_count` |
+
+The last two verify at most the newest 1,000 sealed runs in the window. When there are more,
+`seal_unchecked_count` (column `seal_unchecked_runs`) says how many were not checked, so a missing
+`seal_invalid_count` then does not mean that every seal verifies.
 
 ## Health & meta  (10)
 

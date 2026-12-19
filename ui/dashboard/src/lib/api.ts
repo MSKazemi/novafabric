@@ -64,6 +64,10 @@ export interface AnalyticsSummary {
   since: string | null;
   until: string | null;
   aggregate?: AggregateVerdict;
+  /** Runs in the totals whose seal does not verify; absent when there is none. */
+  seal_invalid_count?: number;
+  /** Sealed runs in the totals that were not checked; absent when there is none. */
+  seal_unchecked_count?: number;
 }
 
 // P4 dashboard query panel — POST /api/query (ADR-0129 read surface).

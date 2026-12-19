@@ -27,11 +27,17 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_manifest import (
+    SEALED_ENVELOPE,
+    CapsuleManifestError,
+    read_capsule_manifest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +136,19 @@ class CapsuleTreeAssembler:
                 self._dirs[run_id] = entry
         return manifests
 
+    def _status(self, manifest: dict[str, Any]) -> str:
+        """The run's status: the signed manifest's when sealed, else capsule.json's."""
+        directory = self._dirs.get(manifest["run_id"])
+        if directory is not None and os.path.lexists(directory / SEALED_ENVELOPE):
+            try:
+                sealed = read_capsule_manifest(directory, operation="capsule tree assembly")
+            except CapsuleManifestError:
+                # A sealed capsule never falls back to a file beside its seal.
+                return "unknown"
+            if sealed is not None:
+                return str(sealed.data.get("status", "unknown"))
+        return str(manifest.get("status", "unknown"))
+
     def get_children(self, parent_run_id: str) -> list[dict[str, Any]]:
         """Return all capsule manifests whose parent_run_id matches (FR-13)."""
         all_manifests = self._scan_capsules()
@@ -191,7 +210,7 @@ class CapsuleTreeAssembler:
                 global_run_id=m.get("global_run_id", rid),
                 parent_run_id=m.get("parent_run_id"),
                 capsule_role=m.get("capsule_role", "STANDALONE"),
-                status=m.get("status", "unknown"),
+                status=self._status(m),
                 capsule_dir=self._dirs.get(rid, self._spool / rid),
                 is_synthetic=bool(m.get("is_synthetic", False)),
             )
@@ -212,7 +231,7 @@ class CapsuleTreeAssembler:
                         global_run_id=child_m.get("global_run_id", child_m["run_id"]),
                         parent_run_id=_ORPHAN_LABEL,
                         capsule_role=child_m.get("capsule_role", "CHILD"),
-                        status=child_m.get("status", "unknown"),
+                        status=self._status(child_m),
                         capsule_dir=self._dirs[child_m["run_id"]],
                     )
                 )

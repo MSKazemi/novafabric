@@ -179,7 +179,7 @@ from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
-from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
+from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealCounts, SealListing
 from novafabric.serve.shown_paths import (
     full_paths,
     shown_fields,
@@ -4258,7 +4258,9 @@ def create_app(
     # ---------- analytics summary (dashboard analytics slice) ----------
     # New route group per the ADR-0183 freeze: lands as a router, not inline.
     app.include_router(
-        build_analytics_router(verify_token, db_path=db_path, capsule_dir=capsule_dir)
+        build_analytics_router(
+            verify_token, db_path=db_path, capsule_dir=capsule_dir, seal_listing=_seal_listing
+        )
     )
 
     # ---------- recent operational alerts (ADR-0192 D6 read surface) ----------
@@ -12418,7 +12420,8 @@ def create_app(
             # (ADR-0199 rule 1).
             return StreamingResponse(
                 _reports.iter_run_history_csv(
-                    capsule_dir, from_ts, to_ts, status, agent, db_path=db_path
+                    capsule_dir, from_ts, to_ts, status, agent,
+                    db_path=db_path, seals=_seal_listing,
                 ),
                 media_type="text/csv",
                 headers={
@@ -12426,7 +12429,8 @@ def create_app(
                 },
             )
         after = _decode_cursor(cursor) if cursor else None
-        cols, rows, next_after, total = _reports.report_run_history_page(
+        cols, rows, next_after, total = await asyncio.to_thread(
+            _reports.report_run_history_page,
             capsule_dir,
             from_ts,
             to_ts,
@@ -12435,8 +12439,11 @@ def create_app(
             db_path=db_path,
             limit=limit,
             after=after,
+            seals=_seal_listing,
         )
+        invalid = sum(1 for row in rows if row.get(SEAL_INVALID_FIELD))
         return {
+            **SealCounts(invalid=invalid).fields(),  # of the rows on this page
             "columns": cols,
             "rows": rows,
             "count": len(rows),
@@ -12542,13 +12549,23 @@ def create_app(
         to_ts: str | None = Query(default=None, alias="to"),
         format: str = Query(default="json"),
     ) -> Any:
-        return _aggregate_report(
+        answer = await asyncio.to_thread(
+            _aggregate_report,
             lambda: _reports.report_executive_summary(
-                capsule_dir, from_ts, to_ts, db_path=db_path
+                capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
             ),
             format,
             "executive-summary.csv",
         )
+        if isinstance(answer, dict) and answer["rows"]:
+            row = answer["rows"][0]
+            answer.update(
+                SealCounts(
+                    invalid=row.get("seal_invalid_runs", 0),
+                    unchecked=row.get("seal_unchecked_runs", 0),
+                ).fields()
+            )
+        return answer
 
     @app.get("/api/reports/evidence-inventory", dependencies=[Depends(verify_token)])
     async def report_evidence_inventory(
@@ -12603,10 +12620,24 @@ def create_app(
         run_b: str = Query(),
         format: str = Query(default="json"),
     ) -> Any:
-        cols, rows = _reports.report_capsule_compare(capsule_dir, run_a, run_b)
+        cols, rows = await asyncio.to_thread(
+            _reports.report_capsule_compare, capsule_dir, run_a, run_b, seals=_seal_listing
+        )
         if format == "csv":
             return _csv_response(cols, rows, "capsule-compare.csv")
-        return {"columns": cols, "rows": rows, "count": len(rows)}
+        invalid = sum(
+            1
+            for row in rows
+            if row["field"] == SEAL_INVALID_FIELD
+            for side in ("value_a", "value_b")
+            if row[side] is True
+        )
+        return {
+            "columns": cols,
+            "rows": rows,
+            "count": len(rows),
+            **SealCounts(invalid=invalid).fields(),
+        }
 
     @app.get("/api/reports/release-comparison", dependencies=[Depends(verify_token)])
     async def report_release_comparison(
