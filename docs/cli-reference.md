@@ -13954,7 +13954,8 @@ When it covers only `attestations.jsonl`, `nova ledger anchor`, which appends no
 works. A capsule sealed by `nova capture` has no ledger in its seal and can be anchored
 afterwards, more than once. The seal does not cover that ledger: `nova ledger anchor` says so in
 one warning on stderr, and `nova verify --strict` then fails on the capsule (`nova verify`
-without `--strict` still passes).
+without `--strict` still passes). `attest-replay --anchor` is the same for `attestations.jsonl`
+and `.ledger/`: one warning on stderr, and `nova verify --strict` then fails on the capsule.
 
 ### nova ledger verify
 
