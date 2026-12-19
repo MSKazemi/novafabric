@@ -35,6 +35,7 @@ design and asserted by test.
   (`() => Promise<string>`) so your app owns refresh against its IdP
 - Typed `NovaFabricApiError` mapped from the standard error envelope
   (`{"error": {"code", "message", "details?"}}`)
+- Retry of a request the server turned away before running it (see *Retries*)
 - RFC 9745 `Deprecation` / RFC 8594 `Sunset` header surfacing (ADR-0188):
   exposed on every result's `meta` and warned via `console.warn` once per
   process per endpoint
@@ -53,6 +54,23 @@ design and asserted by test.
 
 The `/v0` surface the client covers is capsules, assets, scores, and evidence
 bundles; further server surfaces are added as they stabilize.
+
+## Retries
+
+One answer is retried: a `503` with the header `X-Nova-Admission: busy`, which
+`nova server` sets when it had no room for the request body and no handler saw
+the request, so a `submitScore` or `exportEvidence` is safe to send again.
+
+- At most 3 tries; `busyMaxAttempts` lowers that, and `1` switches it off.
+- The wait is the `Retry-After` time (capped 30 s) plus jitter; without a usable
+  value, a jittered backoff of up to 0.5 s, then up to 1 s.
+- After the last try the client throws `ServerBusyError`, a
+  `NovaFabricApiError` with `attempts` and `retryAfter` (seconds).
+
+Nothing else is retried: not an unmarked `503`, not a network failure, and not a
+`429`. A browser calling a server on another origin sees the header only if that
+origin's CORS setup lists `X-Nova-Admission` and `Retry-After` in
+`Access-Control-Expose-Headers`; without it there is no retry.
 
 ## Module formats
 

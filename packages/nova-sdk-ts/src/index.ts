@@ -5,6 +5,7 @@
 export {
   NovaFabricClient,
   NovaFabricApiError,
+  ServerBusyError,
   resetDeprecationWarnings,
 } from "./client.js";
 export type {
