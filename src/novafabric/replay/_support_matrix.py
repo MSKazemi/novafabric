@@ -272,8 +272,10 @@ ROWS: tuple[SurfaceRow, ...] = (
             "by default without those blocks, with a warning that the reply is incomplete. "
             "A stored block is served only while it is what was delivered: one that redaction or "
             "masking rewrote, or that a redaction rule matches, is left out with a warning "
-            "that says why. Long signatures and `redacted_thinking` data often match a "
-            "rule by chance, and such a block is left out. A block between two text blocks "
+            "that says why. The `signature` of a `thinking` block is not read by the rules "
+            "for keys without a prefix, which its random text matches by chance; "
+            "`redacted_thinking` data often matches one, and such a block is left out. "
+            "A block between two text blocks "
             "is served after the joined text; text citations are not kept"
         ),
         streaming="served",

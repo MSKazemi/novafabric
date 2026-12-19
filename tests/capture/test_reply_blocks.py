@@ -232,8 +232,8 @@ def test_a_block_changed_after_capture_is_withheld(
 def test_a_signature_redaction_rewrites_is_withheld_not_served_corrupted(
     writer: CapsuleWriter, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    # Forty alphanumerics between base64 punctuation read as a key to a shape-only rule.
-    signature = "Eq+" + "aB3d" * 10 + "/Qk=="
+    # A key with a known form: rules that match those still read a thinking signature.
+    signature = "Eq+" + SECRET + "/Qk=="
     capture(writer, {**THINKING, "signature": signature}, TEXT)
     scan(writer)
     record = record_of(writer)

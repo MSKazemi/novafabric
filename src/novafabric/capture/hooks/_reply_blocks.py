@@ -74,8 +74,13 @@ def _as_json(block: Any) -> dict[str, Any] | None:
 
 def _rule_matches(block: dict[str, Any]) -> bool:
     """True when the capsule's secret rules would rewrite any of *block*."""
-    from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
+    from novafabric.capture.secrets import (
+        exempt_signature,
+        redact_json_strings,
+        redact_secrets_in_text,
+    )
 
+    block = exempt_signature(block)
     line = _canonical(block)
     return redact_json_strings(block) != block or redact_secrets_in_text(line) != line
 
