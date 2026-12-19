@@ -18,6 +18,7 @@
  *   timestamp token, so no time to anchor).
  * - Nothing here claims factual correctness, compliance or certification: a
  *   check states what the cryptography established about these files.
+ * - Every row also says how it was checked and what it does not show.
  */
 import type { CapsuleVerifyResult } from '../../../lib/api';
 
@@ -38,6 +39,10 @@ export interface TrustCheck {
   reason: string;
   /** What the check looked at: capsule files, fields, anchors. */
   evidence: string[];
+  /** How the verifier established it. */
+  method: string;
+  /** What this check, even passed, does not show. */
+  limitation: string;
   /**
    * The exact `nova verify …` command an auditor runs offline to re-check this
    * check, or `null` when the CLI has no equivalent (`noCommandReason` says so:
@@ -46,6 +51,8 @@ export interface TrustCheck {
   command: string | null;
   /** Set only when `command` is `null`: why there is no command, in words. */
   noCommandReason?: string;
+  /** Set when the row is open only because the seal does not cover a file, or does not say. */
+  coverageGap?: boolean;
   /** The keys of that command's `--json` output that report this check. */
   jsonFields: readonly string[];
 }
@@ -101,9 +108,74 @@ export const VERIFY_JSON_FIELDS: Record<string, readonly string[]> = {
   'signer-identity': ['identity_trust', 'signer_subject', 'ca_chain_checked', 'ca_chain_ok'],
   'capture-integrity': ['capture_tampered'],
   'special-entries': ['special_entries'],
+  'redaction': ['not_covered_by_seal', 'binding_errors'],
+  'recorded-inputs': ['not_covered_by_seal', 'binding_errors'],
 };
 
-type Check = Omit<TrustCheck, 'command' | 'jsonFields'>;
+type Check = Omit<TrustCheck, 'command' | 'jsonFields' | 'method' | 'limitation'>;
+
+/** Completeness is re-checked by `nova validate`, not by a `nova verify --json` key. */
+const COMPLETENESS_ID = 'capture-completeness';
+
+/** How each check is made and what it does not show: fixed text, never a server value. */
+const ABOUT: Record<string, Pick<TrustCheck, 'method' | 'limitation'>> = {
+  'signature': {
+    method: 'ECDSA P-256 verification of the DSSE envelope with the key of the certificate it carries.',
+    limitation: 'Who holds the key (see Signer identity), or that the recorded content is true.',
+  },
+  'timestamp-token': {
+    method: 'Parsing the RFC 3161 token and checking that it covers this envelope.',
+    limitation: 'That the issuer is a trustworthy time authority (see Trusted time).',
+  },
+  'timestamp-trust': {
+    method: 'Building the TSA certificate chain to the anchors the verifier was given.',
+    limitation: 'When the run happened: a trusted time only says the seal existed by then.',
+  },
+  'log-inclusion': {
+    method: 'Recomputing the Merkle inclusion proof the capsule carries, or finding its entry in a log.',
+    limitation: 'That the log was never rewritten, or that anyone else witnessed its head.',
+  },
+  'sealer-log': {
+    method: 'Looking up this capsule’s entry in the Merkle logs the verifier’s configuration names.',
+    limitation: 'Anything independent of the sealer: it is the sealer’s own record.',
+  },
+  'manifest-binding': {
+    method: 'Comparing the manifest file with the payload inside the signed envelope.',
+    limitation: 'That what the manifest records really happened.',
+  },
+  'evidence-binding': {
+    method: 'Hashing every file the seal lists and comparing it with the signed sha256.',
+    limitation: 'Anything about a file added later: only listed files are covered.',
+  },
+  'capsule-id': {
+    method: 'Comparing capsule_id in the log entry with the sha256 of the signed payload.',
+    limitation: 'Anything about the run’s effects: it identifies the signed payload only.',
+  },
+  'signer-identity': {
+    method: 'Building the signer certificate chain to a CA anchor the verifier was given.',
+    limitation: 'That the named key holder recorded the run truthfully.',
+  },
+  'capture-integrity': {
+    method: 'Reading the tampering record that capture wrote into the signed manifest.',
+    limitation: 'Changes capture could not observe, or made before it started.',
+  },
+  'special-entries': {
+    method: 'Listing every entry of the capsule directory without following links.',
+    limitation: 'How the directory looked at any earlier time.',
+  },
+  'redaction': {
+    method: 'Reading redaction-proof.json and checking it against the signed per-file digest.',
+    limitation: 'That no secret or personal data remains: the scanner finds only what its rules match.',
+  },
+  'recorded-inputs': {
+    method: 'Checking inputs/ and assets.jsonl against the signed per-file digests.',
+    limitation: 'Where an input came from, who made it, or what the run read without recording it.',
+  },
+  [COMPLETENESS_ID]: {
+    method: 'Reading the capture_incomplete marker of the manifest.',
+    limitation: 'That every event of the run was captured.',
+  },
+};
 
 function signature(r: CapsuleVerifyResult): Check {
   const base = {
@@ -389,6 +461,100 @@ function specialEntries(r: CapsuleVerifyResult): Check {
   return { ...base, status: 'passed', reason: 'No symlinks, FIFOs, sockets or devices in the capsule directory.' };
 }
 
+const PROOF_FILE = 'redaction-proof.json';
+const BINDING_CHANGE_RE = /^evidence file (?:modified after sealing|missing): (.*)$/;
+
+/** True when the verifier reported a matching file as modified or removed. */
+function changed(r: CapsuleVerifyResult, match: (file: string) => boolean): boolean {
+  return (r.binding_errors ?? []).some(e => {
+    const found = BINDING_CHANGE_RE.exec(e);
+    return found !== null && match(found[1]);
+  });
+}
+
+const COVERAGE_NOT_REPORTED = 'The server did not report which files the seal covers.';
+
+function redaction(r: CapsuleVerifyResult): Check {
+  const p = r.redaction_proof;
+  const base = {
+    id: 'redaction',
+    name: 'Redaction proof',
+    evidence: [
+      PROOF_FILE,
+      'evidence_digests in the signed payload',
+      ...(p?.sha256 ? [p.sha256] : []),
+      ...(p && p.findings_total !== null ? [`findings recorded: ${p.findings_total}`] : []),
+    ],
+  };
+  const open = (reason: string): Check => ({ ...base, status: 'not_established', reason });
+  const gap = (reason: string): Check => ({ ...open(reason), coverageGap: true });
+  if (p === undefined) return open(NOT_REPORTED);
+  if (changed(r, f => f === PROOF_FILE)) {
+    return { ...base, status: 'failed', reason: 'The redaction proof was modified or removed after sealing.' };
+  }
+  if (!p.present) return open('There is no redaction-proof.json: nothing shows the capsule was scanned for secrets.');
+  if (!p.usable) return open('redaction-proof.json cannot be read as a redaction proof.');
+  if (!Array.isArray(r.not_covered_by_seal)) {
+    return r.evidence_digests_present === false
+      ? open('The seal has no per-file digests, so nothing shows this is the proof written at capture.')
+      : gap(COVERAGE_NOT_REPORTED);
+  }
+  if (r.unsealed_refs?.includes(PROOF_FILE)) return open('The seal does not cover this proof: it was added after sealing.');
+  if (r.not_covered_by_seal.includes(PROOF_FILE)) return gap('The seal does not cover this proof: it was added after sealing.');
+  if (!r.signature_ok) return open('The signature did not verify, so the signed digest is not established.');
+  if (p.unsafe_skips) return open(`${p.unsafe_skips} finding(s) were marked to be left unredacted.`);
+  return { ...base, status: 'passed', reason: 'The seal covers this redaction proof and it is unchanged.' };
+}
+
+const isInput = (file: string) => file === 'assets.jsonl' || file.startsWith('inputs/');
+
+function recordedInputs(r: CapsuleVerifyResult): Check {
+  const p = r.recorded_inputs;
+  const added = (r.not_covered_by_seal ?? []).filter(isInput);
+  const base = {
+    id: 'recorded-inputs',
+    name: 'Recorded inputs (input provenance)',
+    evidence: ['inputs/', 'assets.jsonl', 'evidence_digests in the signed payload', ...added.slice(0, 10).map(f => `not covered: ${f}`)],
+  };
+  const open = (reason: string): Check => ({ ...base, status: 'not_established', reason });
+  if (p === undefined) return open(NOT_REPORTED);
+  if (changed(r, isInput)) {
+    return { ...base, status: 'failed', reason: 'A recorded input was modified or removed after sealing.' };
+  }
+  if (r.unsealed_refs?.some(isInput)) return open('A recorded input was added after sealing: the seal does not cover it.');
+  if (added.length > 0) {
+    return { ...open(`${added.length} input file(s) are not covered by the seal.`), coverageGap: true };
+  }
+  if (p.input_files === 0 && p.asset_records === 0) {
+    return { ...base, status: 'not_applicable', reason: 'The capsule records no input files and no assets.' };
+  }
+  if (p.asset_records === null) return open('assets.jsonl cannot be read.');
+  if (!Array.isArray(r.not_covered_by_seal)) {
+    return r.evidence_digests_present === false
+      ? open('The seal has no per-file digests, so the inputs are not bound to it.')
+      : { ...open(COVERAGE_NOT_REPORTED), coverageGap: true };
+  }
+  if (!r.signature_ok) return open('The signature did not verify, so the signed digests are not established.');
+  return {
+    ...base,
+    status: 'passed',
+    reason: `${p.input_files} input file(s) and ${p.asset_records} asset record(s), unchanged since sealing.`,
+  };
+}
+
+function captureCompleteness(r: CapsuleVerifyResult): Check {
+  const base = {
+    id: COMPLETENESS_ID,
+    name: 'Capture completeness',
+    evidence: ['metadata.capture_incomplete in the manifest'],
+  };
+  const open = (reason: string): Check => ({ ...base, status: 'not_established', reason });
+  if (r.capture_incomplete === undefined) return open(NOT_REPORTED);
+  if (r.capture_incomplete !== null) return open(`The capture did not finish: ${r.capture_incomplete}`);
+  if (!r.signature_ok || !r.manifest_ok) return open('The signed manifest did not verify, so its record cannot be relied on.');
+  return { ...base, status: 'passed', reason: 'Capture wrote its final manifest: no capture_incomplete marker is in it.' };
+}
+
 /** Shown in place of a command for a check the CLI does not re-check. */
 export const NO_CLI_EQUIVALENT =
   'No CLI equivalent: nova verify does not report this check, so there is no command that re-checks it independently.';
@@ -412,12 +578,15 @@ export const CLI_PROOF: Record<string, keyof ReturnType<typeof verifyCommands>> 
   'signer-identity': 'caBundle',
   'capture-integrity': 'json',
   'special-entries': 'json',
+  'redaction': 'json',
+  'recorded-inputs': 'json',
 };
 
 const own = (table: object, key: string) => Object.prototype.hasOwnProperty.call(table, key);
 
 /** The offline command that re-checks one check, or why there is none. */
 export function cliProofFor(id: string, capsulePath?: string | null): Pick<TrustCheck, 'command' | 'noCommandReason'> {
+  if (id === COMPLETENESS_ID) return { command: validateCommand(capsulePath) };
   if (!own(CLI_PROOF, id) || !own(VERIFY_JSON_FIELDS, id) || VERIFY_JSON_FIELDS[id].length === 0) {
     return { command: null, noCommandReason: NO_CLI_EQUIVALENT };
   }
@@ -451,10 +620,11 @@ export function buildTrustChecks(r: CapsuleVerifyResult, capsulePath?: string | 
   const rows = [
     signature, timestampToken, timestampTrust, logInclusion, sealerLog,
     manifestBinding, evidenceBinding, capsuleId, signerIdentity, captureIntegrity, specialEntries,
+    redaction, recordedInputs, captureCompleteness,
   ].map(fn => fn(r));
   return rows.map(row => {
     const sealed: Check = r.sealed === false ? { ...row, status: 'not_established', reason: NOT_SEALED } : row;
-    return { ...sealed, ...cliProofFor(row.id, capsulePath), jsonFields: own(VERIFY_JSON_FIELDS, row.id) ? VERIFY_JSON_FIELDS[row.id] : [] };
+    return { ...sealed, ...ABOUT[row.id], ...cliProofFor(row.id, capsulePath), jsonFields: own(VERIFY_JSON_FIELDS, row.id) ? VERIFY_JSON_FIELDS[row.id] : [] };
   });
 }
 
@@ -487,9 +657,14 @@ export function trustVerdict(
   opts: { captureIncomplete?: boolean } = {},
 ): TrustVerdict {
   const sealed = sealVerdict(r, checks);
-  const verdict = opts.captureIncomplete && sealed.tone !== 'failed' ? CAPTURE_INCOMPLETE_VERDICT : sealed;
+  const incomplete = opts.captureIncomplete || Boolean(r.capture_incomplete);
+  const verdict = incomplete && sealed.tone !== 'failed' ? CAPTURE_INCOMPLETE_VERDICT : sealed;
   // Absent (an older server) or null (not checked) is not "every file is covered".
-  if (r.sealed !== false && r.not_covered_by_seal == null && verdict.tone === 'passed') {
+  // A row open only for that reason says the same thing, so it does not replace it.
+  const otherwisePassed = verdict.tone !== 'failed' && !incomplete && checks.every(
+    c => c.status === 'passed' || c.status === 'not_applicable' || c.coverageGap === true,
+  );
+  if (r.sealed !== false && r.not_covered_by_seal == null && otherwisePassed) {
     return {
       tone: 'neutral',
       headline: 'No verdict: the server did not report which files the seal covers.',
@@ -503,7 +678,7 @@ export function trustVerdict(
   const notCovered = `${count}: ${files.slice(0, MAX_NAMED_FILES).join(', ')}${more}.`;
   // `nova verify` exits 0 and no check fails, but the capsule was not all checked.
   // The headline carries the count only: it goes into the JSON copy, names do not.
-  return verdict.tone === 'passed'
+  return otherwisePassed
     ? {
       tone: 'partial',
       headline: `Partially established: ${count}.`,
@@ -522,6 +697,11 @@ function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict
   if (r.sealed === false && r.unsealed) {
     return { tone: 'neutral', headline: 'Unsealed: nothing about this capsule is verified.', detail: r.message ?? NOT_SEALED };
   }
+  const statusOfRow = (id: string) => checks.find(c => c.id === id)?.status;
+  // Said in the verdict itself: a good signature does not make the signer trusted.
+  const signer = statusOfRow('signature') === 'passed' && statusOfRow('signer-identity') !== 'passed'
+    ? 'the signature is valid, but the signer is not trusted; '
+    : '';
   if (r.sealed === false) {
     return { tone: 'neutral', headline: 'Not sealed: nothing about this capsule is verified.', detail: r.message ?? NOT_SEALED };
   }
@@ -529,7 +709,7 @@ function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict
     return {
       tone: 'failed',
       headline: failed > 0
-        ? `Verification failed: ${failed} of ${checks.length} checks failed.`
+        ? `Verification failed: ${signer}${failed} of ${checks.length} checks failed.`
         : 'Verification failed: nova verify rejects this capsule.',
       detail: 'nova verify exits 1 on this capsule. Each failed check says why; the errors the verifier reported are listed with the result.',
     };
@@ -540,7 +720,7 @@ function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict
   if (open > 0) {
     return {
       tone: 'partial',
-      headline: `Partially established: ${open} of ${checks.length} checks are not established.`,
+      headline: `Partially established: ${signer}${open} of ${checks.length} checks are not established.`,
       detail: (r.unanchored_claims?.length ?? 0) > 0
         ? `nova verify exits 0, but these checks rest on nothing the verifier trusts or did not run. nova verify --strict fails on: ${r.unanchored_claims!.join(', ')}.`
         : 'nova verify exits 0, but these checks rest on nothing the verifier trusts or did not run.',
@@ -725,6 +905,8 @@ export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncom
       `${i + 1}. ${summaryValue(c.name)}: ${STATUS_WORDS[c.status]}`,
       `   Reason: ${summaryValue(c.reason)}`,
       `   Looked at: ${summaryList(c.evidence).join('; ')}`,
+      `   How: ${c.method}`,
+      `   Does not show: ${c.limitation}`,
       `   In nova verify --json: ${c.jsonFields.length > 0 ? c.jsonFields.join(', ') : 'none'}`,
       `   Check offline: ${c.command ?? c.noCommandReason ?? NO_CLI_EQUIVALENT}`,
     ]),

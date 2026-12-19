@@ -43,7 +43,7 @@ test('Integrity lists every nova verify check, and a self-asserted signer is not
   await page.getByRole('button', { name: 'Verify seal' }).click();
 
   const list = page.getByRole('list', { name: 'Verification checks' });
-  await expect(list.getByRole('article')).toHaveCount(11);
+  await expect(list.getByRole('article')).toHaveCount(14);
   await expect(page.getByRole('article', { name: 'Signature (DSSE ECDSA P-256)' })).toContainText('Passed');
   const signer = page.getByRole('article', { name: 'Signer identity (CA trust anchor)' });
   await expect(signer).toContainText('Not established');
@@ -72,9 +72,9 @@ test('an unsealed capsule shows no passed check', async ({ page }) => {
   await page.getByRole('button', { name: 'Verify seal' }).click();
 
   const list = page.getByRole('list', { name: 'Verification checks' });
-  await expect(list.getByRole('article')).toHaveCount(11);
+  await expect(list.getByRole('article')).toHaveCount(14);
   await expect(list.locator('[data-status="passed"]')).toHaveCount(0);
-  await expect(list.locator('[data-status="not_established"]')).toHaveCount(11);
+  await expect(list.locator('[data-status="not_established"]')).toHaveCount(14);
   await expect(page.getByTestId('trust-verdict')).toContainText('Not sealed');
 });
 

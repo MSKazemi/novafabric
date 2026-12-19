@@ -1023,6 +1023,17 @@ export interface CapsuleVerifyResult {
   special_entries?: string[];
   /** Files the seal does not cover; null when that was not checked. */
   not_covered_by_seal?: string[] | null;
+  // Counts and one digest, never content (issue #271).
+  redaction_proof?: {
+    present: boolean;
+    usable: boolean;
+    sha256: string | null;
+    findings_total: number | null;
+    unsafe_skips: number | null;
+  };
+  recorded_inputs?: { input_files: number; asset_records: number | null };
+  /** Why the capture did not finish; null when it did. */
+  capture_incomplete?: string | null;
 }
 
 // ---------- OpenLineage export result (v0.26.5) ----------

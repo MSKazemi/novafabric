@@ -550,7 +550,13 @@ After **Verify seal** in a run's **Integrity** view, the panel lists **every che
 them: signature (DSSE ECDSA P-256), timestamp token (RFC 3161), trusted time (TSA trust
 anchor), Merkle log inclusion, the sealer's Merkle log, manifest binding, evidence binding
 (per-file sha256), log-entry `capsule_id`, signer identity (CA trust anchor), capture
-integrity (no workload tampering recorded) and no links or special files. Each row shows:
+integrity (no workload tampering recorded) and no links or special files. Three more rows follow:
+the redaction proof, the recorded inputs (input provenance) and capture completeness. The redaction
+row is *Not established* when there is no `redaction-proof.json`, when it was added after sealing,
+or when findings were left unredacted, and *Failed* when a sealed proof was modified or removed; it
+shows the proof's sha256, the same digest an exported Evidence Bundle of the run carries. A passed
+redaction row does not show that no secret remains, and a passed inputs row does not show where an
+input came from. A row's accessible name includes its status. Each row shows:
 
 - its **status in words** — the icon beside it is decorative:
 
@@ -573,6 +579,7 @@ integrity (no workload tampering recorded) and no links or special files. Each r
   | *Partial* | no row is partial: the verdict above the list reads **Partially established** |
   | *Not supported* | no such status. A field an older server does not send reads **Not established**. **Not applicable** is different: there is nothing to judge |
 
+- **how it was checked** and **what it does not show**,
 - the **reason**, **what it looked at** (capsule files such as `.seal/manifest.dsse`,
   `.seal/manifest.dsse.tsr`, `.seal/log-entry.json`, the signed `evidence_digests`, the
   anchors on the verifying host), and
@@ -589,7 +596,8 @@ integrity (no workload tampering recorded) and no links or special files. Each r
 The verdict above the list is never stronger than its weakest row: **Every check passed**
 only when all rows passed; a capsule that `nova verify` accepts while some rows are not
 established reads **Partially established** (and names what `nova verify --strict` would fail
-on), and the Integrity headline adds "not every check is established". A passed check states
+on). So does a capsule holding a file the seal does not cover, which `nova verify` accepts. When
+the signature verifies but the signer is not established, the verdict says so in those words, and the Integrity headline adds "not every check is established". A passed check states
 what the cryptography established about these files — not that their content is correct,
 compliant or certified.
 
@@ -622,7 +630,7 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
@@ -635,7 +643,8 @@ on a real sealed capsule and on the bundle exported from it.
 **Download JSON** (a `nova-verification-<run>.json` file, built in the browser) is a
 machine-readable **copy of what the dashboard server reported — not an independent proof**,
 and its `notice` field says so; the proof is running the offline commands it lists on your own
-copy of the capsule. It carries only check ids, fixed check names and statuses, their `nova verify --json`
+copy of the capsule. It carries only check ids, fixed check names, statuses, method and limitation
+texts, the redaction proof's digest, their `nova verify --json`
 keys, the verdict and counts, the server's `sealed`/`valid`/`configured` booleans, the
 `capsule_id` digest *as recorded* (with the status of the check that compares it), the trust
 levels and versions (`pae_encoding`, `identity_trust`, `timestamp_trust`, `log_inclusion`,
@@ -663,7 +672,9 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   **once, at export**, so the bundle reflects one point in time. The cart lives in this
   browser session (`sessionStorage`) and is never stored on the server; closing the session
   clears it.
-- **Export cart** needs an **`admin`** credential and asks for confirmation. The server
+- **Export cart** needs an **`admin`** credential and asks for confirmation. The confirmation
+  lists what the server will write before anything is sent: a `.zip` in its evidence directory,
+  a signing key if it has none yet (kept for later), and an audit-log entry. The server
   resolves every reference, writes the bundle to `~/.novafabric/evidence/cart-<id>-<time>.zip`
   (or `$NOVAFABRIC_EVIDENCE_DIR`), and shows its path, SHA-256 and the command that checks
   it: `nova verify <bundle>`. The bundle carries a `curation.json` (covered by the manifest
