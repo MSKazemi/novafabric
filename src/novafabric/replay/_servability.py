@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from novafabric.capture._content_projection import CONTENT_EXT
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_CONVERSE_SURFACE,
@@ -395,6 +396,42 @@ def describe_by_system(by_system: Mapping[str, Mapping[str, Any]]) -> str:
         hosts = ", ".join(entry.get("hosts") or []) or "host not recorded"
         parts.append(f"{system}: {entry.get('count', 0)} ({hosts})")
     return "; ".join(parts)
+
+
+def _content_withheld(record: Any) -> bool:
+    """The run's content policy stored none of this record's messages or reply.
+
+    The marker is trusted only over absent content: a record that says "not
+    stored" while holding messages or choices is not counted."""
+    if not isinstance(record, Mapping):
+        return False
+    extensions = record.get("extensions")
+    block = extensions.get(CONTENT_EXT) if isinstance(extensions, Mapping) else None
+    return (
+        isinstance(block, Mapping)
+        and block.get("content_stored") is False
+        and record.get("gen_ai.request.messages") == []
+        and record.get("gen_ai.response.choices") == []
+    )
+
+
+def count_content_withheld(
+    records: Sequence[Any], coverage: NestedCoverage = NO_COVERAGE,
+) -> int:
+    """How many of the unservable calls have their content withheld."""
+    return sum(1 for r in not_servable_records(records, coverage) if _content_withheld(r))
+
+
+def describe_content_withheld(withheld: int, total: int) -> str:
+    """The clause of an unservable-call report that names withheld content; ``""``
+    when none of the *total* calls had content withheld."""
+    if withheld <= 0:
+        return ""
+    if withheld < total:
+        subject = f"the content of {withheld} of them"
+    else:
+        subject = "its content" if total == 1 else "their content"
+    return f"{subject} was withheld (the capsule does not store it); "
 
 
 def describe_live_count(live: int) -> str:

@@ -22,6 +22,7 @@ from novafabric.capture._content_policy import resolve_run_content_policy
 from novafabric.capture._content_projection import CONTENT_EXT, apply_content_policy
 from novafabric.capture.content_digest import load_or_create_digest_key
 from novafabric.cli.main import app
+from novafabric.replay import _servability
 from replay import test_stream_fragments_replay as _streams
 from replay.test_stream_fragments_replay import EXT, TEXT, _chat_events, _Server
 
@@ -85,7 +86,9 @@ def test_strict_replay_refuses_a_withheld_streamed_call(
 def test_permissive_replay_of_a_withheld_streamed_call_is_not_faithful(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path
 ) -> None:
-    """The call is intercepted, nothing is served for it and the verdict says so."""
+    """The call is intercepted, nothing is served for it, nothing runs live and the
+    divergence says the content was withheld. The workload gets an empty stream and
+    exits 1."""
     capsule = _minimized_capsule(env, monkeypatch, server, tmp_path)
     result = runner.invoke(
         app,
@@ -107,6 +110,51 @@ def test_permissive_replay_of_a_withheld_streamed_call_is_not_faithful(
     assert checks["live_calls"]["equal"] is False
     assert checks["divergence"]["equal"] is False
     assert "stream_bytes" not in checks, "no stream was served from the capsule"
-    kinds = {d["kind"] for d in doc["replay_contract"]["divergences"]}
-    assert "model_surface_not_servable" in kinds
+    divergences = {d["kind"]: d["message"] for d in doc["replay_contract"]["divergences"]}
+    assert set(divergences) >= {"model_surface_not_servable", "model_queue_exhausted"}
+    assert doc["status"] == "failure" and doc["exit_code"] == 1, doc
+    assert doc["replay_contract"]["model_calls_live"] == 0
     assert server.hits == 1, "the replay served nothing from the live server"
+    message = divergences["model_surface_not_servable"]
+    assert "not served from the capsule" in message
+    assert "its content was withheld" in message
+    assert "no model call was counted live in this replay" in message
+    assert "ran live" not in message
+    assert "its content was withheld" in " ".join(result.output.split())
+
+
+def _record(*, choices: list[Any], block: bool) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "gen_ai.system": "openai",
+        "status": "success",
+        "gen_ai.request.messages": [],
+        "gen_ai.response.choices": choices,
+    }
+    if block:
+        record["extensions"] = {CONTENT_EXT: {"content_stored": False}}
+    return record
+
+
+def test_only_a_record_that_holds_no_content_counts_as_withheld() -> None:
+    records = [
+        _record(choices=[], block=True),
+        _record(choices=[], block=False),  # never recorded, not withheld
+        _record(choices=[{"message": {"content": "x"}}], block=True),  # content is there
+        "not a record",
+    ]
+    assert _servability.count_content_withheld(records) == 1
+
+
+@pytest.mark.parametrize(
+    ("withheld", "total", "expected"),
+    [
+        (0, 1, ""),
+        (1, 1, "its content was withheld (the capsule does not store it); "),
+        (2, 2, "their content was withheld (the capsule does not store it); "),
+        (1, 3, "the content of 1 of them was withheld (the capsule does not store it); "),
+    ],
+)
+def test_the_withheld_text_says_how_many_calls(
+    withheld: int, total: int, expected: str
+) -> None:
+    assert _servability.describe_content_withheld(withheld, total) == expected

@@ -189,11 +189,14 @@ not-servable call is **refused before spawning**: `status: aborted`,
 `error.model_calls_not_servable_by_system` (count and endpoint `host[:port]` per
 `gen_ai.system`, never a path, query or credential), `model_calls_not_servable`,
 exit 1. `--dry-run` prints the same `REFUSED:` message, lists each call as
-`[LIVE] model call (<system>, <host>)`, and exits 1. `--permissive` runs it
-(the call goes live if the workload makes it) and reports
+`[LIVE] model call (<system>, <host>)`, and exits 1. `--permissive` runs it and
+does not serve the call from the capsule: a call on an SDK method replay
+intercepts whose reply was not recorded does not reach the network, while a call
+replay does not intercept reaches its server if the workload makes it. It reports
 `model_calls_not_servable`, `replay_contract.model_calls_not_servable_by_system`
-and a `model_surface_not_servable` divergence, a warning that does not fail the
-replay. Before ADR-0319 such a record was ignored and the replay reported
+and a `model_surface_not_servable` divergence, a warning that does not by itself
+fail the replay. Where the capsule does not store the call's content (a record
+minimized by a content policy; an internal, experimental format), that divergence also says the content was withheld. Before ADR-0319 such a record was ignored and the replay reported
 "model calls: 0 of 0 served" and `success` while the call ran live.
 `intervention` does not apply this check.
 
