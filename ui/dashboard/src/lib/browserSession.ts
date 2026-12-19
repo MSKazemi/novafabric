@@ -6,8 +6,11 @@
  * cookie and a page key, so no token is in the link, in history or in this
  * origin's storage. A link that carries the token itself (`?token=`) is not
  * signed in with: the token is only removed from the address bar.
+ *
+ * A token pasted into the connect form is exchanged the same way
+ * ({@link signInWithToken}), so that it is not stored either.
  */
-import { cookieSession, isCookieSession, withBearer } from './bearer';
+import { COOKIE_SESSION, cookieSession, isCookieSession, SESSION_HEADER, withBearer } from './bearer';
 
 /** What the address bar held, and what became of it. */
 export type LinkSignIn =
@@ -35,6 +38,9 @@ export function linkRefusal(link: LinkSignIn): string | null {
 /** Sent while opening a session, when there is no page key yet. */
 const OPENING = cookieSession('new');
 
+/** How long the exchange of a token may take before the token is only held. */
+export const SESSION_DEADLINE_MS = 10_000;
+
 /** Take `ticket` and `token` out of the address bar; other parameters stay. */
 function takeCredentials(): { ticket: string | null; hadToken: boolean } {
   const params = new URLSearchParams(window.location.search);
@@ -51,14 +57,10 @@ function takeCredentials(): { ticket: string | null; hadToken: boolean } {
   return { ticket, hadToken };
 }
 
-/** The page key of the session the ticket opened, or `null`. */
-async function openSession(base: string, ticket: string, held: string): Promise<string | null> {
+/** The page key of the session `init` opened, or `null`. */
+async function openSession(base: string, init: RequestInit): Promise<string | null> {
   try {
-    const res = await fetch(`${base}/api/session`, withBearer(held, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ ticket }),
-    }));
+    const res = await fetch(`${base}/api/session`, init);
     if (!res.ok) return null;
     const body = (await res.json()) as { page_key?: unknown } | null;
     return typeof body?.page_key === 'string' && body.page_key ? body.page_key : null;
@@ -66,6 +68,8 @@ async function openSession(base: string, ticket: string, held: string): Promise<
     return null;
   }
 }
+
+const JSON_BODY = { 'content-type': 'application/json' };
 
 /**
  * `held` is this origin's stored connection. A cookie session's key is sent along,
@@ -75,8 +79,45 @@ export async function signInFromUrl(base: string, held = ''): Promise<LinkSignIn
   if (typeof window === 'undefined') return { kind: 'none' };
   const { ticket, hadToken } = takeCredentials();
   if (!ticket) return hadToken ? { kind: 'token-link' } : { kind: 'none' };
-  const pageKey = await openSession(base, ticket, isCookieSession(held) ? held : OPENING);
+  const pageKey = await openSession(base, withBearer(isCookieSession(held) ? held : OPENING, {
+    method: 'POST',
+    headers: JSON_BODY,
+    body: JSON.stringify({ ticket }),
+  }));
   return pageKey ? { kind: 'connected', token: cookieSession(pageKey) } : { kind: 'refused' };
+}
+
+/** A cookie session works only with the server that serves this page. */
+function isOwnOrigin(base: string): boolean {
+  try {
+    return new URL(base, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * What to keep of a token: the page key of a cookie session opened with it, or,
+ * where there can be none (a server on another origin, or one that did not open
+ * it), the token itself, which `setConnection` holds in memory and never stores.
+ * `held` is this origin's stored connection, as for {@link signInFromUrl}.
+ */
+export async function signInWithToken(base: string, token: string, held = ''): Promise<string> {
+  if (!isOwnOrigin(base)) return token;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), SESSION_DEADLINE_MS);
+  try {
+    const key = (isCookieSession(held) ? held : OPENING).slice(COOKIE_SESSION.length);
+    const pageKey = await openSession(base, withBearer(token, {
+      method: 'POST',
+      headers: { ...JSON_BODY, [SESSION_HEADER]: key },
+      body: '{}',
+      signal: abort.signal,
+    }));
+    return pageKey ? cookieSession(pageKey) : token;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** End the cookie session; a failure leaves the cookie to expire on its own. */

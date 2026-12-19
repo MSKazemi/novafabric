@@ -17,6 +17,7 @@
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { getConnection } from '../../lib/api';
+import { isCookieSession } from '../../lib/bearer';
 import {
   FEATURE_CAPABILITY,
   isUnavailable,
@@ -94,11 +95,12 @@ function handOverToken(viewer: Window, origin: string, onQuiet?: () => void): vo
 /**
  * Open the topology viewer in a new tab.
  *
- * Same origin as this page (the bundled case: `nova serve` serves both): the viewer
- * reads this dashboard's stored connection itself. Another origin cannot read that
- * storage, so the viewer keeps a link to this tab, asks it for the token and is
- * answered by `postMessage`; the token is never part of a URL, and the viewer keeps
- * it in memory only, so this tab has to stay open for a reload of that one to work.
+ * A cookie session on the same origin as this page (the bundled case: `nova serve`
+ * serves both): the viewer reads this dashboard's stored connection itself. Where it
+ * cannot (another origin, or a token held in memory only), the viewer keeps a link
+ * to this tab, asks it for the token and is answered by `postMessage`; the token is
+ * never part of a URL, and the viewer keeps it in memory only, so this tab has to
+ * stay open for a reload of that one to work.
  * `onQuiet` is called when such a viewer does not ask (its server is older than this
  * hand-off).
  */
@@ -107,7 +109,8 @@ export function openTopologyWindow(onQuiet?: (origin: string) => void): void {
   const pageOrigin = window.location.origin;
   const origin = serverOrigin(base, pageOrigin);
   const url = topologyUrl(base, pageOrigin);
-  if (origin === pageOrigin || !token) {
+  // Only a cookie session is in storage, where a viewer on this origin finds it.
+  if (!token || (origin === pageOrigin && isCookieSession(token))) {
     window.open(url, '_blank', 'noopener,noreferrer');
     return;
   }

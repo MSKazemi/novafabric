@@ -17,7 +17,7 @@ const TOKEN_KEY = 'novafabric.serve-token';
 describe('boot', () => {
   beforeEach(() => {
     localStorage.clear();
-    localStorage.setItem(TOKEN_KEY, 'good-token');
+    localStorage.setItem(TOKEN_KEY, '@cookie:page-key');
     localStorage.setItem('novafabric.serve-base', 'http://127.0.0.1:4321');
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -27,25 +27,25 @@ describe('boot', () => {
     render(<DashboardApp />);
   }
 
-  it('keeps the token when the server cannot be reached', async () => {
+  it('keeps the sign-in when the server cannot be reached', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     await boot();
     await waitFor(() => expect(screen.getByText(/Could not reach the server/)).toBeTruthy());
-    expect(localStorage.getItem(TOKEN_KEY)).toBe('good-token');
-    expect(screen.queryByText(/Token rejected/)).toBeNull();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe('@cookie:page-key');
+    expect(screen.queryByText(/session ended/)).toBeNull();
   });
 
-  it('keeps the token on a 5xx', async () => {
+  it('keeps the sign-in on a 5xx', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 503, statusText: 'Unavailable' })));
     await boot();
     await waitFor(() => expect(screen.getByText(/Could not reach the server/)).toBeTruthy());
-    expect(localStorage.getItem(TOKEN_KEY)).toBe('good-token');
+    expect(localStorage.getItem(TOKEN_KEY)).toBe('@cookie:page-key');
   });
 
-  it('clears the token only when the server answers 401', async () => {
+  it('clears the sign-in only when the server answers 401', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('', { status: 401 })));
     await boot();
-    await waitFor(() => expect(screen.getByText(/Token rejected/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Your dashboard session ended/)).toBeTruthy());
     expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
   });
 });

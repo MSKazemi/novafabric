@@ -1,8 +1,8 @@
 /**
  * Issue #282 — a refused run-stream handshake, in a real browser.
  *
- * Each connection starts with a ticket request (token in the `Authorization`
- * header); a 403 there clears the Runs list and shows the server's reason. A
+ * Each connection starts with a ticket request (the page key in the
+ * `X-Nova-Session` header); a 403 there clears the Runs list and shows the server's reason. A
  * failed stream handshake, which `EventSource` reports as a bare `error` with
  * no status, is asked once with `fetch`; anything but a 403 keeps the list.
  */
@@ -11,10 +11,10 @@ import { TOKEN, makeRun, mockApi, runSearchPage } from './fixtures/dashboard';
 
 const REASON = "scope 'read' required for GET /api/runs/stream; credential holds no recognised scope";
 
-/** The token is already stored (a returning session), not passed in the URL. */
-async function seedToken(page: Page): Promise<void> {
-  await page.addInitScript((token) => {
-    localStorage.setItem('novafabric.serve-token', token);
+/** A returning session: its page key is already stored. */
+async function seedSession(page: Page): Promise<void> {
+  await page.addInitScript((key) => {
+    localStorage.setItem('novafabric.serve-token', `@cookie:${key}`);
     localStorage.setItem('novafabric.serve-base', window.location.origin);
   }, TOKEN);
 }
@@ -28,7 +28,7 @@ function streamRequests(page: Page): Request[] {
 }
 
 test('a 403 for the stream clears the Runs list and shows the refusal', async ({ page }) => {
-  await seedToken(page);
+  await seedSession(page);
   const requests = streamRequests(page);
   await mockApi(page, {
     '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
@@ -43,16 +43,16 @@ test('a 403 for the stream clears the Runs list and shows the refusal', async ({
   await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible();
   await expect(page.getByText('python job_1.py')).toHaveCount(0);
 
-  // The ticket request sends the token as a header, never in the URL.
+  // The ticket request sends the page key as a header, never in the URL.
   expect(requests.length).toBeGreaterThanOrEqual(1);
   expect(requests[0].url()).not.toContain(TOKEN);
-  expect(await requests[0].headerValue('authorization')).toBe(`Bearer ${TOKEN}`);
+  expect(await requests[0].headerValue('x-nova-session')).toBe(TOKEN);
   // The session is not ended by a 403.
-  expect(await page.evaluate(() => localStorage.getItem('novafabric.serve-token'))).toBe(TOKEN);
+  expect(await page.evaluate(() => localStorage.getItem('novafabric.serve-token'))).toBe(`@cookie:${TOKEN}`);
 });
 
 test('a 503 on the stream handshake keeps the Runs list', async ({ page }) => {
-  await seedToken(page);
+  await seedSession(page);
   await mockApi(page, {
     '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
     '/api/runs/stream': { status: 503, body: { detail: 'stream unavailable' } },
@@ -67,7 +67,7 @@ test('a 503 on the stream handshake keeps the Runs list', async ({ page }) => {
 });
 
 test('a server without stream tickets is named, and the list stays', async ({ page }) => {
-  await seedToken(page);
+  await seedSession(page);
   await mockApi(page, {
     '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
     '/api/stream-ticket': { status: 405, body: { detail: 'Method Not Allowed' } },

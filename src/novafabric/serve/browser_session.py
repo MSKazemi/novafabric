@@ -16,7 +16,11 @@ request from a page of this server: ``Sec-Fetch-Site: same-origin`` or, without
 fetch metadata, an ``Origin`` that matches ``Host``. A request with an
 ``Authorization`` header ignores the cookie.
 
-Sessions live in the server process, bounded; a restart ends them.
+Sessions live in the server process, bounded. One ends after :data:`SESSION_IDLE_TTL_S`
+without a request, after :data:`SESSION_TTL_S` in any case, when the server restarts,
+or when ``nova serve --end-sessions`` ends them all. A link stands for the server
+token, or, when it was made with ``--scope``, for an issued token of that scope
+(:mod:`novafabric.serve.link_files`).
 """
 
 from __future__ import annotations
@@ -27,7 +31,7 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
@@ -40,7 +44,12 @@ from novafabric.serve import token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
 from novafabric.serve.body_limits import BodyLimitMiddleware
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
-from novafabric.serve.link_files import LINK_TICKET_TTL_S, take_link
+from novafabric.serve.link_files import (
+    LINK_TICKET_TTL_S,
+    read_end_mark,
+    scoped_token,
+    take_link,
+)
 
 #: The header carrying the session's page key (any value when opening a session).
 SESSION_HEADER: Final = "x-nova-session"
@@ -50,6 +59,8 @@ SESSION_PATH: Final = "/api/session"
 SESSION_BODY_LIMIT: Final = 4096
 #: Absolute life of a session; it is not extended by use.
 SESSION_TTL_S: Final = 8 * 3600.0
+#: How long a session lasts without a request.
+SESSION_IDLE_TTL_S: Final = 30 * 60.0
 MAX_SESSIONS: Final = 256
 #: Most sessions one credential holds; opening past it drops that credential's oldest.
 MAX_SESSIONS_PER_SUBJECT: Final = 32
@@ -68,6 +79,7 @@ class _Session:
     page_key: str = field(repr=False)
     subject: str
     expires_at: float
+    used_at: float
 
 
 def _digest(session_id: str) -> bytes:
@@ -137,29 +149,64 @@ class BrowserSessions:
         self._link_dir = link_dir
         self.max_sessions = max_sessions
         self.clock = clock
-        self._links = DownloadTicketStore(ttl_s=LINK_TICKET_TTL_S, clock=lambda: self.clock())
+        self._links = self._new_links()
         self._lock = threading.Lock()
-        # Keyed by the session id's digest. Insertion order is expiry order.
+        # Keyed by the session id's digest. Insertion order is opening order.
         self._sessions: OrderedDict[bytes, _Session] = OrderedDict()
+        # What --end-sessions last wrote; an older mark ends nothing here.
+        self._end_mark = read_end_mark(link_dir) if link_dir else b""
+
+    def _new_links(self) -> DownloadTicketStore:
+        return DownloadTicketStore(ttl_s=LINK_TICKET_TTL_S, clock=lambda: self.clock())
+
+    def _follow_end(self) -> bool:
+        """Apply ``nova serve --end-sessions``; call with the lock held.
+
+        False when the mark cannot be read: nothing is then honoured.
+        """
+        if self._link_dir is None:
+            return True
+        mark = read_end_mark(self._link_dir)
+        if mark is None:
+            return False
+        if mark != self._end_mark:
+            self._sessions.clear()
+            self._links = self._new_links()
+            self._end_mark = mark
+        return True
 
     # ---------- link tickets ----------
 
     def mint_link_ticket(self) -> str:
         """A single-use ticket for one printed or opened link (server token)."""
-        return self._links.mint(_LINK_KEY, _LINK_KEY)
+        with self._lock:
+            self._follow_end()  # first, so that an earlier end does not void this one
+            return self._links.mint(_LINK_KEY, _LINK_KEY)
 
     def redeem_link_ticket(self, ticket: str) -> str:
         """Consume *ticket* and return the token its session stands for.
 
+        That is the server token, except for a link made with ``--scope``.
+
         Raises:
-            SessionRefusedError: unknown, already used or expired.
+            SessionRefusedError: unknown, already used, expired or ended.
         """
-        try:
-            self._links.redeem(ticket, _LINK_KEY)
-        except DownloadTicketError:
-            if self._link_dir is None or not take_link(self._link_dir, ticket):
-                raise SessionRefusedError("the link ticket is used, expired or unknown") from None
-        return self._server_token
+        with self._lock:
+            followed = self._follow_end()
+            links = self._links
+        if followed:
+            try:
+                links.redeem(ticket, _LINK_KEY)
+                return self._server_token
+            except DownloadTicketError:
+                pass
+            if self._link_dir is not None:
+                if take_link(self._link_dir, ticket):
+                    return self._server_token
+                if take_link(self._link_dir, ticket, scoped=True):
+                    # open() refuses it unless that token is still active.
+                    return scoped_token(self._server_token, ticket)
+        raise SessionRefusedError("the link ticket is used, expired or unknown")
 
     # ---------- sessions ----------
 
@@ -185,6 +232,8 @@ class BrowserSessions:
             subject = str(record.get("fingerprint", ""))
         session_id = secrets.token_urlsafe(32)
         with self._lock:
+            if not self._follow_end():
+                raise SessionRefusedError("sessions cannot be checked on this server")
             now = self.clock()
             self._sweep(now)
             old = self._sessions.get(_digest(replaces)) if replaces else None
@@ -200,20 +249,25 @@ class BrowserSessions:
             while len(self._sessions) >= self.max_sessions:
                 self._sessions.popitem(last=False)
             self._sessions[_digest(session_id)] = _Session(
-                token, page_key, subject, now + SESSION_TTL_S
+                token, page_key, subject, now + SESSION_TTL_S, now
             )
         return session_id, page_key
 
     def token_for(self, session_id: str, page_key: str) -> str | None:
         """The token behind a live session, if *page_key* is that session's.
 
-        The caller still checks the token.
+        Counts as use of the session. The caller still checks the token.
         """
         with self._lock:
-            self._sweep(self.clock())
-            session = self._sessions.get(_digest(session_id))
-        if session is None or not token_matches(page_key, session.page_key):
-            return None
+            if not self._follow_end():
+                return None
+            now = self.clock()
+            self._sweep(now)
+            digest = _digest(session_id)
+            session = self._sessions.get(digest)
+            if session is None or not token_matches(page_key, session.page_key):
+                return None
+            self._sessions[digest] = replace(session, used_at=now)
         return session.token
 
     def end(self, session_id: str, page_key: str) -> bool:
@@ -230,10 +284,12 @@ class BrowserSessions:
         return True
 
     def _sweep(self, now: float) -> None:
-        while self._sessions:
-            key, oldest = next(iter(self._sessions.items()))
-            if oldest.expires_at > now:
-                return
+        ended = [
+            key
+            for key, session in self._sessions.items()
+            if now >= session.expires_at or now - session.used_at >= SESSION_IDLE_TTL_S
+        ]
+        for key in ended:
             del self._sessions[key]
 
 

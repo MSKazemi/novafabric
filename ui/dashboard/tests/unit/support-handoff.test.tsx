@@ -7,6 +7,7 @@ import DoctorPanel from '@/components/dashboard/tabs/admin/DoctorPanel';
 const { doctorMock } = vi.hoisted(() => ({ doctorMock: vi.fn() }));
 vi.mock('@/lib/api', () => ({
   ping: vi.fn(), validateToken: vi.fn(), setConnection: vi.fn(),
+  getConnection: () => ({ token: null, base: '' }),
   api: { doctor: doctorMock },
 }));
 
