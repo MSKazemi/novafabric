@@ -58,14 +58,6 @@ def _jsonl(records: list[dict[str, Any]]) -> str:
     return "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
 
 
-def _write_streams(
-    result_dir: Path, model_calls: list[dict[str, Any]], tool_calls: list[dict[str, Any]]
-) -> None:
-    result_dir.mkdir(parents=True, exist_ok=True)
-    (result_dir / "model-calls.jsonl").write_text(_jsonl(model_calls))
-    (result_dir / "tool-calls.jsonl").write_text(_jsonl(tool_calls))
-
-
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
