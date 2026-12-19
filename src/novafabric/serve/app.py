@@ -6487,8 +6487,9 @@ def create_app(
             EnvelopeError,
             verify_promote_envelope,
         )
+        from novafabric.promote.service_data_dir import service_seal_data_dir
 
-        bundle_store = PromoteBundleStore(_nf_paths.seal_data_dir())
+        bundle_store = PromoteBundleStore(service_seal_data_dir())
         summaries: list[dict[str, Any]] = []
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
@@ -6838,9 +6839,10 @@ def create_app(
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
         from novafabric.promote.bundle_store import PromoteBundleStore
         from novafabric.promote.policy_store import PolicyStore
+        from novafabric.promote.service_data_dir import service_seal_data_dir
         from novafabric.promote.verifier import verify_sod
 
-        bundle_store = PromoteBundleStore(_nf_paths.seal_data_dir())
+        bundle_store = PromoteBundleStore(service_seal_data_dir())
         policy_store = PolicyStore(_seal_db_path(), read_only=True)
         try:
             result = verify_sod(
@@ -6929,6 +6931,7 @@ def create_app(
             sign_promote_envelope,
             validate_predicate,
         )
+        from novafabric.promote.service_data_dir import service_seal_data_dir
 
         reason: str = body.get("reason", "")
         duration_hours: int = _number_field(body, "duration_hours", 24, int)
@@ -6992,7 +6995,7 @@ def create_app(
 
         # Sign the channels put_bypass will deliver to (pending / not_configured);
         # the delivery outcome is audited afterwards (review r6).
-        bundle_store = PromoteBundleStore(_nf_paths.seal_data_dir())
+        bundle_store = PromoteBundleStore(service_seal_data_dir())
         notification = bypass_notification_fields(bundle_store.notification_channels())
 
         predicate = build_bypass_predicate(

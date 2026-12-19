@@ -19,6 +19,7 @@ import subprocess
 import sys
 import textwrap
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -32,7 +33,16 @@ _PROBE = textwrap.dedent(
 
     from novafabric.promote.bundle_store import PromoteBundleStore
 
+    import logging
+
     work = Path(sys.argv[1])
+    warnings = []
+
+    class _Catch(logging.Handler):
+        def emit(self, record):
+            warnings.append(record.getMessage())
+
+    logging.getLogger("novafabric.promote.service_data_dir").addHandler(_Catch())
     seen = {}
     surface = ["?"]
     real_init = PromoteBundleStore.__init__
@@ -64,6 +74,7 @@ _PROBE = textwrap.dedent(
         raise_server_exceptions=False,
     )
     server.get("/v0/seal/cap-1/proposals")
+    server.get("/v0/seal/cap-1/proposals")
 
     # 3. the dashboard
     surface[0] = "dashboard"
@@ -74,19 +85,27 @@ _PROBE = textwrap.dedent(
         create_dashboard(token="t", capsule_dir=work / "runs", db_path=work / "registry.db"),
         raise_server_exceptions=False,
     )
-    dash.get(
-        "/api/seal/cap-1/proposals",
-        headers={"host": "localhost", "Authorization": "Bearer t"},
-    )
-    print(json.dumps(seen))
+    for _ in range(2):
+        dash.get(
+            "/api/seal/cap-1/proposals",
+            headers={"host": "localhost", "Authorization": "Bearer t"},
+        )
+    print(json.dumps({"dirs": seen, "warnings": warnings}))
     """
 )
 
 
-def _resolved(tmp_path: Path, **env: str) -> dict[str, str]:
-    """The directory each surface used, in a clean process with *env* added."""
+def _run(tmp_path: Path, left_behind: bool = False, **env: str) -> dict[str, Any]:
+    """The probe's report from a clean process with *env* added.
+
+    *left_behind* puts a stored proposal under the old ``~/.novafabric``.
+    """
     home = tmp_path / "home"
     home.mkdir()
+    if left_behind:
+        old = home / ".novafabric" / "promote" / "cap-1" / "proposal"
+        old.mkdir(parents=True)
+        (old / "left-behind.json").write_text("{}")
     work = tmp_path / "work"
     work.mkdir()
     clean = {
@@ -116,8 +135,14 @@ def _resolved(tmp_path: Path, **env: str) -> dict[str, str]:
         timeout=180,
     )
     assert done.returncode == 0, done.stderr[-2000:]
-    seen: dict[str, str] = json.loads(done.stdout.strip().splitlines()[-1])
-    return seen
+    report: dict[str, Any] = json.loads(done.stdout.strip().splitlines()[-1])
+    return report
+
+
+def _resolved(tmp_path: Path, **env: str) -> dict[str, str]:
+    """The directory each surface used, in a clean process with *env* added."""
+    dirs: dict[str, str] = _run(tmp_path, **env)["dirs"]
+    return dirs
 
 
 def _xdg_abs(tmp_path: Path) -> str:
@@ -152,3 +177,23 @@ def test_novafabric_home_wins_over_xdg_data_home_on_every_surface(tmp_path: Path
     nova = str(tmp_path / "nova")
     seen = _resolved(tmp_path, NOVAFABRIC_HOME=nova, XDG_DATA_HOME=_xdg_abs(tmp_path))
     assert seen == {"cli": nova, "server": nova, "dashboard": nova}
+
+
+
+def test_the_server_and_the_dashboard_warn_once_about_bundles_left_under_the_old_home(
+    tmp_path: Path,
+) -> None:
+    """Two requests to each service in one process: one warning in all, naming both paths."""
+    report = _run(tmp_path, left_behind=True)
+    (message,) = report["warnings"]
+    assert str(tmp_path / "home" / ".novafabric") in message
+    assert str(tmp_path / "home" / ".local" / "share" / "novafabric") in message
+
+
+def test_nothing_is_logged_when_nothing_is_left_behind(tmp_path: Path) -> None:
+    assert _run(tmp_path)["warnings"] == []
+
+
+def test_nothing_is_logged_when_novafabric_home_is_set(tmp_path: Path) -> None:
+    report = _run(tmp_path, left_behind=True, NOVAFABRIC_HOME=str(tmp_path / "nova"))
+    assert report["warnings"] == []
