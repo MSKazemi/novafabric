@@ -4252,6 +4252,9 @@ Options:
   `redaction-proof.json` the capsule's seal does not cover. With it, the check is skipped, never
   counted: the bundle carries no redaction attestation for that run, the signed run statement says
   `redaction_check: LLM02 skipped (unsafe)`, and the policy sees one more unsafe skip.
+- **An unusable redaction proof is refused** (works today): a `redaction-proof.json` that is not a
+  JSON object, or lacks a value the redaction attestation states (`proof_id`, `chain_hash`,
+  `findings_count.total`, `scanner.name`), is named in the error: exit `2`, no file written.
 - **Files the seal does not cover** (works today; added after sealing) are **not in the
   bundle**. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
   the command says so on stderr, and `nova verify <bundle>.zip` prints the list. Derived files
