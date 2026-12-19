@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._sqlite_snapshot import NoWriteReader
-from novafabric._sqlite_util import connect_sqlite
+from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
 from novafabric.promote.exceptions import PolicyNotFoundError
 
 _SCHEMA = """
@@ -49,6 +49,7 @@ class PolicyStore:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
             self._conn.executescript(_SCHEMA)
             return
+        refuse_database_in_sealed_capsule(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")

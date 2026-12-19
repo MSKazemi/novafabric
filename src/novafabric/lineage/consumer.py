@@ -44,6 +44,8 @@ from datetime import timedelta
 from typing import Any, Callable
 
 from novafabric._dsn import redact_url_credentials
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.capsule._manifest_write import SealedCapsuleError
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,13 @@ class LineageConsumer:
         self.kuzu_path = kuzu_path or os.getenv(
             "NOVA_KUZU_PATH", ".nova/kg/lineage.kuzu"
         )
+        #: Why ``run_from_nats`` will not run; None when the path may be written.
+        self.refusal: str | None = None
+        try:
+            refuse_database_in_sealed_capsule(self.kuzu_path or "")
+        except SealedCapsuleError as exc:
+            self.refusal = str(exc)
+            logger.warning("lineage consumer not consuming: %s", exc)
         self._edge_handlers: dict[str, Callable[..., Any]] = {}
         #: Events skipped because they were not objects or lacked a required id.
         self.malformed_events = 0
@@ -246,6 +255,8 @@ class LineageConsumer:
             flush_interval_s: Max seconds between flushes even if
                               ``flush_batch_size`` hasn't been reached.
         """
+        if self.refusal is not None:
+            return  # nothing fetched, so nothing is acknowledged and lost
         nats_url = self.nats_url
         if not nats_url or nats_url == "nats://localhost:4222":
             env_url = os.getenv("NOVA_NATS_URL")

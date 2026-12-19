@@ -14,6 +14,7 @@ from typing import Any
 
 import duckdb
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.serve.topology.ads_encoder import (
     encode_cluster_layer,
     encode_subgraph_edges,
@@ -65,6 +66,7 @@ class ClusterStore:
 
     def __init__(self, db_path: Path | None = None) -> None:
         self._db_path = db_path or _default_db_path()
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = duckdb.connect(str(self._db_path))
         self._conn.execute("BEGIN")

@@ -20,6 +20,7 @@ from typing import Any, Generator
 from uuid import UUID
 
 from novafabric import _paths as _nf_paths
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.metadata_store._keyset import (
     RUNS_ORDER_BY,
     parse_store_cursor,
@@ -91,6 +92,7 @@ class SQLiteMetadataStore(MetadataStore):
         warnings.warn(_DEV_WARNING, UserWarning, stacklevel=2)
 
         self._db_path = Path(db_path) if db_path is not None else _default_db_path()
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------

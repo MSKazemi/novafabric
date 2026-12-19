@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.lineage._types import node_id_for
 
 _MISSING = "kuzu not installed; run: uv sync --extra spkg"
@@ -50,6 +51,7 @@ class SpkgGraphStore:
         if db_path is None:
             self._tmp_dir = tempfile.mkdtemp()
             db_path = Path(self._tmp_dir) / "spkg.kuzu"
+        refuse_database_in_sealed_capsule(db_path)
         self._db = kuzu.Database(str(db_path))
         self._conn = kuzu.Connection(self._db)
         self._conn.execute(_DDL_NODE)

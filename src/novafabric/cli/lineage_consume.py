@@ -92,6 +92,9 @@ def consume_cmd(
     from novafabric.lineage.consumer import LineageConsumer
 
     consumer = LineageConsumer(nats_url=nats_url, kuzu_path=kuzu_path)
+    if consumer.refusal is not None:
+        console.print(f"[red]{safe(consumer.refusal)}[/red]")
+        raise typer.Exit(1)
     console.print(
         f"[dim]nova lineage consume: nats={safe(redact_url_credentials(consumer.nats_url))} "
         f"kuzu={safe(consumer.kuzu_path)} subject={safe(repr(subject))}[/dim]"

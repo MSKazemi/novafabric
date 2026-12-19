@@ -53,6 +53,7 @@ from cryptography.hazmat.primitives.serialization import (
 )
 
 from novafabric._safe_path import atomic_write_bytes, write_private_file
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.server.auth import AuthContext, numeric_date
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,7 @@ CREATE TABLE IF NOT EXISTS token_audit (
 
 
 def _get_conn(db_path: Path) -> sqlite3.Connection:
+    refuse_database_in_sealed_capsule(db_path)
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute(_DDL)
