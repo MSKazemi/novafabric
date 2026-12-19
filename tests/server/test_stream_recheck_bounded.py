@@ -14,6 +14,7 @@ import logging
 import threading
 import time
 from collections.abc import AsyncIterator
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -172,3 +173,115 @@ async def _still_allowed(request: Any) -> bool:
     request.app.state.stream_guard = Capture()
     stream_recheck.guard_stream(request, _endless(), Role.reader)
     return bool(await captured[0]())
+
+
+# ---------- the real stores, read from the worker thread ----------
+#
+# Every store call opens its own connection and closes it in the same call
+# (``registry/store.py:get_connection`` is called by ``api_keys._get_conn``,
+# ``rbac_store._get_conn``, ``workspace_store._get_conn`` and ``scim_store.is_deprovisioned``),
+# so nothing is shared between threads. These runs read the real stores from the worker thread
+# with nothing stubbed: a ``sqlite3.ProgrammingError`` ("objects created in a thread can only
+# be used in that same thread") would end the stream, so the stream staying open fails them.
+
+
+def _real_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    from novafabric.server.app import create_app
+    from novafabric.server.config import ServerConfig
+    from novafabric.server.offline_tokens import generate_keypair
+
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("NOVAFABRIC_JOBS_DB", str(tmp_path / "jobs.db"))
+    monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(tmp_path / "capsules"))
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("NOVA_SERVE_STREAM_RECHECK_SECONDS", str(RECHECK_S))
+    pem = tmp_path / "keys" / "offline-key.pem"
+    generate_keypair(pem)
+    config = ServerConfig(
+        local_token="local-admin-token-for-tests-0123456789",
+        db_path=str(tmp_path / "registry.db"),
+        offline_key_path=str(pem),
+    )
+    return create_app(config)
+
+
+def _real_request(app: Any, token: str) -> Any:
+    from starlette.requests import Request
+
+    return Request(
+        {
+            "type": "http", "method": "GET", "path": "/v0/replays/r/events", "query_string": b"",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
+            "app": app, "path_params": {}, "state": {},
+        }
+    )
+
+
+async def _chunks_before_the_end(request: Any, limit: int) -> int:
+    count = 0
+    guarded = stream_recheck.guard_stream(request, _endless(), Role.reader)
+    async for _ in guarded:
+        count += 1
+        if count >= limit:
+            break
+    await guarded.aclose()
+    return count
+
+
+def _credential(kind: str, tmp_path: Path) -> tuple[str, Any]:
+    """A credential good only through a real store, and what takes that authority away."""
+    from novafabric.server import api_keys, rbac_store, workspace_store
+    from novafabric.server.offline_tokens import issue_token
+
+    db = tmp_path / "registry.db"
+    if kind == "api-key":
+        key, record = api_keys.create_key("viewer@example.com", ["reader"], actor="t", db_path=db)
+        return key, lambda: api_keys.revoke_key(record["key_id"], actor="t", db_path=db)
+    # A token with no roles of its own: the role bindings in the registry are its authority.
+    token = issue_token("carol@example.com", [], 1, tmp_path / "keys" / "offline-key.pem")
+    org = workspace_store.create_org("o", "o", "t", db_path=db)
+    ws = workspace_store.create_workspace(org["id"], "w", "w", "t", db_path=db)
+    if kind == "global-role":
+        workspace_store.add_membership("other@example.com", "workspace", ws["id"], "reader", "t", db_path=db)
+        rbac_store.assign_role("carol@example.com", "reader", "t", db_path=db)
+        return token, lambda: rbac_store.revoke_role("carol@example.com", "reader", db_path=db)
+    workspace_store.add_membership("carol@example.com", "workspace", ws["id"], "reader", "t", db_path=db)
+    return token, lambda: workspace_store.remove_membership(
+        "carol@example.com", "workspace", ws["id"], "reader", db_path=db
+    )
+
+
+@pytest.mark.parametrize("kind", ["api-key", "global-role", "membership"])
+def test_a_good_credential_with_the_real_stores_keeps_the_stream_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, kind: str
+) -> None:
+    app = _real_app(tmp_path, monkeypatch)
+    token, _remove = _credential(kind, tmp_path)
+    with caplog.at_level(logging.INFO, logger=stream_recheck.logger.name):
+        # 60 chunks span a second: well over a dozen re-checks of 0.05 s, each a real read.
+        count = asyncio.run(_chunks_before_the_end(_real_request(app, token), 60))
+    assert count == 60
+    assert not [r for r in caplog.records if "re-check" in r.getMessage()], caplog.text
+
+
+@pytest.mark.parametrize("kind", ["api-key", "global-role", "membership"])
+def test_taking_the_authority_away_in_the_real_store_ends_the_stream(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The control: the check really reads the store from the worker thread."""
+    app = _real_app(tmp_path, monkeypatch)
+    token, remove = _credential(kind, tmp_path)
+
+    async def scenario() -> int:
+        request = _real_request(app, token)
+        count = 0
+        guarded = stream_recheck.guard_stream(request, _endless(), Role.reader)
+        async for _ in guarded:
+            count += 1
+            if count == 10:
+                remove()
+            if count > 400:
+                pytest.fail("the stream was not ended after the authority was removed")
+        return count
+
+    assert asyncio.run(scenario()) < 400
