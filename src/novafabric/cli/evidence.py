@@ -111,6 +111,20 @@ def _require_covered(capsule_dir: Path) -> None:
         raise typer.Exit(code=1) from exc
 
 
+def _require_signed_lines(capsule_dir: Path, signer: LocalSigner) -> None:
+    """Refuse, before anything is signed, an anchor over lines *signer* did not sign."""
+    from novafabric.trust.ledger._anchor import (  # noqa: PLC0415
+        UnsignedAttestationLineError,
+        verify_attestation_lines,
+    )
+
+    try:
+        verify_attestation_lines(capsule_dir, signer.public_pem)
+    except UnsignedAttestationLineError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+
+
 def _load_signer(key: Path) -> LocalSigner:
     try:
         return LocalSigner(key)
@@ -305,6 +319,8 @@ def evidence_attest_replay_cmd(
     capsule_dir = _resolve_capsule(capsule)
     _require_covered(capsule_dir)
     signer = _load_signer(key)
+    if anchor:
+        _require_signed_lines(capsule_dir, signer)
     base = output_dir or default_replays_dir()
     flags = ReplayFlags(mode=mode.value, output_dir=base)
     result = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base).run()
@@ -357,7 +373,7 @@ def _anchor_attestation(
 
     record = {
         "kind": "reperformance-attestation",
-        "run_id": capsule_dir.name,
+        "run_id": capsule_dir.resolve().name,
         "attestation_file": attestation_path.name,
         "attestation_sha256": hashlib.sha256(
             attestation_path.read_bytes()
@@ -366,7 +382,9 @@ def _anchor_attestation(
     }
     from novafabric._capsule_fs import open_capsule_member_for_write
     from novafabric.capture._line_append import append_line
+    from novafabric.trust.ledger._anchor import sign_attestation_line
 
+    record = sign_attestation_line(record, signer)
     stream_path = capsule_dir / "attestations.jsonl"
     line = json.dumps(record, sort_keys=True, separators=(",", ":")) + "\n"
     with open_capsule_member_for_write(

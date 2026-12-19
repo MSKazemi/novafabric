@@ -1,0 +1,151 @@
+"""``nova ledger anchor`` signs only what a seal covers and lines the key signed.
+
+The checkpoint it signs chains every ``.jsonl`` stream. ``attestations.jsonl`` is
+written after sealing by design, so each of its lines carries its own signature.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+pytest.importorskip("fastapi")
+
+from novafabric.cli.main import app
+
+from .test_uncovered_evidence import PROOF, _captured, _isolated, _key, _seal, runner
+
+__all__ = ["_isolated"]
+
+STREAM = "attestations.jsonl"
+
+
+def _sealed_then(tmp_path: Path, how: str) -> Path:
+    capsule = _captured(tmp_path)
+    if how == "unsealed":
+        return capsule
+    _seal(capsule, tmp_path, with_digests=how != "pre-digest")
+    if how == "added":
+        (capsule / "planted.jsonl").write_text('{"planted": true}\n')
+    if how == "edited":
+        proof = capsule / PROOF
+        proof.write_text(proof.read_text() + "\n")
+    return capsule
+
+
+def _anchor(capsule: Path, key: Path) -> tuple[int, str]:
+    result = runner.invoke(app, ["ledger", "anchor", str(capsule), "--key", str(key)])
+    return result.exit_code, " ".join(result.output.split())
+
+
+def _replay_anchor(capsule: Path, key: Path, tmp_path: Path) -> tuple[int, str, Path]:
+    out = tmp_path / "replay.json"
+    result = runner.invoke(
+        app,
+        [
+            "evidence", "attest-replay", str(capsule), "--key", str(key), "--anchor",
+            "--output-dir", str(tmp_path / "replays"), "-o", str(out),
+        ],
+    )
+    return result.exit_code, " ".join(result.output.split()), out
+
+
+@pytest.mark.parametrize(
+    ("how", "exit_code", "said"),
+    [
+        ("edited", 2, "failed seal verification"),
+        ("added", 1, "planted.jsonl"),
+        ("pre-digest", 1, "seal predates per-file digests"),
+    ],
+)
+def test_anchor_does_not_sign_over_what_the_seal_does_not_cover(
+    how: str, exit_code: int, said: str, tmp_path: Path
+) -> None:
+    capsule = _sealed_then(tmp_path, how)
+
+    code, output = _anchor(capsule, _key(tmp_path))
+
+    assert code == exit_code, output
+    assert said in output
+    assert not (capsule / ".ledger").exists()
+
+
+@pytest.mark.parametrize("how", ["covered", "unsealed"])
+def test_lines_signed_by_the_key_are_chained_again(how: str, tmp_path: Path) -> None:
+    capsule = _sealed_then(tmp_path, how)
+    key = _key(tmp_path)
+
+    for _ in range(2):
+        code, output, _out = _replay_anchor(capsule, key, tmp_path)
+        assert code == 0, output
+    code, output = _anchor(capsule, key)
+
+    assert code == 0, output
+    lines = [json.loads(line) for line in (capsule / STREAM).read_text().splitlines()]
+    assert len(lines) == 2
+    assert all(line["signature"]["sig"] for line in lines)
+
+
+def _signed_line(tmp_path: Path, key: Path, how: str = "unsealed") -> tuple[Path, dict[str, Any]]:
+    capsule = _sealed_then(tmp_path, how)
+    code, output, _out = _replay_anchor(capsule, key, tmp_path)
+    assert code == 0, output
+    return capsule, json.loads((capsule / STREAM).read_text())
+
+
+def _planted(tmp_path: Path, key: Path, what: str) -> Path:
+    """A capsule whose ``attestations.jsonl`` holds a line *key* did not sign for it."""
+    if what == "unsigned":
+        capsule = _sealed_then(tmp_path, "covered")
+        (capsule / STREAM).write_text('{"attestation_sha256": "planted"}\n')
+    elif what == "not-json":
+        capsule = _sealed_then(tmp_path, "covered")
+        (capsule / STREAM).write_text("planted\n")
+    elif what == "other-key":
+        other = tmp_path / "other"
+        other.mkdir()
+        capsule, _line = _signed_line(tmp_path, _key(other))
+    elif what == "edited":
+        capsule, line = _signed_line(tmp_path, key)
+        line["attestation_file"] = "planted.json"
+        (capsule / STREAM).write_text(json.dumps(line) + "\n")
+    else:  # copied from another capsule
+        donor_dir = tmp_path / "donor"
+        donor_dir.mkdir()
+        _donor, line = _signed_line(donor_dir, key)
+        capsule = _sealed_then(tmp_path, "unsealed")
+        (capsule / STREAM).write_text(json.dumps(line) + "\n")
+    return capsule
+
+
+PLANTED = ("unsigned", "not-json", "other-key", "edited", "copied")
+
+
+@pytest.mark.parametrize("what", PLANTED)
+def test_anchor_refuses_a_line_the_key_did_not_sign(what: str, tmp_path: Path) -> None:
+    key = _key(tmp_path)
+    capsule = _planted(tmp_path, key, what)
+    checkpoint = capsule / ".ledger" / "checkpoint.json"
+    before = checkpoint.read_bytes() if checkpoint.exists() else None
+
+    code, output = _anchor(capsule, key)
+
+    assert code == 1, output
+    assert "attestations.jsonl line 1" in output
+    assert (checkpoint.read_bytes() if checkpoint.exists() else None) == before
+
+
+def test_attest_replay_anchor_signs_nothing_over_a_planted_line(tmp_path: Path) -> None:
+    capsule = _planted(tmp_path, _key(tmp_path), "unsigned")
+    before = (capsule / STREAM).read_bytes()
+
+    code, output, out = _replay_anchor(capsule, _key(tmp_path), tmp_path)
+
+    assert code == 1, output
+    assert "attestations.jsonl line 1" in output
+    assert not out.exists()
+    assert not (tmp_path / "replays").exists()
+    assert (capsule / STREAM).read_bytes() == before

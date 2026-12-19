@@ -9,12 +9,16 @@ evidence streams are never modified (additive invariant).
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
+from novafabric._bounded_yaml import safe_load
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.trust.ledger._chain import LEDGER_DIRNAME, write_chain
 from novafabric.trust.ledger._checkpoint import (
     CHECKPOINT_FILENAME,
@@ -44,6 +48,83 @@ def discover_jsonl_streams(capsule_dir: Path) -> list[str]:
 
 #: The stream ``nova evidence attest-replay --anchor`` appends attestation digests to.
 ATTESTATION_STREAM = "attestations.jsonl"
+#: DSSE payload type a line's signature is bound to, so it vouches for nothing else.
+ATTESTATION_LINE_TYPE = "application/vnd.novafabric.attestation-line+json"
+_OPERATION = "ledger anchor"
+
+
+class UnsignedAttestationLineError(ValueError):
+    """A line of ``attestations.jsonl`` is not one this key signed for this capsule."""
+
+    def __init__(self, number: int, why: str) -> None:
+        super().__init__(
+            f"{ATTESTATION_STREAM} line {number} {why}; the ledger chains only lines that "
+            "the anchoring key signed for this capsule"
+        )
+
+
+def _line_bytes(record: dict[str, Any]) -> bytes:
+    # Lazy, here and below: the evidence package imports this one back.
+    from novafabric.evidence.intoto import dsse_pae  # noqa: PLC0415
+
+    body = {key: value for key, value in record.items() if key != "signature"}
+    return dsse_pae(
+        ATTESTATION_LINE_TYPE,
+        json.dumps(body, sort_keys=True, separators=(",", ":")).encode(),
+    )
+
+
+def sign_attestation_line(record: dict[str, Any], signer: _PemSigner) -> dict[str, Any]:
+    """*record* with the signature that lets an anchor chain it."""
+    signature = base64.b64encode(signer.sign(_line_bytes(record))).decode("ascii")
+    return {**record, "signature": {"keyid": signer.keyid, "sig": signature}}
+
+
+def _run_ids(capsule_dir: Path) -> set[str]:
+    """The names a line of this capsule may carry: its directory and its ``run_id``."""
+    names = {capsule_dir.resolve().name}
+    try:
+        manifest = safe_load(
+            read_capsule_file(capsule_dir, "capsule.yaml", operation=_OPERATION)
+        )
+    except (OSError, ValueError, CapsuleEntryError):
+        return names
+    if isinstance(manifest, dict) and isinstance(manifest.get("run_id"), str):
+        names.add(manifest["run_id"])
+    return names
+
+
+def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> None:
+    """Refuse an ``attestations.jsonl`` holding a line *public_pem* did not sign here.
+
+    The stream is written after sealing by design, so the seal cannot vouch for it.
+
+    Raises:
+        UnsignedAttestationLineError: a line is not a record, carries no signature that
+            verifies, or names another capsule.
+        CapsuleEntryError: the stream is a link or not a regular file.
+    """
+    from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
+
+    try:
+        data = read_capsule_file(capsule_dir, ATTESTATION_STREAM, operation=_OPERATION)
+    except FileNotFoundError:
+        return
+    run_ids = _run_ids(capsule_dir)
+    # The same split the chain uses: every line it would hash is checked here.
+    for number, line in enumerate(data.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+            signature = base64.b64decode(record["signature"]["sig"], validate=True)
+            signed = verify_with_pem(public_pem, _line_bytes(record), signature)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            raise UnsignedAttestationLineError(number, "carries no signature") from exc
+        if not signed:
+            raise UnsignedAttestationLineError(number, "is not signed by this key")
+        if record.get("run_id") not in run_ids:
+            raise UnsignedAttestationLineError(number, "was signed for another capsule")
 
 
 def anchor_output_names(capsule_dir: Path) -> frozenset[str]:
@@ -97,11 +178,14 @@ def anchor_capsule(
     ``<capsule>/.ledger/checkpoint.json`` with a local finalize anchor.
     Returns the persisted :class:`CheckpointRecord`.
 
-    Raises :class:`ValueError` when the capsule has no ``.jsonl`` streams.
+    Raises :class:`ValueError` when the capsule has no ``.jsonl`` streams, and
+    :class:`UnsignedAttestationLineError`, before anything is written, for an
+    ``attestations.jsonl`` line this key did not sign.
     """
     streams = discover_jsonl_streams(capsule_dir)
     if not streams:
         raise ValueError(f"no .jsonl evidence streams under {capsule_dir}")
+    verify_attestation_lines(capsule_dir, signer.public_pem)
 
     for stream in streams:
         write_chain(capsule_dir, stream)
