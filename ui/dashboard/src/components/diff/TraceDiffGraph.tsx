@@ -132,9 +132,11 @@ interface TraceDiffGraphProps {
   traceB: unknown[];
   /** The run comparison found differences; this view compares less than it does. */
   runDiffers?: boolean;
+  /** Lines of the two runs' `trace.jsonl` the server could not read. */
+  unreadLines?: number;
 }
 
-export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiffers }: TraceDiffGraphProps) {
+export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiffers, unreadLines = 0 }: TraceDiffGraphProps) {
   const aSpans = flattenSpans(traceA as RawSpan[]);
   const bSpans = flattenSpans(traceB as RawSpan[]);
   const diffs = diffSpans(aSpans, bSpans);
@@ -149,7 +151,11 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
   const removed = diffs.filter(d => d.kind === 'removed').length;
   const changed = diffs.filter(d => d.kind === 'changed').length;
 
-  if (diffs.length === 0 && unplaced === 0) {
+  const unreadNote = unreadLines > 0
+    ? `${unreadLines} trace line${unreadLines === 1 ? '' : 's'} could not be read and ${unreadLines === 1 ? 'was' : 'were'} not compared`
+    : null;
+
+  if (diffs.length === 0 && unplaced === 0 && !unreadNote) {
     return <p className="text-sm text-[var(--color-text-muted)] p-4">No trace data available for one or both runs.</p>;
   }
 
@@ -168,7 +174,7 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
         {changed > 0 && <span className="text-[var(--color-status-pending)]">{changed} changed</span>}
         {added   > 0 && <span className="text-[var(--color-status-success)]">+{added} added</span>}
         {removed > 0 && <span className="text-[var(--color-status-failure)]">−{removed} removed</span>}
-        {added === 0 && removed === 0 && changed === 0 && unplaced === 0 && (
+        {added === 0 && removed === 0 && changed === 0 && unplaced === 0 && !unreadNote && (
           <span className="text-[var(--color-text-faint)]">no span added, removed or retimed</span>
         )}
         {unplaced > 0 && (
@@ -176,7 +182,15 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
             {unplaced} span{unplaced === 1 ? '' : 's'} could not be placed in the tree and {unplaced === 1 ? 'was' : 'were'} not compared
           </span>
         )}
+        {unreadNote && <span className="text-[var(--color-status-pending)]">{unreadNote}</span>}
       </div>
+
+      {added === 0 && removed === 0 && changed === 0 && (
+        <p className="mb-3 text-xs text-[var(--color-status-pending)]">
+          Limited comparison: only span names, nesting and duration were compared, not what the spans contain
+          (such as status, attributes, inputs or outputs).
+        </p>
+      )}
 
       {runDiffers && (
         <p className="mb-3 text-xs text-[var(--color-status-pending)]">
