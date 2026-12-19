@@ -52,6 +52,7 @@ from novafabric.eval.scores import (
     ScoreValueType,
     append_score,
     read_scores,
+    write_scores,
 )
 
 runner = CliRunner()
@@ -103,6 +104,15 @@ def test_append_score_refuses_a_sealed_capsule_and_writes_nothing(capsule: Path)
     before = _tree(capsule)
     with pytest.raises(SealedCapsuleError, match="sealed"):
         append_score(capsule / SCORES_FILENAME, _score())
+    assert _tree(capsule) == before
+
+
+def test_write_scores_refuses_a_sealed_capsule_and_writes_nothing(capsule: Path) -> None:
+    write_scores(capsule / SCORES_FILENAME, [_score()])
+    _seal(capsule)
+    before = _tree(capsule)
+    with pytest.raises(SealedCapsuleError, match="sealed"):
+        write_scores(capsule / SCORES_FILENAME, [_score(), _score()])
     assert _tree(capsule) == before
 
 

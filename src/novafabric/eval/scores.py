@@ -289,6 +289,15 @@ def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:
     return outcomes
 
 
+def _refuse_sealed(score_log: Path) -> None:
+    """Refuse to write the score log of a sealed capsule (the log's directory)."""
+    if is_sealed(score_log.parent):
+        raise SealedCapsuleError(
+            f"capsule {score_log.parent} is sealed (.seal/ present); a score cannot be "
+            "added after sealing. Score before sealing."
+        )
+
+
 def append_score(path: str | Path, score: Score, *, allow_sealed: bool = False) -> None:
     """Append one ``Score`` as a JSONL line, creating the file if needed.
 
@@ -307,11 +316,8 @@ def append_score(path: str | Path, score: Score, *, allow_sealed: bool = False) 
         SealedCapsuleError: the capsule is sealed; nothing is written.
     """
     p = Path(path)
-    if not allow_sealed and is_sealed(p.parent):
-        raise SealedCapsuleError(
-            f"capsule {p.parent} is sealed (.seal/ present); a score cannot be added "
-            "after sealing. Score before sealing."
-        )
+    if not allow_sealed:
+        _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:
@@ -325,8 +331,12 @@ def write_scores(path: str | Path, scores: Iterable[Score]) -> None:
 
     The file is replaced by an atomic rename, so a link or hard link at *path*
     is replaced, never written through.
+
+    Raises:
+        SealedCapsuleError: the capsule is sealed; nothing is written.
     """
     p = Path(path)
+    _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     data = "".join(s.model_dump_json(exclude_none=True) + "\n" for s in scores)
     replace_capsule_file(p.parent, p.name, data.encode("utf-8"), operation="write_scores")
