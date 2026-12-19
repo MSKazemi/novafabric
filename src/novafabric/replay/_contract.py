@@ -62,6 +62,7 @@ from novafabric.replay._event_log_integrity import (
     incomplete_divergence,
     read_ledgers,
 )
+from novafabric.replay._hub_lookup import MAX_LISTED_SIDE_REQUESTS
 from novafabric.replay._launched_program import LaunchedProgram
 from novafabric.replay._model_errors import is_recorded_model_error
 from novafabric.replay._unserved_network import (
@@ -1185,6 +1186,9 @@ class ReplayContractReport:
     network_connections_unserved: int = 0
     network_connections_unserved_children: int = 0
     network_destinations_unserved: list[str] = field(default_factory=list)
+    #: Informational, never a divergence: a client's background request answered locally
+    #: instead of sent (``_hub_lookup``), per ``(method, host, path, status)``.
+    side_requests_unserved: dict[tuple[str, str, str, int], int] = field(default_factory=dict)
     divergences: list[dict[str, Any]] = field(default_factory=list)
     #: ``replay.yaml`` overrides and whether this replay honours each
     #: (ADR-0306 D11); written only when the capsule has overrides.
@@ -1370,6 +1374,17 @@ class ReplayContractReport:
         }
         if self.network_connect_attempts:
             out["network_connect_outcomes"] = self.connect_outcomes_listed()
+        if self.side_requests_unserved:
+            out["side_requests_unserved"] = [
+                {"method": m, "host": h, "path": p, "status": st, "count": n}
+                for (m, h, p, st), n in list(self.side_requests_unserved.items())[
+                    :MAX_LISTED_SIDE_REQUESTS
+                ]
+            ]
+            if len(self.side_requests_unserved) > MAX_LISTED_SIDE_REQUESTS:
+                out["side_requests_unserved_not_listed"] = (
+                    len(self.side_requests_unserved) - MAX_LISTED_SIDE_REQUESTS
+                )
         if self.network_connections_capped:
             out["network_connections_capped"] = True
         if self.network_observation_gaps:
@@ -1600,6 +1615,13 @@ def summarize(
             transport = ev.get("transport")
             if isinstance(transport, str) and transport in NATIVE_TRANSPORTS:
                 report.network_observation_gaps.add(transport)
+        elif kind == "side_request_unserved":
+            side = (
+                str(ev.get("method") or ""), str(ev.get("host") or ""),
+                str(ev.get("path") or ""),
+                ev["status"] if isinstance(ev.get("status"), int) else 0,
+            )
+            report.side_requests_unserved[side] = report.side_requests_unserved.get(side, 0) + 1
         elif kind == "network_live":
             report.network_connections_live += 1
             child = root_pid is not None and ev.get("pid") != root_pid

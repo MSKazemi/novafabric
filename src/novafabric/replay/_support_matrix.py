@@ -426,7 +426,9 @@ ROWS: tuple[SurfaceRow, ...] = (
             "async, streamed; the tests skip when `huggingface_hub` is not installed); a "
             "client's lookup of the model on the Hub (`GET huggingface.co/api/models/<id>`, made "
             "with an explicit provider) has no recorded answer: a strict replay refuses it "
-            "(`hub_lookup_unserved`) and `--permissive` lets it run; a capsule recorded before "
+            "(`hub_lookup_unserved`) and `--permissive` lets it run; a 2.x client's background "
+            "`GET huggingface.co/api/agent-harnesses` is answered with a local 404 and listed as "
+            "informational `side_requests_unserved`, never sent; a capsule recorded before "
             "ADR-0324 holds no response, so a strict replay refuses it "
             "(`ModelSurfaceNotServable`, ADR-0319)"
         ),

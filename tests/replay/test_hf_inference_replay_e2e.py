@@ -197,3 +197,47 @@ def test_a_default_provider_call_makes_no_model_lookup_so_nothing_is_refused(
     result, replay, _, replayed = _replay(env, monkeypatch, capsule)
     _assert_faithful(env, result, replay, captured, replayed, model_calls=1)
     assert replay["replay_contract"].get("divergences", []) == []
+
+
+def _registry_fetches(lines: list[str]) -> list[str]:
+    return [ln for ln in lines if " GET https://huggingface.co/api/agent-harnesses" in ln]
+
+
+@pytest.mark.parametrize("policy_args", [(), ("--permissive",)], ids=["strict", "permissive"])
+@pytest.mark.parametrize("variant", ["json", "async"])
+def test_the_clients_background_registry_fetch_never_reaches_the_transport_in_replay(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, variant: str,
+    policy_args: tuple[str, ...],
+) -> None:
+    """A 2.x client fetches ``/api/agent-harnesses`` (best effort, cached in ``HF_HOME``).
+
+    Replay must not send it either, whether or not the client has the answer cached: it
+    is answered locally with a 404, reported as informational, and changes no status.
+    """
+    step = {"prompt": "hi", "async": variant == "async"}
+    capsule, captured, hits = _capture(env, monkeypatch, [step])
+    if not _registry_fetches(hits):
+        pytest.skip("this huggingface_hub (1.x) makes no agent-harness registry fetch")
+
+    # The client's day-long cache lives in HF_HOME: a replay on another machine, or after
+    # a day, starts cold, and the client asks again.
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "cold-hf-home"))
+    result, replay, _, replayed = _replay(env, monkeypatch, capsule, *policy_args)
+
+    _assert_faithful(env, result, replay, captured, replayed, model_calls=1)
+    contract = replay["replay_contract"]
+    assert contract["side_requests_unserved"] == [{
+        "method": "GET", "host": "huggingface.co:443", "path": "/api/agent-harnesses",
+        "status": 404, "count": 1,
+    }]
+    assert contract.get("divergences", []) == []  # informational: not a divergence
+    assert contract["network_connections_unserved"] == 0  # and no connection was made
+
+
+def test_a_replay_with_no_registry_fetch_reports_no_side_request(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule, captured, _ = _capture(env, monkeypatch, [{"prompt": "hi"}])
+    result, replay, _, replayed = _replay(env, monkeypatch, capsule)  # warm cache: no fetch
+    _assert_faithful(env, result, replay, captured, replayed, model_calls=1)
+    assert "side_requests_unserved" not in replay["replay_contract"]

@@ -204,16 +204,24 @@ versions; seen with 1.8.0, 2.1.0 and 2.5.0) first sends an anonymous
 `GET https://huggingface.co/api/models/<id>`. Capture does not record it, so a capsule has no answer for
 it. For a client that sends through `httpx` or `httpx2`, a default `nova replay` therefore refuses it
 before any connection is opened: the workload sees an error, and the replay ends `failure` with a `hub_lookup_unserved`
-divergence. With `--permissive` the lookup runs live and is reported as a divergence. A call made without
+divergence, followed by `model_calls_unconsumed` for the recorded call the workload never got to make.
+With `--permissive` the lookup runs live and is reported as a divergence. A call made without
 an explicit provider (the router's default) makes no such lookup and replays faithfully. Serving the
 lookup from the capsule is not built. Tested against the real client with `huggingface_hub` installed
 (not a NovaFabric dependency); the tests skip without it.
 
-Not covered by that rule: newer `huggingface_hub` clients also fetch, at most once a day and anonymously, a
-registry of AI-agent harnesses (`GET /api/agent-harnesses`). The client treats it as optional and
-swallows any error, `HF_HUB_OFFLINE=1` turns it off, and a replay on the machine that captured the run
-normally reads the client's own cached copy. It is the client's call, not a model call, and replay does not
-intercept it.
+**The client's background registry fetch is answered locally, not sent** (**experimental**). `huggingface_hub`
+2.x clients also fetch, at most once a day and anonymously, a registry of AI-agent harnesses
+(`GET /api/agent-harnesses`; seen with 2.1.0 and 2.5.0, not with 1.8.0). The client treats it as optional
+and swallows any error, `HF_HUB_OFFLINE=1` turns it off, and it caches the answer in `HF_HOME`, so a replay
+on a machine or after a day where the cache is cold would ask the Hub again. A mocked replay of a capsule
+that recorded a Hugging Face model call does not send it: the replay answers it itself with a `404`, under
+the strict and the `--permissive` policy alike, before any connection is opened. It is no model call and no
+divergence: the replay status is unchanged, and `replay_result.yaml` lists it under
+`replay_contract.side_requests_unserved` (`method`, `host`, `path`, `status`, `count`; absent when there was
+none). Capture may still record the request, being a network call the client made. Only this one request
+is answered that way; every other request the replayed process sends stays under the rules above and the
+unserved-network rule.
 
 ## Privacy: what a capsule holds by default
 
@@ -331,7 +339,12 @@ show that the benchmark is uncontaminated.
 
 - **Replay:** Hugging Face model calls are served from recorded bytes since ADR-0324 (experimental; a
   capsule recorded before is refused by a strict replay, ADR-0319); `smolagents` tools are never served.
-  A replay of a call made with an explicit provider is refused at the client's Hub lookup (above).
+  A strict replay of a call made with an explicit provider is refused at the client's Hub lookup (above)
+  and, because the call that would follow it never happens, also reports `model_calls_unconsumed` for the
+  recorded call: two divergences, one cause. `--permissive` runs the lookup live. The refusal covers
+  clients that send through `httpx` or `httpx2` (`huggingface_hub` 1.8.0, 2.1.0 and 2.5.0 were tested),
+  not clients that send through `requests` or `urllib3`; the two Hub requests that mocked replay
+  intercepts are the model lookup (refused) and the 2.x registry fetch (answered with a local 404).
 - **`CodeAgent`:** tools called from generated code are not individually visible.
 - **Identity:** the reported model of an Inference Providers call is the one its reply names; the served
   provider is recorded as unknown (`null`), not guessed.

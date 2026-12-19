@@ -335,6 +335,44 @@
           },
           "description": "W0 (ADR-0319 amendment): distinct host:port destinations of network_connections_unserved, first 20."
         },
+        "side_requests_unserved": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "method": {
+                "type": "string"
+              },
+              "host": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 1
+              }
+            },
+            "required": [
+              "method",
+              "host",
+              "path",
+              "status",
+              "count"
+            ]
+          },
+          "description": "Experimental, additive, informational: requests a client library made in the background that mocked replay answered locally instead of sending (an anonymous Hugging Face Hub GET /api/agent-harnesses, answered 404), one entry per distinct method, host, path and status with its count, first 20 (see side_requests_unserved_not_listed). Never a divergence and never a change of status; no connection was made. Absent when there was none."
+        },
+        "side_requests_unserved_not_listed": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Additive: the number of distinct side requests beyond the 20 listed in side_requests_unserved. Present only when there are more."
+        },
         "unserved_network_policy": {
           "type": "string",
           "enum": [
