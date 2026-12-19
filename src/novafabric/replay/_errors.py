@@ -219,9 +219,10 @@ class ModelSurfaceNotServableError(Exception):
     def __init__(
         self, by_system: dict[str, dict[str, Any]],
         refused: dict[str, int] | None = None,
+        content_withheld: int = 0,
     ) -> None:
         self.by_system = {k: dict(v) for k, v in by_system.items()}
-        super().__init__(self.describe(self.by_system, refused))
+        super().__init__(self.describe(self.by_system, refused, content_withheld))
 
     @property
     def count(self) -> int:
@@ -230,8 +231,13 @@ class ModelSurfaceNotServableError(Exception):
     @staticmethod
     def describe(
         by_system: dict[str, dict[str, Any]], refused: dict[str, int] | None = None,
+        content_withheld: int = 0,
     ) -> str:
-        from novafabric.replay._servability import describe_by_system, describe_refused
+        from novafabric.replay._servability import (
+            describe_by_system,
+            describe_content_withheld,
+            describe_refused,
+        )
 
         total = sum(int(v.get("count", 0)) for v in by_system.values())
         causes = []
@@ -242,11 +248,13 @@ class ModelSurfaceNotServableError(Exception):
         return (
             f"the capsule records {total} model call{'s' if total != 1 else ''} "
             f"mocked replay cannot serve -- {describe_by_system(by_system)} -- "
-            f"({'; or '.join(causes)}); replayed, "
+            f"({'; or '.join(causes)}); "
+            f"{describe_content_withheld(content_withheld, total)}replayed, "
             f"{'they' if total != 1 else 'it'} would not be served from the capsule "
             "(a call replay intercepts gets no reply from it; one it does not "
             "intercept reaches its server). A strict replay "
-            "refuses to start; pass --permissive to run it anyway and report "
+            f"refuses to start{', so nothing ran live' if content_withheld > 0 else ''}; "
+            "pass --permissive to run it anyway and report "
             f"{'them' if total != 1 else 'it'} (ADR-0319)"
         )
 

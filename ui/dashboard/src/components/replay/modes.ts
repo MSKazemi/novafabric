@@ -173,7 +173,8 @@ export function replayCommand(mode: ReplayModeContract, capsuleRef: string): str
 
 /**
  * `nova replay <ref> --dry-run` — the default (strict mocked) mode's dry run: executes
- * nothing, prints `REFUSED:` and each `[LIVE]` / `[NOT SERVED]` call. Distinct from the
+ * nothing, prints `REFUSED:` and each unserved call (`[LIVE]`, `[intercepted, ...]` or
+ * `[NOT SERVED]`). Distinct from the
  * dashboard's dry-run action, which is `--mode forensic --dry-run` (tool policy only).
  */
 export function mockedDryRunCommand(capsuleRef: string): string {

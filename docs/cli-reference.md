@@ -1520,7 +1520,7 @@ nova replay ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX/ --output-dir /mnt
 Options:
 - `--mode {mocked,forensic,semantic,exact,intervention}` — a **replay mode** (`mocked`, `intervention`: re-runs the workload) or a **capsule check** (`forensic`, `exact`, `semantic`: reads the capsule, executes nothing). Default: `mocked`. Tab-completion available via `nova --install-completion`.
   `exact` re-executes nothing: it checks whether the recorded run meets the exact-replay preconditions and exits `0` with `eligible for exact replay` when it does. An ineligible capsule (`env.lock` not `deterministic`, an unseeded model call, a non-re-runnable command, schema drift) exits `1` with `status: failure` in `replay_result.yaml` and each reason printed; it was a green tick and exit `0`. `semantic` prints the mean pairwise similarity of the recorded responses; with fewer than two responses there is nothing to compare, so `similarity_score` is absent (it read `1.0`) and `divergence_reason` says why.
-- `--dry-run` — report what would execute without running; writes dry-run report and exits 0 — or exits 1, with the same `REFUSED: …` message and `error.type: CapsuleNotReplayable`, when the selected mode is `mocked` and the capsule records no command to re-run (see below) or records a model call mocked replay cannot serve (`error.type: ModelSurfaceNotServable`; each listed as `[LIVE] model call (<system>, <host>)`, see below), or records an observed LangChain tool call (not passed through `wrap_tools`) mocked replay cannot serve (`error.type: ToolSurfaceNotServed`; each listed as `[NOT SERVED] LangChain tool call (<name>)` with its reason), or exits 3 with `ToolOverrideUnenforceable` when a strict mocked replay would refuse to start (see *Per-tool overrides* below). In `mocked` mode each recorded tool call is labelled with exactly what the replay will do (`[MOCK]`, `[MOCK (never live)]`, `[MOCK (override not honoured: needs --allow-…)]`, `[LIVE]`, `[LIVE (override honoured)]`, `[DENY]`, `[COVERED by <tool>]` for a call recorded inside a tool call the replay is certain to serve, ADR-0306 r3c), followed by a `Tool overrides (replay.yaml)` table
+- `--dry-run` — report what would execute without running; writes dry-run report and exits 0 — or exits 1, with the same `REFUSED: …` message and `error.type: CapsuleNotReplayable`, when the selected mode is `mocked` and the capsule records no command to re-run (see below) or records a model call mocked replay cannot serve (`error.type: ModelSurfaceNotServable`; each listed as `[LIVE] model call (<system>, <host>)`, or as `[intercepted, not served (no network)] model call (<system>, <host>)` when replay is sure to answer it without the network, see below), or records an observed LangChain tool call (not passed through `wrap_tools`) mocked replay cannot serve (`error.type: ToolSurfaceNotServed`; each listed as `[NOT SERVED] LangChain tool call (<name>)` with its reason), or exits 3 with `ToolOverrideUnenforceable` when a strict mocked replay would refuse to start (see *Per-tool overrides* below). In `mocked` mode each recorded tool call is labelled with exactly what the replay will do (`[MOCK]`, `[MOCK (never live)]`, `[MOCK (override not honoured: needs --allow-…)]`, `[LIVE]`, `[LIVE (override honoured)]`, `[DENY]`, `[COVERED by <tool>]` for a call recorded inside a tool call the replay is certain to serve, ADR-0306 r3c), followed by a `Tool overrides (replay.yaml)` table
 - `--allow-readonly` — safety-ladder rung: permit `read-only` tools
 - `--allow-mutating` — rung for `idempotent-write` and `non-idempotent-write` tools
 - `--allow-external-side-effects` — rung for `external-side-effect` tools (implies `--allow-mutating`)
@@ -1580,15 +1580,20 @@ none of them serves — one whose response was not recorded, for example
 binary or non-UTF-8 body, a body over the size cap, or a client the wire layer does not read,
 such as `urllib3` directly, or `aiohttp` captured below `NOVA_CAPTURE_LEVEL=forensic` — is refused before anything is
 spawned: `status: aborted`, `error.type: ModelSurfaceNotServable` (count and endpoint
-host per `gen_ai.system`), exit 1, also under `--dry-run`. `--permissive` runs it and
+host per `gen_ai.system`), exit 1, also under `--dry-run`. The dry run lists such a call as
+`[intercepted, not served (no network)]` when replay is sure to answer it without the network
+(only for a call the OpenAI or Anthropic SDK hooks recorded with a response id), and as `[LIVE]`
+otherwise, including whenever the capsule leaves it in doubt. When the capsule does not store a call's content (a record minimized by a content
+policy; an internal, experimental format), the refusal also says that the content was
+withheld and that nothing ran live. `--permissive` runs the replay anyway and
 reports `model_calls_not_servable` and
 `replay_contract.model_calls_not_servable_by_system`; the call is **not served from the
 capsule**. What happens next depends on the surface: a call on an SDK method replay
 intercepts (OpenAI Chat Completions, Anthropic Messages) whose reply was not recorded gets no
 recorded response and never reaches the network (`model_queue_exhausted`; the workload sees
 no reply and the verdict is not faithful), while a call replay does not intercept (an Ollama
-`/api/embed`, say) reaches its server. When the capsule does not store a call's content (a
-record minimized by a content policy; an internal, experimental format), the `model_surface_not_servable` divergence also says that the content was withheld.
+`/api/embed`, say) reaches its server. For withheld content, the
+`model_surface_not_servable` divergence also says so.
 Only calls that went to the network are counted in
 `replay_contract.model_calls_live`, and the `model_surface_not_servable` divergence and the
 summary line state that count: `model calls: 0 of 1 recorded served from the capsule, 0

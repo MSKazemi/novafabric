@@ -275,8 +275,10 @@ def replay_cmd(
     or a client the wire layer does not read, such as urllib3 directly, or
     aiohttp captured below NOVA_CAPTURE_LEVEL=forensic) is
     refused up front too (error.type ModelSurfaceNotServable, exit 1, also
-    under --dry-run, which lists each as [LIVE] model call); --permissive runs
-    it and reports model_calls_not_servable.
+    under --dry-run, which lists each as [LIVE] model call, or as
+    "intercepted, not served (no network)" when replay is sure to answer it
+    without the network); --permissive runs the replay anyway and reports
+    model_calls_not_servable.
     LangChain tools and OpenAI Agents function tools NOT passed through
     wrap_tools are recorded by nova capture and served like wrapped ones
     declared unknown when the capsule holds their

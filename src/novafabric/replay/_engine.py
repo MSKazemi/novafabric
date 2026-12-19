@@ -91,6 +91,7 @@ from novafabric.replay._servability import (
     describe_content_withheld,
     describe_live_count,
     endpoint_host,
+    is_intercepted_unserved,
     not_servable_by_system,
     not_servable_records,
     refused_surfaces,
@@ -181,6 +182,14 @@ def _why_unserved(record: Any) -> str:
     """The dry-run line's reason, when the dispatcher refuses the call's method."""
     surface = refused_surface(record)
     return f" -- {surface} is not served by mocked replay" if surface else ""
+
+
+def _unserved_label(record: Any, records: list[Any]) -> str:
+    """What the dry run says an unservable model call would do: ``LIVE`` unless
+    replay is sure to answer it without the network."""
+    if is_intercepted_unserved(record, records):
+        return "intercepted, not served (no network)"
+    return "LIVE"
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -687,7 +696,8 @@ class ReplayEngine:
             refused_sdk = refused_surfaces(recorded_model_records or [], coverage)
             if unserved:
                 report += "Model calls mocked replay cannot serve (ADR-0319):\n" + "".join(
-                    f"  [LIVE] model call ({system_of(r)}, "
+                    f"  [{_unserved_label(r, recorded_model_records or [])}] "
+                    f"model call ({system_of(r)}, "
                     f"{endpoint_host(r) or 'host not recorded'}){_why_unserved(r)}\n"
                     for r in unserved
                 )
@@ -723,7 +733,10 @@ class ReplayEngine:
                 report = _invocation_report(require_reexecution_plan(manifest, "mocked")) + report
             unenforceable = evaluator.unenforceable_overrides(tool_calls)
             surface_error = (
-                ModelSurfaceNotServableError(not_servable, refused_sdk)
+                ModelSurfaceNotServableError(
+                    not_servable, refused_sdk,
+                    count_content_withheld(recorded_model_records or [], coverage),
+                )
                 if not_servable else None
             )
             tool_error = ToolSurfaceNotServedError(not_served) if not_served else None
@@ -989,7 +1002,9 @@ class ReplayEngine:
         # under a "mocked" label -- a strict replay refuses to start; under
         # --permissive it runs and is reported (below).
         if not_servable and not self._flags.permissive:
-            surface_error = ModelSurfaceNotServableError(not_servable, refused_sdk)
+            surface_error = ModelSurfaceNotServableError(
+                not_servable, refused_sdk, content_withheld
+            )
             refused = ReplayResult(
                 replay_id=replay_id,
                 replay_of_run_id=run_id,
