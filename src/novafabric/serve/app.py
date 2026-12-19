@@ -157,6 +157,7 @@ from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
+    from novafabric.trust.novaseal.sigstore_signer import SigstoreVerificationResult
 
 logger = logging.getLogger(__name__)
 
@@ -709,12 +710,14 @@ _POLICY_OPA_TIMEOUT_S = 10.0
 
 #: How long ``POST /api/seal/sigstore/sign`` waits for Sigstore.
 SIGSTORE_SIGN_TIMEOUT_S = 60.0
+#: How long ``POST /api/seal/sigstore/verify`` waits: it fetches the trust root.
+SIGSTORE_VERIFY_TIMEOUT_S = 30.0
 
 
-def _log_sigstore_failure(signing: asyncio.Future[Any]) -> None:
-    """Retrieve and log the error of a signing, one nobody waits for any more included."""
-    if not signing.cancelled() and (error := signing.exception()) is not None:
-        logger.warning("Sigstore signing ended with an error: %s", error)
+def _log_sigstore_failure(call: asyncio.Future[Any]) -> None:
+    """Retrieve and log the error of a Sigstore call, one nobody waits for included."""
+    if not call.cancelled() and (error := call.exception()) is not None:
+        logger.warning("a Sigstore call ended with an error: %s", error)
 
 #: A decision id or audit id as written by NovaFabric (UUID / ULID / ``aud-…``).
 #: /api/policy/explain matches it exactly; a pattern keeps wildcards and empty
@@ -1242,6 +1245,9 @@ def create_app(
     # One Sigstore signing at a time, off the event loop; further ones are refused.
     sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
     sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
+    # Likewise for verification, apart, so a signing that hangs does not stop it.
+    sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
+    sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
     diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
     diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
@@ -6383,8 +6389,9 @@ def create_app(
     async def seal_sigstore_verify_endpoint(body: dict[str, Any]) -> dict[str, Any]:
         """Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
-        Loads the bundle written by ``/api/seal/sigstore/sign`` and runs
-        Sigstore's offline verification against the stored inclusion proof.
+        Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
+        against the stored inclusion proof. Sigstore's trust root is fetched over
+        the network first, so it runs off the event loop with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
         capsule_id = str(body.get("capsule_id", "")).strip()
@@ -6432,7 +6439,30 @@ def create_app(
         _, artifact_bytes = payload
 
         signer = SigstoreSigner()
-        result = signer.verify_bundle(bundle, artifact_bytes)
+        nonlocal sigstore_verifying
+        if sigstore_verifying is not None and not sigstore_verifying.done():
+            raise HTTPException(
+                status_code=503,
+                detail="Not verified: another Sigstore verification is still running on "
+                "this server. Try again when it has ended.",
+            )
+        sigstore_verifying = asyncio.get_running_loop().run_in_executor(
+            sigstore_verifiers, signer.verify_bundle, bundle, artifact_bytes
+        )
+        sigstore_verifying.add_done_callback(_log_sigstore_failure)
+        try:
+            # Shielded: the thread cannot be stopped, and stays the one in progress.
+            result = await asyncio.wait_for(
+                asyncio.shield(sigstore_verifying), timeout=SIGSTORE_VERIFY_TIMEOUT_S
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail="Not verified: Sigstore verification did not finish within "
+                f"{SIGSTORE_VERIFY_TIMEOUT_S:g} seconds (it fetches Sigstore's trust root over "
+                "the network), so the signature was not judged. Try again, or run "
+                f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+            ) from exc
 
         return {
             "ok": True,

@@ -1,8 +1,9 @@
-"""``POST /api/seal/sigstore/sign`` never starts an interactive sign-in.
+"""The Sigstore routes: no interactive sign-in, and nothing slow on the event loop.
 
 A server has nobody at its browser: without an ambient OIDC credential the route
 refuses at once, and it signs off the event loop with a time limit. ``nova seal
-sign`` keeps the interactive flow.
+sign`` keeps the interactive flow. ``POST /api/seal/sigstore/verify`` fetches the
+trust root over the network, so it too runs off the event loop with a time limit.
 
 Every Sigstore entry point and ``webbrowser.open`` is a fake here, and outbound
 connections are blocked: nothing contacts Sigstore or creates a Rekor entry.
@@ -27,6 +28,7 @@ pytest.importorskip("sigstore")
 import sigstore.models  # noqa: E402
 import sigstore.oidc  # noqa: E402
 import sigstore.sign  # noqa: E402
+import sigstore.verify  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
 from novafabric.serve import app as serve_app  # noqa: E402
@@ -80,6 +82,23 @@ class _Sigstore:
         self.release = threading.Event()
         self.release.set()
         self.finished = threading.Event()
+
+    def verifier(self) -> Any:
+        fake = self
+
+        class _Verifier:
+            def verify_artifact(self, data: bytes, _bundle: Any, _policy: Any) -> None:
+                try:
+                    asyncio.get_running_loop()
+                    fake.on_event_loop = True
+                except RuntimeError:
+                    fake.on_event_loop = False
+                fake.calls.append("verify")
+                fake.started.set()
+                fake.release.wait(timeout=5)  # bounded: a blocked loop must not hang
+                fake.finished.set()
+
+        return _Verifier()
 
     def detect_credential(self) -> str | None:
         self.calls.append("detect_credential")
@@ -140,6 +159,8 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Sigstore]:
     monkeypatch.setattr(sigstore.oidc, "IdentityToken", lambda raw: raw)
     monkeypatch.setattr(sigstore.models.ClientTrustConfig, "production", state.production)
     monkeypatch.setattr(sigstore.sign.SigningContext, "from_trust_config", state.from_trust_config)
+    monkeypatch.setattr(sigstore.verify.Verifier, "production", state.verifier)
+    monkeypatch.setattr(sigstore.models.Bundle, "from_json", lambda raw: raw)
     yield state
     state.release.set()
     assert opened == []
@@ -267,3 +288,66 @@ def test_the_command_line_signer_still_signs_in_interactively(fake: _Sigstore) -
     SigstoreSigner().sign_artifact(b"manifest")
     assert fake.calls == ["trust_config", "detect_credential", "issuer", "interactive sign-in"]
     assert fake.signed == [b"manifest"]
+
+
+VERIFY_URL = "/api/seal/sigstore/verify"
+
+
+@pytest.fixture()
+def signed(home: Path) -> Path:
+    bundle = _bundle(home)
+    bundle.parent.mkdir(parents=True)
+    bundle.write_text("{}")
+    return bundle
+
+
+def _verify(client: TestClient) -> Any:
+    return client.post(VERIFY_URL, headers=HEADERS, json={"capsule_id": RUN})
+
+
+def test_verification_runs_off_the_event_loop(
+    client: TestClient, fake: _Sigstore, signed: Path
+) -> None:
+    response = _verify(client)
+    assert response.status_code == 200, response.text
+    assert response.json()["valid"] is True, response.text
+    assert fake.on_event_loop is False
+
+
+def test_the_server_answers_others_while_it_verifies(
+    client: TestClient, fake: _Sigstore, signed: Path
+) -> None:
+    fake.release.clear()
+    answers: list[Any] = []
+    verifying = threading.Thread(target=lambda: answers.append(_verify(client)))
+    verifying.start()
+    assert fake.started.wait(timeout=5)
+    assert client.get("/api/health", headers=HEADERS).status_code == 200
+    assert not fake.finished.is_set()
+    fake.release.set()
+    verifying.join(timeout=10)
+    assert answers[0].status_code == 200
+
+
+def test_a_slow_verification_times_out_and_blocks_a_second_one_until_it_ends(
+    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serve_app, "SIGSTORE_VERIFY_TIMEOUT_S", 0.2)
+    fake.release.clear()
+    first = _verify(client)
+    assert first.status_code == 504, first.text
+    detail = first.json()["detail"]
+    assert "Not verified" in detail and "valid" not in first.json()
+    assert f"nova verify --backend sigstore --capsule-id {RUN} <capsule_dir>" in detail
+    second = _verify(client)
+    assert second.status_code == 503
+    assert "still running" in second.json()["detail"]
+    assert fake.calls.count("verify") == 1
+    fake.release.set()
+    assert fake.finished.wait(timeout=5)
+    for _ in range(100):  # the thread is done a moment after the event is set
+        third = _verify(client)
+        if third.status_code != 503:
+            break
+        threading.Event().wait(0.02)
+    assert third.status_code == 200

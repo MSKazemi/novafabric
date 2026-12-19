@@ -10,3 +10,7 @@ section: Changed
   Signing no longer blocks other requests, one signing runs at a time, and after 60 seconds the
   answer is **504** (the signing may still complete; its bundle is then stored). A server without
   the `sigstore` extra answers **501** instead of 500.
+- **The dashboard's Sigstore verify no longer blocks other requests.**
+  `POST /api/seal/sigstore/verify` fetches Sigstore's trust root over the network. It now does so
+  off the request loop, one verification at a time (a further one is **503**), and answers **504**
+  after 30 seconds, saying that the signature was not judged.
