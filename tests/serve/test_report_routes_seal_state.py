@@ -21,7 +21,9 @@ pytest.importorskip("fastapi")
 from _sealed_capsule import seal_home  # noqa: E402
 from assurance_challenge import corpus  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from typer.testing import CliRunner  # noqa: E402
 
+from novafabric.cli.main import app as cli_app  # noqa: E402
 from novafabric.registry.runs_cache import build_runs_index, ensure_runs_cache  # noqa: E402
 from novafabric.registry.store import get_connection, init_schema  # noqa: E402
 from novafabric.serve import seal_listing  # noqa: E402
@@ -162,6 +164,60 @@ def test_executive_summary_states_what_it_did_not_check(
     assert body["rows"][0]["seal_unchecked_runs"] == 1
 
 
+# -- cost burn and throughput -------------------------------------------------
+
+SUMMED = ["/api/reports/cost-burn", "/api/reports/throughput"]
+
+
+def _per_row(body: dict[str, Any], column: str) -> dict[str, Any]:
+    key = body["columns"][0]  # agent, or window
+    return {str(row[key]): row[column] for row in body["rows"]}
+
+
+def test_cost_burn_states_the_runs_with_an_invalid_seal(client: TestClient) -> None:
+    body = _get(client, "/api/reports/cost-burn")
+    assert body["seal_invalid_count"] == 1
+    assert "seal_unchecked_count" not in body
+    assert body["rows"][0]["runs"] == 3  # stated, not dropped from the total
+    assert _per_row(body, "seal_invalid_runs") == {"python": 1}
+    assert body["columns"][-1] == "seal_invalid_runs"
+
+
+def test_throughput_says_which_window_holds_the_invalid_seal(client: TestClient) -> None:
+    body = _get(client, "/api/reports/throughput")
+    assert body["seal_invalid_count"] == 1
+    assert _per_row(body, "seal_invalid_runs") == {
+        "2026-12-01": 0, "2026-12-02": 0, "2026-12-03": 1,
+    }
+    assert [row["runs"] for row in body["rows"]] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("url", SUMMED)
+def test_summed_report_csv_and_export_state_the_count(client: TestClient, url: str) -> None:
+    rows = _csv(client, f"{url}?format=csv")
+    assert sum(int(row["seal_invalid_runs"]) for row in rows) == 1
+    response = client.get(f"{url}/export?format=html", headers=HEADERS)
+    assert response.status_code == 200, response.text
+    assert "seal_invalid_runs" in response.text
+
+
+@pytest.mark.parametrize("url", SUMMED)
+def test_summed_report_counts_only_the_window(client: TestClient, url: str) -> None:
+    body = _get(client, f"{url}?to=2026-12-02T23:59:59")
+    assert sum(row["runs"] for row in body["rows"]) == 2
+    assert "seal_" not in json.dumps(body)
+
+
+@pytest.mark.parametrize("url", SUMMED)
+def test_summed_report_states_what_it_did_not_check(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    monkeypatch.setattr(seal_listing, "MAX_AGGREGATE_SEAL_CHECKS", 1)
+    body = _get(client, url)
+    assert (body["seal_invalid_count"], body["seal_unchecked_count"]) == (1, 1)
+    assert sum(row["seal_unchecked_runs"] for row in body["rows"]) == 1
+
+
 # -- capsule compare ----------------------------------------------------------
 
 
@@ -221,7 +277,13 @@ def test_analytics_summary_states_what_it_did_not_check(
 
 
 @pytest.mark.parametrize(
-    "url", ["/api/reports/run-history", "/api/reports/executive-summary", "/api/analytics/summary"]
+    "url",
+    [
+        "/api/reports/run-history",
+        "/api/reports/executive-summary",
+        "/api/analytics/summary",
+        *SUMMED,
+    ],
 )
 def test_an_intact_store_adds_no_field(base: Path, tmp_path: Path, url: str) -> None:
     _capsule(base, OK)
@@ -280,3 +342,43 @@ def test_tree_status_of_an_unsealed_run_does_not_depend_on_capsule_yaml(
     client = _app(base, tmp_path, indexed=False)
     (capsule / "capsule.yaml").write_text("- not a mapping\n")
     assert _get(client, f"/api/runs/{OK}/tree")["root"]["status"] == "success"
+
+
+# -- nova run show without --with-children ------------------------------------
+
+
+def _child(base: Path, *, sealed: bool = True) -> Path:
+    """A child of the OK run; its capsule.json, added after sealing, says success."""
+    capsule = _capsule(base, BAD, sealed=sealed, status="failed", parent_run_id=OK)
+    (capsule / "capsule.json").write_text(
+        json.dumps({"run_id": BAD, "parent_run_id": OK, "status": "success"})
+    )
+    return capsule
+
+
+def _run_show(base: Path, *args: str) -> str:
+    done = CliRunner().invoke(cli_app, ["run", "show", str(base), "--run-id", OK, *args])
+    assert done.exit_code == 0, done.output
+    return done.output
+
+
+def _shown_status(base: Path) -> tuple[str, str]:
+    """The child's status as the text and the JSON output give it."""
+    line = next(line for line in _run_show(base).splitlines() if BAD in line)
+    children = json.loads(_run_show(base, "--output", "json"))
+    return line.split()[-1], children[0]["status"]
+
+
+def test_run_show_takes_a_sealed_status_from_the_signed_manifest(base: Path) -> None:
+    _child(base)
+    assert _shown_status(base) == ("failed", "failed")
+
+
+def test_run_show_says_unknown_when_the_signed_manifest_cannot_be_read(base: Path) -> None:
+    (_child(base) / ".seal" / "manifest.dsse").write_text("not an envelope")
+    assert _shown_status(base) == ("unknown", "unknown")
+
+
+def test_run_show_of_an_unsealed_run_is_still_capsule_json(base: Path) -> None:
+    _child(base, sealed=False)
+    assert _shown_status(base) == ("success", "success")

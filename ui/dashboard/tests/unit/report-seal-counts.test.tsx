@@ -59,6 +59,19 @@ describe('reports view', () => {
     expect(screen.getByText(UNCHECKED)).toBeInTheDocument();
   });
 
+  it.each([
+    ['Cost Burn', 'cost-burn'],
+    ['Throughput', 'throughput'],
+  ])('states both counts on the %s report', async (label, endpoint) => {
+    fetchReport.mockImplementation((name: string) =>
+      Promise.resolve(report(name === endpoint ? counts : {})),
+    );
+    render(<ReportsTab />);
+    await userEvent.setup().click(screen.getByText(label, { selector: 'span' }));
+    expect(await screen.findByText(INVALID)).toBeInTheDocument();
+    expect(screen.getByText(UNCHECKED)).toBeInTheDocument();
+  });
+
   it('drops the notice when another report is selected', async () => {
     fetchReport.mockResolvedValueOnce(report(counts)).mockResolvedValue(report());
     render(<ReportsTab />);

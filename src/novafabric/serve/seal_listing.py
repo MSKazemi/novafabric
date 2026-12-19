@@ -147,6 +147,11 @@ class SealListing:
         :data:`MAX_AGGREGATE_SEAL_CHECKS` sealed capsules are verified; the older
         sealed ones are counted as unchecked.
         """
+        invalid, unchecked = self.check_among(capsule_paths)
+        return invalid, len(unchecked)
+
+    def check_among(self, capsule_paths: Iterable[object]) -> tuple[list[str], list[str]]:
+        """:meth:`invalid_among`, naming the unchecked paths instead of counting them."""
         sealed = [
             path
             for path in dict.fromkeys(capsule_paths)
@@ -157,7 +162,7 @@ class SealListing:
         ]
         self.flag(rows)
         invalid = [row["capsule_path"] for row in rows if row.get(SEAL_INVALID_FIELD)]
-        return invalid, len(sealed) - len(rows)
+        return invalid, sealed[len(rows):]
 
     def _invalid(
         self, capsule_dir: Path, loader: Callable[[], Any], trust: str | None
