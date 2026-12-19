@@ -138,6 +138,9 @@ test('swapping writes the run ids to the URL query', async ({ page }) => {
   await gotoDashboard(page, 'tab=diff&run_a=run-001&run_b=run-002');
   await page.getByRole('button', { name: 'Swap run A and run B' }).click();
 
+  // The query is written after the click, not during it: wait for it instead of reading it at once.
+  await expect(page).toHaveURL(/[?&]run_a=run-002(&|$)/);
+  await expect(page).toHaveURL(/[?&]run_b=run-001(&|$)/);
   const params = new URL(page.url()).searchParams;
   expect(params.get('run_a')).toBe('run-002');
   expect(params.get('run_b')).toBe('run-001');
