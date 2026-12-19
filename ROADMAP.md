@@ -83,6 +83,13 @@ Ten more accepted-ADR slices, all **experimental**, none changing `schemas/run-c
 | 0306 slice 1 | Python functions declared with `record.tool` are captured as `transport: python` tool records and served by mocked replay before the body runs, one-to-one, fail-closed (`tool_result_not_servable`), `--permissive` gated by the safety ladder; per-surface tool counters; indexed tool matcher | `novafabric.capture.record.tool`, `replay_contract.tool_calls_by_surface` / `tool_calls_refused`, `docs/architecture/replay-modes.md#support-matrix` | **experimental** (v0.105.0). Payloads kept only at `forensic`/`air_gapped`; non-JSON results not servable; nested boundaries not servable in v0.105.0 (served since slice 4, v0.106.0); ~~slice 2~~ shipped (row below), slice 3 (framework seams) planned, ~~slice 4~~ landed in v0.106.0 (row below) |
 | 0306 slice 2 | `replay.yaml` `tool_overrides` enforced inside the mocked replay on MCP and `record.tool` (one decision shared with `--dry-run`, pinned dry-run == replay over every override × surface × flag); a capsule's restriction holds even under `--permissive`, its permission needs the operator's ladder flag; a strict replay refuses to start when an `allow: false` cannot be enforced (`ToolOverrideUnenforceable`, exit 3); `--permissive` runs an unmatched MCP call live only with `--allow-unknown-mutation` (behaviour change) | `nova replay` (`--permissive`, `--allow-*`, `--dry-run`), `replay_contract.tool_overrides`, divergence `override_unenforceable` | **experimental** (v0.105.0). Overrides are not enforced in `--mode intervention` (no tool dispatcher); a capsule-supplied class is never used to permit; slice 3 (framework seams) planned; ~~nested coverage, echo check, redact-then-hash for MCP~~ landed in v0.106.0 as slice 4 (row below) |
 
+### Landed — v0.119.0 (2026-12-20)
+
+A security and correctness release with behaviour changes (experimental unless marked): the dashboard no longer
+stores a pasted token; callers without a token or without `admin` get less; a capsule whose seal does not verify takes
+no score; mocked replay can serve `aiohttp` model calls by opt-in. Full list: CHANGELOG `[0.119.0]` and
+[docs/releases/v0.119.0.md](docs/releases/v0.119.0.md).
+
 ### Landed — v0.118.0 (2026-12-19)
 
 A security and correctness release with behaviour changes (experimental unless marked): no export or write path adds
