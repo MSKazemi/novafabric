@@ -29,7 +29,7 @@ from typing import Final
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from novafabric.serve import token_store
+from novafabric.serve import authz, token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
 from novafabric.serve.stream_guard import StreamGuard
@@ -127,6 +127,13 @@ class StreamCredential:
     token_digest: str | None
     #: Audit fingerprint.
     subject: str
+
+    def full_paths(self) -> bool:
+        """True for ``admin``: the server token, or an issued token of that scope."""
+        if self.token_digest is None:
+            return True
+        record = token_store.find_by_digest(self.token_digest)
+        return record is not None and authz.record_scope(record) is authz.Scope.admin
 
     def is_active(self) -> bool:
         """False once the issued token is revoked, or the store cannot be read."""

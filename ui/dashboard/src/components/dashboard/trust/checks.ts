@@ -75,6 +75,8 @@ const UNSIGNED_PAYLOAD =
 /** POSIX shell quoting for a path an auditor will paste into a terminal. */
 export function shellQuote(value: string): string {
   if (value === CAPSULE_PLACEHOLDER || value === BUNDLE_PLACEHOLDER) return value;
+  // "~/..." is how a non-admin is shown a capsule path; quoted, it would not expand.
+  if (value.length > 2 && value.startsWith('~/')) return `~/${shellQuote(value.slice(2))}`;
   if (/^[\w@%+=:,./-]+$/.test(value)) return value;
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }

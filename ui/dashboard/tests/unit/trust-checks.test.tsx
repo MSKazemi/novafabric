@@ -254,6 +254,9 @@ describe('offline nova verify commands', () => {
     expect(shellQuote('/capsules/run-1')).toBe('/capsules/run-1');
     expect(shellQuote("/data/my run's")).toBe(`'/data/my run'\\''s'`);
     expect(shellQuote('$(rm -rf ~)')).toBe(`'$(rm -rf ~)'`);
+    // A home-relative path, as a non-admin receives it: the shell must still expand "~/".
+    expect(shellQuote('~/.novafabric/runs/run-1')).toBe('~/.novafabric/runs/run-1');
+    expect(shellQuote('~/my runs/run-1')).toBe(`~/'my runs/run-1'`);
   });
 
   it('uses nova verify flags that exist and a placeholder without a path', () => {

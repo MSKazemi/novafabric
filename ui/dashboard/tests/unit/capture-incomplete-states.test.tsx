@@ -92,6 +92,8 @@ describe('validateCommand', () => {
     expect(validateCommand('/c/run-1')).toBe('nova validate /c/run-1');
     expect(validateCommand("/home/a/my capsules/it's")).toBe("nova validate '/home/a/my capsules/it'\\''s'");
     expect(validateCommand('')).toBe('nova validate <capsule_dir>');
+    expect(validateCommand('~/runs/run-1')).toBe('nova validate ~/runs/run-1');
+    expect(validateCommand('~/my runs/run-1')).toBe("nova validate ~/'my runs/run-1'");
   });
 });
 

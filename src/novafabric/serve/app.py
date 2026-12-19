@@ -180,7 +180,13 @@ from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
-from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
+from novafabric.serve.shown_paths import (
+    full_paths,
+    shown_fields,
+    shown_path,
+    shown_record,
+    shown_text,
+)
 from novafabric.serve.stream_auth import (
     StreamAuth,
     StreamCredential,
@@ -2071,7 +2077,7 @@ def create_app(
             "limit": limit,
             "offset": offset,
             "next_cursor": next_cursor,
-            "runs": page,
+            "runs": [shown_fields(r, "capsule_path", full=full_paths(request)) for r in page],
         }
         if cut:
             # ``count``/``total`` cover only the capsules read; say what was not.
@@ -2415,6 +2421,7 @@ def create_app(
 
     @app.get("/api/runs/search", dependencies=[Depends(verify_token)])
     async def search_runs_cursor(
+        request: Request,
         cursor: str | None = Query(default=None, description="Opaque cursor from previous response"),  # noqa: E501
         limit: int = Query(default=50, ge=1, le=200),
         q: str | None = Query(default=None, description="Free-text search on run_id and command"),  # noqa: E501
@@ -2441,6 +2448,12 @@ def create_app(
         always null for those scopes in v0).
         """
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
+
+        full = full_paths(request)
+
+        def _shown(found: dict[str, Any]) -> dict[str, Any]:
+            rows = [shown_fields(r, "capsule_path", full=full) for r in found["items"]]
+            return {**found, "items": rows}
 
         if scope != "meta":
             return await asyncio.to_thread(
@@ -2481,7 +2494,7 @@ def create_app(
 
         fast = await asyncio.to_thread(_fast_path)
         if fast is not None:
-            return fast
+            return _shown(fast)
 
         # Fallback: full disk scan (pre-index startup) — worker thread (B4).
         def _disk_scan() -> dict[str, Any]:
@@ -2535,7 +2548,7 @@ def create_app(
                 found["truncation"] = cut.as_dict()
             return found
 
-        return await asyncio.to_thread(_disk_scan)
+        return _shown(await asyncio.to_thread(_disk_scan))
 
     # ---------- B-3: SSE stream endpoint ----------
 
@@ -2568,6 +2581,7 @@ def create_app(
 
         release = _reserve_stream(credential)
         q = _run_bus.subscribe()
+        full = credential.full_paths()
 
         async def event_generator() -> AsyncGenerator[str, None]:
             # Send initial heartbeat comment so the browser knows the connection is live
@@ -2579,7 +2593,8 @@ def create_app(
                         if run is None:  # events were lost for this client
                             yield "event: resync\ndata: {}\n\n"
                             return
-                        payload = json.dumps(run, separators=(",", ":"))
+                        row = shown_fields(run, "capsule_path", full=full)
+                        payload = json.dumps(row, separators=(",", ":"))
                         yield f"data: {payload}\n\n"
                     except asyncio.TimeoutError:
                         # Heartbeat to keep the connection alive
@@ -2663,7 +2678,7 @@ def create_app(
             if exc.status_code == 404:
                 degraded = _run_metadata_only(run_id)
                 if degraded is not None:
-                    return degraded
+                    return shown_fields(degraded, "capsule_path", full=full_paths(request))
             raise
         # The run is held to what a comparison holds it to, and a page is read a
         # line at a time (ADR-0339).
@@ -2708,6 +2723,7 @@ def create_app(
         findings = await asyncio.to_thread(seal_findings, cdir)
         if findings:  # the records are still returned, never without saying this
             detail["findings"] = findings
+        detail = shown_fields(detail, "capsule_path", full=full_paths(request))
         # Sent in chunks: a long run's records are tens of megabytes (#270).
         return await streamed_json_response(detail)
 
@@ -2766,7 +2782,7 @@ def create_app(
         }
 
     @app.get("/api/runs/{run_id}/ledger", dependencies=[Depends(verify_token)])
-    async def get_run_ledger(run_id: str) -> dict[str, Any]:
+    async def get_run_ledger(request: Request, run_id: str) -> dict[str, Any]:
         """Adversary-anchored ledger verification status (ADR-0094)."""
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
         from novafabric.trust.ledger._verify import LedgerExit, exit_code_for, verify_ledger
@@ -2784,7 +2800,9 @@ def create_app(
             "ok": verdict.ok,
             "status": verdict.exit.name,
             "exit_code": exit_code_for(verdict),
-            "reasons": verdict.reasons,
+            "reasons": [
+                shown_text(reason, cdir, full=full_paths(request)) for reason in verdict.reasons
+            ],
             "stream_verdicts": verdict.stream_verdicts,
             # No log is consulted here and no signature is checked: a merkle block
             # reads "self-consistent", never as inclusion in a log (ADR-0094 §A).
@@ -4185,6 +4203,7 @@ def create_app(
 
     @app.get("/api/audit", dependencies=[Depends(verify_token)])
     async def list_audit(
+        request: Request,
         limit: int = Query(default=200, ge=1, le=2000),
         cursor: int | None = Query(
             default=None,
@@ -4198,6 +4217,7 @@ def create_app(
         entries, next_cursor = audit.read_recent_tail(
             limit, before_offset=cursor, action=action
         )
+        entries = shown_record(entries, full=full_paths(request))
         return {"count": len(entries), "entries": entries, "next_cursor": next_cursor}
 
     # ---------- legal holds (ADR-0031) ----------
@@ -6336,7 +6356,9 @@ def create_app(
         }
 
     @app.post("/api/compliance/audit/report", dependencies=[Depends(verify_token)])
-    async def compliance_audit_report_endpoint(body: dict[str, Any]) -> dict[str, Any]:
+    async def compliance_audit_report_endpoint(
+        request: Request, body: dict[str, Any]
+    ) -> dict[str, Any]:
         """Run compliance audit against a capsule and return a coverage report."""
         try:
             from novafabric.compliance.audit.engine import AuditEngine
@@ -6376,7 +6398,9 @@ def create_app(
         return {
             "run_id": run_id,
             "profile": profile,
-            **report.model_dump(by_alias=True),
+            **shown_fields(
+                report.model_dump(by_alias=True), "data_dir", full=full_paths(request)
+            ),
         }
 
     # ---------- Examiner exports (ComplianceTab — ADR-0061/0062) ----------
@@ -8359,7 +8383,9 @@ def create_app(
         }
 
     @app.post("/api/kg/ingest", dependencies=[Depends(verify_token)])
-    async def kg_ingest_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def kg_ingest_endpoint(
+        request: Request, body: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """Ingest a capsule directory into the KG — mirrors `nova kg ingest`."""
         require_types(body, strings=("capsule_path",))
         capsule_path_str: str = body.get("capsule_path", "")
@@ -8426,7 +8452,8 @@ def create_app(
                 "novaseal_verified": novaseal_verified,
                 "seal_status": seal_status, "tampered": result["tampered"],
                 "seal_reason": seal_verdict.reason,
-                "capsule_path": capsule_path_str, "kg_path": kg_path,
+                "capsule_path": capsule_path_str,
+                "kg_path": shown_path(kg_path, full=full_paths(request)),
                 "note": "; ".join(notes),
             }
         except ImportError as exc:
@@ -8578,7 +8605,9 @@ def create_app(
         }
 
     @app.post("/api/kg/ingest-all", dependencies=[Depends(verify_token)])
-    async def kg_ingest_all_endpoint(body: dict[str, Any] = Body(default={})) -> dict[str, Any]:
+    async def kg_ingest_all_endpoint(
+        request: Request, body: dict[str, Any] = Body(default={})
+    ) -> dict[str, Any]:
         """Bulk-ingest all capsule directories into the KG.
 
         Scans *capsule_base* (defaults to the server's capsule_dir) for
@@ -8648,8 +8677,8 @@ def create_app(
             # Additive: capsules whose .seal exists but failed verification (ingested as
             # unverified, like an unsealed one, but not the same thing).
             "tampered_capsules": tampered,
-            "capsule_base": str(base),
-            "kg_path": kg_path,
+            "capsule_base": shown_path(base, full=full_paths(request)),
+            "kg_path": shown_path(kg_path, full=full_paths(request)),
         }
 
     # ---------- v1/kg/ — bearer-auth REST endpoints (ADR-0067 v1.2) ----------
@@ -8764,7 +8793,8 @@ def create_app(
                 "note": _kg_init_note(path, full=full_paths(request)),
             }
         try:
-            return {"ok": True, **await _kg_call("audit")}
+            found = await _kg_call("audit")
+            return {"ok": True, **_shown_db_path(found, full=full_paths(request))}
         except (KGUnavailableError, KGBusyError):
             raise
         except Exception as exc:  # noqa: BLE001
@@ -9463,6 +9493,7 @@ def create_app(
 
     @app.get("/api/policy/explain", dependencies=[Depends(verify_token)])
     async def policy_explain_endpoint(
+        request: Request,
         decision_id: str = Query(
             ...,
             pattern=_DECISION_ID_PATTERN,
@@ -9527,7 +9558,7 @@ def create_app(
         return {
             "ok": True,
             "decision_id": decision_id,
-            "entries": matches,
+            "entries": shown_record(matches, full=full_paths(request)),
             "count": len(matches),
             "next_cursor": next_cursor,
             "truncated": next_cursor is not None,
@@ -9740,7 +9771,9 @@ def create_app(
             from novafabric.assure.checker import AssuranceChecker
             # Off the event loop: the integrity check hashes every evidence file.
             report = await asyncio.to_thread(AssuranceChecker().check_all, cap)
-            return report.model_dump(mode="json")
+            return shown_fields(
+                report.model_dump(mode="json"), "capsule_path", full=full_paths(request)
+            )
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": client_error_text(exc, where="assurance check")}
 
@@ -10887,7 +10920,7 @@ def create_app(
             "written": 1 if wrote else 0,
             "skipped": 0 if wrote else 1,
             "failed": 0,
-            "path": str(cdir / "aibom.json"),
+            "path": shown_path(cdir / "aibom.json", full=full_paths(request)),
         }
 
     @app.post("/api/ingest-capsule", dependencies=[Depends(verify_token)])

@@ -33,6 +33,7 @@ from novafabric.report.generator import PDF_LIBS_HINT
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.report_registry import REPORTS, ReportSpec
 from novafabric.serve.reports import rows_to_csv
+from novafabric.serve.shown_paths import full_paths, shown_record
 from novafabric.viz.report_html import render_report_html
 
 _PDF_HINT = (
@@ -48,6 +49,15 @@ _DATA_ROUTE_IDS = (
     "dashboard-audit",
     "compliance-posture",
 )
+
+
+def _shown_rows(
+    report_id: str, rows: list[dict[str, Any]], request: Request
+) -> list[dict[str, Any]]:
+    """The audit trail's rows name server paths in full to ``admin`` only."""
+    if report_id != "dashboard-audit":
+        return rows
+    return [shown_record(row, full=full_paths(request)) for row in rows]
 
 
 def _whitelisted_filters(spec: ReportSpec, request: Request) -> dict[str, str]:
@@ -103,6 +113,7 @@ def build_report_export_router(
             filters = _whitelisted_filters(spec, request)
             # Report builders do sync DB/disk work — worker thread (B4).
             columns, rows = await asyncio.to_thread(spec.run, capsule_dir, db_path, filters)
+            rows = _shown_rows(rid, rows, request)
             if format == "csv":
                 return Response(
                     content=rows_to_csv(columns, rows),
@@ -144,6 +155,7 @@ def build_report_export_router(
             if verdict is not None:
                 return JSONResponse(status_code=409, content={"aggregate": verdict.as_dict()})
         columns, rows = await asyncio.to_thread(spec.run, capsule_dir, db_path, filters)
+        rows = _shown_rows(report_id, rows, request)
         chart_svg = spec.chart.render(rows, filters) if spec.chart else None
         html = render_report_html(
             title=spec.title,

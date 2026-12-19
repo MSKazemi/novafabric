@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from novafabric.query import (
@@ -57,6 +57,7 @@ from novafabric.query.model import DIMENSIONS, Predicate, Scope
 from novafabric.serve.capsule_loader import run_summaries_for
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.serve.seal_listing import SealListing
+from novafabric.serve.shown_paths import full_paths, shown_fields
 
 #: Hard cap on runs returned by one ``/api/filter/runs`` call (ADR-0199 bound).
 MAX_FILTER_RUNS = 200
@@ -229,6 +230,7 @@ def build_filter_bar_router(
         response_model=None,
     )
     async def filter_runs(
+        request: Request,
         f: str = Query(default="", description="Filter-bar text"),
         scope: str = Query(default="node", description="ADR-0233 scope: node | root | tree"),
         since: str | None = Query(default=None),
@@ -281,7 +283,7 @@ def build_filter_bar_router(
             }
 
         try:
-            return await asyncio.to_thread(_select)
+            found = await asyncio.to_thread(_select)
         except (QueryParseError, QueryExecutionError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except QueryIndexError as exc:
@@ -289,5 +291,8 @@ def build_filter_bar_router(
                 status_code=500,
                 detail=client_error_text(exc, where="indexing the capsule store"),
             ) from exc
+        full = full_paths(request)
+        rows = [shown_fields(row, "capsule_path", full=full) for row in found["items"]]
+        return {**found, "items": rows}
 
     return router

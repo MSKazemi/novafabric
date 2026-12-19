@@ -49,8 +49,16 @@ path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `
 `output`, `/api/policy/list`), `policy_db`, `capsule_directory` (`/api/aibom/status`), the
 `directory` of `/api/infra/backups`, the `source` of `/api/infra/collector`, `socket_path`
 (`/api/ops/daemon-status`), the path details of `/api/doctor`, the saved-view routes
-(`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes. The
-audit trail and policy decisions are records and are returned as written.
+(`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes.
+
+It also applies to `capsule_path` (the run listings, search, the live run stream,
+`GET /api/runs/{run_id}` and `/api/assure/{run_id}`), the `reasons` of
+`/api/runs/{run_id}/ledger`, `replay_dir` (`/api/runs/{run_id}/replayability`), `data_dir`
+(`POST /api/compliance/audit/report`), `path` (`POST /api/aibom/generate`), `kg_path` and
+`capsule_base` (`POST /api/kg/ingest`, `/api/kg/ingest-all`), `db_path` (`/v1/kg/audit`) and
+every path in the text of audit records (`/api/audit`, `/api/policy/explain`, the
+`dashboard-audit` report and its export). The stored records are not changed. What a run
+itself recorded, such as its command line and working directory, is returned as captured.
 
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.
 
