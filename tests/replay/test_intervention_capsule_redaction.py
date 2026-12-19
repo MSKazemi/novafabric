@@ -115,7 +115,8 @@ def test_a_failed_scan_leaves_no_unscanned_capsule(
     result, result_dir, _ = _intervene(tmp_path, *_SUBSTITUTIONS["model-response"])
 
     assert result.status == "success"
-    assert sorted(p.name for p in result_dir.iterdir()) == ["replay_result.yaml"]
+    left = sorted(p.name for p in result_dir.rglob("*") if p.is_file())
+    assert left == ["replay_result.yaml"]
 
 
 def test_a_secret_in_a_check_reaches_neither_the_manifest_nor_the_result(tmp_path: Path) -> None:
@@ -152,8 +153,22 @@ def test_the_result_says_the_capsule_was_removed_and_the_log_carries_no_content(
 
     written = yaml.safe_load((result_dir / "replay_result.yaml").read_text())
     assert written["intervention"]["output_capsule_removed"] == (
-        "the secret scan of the intervention capsule failed (ValueError)"
+        "the secret scan of the intervention capsule did not complete"
     )
-    assert "ValueError" in caplog.text
+    assert "capsule removed" in caplog.text
     assert _TOKEN not in caplog.text
     assert _TOKEN not in (result_dir / "replay_result.yaml").read_text()
+
+
+def test_the_capsule_is_finalized_like_every_other_and_its_result_not_rewritten(
+    tmp_path: Path,
+) -> None:
+    result, result_dir, _ = _intervene(tmp_path, *_SUBSTITUTIONS["model-response"])
+
+    manifest = yaml.safe_load((result_dir / "capsule.yaml").read_text())
+    assert manifest["evidence_digests"]
+    written = yaml.safe_load((result_dir / "replay_result.yaml").read_text())
+    assert written["replay_capsule_ref"] == result.replay_capsule_ref == "capsule.yaml"
+    assert written["capsule_seal"] == result.capsule_seal
+    assert "replay_result.yaml" in json.dumps(manifest["evidence_digests"])
+
