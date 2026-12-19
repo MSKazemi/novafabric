@@ -73,6 +73,17 @@ A limited request receives `429` with the standard ADR-0017 error envelope
 Successful responses on classed routes carry the three `X-RateLimit-*`
 headers too, so well-behaved clients can pace themselves before hitting 429.
 
+### Refused requests spend a token
+
+Every request on a classed route spends a token, whatever it is answered, except one answered
+429 because no token was left. That includes a request `nova server` turns away with
+**503** `server_busy` because of the
+[request bodies in hand](../operator-guide.md#request-bodies-in-hand-nova-server). This is
+deliberate. Such a request has already cost a credential check and, on routes that read a body
+of undeclared length, some of the body; if it cost no token, a client could send it again
+without any limit while the server is busy. A client that waits for `Retry-After` (5 seconds)
+spends very little of the default budgets.
+
 ### Enabling and tuning
 
 In `~/.config/novafabric/server.yaml` (or the `--config` file), as a **top-level** `rate_limits:` block:

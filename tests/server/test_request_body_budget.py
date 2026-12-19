@@ -513,3 +513,27 @@ def test_a_negative_budget_is_refused(name: str, monkeypatch: pytest.MonkeyPatch
 
     with pytest.raises(ValueError, match="max_inflight"):
         ServerConfig()
+
+
+# ---------- with rate limits ----------
+
+
+def test_a_busy_refusal_spends_a_rate_limit_token(tmp_path: Path) -> None:
+    """Documented: a refused request still costs a token, so re-sending is bounded."""
+
+    async def scenario() -> None:
+        slow = {"rate": 0.001, "burst": 4}
+        app = _app(tmp_path, rate_limits={"enabled": True, "ingest": slow})
+        small = _bulk(KIB)
+        await _served(app, BULK, JSON, small)  # from here on the token has its bucket
+        first = await _holding(app, BULK, JSON, 6 * KIB)  # 1 of 4
+
+        refused = [await _served(app, BULK, JSON, _bulk(6 * KIB)) for _ in range(3)]
+        limited = await _served(app, BULK, JSON, _bulk(6 * KIB))
+
+        assert [r.status for r in refused] == [503, 503, 503]
+        assert [r.headers["x-ratelimit-remaining"] for r in refused] == ["2", "1", "0"]
+        assert limited.status == 429
+        await first.finish()
+
+    asyncio.run(scenario())
