@@ -13941,7 +13941,9 @@ after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and s
 seal covers the ledger, that capsule cannot be anchored again: no command re-seals a capsule.
 When it covers only `attestations.jsonl`, `nova ledger anchor`, which appends no line, still
 works. A capsule sealed by `nova capture` has no ledger in its seal and can be anchored
-afterwards, more than once.
+afterwards, more than once. The seal does not cover that ledger: `nova ledger anchor` says so in
+one warning on stderr, and `nova verify --strict` then fails on the capsule (`nova verify`
+without `--strict` still passes).
 
 ### nova ledger verify
 
