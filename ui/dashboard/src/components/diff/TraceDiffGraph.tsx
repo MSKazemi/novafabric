@@ -198,6 +198,15 @@ export default function TraceDiffGraph({ runAId, runBId, traceA, traceB, runDiff
         </p>
       )}
 
+      {/* Whatever it found, the view says what it read: the two notes above say it when
+          they show, so this is for a result that found something and the runs agree. */}
+      {(added > 0 || removed > 0 || changed > 0) && !runDiffers && (
+        <p className="mb-3 text-xs text-[var(--color-text-faint)]">
+          This view compares only span names, nesting and duration, not what the spans contain
+          (such as status, attributes, inputs or outputs).
+        </p>
+      )}
+
       {/* Span-by-span comparison */}
       <div className="rounded border border-[var(--color-border)] overflow-hidden">
         {/* Header */}
