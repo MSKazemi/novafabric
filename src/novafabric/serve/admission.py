@@ -24,7 +24,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from novafabric.serve import authz
 
-__all__ = ["Admission", "install_admission", "install_serve_admission"]
+__all__ = [
+    "Admission",
+    "dependency_calls",
+    "install_admission",
+    "install_serve_admission",
+]
 
 #: Methods no route reads a body for.
 _BODILESS_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -39,11 +44,12 @@ def _declares_body(scope: Scope) -> bool:
     return any(name in (b"content-length", b"transfer-encoding") for name, _ in scope["headers"])
 
 
-def _dependency_calls(dependant: Any) -> Iterator[Callable[..., Any]]:
+def dependency_calls(dependant: Any) -> Iterator[Callable[..., Any]]:
+    """Every callable a route's dependency tree calls."""
     for sub in dependant.dependencies:
         if sub.call is not None:
             yield sub.call
-        yield from _dependency_calls(sub)
+        yield from dependency_calls(sub)
 
 
 class Admission:
@@ -93,7 +99,7 @@ class Admission:
         if dependant is None:  # a mount or a plain Starlette route
             return
         overridden = self.fastapi_app.dependency_overrides
-        for call in _dependency_calls(dependant):
+        for call in dependency_calls(dependant):
             authenticate = self.authenticators.get(call)
             if authenticate is not None and call not in overridden:
                 await authenticate(request, route)

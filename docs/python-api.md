@@ -1446,18 +1446,27 @@ Contract points (the normative spec is in the maintainers' internal design notes
 - **Errors** — every non-2xx raises a typed subclass of `NovaFabricAPIError`
   (`AuthenticationError` 401, `AuthorizationError` 403, `NotFoundError` 404,
   `ConflictError` 409, `PreconditionFailedError` 412, `ValidationFailedError`
-  422, `RateLimitedError` 429 with `.retry_after`, `ServerError` 5xx) carrying
+  422, `RateLimitedError` 429 with `.retry_after`, `ServerError` 5xx, and its
+  subclass `ServerBusyError` with `.retry_after` and `.attempts`) carrying
   the envelope `code` verbatim, with an `unknown_error` fallback for
   non-envelope bodies. Redirects are not followed: a 3xx raises
   `NovaFabricAPIError`, and so does a 2xx body that is not the expected JSON
   (`code="invalid_response"`). Transport failures raise `NovaFabricTransportError`
   (`NovaFabricTimeout` for timeouts) — never an API error.
-- **Retries** — bounded, **GET-only** (no POST is ever auto-retried), on
-  connect errors and 429/502/503/504, honoring `Retry-After` (capped 30 s; a
+- **Retries** — bounded. A `GET` is retried on connect errors and
+  429/502/503/504, honoring `Retry-After` (capped 30 s; a
   value that cannot be parsed falls back to the computed backoff, which is
   capped at `backoff_max` however many attempts are allowed); tune or disable via `RetryConfig`
   (`max_attempts=1` disables). Default
   timeouts: connect 5 s, read/write 30 s, pool 5 s.
+- **Retrying a `POST`** (experimental) — only when the server had no room and
+  says that no handler saw the request: a `503` with the header
+  `X-Nova-Admission: busy` ([bodies in hand](operator-guide.md#request-bodies-in-hand-nova-server)).
+  At most 3 tries, fewer if `max_attempts` is lower; the client waits the
+  `Retry-After` time (capped 30 s) plus jitter. The body is held in memory and
+  sent again in full. After the last try it raises `ServerBusyError`. Removing
+  503 from `retry_statuses` switches this off. Any other `POST` failure, a
+  connect error or an unmarked `503` included, is raised at once.
 - **Pagination** — cursors are opaque strings; `iter_*` fetches lazily, one
   page ahead at most, and terminates on `next_cursor: null`. A server that
   repeats a cursor raises `NovaFabricAPIError` (`code="pagination_loop"`).
@@ -1475,7 +1484,7 @@ Other names in `novafabric.client.__all__`:
 | `RetryConfig(max_attempts=3, backoff_base=0.5, backoff_factor=2.0, backoff_max=8.0, jitter="full", retry_statuses=(429, 502, 503, 504))` | The retry policy; `max_attempts=1` disables retrying. |
 | `TokenProvider` | `Callable[[], str]`, the type of a refreshing `token=`. |
 | `NovaFabricClientError` | Base class of every error the client raises, including `NovaFabricConfigError`, `NovaFabricAPIError` and `NovaFabricTransportError`. |
-| `AuthenticationError`, `AuthorizationError`, `NotFoundError`, `ConflictError`, `PreconditionFailedError`, `ValidationFailedError`, `RateLimitedError`, `ServerError`, `NovaFabricTimeout` | The typed errors listed under *Errors*. |
+| `AuthenticationError`, `AuthorizationError`, `NotFoundError`, `ConflictError`, `PreconditionFailedError`, `ValidationFailedError`, `RateLimitedError`, `ServerError`, `ServerBusyError`, `NovaFabricTimeout` | The typed errors listed under *Errors*. |
 | `reset_deprecation_warnings()` | Test helper: clear the warn-once registry for `Deprecation` headers. |
 
 An async twin (`AsyncNovaFabricClient`) and artifact streaming are **planned**
