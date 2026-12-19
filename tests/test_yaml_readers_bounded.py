@@ -57,7 +57,10 @@ def _capsule(
         (d / name).write_text(text + (EXTRA if name in refused else ""))
     for name in ("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl", "assets.jsonl"):
         (d / name).write_text("")
-    (d / "redaction-proof.json").write_text("{}")
+    (d / "redaction-proof.json").write_text(
+        '{"proof_id": "p", "chain_hash": "c", "findings_count": {"total": 0},'
+        ' "scanner": {"name": "s"}}'
+    )
     return d
 
 

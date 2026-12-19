@@ -23,6 +23,7 @@ from novafabric.evidence.bundle import (
     EvidenceBundleBuilder,
     PolicyAuditUnavailableError,
     UnsafeSkipsError,
+    UnusableProofError,
     reseal_bundle_members,
 )
 from novafabric.evidence.signing import LocalSigner
@@ -500,6 +501,9 @@ def export_evidence_cmd(
     except PolicyDeniedError as exc:
         console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
+    except UnusableProofError as exc:
+        console.print(f"[red]✗[/red] {escape(str(exc))}", soft_wrap=True)
+        raise typer.Exit(code=2) from exc
     except (CapsuleValidationError, PolicyAuditUnavailableError) as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc

@@ -133,6 +133,40 @@ def _uncovered_proof(capsule_dir: Path) -> UnsafeSkipsError:
     )
 
 
+def _read_proof(capsule_dir: Path) -> dict[str, Any]:
+    """``redaction-proof.json`` as a mapping whose ``unsafe_skips`` can be counted."""
+    try:
+        proof = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+    except (ValueError, RecursionError):
+        raise _unusable_proof(capsule_dir, "it is not readable JSON") from None
+    if not isinstance(proof, dict):
+        raise _unusable_proof(capsule_dir, "it is not a JSON object")
+    if not isinstance(proof.get("unsafe_skips") or [], list):
+        raise _unusable_proof(capsule_dir, "unsafe_skips is not a list")
+    return proof
+
+
+def _require_attested_fields(capsule_dir: Path, proof: dict[str, Any]) -> None:
+    """Refuse a proof that lacks a value the redaction attestation states."""
+    counts, scanner = proof.get("findings_count"), proof.get("scanner")
+    checks = {
+        "proof_id": proof.get("proof_id"),
+        "chain_hash": proof.get("chain_hash"),
+        "scanner.name": scanner.get("name") if isinstance(scanner, dict) else None,
+    }
+    bad = [name for name, value in checks.items() if not (isinstance(value, str) and value)]
+    if not (isinstance(counts, dict) and type(counts.get("total")) is int):
+        bad.append("findings_count.total")
+    if bad:
+        raise _unusable_proof(capsule_dir, "missing or invalid " + ", ".join(bad))
+
+
+def _unusable_proof(capsule_dir: Path, why: str) -> UnusableProofError:
+    return UnusableProofError(
+        f"capsule {capsule_dir.name}: redaction-proof.json is unusable ({why}); not exported"
+    )
+
+
 def _capsule_text(capsule_dir: Path, name: str) -> str:
     """A top-level capsule file's text, opened without following a link (CapsuleLinkError)."""
     return read_capsule_file(
@@ -142,6 +176,10 @@ def _capsule_text(capsule_dir: Path, name: str) -> str:
 
 class CapsuleValidationError(Exception):
     pass
+
+
+class UnusableProofError(CapsuleValidationError):
+    """``redaction-proof.json`` cannot be read, or lacks what an export attests."""
 
 
 class UnsafeSkipsError(Exception):
@@ -466,12 +504,14 @@ class EvidenceBundleBuilder:
         if seal_is_valid_or_refuse(capsule_dir, require=self._require_seal):
             self._sealed.add(capsule_dir.resolve())
 
-        proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+        proof_data = _read_proof(capsule_dir)
         if redaction_proof_not_covered(capsule_dir):
             if not self._allow_unsafe_skips:
                 raise _uncovered_proof(capsule_dir)
             # Waived, and still a skipped check: a policy that refuses skips sees it.
             self._unsafe_skip_count += 1
+        else:
+            _require_attested_fields(capsule_dir, proof_data)
         skips = proof_data.get("unsafe_skips") or []
         self._unsafe_skip_count += len(skips)
         if skips and not self._allow_unsafe_skips:
