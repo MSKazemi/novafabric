@@ -203,6 +203,15 @@ def live_captures() -> list[LiveCapture]:
         return list(_captures.values())
 
 
+def peek_captures() -> list[LiveCapture]:
+    """The captures as of now, read without the registry lock.
+
+    For what a finaliser can reach: a record written as a call is collected must
+    not wait for LOCK. Copying the values is one step under the interpreter lock.
+    """
+    return list(_captures.values())
+
+
 def reset() -> None:
     """Forget every capture (process reset and test isolation)."""
     with LOCK:
