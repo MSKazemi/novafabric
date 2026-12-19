@@ -21,7 +21,7 @@ import { api, getConnection, type ServerVersionInfo } from './api';
  * the server's `API_CONTRACT_VERSION`) — a unit test and a pytest guard both
  * fail when one side moves without the other.
  */
-export const DASHBOARD_API_CONTRACT = '1.4';
+export const DASHBOARD_API_CONTRACT = '1.5';
 
 // Replaced at build time by astro.config.mjs (`vite.define`) with the
 // `version` in pyproject.toml — the novafabric release this bundle ships in,
