@@ -114,6 +114,15 @@ def _check_seal_signature(capsule_dir: Path) -> bool:
     return capsule_seal_verifies(capsule_dir)
 
 
+#: Why a file that is present does not count: no seal that verifies covers it.
+INTEGRITY_NOTE = "integrity not established (no seal that verifies covers the file)"
+
+INTEGRITY_NOT_ESTABLISHED_MESSAGE = (
+    "the capsule has no .seal, so the integrity of its files is not established: nothing "
+    "shows whether they were edited, or whether a seal was removed. With sealing configured "
+    "(or --require-seal) they are not scored"
+)
+
 SEAL_INVALID_MESSAGE = (
     "the capsule carries a .seal that failed seal verification (for example a member or "
     "the manifest edited after sealing, a damaged or substituted seal, or a .seal that is "
@@ -192,6 +201,20 @@ def _findings_from_verdicts(verdicts: Sequence[tuple[Path, SealVerdict]]) -> lis
     return findings
 
 
+def sealing_configured() -> bool:
+    """True when this host is set up to seal capsules, even if the set-up is broken.
+
+    A ``novaseal.yaml`` that does not load was still meant to seal, so it counts.
+    """
+    from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
+
+    try:
+        return load_signing_profile() is not None
+    except Exception:  # noqa: BLE001 — unreadable set-up must not relax the audit
+        log.warning("NovaSeal configuration does not load; requiring seals", exc_info=True)
+        return True
+
+
 def _check_tool_calls(capsule_dir: Path) -> bool:
     """At least one recorded tool call.
 
@@ -267,6 +290,10 @@ class AuditEngine:
         capsule_paths: Scan exactly these capsule directories instead of every
             sub-directory of *capsules_dir* — a single-capsule audit. Optional;
             additive.
+        require_seal: Score only files that a verifying seal covers, as is always done
+            when sealing is configured on this host (:func:`sealing_configured`).
+            Otherwise the files of an unsealed capsule are scored and reported as
+            integrity not established. Optional; additive.
     """
 
     def __init__(
@@ -276,6 +303,7 @@ class AuditEngine:
         capsules_dir: Path | None = None,
         *,
         capsule_paths: Sequence[Path] | None = None,
+        require_seal: bool = False,
     ) -> None:
         self._data_dir = data_dir
         self._profile = profile
@@ -285,6 +313,12 @@ class AuditEngine:
         self._uncovered: dict[Path, frozenset[str]] = {}
         #: Scanned capsules whose seal predates per-file digests; filled by :meth:`scan`.
         self._undigested: frozenset[Path] = frozenset()
+        self._require_seal = require_seal
+        #: Scanned capsules with no ``.seal`` / a broken one; filled by :meth:`scan`.
+        self._unsealed: frozenset[Path] = frozenset()
+        self._broken: frozenset[Path] = frozenset()
+        #: Whether only sealed files are scored; decided by :meth:`scan`.
+        self._seal_required = require_seal
 
     @property
     def capsules_dir(self) -> Path:
@@ -307,6 +341,13 @@ class AuditEngine:
         self._uncovered = {cd: frozenset(uncovered_files(cd)) for cd in capsule_dirs}
         # A seal made before per-file digests names no file: its files are unverifiable.
         self._undigested = frozenset(cd for cd in capsule_dirs if seal_predates_file_digests(cd))
+        # One verification per capsule serves the scores, the findings and the count.
+        verdicts = [(cd, seal_verdict_of_evidence(cd)) for cd in capsule_dirs]
+        self._unsealed = frozenset(cd for cd, v in verdicts if v.coverage == "absent")
+        self._broken = frozenset(cd for cd, v in verdicts if v.coverage == "invalid")
+        # Where seals are expected, a capsule without one cannot be told from a capsule
+        # whose seal was removed, so deleting a seal must not leave its files scored.
+        self._seal_required = self._require_seal or sealing_configured()
         coverages: list[ControlCoverage] = []
 
         for control in self._profile.controls:
@@ -337,11 +378,22 @@ class AuditEngine:
         seal_verified = any(
             _has_evidence(cd, "seal_signature") for cd in capsule_dirs
         )
-        # One verification per capsule serves both the findings and the count. Only a
-        # "bound" seal counts: an "unbound" one verifies but cannot show edits to the
-        # evidence streams, and is never reported as verified.
-        verdicts = [(cd, seal_verdict_of_evidence(cd)) for cd in capsule_dirs]
+        # Only a "bound" seal is counted: an "unbound" one verifies but cannot show
+        # edits to some evidence stream, and is never reported as verified.
         findings = _findings_from_verdicts(verdicts)
+        resting_on_unsealed = {
+            i for c in coverages for i in c.integrity_not_established_capsule_ids
+        }
+        findings += [
+            AuditFinding(
+                code="integrity_not_established",
+                capsule_id=cd.name,
+                message=INTEGRITY_NOT_ESTABLISHED_MESSAGE,
+                reason=None,
+            )
+            for cd in capsule_dirs
+            if cd in self._unsealed and cd.name in resting_on_unsealed
+        ]
         sealed_count = sum(1 for _, v in verdicts if v.coverage == "bound")
 
         return AuditReport(
@@ -362,6 +414,7 @@ class AuditEngine:
             evidence_seal_verified=seal_verified,
             sealed_capsule_count=sealed_count,
             findings=findings,
+            seal_required=self._seal_required,
         )
 
     # ------------------------------------------------------------------
@@ -383,23 +436,51 @@ class AuditEngine:
         return dirs
 
     def _check_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
-        """Check whether *capsule_dir* satisfies *req*."""
-        uncovered = self._uncovered.get(capsule_dir, frozenset())
+        """Check whether *capsule_dir* satisfies *req*.
+
+        A file under a broken seal never counts, nor one a seal leaves uncovered. A file
+        of an unsealed capsule counts only when seals are not required.
+        ``seal_signature`` reads the seal itself.
+        """
         source = _EVIDENCE_SOURCES.get(req.evidence_type)
-        if source in uncovered or (source is not None and capsule_dir in self._undigested):
+        if source is not None and (
+            capsule_dir in self._broken
+            or (self._seal_required and capsule_dir in self._unsealed)
+            or capsule_dir in self._undigested
+            or source in self._uncovered.get(capsule_dir, frozenset())
+        ):
             return False
         return _has_evidence(capsule_dir, req.evidence_type)
+
+    def _sealed_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
+        """*req* is met by a file that a verifying seal covers."""
+        return capsule_dir not in self._unsealed and self._check_evidence(capsule_dir, req)
+
+    def _without_cover(
+        self, req: EvidenceRequirement, capsule_dirs: list[Path]
+    ) -> list[Path]:
+        """Capsules that hold *req*'s file with no verifying seal covering it."""
+        if req.evidence_type not in _EVIDENCE_SOURCES:
+            return []
+        return [
+            cd
+            for cd in capsule_dirs
+            if _has_evidence(cd, req.evidence_type) and not self._sealed_evidence(cd, req)
+        ]
 
     def _missing_description(
         self, req: EvidenceRequirement, capsule_dirs: list[Path]
     ) -> str:
         """*req*'s description, saying so when only an unverifiable file would meet it."""
-        if req.evidence_type in _EVIDENCE_SOURCES and any(
-            cd in self._undigested and _has_evidence(cd, req.evidence_type)
-            for cd in capsule_dirs
-        ):
+        uncounted = [
+            cd for cd in self._without_cover(req, capsule_dirs)
+            if not self._check_evidence(cd, req)
+        ]
+        if not uncounted:
+            return req.description
+        if any(cd in self._undigested for cd in uncounted):
             return f"{req.description} — {PRE_DIGEST_SEAL_NOTE}"
-        return req.description
+        return f"{req.description} — {INTEGRITY_NOTE}"
 
     def _score_control(
         self, control: Control, capsule_dirs: list[Path]
@@ -482,6 +563,14 @@ class AuditEngine:
                     if cid not in contributing_capsule_ids:
                         contributing_capsule_ids.append(cid)
 
+        unestablished_descs: list[str] = []
+        unestablished_ids: list[str] = []
+        for req in scored_reqs:
+            uncovered = self._without_cover(req, capsule_dirs)
+            if uncovered and not any(self._sealed_evidence(cd, req) for cd in capsule_dirs):
+                unestablished_descs.append(req.description)
+            unestablished_ids += [c.name for c in uncovered if c.name not in unestablished_ids]
+
         total_required = len(required_reqs)
         total_optional = len(optional_reqs)
         total_reqs = total_required + total_optional
@@ -532,5 +621,7 @@ class AuditEngine:
             evidence_found=found_descs,
             evidence_missing=missing_descs,
             evidence_not_captured=not_captured_descs,
+            evidence_integrity_not_established=unestablished_descs,
+            integrity_not_established_capsule_ids=unestablished_ids,
             capsule_ids=contributing_capsule_ids,
         )

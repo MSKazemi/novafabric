@@ -109,6 +109,10 @@ The command exits **1** because a required control is missing, so it can gate a 
 machine-readable output. To close the `EX-SEAL-1` gap, seal runs as they are captured — see
 [Prove a run to an auditor](prove-a-run-to-an-auditor.md).
 
+Once sealing is configured on the host, or with `--require-seal`, only files that a verifying seal
+covers count, and this unsealed run scores **0.0%**. Without either, its files are counted and the
+summary says that their integrity is not established.
+
 ---
 
 ## 3. Using it for a proprietary framework
