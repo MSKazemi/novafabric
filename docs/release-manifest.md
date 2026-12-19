@@ -163,7 +163,9 @@ latest GitHub Release (or the version given), it:
    tagged source. Its `version` and `appVersion` must be the release, and every container image
    it renders from this project must be, by digest, the image checked in step 2. The published
    chart names that image by version tag and pins no digest, so this shows what the tag resolved
-   to during the run; an install pins it with `image.digest`. From v0.116.0 on, the chart
+   to during the run; an install pins it with `image.digest`. The images are those of a render
+   with the default values, and a rendered `image:` line the check cannot read fails the run.
+   From v0.116.0 on, the chart
    also has to carry the keyless cosign signature and the GitHub attestation that
    `publish-chart.yml` makes for its OCI digest, both for that tag and commit
    ([below](#signed-helm-chart-experimental)); a missing or wrong one fails the run. Charts of

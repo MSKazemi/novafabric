@@ -302,7 +302,18 @@ jobs:
           import json, re, subprocess, sys
           image, version, path, checked = sys.argv[1:5]
           expected = f"{image}:{version}"
-          refs = re.findall(r'^\s*(?:-\s+)?image:\s*"?([^"\s]+)"?\s*$', open(path, encoding="utf-8").read(), re.M)
+          # Every line with an image key must be read: one this cannot parse would
+          # otherwise go unchecked beside the ones it can.
+          key = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)["']?image["']?\s*:""")
+          plain = re.compile(r"""^\s*(?:-\s+)?image:\s+("?)([^\s"'#{}\[\],|>&*!]+)\1\s*$""")
+          refs = []
+          for number, line in enumerate(open(path, encoding="utf-8").read().splitlines(), 1):
+              if line.lstrip().startswith("#") or not key.search(line):
+                  continue
+              found = plain.match(line)
+              if found is None:
+                  sys.exit(f"rendered chart line {number}: cannot read the image line {line.strip()!r}")
+              refs.append(found.group(2))
           ours = [r for r in refs if r.split("@")[0].rsplit(":", 1)[0] == image]
           wrong = [r for r in ours if r.split("@")[0] != expected and not r.startswith(f"{image}@")]
           if not ours or wrong:
