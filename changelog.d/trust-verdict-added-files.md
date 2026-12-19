@@ -36,3 +36,13 @@ section: Security
 - `nova verify --seal-config` no longer leaves `NOVAFABRIC_SEAL_CONFIG` set in the process.
 - A seal refused over a pinned signer CA or TSA anchor now says so (`signer_chain_invalid`,
   `timestamp_untrusted`, `signing_intent_mismatch`) instead of `seal_failed`.
+- **Behaviour changes.** A pin in the `novaseal.yaml` profile now applies to exports, as it does to
+  `nova verify`:
+  - A signer that the profile's `ca_bundle` does not vouch for now refuses export
+    (`signer_chain_invalid`): add the issuing CA certificates to that file, or run the export with
+    `NOVAFABRIC_SEAL_CONFIG` naming a copy of the profile without `ca_bundle` (and without any
+    `crl_` line), which then does not check who signed.
+  - A capsule with no timestamp token, under a profile that sets `tsa_ca_certs`, now refuses export
+    (`timestamp_untrusted`). No command re-seals a sealed capsule: if it needs no trusted timestamp,
+    export with a profile without `tsa_ca_certs`. A new capture with `tsa_url` set and the TSA
+    reachable gets a token, but it is a new run.
