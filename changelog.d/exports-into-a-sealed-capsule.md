@@ -8,6 +8,4 @@ section: Changed
   `nova evidence attest-replay` then fail on it. Write these outside the capsule with `--output`.
   `nova energy attest` and `nova aibom generate` also write into the capsule and have no
   `--output`: move the added file out before those checks, or for an AI-BOM use
-  `nova export-aibom --output`. Where the file is already sealed (the C2PA marker of
-  `nova capture --mark-provenance`, job-level energy receipts), writing it again breaks the seal
-  and `nova verify` fails: do not run `nova energy attest` on such a capsule.
+  `nova export-aibom --output`.
