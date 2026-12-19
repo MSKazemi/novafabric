@@ -2606,7 +2606,6 @@ def create_app(
             }
         configured = profile is not None
 
-        from novafabric.trust.novaseal import unanchored_claims
         from novafabric.trust.novaseal.capsule_verify import verify_capsule
 
         log_file = seal_dir / "log-entry.json"
@@ -2663,7 +2662,7 @@ def create_app(
             "log_integrity_ok": result.log_integrity_ok,
             "log_inclusion": result.log_inclusion,
             "sealer_log": result.sealer_log,
-            "unanchored_claims": unanchored_claims(result),
+            "unanchored_claims": report.strict_claims(),
             # ADR-0251: capsule.yaml and every evidence file match the signed
             # payload, and the log entry names it. False fails `valid`.
             "capsule_binding_ok": report.binding.ok and report.capsule_id_ok,
@@ -4859,6 +4858,14 @@ def create_app(
             import json as _json
             data: dict[str, Any] = _json.loads(
                 read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
+            )
+            from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+                redaction_proof_not_covered,
+            )
+
+            # Set last, so a proof cannot claim it for itself.
+            data["proof_not_covered_by_seal"] = await asyncio.to_thread(
+                redaction_proof_not_covered, cdir
             )
             return data
         except Exception as e:  # noqa: BLE001
@@ -9765,12 +9772,20 @@ def create_app(
                 "disclaimer": proof.legal_disclaimer,
                 "assessed_at": proof.assessment_date,
                 "identifier_count": len(proof.identifiers),
+                **{
+                    key: value
+                    for key, value in (
+                        ("seal_status", proof.seal_status), ("seal_reason", proof.seal_reason)
+                    )
+                    if value is not None
+                },
                 "categories": [
                     {
                         "id": a.identifier,
                         "name": a.label,
                         "status": a.status,
                         "evidence_source": a.redaction_method,
+                        **({"provenance": a.evidence_source} if a.evidence_source else {}),
                     }
                     for a in proof.identifiers
                 ],
@@ -10322,7 +10337,16 @@ def create_app(
             )
         except (json.JSONDecodeError, CapsuleEntryError) as exc:
             raise HTTPException(status_code=500, detail=f"corrupt proof: {exc}") from exc
-        findings = proof.get("findings", [])
+        from novafabric.capture.seal_scan import scan_outside_seal  # noqa: PLC0415
+
+        outside = await asyncio.to_thread(scan_outside_seal, cdir)
+        findings = [*proof.get("findings", []), *outside.findings]
+        counts = proof.get("findings_count", {})
+        if outside.findings:
+            by_severity = dict(counts.get("by_severity", {}))
+            for finding in outside.findings:
+                by_severity[finding["severity"]] = by_severity.get(finding["severity"], 0) + 1
+            counts = counts | {"total": len(findings), "by_severity": by_severity}
         triggered_count = 0
         if fail_on is not None:
             threshold_idx = severity_order.index(fail_on)
@@ -10336,13 +10360,29 @@ def create_app(
             triggered_count = sum(
                 1 for f in findings if _rank(f.get("severity", "info")) <= threshold_idx
             )
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            redaction_proof_not_covered,
+        )
+
+        uncovered = await asyncio.to_thread(redaction_proof_not_covered, cdir)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        failed = await asyncio.to_thread(broken_seal, cdir)
+        unsound = bool(failed.status or uncovered or outside.tampered or outside.not_scanned)
         return {
             "ok": True,
             "run_id": run_id,
-            "findings_count": proof.get("findings_count", {}),
+            # A seal that fails, or a proof it does not cover, is not evidence, so a
+            # gate trips.
+            **failed.fields(),
+            "proof_not_covered_by_seal": uncovered,
+            "outside_seal_files": list(outside.added),
+            "tampered_files": list(outside.tampered),
+            "not_scanned": list(outside.not_scanned),
+            "findings_count": counts,
             "findings": findings,
             "fail_on": fail_on,
-            "triggered": triggered_count > 0,
+            "triggered": triggered_count > 0 or (fail_on is not None and unsound),
             "triggered_count": triggered_count,
         }
 

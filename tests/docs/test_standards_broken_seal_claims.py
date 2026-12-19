@@ -1,7 +1,7 @@
 """docs/standards-conformance.md, "Which exporters refuse a broken seal": hold it to the code.
 
-The page sorts the exporters into three kinds: refused with nothing written, written with the
-verified labels demoted, and not checked. One sealed capsule, edited afterwards, goes to each.
+The page sorts the exporters into two kinds: refused with nothing written, and written with the
+verified labels demoted and a ``seal_status``. One sealed capsule, edited afterwards, goes to each.
 `export-evidence` is held to the same claim by tests/evidence/test_bundle_refuses_broken_seal.py (it needs a complete capsule).
 """
 
@@ -38,6 +38,8 @@ def edited(tmp_path: Path) -> Path:
     [
         (["export-nist-rmf"], "--output", 1),
         (["export-compliance", "genai-profile"], "--out", 1),
+        (["export-c2pa"], "--output", 1),
+        (["export-rocrate"], "--out", 2),
     ],
 )
 def test_refused_with_nothing_written(
@@ -86,22 +88,36 @@ def test_written_with_the_verified_labels_demoted(tmp_path: Path, export) -> Non
     assert '"unverifiable"' in after
 
 
-def test_not_checked(edited: Path, tmp_path: Path) -> None:
-    hipaa = runner.invoke(
-        app, ["export-hipaa-proof", str(edited), "--output", str(tmp_path / "h.json")]
+@pytest.mark.parametrize(
+    "command,option",
+    [
+        (["export-hipaa-proof"], "--output"),
+        (["euaiact", "export"], None),
+    ],
+)
+def test_written_with_a_seal_status(
+    edited: Path, tmp_path: Path, command: list[str], option: str | None
+) -> None:
+    out = tmp_path / "out.json"
+    argv = (
+        [*command, str(edited), option, str(out)]
+        if option
+        else [*command, "--capsules-dir", str(edited.parent), "-o", str(out)]
     )
-    assert hipaa.exit_code == 0, hipaa.output
-    act = runner.invoke(
-        app,
-        ["euaiact", "export", "--capsules-dir", str(edited.parent), "-o", str(tmp_path / "a.json")],
-    )
-    assert act.exit_code == 0, act.output
-    assert (tmp_path / "h.json").is_file() and (tmp_path / "a.json").is_file()
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 0, result.output
+    assert '"seal_status": "digest_mismatch"' in out.read_text()
 
 
 @pytest.mark.parametrize(
     "name",
-    ["export-evidence", "export-nist-rmf", "genai-profile", "export-annex-iv", "export-nis2"],
+    [
+        "export-evidence", "export-blob", "export-rocrate", "export-c2pa",
+        "export-examiner bagit", "attest-replay", "export-system-card",
+        "export-nist-rmf", "genai-profile", "export-annex-iv", "export-nis2",
+        "export-hipaa-proof", "euaiact export", "export-ropa", "export-examiner pccp",
+        "build_art12_report", "export-aibom", "lineage export-prov",
+    ],
 )
 def test_the_page_names_each_command(name: str) -> None:
     section = (

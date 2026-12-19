@@ -228,8 +228,10 @@ hardening flags are experimental:
 - `--strict` exits `1` when a passing check rests on an unanchored claim, listed
   in `unanchored_claims`: a self-asserted signer, an unanchored timestamp,
   inclusion shown only by the carried proof (or not checked), or
-  `sealer_log: unverifiable-other-version`. A pass under `--strict` needs
-  `--ca-bundle`, a TSA anchor (or no token), and the sealer's log.
+  `sealer_log: unverifiable-other-version`. It also exits `1` when a file is not
+  covered by the seal (`files-not-covered`). A pass under `--strict` needs
+  `--ca-bundle`, a TSA anchor (or no token), the sealer's log, and every file
+  covered.
 
 **What the sealer's log check can and cannot decide (`sealer_log`).** The record's
 `root_version` lives in `log-entry.json`, which whoever wrote the capsule controls,
@@ -431,6 +433,11 @@ holding a bundle whose README said "Verified by the EU AI Office" and whose
   verification (`--public-key`, or the operator trust list) behaves the same way: the
   anchor pins who signed the run, lineage and redaction statements, not the files no
   statement covers.
+
+A run statement also records what the capsule's seal did not cover, and verifiers report it
+without failing the bundle: `redaction_check` (LLM02 `skipped (unsafe)`: the operator waived a
+redaction proof the seal does not cover, and the bundle then has no redaction statement for that
+run) and `seal_coverage` (the seal predates per-file digests; files not individually covered).
 
 Optional additions: `--timestamp` (an RFC 3161 token for the bundle), Rekor
 publication of the run envelope with `--sigstore` when `NOVA_REKOR_URL` is also set

@@ -6,6 +6,16 @@
   "type": "object",
   "required": ["deployment_id", "generated_at", "elements"],
   "properties": {
+    "seal_status": {
+      "type": "string",
+      "enum": ["invalid", "digest_mismatch", "not_covered"],
+      "description": "Set only when the capsule's seal does not support the document: invalid or digest_mismatch leave no element capsule_verified; not_covered means a file was not read, or the seal predates per-file digests"
+    },
+    "seal_reason": {
+      "type": "string",
+      "maxLength": 200,
+      "description": "Why, when seal_status is set"
+    },
     "@context": {
       "type": "string",
       "description": "JSON-LD context URI"

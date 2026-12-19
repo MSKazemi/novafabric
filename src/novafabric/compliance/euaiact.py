@@ -49,6 +49,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric.compliance.export._seal_guard import ReportSeal, report_view
 
 #: Log-retention floor: Art. 19(1) (providers) and Art. 26(6) (deployers) — logs
 #: under the party's control are kept "of at least six months".
@@ -248,7 +249,6 @@ class EuAiActExporter:
             manifest_path = capsule_dir / "capsule.yaml"
             if not os.path.lexists(manifest_path):
                 continue
-
             # Present but unusable (a link, FIFO, directory) raises
             # CapsuleRequiredFileError: the Art.12 log never silently omits a run.
             manifest_text = read_required_capsule_member(
@@ -261,10 +261,12 @@ class EuAiActExporter:
             if not isinstance(meta, dict):
                 # Listed, not dropped (review compliance-privacy-23): the run exists
                 # but its manifest cannot be read, which an Art. 12 log must show.
-                records.append({
-                    "run_id": capsule_dir.name,
-                    "manifest_error": "capsule.yaml is not a readable YAML mapping",
-                })
+                with report_view(capsule_dir) as (_view, seal):
+                    records.append({
+                        **_seal_labels(seal),
+                        "run_id": capsule_dir.name,
+                        "manifest_error": "capsule.yaml is not a readable YAML mapping",
+                    })
                 continue
 
             created_at = _parse_capsule_created_at(meta)
@@ -274,9 +276,14 @@ class EuAiActExporter:
                 if created_at > to_dt:
                     continue
 
-            logging_event_types = infer_logging_event_types(meta, capsule_dir)
+            # What the seal does not cover is not evidence of what was logged; a
+            # broken seal is said on the record, which is still listed (ADR-0197 I-2).
+            with report_view(capsule_dir) as (view, seal):
+                logging_event_types = infer_logging_event_types(meta, view)
+                pii_manifest = _presence(view, "redaction_manifest.json")
 
             records.append({
+                **_seal_labels(seal),
                 "run_id": meta.get("run_id", capsule_dir.name),
                 "created_at": meta.get("created_at"),
                 "status": meta.get("status"),
@@ -290,18 +297,43 @@ class EuAiActExporter:
                 # PII redaction.
                 "euaiact_compliance": {
                     "logging_event_types": logging_event_types,
-                    "secret_redaction_proof": _presence(capsule_dir, "redaction-proof.json"),
-                    "pii_redaction_manifest": _presence(capsule_dir, "redaction_manifest.json"),
+                    "secret_redaction_proof": _claim(_proof_presence(capsule_dir), seal),
+                    "pii_redaction_manifest": _claim(pii_manifest, seal),
                 },
             })
 
         return records
 
 
+def _seal_labels(seal: ReportSeal) -> dict[str, str]:
+    """What a record says first about its capsule's seal; nothing when it is sound."""
+    labels = seal.fields()
+    if seal.broken:
+        labels["evidence_source"] = "unverifiable"
+    return labels
+
+
+def _claim(state: str, seal: ReportSeal) -> str:
+    """Nothing is "present" or "absent" on the word of a capsule whose seal fails."""
+    return "unverifiable" if seal.broken and state != "not_covered_by_seal" else state
+
+
 def _presence(capsule_dir: Path, name: str) -> str:
     """``"present"`` when *name* is a regular file in the capsule, else ``"absent"``."""
     target = capsule_dir / name
     return "present" if target.is_file() and not target.is_symlink() else "absent"
+
+
+def _proof_presence(capsule_dir: Path) -> str:
+    """:func:`_presence` of the redaction proof; a proof the seal omits says so."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        redaction_proof_not_covered,
+    )
+
+    state = _presence(capsule_dir, "redaction-proof.json")
+    if state == "present" and redaction_proof_not_covered(capsule_dir):
+        return "not_covered_by_seal"
+    return state
 
 
 def is_within_retention(capsule_created_at: datetime, retention_months: int) -> bool:

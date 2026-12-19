@@ -142,7 +142,7 @@ def test_no_submission_or_transmission_field(tmp_path: Path) -> None:
 
 
 def test_yaml_datetime_timestamps_are_accepted(tmp_path: Path) -> None:
-    cap = make_capsule(tmp_path)
+    cap = make_capsule(tmp_path, seal=False)  # an edited sealed manifest refuses
     body = yaml.safe_load((cap / "capsule.yaml").read_text())
     text = yaml.safe_dump({k: v for k, v in body.items() if k not in {"created_at"}})
     (cap / "capsule.yaml").write_text(text + "created_at: 2026-09-01T09:59:59Z\n")
@@ -276,7 +276,7 @@ def test_secret_shaped_values_are_suppressed_never_rendered(tmp_path: Path) -> N
 
 
 def test_secret_shaped_run_id_falls_back_to_capsule_dir_name(tmp_path: Path) -> None:
-    cap = make_capsule(tmp_path)
+    cap = make_capsule(tmp_path, seal=False)  # an edited sealed manifest refuses
     body = yaml.safe_load((cap / "capsule.yaml").read_text())
     body["run_id"] = SECRET
     (cap / "capsule.yaml").write_text(yaml.safe_dump(body))
@@ -336,7 +336,7 @@ def test_symlinked_manifest_is_corrupt(tmp_path: Path) -> None:
 
 
 def test_unsealed_stream_directory_or_fifo_is_treated_as_absent(tmp_path: Path) -> None:
-    cap = make_capsule(tmp_path, streams={}, bind=False)
+    cap = make_capsule(tmp_path, streams={}, seal=False, bind=False)
     (cap / "tool-calls.jsonl").mkdir()
     os.mkfifo(cap / "model-calls.jsonl")
     rows = _rows(_trail(cap))

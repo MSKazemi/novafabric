@@ -462,6 +462,8 @@ export interface TrustVerdict {
   tone: 'passed' | 'failed' | 'partial' | 'neutral';
   headline: string;
   detail: string;
+  /** Files the seal says nothing about, named; absent when every file is covered. */
+  notCovered?: string;
 }
 
 /** One sentence over all checks — never stronger than the weakest check allows. */
@@ -484,9 +486,34 @@ export function trustVerdict(
   checks: TrustCheck[],
   opts: { captureIncomplete?: boolean } = {},
 ): TrustVerdict {
-  const verdict = sealVerdict(r, checks);
-  return opts.captureIncomplete && verdict.tone !== 'failed' ? CAPTURE_INCOMPLETE_VERDICT : verdict;
+  const sealed = sealVerdict(r, checks);
+  const verdict = opts.captureIncomplete && sealed.tone !== 'failed' ? CAPTURE_INCOMPLETE_VERDICT : sealed;
+  // Absent (an older server) or null (not checked) is not "every file is covered".
+  if (r.sealed !== false && r.not_covered_by_seal == null && verdict.tone === 'passed') {
+    return {
+      tone: 'neutral',
+      headline: 'No verdict: the server did not report which files the seal covers.',
+      detail: 'Run nova verify on the capsule to see the files the seal does not cover.',
+    };
+  }
+  const files = r.sealed === false ? [] : r.not_covered_by_seal ?? [];
+  if (files.length === 0) return verdict;
+  const count = `${files.length} ${files.length === 1 ? 'file is' : 'files are'} not covered by the seal`;
+  const more = files.length > MAX_NAMED_FILES ? ` and ${files.length - MAX_NAMED_FILES} more` : '';
+  const notCovered = `${count}: ${files.slice(0, MAX_NAMED_FILES).join(', ')}${more}.`;
+  // `nova verify` exits 0 and no check fails, but the capsule was not all checked.
+  // The headline carries the count only: it goes into the JSON copy, names do not.
+  return verdict.tone === 'passed'
+    ? {
+      tone: 'partial',
+      headline: `Partially established: ${count}.`,
+      detail: 'The sealed files are unchanged, so nova verify exits 0, and nova verify --strict fails. The seal says nothing about the files named here.',
+      notCovered,
+    }
+    : { ...verdict, notCovered };
 }
+
+const MAX_NAMED_FILES = 10;
 
 function sealVerdict(r: CapsuleVerifyResult, checks: TrustCheck[]): TrustVerdict {
   const count = (s: TrustStatus) => checks.filter(c => c.status === s).length;
@@ -684,6 +711,7 @@ export function trustSummary(runId: string, r: CapsuleVerifyResult, captureIncom
     `Checks: ${count('passed')} passed, ${count('failed')} failed, ` +
       `${count('not_established')} not established, ${count('not_applicable')} not applicable.`,
     summaryValue(verdict.detail),
+    ...(verdict.notCovered ? [summaryValue(verdict.notCovered)] : []),
     `Run: ${summaryValue(runId)}`,
     ...(r.capsule_id
       ? [`Capsule id (as recorded in .seal/log-entry.json, unverified; see the capsule_id check): ${summaryValue(r.capsule_id)}`]

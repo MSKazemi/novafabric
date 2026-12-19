@@ -19,6 +19,7 @@ from typing import Annotated, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 
 console = Console()
 err_console = Console(stderr=True)
@@ -55,6 +56,15 @@ def _render(radar: object, json_out: bool, flags_source: str) -> None:
         reach = "n/a" if axis.value is None else f"{axis.value:.2f}"
         mark = _MARK[axis.state.value]
         console.print(f"  {mark} {axis.label:<20} {reach:>4}  ({axis.state.value})")
+    uncovered = radar.not_covered_by_seal  # type: ignore[attr-defined]
+    if uncovered:
+        from novafabric.trust.novaseal.capsule_verify import named_files  # noqa: PLC0415
+
+        console.print(
+            f"  Not covered by the seal {escape(named_files(uncovered))}", soft_wrap=True
+        )
+    if radar.seal_coverage:  # type: ignore[attr-defined]
+        console.print(f"  {escape(radar.seal_coverage)}", soft_wrap=True)  # type: ignore[attr-defined]
 
     raise typer.Exit(1 if is_critical else 0)
 

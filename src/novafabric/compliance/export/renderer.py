@@ -67,6 +67,7 @@ _HTML_TEMPLATE = """<!DOCTYPE html>
   <strong>Schema:</strong> {schema_ref}
 </div>
 
+{seal_banner}
 <h2>Summary</h2>
 <table style="border-collapse:collapse; width:100%; font-size:10pt;">
 <tr style="background:#f0f4ff;">
@@ -166,6 +167,12 @@ def _render_html(document: AnnexIVDocument) -> str:
     return _HTML_TEMPLATE.format(
         deployment_id=_e(document.deployment_id),
         generated_at=_e(document.generated_at),
+        seal_banner=(
+            f"<p><strong>Seal status: {_e(document.seal_status)}.</strong> "
+            f"{_e(document.seal_reason)}</p>"
+            if document.seal_status
+            else ""
+        ),
         schema_ref=_e(document.schema_ref),
         summary_rows=summary_rows,
         element_blocks=element_blocks,

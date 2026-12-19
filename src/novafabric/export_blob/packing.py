@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import io
 import tarfile
+from collections.abc import Collection, Mapping
 from pathlib import Path
 
 import yaml
@@ -74,12 +75,34 @@ def capsule_identifier(capsule_dir: Path) -> str:
     return capsule_dir.name
 
 
-def pack_capsule(capsule_dir: Path) -> bytes:
+#: PAX global headers a member carries. They sit inside the bytes the signed manifest
+#: pins, so they cannot be altered or removed, and an older reader ignores them.
+NOT_COVERED_HEADER = "NOVAFABRIC.not_covered_by_seal"
+SEAL_COVERAGE_HEADER = "NOVAFABRIC.seal_coverage"
+
+
+def member_statement(data: bytes) -> dict[str, str]:
+    """The ``NOVAFABRIC.*`` global headers of a member, or ``{}``."""
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as tf:
+        tf.getmembers()
+        return {k: v for k, v in tf.pax_headers.items() if k.startswith("NOVAFABRIC.")}
+
+
+def pack_capsule(
+    capsule_dir: Path,
+    *,
+    excluded: Collection[str] = (),
+    among: Collection[str] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> bytes:
     """Deterministic tar bytes of *capsule_dir* (read-only over the source).
 
     Entries are sorted by relative POSIX path; mtime/uid/gid are zeroed,
     uname/gname emptied, modes normalized (0644 files, 0755 dirs). Sockets and
     FIFOs are skipped: they are not capsule content.
+
+    Files named in *excluded*, and files not in *among* when it is given, are left
+    out. *headers* become PAX global headers of the archive.
 
     Raises:
         CapsulePackLinkError: the capsule holds a symlink, including one planted
@@ -93,10 +116,17 @@ def pack_capsule(capsule_dir: Path) -> bytes:
         capsule_dir, operation=_OPERATION, error=CapsulePackLinkError
     )
     entries = sorted(
-        [(rel, True) for rel in listing.dirs] + [(rel, False) for rel in listing.files]
+        [(rel, True) for rel in listing.dirs]
+        + [
+            (rel, False)
+            for rel in listing.files
+            if rel not in excluded and (among is None or rel in among)
+        ]
     )
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as tf:
+    with tarfile.open(
+        fileobj=buf, mode="w", format=tarfile.PAX_FORMAT, pax_headers=dict(headers or {})
+    ) as tf:
         for rel, is_dir in entries:
             info = tarfile.TarInfo(name=rel)
             info.mtime = 0

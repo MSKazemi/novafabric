@@ -170,6 +170,9 @@ export default function TrustChecks({
             {verdict.headline}
           </p>
           <p className="text-[10px] text-[var(--color-text-muted)]">{verdict.detail}</p>
+          {verdict.notCovered && (
+            <p data-testid="trust-not-covered" className="text-[10px] text-[var(--color-status-pending)] break-all">{verdict.notCovered}</p>
+          )}
         </div>
         <div className="space-y-1 text-right">
           <div role="group" aria-label="Share this verification" aria-describedby={summaryNoteId} className="flex gap-2 justify-end">

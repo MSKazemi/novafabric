@@ -7,6 +7,7 @@ Covers every subcommand, the exit-code contract (0 ok / 1 refused-or-failed /
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -201,6 +202,7 @@ def test_verify_and_export_refuse_a_receipt_naming_another_science_root(
     capsule_factory: Callable[..., Path], recorded: object, tmp_path: Path
 ) -> None:
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # about the receipt; an edited sealed manifest refuses
     path = capsule / "capsule.yaml"
     manifest = yaml.safe_load(path.read_text())
     manifest["facets"][FACET_NAME]["bound_root"] = recorded

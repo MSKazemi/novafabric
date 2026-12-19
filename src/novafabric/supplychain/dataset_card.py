@@ -42,6 +42,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.trust.keyring import sign_payload, verify_sig
 
 CARD_SCHEMA_VERSION = "dataset-provenance-card/1"
@@ -141,6 +142,7 @@ def canonical_card_bytes(card: DatasetProvenanceCard) -> bytes:
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
+@sealed_export()
 def transforms_from_capsule(capsule_dir: str | Path) -> list[Transform]:
     """Derive a transform history from a capsule's ``lineage.jsonl`` derivation edges.
 

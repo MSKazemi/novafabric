@@ -689,6 +689,8 @@ export interface VerifyResult {
   members_signed?: boolean;
   unsigned_members?: string[];
   run_ids?: string[];
+  // What a signed run statement says its capsule's seal did not cover.
+  seal_notes?: string[];
 }
 
 export interface EvalHistoryResponse {
@@ -1609,6 +1611,9 @@ export interface TrustRadar {
   capsule_id: string | null;
   axes: RadarAxis[];
   verdict: RadarVerdict;
+  /** Files the seal does not cover: no axis speaks for them. */
+  not_covered_by_seal?: string[];
+  seal_coverage?: string | null;
 }
 
 // ADR-0174 §1 invariant: paths and states only — a field VALUE is never returned.
@@ -2653,6 +2658,10 @@ export const api = {
       findings_count: { total?: number; by_severity?: Record<string, number> };
       findings: Array<{ rule_id: string; severity: string; target_ref: string; redaction_strategy: string }>;
       fail_on: string | null; triggered: boolean; triggered_count: number;
+      proof_not_covered_by_seal?: boolean;
+      outside_seal_files?: string[];
+      tampered_files?: string[];
+      not_scanned?: string[];
     }>(`/api/runs/${encodeURIComponent(run_id)}/scan-secrets`, fail_on ? { fail_on } : {}),
 
   // ========== Dashboard CLI-coverage expansion (v0.55) ==========

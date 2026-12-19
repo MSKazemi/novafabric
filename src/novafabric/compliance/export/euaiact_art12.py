@@ -50,7 +50,7 @@ from pydantic import BaseModel, Field
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import is_capsule_regular_file, read_required_capsule_member
 
-from ._seal_guard import seal_for_log_claims
+from ._seal_guard import seal_for_log_claims, unverifiable_before_file_digests
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -264,6 +264,19 @@ def _purpose_entry(
         f"no automatically-recorded event streams found to serve {purpose}",
         complete=False, source=EvidenceSource.unverifiable,
     )
+
+
+#: Rows read from the event-stream files; ``period_of_use`` comes from ``capsule.yaml``.
+_ROWS_FROM_STREAM_FILES = frozenset({
+    "automatic_event_recording",
+    "traceability",
+    "input_output_records",
+    "risk_situation_events",
+    "post_market_monitoring_events",
+    "deployer_monitoring_events",
+    "authority_log_access",
+    "rbi_matched_input_data",
+})
 
 
 def build_art12_report(
@@ -528,6 +541,8 @@ def build_art12_report(
             "the system must log it",
             complete=False, source=EvidenceSource.unverifiable,
         ))
+
+    entries = unverifiable_before_file_digests(entries, capsule_dir, _ROWS_FROM_STREAM_FILES)
 
     requirements = [
         Art12Requirement(

@@ -74,12 +74,16 @@ def build_trust_surfaces_router(
         from novafabric.masking.xray import (
             build_field_xray,
             build_proof_xray,
+            uncovered_proof_xray,
             unreadable_proof_xray,
         )
+        from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
 
         cdir = resolve_capsule(run_id, capsule_dir)
         if not os.path.lexists(cdir / "redaction-proof.json"):
             return build_field_xray([], capsule_id=run_id).model_dump(mode="json")
+        if redaction_proof_not_covered(cdir):
+            return uncovered_proof_xray(run_id).model_dump(mode="json")
         try:
             proof = json.loads(
                 read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")

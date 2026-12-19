@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import datetime
 import json
-import os
 
 import pytest
 from cryptography import x509
@@ -152,18 +151,6 @@ class TestTrySealProofReport:
 
 
 class TestVerifyCheckRedaction:
-    def _make_seal_file(self, tmp_path, novaseal_config) -> tuple:
-        """Create a valid .seal.json and return (report_path, seal_path)."""
-        from novafabric.cli.redact import _try_seal_proof_report
-
-        os.environ["NOVAFABRIC_SEAL_CONFIG"] = str(novaseal_config)
-        report_path = tmp_path / "redaction_proof_report.json"
-        proof_bytes = b'{"subject_id_hmac": "sha256:xyz", "records": []}'
-        report_path.write_bytes(proof_bytes)
-        _try_seal_proof_report(report_path, proof_bytes)
-        seal_path = tmp_path / "redaction_proof_report.seal.json"
-        return report_path, seal_path
-
     def test_check_redaction_valid_seal_exits_0(self, novaseal_config, tmp_path, monkeypatch):
         """--check-redaction with a valid seal file exits 0."""
         monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(novaseal_config))

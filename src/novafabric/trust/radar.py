@@ -72,6 +72,10 @@ class TrustRadar(BaseModel):
     capsule_id: str | None = None
     axes: list[RadarAxis]
     verdict: RadarVerdict
+    #: Files the seal does not cover. No axis speaks for them.
+    not_covered_by_seal: list[str] = []
+    #: Set when the seal cannot cover files individually (made before per-file digests).
+    seal_coverage: str | None = None
 
 
 def _to_value(raw: Any) -> float | None:
@@ -129,4 +133,17 @@ def build_trust_radar(
     for key, label, source in _AXES:
         value = _to_value(flags.get(source))
         axes.append(RadarAxis(key=key, label=label, value=value, state=_to_state(value)))
-    return TrustRadar(capsule_id=capsule_id, axes=axes, verdict=_verdict(axes))
+    listed = flags.get("not_covered_by_seal")
+    uncovered = [str(f) for f in listed] if isinstance(listed, list) else []
+    coverage = flags.get("seal_coverage")
+    coverage = coverage if isinstance(coverage, str) else None
+    verdict = _verdict(axes)
+    if verdict is RadarVerdict.attested and (uncovered or coverage):
+        verdict = RadarVerdict.partial
+    return TrustRadar(
+        capsule_id=capsule_id,
+        axes=axes,
+        verdict=verdict,
+        not_covered_by_seal=uncovered,
+        seal_coverage=coverage,
+    )

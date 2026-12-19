@@ -14,6 +14,7 @@ Acceptance criteria (NF-321-330 spec §3 item 8, §6 "FAIR (NF-324)"):
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
@@ -214,7 +215,7 @@ def test_carrier_is_reused_not_reimplemented(
     result = export_science_rocrate(capsule, tmp_path / "o")
     graph = _by_id(_metadata(result.crate_path))
     # The NF-040 carrier's File entities (incl. its .seal/ walk) are all present.
-    for name in ("capsule.yaml", "lineage.jsonl", ".seal/root.json"):
+    for name in ("capsule.yaml", "lineage.jsonl", ".seal/manifest.dsse"):
         assert graph[name]["@type"] == "File"
     assert graph["./"]["creator"]["name"] == "NovaFabric"
 
@@ -301,6 +302,7 @@ def test_unreadable_manifest_is_refused(tmp_path: Path, content: str) -> None:
 
 def test_tampered_receipt_is_refused(capsule_factory: Callable[..., Path], tmp_path: Path) -> None:
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # not about the seal; an edited one refuses
     path = capsule / "capsule.yaml"
     manifest = yaml.safe_load(path.read_text())
     manifest["facets"][FACET_NAME][RECEIPT_KEY]["seeds"] = [1, 2]
@@ -326,6 +328,7 @@ def test_explicit_process_profile_with_workflow_is_allowed() -> None:
 
 def test_broken_dag_is_refused(capsule_factory: Callable[..., Path], tmp_path: Path) -> None:
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # not about the seal; an edited one refuses
     path = capsule / "capsule.yaml"
     manifest = yaml.safe_load(path.read_text())
     manifest["facets"][FACET_NAME]["hypothesis_experiment_result"][1]["parent"] = digest_node(
@@ -454,6 +457,7 @@ def test_a_hostile_run_id_cannot_write_outside_out_dir(
     from novafabric.science.fair_rocrate import UnsafeOutputNameError
 
     capsule = capsule_factory(receipt_kwargs=FULL_RECEIPT)
+    shutil.rmtree(capsule / ".seal")  # not about the seal; an edited one refuses
     manifest_file = capsule / "capsule.yaml"
     manifest = yaml.safe_load(manifest_file.read_text())
     manifest["run_id"] = hostile.replace("/tmp/", f"{tmp_path}/")
