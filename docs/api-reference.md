@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 231 HTTP routes. All require a valid auth token except the nine `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -432,13 +432,13 @@ Browsers cannot set headers on a WebSocket connect, so they use a ticket. A WebS
 path is closed with code
 **1011**.
 
-## Health & meta  (11)
+## Health & meta  (10)
 
 | Method | Path | Summary |
 |---|---|---|
 | `GET` | `/` | serve no dashboard |
 | `GET` | `/api/adapters` | List registered Nova framework adapters with availability flags. |
-| `GET` | `/api/docs` | swagger ui html |
+| `GET` | `/api/docs` | Page without script that links to the OpenAPI document. |
 | `GET` | `/api/doctor` | Run diagnostic checks on the NovaFabric installation (nova doctor). |
 | `GET` | `/api/health` | health |
 | `GET` | `/api/openapi.json` | openapi |
@@ -446,7 +446,6 @@ path is closed with code
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
 | `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
-| `GET` | `/docs/oauth2-redirect` | swagger ui redirect |
 
 ## Runs & capsules  (34)
 
@@ -1145,11 +1144,13 @@ passing, because no tag is visible there.
 Bump once per release, not once per pull request: two pull requests that each add a field in
 the same release cycle both fit inside one MINOR bump over the tag.
 
-## Interactive API docs
+## API docs
 
-When the server is running, the same route table is browsable interactively:
+When the server is running, it describes the same routes:
 
-- Swagger UI: `http://127.0.0.1:4321/api/docs`
+- API docs page: `http://127.0.0.1:4321/api/docs`. It links to the OpenAPI document. There is no
+  interactive browser (no Swagger UI): the page shares the dashboard's origin, so it runs no script
+  and loads nothing. To browse or try the routes, load the OpenAPI document into a tool you run.
 - OpenAPI JSON: `http://127.0.0.1:4321/api/openapi.json`
 
 Both pages are `public` and need no token; the routes they describe still do. The OpenAPI
@@ -1187,10 +1188,9 @@ document omits `GET /livez`, `GET /readyz` and `GET /metrics` (registered with
   header. Since v0.111.0 the `?token=<token>` query parameter is **refused on plain HTTP
   routes** (see [`?token=` is refused on plain HTTP routes](#token-is-refused-on-plain-http-routes)),
   and on the SSE and WebSocket stream routes too, so the secret stays out of
-  shell history, proxy logs, and `Referer`. The nine `public` routes are open: `POST` and `DELETE
+  shell history, proxy logs, and `Referer`. The eight `public` routes are open: `POST` and `DELETE
   /api/session`, the probes `GET /api/health`, `GET /livez`
-  and `GET /readyz`, the interactive docs (`GET /api/docs`, `GET /api/openapi.json`,
-  `GET /docs/oauth2-redirect`) and the no-dashboard placeholder `GET /` (`/metrics` requires
+  and `GET /readyz`, the API docs (`GET /api/docs`, `GET /api/openapi.json`) and the no-dashboard placeholder `GET /` (`/metrics` requires
   the token). The server binds to `127.0.0.1` and rejects
   a `Host` header that is neither a loopback name nor a
   [listed host](cli-reference.md#allowed-hosts).
