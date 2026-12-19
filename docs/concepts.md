@@ -135,7 +135,9 @@ follows one. They all share one module (`novafabric._capsule_fs`):
   links under `spool/` and `seal/ratchet/`), `nova audit bundle`,
   `nova export-examiner bagit`, and the SDK's `upload_capsule`. Any link counts:
   one to a file or a directory outside the capsule, a dangling one, and one that
-  stays inside the capsule. The error names each link and where it points.
+  stays inside the capsule. The error names each link and where it points; the
+  HTTP 422 of the RO-Crate and evidence export routes says only that there is a
+  link, and the names are in the server log.
 - **Never followed, even when planted mid-export:** files are opened one path
   component at a time with `O_NOFOLLOW`, so a link swapped in after the check
   is refused at open time instead of copied.

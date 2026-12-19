@@ -277,12 +277,39 @@ def _number_field[N: (int, float)](
         raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
 
 
-def _seal_refusal_text(exc: CapsuleSealInvalidError, what: str) -> str:
-    """The 409 text for a broken seal: the run id to the client, the path to the log."""
-    logger.warning("nova serve: %s refused: %s", what, exc)
-    return (
-        f"capsule {exc.capsule_dir.name}: failed seal verification (reason: {exc.reason}); "
-        "not exported. Run `nova verify` on this capsule for the details."
+def _seal_refusal_text(exc: CapsuleSealInvalidError, where: str) -> str:
+    """The client text of a broken-seal 409 on an export route."""
+    return client_error_text(
+        exc,
+        where=where,
+        run_id=exc.capsule_dir.name,
+        message=(
+            f"failed seal verification (reason: {exc.reason}); not exported. "
+            "Run `nova verify` on this capsule"
+        ),
+    )
+
+
+def _path_refusal_text(exc: _serve_paths.PathConfinementError) -> str:
+    """The client text of a refused request path: no server directory, no file name."""
+    if isinstance(exc, _serve_paths.PathDeniedError):
+        message = "path refused: it reaches server secrets or key material"
+    elif isinstance(exc, _serve_paths.InvalidRequestPathError):
+        message = "path must be a non-empty, usable string without a NUL byte"
+    else:
+        message = (
+            "path has '..' segments or resolves outside the directories this server "
+            f"may use; an operator can add one with {_serve_paths.PATH_ROOTS_ENV}"
+        )
+    return client_error_text(exc, where="request path check", message=message)
+
+
+def _too_large_text(exc: Exception) -> str:
+    """The client text of a 413 for an evidence bundle over a read bound."""
+    return client_error_text(
+        exc,
+        where="evidence bundle read",
+        message="the bundle is too large to read here; run `nova verify` on it instead",
     )
 
 
@@ -335,7 +362,7 @@ def _confine_path(
     try:
         return confiner(candidate)
     except _serve_paths.PathConfinementError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=_path_refusal_text(exc)) from exc
 
 
 # ---------- Cursor pagination helpers (B-1) ----------
@@ -3181,7 +3208,7 @@ def create_app(
                     tsa_chain_check=_bundle_tsa_chain_ok,
                 )
             except BundleTooLargeError as exc:
-                raise HTTPException(status_code=413, detail=str(exc)) from exc
+                raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         size_bytes = os.fstat(snapshot.fileno()).st_size
         fingerprints = list(verdict.signer_fingerprints)
         signing_key_fingerprint = fingerprints[0] if len(fingerprints) == 1 else None
@@ -3200,7 +3227,7 @@ def create_app(
                     try:
                         manifest = read_bundle_manifest(zf)
                     except BundleTooLargeError as exc:
-                        raise HTTPException(status_code=413, detail=str(exc)) from exc
+                        raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
                     except BundleArchiveError:
                         manifest = {}
 
@@ -3319,11 +3346,7 @@ def create_app(
                 status_code=404, detail=f"Evidence bundle '{bundle_id}' not found."
             ) from exc
         except BundleTooLargeError as exc:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Bundle '{bundle_id}' is too large to verify here ({exc}); "
-                "run `nova verify` on the bundle instead.",
-            ) from exc
+            raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         except (
             zipfile.BadZipFile,
             NotImplementedError,  # a newer ZIP format version
@@ -4293,10 +4316,7 @@ def create_app(
                 )
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Signing key not found at {key_path}."
-                        " Generate it or correct `key_path`."
-                    ),
+                    detail="Signing key not found. Generate it or correct `key_path`.",
                 )
             # Default path is missing — auto-generate a fresh demo keypair.
             try:
@@ -4334,11 +4354,15 @@ def create_app(
             )
             out = builder.build()
         except CapsuleSealInvalidError as e:
-            detail = (
-                e.client_text(tail="not exported")
-                if isinstance(e, CapsuleSealRequiredError)
-                else f"capsule {e.capsule_dir.name}: seal verification failed "
-                f"(reason: {e.reason}); not exported"
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=e.capsule_dir.name,
+                message=(
+                    "no .seal and a seal was required; not exported"
+                    if isinstance(e, CapsuleSealRequiredError)
+                    else f"seal verification failed (reason: {e.reason}); not exported"
+                ),
             )
             audit.append(
                 action="export_evidence",
@@ -4358,7 +4382,13 @@ def create_app(
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=409, detail=str(e))
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message="the capsule records unsafe_skips; set allow_unsafe_skips to export it",
+            )
+            raise HTTPException(status_code=409, detail=detail) from e
         except CapsuleValidationError as e:
             audit.append(
                 action="export_evidence",
@@ -4368,7 +4398,17 @@ def create_app(
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=422, detail=str(e))
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message=(
+                    "the capsule holds a symbolic link, which an export never follows"
+                    if isinstance(e, CapsuleLinkError)
+                    else "the capsule is incomplete or malformed; not exported"
+                ),
+            )
+            raise HTTPException(status_code=422, detail=detail) from e
 
         size = out.stat().st_size if out.exists() else 0
         extra: dict[str, Any] = {"size_bytes": size}
@@ -6099,7 +6139,11 @@ def create_app(
                 ) from exc
             raise HTTPException(
                 status_code=404,
-                detail="no capsule manifest (capsule.yaml) for the run or its baseline",
+                detail=client_error_text(
+                    exc,
+                    where="examiner export",
+                    message="no capsule manifest (capsule.yaml) for the run or its baseline",
+                ),
             ) from exc
         except Exception as exc:
             raise HTTPException(
@@ -9449,11 +9493,16 @@ def create_app(
                 try:
                     export_ro_crate(cap_dir, zip_path)
                 except CapsuleEntryError as exc:
-                    logger.warning("nova serve: RO-Crate export refused: %s", exc)
-                    # Some of these name the capsule directory in full.
-                    detail = str(exc)
-                    for where in (str(cap_dir.resolve()), str(cap_dir)):
-                        detail = detail.replace(where, cap_dir.name)
+                    detail = client_error_text(
+                        exc,
+                        where="RO-Crate export",
+                        run_id=run_id,
+                        message=(
+                            "the capsule holds a symbolic link, which an export never follows"
+                            if isinstance(exc, CapsuleLinkError)
+                            else "a capsule file cannot be used; not exported"
+                        ),
+                    )
                     raise HTTPException(status_code=422, detail=detail) from exc
                 zip_bytes = zip_path.read_bytes()
             return {
