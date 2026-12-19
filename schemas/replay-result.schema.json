@@ -289,7 +289,7 @@
     },
     "replay_capsule_ref": {
       "type": "string",
-      "description": "Mocked mode (ADR-0321): the replay capsule's manifest, relative to the replay result directory; `nova diff <capsule> <replay-dir>` compares the two runs. Additive and optional."
+      "description": "Mocked (ADR-0321) and intervention modes: the output capsule's manifest, relative to the replay result directory; `nova diff <capsule> <replay-dir>` compares the two runs. Additive and optional."
     },
     "hermetic": {
       "type": "object",
