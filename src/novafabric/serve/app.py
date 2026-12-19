@@ -44,7 +44,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, FailFast
+from pydantic import BaseModel, FailFast, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_yaml import YamlLimitError
@@ -459,6 +459,48 @@ def _max_file_response_bytes() -> int:
     except ValueError:
         value = 5_000_000
     return max(1, value)
+
+
+class CollectorStatusResponse(BaseModel):
+    """``GET /api/infra/collector``: documents the body; it does not filter it.
+
+    Every value is what an external writer put in the health file, or ``None``.
+    """
+
+    detected: bool
+    stale: bool | None = None
+    age_seconds: float | None = None
+    spool_lag: float | None = None
+    signing_p99_ms: float | None = None
+    events_per_sec: float | None = None
+    events_processed_total: float | None = Field(
+        default=None,
+        deprecated=True,
+        description=(
+            "removed in a future minor release; it never returned real data because the "
+            "collector exports no such metric"
+        ),
+    )
+    last_heartbeat: str | None = None
+    collector_version: str | None = None
+    source: str | None = None
+
+
+#: ``NOVA_COLLECTOR_METRICS_URL`` fed a metrics fallback that read names the collector never
+#: exported. It is not read any more; setting it is said once per process.
+_metrics_url_warned = False
+
+
+def _warn_collector_metrics_url_ignored() -> None:
+    global _metrics_url_warned  # noqa: PLW0603 - once per process, by design
+    if _metrics_url_warned or not os.environ.get("NOVA_COLLECTOR_METRICS_URL"):
+        return
+    _metrics_url_warned = True
+    logger.warning(
+        "NOVA_COLLECTOR_METRICS_URL is set and ignored: the collector status is read from "
+        "its health file only, and the collector exports no metrics endpoint (deprecated "
+        "setting, to be removed)"
+    )
 
 
 def _collector_health_paths() -> list[Path]:
@@ -5503,9 +5545,20 @@ def create_app(
 
     # ---------- DD-2: Collector status ----------
 
-    @app.get("/api/infra/collector", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/infra/collector",
+        dependencies=[Depends(verify_token)],
+        response_model=None,  # the model below documents the body; it must not filter it
+        responses={200: {"model": CollectorStatusResponse}},
+    )
     async def collector_status_endpoint() -> dict[str, Any]:
-        """Return collector health. Returns {detected: false} if not running.
+        """Return collector health. Returns {detected: false} if no health file is found.
+
+        Nothing in NovaFabric writes the health file and the collector binary
+        exports no metrics endpoint, so this reports only what an external writer
+        put in the file (``spool_lag``, ``signing_p99_ms``, ``events_per_sec``,
+        ``last_heartbeat``, ``version``). ``events_processed_total`` is deprecated
+        and always ``null``.
 
         ``stale: true`` means the only source is a health file that has not been
         updated recently (``age_seconds`` says for how long); ``stale: null``
@@ -5513,6 +5566,7 @@ def create_app(
         """
         import json as _json
 
+        _warn_collector_metrics_url_ignored()
         stale_report: dict[str, Any] | None = None
         for health_path in _collector_health_paths():
             # The /tmp fallback lives in a world-writable directory: only
@@ -5535,6 +5589,8 @@ def create_app(
                         "spool_lag": data.get("spool_lag"),
                         "signing_p99_ms": data.get("signing_p99_ms"),
                         "events_per_sec": data.get("events_per_sec"),
+                        # Deprecated: always null, never read from the file.
+                        "events_processed_total": None,
                         "last_heartbeat": data.get("last_heartbeat"),
                         "collector_version": data.get("version", "unknown"),
                         "source": str(health_path),
@@ -5546,33 +5602,7 @@ def create_app(
                 except Exception:  # noqa: BLE001
                     pass
 
-        try:
-            import urllib.request
-
-            collector_url = os.environ.get(
-                "NOVA_COLLECTOR_METRICS_URL", "http://localhost:9464/metrics"
-            )
-            with urllib.request.urlopen(collector_url, timeout=1) as resp:  # noqa: S310
-                raw = resp.read().decode()
-            spool_lag = _parse_prom_gauge(raw, "nova_spool_queue_depth")
-            # A counter since start, not a rate: reported under its own name.
-            processed = _parse_prom_gauge(raw, "nova_events_processed_total")
-            return {
-                "detected": True,
-                "stale": False,
-                "age_seconds": None,
-                "spool_lag": spool_lag,
-                "signing_p99_ms": None,
-                "events_per_sec": None,
-                "events_processed_total": processed,
-                "last_heartbeat": None,
-                "collector_version": "running",
-                "source": collector_url,
-            }
-        except Exception:  # noqa: BLE001
-            pass
-
-        return stale_report or {"detected": False}
+        return stale_report or {"detected": False, "events_processed_total": None}
 
     # ---------- Admin: token + role management (DD-8) ----------
 
@@ -12145,19 +12175,6 @@ def create_app(
 
 
 # ---------- helpers ----------
-
-
-def _parse_prom_gauge(text: str, metric_name: str) -> float | None:
-    """Parse a single gauge value from Prometheus text exposition format."""
-    for line in text.splitlines():
-        if line.startswith(metric_name + " ") or line.startswith(metric_name + "{"):
-            parts = line.rsplit(" ", 1)
-            if len(parts) == 2:
-                try:
-                    return float(parts[1])
-                except ValueError:
-                    pass
-    return None
 
 
 def _require_path_segment(value: object, field: str) -> str:

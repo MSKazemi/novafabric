@@ -1,4 +1,4 @@
-/** A total since start is not a rate, and a value nobody reported is not 0. */
+/** A value nobody reported is not 0. */
 import { render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +19,6 @@ import StorageTab from '@/components/dashboard/tabs/StorageTab';
 beforeEach(() => {
   collectorStatus.mockReset().mockResolvedValue({
     detected: true, collector_version: '1.2.3', spool_lag: null, events_per_sec: null,
-    events_processed_total: 99000,
   });
 });
 
@@ -27,12 +26,6 @@ describe.each([
   ['Infra collector card', () => <CollectorCard />],
   ['Storage tab collector section', () => <StorageTab />],
 ])('%s', (_name, view) => {
-  it('labels the counter as a total', async () => {
-    render(view());
-    expect(await screen.findByText(/^Events processed \(total\):?$/)).toBeTruthy();
-    expect(screen.getByText((99000).toLocaleString())).toBeTruthy();
-  });
-
   it('shows a spool lag nobody reported as not available, never as 0', async () => {
     render(view());
     const label = await screen.findByText(/^Spool lag:?$/);

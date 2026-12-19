@@ -1188,7 +1188,7 @@ request.
 | `NOVAFABRIC_SERVER_SELF_TRACING_ENDPOINT` | — | OTLP destination for those spans |
 | `NOVAFABRIC_SERVER_METRICS_EXEMPT` | `false` | Exempt `/metrics` from auth |
 | `NOVA_BUILD_SHA` | — | Build SHA reported in observability output, `nova --version` and `/api/version` (as a stamp, `build_sha_source: "stamp"`). Overrides the commit stamped into a release build; leave it unset to report the stamp |
-| `NOVA_COLLECTOR_METRICS_URL` | `http://localhost:9464/metrics` | Where the dashboard scrapes collector metrics |
+| `NOVA_COLLECTOR_METRICS_URL` | — | **Deprecated, ignored.** It fed a metrics fallback for the dashboard's collector card that read two metric names the collector never exports, so it never returned data; the collector exports no metrics endpoint. Setting it logs one warning per process. Removed in a future minor release |
 
 ### Cluster collector receiver (`collector_app`)
 

@@ -76,7 +76,6 @@ def test_spoofed_tmp_health_file_is_ignored(
     spoof.write_text(json.dumps({"spool_lag": 0, "version": "evil"}))
     monkeypatch.setattr(serve_app, "_DEFAULT_COLLECTOR_HEALTH", str(spoof))
     monkeypatch.delenv("NOVA_COLLECTOR_HEALTH_FILE", raising=False)
-    monkeypatch.setenv("NOVA_COLLECTOR_METRICS_URL", "http://127.0.0.1:19999/metrics")
     monkeypatch.setattr(os, "geteuid", lambda: os.stat(spoof).st_uid + 1)
 
     resp = client.get("/api/infra/collector", headers={**LOCALHOST_HEADERS, "Authorization": f"Bearer {TOKEN}"})

@@ -62,7 +62,7 @@ export default function CollectorCard() {
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="text-sm font-semibold text-[var(--color-text)]">Collector — Cluster-Scale Event Ingestion</h3>
             <span className={`text-2xs uppercase tracking-wider px-1.5 py-0.5 rounded border font-medium ${BADGE_COLOR['partial']}`}>
-              live
+              needs an external writer
             </span>
           </div>
           <div className="text-[10px] text-[var(--color-text-faint)] mt-0.5 font-mono">Phase 2 — v0.12</div>
@@ -77,7 +77,7 @@ export default function CollectorCard() {
       </div>
 
       <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-        Go-based high-throughput event collector for HPC/Kubernetes environments — NATS leaf node lifecycle, cap-001 rename-commit JSONL spool, NovaSeal batch signing, Prometheus metrics (ADR-0043).
+        Go-based high-throughput event collector for HPC/Kubernetes environments — NATS leaf node lifecycle, cap-001 rename-commit JSONL spool, NovaSeal batch signing (ADR-0043). Its Prometheus metrics are defined in code, but no binary serves them yet.
       </p>
 
       <div>
@@ -116,12 +116,17 @@ export default function CollectorCard() {
 
       <div className="rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-2.5 space-y-2">
         <div className="flex items-center justify-between">
-          <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)]">Live Status</span>
+          <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--color-text-faint)]">Status</span>
           {relativeTime && (
             <span className="text-[10px] text-[var(--color-text-faint)]">Last checked: {relativeTime}</span>
           )}
         </div>
 
+        <p className="text-[11px] text-[var(--color-text-faint)] leading-relaxed">
+          Nothing in NovaFabric writes this health file, and the collector binary does not write it or
+          expose a metrics endpoint. This card shows a status only when an external writer (your own
+          tooling) keeps a JSON file up to date; a collector with no such writer reads as not detected.
+        </p>
         {data !== null && (pollError !== null || unreachable) && (
           <p role="alert" className="text-[11px] text-[var(--color-status-failure)]">
             The last check failed ({pollError ?? 'collector status is no longer reported by this server'}); the
@@ -153,9 +158,6 @@ export default function CollectorCard() {
             <StatRow label="Spool lag" value={data.spool_lag != null ? String(data.spool_lag) : 'N/A'} />
             <StatRow label="Signing p99" value={data.signing_p99_ms != null ? `${data.signing_p99_ms.toFixed(1)} ms` : 'N/A'} />
             <StatRow label="Events/sec" value={data.events_per_sec != null ? data.events_per_sec.toLocaleString() : 'N/A'} />
-            {data.events_processed_total != null && (
-              <StatRow label="Events processed (total)" value={data.events_processed_total.toLocaleString()} />
-            )}
             <StatRow label="Heartbeat" value={data.last_heartbeat ?? 'N/A'} />
             {data.source && (
               <div className="col-span-2">
@@ -170,19 +172,17 @@ export default function CollectorCard() {
               <span className="text-[11px] text-[var(--color-status-pending)] font-medium">Collector not detected</span>
             </div>
             <p className="text-[11px] text-[var(--color-text-faint)] leading-relaxed">
-              Install the collector binary (Go 1.26.5+) or deploy to your cluster:
+              No health file was found. To show a status, have your own tooling write a JSON object
+              with <code className="font-mono text-[10px]">spool_lag</code>,{' '}
+              <code className="font-mono text-[10px]">signing_p99_ms</code>,{' '}
+              <code className="font-mono text-[10px]">events_per_sec</code>,{' '}
+              <code className="font-mono text-[10px]">last_heartbeat</code> and{' '}
+              <code className="font-mono text-[10px]">version</code> to one of:
             </p>
             <ul className="space-y-1 text-[11px] text-[var(--color-text-muted)]">
-              <li>
-                <code className="font-mono text-[10px] bg-[var(--color-bg-raised)] px-1 py-0.5 rounded border border-[var(--color-border)]">
-                  go install github.com/MSKazemi/novafabric/collector/cmd/novafabric-collector@latest
-                </code>
-              </li>
-              <li>Or use cluster configs: <code className="font-mono text-[10px]">deploy/hpc/</code> or <code className="font-mono text-[10px]">deploy/k8s/</code></li>
-              <li>
-                Health file: <code className="font-mono text-[10px]">~/.novafabric/collector-health.json</code>{' '}
-                or <code className="font-mono text-[10px]">/tmp/novafabric-collector-health.json</code>
-              </li>
+              <li><code className="font-mono text-[10px]">$NOVA_COLLECTOR_HEALTH_FILE</code> (when set)</li>
+              <li><code className="font-mono text-[10px]">~/.novafabric/collector-health.json</code></li>
+              <li><code className="font-mono text-[10px]">/tmp/novafabric-collector-health.json</code> (only if owned by the server's user)</li>
             </ul>
           </div>
         )}
