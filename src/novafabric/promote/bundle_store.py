@@ -207,6 +207,9 @@ class PromoteBundleStore:
         Raises:
             UnsafeBundleIdError: *capsule_id* is not one safe path segment (a run id).
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(self._base)
         _require_store_ids(capsule_id=capsule_id)
         proposal_uuid = str(uuid.uuid4())
         path = self._proposal_path(capsule_id, proposal_uuid)
@@ -252,6 +255,9 @@ class PromoteBundleStore:
         Raises:
             UnsafeBundleIdError: *capsule_id* or *proposal_uuid* is not one safe path segment.
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(self._base)
         _require_store_ids(capsule_id=capsule_id, proposal_uuid=proposal_uuid)
         approval_uuid = str(uuid.uuid4())
         path = self._approval_path(capsule_id, proposal_uuid)
@@ -334,6 +340,9 @@ class PromoteBundleStore:
         :class:`~novafabric.promote.exceptions.UnsafeBundleIdError` before anything
         is staged or audited.
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(self._base)
         _require_store_ids(capsule_id=capsule_id)
         bypass_uuid = str(uuid.uuid4())
         path = self.bypass_path(capsule_id, bypass_uuid)

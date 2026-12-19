@@ -286,6 +286,9 @@ class DualObjectStore:
         Always writes the audit record.  Writes the PII payload only when
         cap-003 is enabled, and populates the digest accordingly.
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(output_dir)
         audit_record, pii_payload = self._extract_pii_fields(capsule_data)
 
         audit_path = output_dir / local_audit_filename(run_id)

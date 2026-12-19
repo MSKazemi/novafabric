@@ -217,6 +217,9 @@ def _try_seal_proof_report(report_path: Path, proof_bytes: bytes) -> None:
             intent=SigningIntent.AUTHORED,
         )
         seal_path = report_path.with_suffix(".seal.json")
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(seal_path)
         seal_path.write_bytes(dsse_bytes)
         console.print(f"[green]✓[/green] Proof report sealed: {seal_path}")
     except Exception as exc:

@@ -292,6 +292,9 @@ class C2PAManifestExporter:
                 "writing it would break the seal. Nothing was written. Write the export "
                 "outside the capsule with --output."
             )
+        from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+        say_uncovered(output_path)
         doc = self.build_manifest(capsule_dir)
         data = json.dumps(doc, indent=2).encode("utf-8")
         inside = _capsule_relative(capsule_dir, output_path)

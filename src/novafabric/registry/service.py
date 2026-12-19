@@ -347,6 +347,9 @@ def record_asset_consumption(
     from novafabric.capsule._manifest_write import refuse_covered_write  # noqa: PLC0415
 
     refuse_covered_write(capsule_dir / "assets.jsonl")
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(capsule_dir / "assets.jsonl")
     with open_capsule_member_for_write(
         capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
     ) as fh:

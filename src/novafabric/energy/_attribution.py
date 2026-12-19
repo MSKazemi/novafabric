@@ -379,6 +379,9 @@ def write_receipts(
             f"capsule {protected} is sealed and the seal covers {path.name}; "
             "writing it would break the seal. Nothing was written."
         )
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(path)
     body = "".join(
         json.dumps(receipt.to_record(), separators=(",", ":")) + "\n" for receipt in receipts
     )

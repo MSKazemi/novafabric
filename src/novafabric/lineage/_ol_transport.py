@@ -95,7 +95,14 @@ def emit_if_configured(events: list[dict[str, Any]]) -> None:
                 file=sys.stderr,
             )
     if file_path:
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            SealedCapsuleError,
+            say_skipped,
+        )
+
         try:
             emit_file(events, file_path)
+        except SealedCapsuleError as exc:
+            say_skipped(str(exc))  # nobody asked for this write by name
         except Exception as exc:
             print(f"[novafabric] OpenLineage file emit failed: {exc}", file=sys.stderr)

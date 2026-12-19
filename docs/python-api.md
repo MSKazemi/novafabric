@@ -266,6 +266,18 @@ session and support bundle exporters) raises `SealedCapsuleError`
 nothing. Any other path inside a sealed capsule is written, with one logged warning: the seal
 does not cover it, so `nova verify --strict` fails on the capsule.
 
+A writer that names its own files in a directory you give (BagIt, Annex IV and science crate
+exporters, the experiment, view, promotion, local export and key stores) raises the same error
+for any directory inside a sealed capsule.
+
+The writers that add to a capsule after it is sealed (scores, comments, dataset facets, lineage,
+asset consumption, energy receipts, C2PA export) still refuse a covered file, and log one warning
+when what they add is not covered by the seal.
+
+The event log sink and the OpenLineage file emit of a capture run on their own, so they never
+raise for a sealed file: they log one warning and write nothing. A call that names the target,
+such as `emit_to`, raises like any exporter.
+
 ## Extended event recording (experimental)
 
 ```python

@@ -93,6 +93,17 @@ class FileSink:
         self._path = path
 
     def send(self, record: dict[str, Any]) -> None:
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            SealedCapsuleError,
+            check_export_target,
+            say_skipped,
+        )
+
+        try:
+            check_export_target(self._path)
+        except SealedCapsuleError as exc:
+            say_skipped(str(exc))  # events are emitted from inside the workload
+            return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
         # "a+b": append, and readable so append_line can check the last byte.
