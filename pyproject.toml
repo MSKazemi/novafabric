@@ -400,6 +400,8 @@ all = [
 
 [dependency-groups]
 dev = [
+    # TEST ONLY (draft PR, never merged): proves the pip-audit gate fails.
+    "ujson==5.1.0",  # old release with published advisories
     "pytest>=8.3",
     "pytest-cov>=6.0",
     # pytest-benchmark (BSD-2-Clause) — Tier A under ADR-0024.  Latency

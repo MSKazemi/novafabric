@@ -3893,6 +3893,7 @@ dev = [
     { name = "testcontainers" },
     { name = "trove-classifiers" },
     { name = "types-pyyaml" },
+    { name = "ujson" },
     { name = "watchdog" },
 ]
 
@@ -4009,6 +4010,7 @@ dev = [
     { name = "testcontainers", specifier = ">=4.0" },
     { name = "trove-classifiers", specifier = ">=2024.1.31" },
     { name = "types-pyyaml", specifier = ">=6.0" },
+    { name = "ujson", specifier = "==5.1.0" },
     { name = "watchdog", specifier = ">=4.0.0" },
 ]
 
@@ -6526,6 +6528,12 @@ sdist = { url = "https://files.pythonhosted.org/packages/d9/68/f1b440335057bfce7
 wheels = [
     { url = "https://files.pythonhosted.org/packages/94/21/1e5995a1c920cce14e4bffae20c665ec10e7ed03ab25e006cd741092b718/tzdata-2026.5-py2.py3-none-any.whl", hash = "sha256:b683bd1b6659ddcd810ff02ad09ba821d4bf1065072805063eb35c49617905ac", size = 347996, upload-time = "2026-10-03T09:23:12.535Z" },
 ]
+
+[[package]]
+name = "ujson"
+version = "5.1.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/4a/2676677f59709517560b2b7eeb027453e86643d54d04687602e76cca4380/ujson-5.1.0.tar.gz", hash = "sha256:a88944d2f99db71a3ca0c63d81f37e55b660edde0b07216fb65a3e46403ef004", size = 7128147, upload-time = "2021-12-20T13:08:01.381Z" }
 
 [[package]]
 name = "urllib3"
