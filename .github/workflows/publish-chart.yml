@@ -167,9 +167,11 @@ jobs:
           fi
 
       - name: Push chart
-        if: steps.existing.outputs.push == 'true'
+        if: steps.existing.outputs.push == 'true' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          OWNER: ${{ github.repository_owner }}
         run: |
-          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          owner=$(echo "$OWNER" | tr '[:upper:]' '[:lower:]')
           helm push "${{ steps.package.outputs.path }}" "oci://ghcr.io/$owner/charts"
 
       - name: Resolve the published chart digest (and that it is the package just built)

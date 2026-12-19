@@ -19,6 +19,9 @@ from __future__ import annotations
 import importlib.util
 import io
 import re
+import shutil
+import subprocess
+import sys
 import tarfile
 import tomllib
 import zipfile
@@ -117,8 +120,20 @@ def test_a_wheel_that_would_report_unknown_or_the_wrong_commit_fails(
 def test_an_unreadable_wheel_fails(tmp_path: Path) -> None:
     bad = tmp_path / "n.whl"
     bad.write_text("not a zip")
-    assert check.main(["wheel", str(bad)]) == 1
-    assert check.main(["wheel", str(tmp_path / "missing.whl")]) == 1
+    assert check.main(["wheel", str(bad), "--sha", SHA]) == 1
+    assert check.main(["wheel", str(tmp_path / "missing.whl"), "--sha", SHA]) == 1
+
+
+@pytest.mark.parametrize(
+    "argv", [["wheel", "n.whl"], ["chart", "n.tgz"], ["version-output", "--text", "x"]]
+)
+def test_the_gate_refuses_to_run_without_a_commit_to_require(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        check.main(argv)
+    assert stopped.value.code == 2
+    assert "--sha" in capsys.readouterr().err
 
 
 def test_the_wheel_stamp_is_read_as_text_never_run(tmp_path: Path) -> None:
@@ -242,7 +257,8 @@ def test_the_pypi_build_is_stamped_and_the_wheel_checked() -> None:
     assert build["env"]["NOVA_REQUIRE_BUILD_SHA"] == "1"
     names = [s["name"] for s in _steps("publish-pypi.yml", "build")]
     gate = _step("publish-pypi.yml", "build", "Check the wheel carries this commit")
-    assert "check_build_stamp.py wheel" in gate["run"] and "github.sha" in gate["run"]
+    assert "check_build_stamp.py wheel" in gate["run"] and '--sha "$GIT_SHA"' in gate["run"]
+    assert gate["env"]["GIT_SHA"] == "${{ github.sha }}"
     # The gate runs before anything is attested, uploaded or published.
     assert names.index(gate["name"]) == names.index(build["name"]) + 1
 
@@ -258,9 +274,87 @@ def test_the_release_image_is_built_with_the_commit_and_checked_before_the_scan(
     run = gate["run"]
     assert "linux/amd64" in run and "linux/arm64" in run, "every shipped platform"
     assert "--entrypoint nova" in run and "--version" in run
-    assert "check_build_stamp.py version-output" in run and "--sha" in run
+    assert "check_build_stamp.py version-output" in run and '--sha "$GIT_SHA"' in run
+    assert gate["env"]["GIT_SHA"] == "${{ github.sha }}"
     # The gate sits before the first production login.
     assert names.index(gate["name"]) < names.index("Log in to GHCR")
+
+
+def _run_the_image_gate(
+    tmp_path: Path, ref: str, reported: str
+) -> subprocess.CompletedProcess[str]:
+    """The image gate's own script, with ``docker`` answering *reported* for ``nova --version``."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name, body in {
+        "docker": f"echo 'novafabric {reported} (build {SHA})'",
+        "python3": f'exec "{sys.executable}" "$@"',
+    }.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    gate = _step("release-image.yml", "image", "Check the candidate reports its build commit")
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "GITHUB_REF": ref,
+        "GITHUB_REF_NAME": ref.rsplit("/", 1)[-1],
+        "GIT_SHA": SHA,
+        "DIGEST": "sha256:" + "a" * 64,
+        "CANDIDATE_REPO": "localhost:5000/novafabric",
+    }
+    return subprocess.run(  # noqa: S603
+        ["bash", "-c", gate["run"]],  # noqa: S607
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+
+_PROJECT_VERSION = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+    "version"
+]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    ("ref", "reported", "ok"),
+    [
+        ("refs/tags/v9.8.7", "9.8.7", True),
+        ("refs/tags/v9.8.7", _PROJECT_VERSION, False),
+        ("refs/heads/main", _PROJECT_VERSION, True),  # scan-only run: the source's version
+        ("refs/heads/main", "9.8.7", False),
+    ],
+)
+def test_the_image_gate_requires_the_released_version(
+    tmp_path: Path, ref: str, reported: str, ok: bool
+) -> None:
+    done = _run_the_image_gate(tmp_path, ref, reported)
+    assert (done.returncode == 0) is ok, done.stdout + done.stderr
+
+
+RELEASE_WORKFLOWS = [
+    "collector-ci.yml",
+    "helm-kind.yml",
+    "publish-chart.yml",
+    "publish-pypi.yml",
+    "release-image.yml",
+    "release-verdict-dry-run.yml",
+    "require-green-ci.yml",
+    "verify-release.yml",
+]
+
+
+@pytest.mark.parametrize("name", RELEASE_WORKFLOWS)
+def test_no_release_script_has_a_github_value_pasted_into_it(name: str) -> None:
+    """``${{ github.* }}`` reaches a script through ``env:``, so it is data, never script."""
+    pasted = [
+        (job, step.get("name"))
+        for job, spec in _workflow(name)["jobs"].items()
+        for step in spec.get("steps", [])
+        if re.search(r"\$\{\{\s*github\.", str(step.get("run", "")))
+    ]
+    assert pasted == []
 
 
 def test_the_chart_is_stamped_then_checked_after_packaging() -> None:

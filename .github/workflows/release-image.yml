@@ -135,9 +135,10 @@ jobs:
           META_TAGS: ${{ steps.meta.outputs.tags }}
           # Only a v* tag ref has an immutable X.Y.Z (the steps using it run only there).
           IMMUTABLE: ${{ github.ref_type == 'tag' && steps.meta.outputs.version || '' }}
+          REPOSITORY: ${{ github.repository }}
         run: |
           # An OCI repository name must be lowercase (see "Resolve the lowercase image reference").
-          repo=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          repo=$(echo "ghcr.io/$REPOSITORY" | tr '[:upper:]' '[:lower:]')
           python3 scripts/release_image.py check-tags \
             --repo "$repo" --meta-tags "$META_TAGS" --immutable "$IMMUTABLE"
 
@@ -165,16 +166,24 @@ jobs:
 
       - name: Check the candidate reports its build commit (fails on "unknown")
         # A candidate and the release cut from it share a version; the commit is what tells
-        # them apart. Run the exact digest on each platform and require this commit.
+        # them apart. Run the exact digest on each platform and require this commit and the
+        # version being released (the tag; on a scan-only run, the source's version).
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          GIT_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          fi
           for platform in linux/amd64 linux/arm64; do
             out=$(docker run --rm --pull always --platform "$platform" --entrypoint nova \
               "$CANDIDATE_REPO@$DIGEST" --version)
             echo "$platform: $out"
-            python3 -I scripts/check_build_stamp.py version-output --text "$out" --sha "${{ github.sha }}"
+            python3 -I scripts/check_build_stamp.py version-output --text "$out" \
+              --sha "$GIT_SHA" --version "$version"
           done
 
       - name: Scan the candidate digest on every shipped platform (trivy gate)
@@ -235,8 +244,10 @@ jobs:
         # The image shipped unsigned as a result. Resolve it once, here, and let
         # every downstream step consume the same value.
         id: image
+        env:
+          REPOSITORY: ${{ github.repository }}
         run: |
-          echo "ref=$(echo "ghcr.io/${{ github.repository }}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+          echo "ref=$(echo "ghcr.io/$REPOSITORY" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
 
       - name: Promote the scanned digest to GHCR (copy by digest, then verify)
         # Tagless copy first (DEST@digest): no staging tag is visible. If the registry
