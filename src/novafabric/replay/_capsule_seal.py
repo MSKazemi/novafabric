@@ -41,6 +41,10 @@ class CapsuleSeal:
         return out
 
 
+#: Said instead of the generic reason when the signer cannot be checked at all. No path.
+_CONFIG_DETAIL = "the NovaSeal configuration could not be loaded; fix novaseal.yaml"
+
+
 def _load_profile() -> Any:
     from novafabric.trust.novaseal.config import load_signing_profile
 
@@ -49,11 +53,20 @@ def _load_profile() -> Any:
 
 def read_capsule_seal(capsule_dir: Path) -> CapsuleSeal:
     """Verify the seal of *capsule_dir*. Never raises."""
+    failed: list[str] = []
+
+    def load() -> Any:
+        try:
+            return _load_profile()
+        except Exception:
+            failed.append(_CONFIG_DETAIL)
+            raise
+
     verdict = capsule_seal_verdict(
-        capsule_dir, must_cover=_FILES_REPLAY_READS, profile_loader=_load_profile
+        capsule_dir, must_cover=_FILES_REPLAY_READS, profile_loader=load
     )
     if verdict.coverage == "absent":
         return CapsuleSeal("unsealed")
     if verdict.coverage == "invalid":
-        return CapsuleSeal("invalid", verdict.reason, verdict.detail)
+        return CapsuleSeal("invalid", verdict.reason, failed[0] if failed else verdict.detail)
     return CapsuleSeal("verified", None if verdict.coverage == "bound" else verdict.reason)
