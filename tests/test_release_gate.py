@@ -182,10 +182,17 @@ def test_every_mandatory_check_fresh_and_green_before_the_tag_passes() -> None:
         assert f"{key}: run" in result.message
 
 
-def test_the_gate_says_which_mandatory_checks_it_cannot_enforce_yet() -> None:
-    message = gate_on(Api()).message
+@pytest.mark.parametrize("missing", [None, "npm-audit"], ids=["passing", "blocked"])
+def test_the_gate_names_every_mandatory_check_it_skips(missing: str | None) -> None:
+    api = Api()
+    if missing:
+        api.runs[missing] = []
+    result = gate_on(api)
+    assert result.state == ("fail" if missing else "pass"), result.message
+    lines = result.message.splitlines()
     for key in UNIMPLEMENTED:
-        assert f"{key}: not enforced" in message
+        (line,) = [x for x in lines if x.startswith(f"{key}:")]
+        assert line.startswith(f"{key}: not implemented: skipped"), line
 
 
 def test_the_enforced_set_is_every_mandatory_check_that_exists() -> None:
@@ -490,6 +497,18 @@ def test_the_pre_tag_check_refuses_until_every_check_is_in(
     assert "do not tag" in out
     if state in ("missing", "stale"):
         assert "gh workflow run collector-ci.yml --ref main" in out
+
+
+@pytest.mark.parametrize("missing", [None, "npm-audit"], ids=["ready", "refused"])
+def test_the_pre_tag_check_names_every_mandatory_check_it_skips(
+    cli: Api, missing: str | None, capsys: pytest.CaptureFixture[str]
+) -> None:
+    if missing:
+        cli.runs[missing] = []
+    assert gate.main(["--repo", CANON, "--sha", SHA, "--pre-tag", TAG]) == (1 if missing else 0)
+    out = capsys.readouterr().out
+    for key in UNIMPLEMENTED:
+        assert f"{key}: not implemented: skipped" in out
 
 
 @pytest.mark.parametrize("args", [["--pre-tag", "0.110.0"], ["--pre-tag", ""]])

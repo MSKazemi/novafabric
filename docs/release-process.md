@@ -492,7 +492,8 @@ A manual run (`workflow_dispatch`) of `publish-pypi.yml` or `publish-chart.yml` 
 not a `v*` tag publishes nothing: the gate fails it, and the jobs that hold a publishing
 permission also require a `v*` tag themselves. `release.yml` starts on a tag push only. A manual
 run uses the workflow file of its ref, so these conditions do not protect against a branch that
-edits them; the environment rules in "Maintainer settings" do.
+edits them; the environment rules in "Maintainer settings" do, and only repository admins can
+create `v*` tags.
 
 #### What the gate does not check
 
