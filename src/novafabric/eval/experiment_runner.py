@@ -248,12 +248,22 @@ def run_experiment(
         split_hash=dataset.dataset_ref.split_hash,
     )
 
+    facet_errors: list[Exception] = []
+
+    def _add_facet(capsule_dir: Path) -> None:
+        try:
+            write_facet(capsule_dir, facet_base)
+        except Exception as exc:  # noqa: BLE001 -- raised once the capsule is sealed
+            facet_errors.append(exc)
+
     runs: list[ItemRun] = []
     collected: list[Score] = []
     for item in dataset.items:
         try:
             result = orchestrator.run(
-                command=render_command(command, item), timeout_s=timeout_s
+                command=render_command(command, item),
+                timeout_s=timeout_s,
+                before_seal=_add_facet,
             )
         except Exception:  # noqa: BLE001 — an unspawnable item is evidence, not a crash
             runs.append(
@@ -266,7 +276,8 @@ def run_experiment(
             )
             continue
 
-        write_facet(result.capsule_dir, facet_base)
+        if facet_errors:
+            raise facet_errors[0]
         if result.exit_code != 0:
             runs.append(
                 ItemRun(
