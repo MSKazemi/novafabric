@@ -16,12 +16,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
-from tests.compliance.export.test_seal_invalid_is_refused import (
+from typer.testing import CliRunner
+
+from compliance.export.test_seal_invalid_is_refused import (
     _sealed_capsule,
     _unsealed_capsule,
 )
-from typer.testing import CliRunner
-
 from novafabric.cli.audit import app as audit_app
 from novafabric.compliance.audit.engine import INTEGRITY_NOTE, AuditEngine
 from novafabric.compliance.audit.loader import load_profile

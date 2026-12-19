@@ -21,7 +21,7 @@ from typer.testing import CliRunner
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
-from tests.seal.test_uncovered_evidence import _captured, _seal  # noqa: E402
+from seal.test_uncovered_evidence import _captured, _seal  # noqa: E402
 
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.cli.main import app as cli_app  # noqa: E402

@@ -5,11 +5,11 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from tests.compliance.export.test_seal_invalid_is_refused import (
+
+from compliance.export.test_seal_invalid_is_refused import (
     _sealed_capsule,
     _unsealed_capsule,
 )
-
 from novafabric.compliance.audit.engine import AuditEngine
 from novafabric.compliance.audit.models import (
     AuditReport,
