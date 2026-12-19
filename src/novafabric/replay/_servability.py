@@ -179,12 +179,13 @@ SERVED_SURFACES: tuple[ServedSurface, ...] = (
     ServedSurface(
         name=(
             "generic wire: any registry model host no dedicated server claims, served "
-            "from the recorded response bytes at the httpx transport and urllib3 "
+            "from the recorded response bytes at the httpx transport, urllib3 and aiohttp "
             "(ADR-0324, experimental)"
         ),
         serves=has_wire_response,
         summary=(
-            "a call sent through httpx or requests to a model host in the URL "
+            "a call sent through httpx or requests (aiohttp: captured at the forensic "
+            "level only) to a model host in the URL "
             "registry, from its recorded response bytes; for example"
         ),
         status="experimental",

@@ -19,8 +19,8 @@ class CaptureLevel(str, Enum):
     # implemented and has no release target yet. ``LEVEL_EFFECTS`` below is the full
     # statement. Only FORENSIC and AIR_GAPPED change capture today, and SDK/wire
     # model-call capture (``model-calls.jsonl``) stores full prompts and responses at
-    # every level by default. One difference between the two: only FORENSIC also stores
-    # Anthropic thinking and other non-text, non-tool reply blocks.
+    # every level by default. Only FORENSIC also stores Anthropic thinking and other
+    # non-text, non-tool reply blocks, and aiohttp response bodies.
     MINIMAL = "minimal"       # Today: same as STANDARD. Planned (unscheduled): metadata only
     STANDARD = "standard"     # Today: the default; digests on adapter/tool paths
     FORENSIC = "forensic"     # Today: also keeps tool payloads, state dicts, document text
@@ -78,7 +78,8 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
     ),
     CaptureLevel.STANDARD: (
         "Default. Adapter, tool-hook and record-façade paths keep digests, not "
-        "payloads. Wire-level model calls still store full prompts and responses; "
+        "payloads. Wire-level model calls still store full prompts and responses "
+        "(aiohttp: not the responses); "
         "the field allowlist is not applied (planned). OTLP trace ingest keeps span "
         "structure and keyed digests and withholds message content."
     ),
@@ -86,12 +87,12 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
         "Adapter, tool-hook and record-façade paths also keep payloads (tool "
         "arguments and results, state dicts, document text). OTLP trace ingest also "
         "stores message content. Anthropic SDK capture also stores thinking and other "
-        "reply blocks."
+        "reply blocks, and aiohttp model-call response bodies are stored."
     ),
     CaptureLevel.AIR_GAPPED: (
-        "Same as forensic, except that Anthropic thinking and other reply blocks are "
-        "not stored. External network calls are not blocked (planned), except those to "
-        "the public Sigstore services, which are refused."
+        "Same as forensic, except that Anthropic thinking and other reply blocks and "
+        "aiohttp response bodies are not stored. External network calls are not blocked "
+        "(planned), except those to the public Sigstore services, which are refused."
     ),
 }
 

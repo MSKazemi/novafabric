@@ -88,7 +88,7 @@ MODEL_SURFACES: dict[str, str] = {
     BEDROCK_CONVERSE_SURFACE: "aws.bedrock converse",
     BEDROCK_CONVERSE_STREAM_SURFACE: "aws.bedrock converse-stream",
     # ADR-0324 (experimental): any registry model host no dedicated server claims,
-    # served at the httpx transport and urllib3 from the recorded wire response.
+    # served at the httpx transport, urllib3 and aiohttp from the recorded response.
     GENERIC_WIRE_SURFACE: "generic wire (registry model hosts)",
 }
 

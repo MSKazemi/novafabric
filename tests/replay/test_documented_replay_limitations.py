@@ -268,10 +268,18 @@ def test_an_undeclared_function_does_not_run_during_replay(tmp_path, monkeypatch
     assert outcome.ran_live == []
 
 
-@_limitation(696, "Generic wire serving covers `httpx`/`httpx2` and `requests` only")
+@_limitation(696, "By default an `aiohttp` response body is stored only when captured with")
 def test_a_model_call_over_aiohttp_is_served(tmp_path, monkeypatch) -> None:
     outcome = _run(tmp_path, monkeypatch, "aiohttp_model_call")
     assert outcome.replayed == outcome.captured
+
+
+def test_a_model_call_over_aiohttp_is_served_when_opted_in(tmp_path, monkeypatch) -> None:
+    """The limitation above is the default; this is the opt-in that removes it."""
+    outcome = _run(tmp_path, monkeypatch, "aiohttp_model_call", level="forensic")
+    assert outcome.replayed == outcome.captured
+    assert outcome.ran_live == []
+    assert outcome.report["status"] == "success"
 
 
 def test_an_ollama_call_over_requests_is_served_by_the_generic_wire_layer(

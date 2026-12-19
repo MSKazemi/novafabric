@@ -15,6 +15,7 @@ import importlib.util
 import re
 from pathlib import Path
 
+from novafabric.replay._aiohttp_serve import SERVED_AIOHTTP_SURFACE
 from novafabric.replay._bedrock_serve import SERVED_URLLIB3_SURFACE
 from novafabric.replay._client_transport import SERVED_CLIENT_SURFACES, TRANSPORT_FOR_URL
 from novafabric.replay._contract import TOOL_SURFACE_MCP
@@ -60,6 +61,8 @@ def test_rows_match_the_dispatcher_patch_tables() -> None:
     served |= {(m, c, TRANSPORT_FOR_URL) for m, c, _ in SERVED_CLIENT_SURFACES}
     # AWS Bedrock Converse calls are served at urllib3 (botocore's transport).
     served.add(SERVED_URLLIB3_SURFACE)
+    # ADR-0324: generic-wire calls made through an aiohttp session.
+    served.add(SERVED_AIOHTTP_SURFACE)
     refused = {(m, c, a) for _, m, c, a, _ in UNSUPPORTED_MODEL_SURFACES}
     claimed_served = {p for r in ROWS if r.replay == "served" for p in r.patches}
     claimed_refused = {p for r in ROWS if r.replay == "refused" for p in r.patches}
