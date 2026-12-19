@@ -85,6 +85,11 @@ export interface NovaFabricClientOptions {
   token?: string | TokenProvider;
   /** Injectable fetch implementation (tests, polyfills). Defaults to global fetch. */
   fetch?: typeof globalThis.fetch;
+  /**
+   * Most tries of a request the server turned away before running it (see
+   * {@link ServerBusyError}): 3 by default and at most; `1` switches retrying off.
+   */
+  busyMaxAttempts?: number;
 }
 
 /** Per-response metadata surfaced alongside every decoded body. */
@@ -151,6 +156,66 @@ export class NovaFabricApiError extends Error {
   }
 }
 
+/**
+ * A `503` the server marked as given before any handler saw the request, so that
+ * sending it again is safe. Thrown once the client has stopped retrying.
+ */
+export class ServerBusyError extends NovaFabricApiError {
+  /** How often the client sent the request. */
+  readonly attempts: number;
+  /** Seconds the last answer asked the caller to wait, when it did. */
+  readonly retryAfter: number | undefined;
+
+  constructor(
+    refusal: NovaFabricApiError,
+    attempts: number,
+    retryAfter: number | undefined,
+  ) {
+    super(refusal);
+    this.name = "ServerBusyError";
+    this.attempts = attempts;
+    this.retryAfter = retryAfter;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Retrying a refused request
+// ---------------------------------------------------------------------------
+
+const BUSY_MAX_ATTEMPTS = 3;
+const BACKOFF_BASE_S = 0.5;
+const RETRY_AFTER_CAP_S = 30;
+/** The start and the clock time of an HTTP-date; `Date.parse` alone is lenient. */
+const HTTP_DATE = /^[A-Za-z]{3,9},? .*\d\d:\d\d:\d\d/;
+
+/** Whether the server says that no handler saw the request. */
+function isAdmissionBusy(response: Response): boolean {
+  return (
+    response.status === 503 && response.headers.get("x-nova-admission") === "busy"
+  );
+}
+
+/** `Retry-After` in seconds, within [0, 30]; `undefined` when unusable. */
+function parseRetryAfter(value: string | null): number | undefined {
+  const text = value?.trim() ?? "";
+  let seconds: number;
+  if (/^-?\d+(\.\d+)?$/.test(text)) seconds = Number(text);
+  else if (HTTP_DATE.test(text)) seconds = (Date.parse(text) - Date.now()) / 1000;
+  else return undefined;
+  if (Number.isNaN(seconds)) return undefined;
+  return Math.min(RETRY_AFTER_CAP_S, Math.max(0, seconds));
+}
+
+/**
+ * Wait before try `retry + 2`. `Retry-After` is the least the server asked for;
+ * full jitter adds to it, so that callers turned away together do not all come
+ * back together.
+ */
+function busyDelayMs(retry: number, retryAfter: number | undefined): number {
+  const jitter = Math.random() * BACKOFF_BASE_S * 2 ** retry;
+  return ((retryAfter ?? 0) + jitter) * 1000;
+}
+
 // ---------------------------------------------------------------------------
 // Deprecation warn-once registry (per process, per endpoint)
 // ---------------------------------------------------------------------------
@@ -212,6 +277,7 @@ export class NovaFabricClient {
   private readonly baseUrl: string;
   private readonly token: string | TokenProvider | undefined;
   private readonly fetchImpl: typeof globalThis.fetch;
+  private readonly busyMaxAttempts: number;
 
   constructor(options: NovaFabricClientOptions) {
     if (typeof options?.baseUrl !== "string" || options.baseUrl.length === 0) {
@@ -224,6 +290,10 @@ export class NovaFabricClient {
     this.token = options.token;
     // Bind to preserve `this` for the global fetch in browsers.
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    const attempts = options.busyMaxAttempts ?? BUSY_MAX_ATTEMPTS;
+    // `>= 1` is false for NaN, which then means no retry.
+    this.busyMaxAttempts =
+      attempts >= 1 ? Math.min(Math.floor(attempts), BUSY_MAX_ATTEMPTS) : 1;
   }
 
   // ------------------------------ capsules -------------------------------
@@ -411,6 +481,9 @@ export class NovaFabricClient {
    * surfaces deprecation headers, and throws a typed error on any non-2xx.
    * Returns the raw `Response` so callers decode the body as their contract
    * requires (a JSON page, or an empty idempotent-replay 200).
+   *
+   * The only retry is of a request the server says no handler saw. The body is
+   * a string, so each try sends all of it.
    */
   private async send(
     method: string,
@@ -437,7 +510,17 @@ export class NovaFabricClient {
       init.body = JSON.stringify(opts.body);
     }
 
-    const response = await this.fetchImpl(url, init);
+    let response = await this.fetchImpl(url, init);
+    let attempts = 1;
+    while (isAdmissionBusy(response) && attempts < this.busyMaxAttempts) {
+      const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+      // Read the refusal, or it holds its connection.
+      await response.arrayBuffer().catch(() => undefined);
+      const delay = busyDelayMs(attempts - 1, retryAfter);
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      response = await this.fetchImpl(url, init);
+      attempts += 1;
+    }
 
     const meta: ResponseMeta = { status: response.status };
     const deprecation = response.headers.get("deprecation");
@@ -447,7 +530,10 @@ export class NovaFabricClient {
     surfaceDeprecation(endpoint, meta);
 
     if (!response.ok) {
-      throw await this.toApiError(response, meta);
+      const error = await this.toApiError(response, meta);
+      if (!isAdmissionBusy(response)) throw error;
+      const retryAfter = parseRetryAfter(response.headers.get("retry-after"));
+      throw new ServerBusyError(error, attempts, retryAfter);
     }
     return { response, meta };
   }

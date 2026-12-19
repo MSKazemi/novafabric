@@ -1286,8 +1286,9 @@ The environment variable wins over the file.
   [spends a rate-limit token](ops/quotas-and-rate-limits.md#refused-requests-spend-a-token).
 - **Is it safe to send again?** `X-Nova-Admission: busy` on that answer says that no handler saw the
   request. It is absent where a route reads the body itself (the SCIM routes and the SAML consumer)
-  and the refusal comes while it reads. The Python client retries a `POST` only with the header, at
-  most 3 times ([Python API](python-api.md#rest-client)); other uploaders can do the same.
+  and the refusal comes while it reads. The Python client and the TypeScript SDK retry a `POST` only
+  with the header, at most 3 times ([Python API](python-api.md#rest-client),
+  [TypeScript SDK](../packages/nova-sdk-ts/README.md#retries)); other uploaders can do the same.
   A proxy in front must pass the header through, as nginx does by default.
 - Bytes are counted as they arrive and given back when the request ends. A declared `Content-Length`
   reserves nothing; one that already does not fit is answered without reading the body.
