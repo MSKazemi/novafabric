@@ -12,8 +12,10 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -180,3 +182,82 @@ def test_the_change_counter_is_part_of_what_is_compared(idle: Path) -> None:
 
     assert after is not None
     assert after.counter == b"\xff\xff\xff\xff" != before.counter
+
+
+_TICK_NS = 10_000_000  # the file clock of a kernel at 100 Hz
+
+
+class _CoarseClock:
+    """A wall clock that only ``sleep`` moves, and file times cut to whole ticks."""
+
+    def __init__(self) -> None:
+        self.now = 1_000 * _TICK_NS + 1
+        self.written = self.now
+        self.slept: list[float] = []
+
+    def time_ns(self) -> int:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += round(seconds * 1e9)
+
+    def file_time(self) -> int:
+        return self.written - self.written % _TICK_NS
+
+
+@pytest.fixture
+def coarse(monkeypatch: pytest.MonkeyPatch) -> _CoarseClock:
+    clock, real = _CoarseClock(), _sqlite_snapshot._idle_state
+
+    def stamped(db: Path) -> object:
+        state = real(db)
+        return state and state._replace(
+            modified_ns=clock.file_time(), changed_ns=clock.file_time()
+        )
+
+    monkeypatch.setattr(_sqlite_snapshot, "_idle_state", stamped)
+    monkeypatch.setattr(
+        _sqlite_snapshot,
+        "time",
+        SimpleNamespace(time_ns=clock.time_ns, sleep=clock.sleep, monotonic=time.monotonic),
+    )
+    return clock
+
+
+def test_a_rewrite_in_the_tick_of_the_last_write_is_noticed(
+    idle: Path, coarse: _CoarseClock
+) -> None:
+    offsets = [m.end() for m in re.finditer(rb'"note":"', idle.read_bytes())]
+    reader = _sqlite_snapshot.NoWriteReader(idle)
+    notes: list[str] = []
+
+    def query(connection: sqlite3.Connection) -> None:
+        rows = connection.execute("SELECT entry_json FROM leaves ORDER BY leaf_index")
+        notes.append("".join(entry for (entry,) in rows))
+        if len(notes) == 1:  # no time passes between the last write and this one
+            for offset in offsets:
+                _rewrite(idle, offset, b"y")
+            coarse.written = coarse.now
+
+    reader.read(query)
+    reader.close()
+
+    assert len(notes) == 2, "the rewrite was not noticed"
+    assert notes[1].count('"note":"y') == 20
+
+
+@pytest.mark.parametrize(
+    ("age_ns", "longest_wait"),
+    [(0, 0.02), (-(10**12), 0.02), (10**9, 0.0)],
+    ids=["just written", "a time in the future", "long idle"],
+)
+def test_the_wait_for_the_file_clock_is_bounded(
+    idle: Path, coarse: _CoarseClock, age_ns: int, longest_wait: float
+) -> None:
+    coarse.written = coarse.now - age_ns
+
+    _sqlite_snapshot.NoWriteReader(idle).close()
+
+    assert sum(coarse.slept) == pytest.approx(longest_wait, abs=0.0101)
+    assert sum(coarse.slept) <= longest_wait

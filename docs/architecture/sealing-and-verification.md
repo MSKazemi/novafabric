@@ -166,10 +166,12 @@ not a tree over the files of one capsule.
   with a `-wal` is read from a private copy of one committed state (the database
   and its WAL), because any other SQLite connection, `mode=ro` included, creates or
   writes `-shm`. Reading that copy costs time and memory in proportion to the log;
-  a log that never holds still for 10 seconds is reported as unreadable. On a
-  kernel with coarse file times, an append into existing pages by a writer that also
-  disconnects within one clock tick of an earlier write would go unnoticed by the
-  in-place check (the header counter does not move for it).
+  a log that never holds still for 10 seconds is reported as unreadable. An
+  in-place read waits (20 ms at most) until the log's last change is older than a
+  kernel file-time tick, so that a later write cannot carry the same times. On a
+  file system with coarser times (whole seconds), or a network file system whose
+  clock runs behind this host's, an append into existing pages right after an
+  earlier write could still go unnoticed by the in-place check.
 
 **The root is versioned (works today, ADR-0313).** A log has one root version for
 its whole life, recorded in the log database and next to every root it hands out
