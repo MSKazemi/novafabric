@@ -27,7 +27,7 @@ PUBLISH = REPO / ".github" / "workflows" / "publish-chart.yml"
 IMAGE_WORKFLOW = REPO / ".github" / "workflows" / "release-image.yml"
 VERIFY = REPO / ".github" / "workflows" / "verify-release.yml"
 DOCS = REPO / "docs"
-VERSION = "0.115.0"
+VERSION = "0.116.0"
 DIGEST = "sha256:" + "ab" * 32
 REF = "ghcr.io/mskazemi/charts/novafabric"
 
@@ -329,7 +329,7 @@ def _run_signature_block(
 
 
 @needs_shell
-@pytest.mark.parametrize("version", ["0.114.0", "0.113.1", "0.9.0"])
+@pytest.mark.parametrize("version", ["0.115.0", "0.115.1", "0.114.0", "0.9.0"])
 def test_a_release_published_before_chart_signing_is_not_asked_for_a_signature(
     tmp_path: Path, version: str
 ) -> None:
@@ -340,7 +340,7 @@ def test_a_release_published_before_chart_signing_is_not_asked_for_a_signature(
 
 
 @needs_shell
-@pytest.mark.parametrize("version", ["0.115.0", "0.115.1", "0.200.0"])
+@pytest.mark.parametrize("version", ["0.116.0", "0.116.1", "0.200.0"])
 def test_a_release_from_the_cut_over_on_is_verified_against_its_digest(
     tmp_path: Path, version: str
 ) -> None:
@@ -360,10 +360,10 @@ def test_a_release_from_the_cut_over_on_is_verified_against_its_digest(
 def test_a_failed_signature_check_fails_the_step_and_a_failed_attestation_check_too(
     tmp_path: Path,
 ) -> None:
-    proc, calls = _run_signature_block(tmp_path / "a", "0.115.0", cosign_rc=1)
+    proc, calls = _run_signature_block(tmp_path / "a", "0.116.0", cosign_rc=1)
     assert proc.returncode != 0 and "reached-end" not in proc.stdout
     assert len(calls) == 1  # the attestation is not even tried
-    proc, calls = _run_signature_block(tmp_path / "b", "0.115.0", gh_rc=1)
+    proc, calls = _run_signature_block(tmp_path / "b", "0.116.0", gh_rc=1)
     assert proc.returncode != 0 and "reached-end" not in proc.stdout
     assert len(calls) == 2
 

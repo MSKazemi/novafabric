@@ -473,7 +473,7 @@ them; the hash file is not signed
 clean runner, and needs no manual step. Its daily run takes the latest GitHub Release: it downloads
 the wheel and sdist from PyPI, the image digest from GHCR and the chart from the OCI registry, checks
 their hashes, signatures and attestations against the tag and its commit, compares the chart with the
-tagged source and checks that it deploys that image. From v0.115.0 (**experimental**: no tag has
+tagged source and checks that it deploys that image. From v0.116.0 (**experimental**: no tag has
 run it yet) the chart must also carry the signature and attestation `publish-chart.yml` makes for its
 OCI digest; a chart of an earlier release is checked against the source only. A separate job with no token installs the wheel
 and runs `nova --version` in the image. When everything passes and the Release has no manifest

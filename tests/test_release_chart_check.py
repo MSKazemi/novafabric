@@ -25,23 +25,25 @@ sys.modules["release_chart_check_script"] = rc
 _spec.loader.exec_module(rc)
 
 DIGEST = "sha256:" + "ab" * 32
-PULL_OK = f"Pulled: ghcr.io/o/charts/novafabric:0.115.0\nDigest: {DIGEST}\n"
+PULL_OK = f"Pulled: ghcr.io/o/charts/novafabric:0.116.0\nDigest: {DIGEST}\n"
 
 
 def test_the_cut_over_constant_is_the_agreed_release() -> None:
-    assert rc.FIRST_SIGNED_CHART_VERSION == "0.115.0"
+    assert rc.FIRST_SIGNED_CHART_VERSION == "0.116.0"
 
 
 @pytest.mark.parametrize(
     ("version", "expected"),
     [
         ("0.114.0", False),
-        ("0.114.9", False),
+        ("0.115.0", False),  # the release before the slice: published unsigned
+        ("0.115.1", False),
+        ("0.115.99", False),
         ("0.9.0", False),  # numeric, not text, order: 9 < 115
         ("0.99.99", False),
-        ("0.115.0", True),
-        ("0.115.1", True),
         ("0.116.0", True),
+        ("0.116.1", True),
+        ("0.117.0", True),
         ("0.200.0", True),
         ("1.0.0", True),
         ("0.0.1", False),
@@ -57,15 +59,15 @@ def test_the_signature_is_required_from_the_cut_over_release_on(
     "version",
     [
         "",
-        "0.115",
-        "v0.115.0",
-        "0.115.0rc1",
-        "0.115.0-1",
-        "0.115.0\n0.1.0",
+        "0.116",
+        "v0.116.0",
+        "0.116.0rc1",
+        "0.116.0-1",
+        "0.116.0\n0.1.0",
         "01.115.0",
         "latest",
-        " 0.115.0",
-        "0.115.x",
+        " 0.116.0",
+        "0.116.x",
     ],
 )
 def test_anything_but_a_plain_release_version_is_refused(version: str) -> None:
@@ -132,8 +134,8 @@ def test_the_cli_digest_fails_closed_on_bad_input(tmp_path: Path) -> None:
 
 
 def test_the_cli_requires_signature_prints_true_or_false() -> None:
-    assert _run("requires-signature", "0.114.0").stdout == "false\n"
-    assert _run("requires-signature", "0.115.0").stdout == "true\n"
+    assert _run("requires-signature", "0.115.0").stdout == "false\n"
+    assert _run("requires-signature", "0.116.0").stdout == "true\n"
     bad = _run("requires-signature", "latest")
     assert (bad.returncode, bad.stdout) == (rc.EXIT_USAGE, "")
     assert "Traceback" not in bad.stderr

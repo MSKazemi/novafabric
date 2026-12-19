@@ -29,7 +29,7 @@ from pathlib import Path
 
 #: The first release whose chart is signed and attested by ``publish-chart.yml``. Experimental:
 #: it names the release built with that change, and no tag run has exercised it yet.
-FIRST_SIGNED_CHART_VERSION = "0.115.0"
+FIRST_SIGNED_CHART_VERSION = "0.116.0"
 
 EXIT_OK = 0
 EXIT_NO_DIGEST = 1
@@ -48,7 +48,7 @@ class ChartCheckError(Exception):
 
 
 def parse_version(version: str) -> tuple[int, int, int]:
-    """``X.Y.Z`` as numbers (so 0.9.0 sorts before 0.115.0). Anything else is refused."""
+    """``X.Y.Z`` as numbers (so 0.9.0 sorts before 0.116.0). Anything else is refused."""
     match = _VERSION.match(version)
     if match is None:
         raise ChartCheckError(f"not a release version: {version!r} (expected X.Y.Z)")
