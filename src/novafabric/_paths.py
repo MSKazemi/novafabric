@@ -96,7 +96,12 @@ def nova_home() -> Path:
 
 
 def seal_data_dir() -> Path:
-    """Default ``--data-dir`` of the ``nova seal`` commands, resolved when asked.
+    """The promote bundle store's base directory, resolved when asked.
+
+    The default ``--data-dir`` of the ``nova seal`` commands, and the directory the
+    ``/v0/seal/*`` server routes and the dashboard's ``/api/seal/*`` routes read and
+    write: one rule for every surface, so a proposal made on the command line is the one
+    they show.
 
     ``$NOVAFABRIC_HOME`` when it is set, else ``$XDG_DATA_HOME/novafabric`` when that is an
     absolute path, else ``~/.local/share/novafabric``. With neither variable set this is the

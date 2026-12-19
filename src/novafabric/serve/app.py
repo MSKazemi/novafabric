@@ -6488,8 +6488,7 @@ def create_app(
             verify_promote_envelope,
         )
 
-        nova_data = _nf_paths.nova_home()
-        bundle_store = PromoteBundleStore(nova_data)
+        bundle_store = PromoteBundleStore(_nf_paths.seal_data_dir())
         summaries: list[dict[str, Any]] = []
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
@@ -6841,8 +6840,7 @@ def create_app(
         from novafabric.promote.policy_store import PolicyStore
         from novafabric.promote.verifier import verify_sod
 
-        nova_data = _nf_paths.nova_home()
-        bundle_store = PromoteBundleStore(nova_data)
+        bundle_store = PromoteBundleStore(_nf_paths.seal_data_dir())
         policy_store = PolicyStore(_seal_db_path(), read_only=True)
         try:
             result = verify_sod(
@@ -6994,7 +6992,7 @@ def create_app(
 
         # Sign the channels put_bypass will deliver to (pending / not_configured);
         # the delivery outcome is audited afterwards (review r6).
-        bundle_store = PromoteBundleStore(_nf_paths.nova_home())
+        bundle_store = PromoteBundleStore(_nf_paths.seal_data_dir())
         notification = bypass_notification_fields(bundle_store.notification_channels())
 
         predicate = build_bypass_predicate(
