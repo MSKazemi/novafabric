@@ -28,6 +28,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -38,13 +39,12 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from novafabric.serve import token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
+from novafabric.serve.link_files import LINK_TICKET_TTL_S, take_link
 
 #: The header carrying the session's page key (any value when opening a session).
 SESSION_HEADER: Final = "x-nova-session"
 #: The route that opens and ends a session; it reads the cookie itself.
 SESSION_PATH: Final = "/api/session"
-#: How long the ticket in a printed link stays usable.
-LINK_TICKET_TTL_S: Final = 600.0
 #: Absolute life of a session; it is not extended by use.
 SESSION_TTL_S: Final = 8 * 3600.0
 MAX_SESSIONS: Final = 256
@@ -118,6 +118,8 @@ class BrowserSessions:
     """Link tickets and cookie sessions for one app.
 
     ``clock`` is a monotonic seconds source; tests replace it to move time.
+    ``link_dir`` is where ``nova serve --new-link`` leaves its tickets
+    (``link_files``); without it only this process's own tickets work.
     """
 
     def __init__(
@@ -126,8 +128,10 @@ class BrowserSessions:
         *,
         max_sessions: int = MAX_SESSIONS,
         clock: Callable[[], float] = time.monotonic,
+        link_dir: Path | None = None,
     ) -> None:
         self._server_token = server_token
+        self._link_dir = link_dir
         self.max_sessions = max_sessions
         self.clock = clock
         self._links = DownloadTicketStore(ttl_s=LINK_TICKET_TTL_S, clock=lambda: self.clock())
@@ -150,7 +154,8 @@ class BrowserSessions:
         try:
             self._links.redeem(ticket, _LINK_KEY)
         except DownloadTicketError:
-            raise SessionRefusedError("the link ticket is used, expired or unknown") from None
+            if self._link_dir is None or not take_link(self._link_dir, ticket):
+                raise SessionRefusedError("the link ticket is used, expired or unknown") from None
         return self._server_token
 
     # ---------- sessions ----------

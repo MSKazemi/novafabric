@@ -11095,6 +11095,7 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 pip install 'novafabric[serve]'   # one-time, opt-in (FastAPI + uvicorn)
 nova serve --experimental
 nova serve --experimental --port 8080 --no-browser
+nova serve --new-link --port 8080                  # another link for that server
 nova serve --experimental --capsule-dir ~/runs/2026-04
 ```
 
@@ -11114,6 +11115,7 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--max-diff-values N` | none on a local server, `2400000` on a shared one (env `NOVA_SERVE_MAX_DIFF_VALUES`) | Most values `GET /api/diff` parses for one comparison, counted before parsing ([how](api-reference.md#long-runs-paging-and-the-comparison-limits)); more is a 413. |
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
 | `--max-diff-manifest-bytes N` | none on a local server, `4000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES`) | Largest `capsule.yaml` or `env.lock` that `GET /api/diff` and `GET /api/runs/{id}` read; larger is a 413. |
+| `--new-link` | off | Print a new single-use dashboard link for the server already running on `--port` (with `--topology`, a topology link too), then exit; nothing is started. A link works once, within 10 minutes. Run it with the server's `NOVAFABRIC_HOME`, as the same user; it exits `1` when nothing listens on the port or no server has used that home (**experimental**). |
 | `--allowed-host NAME` | none (env `NOVAFABRIC_SERVE_ALLOWED_HOSTS`, comma-separated) | Also answer requests whose `Host` header is this name or IP address; repeatable ([Allowed hosts](#allowed-hosts), **experimental**). |
 | `--insecure` | off | Hidden flag: allow a non-loopback `--host`. Dangerous — put the server behind your own TLS terminator, or use `--tls-cert`/`--tls-key`. |
 | `--tls-cert PATH` / `--tls-key PATH` | off | Serve HTTPS natively (ADR-0241, **experimental**); see [`nova serve --topology`](#nova-serve---topology) for the details. |

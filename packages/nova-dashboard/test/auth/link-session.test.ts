@@ -8,6 +8,7 @@ import {
   SESSION_TOKEN_KEY,
   authFetch,
   cookieSession,
+  missingTokenMessage,
   getServeToken,
   resetServeTokenForTests,
   signInFromLink,
@@ -84,5 +85,14 @@ describe("signInFromLink", () => {
     expect(await signInFromLink(p)).toBe("");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(p.history.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("says why there is no token, and how to get a new link", async () => {
+    expect(missingTokenMessage()).toMatch(/^Missing serve token\..*nova serve --new-link --topology/);
+    answer(401, {});
+    await signInFromLink(page("?ticket=used"));
+    expect(missingTokenMessage()).toMatch(/used or has expired.*nova serve --new-link --topology/);
+    resetServeTokenForTests();
+    expect(missingTokenMessage()).toMatch(/^Missing serve token/);
   });
 });

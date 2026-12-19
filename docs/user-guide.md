@@ -2210,8 +2210,9 @@ pages, while the routes they describe still need one.
 
 Click the link to open the dashboard in your browser. It works once, within 10
 minutes; the dashboard exchanges it for a session cookie that lasts 8 hours (a
-reload or a second tab keeps working). Later, or in another browser, open
-`/dashboard` and paste the session token into the connect form. The token is
+reload or a second tab keeps working). For another link, run `nova serve --new-link` (add
+`--topology` for the topology view) with the same `NOVAFABRIC_HOME`; or, later or in another
+browser, open `/dashboard` and paste the session token into the connect form. The token is
 written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600) — the start-up panel
 prints the resolved path, which is `~/.novafabric/.serve-token` only when
 `NOVAFABRIC_HOME` is unset.

@@ -7,6 +7,7 @@ fastapi + uvicorn) and gated behind --experimental (mandatory flag).
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import threading
 import time
@@ -229,6 +230,15 @@ def serve_cmd(
             "on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
         ),
     ] = None,
+    new_link: Annotated[
+        bool,
+        typer.Option(
+            "--new-link",
+            help="Print a new single-use dashboard link for the server already running "
+            "on --port, then exit; nothing is started. With --topology, also a topology "
+            "link. Use the server's NOVAFABRIC_HOME.",
+        ),
+    ] = False,
 ) -> None:
     """Start the local dashboard.
 
@@ -275,7 +285,19 @@ def serve_cmd(
 
       # Start without opening a browser (it opens one by default)
       nova serve --experimental --no-browser
+
+      # Get another link for the running server (a link works once)
+      nova serve --new-link
     """
+    if new_link:
+        _print_new_link(
+            host,
+            port,
+            https=bool(tls_cert or os.environ.get("NOVA_TLS_CERT_PATH")),
+            topology=topology or tv5,
+        )
+        return
+
     # Gate: --experimental is mandatory until graduation per ADR-0027.
     if not experimental:
         console.print(Panel(
@@ -371,12 +393,13 @@ def serve_cmd(
     from novafabric.registry.store import get_db_path as _registry_db_path
     from novafabric.serve.app import create_app
     from novafabric.serve.auth import generate_token, write_token_file
-    from novafabric.serve.browser_session import LINK_TICKET_TTL_S, BrowserSessions
+    from novafabric.serve.browser_session import BrowserSessions
+    from novafabric.serve.link_files import LINK_TICKET_TTL_S, link_dir
 
     token = generate_token()
     token_path = write_token_file(token)
     # The links below carry a single-use ticket from here, never the token.
-    sessions = BrowserSessions(token)
+    sessions = BrowserSessions(token, link_dir=link_dir())
 
     # Static dashboard (optional — ships in the wheel; absent during dev). Since
     # ADR-0299 it holds the dashboard only: `/` forwards to /dashboard/ and the
@@ -465,7 +488,8 @@ def serve_cmd(
     if interactive:
         token_note = (
             f"\n[dim]Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes. "
-            f"Later, open {escape(base_url)}/dashboard and paste the token from "
+            "For another, run `nova serve --new-link`, or open "
+            f"{escape(base_url)}/dashboard and paste the token from "
             f"{safe(token_path)} (mode 0600).[/dim]\n"
         )
     else:
@@ -474,7 +498,8 @@ def serve_cmd(
         token_note = (
             f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
             "because stdout is not a terminal.\n"
-            f"[dim]Read it from {safe(token_path)} (mode 0600), open "
+            "[dim]Run `nova serve --new-link` for a link, or read the token from "
+            f"{safe(token_path)} (mode 0600), open "
             f"{escape(base_url)}/dashboard and paste it there.[/dim]\n"
         )
     console.print(Panel(
@@ -535,6 +560,43 @@ def serve_cmd(
         # the next start so process restarts (e.g. docker restart) keep the same
         # token. (Cookie sessions opened from a link live in memory and end here.)
         console.print("\n[dim]nova serve stopped.[/dim]")
+
+
+def _print_new_link(host: str, port: int, *, https: bool, topology: bool) -> None:
+    """Print a new link for the server on *host*:*port*, sending it nothing.
+
+    Printed also when stdout is not a terminal: the link was asked for, works
+    once and expires, and `docker exec` without a terminal must get it.
+    """
+    from novafabric.serve.link_files import LINK_TICKET_TTL_S, create_link, link_dir
+
+    base_url = f"{'https' if https else 'http'}://{_url_host(host)}:{port}"
+    directory = link_dir()
+    if not (directory.parent / ".serve-token").is_file():
+        console.print(
+            f"[red]error:[/red] no nova serve has used {safe(directory.parent)}. "
+            "Set NOVAFABRIC_HOME to the server's.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1)
+    try:
+        with socket.create_connection(("127.0.0.1" if host == "0.0.0.0" else host, port), 2):
+            pass
+    except OSError:
+        console.print(
+            f"[red]error:[/red] no server is listening on {escape(base_url)}. "
+            "Start it with `nova serve --experimental`, or give its --port.",
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=1) from None
+    pages = [("Dashboard", "/dashboard")] + ([("Topology", "/topology/")] if topology else [])
+    try:
+        for label, page in pages:
+            typer.echo(f"{label}: {base_url}{page}?ticket={create_link(directory)}")
+    except OSError as exc:
+        console.print(f"[red]error:[/red] cannot write a link: {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes.")
 
 
 def _stdout_is_terminal() -> bool:

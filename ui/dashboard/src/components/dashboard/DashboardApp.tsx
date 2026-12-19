@@ -1,7 +1,9 @@
 import { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { api, getConnection, clearConnection, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
-import { endBrowserSession, signInFromUrl, type LinkSignIn } from '../../lib/browserSession';
+import {
+  endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, type LinkSignIn,
+} from '../../lib/browserSession';
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
@@ -91,18 +93,6 @@ function tabFromUrl(): Tab {
   const t = p.get('tab');
   if (t && (ALL_TABS as string[]).includes(t)) return t as Tab;
   return 'home';
-}
-
-/** Why the link in the address bar did not sign in, or `null` when there is nothing to say. */
-function linkRefusal(link: LinkSignIn): string | null {
-  const paste = 'paste the token: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"';
-  if (link.kind === 'refused') {
-    return `This link has already been used or has expired. Restart \`nova serve\` for a new link, or ${paste}`;
-  }
-  if (link.kind === 'token-link') {
-    return `A link that carries the token is no longer accepted. Open the link \`nova serve\` printed, or ${paste}`;
-  }
-  return null;
 }
 
 export default function DashboardApp() {
@@ -212,7 +202,7 @@ function DashboardInner() {
         if (e instanceof ServeApiError && e.status === 401) {
           clearConnection();
           message = linkRefusal(link) ?? (isCookieSession(token)
-            ? 'Your dashboard session ended — open a new link from `nova serve`, or paste the token: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"'
+            ? `Your dashboard session ended. Run \`${NEW_LINK_COMMAND}\` for a new link, or paste the token: cat "\${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"`
             : 'Token rejected — get the current token from the terminal: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"');
         } else if (kind === 'forbidden') {
           message = `The server at ${base} refused the request (HTTP 403). Your token was kept.`;

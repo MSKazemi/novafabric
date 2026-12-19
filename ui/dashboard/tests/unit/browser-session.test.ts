@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { api, setConnection } from '@/lib/api';
 import { cookieSession } from '@/lib/bearer';
-import { endBrowserSession, signInFromUrl } from '@/lib/browserSession';
+import { endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl } from '@/lib/browserSession';
 import { shareableUrl } from '@/lib/shareLink';
 
 const BASE = 'http://127.0.0.1:4321';
@@ -97,6 +97,14 @@ describe('a cookie connection', () => {
     expect(calls[0].url).toBe(`${BASE}/api/session`);
     expect(header(calls[0], 'x-nova-session')).toBe('page-key-1');
   });
+});
+
+it('a link that did not sign in says how to get a new one', () => {
+  expect(NEW_LINK_COMMAND).toBe('nova serve --new-link');
+  expect(linkRefusal({ kind: 'refused' })).toMatch(/used or has expired.*nova serve --new-link/);
+  expect(linkRefusal({ kind: 'token-link' })).toMatch(/no longer accepted.*nova serve --new-link/);
+  expect(linkRefusal({ kind: 'none' })).toBeNull();
+  expect(linkRefusal({ kind: 'connected', token: HELD })).toBeNull();
 });
 
 it('a share link drops a ticket', () => {

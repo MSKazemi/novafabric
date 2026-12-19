@@ -103,8 +103,13 @@ key, so other tabs stay signed in. A request with an `Authorization` header igno
 scripts, `curl` and the CLI are unchanged. The live streams do not read the cookie; they
 use stream tickets.
 
-After a session ends, open `/dashboard` and paste the token into the connect form, or restart
-`nova serve` for a new link.
+**Another link.** A link works once. `nova serve --new-link` (with `--topology` for a topology
+link, `--port` for another port) prints a new one for the server already running, under the same
+10-minute, single-use rule. It sends the server nothing: it leaves the digest of the ticket, as an
+empty file of mode 0600, in `$NOVAFABRIC_HOME/serve-links` (mode 0700), and the server takes it from
+there, once; so it needs the server's `NOVAFABRIC_HOME` and user. A link that was used, has expired or
+is unknown opens the connect screen, which says so and names the command. The token can be pasted
+there instead.
 
 ### Live streams: tickets and token re-checks
 

@@ -293,6 +293,7 @@ export function rejectServeToken(token: string, session: StorageLike | null = st
 /** Forget the cached token, rejections and listeners. Tests only. */
 export function resetServeTokenForTests(): void {
   cachedToken = null;
+  linkRefused = false;
   rejectedTokens.clear();
   rejectListeners.clear();
 }
@@ -302,6 +303,19 @@ export interface LinkPage {
   location: LocationLike;
   history: HistoryLike;
   session: StorageLike | null;
+}
+
+/** Set when this page's link ticket was not accepted. */
+let linkRefused = false;
+
+/** What to tell the user when the viewer starts without a token. */
+export function missingTokenMessage(): string {
+  const next =
+    "Run `nova serve --new-link --topology` for a new link, or open Topology from the " +
+    "dashboard's Topology button while it is connected to this server.";
+  return linkRefused
+    ? `This link has already been used or has expired. ${next}`
+    : `Missing serve token. ${next}`;
 }
 
 /**
@@ -314,6 +328,7 @@ export interface LinkPage {
 export async function signInFromLink(
   page: LinkPage = { location: window.location, history: window.history, session: storage("sessionStorage") },
 ): Promise<string> {
+  linkRefused = false;
   const ticket = new URLSearchParams(page.location.search).get("ticket");
   stripCredentialsFromUrl(page.location, page.history);
   if (!ticket) return "";
@@ -329,7 +344,10 @@ export async function signInFromLink(
   } catch {
     // No server answer: go on with what is stored.
   }
-  if (typeof pageKey !== "string" || !pageKey) return "";
+  if (typeof pageKey !== "string" || !pageKey) {
+    linkRefused = true;
+    return "";
+  }
   const held = cookieSession(pageKey);
   cachedToken = held;
   try {

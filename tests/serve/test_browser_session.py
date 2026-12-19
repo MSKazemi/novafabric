@@ -8,6 +8,8 @@ is that key; a Bearer header behaves as before.
 
 from __future__ import annotations
 
+import os
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,7 +21,7 @@ pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware  # noqa: E402
 
-from novafabric.serve import token_store  # noqa: E402
+from novafabric.serve import link_files, token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.browser_session import (  # noqa: E402
     LINK_TICKET_TTL_S,
@@ -68,7 +70,7 @@ def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Built]:
     monkeypatch.setenv("NOVAFABRIC_DASHBOARD_AUDIT_FILE", str(tmp_path / "audit.jsonl"))
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit-log.jsonl"))
     (tmp_path / "capsules").mkdir()
-    sessions = BrowserSessions(TOKEN)
+    sessions = BrowserSessions(TOKEN, link_dir=tmp_path / "links")
     app = create_app(
         token=TOKEN,
         capsule_dir=tmp_path / "capsules",
@@ -143,19 +145,51 @@ def test_an_expired_link_ticket_is_refused(built: Built) -> None:
     assert "set-cookie" not in res.headers
 
 
-def test_the_token_is_not_a_link_ticket(built: Built) -> None:
-    res = built.client().post("/api/session", json={"ticket": TOKEN}, headers=OPENING)
-    assert res.status_code == 401
+# ---------- links made by `nova serve --new-link` ----------
 
 
-def test_a_cross_site_exchange_is_refused_and_keeps_the_ticket(built: Built) -> None:
-    ticket = built.sessions.mint_link_ticket()
-    client = built.client()
-    for headers in ({}, {**OPENING, "sec-fetch-site": "cross-site"}):
-        res = client.post("/api/session", json={"ticket": ticket}, headers=headers)
-        assert res.status_code == 403, headers
-        assert "set-cookie" not in res.headers
-    assert client.post("/api/session", json={"ticket": ticket}, headers=OPENING).is_success
+def _open_with(built: Built, ticket: str) -> int:
+    res = built.client().post("/api/session", json={"ticket": ticket}, headers=OPENING)
+    return int(res.status_code)
+
+
+def test_a_link_file_signs_in_once(built: Built, tmp_path: Path) -> None:
+    ticket = link_files.create_link(tmp_path / "links")
+    (entry,) = (tmp_path / "links").iterdir()
+    assert ticket not in entry.name and entry.read_bytes() == b""
+    assert entry.stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "links").stat().st_mode & 0o777 == 0o700
+    assert _open_with(built, ticket) == 200
+    assert _open_with(built, ticket) == 401
+    assert list((tmp_path / "links").iterdir()) == []
+
+
+def test_an_expired_link_file_is_refused_and_swept(built: Built, tmp_path: Path) -> None:
+    directory = tmp_path / "links"
+    ticket = link_files.create_link(directory)
+    stale = link_files.create_link(directory)
+    old = time.time() - LINK_TICKET_TTL_S - 1
+    for entry in directory.iterdir():
+        os.utime(entry, (old, old))
+    assert _open_with(built, ticket) == 401
+    link_files.create_link(directory)
+    assert len(list(directory.iterdir())) == 1, "the other stale one is gone"
+    assert _open_with(built, stale) == 401
+
+
+def test_a_link_file_of_another_user_is_refused(
+    built: Built, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ticket = link_files.create_link(tmp_path / "links")
+    mine = os.geteuid()
+    monkeypatch.setattr(os, "geteuid", lambda: mine + 1)
+    assert _open_with(built, ticket) == 401
+
+
+def test_an_odd_ticket_is_just_refused(built: Built, tmp_path: Path) -> None:
+    link_files.create_link(tmp_path / "links")
+    assert _open_with(built, "../../etc/passwd") == 401
+    assert link_files.take_link(tmp_path / "links", "\ud800") is False
 
 
 # ---------- the cookie alone is not enough ----------

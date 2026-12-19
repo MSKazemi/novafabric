@@ -20,6 +20,18 @@ export type LinkSignIn =
   /** A `?token=` link: not accepted. */
   | { kind: 'token-link' };
 
+/** Prints a new link for the running server; a link works once. */
+export const NEW_LINK_COMMAND = 'nova serve --new-link';
+
+/** Why the link in the address bar did not sign in, or `null` when there is nothing to say. */
+export function linkRefusal(link: LinkSignIn): string | null {
+  const next = `Run \`${NEW_LINK_COMMAND}\` for a new link, or paste the token: `
+    + 'cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"';
+  if (link.kind === 'refused') return `This link has already been used or has expired. ${next}`;
+  if (link.kind === 'token-link') return `A link that carries the token is no longer accepted. ${next}`;
+  return null;
+}
+
 /** Sent while opening a session, when there is no page key yet. */
 const OPENING = cookieSession('new');
 
