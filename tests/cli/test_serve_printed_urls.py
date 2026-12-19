@@ -289,6 +289,21 @@ def test_end_sessions_ends_them_without_a_restart(tmp_path: Path, running: int) 
     assert server.token_for(session_id, page_key) is None
 
 
+def test_end_sessions_revokes_the_tokens_of_scoped_links_only(
+    tmp_path: Path, running: int
+) -> None:
+    linked = runner.invoke(app, ["serve", "--new-link", "--scope", "read", "--port", str(running)])
+    assert linked.exit_code == 0, linked.output
+    token_store.issue("ci", "ci-token", "read")
+
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+
+    assert result.exit_code == 0, result.output
+    assert "revoked 1 dashboard-link token" in " ".join(result.output.split())
+    states = {r["label"]: bool(r.get("revoked")) for r in token_store.load()}
+    assert states == {"dashboard-link": True, "ci": False}
+
+
 def test_end_sessions_in_a_home_no_server_has_used_fails(
     tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:

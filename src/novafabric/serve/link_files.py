@@ -149,13 +149,20 @@ def read_end_mark(directory: Path) -> bytes | None:
         return None
 
 
-def end_all_sessions(directory: Path) -> None:
+def end_all_sessions(directory: Path) -> int:
     """End every session and unused link of the server that reads *directory*.
 
+    Also revokes the tokens issued to back scoped links, which have no other use.
+
+    Returns:
+        How many of those tokens were revoked.
+
     Raises:
-        OSError: the mark cannot be written, or a pending link cannot be removed.
+        OSError: the mark or the token store cannot be written, or a pending link
+            cannot be removed.
     """
     write_private_file(end_mark_path(directory), secrets.token_urlsafe(16).encode("ascii"))
     if directory.is_dir():
         for entry in directory.iterdir():
             entry.unlink(missing_ok=True)
+    return token_store.revoke_label(SCOPED_LINK_LABEL)

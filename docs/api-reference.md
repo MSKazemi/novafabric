@@ -129,8 +129,9 @@ itself are `admin`.
 **Signing everyone out.** `nova serve --end-sessions` ends every session and unused link of the
 running server, without restarting it; it needs the server's `NOVAFABRIC_HOME` and user. It writes a
 new mark to `$NOVAFABRIC_HOME/serve-sessions-ended`, which the server reads on its next request (and
-while that file cannot be read, no session is honoured). Tokens stay valid: a script that holds one,
-a token the dashboard holds in memory, and a live event stream already open on the server token are
+while that file cannot be read, no session is honoured). It also revokes every token labelled
+`dashboard-link`, which exists only to back such a session. Other tokens stay valid: a script that
+holds one, a token the dashboard holds in memory, and a live event stream already open on the server token are
 not cut. Revoke an issued token to end its access.
 
 **A pasted token** is exchanged the same way (`POST /api/session` with `Authorization: Bearer`), and

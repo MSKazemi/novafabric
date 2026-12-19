@@ -261,7 +261,8 @@ def serve_cmd(
         typer.Option(
             "--end-sessions",
             help="End every dashboard session and unused link of the server that uses "
-            "this NOVAFABRIC_HOME, without restarting it, then exit. Tokens stay valid.",
+            "this NOVAFABRIC_HOME, without restarting it, revoke the tokens of scoped "
+            "links, then exit. Other tokens stay valid.",
         ),
     ] = False,
 ) -> None:
@@ -632,13 +633,14 @@ def _end_sessions() -> None:
 
     directory = _used_link_dir()
     try:
-        end_all_sessions(directory)
+        revoked = end_all_sessions(directory)
     except OSError as exc:
         console.print(f"[red]error:[/red] could not end the sessions: {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from None
     console.print(
-        f"Ended every dashboard session and unused link of {safe(directory.parent)}. "
-        "Tokens stay valid; revoke one to end its access.",
+        f"Ended every dashboard session and unused link of {safe(directory.parent)} "
+        f"and revoked {revoked} dashboard-link token(s). "
+        "Other tokens stay valid; revoke one to end its access.",
         soft_wrap=True,
     )
 
