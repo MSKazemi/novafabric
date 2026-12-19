@@ -9,7 +9,7 @@ from rich.console import Console
 
 from novafabric._paths import nova_home
 from novafabric.cli._markup import safe
-from novafabric.cli._sealed_output import refuse_sealed_output
+from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.compliance.system_card import SystemCardGenerator
 from novafabric.evidence.signing import LocalSigner, generate_keypair
 
@@ -79,7 +79,7 @@ def export_system_card_cmd(
 
     out_path = output or (capsule_dir / "system-card.intoto.json")
     if not output:  # a named --output is checked for every command
-        refuse_sealed_output(out_path)
+        refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
 
     try:
         signer = _resolve_signer(key)

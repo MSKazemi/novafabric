@@ -6,5 +6,5 @@ section: Fixed
   `nova export-hipaa-proof`, `nova export-system-card`, `nova lineage export-prov` and the other
   commands with an output option (`--output`, `-o`, `--out`, `--report` and the like) wrote over a
   file a capsule's seal covers when the option named one, after which `nova verify` failed. They
-  now exit 2 and write nothing. Outputs outside the capsule, and new files inside it, work as
-  before.
+  now exit 2 and write nothing. An output option that names a path outside the capsule, or a new
+  file inside it, works as before.

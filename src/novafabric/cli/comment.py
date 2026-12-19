@@ -23,6 +23,7 @@ from pathlib import Path
 import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.comments import (
     COMMENTS_FILENAME,
     Comment,
@@ -213,6 +214,8 @@ def comment_add_cmd(
     else:
         try:
             append_comment(capsule_dir / COMMENTS_FILENAME, comment)
+        except SealedCapsuleError as exc:
+            raise typer.BadParameter(str(exc), param_hint="'--subject'") from exc
         except CapsuleEntryError as exc:
             # A link, FIFO or partial-record tail at comments.jsonl, or a busy lock:
             # refused, nothing appended.

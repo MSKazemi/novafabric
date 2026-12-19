@@ -4709,9 +4709,22 @@ are not invalid, they are unbound — and a check that did not run is never repo
 instance — are listed as `not covered by the seal` but never fail the capsule. Adding a
 derived artifact next to a capsule is normal; failing on it would make the check unusable.
 `nova verify --strict` and the commands that sign an attestation over a capsule do refuse such
-a file. If a capsule still has to be attested, write exports outside it (`--output`).
+a file. So no export adds one by default (works today): for a sealed capsule,
+`export-aibom`, `export-hipaa-proof`, `export-c2pa`, `export-system-card`,
+`lineage export-prov`, `aibom generate` and `energy attest` exit `2` and write nothing.
+Name a path outside the capsule with `--output` (in place of `aibom generate`, use
+`export-aibom --output`). An unsealed capsule gets the default file as before. An explicit
+`--output` inside a sealed capsule still adds the file, with one warning on stderr that the seal
+does not cover it; `--strict` then refuses it.
 An output option (`--output`, `-o`, `--out`, `--report`, …) that names a file the seal covers is
-refused on every command: exit `2`, nothing written (works today).
+refused on every command: exit `2`, nothing written (works today). The same holds for database
+file options (`--db`, `--db-path`, `--alias-db`, `--queue-db`, `--path`, …). A directory that the
+command fills with its own file names (`--output-dir`, `--dest`, `--session-dir`, `--home`, …, or
+an output option that names an existing directory) is refused anywhere in a sealed capsule. A
+server request that names such a path to write answers `409`. The Python writers that add to a
+finished capsule (comments, dataset facets, lineage, asset consumption) raise
+`SealedCapsuleError` for a file the seal covers. A `merkle_db` setting inside a sealed capsule, or
+inside the capsule being sealed, is refused too: the capture stays unsealed and says why.
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or
@@ -6646,7 +6659,8 @@ nova lineage export-prov ~/.novafabric/capsules/01HX.../ --format prov-n -o prov
 
 Options:
 - `--format, -f {prov-json,prov-n}` — serialization (default `prov-json`)
-- `--output, -o PATH` — output path (default: `<capsule_dir>/prov.json` or `prov.provn`)
+- `--output, -o PATH` — output path (default: `<capsule_dir>/prov.json` or `prov.provn`;
+  a sealed capsule needs a path outside it)
 
 #### nova export-hipaa-proof \<capsule_dir\>
 
@@ -6678,7 +6692,8 @@ nova export-hipaa-proof ~/.novafabric/capsules/01HX.../ --output hipaa-proof.jso
 ```
 
 Options:
-- `--output, -o PATH` — path to write the proof JSON (default: `<capsule_dir>/hipaa-proof.json`)
+- `--output, -o PATH` — path to write the proof JSON (default: `<capsule_dir>/hipaa-proof.json`;
+  a sealed capsule needs a path outside it)
 
 #### nova export-aibom \<capsule_dir\>
 
@@ -6703,8 +6718,15 @@ nova aibom generate <cap> --no-include-datasets --force # suppress type:data com
 nova aibom validate <cap>/aibom.json                   # structural + binding check (exit 1 on error)
 ```
 
+A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
+and writes nothing; with `--all` each sealed capsule that would be written is named and counted,
+the others are written, and the exit code is `1`. `nova aibom status` counts a sealed capsule
+without one as `sealed (AIBOM must be written outside)`, not as missing; it reads only the file
+inside a capsule, so it never counts an AI-BOM exported outside one.
+
 Options (`nova export-aibom`):
-- `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`)
+- `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`;
+  a sealed capsule needs a path outside it)
 
 Options (`nova aibom status`):
 - `--capsules-dir PATH` — root directory to scan for capsules (default: `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`). A path that is not a directory exits `1`, as `nova aibom generate --all` does.
@@ -6773,7 +6795,8 @@ A capsule whose `.seal` does not verify is refused (exit `1`, no manifest; the d
 answers `409`).
 
 Options:
-- `--output, -o PATH` — output JSON file (default: `<capsule_dir>/c2pa-manifest.json`)
+- `--output, -o PATH` — output JSON file (default: `<capsule_dir>/c2pa-manifest.json`;
+  a sealed capsule needs a path outside it)
 - `--training-mining` — include `c2pa.training-mining: notAllowed` assertion (opt-in)
 
 The output is never written through a link (works today). Inside the capsule (the
@@ -6867,7 +6890,8 @@ nova export-system-card ~/.novafabric/capsules/01HX.../ -o card.intoto.json --ke
 ```
 
 Options:
-- `--output, -o PATH` — output DSSE JSON (default: `<capsule_dir>/system-card.intoto.json`)
+- `--output, -o PATH` — output DSSE JSON (default: `<capsule_dir>/system-card.intoto.json`;
+  a sealed capsule needs a path outside it)
 - `--key PATH` — PEM-encoded ed25519 private key to seal with. If omitted, a local
   key under `$NOVAFABRIC_HOME/keys/` is created/loaded.
 
@@ -13842,16 +13866,19 @@ receipts only. If the existing file cannot be read, the command exits 2 and leav
 A counter value in `energy-samples.jsonl` that is not a number also exits 2, and nothing is
 written.
 
-When the capsule's seal covers `energy-receipts.jsonl` (job-level receipts the runner added
-before sealing), the command exits 2 and writes nothing: writing the file again would break
-the seal (works today).
+A sealed capsule takes no new file, and a sealed receipts file is never written again: without
+`--output` the command exits 2 and writes nothing (works today). `--output` writes the receipts,
+with the job-level ones already in the capsule, to a file outside it. `nova energy verify` and
+`nova energy report` read only the file inside the capsule, so they do not check that copy.
 
 ```bash
 nova energy attest ./my-capsule
+nova energy attest ./my-sealed-capsule --output receipts.jsonl
 ```
 
 Options: `--node-id TEXT` — node id recorded in each receipt (default: the host name); `--rapl-base PATH` —
-as for `nova energy probe`.
+as for `nova energy probe`; `--output, -o PATH` — where to write the receipts (default:
+`<capsule_dir>/energy-receipts.jsonl`).
 
 ### nova energy verify
 

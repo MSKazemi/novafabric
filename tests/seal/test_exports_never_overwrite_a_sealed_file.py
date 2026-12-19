@@ -99,7 +99,7 @@ def test_export_c2pa_never_writes_over_the_manifest_or_the_seal(tmp_path: Path) 
 
 
 @pytest.mark.usefixtures("sealing")
-def test_both_still_add_a_file_the_seal_does_not_cover(tmp_path: Path) -> None:
+def test_a_named_output_may_still_add_a_file_the_seal_does_not_cover(tmp_path: Path) -> None:
     capsule = _capture(tmp_path, _MODEL_CALL)
     assert not (capsule / RECEIPTS).exists() and not (capsule / MARKER).exists()
 
@@ -108,7 +108,7 @@ def test_both_still_add_a_file_the_seal_does_not_cover(tmp_path: Path) -> None:
         (["export-c2pa", str(capsule)], MARKER),
     ):
         for _ in range(2):  # an added file may be written again
-            result = runner.invoke(app, args)
+            result = runner.invoke(app, [*args, "--output", str(capsule / name)])
             assert result.exit_code == 0, result.output
         assert (capsule / name).is_file()
     assert _verify(capsule) == 0

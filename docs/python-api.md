@@ -1150,6 +1150,7 @@ seal = NovaSeal(
 
 # Sign a capsule manifest (dict)
 bundle = seal.seal(capsule_manifest)
+# Call seal.close() when done, or use `with NovaSeal(...) as seal:` (see below)
 # bundle.dsse_envelope  → bytes  (DSSE JSON)
 # bundle.tsr            → bytes  (RFC 3161 DER; b"" if TSA skipped/unavailable)
 # bundle.log_entry      → dict   (leaf_index, leaf_hash, root_hash, tree_size,
@@ -1163,6 +1164,11 @@ A leading `~` in `key_path`, `cert_path` and a file `db_path` is expanded to the
 (`MerkleLog` and `open_merkle_log` expand it too). A Postgres DSN `db_path` is used exactly as
 given. Up to v0.106.0 `NovaSeal(...)` and `MerkleLog(...)` did not expand `~`, so the example above
 created a literal `./~` directory in the working directory.
+
+`close()` closes the Merkle log, and `NovaSeal` is also a context manager that calls it. A SQLite
+log that is only dropped stays open until Python's cycle collector runs, and its `-wal` file
+stays beside it until then. Do not use a `NovaSeal` after closing it: `seal()` and `verify()` raise
+`SealError`.
 
 `seal()` accepts an optional `intent` (a `SigningIntent`, default
 `SigningIntent.AUTHORED`) recorded in the DSSE envelope to support FDA 21 CFR

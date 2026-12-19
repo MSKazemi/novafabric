@@ -1733,6 +1733,8 @@ def open_merkle_log(uri: Union[str, Path]) -> "MerkleLog | PostgresMerkleLog":
       ``PostgresMerkleLog`` (connects lazily)
     - any other ``scheme:/…`` string → ``MerkleLocationError`` (a ``ValueError``):
       it is never opened, or created, as a file (audit H2)
+    - a path inside a sealed capsule → ``MerkleLocationError``: writing the log
+      there would add to the capsule, or write into a file its seal covers
 
     Install Postgres support: ``pip install novafabric[seal-postgres]``
     """
@@ -1741,6 +1743,17 @@ def open_merkle_log(uri: Union[str, Path]) -> "MerkleLog | PostgresMerkleLog":
     location = normalize_location(uri)
     if isinstance(location, str):
         return PostgresMerkleLog(location)
+    from novafabric.capsule._manifest_write import sealed_capsule_containing  # noqa: PLC0415
+
+    capsule = sealed_capsule_containing(Path(location).expanduser())
+    if capsule is not None:
+        from novafabric.trust.novaseal.log_location import MerkleLocationError  # noqa: PLC0415
+
+        raise MerkleLocationError(
+            f"merkle_db {location} is inside the sealed capsule {capsule}; writing the "
+            "log there would break the seal. Nothing was written. Set merkle_db to a "
+            "path outside every capsule."
+        )
     return MerkleLog(location)
 
 

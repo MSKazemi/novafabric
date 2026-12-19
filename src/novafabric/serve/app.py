@@ -1450,10 +1450,24 @@ def create_app(
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
     def _confine_write(candidate: str | Path) -> Path:
-        """A path the request asks the server to write: the export/evidence dirs only."""
-        return _confine_path(
+        """A path the request asks the server to write: the export/evidence dirs only.
+
+        Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        """
+        from novafabric.cli._sealed_output import (  # noqa: PLC0415
+            sealed_directory_reason,
+            sealed_output_reason,
+        )
+
+        target = _confine_path(
             candidate, lambda c: _serve_paths.confine(c, _serve_paths.write_roots())
         )
+        reason = sealed_output_reason(target) or (
+            sealed_directory_reason(target) if target.is_dir() else None
+        )
+        if reason is not None:
+            raise HTTPException(status_code=409, detail=reason)
+        return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
         """Resolve a ``capsule_path`` field: a bare run id, or a confined directory path.
@@ -10506,6 +10520,7 @@ def create_app(
         request: Request, body: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
+        from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
         from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
 
         run_id = body.get("run_id") or None
@@ -10520,6 +10535,14 @@ def create_app(
             out_path = cap / "aibom.json"
             if out_path.exists() and not force:
                 return False
+            reason = sealed_default_refusal(
+                cap,
+                "aibom.json",
+                label=cap.name,
+                instead="Export it with POST /api/compliance/export/aibom.",
+            )
+            if reason is not None:
+                raise HTTPException(status_code=409, detail=reason)
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
             return True
@@ -10560,6 +10583,8 @@ def create_app(
         await _hold_to_run_limits(cdir, request)
         try:
             wrote = _generate_one(cdir)
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/aibom/generate")

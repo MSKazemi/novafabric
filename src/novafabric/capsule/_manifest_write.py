@@ -122,6 +122,32 @@ def seal_protects(capsule_dir: Path, rel: str) -> bool:
     return not isinstance(digests, dict) or rel in digests
 
 
+def refuse_covered_write(path: Path) -> None:
+    """For a library writer: never change a file a seal covers.
+
+    Raises:
+        SealedCapsuleError: writing *path* would break a capsule's seal.
+    """
+    capsule_dir = sealed_capsule_protecting(path)
+    if capsule_dir is not None:
+        raise SealedCapsuleError(
+            f"capsule {capsule_dir} is sealed and the seal covers {path.name}; "
+            "writing it would break the seal. Nothing was written."
+        )
+
+
+def sealed_capsule_containing(path: Path) -> Path | None:
+    """The sealed capsule that *path* is or lies in, or None.
+
+    *path* need not exist. Links and ``..`` are resolved first.
+    """
+    target = Path(os.path.realpath(path))
+    for candidate in (target, *target.parents):
+        if is_sealed(candidate):
+            return candidate
+    return None
+
+
 def sealed_capsule_protecting(path: Path) -> Path | None:
     """The sealed capsule that writing *path* would change, or None.
 

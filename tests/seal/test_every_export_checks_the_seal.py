@@ -167,6 +167,9 @@ def test_the_same_command_exports_an_unchanged_capsule(name: str, tmp_path: Path
     if name == "export-rocrate-science":
         # Past the gate: a plain capture has no science block to map.
         assert "science_provenance" in output and "seal" not in output.lower(), output[-600:]
+    elif name == "aibom generate":
+        # It only writes into the capsule, and a sealed one takes no new file.
+        assert code == 2 and "is sealed" in output, output[-600:]
     else:
         assert code == 0, output[-600:]
 
