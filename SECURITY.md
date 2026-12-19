@@ -51,10 +51,10 @@ when a complete fix needs longer than the window.
   on any other ref is scan-only. The gate is part of the workflow file of the tag being
   released. The publishing jobs run in the GitHub Environment `release`; its protection rules
   (tag-only deployment policy, the Docker Hub token as an environment secret) are maintainer
-  settings listed in the [release process](docs/release-process.md). No publishing environment
-  (`release`, or `pypi` for the PyPI upload) has a required reviewer: only repository admins
-  can create a `v*` tag, creating it is the release gate, and publishing then runs without a
-  human approval. The GHCR push uses the job's own token, not
+  settings listed in the [release process](docs/release-process.md). Releases publish
+  automatically from a release tag. Only repository admins can create release tags, tags cannot
+  be moved or deleted, and nothing publishes until CI has passed on the exact tagged commit.
+  The GHCR push uses the job's own token, not
   an environment secret. This ordering is **experimental** until a tag run has executed it
   (see "The image gate" there).
 - `main` requires one status check, `ci-ok`, which covers the jobs of
