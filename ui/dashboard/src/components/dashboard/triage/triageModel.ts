@@ -21,7 +21,7 @@
  *    (and present in the generated command catalog; a unit test pins that).
  */
 import type { AlertRow, IncidentView } from '../../../lib/api';
-import { shellQuote } from '../commands/commandRegistry';
+import { shellQuote } from '../../../lib/shell';
 import { alertEvidenceRefs, type EvidenceRef } from './evidenceRefs';
 
 export interface TimelineEntry {

@@ -1434,7 +1434,7 @@ A short list, for completeness — the dashboard is not strictly a subset:
 - **Single-pane audit log.** Every dashboard mutation appends to `~/.novafabric/dashboard-audit.jsonl`; the Audit tab shows recent entries newest-first with the equivalent CLI command. The CLI does not have an equivalent unified audit log for its own invocations (each command logs its own outputs). **v0.12.9 (DU-6):** action-type filter dropdown — derived dynamically from loaded entries — narrows the list to a single action type (promote / eval / rollback / approve / register / …).
 - **Context-aware autocomplete on all ref inputs (v0.12.7).** Every text input that accepts a database reference — lineage query ref, diff run A/B, holds registry name, policy resource ref — shows a live-filtered dropdown populated from data already on the page. Focus the field to browse the top eight items; type to filter. The CLI has shell-level completion (Tab) but no live database-backed suggestions.
 - **Staleness indicator on Home tab resume cards (v0.12.9, DU-7).** Resume cards older than 24 hours show an amber border and a "Last updated X — may be stale" tooltip. Useful for detecting runs that started but never completed.
-- **Open capsule folder from Capture tab (v0.12.9, DU-8).** The Capture tab's "Recent capsules" panel lists the 5 most recent runs; when `capsule_path` is present, an **Open folder** link opens the local directory in the system file manager via the `file://` protocol.
+- **Copy a capsule path from the Capture tab.** The "Recent capsules" panel lists the 5 most recent runs; when `capsule_path` is present, **Copy path** puts that directory's path on the clipboard. The path is on the server's machine, and the dashboard does not open it (a page cannot open a `file://` link).
 
 ---
 
@@ -1761,7 +1761,7 @@ report is shown as not available, never as `0`. The count from the metrics endpo
 
 - **Theme toggle** in the header — light / dark / system. Persisted in `localStorage`. An inline `<script>` runs before hydration to prevent flash.
 - **Link sign-in.** Click the link `nova serve` prints; the SPA strips its single-use ticket from the visible URL and exchanges it for a session cookie. No token is stored in the browser.
-- **Auto-bounce on 401.** Any in-flight request that returns 401 (e.g. server restart, token rotation) clears the cached token and shows the connect screen again.
+- **Auto-bounce on 401.** When a request returns 401, the dashboard asks `GET /api/version` with the same credential. Only if that is refused too (e.g. server restart, token rotation), or the server has no such route, does it clear the stored connection and show the connect screen. Otherwise the one request fails with HTTP 401 and you stay signed in.
 - **Confirm dialogs for every mutation.** Each shows a one-line description, the action's arguments where editable (e.g. promote target dropdown), the equivalent CLI command, and the audit-log notice.
 - **Toast notifications** for success and failure of mutations — visible bottom-right for ~4.5 seconds; hovering or focusing a toast keeps it on screen, and clicking it dismisses it.
 - **Auto-refresh on the runs tab.** Opt-in 5-second polling; off by default.
@@ -1914,8 +1914,8 @@ colour part, `FIELD_BORDER_COLOR`, next to their invalid state); focus still tur
 accent. Panels, cards, table rules and dividers keep `--color-border` and `--color-border-strong`,
 which stay below 3:1: they are decoration, which SC 1.4.11 does not cover. Checkboxes and radio
 buttons keep the browser's own rendering. One text field is a deliberate exception: the command
-palette's search box (**Ctrl/⌘ K**) has no outline of its own. It fills the top of the modal
-palette, which identifies it together with its placeholder and focus, and the rule under it
+palette's search box (**Ctrl/⌘ K**) has no resting edge of its own. It fills the top of the modal
+palette, which identifies it together with its placeholder and focus outline, and the rule under it
 (`--color-border`, about 1.2:1) is a divider between the box and the result list, not the
 field's edge. Warnings use `--color-status-warning` everywhere; the
 Cost tab's *unpriced calls* notice used an undeclared `--color-warning` with a hard-coded
@@ -2214,7 +2214,7 @@ button (it refreshes every 15 s):
 | `live` · `last updated less than a minute ago` | The last refresh succeeded within the refresh window. |
 | `paused — showing data from HH:MM` | Auto-refresh is paused; the table is as of that time. |
 | `update failed — showing data from HH:MM` | The last refresh failed or got no answer within 30 s. The table keeps the last good rows, a notice above it gives the error and a **Retry now** button (which starts a fresh request), and refreshes continue with backoff. |
-| `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 instead ends the session and returns to the connect screen. |
+| `access refused — nothing shown` | The server refused the refresh with HTTP 403 (the token's scope no longer covers this panel, for example after it was changed or replaced). Unlike every other failure, the rows held so far are **cleared**, not kept: the table is replaced by the refusal and the server's reason. Refreshes continue with backoff, and the rows come back on the next success. A 401 that the credential check confirms (see *Auto-bounce on 401*) ends the session and returns to the connect screen. |
 | `not updated since HH:MM` | No refresh has succeeded for more than two intervals plus 5 s (for example right after the tab returns from the background); `refreshing…` while the catch-up refresh runs. |
 
 As for the Runs list, only `live` uses the green dot, and only the state word
@@ -2236,7 +2236,7 @@ read …*:
 | Paged loads (`usePaginatedQuery`) | Shared list hook | Clears every page held, not only the refused one; no further page is offered | The next successful first page |
 | Runs list and its live stream | Runs | Clears the list on a refused reload, **Load more** page or stream handshake; the refusal replaces it | The stream's next open reloads the list; any successful load (**Retry**) |
 
-Everything else is unchanged: a 401 answer to a request ends the session and returns to the connect
+Everything else is unchanged: a confirmed 401 (see *Auto-bounce on 401*) ends the session and returns to the connect
 screen, and network errors, timeouts and 5xx answers keep the last good data,
 labelled as not current. Panels that load their data with their own code rather
 than these shared paths (for example Home and the Infrastructure cards) do not

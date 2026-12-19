@@ -3,6 +3,7 @@ import { clsx } from 'clsx';
 import { api } from '../../../lib/api';
 import type { RunSummary } from '../../../lib/api';
 import { adapterFrameworkLabel } from '../../../lib/capabilities';
+import CopyButton from '../../ui/CopyButton';
 
 function CmdRow({ cmd, desc }: { cmd: string; desc: string }) {
   return (
@@ -195,17 +196,7 @@ COPY . .`}</pre>
               <li key={run.run_id} className="flex items-center justify-between gap-3 text-xs font-mono text-[var(--color-text-muted)]">
                 <span className="truncate">{run.run_id}</span>
                 {run.capsule_path && (
-                  <a
-                    href={`file://${run.capsule_path}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[10px] text-[var(--color-accent)] hover:underline shrink-0"
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" className="w-3 h-3">
-                      <path d="M2 4a2 2 0 012-2h4l2 2h4a2 2 0 012 2v6a2 2 0 01-2 2H4a2 2 0 01-2-2V4z"/>
-                    </svg>
-                    Open folder
-                  </a>
+                  <CopyButton text={run.capsule_path} label="Copy path" className="shrink-0 font-sans" />
                 )}
               </li>
             ))}

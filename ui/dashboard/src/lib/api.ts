@@ -459,6 +459,46 @@ function bodyMessage(body: unknown, fallback: string): string {
   return fallback;
 }
 
+/** The route asked whether a credential is still good: authenticated, and cheap. */
+const SESSION_PROBE_PATH = '/api/version';
+/** Probes in flight, one per connection: failures that arrive together share it. */
+const sessionProbes = new Map<string, Promise<boolean>>();
+
+async function credentialRefused(token: string, base: string): Promise<boolean> {
+  try {
+    const res = await withDeadline((signal) =>
+      fetch(`${base}${SESSION_PROBE_PATH}`, withBearer(token, { signal })));
+    // 404: a server without the probe route cannot be asked, so the first 401 stands.
+    return res.status === 401 || res.status === 404;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * A request answered 401. One route's 401 does not end the session: the stored
+ * connection is cleared, and the app told, only when the probe is refused as well.
+ */
+async function refused401(token: string, base: string): Promise<ServeApiError> {
+  const key = `${base} ${token}`;
+  let probe = sessionProbes.get(key);
+  if (!probe) {
+    probe = credentialRefused(token, base).then((refused) => {
+      const now = getCfg();
+      // The connection may have been replaced while the probe was out.
+      if (refused && now.token === token && now.base === base) {
+        clearConnection();
+        emitAuthChange();
+      }
+      return refused;
+    }).finally(() => sessionProbes.delete(key));
+    sessionProbes.set(key, probe);
+  }
+  return new ServeApiError(401, (await probe)
+    ? 'session expired — reconnect with the current token from the terminal'
+    : 'the server refused this request (HTTP 401); you are still signed in');
+}
+
 async function request<T>(
   path: string,
   query: Record<string, unknown> = {},
@@ -479,12 +519,7 @@ async function request<T>(
     `${base}${path}${queryString(params, path.includes('?') ? '&' : '?')}`,
     withBearer(token, { signal }),
   );
-  if (res.status === 401) {
-    // Stale or invalid token — wipe localStorage and notify the app to drop back to the connect screen.
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect with the current token from the terminal');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -506,11 +541,7 @@ async function postJson<T>(path: string, body: unknown, signal?: AbortSignal): P
     body: JSON.stringify(body),
     signal,
   }));
-  if (res.status === 401) {
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -587,11 +618,7 @@ async function postCartExport(body: unknown): Promise<CartExportOk | CartExportF
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   }));
-  if (res.status === 401) {
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   let payload: Record<string, unknown> = {};
   try { payload = (await res.json()) as Record<string, unknown>; } catch { /* empty body */ }
   if (res.ok) return payload as unknown as CartExportOk;
@@ -613,11 +640,7 @@ async function deleteRequest<T>(path: string, query: Record<string, string> = {}
   if (!token) throw new ServeApiError(401, 'no token configured — connect first');
   const params = new URLSearchParams(query);
   const res = await fetch(`${base}${path}${queryString(params)}`, withBearer(token, { method: 'DELETE' }));
-  if (res.status === 401) {
-    clearConnection();
-    emitAuthChange();
-    throw new ServeApiError(401, 'session expired — reconnect');
-  }
+  if (res.status === 401) throw await refused401(token, base);
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -1153,8 +1176,7 @@ export async function probeRunStreamRefusal(
   try {
     const res = await fetch(`${base}/api/runs/stream`, withBearer(token, { signal: abort.signal }));
     if (res.status === 401) {
-      clearConnection();
-      emitAuthChange();
+      await refused401(token, base);
       return null;
     }
     if (res.status !== 403) return null;
@@ -1802,11 +1824,7 @@ export const api = {
     if (!token) throw new ServeApiError(401, 'no token configured — connect first');
     const prefix = kind === 'dashboard' ? '/api/dashboards' : '/api/dashboard-widgets';
     const res = await fetch(`${base}${prefix}/${encodeURIComponent(id)}/export`, withBearer(token));
-    if (res.status === 401) {
-      clearConnection();
-      emitAuthChange();
-      throw new ServeApiError(401, 'session expired — reconnect');
-    }
+    if (res.status === 401) throw await refused401(token, base);
     if (!res.ok) {
       let message = `${res.status} ${res.statusText}`;
       try {
@@ -2790,8 +2808,8 @@ export const api = {
         if (v !== undefined && v !== '') sp.set(k, v);
       }
       const res = await fetch(`${base}/api/reports/${type}?${sp.toString()}`, withBearer(token));
+      if (res.status === 401) throw await refused401(token, base);
       if (!res.ok) {
-        if (res.status === 401) { clearConnection(); emitAuthChange(); }
         throw new ServeApiError(res.status, `report ${type} failed: ${res.status}`);
       }
       if (format === 'csv') return res.blob();
@@ -2834,8 +2852,8 @@ export const api = {
         `${base}/api/reports/${encodeURIComponent(type)}/export?${sp.toString()}`,
         withBearer(token),
       );
+      if (res.status === 401) throw await refused401(token, base);
       if (!res.ok) {
-        if (res.status === 401) { clearConnection(); emitAuthChange(); }
         let detail = `report export failed: ${res.status}`;
         try {
           const body = (await res.json()) as { detail?: string };
