@@ -21,6 +21,8 @@ const BACKGROUND = [248, 250, 252]; // the graph container, #f8fafc
 
 interface Drawing {
   coloured: number;
+  /** Share of the graph area that is not background: a few nodes leave it mostly empty. */
+  filled: number;
   dark: number;
   /** Centre of the largest saturated blob (a node), in the element's CSS pixels. */
   node: { x: number; y: number } | null;
@@ -85,6 +87,7 @@ async function drawing(page: Page): Promise<Drawing> {
       }
       return {
         coloured,
+        filled: coloured / (W * H),
         dark,
         node: best && best.size > 20 ? { x: (best.x * width) / W, y: (best.y * height) / H } : null,
       };
@@ -151,6 +154,8 @@ test.describe('topology viewer in a real browser', () => {
     await page.waitForTimeout(1000); // the fit animation and the force layout settling
     const cluster = await drawing(page);
     expect(cluster.coloured, 'pixels drawn in the cluster view').toBeGreaterThan(200);
+    // Three runs make one small cluster: a node that covers the graph is a sizing fault.
+    expect(cluster.filled, 'share of the cluster view covered').toBeLessThan(0.25);
     // Labels are dark text; hovering a node forces its label whatever its size.
     const box = (await page.getByLabel('Agent topology graph').boundingBox())!;
     await page.mouse.move(box.x + cluster.node!.x, box.y + cluster.node!.y);
@@ -166,6 +171,7 @@ test.describe('topology viewer in a real browser', () => {
     await page.waitForTimeout(1000);
     const calls = await drawing(page);
     expect(calls.coloured, 'pixels drawn in the call-graph view').toBeGreaterThan(200);
+    expect(calls.filled, 'share of the call-graph view covered').toBeLessThan(0.25);
     expect(calls.node).not.toBeNull();
     expect(errors).toEqual([]);
   });
