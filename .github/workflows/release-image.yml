@@ -64,10 +64,10 @@ jobs:
     # (MSKazemi/novafabric-private) must never publish images.
     if: github.repository == 'MSKazemi/novafabric'
     # A release run (a v* tag ref) runs in the `release` environment, whose
-    # protection rules (tag-only deployment policy, required reviewer, the
-    # DOCKERHUB_TOKEN secret) are maintainer settings listed in
-    # docs/release-process.md. A scan-only run (any other ref) uses no
-    # environment: it reaches no production registry and needs no approval.
+    # protection rules (tag-only deployment policy, the DOCKERHUB_TOKEN secret)
+    # are maintainer settings listed in docs/release-process.md. It has no
+    # required reviewer: creating the v* tag is the release gate. A scan-only
+    # run (any other ref) uses no environment and reaches no production registry.
     environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'release' || '' }}
     permissions:
       contents: read
