@@ -197,6 +197,7 @@ def test_custom_policy_receives_environment_in_input(opa_sandbox_stub: object) -
     assert run.call_args.args[0][-1] == "data.novafabric.examples.production_export.allow"
 
 
+@pytest.mark.real_opa
 @pytest.mark.skipif(_OPA_MISSING, reason="opa binary not on PATH")
 def test_example_policy_rego_suite_passes() -> None:
     result = subprocess.run(
@@ -208,6 +209,7 @@ def test_example_policy_rego_suite_passes() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+@pytest.mark.real_opa
 @pytest.mark.skipif(_OPA_MISSING, reason="opa binary not on PATH")
 @pytest.mark.parametrize(
     ("env", "unsafe_skips", "expected"),

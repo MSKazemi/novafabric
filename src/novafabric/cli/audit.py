@@ -459,41 +459,15 @@ def audit_bundle(
     engine = _load_engine(data_dir, profile, require_seal=require_seal)
     report = engine.scan()
 
-    # Collect capsule directories contributing evidence
-    capsules_root = engine.capsules_dir
-    contributing_ids: set[str] = set()
-    for cov in report.coverages:
-        contributing_ids.update(cov.capsule_ids)
-        # Not scored, but still handed to the auditor; the report says which they are.
-        contributing_ids.update(cov.integrity_not_established_capsule_ids)
-
-    # Read every evidence file before the archive is opened: a capsule holding a
-    # symlink refuses the whole bundle and nothing is written. rglob + zf.write
-    # used to follow a planted link and archive its target (ADR-0011 Am. 2).
-    from novafabric._capsule_fs import CapsuleEntryError, list_capsule, read_capsule_file
-    from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
-        all_seals_valid_or_refuse,
-        files_outside_seal,
-        note_seal_limits,
+    from novafabric._capsule_fs import CapsuleEntryError  # noqa: PLC0415
+    from novafabric.compliance.audit.bundle import (  # noqa: PLC0415
+        collect_evidence,
+        contributing_capsules,
     )
 
-    # The report reads every capsule, so one edited sealed file refuses the bundle.
-    if capsules_root.is_dir():
-        all_seals_valid_or_refuse(sorted(d for d in capsules_root.iterdir() if d.is_dir()))
-
-    evidence: list[tuple[str, bytes]] = []
+    contributing_ids = contributing_capsules(report)
     try:
-        if capsules_root.is_dir():
-            for capsule_dir in sorted(capsules_root.iterdir()):
-                if capsule_dir.name not in contributing_ids or not capsule_dir.is_dir():
-                    continue
-                outside = files_outside_seal(capsule_dir)
-                note_seal_limits(capsule_dir, outside, run=capsule_dir.name)
-                listing = list_capsule(capsule_dir, operation="an audit bundle")
-                left_out = {f.path for f in outside}
-                for rel in (r for r in listing.files if r not in left_out):
-                    data = read_capsule_file(listing.root, rel, operation="an audit bundle")
-                    evidence.append((f"capsules/{capsule_dir.name}/{rel}", data))
+        evidence = collect_evidence(engine.capsules_dir, report)
     except CapsuleEntryError as exc:
         console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1) from exc

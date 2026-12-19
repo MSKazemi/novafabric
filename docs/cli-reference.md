@@ -10806,6 +10806,11 @@ custom policy that requires `unsafe_skips == 0` refuses the export even with the
 (`nova export-evidence` exits 1); the production-only rule below does that. Releases up to
 v0.110.0 reported `0` to the policy for a waived export.
 
+For such an uncovered proof `input.resource.redaction_proof_present` is `false`, with or without
+the flag, and `input.resource.redaction_proof_uncovered` is `true`. The built-in policy still
+accepts it under `--allow-unsafe-skips`; a custom policy that requires a proof to be present
+refuses it.
+
 ```rego
 allow if {
     input.resource.deployment_environment == "production"

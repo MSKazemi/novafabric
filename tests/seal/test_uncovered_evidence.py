@@ -252,6 +252,7 @@ def test_no_proof_reader_counts_an_uncovered_proof(tmp_path: Path, how: str) -> 
     assert f"{PROOF}: not covered by the capsule's seal" in unreadable
 
 
+@pytest.mark.real_opa  # where opa is installed, the built-in policy decides
 def test_evidence_export_refuses_an_uncovered_proof_unless_waived(tmp_path: Path) -> None:
     """``unnamed`` is the case whose seal still verifies, so only this gate stops it."""
     capsule = _capsule(tmp_path, "unnamed")
@@ -478,6 +479,55 @@ def test_a_waived_export_still_counts_as_a_skip_for_the_policy(tmp_path: Path) -
             allow_unsafe_skips=True,
         ).build()
     assert (seen[0].unsafe_skips, seen[0].unsafe_skips_waived) == (1, True)
+    # A waiver lets the capsule out; it does not make the proof count.
+    assert (seen[0].redaction_proof_present, seen[0].redaction_proof_uncovered) == (False, True)
+
+
+@pytest.mark.parametrize(("how", "present"), [("covered", True), ("unnamed", False)])
+def test_a_set_export_has_a_proof_only_when_every_capsule_has_one(
+    tmp_path: Path, how: str, present: bool
+) -> None:
+    from unittest.mock import patch
+
+    from novafabric.evidence.bundle import CapsuleSetBundleBuilder
+    from novafabric.evidence.signing import LocalSigner
+    from novafabric.policy._models import PolicyDecision
+
+    seen: list[Any] = []
+
+    class Engine:
+        def evaluate(self, input_: Any) -> PolicyDecision:
+            seen.append(input_.resource)
+            return PolicyDecision(allow=True, reason="ok", decision_id="d")
+
+    (tmp_path / "second").mkdir()
+    capsules = [_other(tmp_path, "covered"), _capsule(tmp_path / "second", how)]
+    with patch("novafabric.evidence.bundle.get_policy_engine", return_value=Engine()):
+        CapsuleSetBundleBuilder(
+            capsules, LocalSigner(_key(tmp_path)), tmp_path / "s.zip", allow_unsafe_skips=True
+        ).build()
+    assert (seen[0].redaction_proof_present, seen[0].redaction_proof_uncovered) == (
+        present,
+        not present,
+    )
+
+
+def test_the_xray_of_a_covered_proof_reports_no_failure(tmp_path: Path) -> None:
+    capsule = _capsule(tmp_path, "covered")
+    result = runner.invoke(app, ["redaction-xray", "--capsule", str(capsule), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["masking_failures"] == []
+
+
+@pytest.mark.parametrize("how", NOT_COVERED)
+def test_the_xray_does_not_read_an_uncovered_proof(tmp_path: Path, how: str) -> None:
+    capsule = _capsule(tmp_path, how)
+    result = runner.invoke(app, ["redaction-xray", "--capsule", str(capsule), "--json"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert [f["reason"] for f in report["masking_failures"]] == ["proof_not_covered_by_seal"]
+    # Only the proof itself, as unknown: what the dashboard shows for the same capsule.
+    assert report["fields"] == [{"path": PROOF, "state": "unknown"}]
 
 
 def test_a_waived_export_blob_records_the_skip(tmp_path: Path) -> None:
