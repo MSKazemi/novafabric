@@ -139,7 +139,10 @@ default.** The same holds for a change made by the CLI or directly in the store 
 example an organisation-level membership, which has no REST route). Set the interval
 with `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0; a larger value than 30 is
 lowered to 30, and a value that is not a positive number means 15), the same variable
-`nova serve` uses.
+`nova serve` uses. The re-check reads the registry database, so it runs off the event loop
+that serves other requests, and it has a time limit of 5 seconds: a re-check that does not
+answer in time is treated as a failed one, and the stream ends (the server logs "re-check
+timed out").
 
 ## 4. Tenancy and isolation
 
