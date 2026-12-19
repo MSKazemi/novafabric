@@ -7,6 +7,8 @@ file as it was opened.
 
 from __future__ import annotations
 
+import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -129,3 +131,46 @@ def test_a_writer_that_connects_during_an_in_place_read_keeps_its_locks(idle: Pa
         assert Path(f"{idle}-wal").exists()
     finally:
         writer.close()
+
+
+def _rewrite(db: Path, offset: int, data: bytes) -> None:
+    """Write *data* at *offset* in place, then put the access and modification times back."""
+    before = db.stat()
+    with open(db, "r+b") as handle:
+        handle.seek(offset)
+        handle.write(data)
+    os.utime(db, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = db.stat()
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        before.st_size,
+        before.st_mtime_ns,
+    )
+
+
+def test_a_page_rewritten_with_the_same_size_and_mtime_is_read_again(idle: Path) -> None:
+    offset = idle.read_bytes().index(b'"note":"xxx') + len('"note":"')
+    reader = _sqlite_snapshot.NoWriteReader(idle)
+    notes: list[str] = []
+
+    def query(connection: sqlite3.Connection) -> None:
+        rows = connection.execute("SELECT entry_json FROM leaves ORDER BY leaf_index")
+        notes.append("".join(entry for (entry,) in rows))
+        if len(notes) == 1:  # SQLite now holds the old page in its cache
+            _rewrite(idle, offset, b"y")
+
+    reader.read(query)
+    reader.close()
+
+    assert len(notes) == 2, "the rewrite was not noticed"
+    assert notes[0] != notes[1], "the second read was answered from the old pages"
+
+
+def test_the_change_counter_is_part_of_what_is_compared(idle: Path) -> None:
+    before = _sqlite_snapshot._idle_state(idle)
+    assert before is not None
+    _rewrite(idle, 24, b"\xff\xff\xff\xff")
+    after = _sqlite_snapshot._idle_state(idle)
+
+    assert after is not None
+    assert after.counter == b"\xff\xff\xff\xff" != before.counter
