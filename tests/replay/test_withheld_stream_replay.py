@@ -18,6 +18,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric.capture import _content_projection
 from novafabric.capture._content_policy import resolve_run_content_policy
 from novafabric.capture._content_projection import CONTENT_EXT, apply_content_policy
 from novafabric.capture.content_digest import load_or_create_digest_key
@@ -59,6 +60,85 @@ def _minimized_capsule(
     stream.write_text("".join(json.dumps(r) + "\n" for r in minimized))
     assert "".join(TEXT) not in stream.read_text()
     return capsule
+
+
+HELPER = "io.novafabric.sdk_helper"
+HELPER_AGENT = """
+import os
+import anthropic
+
+client = anthropic.Anthropic(
+    api_key="sk-ant-test-not-a-key", max_retries=0,
+    base_url=os.environ["AGENT_URL"].removesuffix("/v1"),
+)
+with client.messages.stream(
+    model="m", max_tokens=8, messages=[{"role": "user", "content": "q"}]
+) as stream:
+    for event in stream:
+        pass
+"""
+
+
+@pytest.mark.parametrize("marker", ["stored", "only-named-as-withheld"])
+def test_permissive_replay_of_a_withheld_messages_stream_call_sends_nothing(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path,
+    marker: str,
+) -> None:
+    """``only-named-as-withheld`` is a capsule minimized without the helper marker:
+    its content block still names the extension it dropped."""
+    pytest.importorskip("anthropic")
+    from replay.fidelity.test_fidelity_stream_chunks import _messages_events
+
+    env["agent"].write_text(HELPER_AGENT)
+    server.events = _messages_events("none")
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(env["runs"]), sys.executable, str(env["agent"])]
+    )
+    assert result.exit_code == 0, result.output
+    (capsule,) = [p for p in env["runs"].iterdir() if (p / "capsule.yaml").exists()]
+    stream = capsule / "model-calls.jsonl"
+    records = [json.loads(line) for line in stream.read_text().splitlines() if line.strip()]
+    assert [r["extensions"][HELPER] for r in records] == ["messages.stream"]
+    key_dir = tmp_path / "keyhome"
+    load_or_create_digest_key(key_dir)
+    policy = resolve_run_content_policy(preview=True, level="standard", key_dir=key_dir)
+    minimized = [apply_content_policy(r, policy)[0] for r in records]
+    if marker == "only-named-as-withheld":
+        for record in minimized:
+            record["extensions"].pop(HELPER, None)
+            block = record["extensions"][CONTENT_EXT]
+            block["withheld"] = sorted({*block["withheld"], f"extensions.{HELPER}"})
+    stream.write_text("".join(json.dumps(r) + "\n" for r in minimized))
+
+    dry = runner.invoke(
+        app,
+        ["replay", str(capsule), "-o", str(tmp_path / "dry"), "--dry-run", "--permissive"],
+    )
+    replay = runner.invoke(
+        app, ["replay", str(capsule), "-o", str(env["replays"]), "--permissive"]
+    )
+
+    assert server.hits == 1, f"the replay sent a request: {replay.output}"
+    assert _result(env)["replay_contract"]["model_calls_live"] == 0
+    assert "[intercepted, not served (no network)] model call (anthropic, " in dry.output
+
+
+@pytest.mark.parametrize("projection", ["works", "fails"])
+def test_a_minimized_record_keeps_the_stream_helper_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, projection: str
+) -> None:
+    if projection == "fails":
+        def broken(*args: Any) -> Any:
+            raise RuntimeError("no")
+
+        monkeypatch.setattr(_content_projection, "_minimized", broken)
+    load_or_create_digest_key(tmp_path)
+    policy = resolve_run_content_policy(preview=True, level="standard", key_dir=tmp_path)
+    record = _sdk_record("anthropic.messages")
+    record["extensions"][HELPER] = "messages.stream"
+    minimized = apply_content_policy(record, policy)[0]
+    assert minimized["extensions"][HELPER] == "messages.stream"
+    assert minimized["extensions"][CONTENT_EXT]["content_stored"] is False
 
 
 def _result(env: dict[str, Path]) -> dict[str, Any]:

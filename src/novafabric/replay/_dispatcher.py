@@ -61,9 +61,7 @@ from novafabric.capture.hooks._reply_blocks import (
     served_reply_blocks,
 )
 from novafabric.capture.hooks._sdk_streams import (
-    ANTHROPIC_STREAM_HELPER,
     RESPONSE_STATUS_EXT,
-    SDK_HELPER_EXT,
     STREAM_ERROR_EVENT_EXT,
     is_raw_response_call,
 )
@@ -186,7 +184,12 @@ from novafabric.replay._request_compare import (
     differs_only_in_time,
     rewritten_at_capture,
 )
-from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
+from novafabric.replay._servability import (
+    UNKNOWN_SYSTEM,
+    is_metadata_call,
+    made_by_stream_helper,
+    not_servable_by_system,
+)
 from novafabric.replay._stream_bytes import StreamPlan, body_outcome, stream_state
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
 from novafabric.replay._unrecorded_model_call import (
@@ -1210,11 +1213,7 @@ class MockModelDispatcher:
         #: streamed calls; serving one from the queue would hand it another
         #: call's record, so those calls stay refused (pre-0304 behaviour).
         self._legacy_capture = not records_async_and_streamed_calls(model_calls)
-        self._stream_helper_recorded = any(
-            isinstance(r, dict) and isinstance(ext := r.get("extensions"), dict)
-            and ext.get(SDK_HELPER_EXT) == ANTHROPIC_STREAM_HELPER
-            for r in model_calls
-        )
+        self._stream_helper_recorded = any(made_by_stream_helper(r) for r in model_calls)
         self._index: dict[str, int] = dict.fromkeys(self._queues, 0)
         self._global_index = 0
         #: Global recorded position of each queue record (queue -> [position]).

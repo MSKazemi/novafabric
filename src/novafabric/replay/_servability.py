@@ -332,12 +332,19 @@ def covered_not_servable_records(
     return out
 
 
-def _made_by_stream_helper(record: Any) -> bool:
+def made_by_stream_helper(record: Any) -> bool:
+    """The record says ``messages.stream()`` made the call.
+
+    A record whose content was withheld may instead only name the marker among
+    the fields it dropped; ``messages.stream`` is the one value ever written."""
     extensions = record.get("extensions") if isinstance(record, Mapping) else None
-    return (
-        isinstance(extensions, Mapping)
-        and extensions.get(SDK_HELPER_EXT) == ANTHROPIC_STREAM_HELPER
-    )
+    if not isinstance(extensions, Mapping):
+        return False
+    if extensions.get(SDK_HELPER_EXT) == ANTHROPIC_STREAM_HELPER:
+        return True
+    block = extensions.get(CONTENT_EXT)
+    withheld = block.get("withheld") if isinstance(block, Mapping) else None
+    return isinstance(withheld, list) and f"extensions.{SDK_HELPER_EXT}" in withheld
 
 
 def is_intercepted_unserved(record: Any, records: Sequence[Any]) -> bool:
@@ -371,7 +378,7 @@ def is_intercepted_unserved(record: Any, records: Sequence[Any]) -> bool:
     return not (
         surface == ANTHROPIC_MESSAGES_SURFACE
         and _content_withheld(record)
-        and not any(_made_by_stream_helper(r) for r in records)
+        and not any(made_by_stream_helper(r) for r in records)
     )
 
 
