@@ -499,6 +499,7 @@ function redaction(r: CapsuleVerifyResult): Check {
       ? open('The seal has no per-file digests, so nothing shows this is the proof written at capture.')
       : gap(COVERAGE_NOT_REPORTED);
   }
+  if (r.unsealed_refs?.includes(PROOF_FILE)) return open('The seal does not cover this proof: it was added after sealing.');
   if (r.not_covered_by_seal.includes(PROOF_FILE)) return gap('The seal does not cover this proof: it was added after sealing.');
   if (!r.signature_ok) return open('The signature did not verify, so the signed digest is not established.');
   if (p.unsafe_skips) return open(`${p.unsafe_skips} finding(s) were marked to be left unredacted.`);
@@ -520,6 +521,7 @@ function recordedInputs(r: CapsuleVerifyResult): Check {
   if (changed(r, isInput)) {
     return { ...base, status: 'failed', reason: 'A recorded input was modified or removed after sealing.' };
   }
+  if (r.unsealed_refs?.some(isInput)) return open('A recorded input was added after sealing: the seal does not cover it.');
   if (added.length > 0) {
     return { ...open(`${added.length} input file(s) are not covered by the seal.`), coverageGap: true };
   }

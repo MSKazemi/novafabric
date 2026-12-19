@@ -87,6 +87,16 @@ describe('redaction, recorded inputs and completeness rows', () => {
     expect(run({ recorded_inputs: undefined }).row('recorded-inputs').status).toBe('not_established');
   });
 
+  // Named by the signed manifest, so the server lists it as unsealed, not as uncovered.
+  it.each([
+    ['redaction', 'redaction-proof.json'],
+    ['recorded-inputs', 'assets.jsonl'],
+  ])('the %s row is not a pass for %s added after sealing', (id, name) => {
+    const { row } = run({ valid: false, capsule_binding_ok: false, unsealed_refs: [name] });
+    expect(row(id).status).toBe('not_established');
+    expect(row(id).reason).toContain('added after sealing');
+  });
+
   it('never passes completeness for an incomplete capture', () => {
     const { row, verdict } = run({ capture_incomplete: 'capture stopped before its last write' });
     expect(row('capture-completeness').status).toBe('not_established');

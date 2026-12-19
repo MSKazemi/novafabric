@@ -21,12 +21,11 @@ from typer.testing import CliRunner
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from tests.seal.test_uncovered_evidence import _captured, _seal  # noqa: E402
 
 from novafabric.capture.orchestrator import CaptureOrchestrator  # noqa: E402
 from novafabric.cli.main import app as cli_app  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
-
-from tests.seal.test_uncovered_evidence import _captured, _seal  # noqa: E402
 
 TOKEN = "test-token-1234567890abcdef"
 HEADERS = {"host": "127.0.0.1:4321", "Authorization": f"Bearer {TOKEN}"}
@@ -96,7 +95,8 @@ def test_a_proof_added_after_sealing_is_never_a_covered_one(
     body = _verify(capsule, tmp_path)
 
     assert body["valid"] is False
-    assert proof.name in body["not_covered_by_seal"], body
+    # Not in not_covered_by_seal: a reader of that list alone would call it covered.
+    assert proof.name in body["unsealed_refs"], body
 
 
 def test_a_removed_proof_is_reported_absent_and_fails(capsule: Path, tmp_path: Path) -> None:
