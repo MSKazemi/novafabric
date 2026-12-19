@@ -4016,6 +4016,10 @@ address capsule`, exit 2). A record longer than 16 Mi characters is refused the 
 (exit 1) after reading at most that much of it, so a log that is one endless line cannot
 exhaust memory.
 
+A sealed capsule takes no comments (works today): `comment add` exits `2` and writes
+nothing, because `nova verify --strict` fails on a file the seal does not cover. `list` and
+`thread` still read the comments it holds.
+
 Scope: single capsule.
 
 ```bash
