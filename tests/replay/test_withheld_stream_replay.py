@@ -1,0 +1,112 @@
+"""Mocked replay of a capsule whose streamed reply was withheld never reads faithful.
+
+A run's content policy (internal, experimental; no entry point selects it yet)
+stores a streamed call without its reply, its chunk cuts or its ``nova.streaming``
+block. The capsule here is captured with ``nova capture`` and its model-call
+records are then passed through that policy, as a minimized run would have
+written them. Replay has nothing to serve or to compare the stream against.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from novafabric.capture._content_policy import resolve_run_content_policy
+from novafabric.capture._content_projection import CONTENT_EXT, apply_content_policy
+from novafabric.capture.content_digest import load_or_create_digest_key
+from novafabric.cli.main import app
+from replay import test_stream_fragments_replay as _streams
+from replay.test_stream_fragments_replay import EXT, TEXT, _chat_events, _Server
+
+#: The streamed-replay tests' fake model server and capture environment.
+server = _streams.server
+env = _streams.env
+
+pytest.importorskip("openai")
+
+runner = CliRunner()
+ARGUMENTS = ['{"city":"Paris",', '"days":2}']
+
+
+def _minimized_capsule(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path
+) -> Path:
+    monkeypatch.setenv("AGENT_KIND", "chat")
+    server.events = _chat_events(ARGUMENTS)
+    result = runner.invoke(
+        app, ["capture", "--output-dir", str(env["runs"]), sys.executable, str(env["agent"])]
+    )
+    assert result.exit_code == 0, result.output
+    (capsule,) = [p for p in env["runs"].iterdir() if (p / "capsule.yaml").exists()]
+    key_dir = tmp_path / "keyhome"
+    load_or_create_digest_key(key_dir)
+    policy = resolve_run_content_policy(preview=True, level="standard", key_dir=key_dir)
+    stream = capsule / "model-calls.jsonl"
+    records = [json.loads(line) for line in stream.read_text().splitlines() if line.strip()]
+    assert any(EXT in r.get("extensions", {}) for r in records), "the capture kept the cuts"
+    minimized = [apply_content_policy(r, policy)[0] for r in records]
+    for record in minimized:
+        assert record["extensions"][CONTENT_EXT]["content_stored"] is False
+        assert EXT not in record["extensions"] and "nova.streaming" not in record
+    stream.write_text("".join(json.dumps(r) + "\n" for r in minimized))
+    assert "".join(TEXT) not in stream.read_text()
+    return capsule
+
+
+def _result(env: dict[str, Path]) -> dict[str, Any]:
+    (replay_dir,) = list(env["replays"].iterdir())
+    result: dict[str, Any] = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
+    return result
+
+
+def test_strict_replay_refuses_a_withheld_streamed_call(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path
+) -> None:
+    capsule = _minimized_capsule(env, monkeypatch, server, tmp_path)
+    result = runner.invoke(
+        app, ["replay", str(capsule), "-o", str(env["replays"]), "--require-faithful"]
+    )
+    assert result.exit_code != 0, result.output
+    doc = _result(env)
+    assert doc["status"] == "aborted"
+    assert doc["error"]["type"] == "ModelSurfaceNotServable"
+    assert doc["model_calls_not_servable"] == 1
+    assert (doc.get("fidelity") or {}).get("verdict") != "faithful"
+    assert server.hits == 1, "only the capture reached the server"
+
+
+def test_permissive_replay_of_a_withheld_streamed_call_is_not_faithful(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path
+) -> None:
+    """The call is intercepted, nothing is served for it and the verdict says so."""
+    capsule = _minimized_capsule(env, monkeypatch, server, tmp_path)
+    result = runner.invoke(
+        app,
+        [
+            "replay",
+            str(capsule),
+            "-o",
+            str(env["replays"]),
+            "--permissive",
+            "--require-faithful",
+        ],
+    )
+    assert result.exit_code != 0, result.output
+    doc = _result(env)
+    assert doc["model_calls_not_servable"] == 1
+    fidelity = doc["fidelity"]
+    assert fidelity["verdict"] != "faithful", fidelity
+    checks = {c["name"]: c for c in fidelity["checks"]}
+    assert checks["live_calls"]["equal"] is False
+    assert checks["divergence"]["equal"] is False
+    assert "stream_bytes" not in checks, "no stream was served from the capsule"
+    kinds = {d["kind"] for d in doc["replay_contract"]["divergences"]}
+    assert "model_surface_not_servable" in kinds
+    assert server.hits == 1, "the replay served nothing from the live server"

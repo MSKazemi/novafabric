@@ -30,7 +30,11 @@ What a projected record keeps
 
 Everything else is withheld: a field or extension this module does not list is
 never kept, so a content-bearing field added to a hook later is withheld by
-default.
+default. How a streamed reply was delivered (:data:`DELIVERY_FIELDS`,
+:data:`DELIVERY_EXTENSIONS`: where each chunk was cut, chunk count, time to the
+first token) is withheld too, since the cuts are lengths of the content, and is
+left out of ``withheld_digest``: two runs that received the same reply cut
+differently commit to the same values.
 
 *Full* with a usable key (:attr:`ContentRetention.FULL`): the record is stored
 as the hook built it, with the :data:`CONTENT_EXT` block beside it.
@@ -71,6 +75,8 @@ from novafabric.capture._jsonable import json_default
 __all__ = [
     "CHOICE_DOMAIN",
     "CONTENT_EXT",
+    "DELIVERY_EXTENSIONS",
+    "DELIVERY_FIELDS",
     "MAX_LABEL_CHARS",
     "MAX_NAME_CHARS",
     "MAX_SUMMARY_ITEMS",
@@ -156,6 +162,10 @@ _OPTIONAL_STRUCTURAL: Final[frozenset[str]] = frozenset({
     "log_level",
     "log_level_source",
 })
+#: Fields and extensions that describe how a streamed reply was delivered, not what
+#: it said: withheld from a minimized record and left out of its commitment.
+DELIVERY_FIELDS: Final[frozenset[str]] = frozenset({"nova.streaming"})
+DELIVERY_EXTENSIONS: Final[frozenset[str]] = frozenset({"io.novafabric.stream_fragments"})
 #: Extensions that describe the call rather than carry its content.
 STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.record_role",
@@ -354,9 +364,10 @@ def _minimized(
     #: Name -> original value of everything withheld outside messages and choices.
     values: dict[str, Any] = {}
 
-    def withhold(name: str, value: Any) -> None:
+    def withhold(name: str, value: Any, *, committed: bool = True) -> None:
         withheld.append(name)
-        values[name] = value
+        if committed:
+            values[name] = value
 
     for key in _REQUIRED_TEXT:
         value = record.get(key)
@@ -395,7 +406,7 @@ def _minimized(
             }
             withhold("error.message", value)
         elif key != "extensions":
-            withhold(key, value)
+            withhold(key, value, committed=key not in DELIVERY_FIELDS)
     extensions: dict[str, Any] = {}
     raw_extensions = record.get("extensions")
     if isinstance(raw_extensions, dict):
@@ -403,7 +414,7 @@ def _minimized(
             if name in STRUCTURAL_EXTENSIONS and _structural(value):
                 extensions[name] = value
             else:
-                withhold(f"extensions.{name}", value)
+                withhold(f"extensions.{name}", value, committed=name not in DELIVERY_EXTENSIONS)
     elif raw_extensions is not None:
         withhold("extensions", raw_extensions)
     block["withheld"] = _bounded_names(withheld)
