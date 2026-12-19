@@ -89,6 +89,13 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.116.0
+
+- **Exports, reports and signed attestations** no longer speak for files added to a capsule after it was sealed,
+  and transport exports refuse a broken seal.
+- **The Inspect importers** no longer write through a link inside a capsule.
+- Details: the CHANGELOG `[0.116.0]` section and the [release note](docs/releases/v0.116.0.md).
+
 ### 0.115.0
 
 - **Bundle verification** no longer accepts a member it cannot read when a crafted manifest names it
