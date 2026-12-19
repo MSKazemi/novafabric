@@ -32,6 +32,7 @@ interface CostReport {
   } | null;
   by_model: Array<Record<string, unknown>>;
   unpriced_models?: string[];
+  aggregate?: { computable: boolean; reason?: string; remedy?: string };
   note: string;
 }
 
@@ -115,6 +116,12 @@ function ReportPanel({ report }: { report: CostReport }) {
           <p className="text-lg font-mono font-bold text-[var(--color-text)]">{fmtUsd(report.totals?.cost_usd)}</p>
         </div>
       </div>
+
+      {report.aggregate && !report.aggregate.computable && (
+        <p role="status" data-testid="cost-refusal" className="text-xs text-[var(--color-status-pending)]">
+          {report.aggregate.reason}. {report.aggregate.remedy}.
+        </p>
+      )}
 
       {/* An unpriced call contributes $0.00 to the total. That is not a
           measurement that it was free, so the figure must not be shown bare —

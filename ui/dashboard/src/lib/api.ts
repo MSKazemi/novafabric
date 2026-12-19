@@ -954,10 +954,20 @@ export interface RolesListResult {
 
 // ---------- B-1: cursor-based run search ----------
 
+/** With no runs index the server reads a bounded number of capsules; this says what it left out. */
+export interface RunListTruncation {
+  read: number;
+  on_disk: number;
+  reason: string;
+  remedy: string;
+}
+
 export interface RunSearchPage {
   items: RunSummary[];
   next_cursor: string | null;
   total_approx: number;
+  /** Present only when capsules were left unread: the items and `total_approx` are partial. */
+  truncation?: RunListTruncation;
 }
 
 // ---------- B-4: stats with approximate flag ----------

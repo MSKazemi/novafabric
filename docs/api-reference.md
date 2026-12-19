@@ -512,7 +512,7 @@ pinned signer CA applies.
 | `GET` | `/api/health` | health |
 | `GET` | `/api/openapi.json` | openapi |
 | `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope; `topology` and `tv5` need the server token). See [Live streams](#live-streams-tickets-and-token-re-checks). |
-| `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
+| `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
 | `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
 
@@ -523,7 +523,7 @@ pinned signer CA applies.
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
 | `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). |
 | `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. |
-| `GET` | `/api/runs` | list runs |
+| `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. |
@@ -572,6 +572,22 @@ listed run.
 when the disk filled) instead of failing, and then adds `"unparsed_lines": {"<file>": <count>}`
 naming each stream and how many non-blank lines were left out (**works today**, additive and
 optional: absent when every line parsed).
+
+### Reads with no runs index
+
+*(Experimental.)* With an empty runs index, `GET /api/runs`, `GET /api/runs/search`,
+`GET /api/stats` and the capsule fallback of `GET /api/cost/report` read the capsules on disk.
+One request reads at most 2,000 of them.
+
+| Route | Over the limit |
+|---|---|
+| `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
+| `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
+| `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
+
+Rebuild the index (`POST /api/admin/reindex-runs`) to list and count every run.
+`/api/cost/report` does not use the runs index: choose a shorter window or one run, or use the
+ClickHouse store.
 
 ### Long runs: paging and the comparison limits
 

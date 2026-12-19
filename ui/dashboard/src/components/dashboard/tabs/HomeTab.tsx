@@ -263,7 +263,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
   const [error, setError] = useState<string | null>(null);
   const [evidenceCount, setEvidenceCount] = useState<{ total: number; verified: number } | null>(null);
   const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
-  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number; available: boolean; refusal: string | null } | null>(null);
+  const [costSummary, setCostSummary] = useState<{ cost_usd: number | null; calls: number | null; available: boolean; refusal: string | null } | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -314,9 +314,12 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
     if (!token) return;
     fetch(`${base}/api/cost/report?days=7`, withBearer(token))
       .then(r => r.ok ? r.json() : Promise.reject())
-      .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: { computable: boolean; reason?: string } }) => {
+      .then((data: { ok?: boolean; totals?: { cost_usd: number | null } | null; by_model?: Array<{ calls: number }>; aggregate?: { computable: boolean; condition?: string; reason?: string } }) => {
         if (data.ok) {
-          const calls = (data.by_model ?? []).reduce((s, m) => s + (m.calls ?? 0), 0);
+          // Capsules left unread: no calls were counted, which is not zero calls.
+          const calls = data.aggregate?.condition === 'truncated_source'
+            ? null
+            : (data.by_model ?? []).reduce((s, m) => s + (m.calls ?? 0), 0);
           // ADR-0234 D2: an unpriced or unavailable cost is not $0 — keep it null.
           const refused = data.aggregate ? !data.aggregate.computable : false;
           setCostSummary({
@@ -450,7 +453,7 @@ export default function HomeTab({ onNavigate }: { onNavigate: (tab: Tab) => void
             title="Cost & Usage"
             description="LLM token spend, model call counts, and per-run cost breakdown — last 7 days."
             stats={[
-              { value: costSummary.calls, label: 'model calls' },
+              { value: costSummary.calls ?? '—', label: 'model calls' },
               { value: costSummary.cost_usd == null ? '—' : `$${costSummary.cost_usd.toFixed(4)}`, label: costSummary.refusal ? `7d spend — ${costSummary.refusal}` : '7d spend' },
             ]}
             cta="Go to Cost"
