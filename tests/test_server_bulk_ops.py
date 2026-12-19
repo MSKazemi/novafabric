@@ -735,6 +735,7 @@ def test_upload_metadata_store_failure_warns_without_leaking_exception_text(
     from types import SimpleNamespace
     from uuid import uuid4
 
+    from novafabric.server.capsule_store import FilesystemCapsuleStore
     from novafabric.server.routes import capsules
 
     class BrokenStore:
@@ -753,7 +754,8 @@ def test_upload_metadata_store_failure_warns_without_leaking_exception_text(
     auth = SimpleNamespace(tenant_id=str(uuid4()))
 
     response = capsules._index_and_meter(
-        request, run_id, manifest, dest, tmp_path / "runs.db", capsule_dir, auth
+        request, run_id, manifest, dest, tmp_path / "runs.db",
+        FilesystemCapsuleStore(capsule_dir), auth
     )
 
     assert response["run_id"] == run_id
