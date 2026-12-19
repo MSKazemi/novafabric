@@ -247,3 +247,33 @@ def test_the_observer_reads_a_seal_as_every_other_writer_does(
     assert [_in_sealed_capsule(str(p)) for p in paths] == [
         sealed_capsule_containing(p) is not None for p in paths
     ]
+
+
+@pytest.mark.usefixtures("untouched")
+@pytest.mark.parametrize("name", ["state/audit.jsonl", "new/notify.jsonl"])
+def test_the_bypass_notification_file_is_skipped_with_one_warning(
+    name: str,
+    capsule: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from novafabric.promote.bypass_notify import (
+        BypassEvent,
+        FileBypassNotifier,
+        dispatch_bypass_event,
+    )
+
+    monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
+    event = BypassEvent(
+        event_type="bypass_created", capsule_id="c", bypass_uuid="b", valid_until="2027-01-01"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        outcome = dispatch_bypass_event(FileBypassNotifier(capsule / name), event)
+
+    # Nothing was delivered, and the record of the bypass says so.
+    assert outcome == "failed"
+    assert '"outcome":"failed"' in (tmp_path / "audit.jsonl").read_text()
+    warnings = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1 and "sealed capsule" in warnings[0], warnings

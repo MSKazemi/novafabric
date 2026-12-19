@@ -6,3 +6,4 @@ section: Fixed
   the replay event log and the `OPENLINEAGE_FILE` sent during capture warn once and skip.
   Replay does not run when its temporary directory is inside a sealed capsule, and
   `nova lineage emit-openlineage` refuses an `OPENLINEAGE_FILE` there.
+  A `NOVA_BYPASS_NOTIFY_FILE` there is not written; the notification is recorded as failed.
