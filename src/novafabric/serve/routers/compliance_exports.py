@@ -53,6 +53,7 @@ from novafabric.serve.capsule_loader import (
     discover_capsule_dirs,
     load_capsule_manifest,
 )
+from novafabric.serve.safe_errors import client_error_text
 
 # ---------- field + kind specs ----------
 
@@ -677,11 +678,9 @@ def build_compliance_exports_router(
             _audit("error", error=str(exc))
             raise HTTPException(
                 status_code=501,
-                detail=(
-                    f"exporter module for '{kind}' not available: {exc} — "
-                    "install the matching optional extra "
-                    "(pip install 'novafabric[compliance]')"
-                ),
+                detail=client_error_text(exc, where=f"exporter module for '{kind}'")
+                + " Install the matching optional extra "
+                "(pip install 'novafabric[compliance]').",
             ) from exc
         except (ValueError, TypeError, KeyError) as exc:
             _audit("error", error=str(exc))
