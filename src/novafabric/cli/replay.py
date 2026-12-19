@@ -272,7 +272,8 @@ def replay_cmd(
     A capsule that records a model call none of these serves (a call whose
     response was not recorded, for example: NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off,
     an older capsule, a binary or non-UTF-8 body, a body over the size cap,
-    or a client the wire layer does not read, such as aiohttp) is
+    or a client the wire layer does not read, such as urllib3 directly, or
+    aiohttp captured below NOVA_CAPTURE_LEVEL=forensic) is
     refused up front too (error.type ModelSurfaceNotServable, exit 1, also
     under --dry-run, which lists each as [LIVE] model call); --permissive runs
     it and reports model_calls_not_servable.

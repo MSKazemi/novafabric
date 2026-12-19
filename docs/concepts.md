@@ -389,7 +389,7 @@ were missing under capture (**works today**). It patches:
 - **httpx** — `httpx.Client.send`, recording requests classified by the URL registry (`src/novafabric/capture/hooks/url_registry.yaml` + `~/.novafabric/url_registry.yaml` override). Default coverage: OpenAI, Anthropic, Cohere, Together, Mistral, Replicate, AWS Bedrock, Ollama (default port 11434). Non-default Ollama ports are detected automatically from `OLLAMA_BASE_URL` / `OLLAMA_HOST` at call time.
 - **httpx2** — `httpx2.Client.send` / `httpx2.AsyncClient.send`, same classification and records as `httpx` (network events carry `library: "httpx2"`). `openai` 3.x builds its default client on `httpx2`, so without this hook an OpenAI call left no transport record and no network event. Installed only when `httpx2` is importable — never a NovaFabric dependency. Under an SDK call each attempt is still a `transport` record (ADR-0305), so one call counts once. **Works today.**
 - **requests** — `requests.Session.send`, same URL-registry classification (v0.5; RFC-0001 Option C wire-level layer). Covers LangChain HTTP adapters, LlamaIndex REST clients, and any SDK that ships over `requests`.
-- **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Records the request, **not the response** (the record carries `io.novafabric.response_not_recorded`). Catches LangChain async paths, FastAPI agents, streaming-first SDKs.
+- **aiohttp** — `aiohttp.ClientSession._request`, async wire-level capture (v0.6 / C-3.1). Catches LangChain async paths, FastAPI agents, streaming-first SDKs. It does not record the response unless the capture runs with `NOVA_CAPTURE_LEVEL=forensic`: then, for a registry model call, the response is copied as the workload reads it, mocked replay serves it back (**experimental**; see [replay modes](architecture/replay-modes.md)) and the model-call record is written when that read ends. `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` records no response body.
 - **urllib.request** — **not recorded** (experimental count only). A `POST` to a URL-registry model host is counted as a dropped `model-calls.jsonl` record in `capture-health.json`, `replayability.json` says `partial` (`model_call_not_recorded`) and `nova capture` says so. `http.client` used directly is not seen.
 - **urllib3** — `urllib3.connectionpool.HTTPConnectionPool.urlopen`, lowest-tier wire-level capture (v0.6 / C-3.2). Sits below `requests` and `boto3`; transitively covers AWS Bedrock and any SDK that uses `urllib3` directly. Layered with the higher hooks via a context-local guard so a single `requests` call records exactly once. For Bedrock `Converse` / `ConverseStream` it also records the response (copied as botocore reads it), and mocked replay serves those calls back at this layer (**experimental**; see [replay modes](architecture/replay-modes.md)). A Bedrock endpoint set with `AWS_ENDPOINT_URL_BEDROCK_RUNTIME` / `AWS_ENDPOINT_URL_BEDROCK` is detected at call time. The model id in the request path is read for bare ids, cross-region inference profiles (`us.anthropic.…`, `global.…`) and model or inference-profile ARNs alike.
 - **MCP (Model Context Protocol)** — `mcp.client.session.ClientSession.call_tool`, recording every tool invocation as a `tool-calls.jsonl` entry with `transport=mcp` and a synthesized JSON-RPC envelope (v0.5; ADR-0015 §Primary). A result the server marks `isError: true` — how MCP reports a failing tool — is recorded as `status: error` with `error.type: McpToolError` and the result kept; mocked replay returns that result, as the original call did (releases up to v0.107.0 recorded it as a success). The same holds for `nova mcp-proxy`. **Works today — fail-open:** the hooked call returns, or raises, exactly what the un-hooked call would have. If the record cannot be built or written (a full disk, a removed capsule directory, a response object whose attributes raise), the record is dropped — never reported as a tool error — and the workload continues. The loss is counted (`MCPHook.dropped_records` and the capture's in-process drop counter) and logged once as a structured warning (`nova_event=capture.record_dropped`, exception type only). Under `nova capture` the hook runs in the workload's own process; that process hands its drop counts to `nova capture` when it exits, and they land in the capsule's `capture-health.json` under `sources.workload` (a process that ends with `os._exit` or is killed hands off nothing).
@@ -428,6 +428,9 @@ records. See [Model-call record roles](architecture/run-capsule.md#model-call-re
   endless stream). Before this fix the `requests` hook read `response.content` to size
   the event, which drained a streamed body inside `Session.send`, so `send` returned
   only when the stream ended — never, for an endless one.
+  A registry model call whose response is recorded (generic wire) has its model-call record
+  written when the workload's read ends instead; its network event is still written at the
+  headers.
 - **Work before the call is fail-open too.** Deciding whether a request is a model
   call (building its URL, the URL-registry lookup) cannot stop the request: if it
   fails, the request is sent unrecorded and the loss is counted
@@ -505,11 +508,12 @@ there is no policy store.
 |---|---|---|
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
 | `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads | redacted model-call content |
-| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools | — |
-| `air_gapped` | Same as `forensic` | blocking external network calls |
+| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools; also `aiohttp` model-call response bodies (experimental) | — |
+| `air_gapped` | Same as `forensic`, except `aiohttp` response bodies | blocking external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full
-request messages and the response text to `model-calls.jsonl` at every level,
+request messages and the response text to `model-calls.jsonl` at every level (the one
+exception: `aiohttp` response text is stored only at `forensic`),
 including `minimal`; mocked replay serves those recorded responses. Since v0.109.0
 responses of every model-provider host in the URL registry are stored as well
 (experimental); `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing those HTTP-layer

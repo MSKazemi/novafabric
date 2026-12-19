@@ -19,7 +19,7 @@ class CaptureLevel(str, Enum):
     # implemented and has no release target yet. ``LEVEL_EFFECTS`` below is the full
     # statement. Only FORENSIC and AIR_GAPPED change capture today, and SDK/wire
     # model-call capture (``model-calls.jsonl``) stores full prompts and responses at
-    # every level by default.
+    # every level by default (aiohttp responses: FORENSIC only).
     MINIMAL = "minimal"       # Today: same as STANDARD. Planned (unscheduled): metadata only
     STANDARD = "standard"     # Today: the default; digests on adapter/tool paths
     FORENSIC = "forensic"     # Today: also keeps tool payloads, state dicts, document text
@@ -77,17 +77,19 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
     ),
     CaptureLevel.STANDARD: (
         "Default. Adapter, tool-hook and record-façade paths keep digests, not "
-        "payloads. Wire-level model calls still store full prompts and responses; "
+        "payloads. Wire-level model calls still store full prompts and responses "
+        "(aiohttp: not the responses); "
         "the field allowlist is not applied (planned). OTLP trace ingest keeps span "
         "structure and keyed digests and withholds message content."
     ),
     CaptureLevel.FORENSIC: (
         "Adapter, tool-hook and record-façade paths also keep payloads (tool "
         "arguments and results, state dicts, document text). OTLP trace ingest also "
-        "stores message content."
+        "stores message content, and aiohttp model-call response bodies are stored."
     ),
     CaptureLevel.AIR_GAPPED: (
-        "Same as forensic. External network calls are not blocked (planned), except "
+        "Same as forensic, except that aiohttp response bodies are not stored. "
+        "External network calls are not blocked (planned), except "
         "those to the public Sigstore services, which are refused."
     ),
 }
