@@ -7963,6 +7963,10 @@ digests, or one that cannot be read, refuses every write. This applies to `eval 
 `eval offline --emit-score`, `annotate submit`, `score submit` (also the SDK and the server
 endpoints) and `eval import-inspect`.
 
+The rule follows the file, not how it is named. A `--scores-file` that leads anywhere inside a
+sealed capsule (a subdirectory, a linked directory, a path with `..`) is checked the same way,
+and nothing is ever written into `.seal/`.
+
 ### nova eval score config (experimental)
 
 > **Experimental — [ADR-0117](./decisions.md).** The

@@ -31,6 +31,7 @@ from _sealed_capsule import seal_home, sealed_capsule, tree, verifies
 from typer.testing import CliRunner
 
 import novafabric.trust.keyring as kr
+from novafabric._capsule_fs import CapsuleLinkError
 from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli.main import app
 from novafabric.eval.annotation_queue import ItemState
@@ -156,8 +157,7 @@ def test_offline_emit_score(tmp_path: Path) -> None:
     assert allowed.exit_code == 0, allowed.output
 
 
-@pytest.mark.parametrize("target", ["--capsule", "--scores-file"])
-def test_score_add(tmp_path: Path, target: str) -> None:
+def _register_card(tmp_path: Path) -> None:
     card = tmp_path / "card.json"
     for args in (
         ["new", "--source", "code", "--card-id", "c", "--name", "C", "--out", str(card)],
@@ -167,13 +167,19 @@ def test_score_add(tmp_path: Path, target: str) -> None:
         done = runner.invoke(app, ["eval", "card", *args])
         assert done.exit_code == 0, done.output
 
+
+def _add(target: list[str]) -> Any:
+    args = ["eval", "score", "add", "--card", "c@0.1.0", "--subject", _SPAN, "--value", "0.5"]
+    return runner.invoke(app, [*args, *target])
+
+
+@pytest.mark.parametrize("target", ["--capsule", "--scores-file"])
+def test_score_add(tmp_path: Path, target: str) -> None:
+    _register_card(tmp_path)
+
     def add(capsule: Path) -> Any:
         where = capsule if target == "--capsule" else capsule / SCORES_FILENAME
-        return runner.invoke(
-            app,
-            ["eval", "score", "add", "--card", "c@0.1.0", "--subject", _SPAN, "--value", "0.5",
-             target, str(where)],
-        )
+        return _add([target, str(where)])
 
     covered = _log_covered(tmp_path)
     before = tree(covered)
@@ -242,6 +248,89 @@ def test_submission(tmp_path: Path) -> None:
     uncovered = _log_not_covered(tmp_path)
     assert submit(uncovered, **kwargs).idempotent_replay is False
     assert verifies(uncovered)
+
+
+# ── a path anywhere inside the capsule ───────────────────────────────────────
+
+_NESTED = "payloads/out.jsonl"
+
+
+def _nested_covered(tmp_path: Path) -> Path:
+    """Sealed with a file in a subdirectory, which the seal lists."""
+    log = _score().model_dump_json(exclude_none=True) + "\n"
+    return sealed_capsule(tmp_path / "nested", {**_TRACE, _NESTED: log})
+
+
+@pytest.mark.parametrize("write", ["append", "rewrite"])
+@pytest.mark.parametrize(
+    "spelling", ["plain", "dotdot", "missing-dotdot", "linked-dir", "linked-capsule", "relative"]
+)
+def test_writers_refuse_a_covered_file_however_the_path_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spelling: str, write: str
+) -> None:
+    capsule = _nested_covered(tmp_path)
+    (tmp_path / "to-payloads").symlink_to(capsule / "payloads")
+    (tmp_path / "to-capsule").symlink_to(capsule)
+    if spelling == "relative":
+        monkeypatch.chdir(capsule / "payloads")
+    path = {
+        "plain": capsule / _NESTED,
+        "dotdot": capsule / "payloads" / ".." / _NESTED,
+        # The check runs before the writer creates the missing directory.
+        "missing-dotdot": capsule / "new" / ".." / _NESTED,
+        "linked-dir": tmp_path / "to-payloads" / "out.jsonl",
+        "linked-capsule": tmp_path / "to-capsule" / _NESTED,
+        "relative": Path("out.jsonl"),
+    }[spelling]
+    before = tree(capsule)
+    with pytest.raises(SealedCapsuleError, match="sealed"):
+        if write == "append":
+            append_score(path, _score())
+        else:
+            write_scores(path, [_score()])
+    assert tree(capsule) == before
+    assert verifies(capsule)
+
+
+@pytest.mark.parametrize("rel", ["capsule.yaml", ".seal/manifest.dsse", ".seal/new.jsonl"])
+def test_writers_refuse_the_manifest_and_the_seal_itself(tmp_path: Path, rel: str) -> None:
+    capsule = _log_not_covered(tmp_path)
+    before = tree(capsule)
+    with pytest.raises(SealedCapsuleError):
+        append_score(capsule / rel, _score())
+    assert tree(capsule) == before
+    assert verifies(capsule)
+
+
+def test_a_link_at_the_file_name_does_not_reach_a_covered_file(tmp_path: Path) -> None:
+    capsule = _nested_covered(tmp_path)
+    link = tmp_path / "scores.jsonl"
+    link.symlink_to(capsule / _NESTED)
+    before = tree(capsule)
+    with pytest.raises(CapsuleLinkError):
+        append_score(link, _score())
+    write_scores(link, [_score()])  # replaces the link, never writes through it
+    assert not link.is_symlink()
+    assert tree(capsule) == before
+    assert verifies(capsule)
+
+
+def test_a_new_file_in_a_subdirectory_of_a_sealed_capsule_is_allowed(tmp_path: Path) -> None:
+    capsule = _nested_covered(tmp_path)
+    append_score(capsule / "payloads" / "later.jsonl", _score())
+    append_score(capsule / "extra" / "later.jsonl", _score())
+    assert verifies(capsule)
+
+
+def test_score_add_scores_file_in_a_subdirectory(tmp_path: Path) -> None:
+    _register_card(tmp_path)
+    capsule = _nested_covered(tmp_path)
+    before = tree(capsule)
+    refused = _add(["--scores-file", str(capsule / _NESTED)])
+    assert refused.exit_code == 2, refused.output
+    assert "sealed" in refused.output
+    assert tree(capsule) == before
+    assert verifies(capsule)
 
 
 # ── experiment run ───────────────────────────────────────────────────────────
