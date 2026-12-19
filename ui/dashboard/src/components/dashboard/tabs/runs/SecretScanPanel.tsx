@@ -5,6 +5,8 @@
 import { clsx } from 'clsx';
 import type { RedactionProof } from '../../../../lib/api';
 import { Loading } from '../../helpers';
+import { useActionAvailability } from '../../../ui/ActionGateNote';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { SEALED_REDACT_REASON, UNSEALED_REDACT_NOTE } from './SealedRedact';
 
@@ -28,9 +30,26 @@ export default function SecretScanPanel({
   unsealed?: boolean;
   onRunRedact: () => void;
 }) {
+  // #283: re-scanning is disabled, with the reason, only when the server says
+  // it does not serve the run routes; the CLI equivalent is shown either way.
+  const redactGate = useActionAvailability(FEATURE_CAPABILITY.runRedact);
+  const redactOff = redactGate.enabled
+    ? undefined
+    : `Not available on this server: ${redactGate.reason} CLI equivalent: nova redact ${capsulePath}`;
   if (loading) return <Loading />;
 
   if (error) {
+    // A refusal is said as one, never as "failed to load".
+    if (error.startsWith('Refused by the server')) {
+      return (
+        <div role="note" className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center space-y-3">
+          <p className="text-sm text-[var(--color-text-muted)]">{error}</p>
+          <p className="text-[10px] font-mono text-[var(--color-text-faint)]">
+            CLI equivalent (on the server host): <code>nova redact {capsulePath}</code>
+          </p>
+        </div>
+      );
+    }
     const notFound = error.includes('404') || error.toLowerCase().includes('not found');
     return (
       <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-raised)] p-8 text-center space-y-3">
@@ -46,8 +65,9 @@ export default function SecretScanPanel({
             </p>
             <button
               onClick={onRunRedact}
-              disabled={sealed}
-              className="px-3 py-1.5 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-medium disabled:opacity-50 disabled:cursor-not-allowed"
+              disabled={sealed || !redactGate.enabled}
+              title={redactOff}
+              className="disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-medium"
             >
               Run redact now
             </button>
@@ -208,8 +228,9 @@ export default function SecretScanPanel({
         {unsealed && <p className="text-[10px] text-[var(--color-status-pending)]">{UNSEALED_REDACT_NOTE}</p>}
         <button
           onClick={onRunRedact}
-          disabled={sealed}
-          className="px-3 py-1.5 text-[10px] rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-mono uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed"
+          disabled={sealed || !redactGate.enabled}
+          title={redactOff}
+          className="disabled:opacity-50 disabled:cursor-not-allowed px-3 py-1.5 text-[10px] rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] font-mono uppercase tracking-wider"
         >
           Re-scan &amp; rewrite proof
         </button>

@@ -13,13 +13,14 @@ import type { RunSummary, FullCapsule } from '../../../lib/api';
 import ConfirmDialog from '../ConfirmDialog';
 import EvidenceCartPanel from '../EvidenceCartPanel';
 import { useEvidenceCart } from '../../../lib/evidenceCart';
-import { refusalStatus } from '../../../lib/capabilityState';
+import { readFailureText } from '../../../lib/capabilityState';
+import { FEATURE_CAPABILITY, isUnavailable, useCapabilityState } from '../../../lib/featureGate';
 import { ErrorBox, Loading } from '../helpers';
 import type { Tab } from '../Sidebar';
 import type { DetailView, RunAction, RunSort, StatusFilter, ValidationState, ReplayResult } from './runs/types';
-import { buildActionMeta } from './runs/actionMeta';
+import { buildActionMeta, runActionFailureText } from './runs/actionMeta';
 import { useRunSearch } from './runs/useRunSearch';
-import { isReplayAction, replayActionErrorText, replayActionFlash } from './runs/replayOutcome';
+import { replayActionFlash } from './runs/replayOutcome';
 import RunFilters from './runs/RunFilters';
 import RunList from './runs/RunList';
 import RunInspector, { type SecretsState, type ChildrenState, type ForensicsState } from './runs/RunInspector';
@@ -245,7 +246,7 @@ export default function RunsTab({
     setSecretsState({ runId, proof: null, loading: true, error: null });
     api.getRedactionProof(runId)
       .then(proof => setSecretsState({ runId, proof, loading: false, error: null }))
-      .catch(e => setSecretsState({ runId, proof: null, loading: false, error: (e as Error).message }));
+      .catch(e => setSecretsState({ runId, proof: null, loading: false, error: readFailureText(e) }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailView, selected?.run_id, secretsReloadTick]);
 
@@ -260,16 +261,20 @@ export default function RunsTab({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detailView, selected?.run_id]);
 
+  // #283: the forensics route is read only when the server may serve it; the
+  // inspector shows the shared "not available here" state otherwise.
+  const forensicsGate = useCapabilityState(FEATURE_CAPABILITY.forensicsTimeline.capability);
+  const forensicsReadable = !isUnavailable(forensicsGate) && forensicsGate.state !== 'pending';
   useEffect(() => {
-    if (detailView !== 'forensics' || !selected) return;
+    if (detailView !== 'forensics' || !selected || !forensicsReadable) return;
     const runId = selected.run_id;
     if (forensicsState?.runId === runId && !forensicsState.loading) return;
     setForensicsState({ runId, loading: true, data: null, error: null });
     api.getRunForensicsTimeline(runId)
       .then(data => setForensicsState({ runId, loading: false, data, error: null }))
-      .catch(e => setForensicsState({ runId, loading: false, data: null, error: (e as Error).message }));
+      .catch(e => setForensicsState({ runId, loading: false, data: null, error: readFailureText(e) }));
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [detailView, selected?.run_id]);
+  }, [detailView, selected?.run_id, forensicsReadable]);
 
   // If the view is stuck on "children" but the newly-selected run isn't a
   // distributed capsule (so the Children tab is hidden), fall back to Inspect.
@@ -335,13 +340,9 @@ export default function RunsTab({
       setActionTarget(null);
     } catch (e) {
       // A replay that outlived the console's deadline may still be running on the server.
-      // A 401/403 is a refusal, said as one (#283) — never folded into "failed".
-      const refused = refusalStatus(e);
-      onFlash('error', isReplayAction(action)
-        ? replayActionErrorText(action, e)
-        : refused !== null
-        ? `${action} refused by the server (HTTP ${refused}): ${(e as Error).message}`
-        : `${action} failed: ${(e as Error).message}`);
+      // A 401/403 is a refusal and a 404/501 a route this server does not have,
+      // each said as such with the CLI equivalent (#283) — never folded into "failed".
+      onFlash('error', runActionFailureText(action, e, buildActionMeta(actionTarget)?.cliEquivalent ?? ''));
     } finally {
       setActionBusy(false);
     }

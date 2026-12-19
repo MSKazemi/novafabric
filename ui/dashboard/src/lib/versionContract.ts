@@ -31,6 +31,16 @@ declare const __NOVA_BUILD_VERSION__: string | undefined;
 export const DASHBOARD_BUILD_VERSION: string =
   typeof __NOVA_BUILD_VERSION__ === 'string' && __NOVA_BUILD_VERSION__ ? __NOVA_BUILD_VERSION__ : 'unknown';
 
+// Replaced at build time by astro.config.mjs with the sha256 over this bundle's
+// build inputs (scripts/frontend-digest.mjs): it tells two builds of the same
+// release apart. Not a secret, and not a digest of the emitted files.
+declare const __NOVA_BUILD_DIGEST__: string | undefined;
+
+export const DASHBOARD_BUILD_DIGEST: string =
+  typeof __NOVA_BUILD_DIGEST__ === 'string' && /^[0-9a-f]{64}$/.test(__NOVA_BUILD_DIGEST__)
+    ? __NOVA_BUILD_DIGEST__
+    : 'unknown';
+
 /**
  * Capabilities this dashboard uses, with the words shown to people. Every key
  * must be a key of `info.x-nova-capabilities` in `api/openapi-dashboard.yaml`
@@ -219,6 +229,30 @@ export function peekServerVersion(): VersionProbe | null {
   const entry = probeCache;
   if (!entry || entry.base !== currentBase()) return null;
   return entry.settled ?? null;
+}
+
+/**
+ * Read `/api/version` again, past the cache, for a server whose earlier answer
+ * may no longer hold (lib/featureGate.ts re-reads when the page is shown again).
+ * A readable answer or a 404 replaces the cached one; a failed read leaves the
+ * cache as it was and is returned as `failed`, so the caller can call the cached
+ * answer stale instead of forgetting it.
+ */
+export function refreshServerVersion(): Promise<VersionProbe> {
+  const base = currentBase();
+  return Promise.resolve()
+    .then(() => api.serverVersion())
+    .then(
+      (info): VersionProbe => ({ kind: 'ok', info }),
+      (e): VersionProbe =>
+        (e as { status?: unknown } | null)?.status === 404 ? { kind: 'absent' } : { kind: 'failed' },
+    )
+    .then((p) => {
+      if (p.kind !== 'failed' && currentBase() === base) {
+        probeCache = { base, promise: Promise.resolve(p), settled: p };
+      }
+      return p;
+    });
 }
 
 /** Test seam: forget the cached probe. */

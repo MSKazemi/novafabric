@@ -35,8 +35,15 @@ export default function ForensicsTimelinePanel({
     return <p className="text-sm text-[var(--color-text-muted)] py-6">Reconstructing timeline…</p>;
   }
   if (error) {
+    // A refusal (lib/capabilityState.ts readFailureText) is said as one, not as a failure.
+    const refused = error.startsWith('Refused by the server');
     return (
-      <p className="text-sm text-[var(--color-status-failure)] py-6 font-mono break-all">{error}</p>
+      <p
+        role={refused ? 'note' : undefined}
+        className={`text-sm py-6 font-mono break-all ${refused ? 'text-[var(--color-text-muted)]' : 'text-[var(--color-status-failure)]'}`}
+      >
+        {error}
+      </p>
     );
   }
   if (!data) return null;

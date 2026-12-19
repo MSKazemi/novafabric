@@ -12,6 +12,8 @@ import { useMutation } from '../../../../lib/useMutation';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { Badge, type BadgeTone } from '../../../ui/primitives';
 import PanelScaffold from '../../PanelScaffold';
+import CapabilityGate from '../../../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 const STATE_TONE: Record<FieldState, BadgeTone> = {
@@ -85,7 +87,19 @@ function CoverageMeter({ report }: { report: XRayReport }) {
   );
 }
 
+/**
+ * #283: the panel calls its route only when the server may serve it
+ * (`trust_surfaces` in /api/version); otherwise the shared "not available here" state.
+ */
 export default function RedactionXrayPanel({ runIds }: { runIds: string[] }) {
+  return (
+    <CapabilityGate gate={FEATURE_CAPABILITY.redactionXray}>
+      <RedactionXrayPanelBody runIds={runIds} />
+    </CapabilityGate>
+  );
+}
+
+function RedactionXrayPanelBody({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
   const [filter, setFilter] = useState<FieldState | 'all'>('all');
   const xray = useMutation<[string], XRayReport>(api.getRunRedactionXray, {
@@ -104,7 +118,7 @@ export default function RedactionXrayPanel({ runIds }: { runIds: string[] }) {
       title="Redaction X-Ray"
       capBadge="ADR-0174"
       subtitle="Field-protection overlay. Paths and states only — a field value is never returned by this API."
-      cli={`nova redaction-xray ${runId || '<run_id>'}`}
+      cli="nova redaction-xray --capsule CAPSULE_DIR"
       form={
         <SuggestInput
           aria-label="Run ID for the redaction X-ray"

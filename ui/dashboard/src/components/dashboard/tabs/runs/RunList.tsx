@@ -17,7 +17,8 @@ import { StatusDot } from '../../helpers';
 import EmptyState from '../../../ui/EmptyState';
 import TruncationNotice from '../../../ui/TruncationNotice';
 import { useActionAvailability } from '../../../ui/ActionGateNote';
-import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
+import type { ActionAvailability } from '../../../../lib/capabilityState';
+import { RUN_ACTION_GATE } from './actionMeta';
 import { writeResumeItem } from '../HomeTab';
 import type { RunAction, RunCostEntry, ValidationState } from './types';
 import { extractScenario } from './types';
@@ -74,6 +75,12 @@ function ValidationErrorBadge({ errors }: { errors: string[] }) {
   );
 }
 
+/** A run action's title: its purpose, or why it is disabled and the CLI equivalent. */
+function gateTitle(gate: ActionAvailability, purpose: string): string {
+  if (gate.enabled) return gate.status === 'stale' ? `${purpose} (${gate.reason})` : purpose;
+  return `Not available on this server: ${gate.reason}${gate.cli ? ` CLI equivalent: ${gate.cli}` : ''}`;
+}
+
 export default function RunList({
   visibleRuns,
   loadedCount,
@@ -101,7 +108,15 @@ export default function RunList({
   // #283: the per-row export is disabled only when /api/version says the
   // evidence routes are not mounted; the reason is in the title here and in
   // words in the run summary's note.
-  const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
+  const exportGate = useActionAvailability(RUN_ACTION_GATE.export);
+  // The other run actions ride on the "runs" route capability (featureGate.ts):
+  // disabled with the reason and the CLI equivalent only when it is not served.
+  const replayGate = useActionAvailability(RUN_ACTION_GATE.replay);
+  const dryRunGate = useActionAvailability(RUN_ACTION_GATE['dry-run']);
+  const semanticGate = useActionAvailability(RUN_ACTION_GATE.semantic);
+  const exactGate = useActionAvailability(RUN_ACTION_GATE.exact);
+  const redactGate = useActionAvailability(RUN_ACTION_GATE.redact);
+  const deleteGate = useActionAvailability(RUN_ACTION_GATE.delete);
 
   // Virtual scroll — BL-5: collapse DOM at 10K rows
   const rowVirtualizer = useVirtualizer({
@@ -323,23 +338,27 @@ export default function RunList({
                 <div className="flex items-center gap-1 flex-wrap">
                   <button
                     onClick={() => onAction(r, 'replay')}
-                    title="Forensic replay (read-only inspection)"
-                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium"
+                    disabled={!replayGate.enabled}
+                    title={gateTitle(replayGate, 'Forensic replay (read-only inspection)')}
+                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >replay</button>
                   <button
                     onClick={() => onAction(r, 'dry-run')}
-                    title="Dry-run policy check — which tools would be blocked?"
-                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-status-pending)] hover:border-[var(--color-status-pending)] uppercase tracking-wider font-medium"
+                    disabled={!dryRunGate.enabled}
+                    title={gateTitle(dryRunGate, 'Dry-run policy check — which tools would be blocked?')}
+                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-status-pending)] hover:border-[var(--color-status-pending)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >dry-run</button>
                   <button
                     onClick={() => onAction(r, 'semantic')}
-                    title="Semantic analysis — compute similarity score across model call responses"
-                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-status-pending)] hover:border-[var(--color-status-pending)] uppercase tracking-wider font-medium"
+                    disabled={!semanticGate.enabled}
+                    title={gateTitle(semanticGate, 'Semantic analysis — compute similarity score across model call responses')}
+                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-status-pending)] hover:border-[var(--color-status-pending)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >semantic</button>
                   <button
                     onClick={() => onAction(r, 'exact')}
-                    title="Exact eligibility — check whether this capsule can be replayed byte-exactly"
-                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium"
+                    disabled={!exactGate.enabled}
+                    title={gateTitle(exactGate, 'Exact eligibility — check whether this capsule can be replayed byte-exactly')}
+                    className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                   >exact</button>
                   {(() => {
                     const isCompareA = compareA === r.run_id;
@@ -387,9 +406,7 @@ export default function RunList({
                   <button
                     onClick={() => onAction(r, 'export')}
                     disabled={!exportGate.enabled}
-                    title={exportGate.enabled
-                      ? 'Export signed evidence bundle'
-                      : `Not available on this server: ${exportGate.reason}${exportGate.cli ? ` CLI equivalent: ${exportGate.cli}` : ''}`}
+                    title={gateTitle(exportGate, 'Export signed evidence bundle')}
                     className={clsx(!onAddToCart && 'ml-auto', 'px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-accent)] hover:border-[var(--color-accent)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed')}
                   >export ↗</button>
                 </div>
@@ -422,9 +439,9 @@ export default function RunList({
                       )}
                       <button
                         onClick={() => onAction(r, 'redact')}
-                        disabled={r.sealed === true}
-                        title={r.sealed ? SEALED_REDACT_REASON
-                          : r.unsealed ? UNSEALED_REDACT_NOTE : 'Re-scan & rewrite redaction-proof.json'}
+                        disabled={r.sealed === true || !redactGate.enabled}
+                        title={gateTitle(redactGate, r.sealed ? SEALED_REDACT_REASON
+                          : r.unsealed ? UNSEALED_REDACT_NOTE : 'Re-scan & rewrite redaction-proof.json')}
                         className="px-1.5 py-0.5 text-2xs rounded border border-[var(--color-border)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:border-[var(--color-border-strong)] uppercase tracking-wider font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                       >redact</button>
                       <button
@@ -434,8 +451,9 @@ export default function RunList({
                       >secrets</button>
                       <button
                         onClick={() => onAction(r, 'delete')}
-                        title="Permanently delete this capsule"
-                        className="px-1.5 py-0.5 text-2xs rounded border border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)] text-[var(--color-status-failure)] hover:bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] uppercase tracking-wider font-medium ml-auto"
+                        disabled={!deleteGate.enabled}
+                        title={gateTitle(deleteGate, 'Permanently delete this capsule')}
+                        className="px-1.5 py-0.5 text-2xs rounded border border-[color-mix(in_oklab,var(--color-status-failure)_40%,transparent)] text-[var(--color-status-failure)] hover:bg-[color-mix(in_oklab,var(--color-status-failure)_10%,transparent)] uppercase tracking-wider font-medium ml-auto disabled:opacity-50 disabled:cursor-not-allowed"
                       >delete</button>
                     </div>
                   );

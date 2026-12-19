@@ -15,6 +15,7 @@ import KeyboardHelp from '../ui/KeyboardHelp';
 import { AboutVersions, VersionNotice } from './VersionDiagnostics';
 import ErrorBoundary from '../ui/ErrorBoundary';
 import CommandPalette, { type Command } from '../ui/CommandPalette';
+import { navPaletteCommands } from './paletteCommands';
 import { COMPLIANCE_GROUPS } from './tabs/compliance/groups';
 import { stripRunsViewParams } from './tabs/runs/viewState';
 import { notifyUrlStateChanged } from '../../lib/useUrlState';
@@ -393,15 +394,8 @@ function DashboardInner() {
 
   // Command-palette entries: jump to any view + global actions.
   const paletteCommands = useMemo<Command[]>(() => {
-    const navCommands: Command[] = NAV_GROUPS.flatMap(g =>
-      g.items.map(i => ({
-        id: `tab:${i.id}`,
-        label: i.label,
-        group: g.label,
-        keywords: i.id,
-        run: () => { setTab(i.id as Tab); writeTabParam(i.id as Tab); },
-      }))
-    );
+    // Each view's entry shows its CLI equivalent where one exists (#283).
+    const navCommands: Command[] = navPaletteCommands(NAV_GROUPS, (t) => { setTab(t); writeTabParam(t); });
     // Compliance sub-groups are deep-linkable — surface them in the palette.
     const complianceCommands: Command[] = COMPLIANCE_GROUPS.map(g => ({
       id: `compliance:${g.value}`,

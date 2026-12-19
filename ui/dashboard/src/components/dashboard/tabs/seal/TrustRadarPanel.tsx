@@ -12,6 +12,8 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import TrustRadarGlyph from '../../../ui/TrustRadarGlyph';
 import { Badge, type BadgeTone } from '../../../ui/primitives';
 import PanelScaffold from '../../PanelScaffold';
+import CapabilityGate from '../../../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
 const VERDICT_TONE: Record<RadarVerdict, BadgeTone> = {
@@ -35,7 +37,19 @@ const AXIS_STATE_TONE: Record<string, BadgeTone> = {
   na: 'neutral',
 };
 
+/**
+ * #283: the panel calls its route only when the server may serve it
+ * (`trust_surfaces` in /api/version); otherwise the shared "not available here" state.
+ */
 export default function TrustRadarPanel({ runIds }: { runIds: string[] }) {
+  return (
+    <CapabilityGate gate={FEATURE_CAPABILITY.trustRadar}>
+      <TrustRadarPanelBody runIds={runIds} />
+    </CapabilityGate>
+  );
+}
+
+function TrustRadarPanelBody({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
   const radar = useMutation<[string], TrustRadar>(api.getRunTrustRadar, {
     silentSuccess: true,
@@ -48,7 +62,7 @@ export default function TrustRadarPanel({ runIds }: { runIds: string[] }) {
       title="Trust Radar"
       capBadge="ADR-0173"
       subtitle="Which trust guarantees this capsule can actually evidence. An unverifiable guarantee reads n/a — never fail."
-      cli={`nova trust-radar ${runId || '<run_id>'}`}
+      cli="nova trust-radar --capsule CAPSULE_DIR"
       form={
         <SuggestInput
           aria-label="Run ID for the trust radar"

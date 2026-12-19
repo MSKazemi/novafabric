@@ -78,17 +78,42 @@ def journey_for(path: str) -> str:
     return "infra"
 
 
+def _annotation(p: click.Parameter) -> object:
+    annotation = getattr(getattr(p, "type_descriptor", None), "annotation", None)
+    if typing.get_origin(annotation) in (list, tuple):  # a repeatable option
+        annotation = next(iter(typing.get_args(annotation)), None)
+    return annotation
+
+
+def choices_of(p: click.Parameter) -> list[str] | None:
+    """The closed set of values a parameter accepts, or None for an open one.
+
+    Click options carry a ``click.Choice``; Typer >= 0.29 options carry no click
+    ``type`` at all, so an Enum or Literal annotation is read off ``type_descriptor``.
+    """
+    ptype = getattr(p, "type", None)
+    if isinstance(ptype, click.Choice):
+        return [str(c) for c in ptype.choices]
+    if ptype is not None:
+        return None
+    annotation = _annotation(p)
+    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        return [str(m.value) for m in annotation]
+    if typing.get_origin(annotation) is typing.Literal:
+        return [str(a) for a in typing.get_args(annotation)]
+    return None
+
+
 def field_type(p: click.Parameter) -> str:
     if getattr(p, "is_flag", False):
         return "toggle"
+    if choices_of(p) is not None:
+        return "select"
     # Typer >= 0.29 options carry no click ``type``: coercion moved to
     # ``type_descriptor``, whose annotation still says int/float.
     ptype = getattr(p, "type", None)
     if ptype is None:
-        annotation = getattr(getattr(p, "type_descriptor", None), "annotation", None)
-        if typing.get_origin(annotation) in (list, tuple):  # a repeatable option
-            annotation = next(iter(typing.get_args(annotation)), None)
-        return "number" if annotation in (int, float) else "text"
+        return "number" if _annotation(p) in (int, float) else "text"
     if isinstance(ptype, click.Choice):
         return "select"
     tname = getattr(ptype, "name", "text")
@@ -158,7 +183,7 @@ def make_field(p: click.Parameter) -> dict | None:
         field["required"] = True
 
     if ftype == "select":
-        choices = list(p.type.choices)  # type: ignore[union-attr]
+        choices = choices_of(p) or []
         dv = stringify_default(p.default)
         if not p.required:
             # allow leaving unset (builder omits empty values)

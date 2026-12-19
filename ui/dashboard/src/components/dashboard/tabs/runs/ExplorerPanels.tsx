@@ -67,6 +67,9 @@ export function CapsuleSummary({
   // Disabled, with the reason and the CLI equivalent, only when /api/version
   // says the evidence routes are not mounted (#283); the server still decides.
   const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
+  // Both replays ride on the "runs" route capability: one gate, one note.
+  const replayGate = useActionAvailability(FEATURE_CAPABILITY.runReplay);
+  const replayOff = replayGate.enabled ? undefined : `Not available on this server: ${replayGate.reason}`;
 
   return (
     <section
@@ -93,8 +96,22 @@ export function CapsuleSummary({
         </code>
       )}
       <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Run actions">
-        <Button size="sm" variant="secondary" onClick={() => onAction(run, 'dry-run')}>Replay dry-run</Button>
-        <Button size="sm" variant="secondary" onClick={() => onAction(run, 'replay')}>Forensic replay</Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => onAction(run, 'dry-run')}
+          disabled={!replayGate.enabled}
+          title={replayOff}
+          aria-describedby={replayOff ? 'run-replay-unavailable' : undefined}
+        >Replay dry-run</Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => onAction(run, 'replay')}
+          disabled={!replayGate.enabled}
+          title={replayOff}
+          aria-describedby={replayOff ? 'run-replay-unavailable' : undefined}
+        >Forensic replay</Button>
         <Button
           size="sm"
           variant="secondary"
@@ -105,6 +122,7 @@ export function CapsuleSummary({
         >Export evidence</Button>
         {link && <CopyButton text={link} label="Copy link" />}
       </div>
+      <ActionGateNote id="run-replay-unavailable" availability={replayGate} />
       <ActionGateNote id="run-export-unavailable" availability={exportGate} />
     </section>
   );

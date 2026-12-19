@@ -12,6 +12,8 @@ import type { RunSummary, FullCapsule, RedactionProof, ForensicsTimeline } from 
 import CapsuleInspector from '../../../capsule/CapsuleInspector';
 import TraceView from '../../../capsule/TraceView';
 import ForensicsTimelinePanel from '../../../capsule/ForensicsTimelinePanel';
+import CapabilityGate from '../../../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../../../lib/featureGate';
 import { Loading } from '../../helpers';
 import SecretScanPanel from './SecretScanPanel';
 import SegmentedControl from '../../../ui/primitives/SegmentedControl';
@@ -285,11 +287,13 @@ export default function RunInspector({
             const fs = forensicsState?.runId === selected.run_id ? forensicsState : null;
             return (
               <div className="p-4">
-                <ForensicsTimelinePanel
-                  data={fs?.data ?? null}
-                  loading={fs ? fs.loading : true}
-                  error={fs?.error ?? null}
-                />
+                <CapabilityGate gate={FEATURE_CAPABILITY.forensicsTimeline}>
+                  <ForensicsTimelinePanel
+                    data={fs?.data ?? null}
+                    loading={fs ? fs.loading : true}
+                    error={fs?.error ?? null}
+                  />
+                </CapabilityGate>
               </div>
             );
           })()}

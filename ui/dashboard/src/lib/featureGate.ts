@@ -26,7 +26,11 @@
  *                     a view it could serve.
  *
  * Every consumer shares one store (one read, one bounded retry chain), read
- * through `useSyncExternalStore`.
+ * through `useSyncExternalStore`. After a readable answer the store re-reads
+ * `/api/version` when the page is shown again or the browser comes back online
+ * (at most once per REVALIDATE_MIN_MS, never on a timer): a readable re-read
+ * replaces the answer, a failed one keeps it and marks it stale
+ * (lib/capabilityState.ts `stale`).
  *
  * Optional-extra gating (sigstore, the KG store's KuzuDB) stays in
  * lib/capabilities.ts: an installed Python extra is not a mounted route, and
@@ -42,6 +46,7 @@ import {
   loadServerVersion,
   parseContract,
   peekServerVersion,
+  refreshServerVersion,
   type ContractDiagnosis,
   type VersionProbe,
 } from './versionContract';
@@ -81,6 +86,11 @@ export const CAPABILITY_SINCE: Readonly<Record<string, string>> = {
   topology: '1.0',
   topology_live: '1.0',
   runs: '1.0',
+  query: '1.0',
+  forensics_timeline: '1.0',
+  trust_surfaces: '1.0',
+  replay_workspace: '1.0',
+  backup_status: '1.0',
 };
 
 /** Whether contract `a` is older than contract `b` (both `MAJOR.MINOR`). */
@@ -115,13 +125,18 @@ export function capabilityState(
 /** Longest a gated view waits for the first read before rendering as `unknown`. */
 export const HOLD_MAX_MS = 3_000;
 
+/** Shortest time between two re-reads of a readable answer (page shown again, back online). */
+export const REVALIDATE_MIN_MS = 30_000;
+
 interface Snapshot {
   diagnosis: ContractDiagnosis | null;
   /** True until the first read answers (any answer) or HOLD_MAX_MS passes. */
   firstReadPending: boolean;
+  /** True when the latest re-read of a readable answer failed: the answer is kept, unconfirmed. */
+  stale: boolean;
 }
 
-const INITIAL: Snapshot = { diagnosis: null, firstReadPending: true };
+const INITIAL: Snapshot = { diagnosis: null, firstReadPending: true, stale: false };
 let snap: Snapshot = INITIAL;
 let storeBase: string | null = null;
 let generation = 0;
@@ -130,6 +145,8 @@ let lastKind: VersionProbe['kind'] | null = null;
 let inFlight = false;
 let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let holdTimer: ReturnType<typeof setTimeout> | undefined;
+let revalidating: Promise<void> | null = null;
+let lastRevalidation = 0;
 const listeners = new Set<() => void>();
 
 function baseNow(): string {
@@ -149,7 +166,51 @@ function settle(p: VersionProbe): void {
   lastKind = p.kind;
   if (holdTimer) clearTimeout(holdTimer);
   holdTimer = undefined;
-  publish({ diagnosis: diagnoseContract(p), firstReadPending: false });
+  publish({ diagnosis: diagnoseContract(p), firstReadPending: false, stale: false });
+}
+
+/**
+ * Re-read `/api/version` for a server that gave a readable answer (or a 404).
+ * A readable re-read replaces the answer; a failed one keeps it and marks it
+ * stale. Without a readable answer there is nothing to confirm: the bounded
+ * retry chain owns failed first reads. One re-read at a time.
+ */
+export function revalidateCapabilities(): Promise<void> {
+  if (lastKind !== 'ok' && lastKind !== 'absent') return Promise.resolve();
+  if (revalidating) return revalidating;
+  const gen = generation;
+  lastRevalidation = Date.now();
+  const p = refreshServerVersion()
+    .then((probe) => {
+      if (gen !== generation) return;
+      if (probe.kind === 'failed') {
+        if (!snap.stale) publish({ ...snap, stale: true });
+        return;
+      }
+      settle(probe);
+    })
+    .finally(() => {
+      if (revalidating === p) revalidating = null;
+    });
+  revalidating = p;
+  return p;
+}
+
+function onPageReturn(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+  if (Date.now() - lastRevalidation < REVALIDATE_MIN_MS) return;
+  void revalidateCapabilities();
+}
+
+function watchPageReturn(on: boolean): void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+  if (on) {
+    document.addEventListener('visibilitychange', onPageReturn);
+    window.addEventListener('online', onPageReturn);
+  } else {
+    document.removeEventListener('visibilitychange', onPageReturn);
+    window.removeEventListener('online', onPageReturn);
+  }
 }
 
 function attempt(): void {
@@ -193,12 +254,13 @@ export function primeCapabilities(): void {
   const gen = generation;
   holdTimer = setTimeout(() => {
     holdTimer = undefined;
-    if (gen === generation && snap.firstReadPending) publish({ diagnosis: null, firstReadPending: false });
+    if (gen === generation && snap.firstReadPending) publish({ diagnosis: null, firstReadPending: false, stale: false });
   }, HOLD_MAX_MS);
   attempt();
 }
 
 function subscribe(listener: () => void): () => void {
+  if (listeners.size === 0) watchPageReturn(true);
   listeners.add(listener);
   primeCapabilities();
   // A chain paused because nothing listened resumes where it stopped (still bounded).
@@ -207,6 +269,7 @@ function subscribe(listener: () => void): () => void {
   }
   return () => {
     listeners.delete(listener);
+    if (listeners.size === 0) watchPageReturn(false);
     if (listeners.size === 0 && retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -227,6 +290,8 @@ export function resetCapabilityStore(): void {
   nextAttempt = 0;
   lastKind = null;
   inFlight = false;
+  revalidating = null;
+  lastRevalidation = 0;
   snap = INITIAL;
 }
 
@@ -243,7 +308,7 @@ function adoptSettledAnswer(): void {
   resetCapabilityStore();
   storeBase = base;
   lastKind = known.kind;
-  snap = { diagnosis: diagnoseContract(known), firstReadPending: false };
+  snap = { diagnosis: diagnoseContract(known), firstReadPending: false, stale: false };
 }
 
 /** React hook: the state of one capability from the shared store (`pending` during the first read). */
@@ -252,6 +317,12 @@ export function useCapabilityState(capability: string): CapabilityState {
   const s = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   if (s.firstReadPending) return { state: 'pending' };
   return capabilityState(s.diagnosis, capability);
+}
+
+/** React hook: whether the shared capability answer is stale (a re-read of it failed). */
+export function useCapabilityStale(): boolean {
+  adoptSettledAnswer();
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot).stale;
 }
 
 /** Whether the view must be replaced by the "not available here" state. */
@@ -316,6 +387,33 @@ export const FEATURE_CAPABILITY = {
   },
   // Saving / deleting a server saved view in the Runs tab (POST /api/views, DELETE /api/views/{id}).
   savedViews: { capability: 'saved_views', feature: 'Saving a server view', cli: 'nova view save NAME' },
+  // The run actions: POST /api/runs/{run_id}/replay/{forensic,dry-run,semantic,exact},
+  // POST /api/runs/{run_id}/redact and DELETE /api/runs/{run_id}. nova serve registers
+  // them unconditionally in the same app factory as GET /api/runs, the "runs" route,
+  // so a server that serves "runs" serves them and one that does not, does not.
+  runReplay: { capability: 'runs', feature: 'Forensic replay', cli: 'nova replay CAPSULE_DIR --mode forensic' },
+  runDryRun: { capability: 'runs', feature: 'Replay dry-run', cli: 'nova replay CAPSULE_DIR --mode forensic --dry-run' },
+  runSemantic: { capability: 'runs', feature: 'Semantic replay analysis', cli: 'nova replay CAPSULE_DIR --mode semantic' },
+  runExact: { capability: 'runs', feature: 'Exact replay eligibility check', cli: 'nova replay CAPSULE_DIR --mode exact' },
+  runRedact: { capability: 'runs', feature: 'Re-scanning and redacting a capsule', cli: 'nova redact CAPSULE_DIR' },
+  runDelete: {
+    capability: 'runs',
+    feature: 'Deleting a capsule',
+    cli: 'nova capsule delete CAPSULE_ID --registry REGISTRY',
+  },
+  // Read panels with their own route capability (serve/routers/version_contract.py).
+  // No CLI equivalent is named where none produces the same view.
+  forensicsTimeline: { capability: 'forensics_timeline', feature: 'Forensics timeline' },
+  trustRadar: { capability: 'trust_surfaces', feature: 'Trust radar', cli: 'nova trust-radar --capsule CAPSULE_DIR' },
+  redactionXray: {
+    capability: 'trust_surfaces',
+    feature: 'Redaction X-ray',
+    cli: 'nova redaction-xray --capsule CAPSULE_DIR',
+  },
+  replayWorkspace: { capability: 'replay_workspace', feature: 'Replay workspace' },
+  backupStatus: { capability: 'backup_status', feature: 'Backup status' },
+  // POST /api/query takes the same query document as `nova query --query-file`.
+  queryPanel: { capability: 'query', feature: 'Query panel', cli: 'nova query --query-file QUERY_FILE' },
 } as const satisfies Readonly<Record<string, GatedFeature>>;
 
 /** The props FeatureUnavailable needs for an unavailable capability. */

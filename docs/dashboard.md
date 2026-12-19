@@ -1302,12 +1302,39 @@ saved view (`saved_views`) are disabled when the capability is absent, with the 
 equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP`, one bundle per capsule;
 `nova view save NAME`) — saved views fall back to browser-local views. A 401/403 from an export reads
 "refused by the server", never "not found", and leaves the button enabled: the server decides each
-request. There is no "stale" state: the `/api/version` answer carries no timestamp.
+request.
 
-Not in this slice: panels inside a run (forensics timeline, trust radar and redaction X-ray, replay
-workspace), the backup status card and the query panel still show the server's error when their route
-is absent. Replay, redact and delete in the Runs tab are not gated: `/api/version` reports no
-capability for their routes. The sidebar does not mark unavailable tabs yet.
+**Run actions and in-run panels** *(experimental — issue #283, fourth slice)*:
+
+| Control | Capability | When absent | CLI equivalent |
+|---|---|---|---|
+| **replay**, **dry-run**, **semantic**, **exact** (Runs row; the run summary's **Forensic replay** and **Replay dry-run**) | `runs` | Disabled, with the reason and the CLI equivalent in the title (and under the run summary's buttons) | `nova replay CAPSULE_DIR --mode forensic` (`--dry-run`, `--mode semantic`, `--mode exact`) |
+| **redact** (Runs row; the secret scan's **Run redact now** and **Re-scan & rewrite proof**) | `runs` | Disabled, with the reason and the CLI equivalent | `nova redact CAPSULE_DIR` |
+| **delete** (Runs row) | `runs` | Disabled, with the reason and the CLI equivalent | `nova capsule delete CAPSULE_ID --registry REGISTRY` |
+| Run **Forensics** view | `forensics_timeline` | The view shows the state and makes no call | — |
+| Run **Replay** workspace | `replay_workspace` | The view shows the state and makes no call | — |
+| Seal tab: **Trust Radar**, **Redaction X-Ray** | `trust_surfaces` | The panel shows the state | `nova trust-radar --capsule CAPSULE_DIR`, `nova redaction-xray --capsule CAPSULE_DIR` |
+| Infra tab: **Backup** card | `backup_status` | The card shows the state and is not polled | — |
+| Analytics tab: **Query** panel | `query` | The panel shows the state | `nova query --query-file QUERY_FILE` |
+
+`/api/version` has no capability name of its own for the replay, redact and delete routes. `nova serve`
+registers them unconditionally, next to `GET /api/runs`, so the dashboard gates them on `runs`: a
+server that lists `runs` serves them. If one of these actions still fails, the message says which
+kind of failure it is. A 401/403 reads "refused by the server" and a 404/501 reads "not available on
+this server". Each message includes the CLI equivalent to run on the server host. Any other error is
+reported as a failure in the server's own words. The forensics timeline, replay workspace, query panel
+and secret scan report a refusal the same way.
+
+**Stale** *(experimental)*. After a readable answer, the dashboard reads `/api/version` again when
+the page is shown again or the browser comes back online, at most once every 30 seconds and never on
+a timer. A readable re-read replaces the answer. A failed one keeps it and marks it **stale**: the
+server may have stopped, restarted or changed. While stale, every gated control is enabled and every
+gated view mounts. A control in that state says it could not re-check the server. The server decides
+each request. A refusal still reads as a refusal.
+
+The command palette (**Ctrl/Cmd+K**) shows a view's CLI equivalent beside it when the table above
+lists one, and typing that command (for example `nova list`) finds the view. The sidebar does not
+mark unavailable tabs yet.
 
 ## Version diagnostics and "About this console" *(experimental — issues #263, #283, first slice)*
 
@@ -1330,7 +1357,8 @@ labelled complementary region, not a live region: a screen reader hears one summ
 through a separate polite announcement, and the notice's details and **Dismiss** button are never
 re-announced. It never disables anything; the server still answers every action. When the server
 cannot be read, the dashboard tries again after 5 s, 30 s and 2 min, then stops until the page is
-reloaded. It says, in words:
+reloaded. After a readable answer it reads again when the page is shown again (see **Stale** above).
+It says, in words:
 
 - **What differs:** for example "the server (novafabric 0.108.0, API contract 1.0) does not serve: Replay workspace";
 - **What still works:** for example "Everything else works. That view will say it is not available here, or show an error from the server.";
@@ -1356,7 +1384,16 @@ the server's release, contract and build SHA, the compatibility verdict, the cap
 flag-dependent capability that is not enabled with the flag that enables it, and the CLI fallback
 (`nova --version` on the server host).
 
-Not in this slice: the static-bundle digest of the dashboard build, a compatibility test matrix across
+The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
+hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
+from: `src/`, `public/`, `astro.config.mjs`, `package.json`, `package-lock.json` and `tsconfig.json`
+under `ui/dashboard/`. Each file is hashed in path order, framed by its path and length
+(`ui/dashboard/scripts/frontend-digest.mjs`). The digest tells two builds of the same release apart, for
+example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
+files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
+could not compute it shows "frontend build digest not recorded".
+
+Not in this slice: a compatibility test matrix across
 releases (old dashboard with new server and the reverse are **not** tested, only the comparison logic
 is), and a written policy for when the contract version changes.
 
