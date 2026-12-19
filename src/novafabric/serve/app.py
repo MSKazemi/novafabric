@@ -5321,7 +5321,9 @@ def create_app(
         body: dict = Body(...),  # type: ignore[type-arg]
         actor_fp: str = Depends(verify_token),
     ) -> JSONResponse:
-        """Append one externally-computed score to the run's ``scores.jsonl``.
+        """Append one externally-computed score to the run.
+
+        It goes to ``scores.jsonl``, or to the score store when the capsule is sealed.
 
         The ADR-0119 ingest surface over the shared validation core
         (``novafabric.eval.score_submission``): fail-closed (a rejection writes

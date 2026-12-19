@@ -215,7 +215,7 @@ Commands grouped by primitive and task. Each entry links to its full section.
 | [`nova import`](#nova-import-source) | Verified batch import of a blob export — DR restore, air-gap transfer, migration (experimental) |
 | [`nova comment`](#nova-comment-add--list-experimental-adr-0121) | Append-only human annotations on capsule evidence |
 | [`nova annotate`](#nova-annotate-experimental-adr-0118) | Human annotation queues — route subjects to reviewers, emit HUMAN scores |
-| [`nova score submit`](#nova-score-submit-experimental-adr-0119) | Submit an externally-computed score into a capsule's append-only scores.jsonl |
+| [`nova score submit`](#nova-score-submit-experimental-adr-0119) | Submit an externally-computed score for a capsule (append-only) |
 | [`nova merkle-tree`](#nova-merkle-tree-document-experimental-adr-0172) | Render an Evidence Provenance Merkle proof tree from a sealed capsule's hashes (experimental) |
 | [`nova trust-radar`](#nova-trust-radar-verification----capsule-dir-experimental-adr-0173) | Trust Attestation Radar over a capsule's verification output (experimental) |
 | [`nova trust-path`](#nova-trust-path-show--verify-experimental-adr-0168) | Show / offline-verify a transitive cross-org trust path against anchors you pin (experimental, NF-363) |
@@ -4098,8 +4098,9 @@ Exit codes: `0` (ok), `1` (invalid `comments.jsonl`), `2` (usage / unsupported s
 Human annotation queues: route review subjects (capsules or spans) to human reviewers,
 track each item through `pending → assigned → completed` (with an optional maker-checker
 `checker_pending` step), and land every completed annotation as a typed, `HUMAN`-source
-`Score` in the subject capsule's append-only `scores.jsonl` — the exact evidence path
-every other score uses (ADR-0099). The metrics a reviewer grades are **score configs**
+`Score` in the subject capsule's append-only `scores.jsonl` (or the
+[score store](#score-store-experimental) when the capsule is sealed) — the exact evidence
+path every other score uses (ADR-0099). The metrics a reviewer grades are **score configs**
 (ADR-0117), referenced by name; a queue cannot be created until each criterion is
 registered with `nova eval score config add`. Queue/item workflow state lives in the
 local registry SQLite DB (local-first, offline); annotation is entirely off the live
@@ -4170,8 +4171,8 @@ separation-of-duties refusal), `2` (usage).
 ### nova score submit (experimental, ADR-0119)
 
 Submit one **externally-computed** evaluation score — from a CI job, a third-party
-LLM-as-judge, a human tool, a batch scorer — into a target capsule's append-only
-`scores.jsonl`. This is the documented ingest surface over the same evidence-grade
+LLM-as-judge, a human tool, a batch scorer — for a target capsule, appended to its
+`scores.jsonl` or, when it is sealed, to the [score store](#score-store-experimental). This is the documented ingest surface over the same evidence-grade
 `Score` record every other score uses (ADR-0099): NovaFabric records the value, it
 never runs the evaluator (no model call, no paid API). Fully offline: no server, no
 internet. The same validation core backs the SDK (`novafabric.scores.submit`) and the
@@ -4216,9 +4217,36 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable capsule, or a `scores.jsonl` its seal covers — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable capsule, or a sealed one whose seal cannot be read — `capsule_unusable` — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
+
+---
+
+### Score store (experimental)
+
+A seal covers a capsule's files, so a score written after sealing does not go into the
+capsule. It goes to `$NOVAFABRIC_HOME/scores/<run_id>/<seal id>.jsonl`, one `Score` per
+line as in `scores.jsonl`, where the seal id is the SHA-256 of the signed payload. The
+capsule's bytes and root stay as sealed, and `nova verify --strict` still passes. An
+unsealed capsule keeps its own `scores.jsonl`.
+
+The run id comes from the capsule, so one that is not a single path component is refused, and
+no link below `$NOVAFABRIC_HOME` is followed. The local file store is the only store today; a
+server-mode store is planned.
+
+- **Writers:** `nova experiment run`, `nova eval score add --capsule`, `nova eval offline
+  --emit-score`, `nova score submit` (with the SDK and the server endpoints), `nova annotate
+  submit` and `nova eval import-inspect`. A seal that cannot be read refuses the write.
+- **Readers** see both the capsule's `scores.jsonl` and the store: `nova query`, `nova
+  experiment compare`, `nova diff --significance`, `nova eval score list`, the inter-rater,
+  suite-chain and Inspect export commands, the promotion gate and the capsule HTML view.
+- **Removal and backup:** deleting or purging a capsule removes its stored scores, and
+  `nova backup` carries them.
+- **Limits:** stored scores are not signed and not covered by the seal. `nova validate`,
+  `nova ledger anchor` and exported bundles cover the capsule only. Stored scores do not
+  travel with a copied or uploaded capsule, and a different `NOVAFABRIC_HOME` does not see
+  them. The server storage quota does not count them.
 
 ---
 
@@ -8035,8 +8063,9 @@ An **eval card** is the reproducibility key for a score: it pins the exact evalu
 (judge model identity + endpoint reference, prompt version, rubric, dataset version,
 human-agreement calibration), is content-addressed (`eval_card_digest` = sha256 over the
 card's canonical JSON excluding its signature), and is Ed25519-signed with the local
-keyring. A **score** is one line of an additive, optional `scores.jsonl` file; a capsule
-without that file remains valid.
+keyring. A **score** is one line of an additive, optional `scores.jsonl` file (for a sealed
+capsule, of its [score store](#score-store-experimental) file); a capsule without that file
+remains valid.
 
 ```bash
 # create → sign → register an evaluator

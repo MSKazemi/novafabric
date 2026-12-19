@@ -474,7 +474,7 @@ path is closed with code
 | `GET` | `/api/runs/{run_id}/run-lineage` | List spool lineage edges for a distributed run — nova run lineage. `skipped_lines` counts lines left out; see [routes that look through every run](#long-runs-paging-and-the-comparison-limits). |
 | `GET` | `/api/runs/{run_id}/safety-case` | Compile an evidence-grounded safety case for a run (ADR-0095). |
 | `GET` | `/api/runs/{run_id}/scan-secrets` | Report secret/PII findings from the redaction log — nova scan-secrets. |
-| `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run's ``scores.jsonl``. |
+| `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run (``scores.jsonl``, or the score store when sealed). |
 | `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule. |
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |

@@ -4446,7 +4446,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "emit-score",
         "label": "--emit-score",
         "type": "toggle",
-        "hint": "Append the Score to <capsule>/scores.jsonl.",
+        "hint": "Record the Score (sealed capsule: score store).",
         "flag": "--emit-score"
       },
       {
@@ -4541,7 +4541,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "capsule",
         "label": "--capsule",
         "type": "text",
-        "hint": "Capsule dir; writes <capsule>/scores.jsonl (sealed).",
+        "hint": "Capsule dir (sealed: score store).",
         "flag": "--capsule"
       },
       {

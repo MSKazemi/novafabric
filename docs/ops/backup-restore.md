@@ -461,7 +461,8 @@ a home `novaseal.yaml` that cannot be parsed makes the row `skipped` with
 that reason, never `absent`),
 `seal/ratchet/` (sensitive; epoch regression is burned on restore),
 `dashboard.duckdb` (DuckDB-native snapshot; skipped honestly when a live
-`nova serve` holds the writer lock), `dashboard-audit.jsonl`, `spool/`, the
+`nova serve` holds the writer lock), `dashboard-audit.jsonl`, `spool/`, `scores/`
+(scores of sealed capsules), the
 hash-chained audit log, and a secret-redacted config. The signed manifest
 carries a **coverage table** — absences and skips are recorded evidence,
 never silence.

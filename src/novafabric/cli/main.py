@@ -531,8 +531,8 @@ app.add_typer(
 app.add_typer(
     score_app,
     name="score",
-    help="Submit externally-computed scores into a capsule's append-only "
-    "scores.jsonl (experimental, ADR-0119).",
+    help="Submit externally-computed scores for a capsule, append-only "
+    "(experimental, ADR-0119).",
 )
 app.command("diff")(diff_cmd)
 app.command("diagnose")(diagnose_cmd)

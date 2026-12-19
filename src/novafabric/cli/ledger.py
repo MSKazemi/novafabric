@@ -97,6 +97,9 @@ def ledger_anchor_cmd(
     ``.jsonl`` evidence streams are never modified. On a sealed capsule
     ``.ledger/`` is not covered by the seal; one warning on stderr says so.
 
+    Scores written after the capsule was sealed are in the score store
+    ($NOVAFABRIC_HOME/scores), not in the capsule, and are not anchored.
+
     Scope: single capsule (local finalize, offline-safe).
 
     \b
