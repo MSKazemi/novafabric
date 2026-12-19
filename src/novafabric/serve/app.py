@@ -9357,6 +9357,7 @@ def create_app(
         import zipfile
 
         try:
+            from novafabric.compliance.audit.bundle import collect_evidence
             from novafabric.compliance.audit.engine import AuditEngine
             from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
@@ -9380,18 +9381,31 @@ def create_app(
                 status_code=500, detail=client_error_text(exc, where="audit scan")
             ) from exc
 
+        # What `nova audit bundle` would hand over, or its refusal.
+        from novafabric._capsule_fs import CapsuleEntryError
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+
+        try:
+            evidence = collect_evidence(capsule_dir, report)
+        except CapsuleSealInvalidError as exc:
+            # The directory name and reason code only: never the server's path.
+            raise HTTPException(
+                status_code=409,
+                detail=f"capsule {exc.capsule_dir.name}: seal does not verify "
+                f"({exc.reason}); not exported",
+            ) from exc
+        except CapsuleEntryError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
+            ) from exc
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             report_json = _json.dumps(report.model_dump(by_alias=True, mode="json"), indent=2)
             zf.writestr("audit-report.json", report_json)
-            for cov in report.coverages:
-                for ev_path in getattr(cov, "evidence_paths", []) or []:
-                    p = Path(ev_path)
-                    if p.exists():
-                        try:
-                            zf.write(p, arcname=f"evidence/{p.name}")
-                        except Exception:  # noqa: BLE001
-                            pass
+            for arc_name, data in evidence:
+                zf.writestr(arc_name, data)
         raw = buf.getvalue()
         filename = f"nova-audit-{profile}-{report.report_id[:8]}.zip"
         return {
@@ -9403,6 +9417,7 @@ def create_app(
             "filename": filename,
             "content_base64": base64.b64encode(raw).decode(),
             "size_bytes": len(raw),
+            "findings": [f.model_dump() for f in report.findings],
         }
 
     @app.post("/api/compliance/audit/verify", dependencies=[Depends(verify_token)])
