@@ -1385,14 +1385,18 @@ MOVED = "sha256:" + "d" * 64
 
 
 def _chart_image_check(
-    tmp_path: Path, refs: list[str], docker: str = f"echo '{{\"digest\": \"{CHECKED}\"}}'"
+    tmp_path: Path,
+    refs: list[str],
+    docker: str = f"echo '{{\"digest\": \"{CHECKED}\"}}'",
+    extra: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """The chart step's image check, against a rendered chart and a stub ``docker``."""
     run = str(_step("check", "Chart - pull")["run"])
     match = re.search(r"<<'PY'\n(?P<code>.*?)\nPY\n", run, re.DOTALL)
     assert match, "the chart image check moved; update this test"
     rendered = tmp_path / "rendered.yaml"
-    rendered.write_text("".join(f"          image: {ref}\n" for ref in refs), encoding="utf-8")
+    text = "".join(f"          image: {ref}\n" for ref in refs) + extra
+    rendered.write_text(text, encoding="utf-8")
     stub = tmp_path / "docker"
     stub.write_text(f"#!/bin/sh\n{docker}\n", encoding="utf-8")
     stub.chmod(0o755)
@@ -1448,6 +1452,49 @@ def test_a_chart_image_that_is_not_the_checked_digest_fails(
 ) -> None:
     proc = _chart_image_check(tmp_path, refs, docker)
     assert proc.returncode != 0, proc.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"          image: '{IMAGE_NAME}@{MOVED}'",
+        f"          image: {IMAGE_NAME}@{MOVED} # pinned",
+        f'        - {{name: extra, image: "{IMAGE_NAME}@{MOVED}"}}',
+        f'          "image": {IMAGE_NAME}@{MOVED}',
+        f"          image : {IMAGE_NAME}@{MOVED}",
+        f"          image: >-\n            {IMAGE_NAME}@{MOVED}",
+        "          image:",
+    ],
+    ids=[
+        "single-quoted",
+        "trailing-comment",
+        "flow-mapping",
+        "quoted-key",
+        "space-before-colon",
+        "block-scalar",
+        "empty",
+    ],
+)
+def test_an_image_line_the_check_cannot_read_fails(tmp_path: Path, line: str) -> None:
+    """Beside one good reference: an unread line must not pass as another image."""
+    proc = _chart_image_check(tmp_path, [f"{IMAGE_NAME}@{CHECKED}"], extra=f"{line}\n")
+    assert proc.returncode != 0, proc.stdout
+    assert "cannot read the image line" in proc.stderr
+    assert "Traceback" not in proc.stderr
+
+
+@needs_bash
+def test_the_forms_the_chart_renders_are_read(tmp_path: Path) -> None:
+    extra = (
+        "# image: a comment\n"
+        "          imagePullPolicy: IfNotPresent\n"
+        f'        - image: "{IMAGE_NAME}@{CHECKED}"\n'
+        '          image: "postgres:16-alpine"\n'
+    )
+    proc = _chart_image_check(tmp_path, [f'"{IMAGE_NAME}:1.2.3"'], extra=extra)
+    assert proc.returncode == 0, proc.stderr
+    assert "postgres:16-alpine" in proc.stdout
 
 
 def test_the_chart_step_gives_the_check_the_digest_the_image_step_verified() -> None:
