@@ -480,7 +480,10 @@ Operating notes:
   internal network. The host is resolved and checked again before **every
   delivery attempt**, so a name that later resolves to an internal address
   (DNS rebinding) receives nothing: the attempt is recorded as failed, with the
-  blocked address in `last_error`, and retried on the normal schedule. Each
+  blocked address in `last_error`, and retried on the normal schedule.
+  `last_error` is bounded and names the endpoint by scheme, host and port only:
+  no URL credentials, path or query, and no response body, reason phrase or
+  redirect target from the receiver. Each
   attempt resolves the host once and connects to an address that lookup
   returned (the `Host` header and TLS server name still name the original
   host), so a direct connection always goes where the check looked. A name that

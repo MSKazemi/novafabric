@@ -40,7 +40,7 @@ from typing import Any
 
 from novafabric.events.hygiene import sanitize_record
 from novafabric.events.model import LifecycleEvent
-from novafabric.events.sinks import DeliveryResult, WebhookSink
+from novafabric.events.sinks import MAX_ERROR_CHARS, DeliveryResult, WebhookSink
 from novafabric.server import webhooks as store
 from novafabric.trust.novaseal.signing_backend import KeyWrappingBackend
 
@@ -433,7 +433,8 @@ class WebhookDispatcher:
                 allow_internal_targets=self._config.allow_internal_targets,
             )
         except store.InvalidWebhookUrlError as exc:
-            self._record_result(attempt, DeliveryResult(ok=False, attempts=0, error=str(exc)))
+            refusal = str(exc)[:MAX_ERROR_CHARS]
+            self._record_result(attempt, DeliveryResult(ok=False, attempts=0, error=refusal))
             return
 
         timestamp = int(time.time())
