@@ -143,7 +143,7 @@ class AnthropicHook:
 
     def install(self) -> None:
         try:
-            import anthropic.resources.messages as _mod  # type: ignore[import-not-found]
+            import anthropic.resources.messages as _mod  # type: ignore[import-not-found,unused-ignore]
         except (ImportError, AttributeError):
             return
         for class_name, is_async in (("Messages", False), ("AsyncMessages", True)):
@@ -168,7 +168,7 @@ class AnthropicHook:
         """``beta.messages`` is recorded by the wire hooks, and mocked replay refuses
         it: name the method on those records so preflight says so. Writes nothing."""
         try:
-            import anthropic.resources.beta.messages as _beta  # type: ignore[import-not-found]
+            import anthropic.resources.beta.messages as _beta  # type: ignore[import-not-found,unused-ignore]
         except (ImportError, AttributeError):
             return
         for class_name, suffix in (("Messages", ""), ("AsyncMessages", " (async)")):
