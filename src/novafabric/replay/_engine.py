@@ -85,8 +85,10 @@ from novafabric.replay._request_compare import (
 )
 from novafabric.replay._result import ReplayResult, write_replay_result
 from novafabric.replay._servability import (
+    count_content_withheld,
     covered_not_servable_records,
     describe_by_system,
+    describe_content_withheld,
     describe_live_count,
     endpoint_host,
     not_servable_by_system,
@@ -469,6 +471,7 @@ class ReplayEngine:
             schema_drift,
             not_servable=not_servable,
             refused_sdk=refused_sdk,
+            content_withheld=count_content_withheld(recorded_model_records, coverage),
         )
 
     def _intervention(
@@ -949,6 +952,7 @@ class ReplayEngine:
         *,
         not_servable: dict[str, dict[str, Any]] | None = None,
         refused_sdk: dict[str, int] | None = None,
+        content_withheld: int = 0,
     ) -> ReplayResult:
         start = _now()
         t0 = time.monotonic()
@@ -1130,13 +1134,17 @@ class ReplayEngine:
             ]
         report.model_calls_not_servable_by_system = not_servable
         if not_servable:  # --permissive: a warning on the result, not a failure
+            withheld_text = describe_content_withheld(
+                content_withheld, report.model_calls_not_servable
+            )
             report.divergences[:0] = [{
                 "kind": ModelSurfaceNotServableError.kind,
                 "message": (
                     "recorded model calls mocked replay cannot serve were not served "
-                    f"from the capsule ({describe_by_system(not_servable)}): a call "
-                    "replay intercepts gets no recorded response and does not reach "
-                    "the network; a call it does not intercept reaches its server; "
+                    f"from the capsule ({describe_by_system(not_servable)}): "
+                    f"{withheld_text}a call replay intercepts gets no recorded response "
+                    "and does not reach the network; a call it does not intercept reaches "
+                    "its server; "
                     f"{describe_live_count(report.model_calls_live)}"
                 ),
                 "by_system": {k: dict(v) for k, v in not_servable.items()},

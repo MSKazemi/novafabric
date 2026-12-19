@@ -1585,7 +1585,10 @@ capsule**. What happens next depends on the surface: a call on an SDK method rep
 intercepts (OpenAI Chat Completions, Anthropic Messages) whose reply was not recorded gets no
 recorded response and never reaches the network (`model_queue_exhausted`; the workload sees
 no reply and the verdict is not faithful), while a call replay does not intercept (an Ollama
-`/api/embed`, say) reaches its server. Only calls that went to the network are counted in
+`/api/embed`, say) reaches its server. When the capsule does not store a call's content (a
+record minimized by a content policy, experimental), the `model_surface_not_servable`
+divergence also says that the content was withheld. Only calls that went to the network are
+counted in
 `replay_contract.model_calls_live`, and the `model_surface_not_servable` divergence and the
 summary line state that count: `model calls: 0 of 1 recorded served from the capsule, 0
 unmatched; 1 NOT servable (ollama: 1 (127.0.0.1:11434)) — not served from the capsule; 1
