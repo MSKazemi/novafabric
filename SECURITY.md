@@ -91,6 +91,18 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.119.0
+
+- **The dashboard** no longer stores a pasted token in the browser, and its Content-Security-Policy no longer allows
+  `'unsafe-eval'`. Sessions end when idle, and a link can be limited to a scope.
+- **`nova serve`** tells a caller without a token less, gives absolute server paths only to `admin`, sends
+  `Strict-Transport-Security` over TLS, checks the WebSocket `Origin` and limits open streams per token.
+- **The API docs pages** run no script and load nothing from another host.
+- **Replay and the safety case** check the seal against the configured signer CA.
+- **Redaction** reads a `thinking` block signature with the prefixed-key rules only; a key without a known prefix is
+  not detected in that one field.
+- Details: the CHANGELOG `[0.119.0]` section and the [release note](docs/releases/v0.119.0.md).
+
 ### 0.118.0
 
 - **Webhook URL credentials** were written to the server INFO log and to the `webhook.create` and `webhook.update`
