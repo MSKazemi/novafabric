@@ -485,3 +485,30 @@ def test_aibom_status_covers_a_generated_bom(client: TestClient) -> None:
     assert body["capsules_with_aibom"] == body["total_capsules"] > 0
     assert body["capsules_invalid_aibom"] == 0
     assert body["coverage_status"] == "complete"
+
+
+def test_aibom_status_counts_a_sealed_capsule_as_the_cli_does(
+    client: TestClient, capsule_dir: Path
+) -> None:
+    from novafabric.cli.aibom import _count_capsule_coverage
+
+    manifest = (capsule_dir / "01COMPLIANCE000000000001" / "capsule.yaml").read_text()
+    for name in ("covered", "invalid", "sealed", "sealed-covered", "sealed-invalid"):
+        (capsule_dir / name).mkdir()
+        (capsule_dir / name / "capsule.yaml").write_text(manifest)
+        if name.startswith("sealed"):
+            (capsule_dir / name / ".seal").mkdir()
+    for name in ("covered", "sealed-covered"):
+        (capsule_dir / name / "aibom.json").write_text(_VALID_BOM)
+    for name in ("invalid", "sealed-invalid"):
+        (capsule_dir / name / "aibom.json").write_text("")
+
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+
+    total, covered, invalid, sealed = _count_capsule_coverage(capsule_dir)
+    assert (total, covered, invalid, sealed) == (6, 2, 2, 1)
+    assert body["total_capsules"] == total
+    assert body["capsules_with_aibom"] == covered
+    assert body["capsules_invalid_aibom"] == invalid
+    assert body["capsules_sealed_without_aibom"] == sealed
+    assert body["capsules_missing_aibom"] == total - covered - invalid - sealed

@@ -6741,7 +6741,8 @@ Options (`nova aibom status`):
 A capsule counts as covered only when its `aibom.json` passes the `nova aibom validate` check.
 An empty, corrupt or schema-invalid `aibom.json` is reported as invalid and is not counted.
 Before this fix, any file named `aibom.json` counted, so an empty file could show as `complete`.
-The dashboard route `GET /api/aibom/status` still counts by existence (a separate fix).
+The dashboard route `GET /api/aibom/status` counts the same way (works today): sealed capsules
+without one are in `capsules_sealed_without_aibom`, not in `capsules_missing_aibom`.
 
 Options (`nova aibom generate`) — **per-deployment automation (CRA)**:
 - `<capsule_dir>` — optional positional: generate for a single capsule

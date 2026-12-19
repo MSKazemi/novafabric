@@ -3,6 +3,17 @@ import { api } from '../../../../lib/api';
 
 // ---------- AIBOM status panel (nova aibom status — cap-008) ----------
 
+/** One count; a gap is highlighted only when there is one. */
+function Count({ label, value, color }: { label: string; value: number; color?: string }) {
+  const gap = value > 0 ? 'var(--color-status-warning)' : 'var(--color-text-faint)';
+  return (
+    <div className="bg-[var(--color-bg-sunken)] rounded p-2 text-center">
+      <div className="text-lg font-mono font-bold" style={{ color: color ?? gap }}>{value}</div>
+      <div className="text-2xs text-[var(--color-text-faint)] uppercase tracking-wider">{label}</div>
+    </div>
+  );
+}
+
 export default function AIBOMStatusPanel() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -52,27 +63,21 @@ export default function AIBOMStatusPanel() {
 
       {result && (
         <div className="space-y-3">
-          <div className="grid grid-cols-3 gap-2">
-            <div className="bg-[var(--color-bg-sunken)] rounded p-2 text-center">
-              <div className="text-lg font-mono font-bold text-[var(--color-text)]">{result.total_capsules}</div>
-              <div className="text-[9px] text-[var(--color-text-faint)] uppercase tracking-wider">total</div>
-            </div>
-            <div className="bg-[var(--color-bg-sunken)] rounded p-2 text-center">
-              <div className="text-lg font-mono font-bold" style={{ color: 'var(--color-status-success)' }}>
-                {result.capsules_with_aibom}
-              </div>
-              <div className="text-[9px] text-[var(--color-text-faint)] uppercase tracking-wider">with AIBOM</div>
-            </div>
-            <div className="bg-[var(--color-bg-sunken)] rounded p-2 text-center">
-              <div
-                className="text-lg font-mono font-bold"
-                style={{ color: result.capsules_missing_aibom > 0 ? 'var(--color-status-warning)' : 'var(--color-text-faint)' }}
-              >
-                {result.capsules_missing_aibom}
-              </div>
-              <div className="text-[9px] text-[var(--color-text-faint)] uppercase tracking-wider">missing</div>
-            </div>
+          <div className="grid grid-cols-5 gap-2">
+            <Count label="total" value={result.total_capsules} color="var(--color-text)" />
+            <Count label="with AIBOM" value={result.capsules_with_aibom} color="var(--color-status-success)" />
+            <Count label="missing" value={result.capsules_missing_aibom} />
+            <Count label="sealed" value={result.capsules_sealed_without_aibom} />
+            <Count label="invalid" value={result.capsules_invalid_aibom} />
           </div>
+
+          {result.capsules_sealed_without_aibom > 0 && (
+            <p className="text-[10px] text-[var(--color-text-faint)]">
+              A sealed capsule without an AIBOM takes no new file: export its AI-BOM with{' '}
+              <code className="font-mono">nova export-aibom &lt;capsule_dir&gt; --output &lt;path&gt;</code>.
+              This count does not read files outside capsules.
+            </p>
+          )}
 
           {result.total_capsules > 0 && (
             <div className="space-y-1">

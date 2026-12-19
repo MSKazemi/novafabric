@@ -2323,7 +2323,12 @@ paths:
       x-nova-contract: pending
   /api/aibom/status:
     get:
-      description: Show CRA SBOM compliance status — nova aibom status.
+      description: 'Show CRA SBOM compliance status — nova aibom status.
+
+
+        ``capsules_sealed_without_aibom`` counts sealed capsules with no
+
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.'
       parameters:
       - in: query
         name: token

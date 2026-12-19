@@ -126,7 +126,7 @@ const SUB_FLOOR_BASELINE: Record<string, number> = {
   "components/dashboard/tabs/SchemaTab.tsx": 3,
   "components/dashboard/tabs/StorageTab.tsx": 1,
   "components/dashboard/tabs/compliance/AIBOMExportPanel.tsx": 2,
-  "components/dashboard/tabs/compliance/AIBOMStatusPanel.tsx": 4,
+  "components/dashboard/tabs/compliance/AIBOMStatusPanel.tsx": 1,
   "components/dashboard/tabs/compliance/AibomGeneratePanel.tsx": 4,
   "components/dashboard/tabs/compliance/AnnexIVPanel.tsx": 2,
   "components/dashboard/tabs/compliance/AssurancePanel.tsx": 2,

@@ -72,7 +72,7 @@ from novafabric.serve import paths as _serve_paths
 from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
-from novafabric.serve.aibom_check import aibom_state
+from novafabric.serve.aibom_check import coverage_state
 from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
 from novafabric.serve.auth import (
     extract_bearer,
@@ -10230,20 +10230,25 @@ def create_app(
 
     @app.get("/api/aibom/status", dependencies=[Depends(verify_token)])
     async def aibom_status_endpoint() -> dict[str, Any]:
-        """Show CRA SBOM compliance status — nova aibom status."""
+        """Show CRA SBOM compliance status — nova aibom status.
+
+        ``capsules_sealed_without_aibom`` counts sealed capsules with no
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.
+        """
         _CRA_DEADLINE = "2027-12-11"  # SBOM duties (Art. 71(2))
         caps_dir = capsule_dir
 
         def _states() -> list[str]:
             if not caps_dir.is_dir():
                 return []
-            return [aibom_state(entry) for entry in iter_capsule_dirs(caps_dir)]
+            return [coverage_state(entry) for entry in iter_capsule_dirs(caps_dir)]
 
         states = await asyncio.to_thread(_states)
         total = len(states)
         covered = states.count("valid")
         invalid = states.count("invalid")
         missing = states.count("missing")
+        sealed = states.count("sealed")
         if total == 0:
             coverage_status = "no_capsules"
         elif covered == total:
@@ -10260,6 +10265,7 @@ def create_app(
             "capsules_with_aibom": covered,
             "capsules_missing_aibom": missing,
             "capsules_invalid_aibom": invalid,
+            "capsules_sealed_without_aibom": sealed,
             "coverage_status": coverage_status,
             "note": "nova aibom status — CRA SBOM compliance coverage",
         }
