@@ -323,6 +323,7 @@ def finalize_capsule(
     proof: dict[str, Any],
     masking_pipeline: Any = None,
     before_residual: Callable[[], None] | None = None,
+    before_digests: Callable[[], None] | None = None,
     digests: Callable[[Path], dict[str, Any]] | None = None,
     seal: Callable[[Path, dict[str, Any]], str | None] | None = None,
 ) -> FinalizeResult:
@@ -331,8 +332,12 @@ def finalize_capsule(
     Call after ``capsule.yaml`` was written by :func:`write_redacted_manifest`
     and every other evidence file exists. *before_residual* runs immediately
     before the residual pass, for a file that must be scanned and bound but is
-    only known late (``nova capture``'s ``capture-health.json``). *digests* and
-    *seal* default to :func:`evidence_digests` and :func:`seal_capsule`.
+    only known late (``nova capture``'s ``capture-health.json``). *before_digests*
+    runs after the final redaction proof is written and before anything is hashed,
+    for a file that is derived from the finished evidence and so cannot exist
+    earlier (a replay's ``replay_result.yaml``): nothing may be written into the
+    capsule after the seal. *digests* and *seal* default to
+    :func:`evidence_digests` and :func:`seal_capsule`.
 
     Strict: an unexpected exception propagates (``nova capture`` keeps its
     behaviour). The manifest gate fails closed -- a residual secret in the final
@@ -368,6 +373,9 @@ def finalize_capsule(
     # the one final proof written, so evidence_digests binds it.
     proof = scanner.residual_scan(proof)
     writer.write_text("redaction-proof.json", json.dumps(proof, indent=2))
+
+    if before_digests is not None:
+        before_digests()
 
     # ADR-0251: bind the seal to the bytes on disk. The manifest names its
     # evidence files by filename with no digest, so hash every evidence file into
@@ -481,6 +489,7 @@ def finalize_in_process_capsule(
     run_id: str,
     writer: Any,
     incomplete_reason: str | None = None,
+    before_digests: Callable[[], None] | None = None,
 ) -> FinalizeResult:
     """Finalize a capsule written inside the user's process. Never raises.
 
@@ -492,7 +501,7 @@ def finalize_in_process_capsule(
     try:
         return _finalize_written_capsule(
             capsule_dir, manifest, run_id=run_id, writer=writer,
-            incomplete_reason=incomplete_reason,
+            incomplete_reason=incomplete_reason, before_digests=before_digests,
         )
     finally:
         getattr(writer, "_seal_writes", lambda: None)()
@@ -505,6 +514,7 @@ def _finalize_written_capsule(
     run_id: str,
     writer: Any,
     incomplete_reason: str | None = None,
+    before_digests: Callable[[], None] | None = None,
 ) -> FinalizeResult:
     """Finalize a capsule written inside the user's process. Never raises.
 
@@ -536,6 +546,7 @@ def _finalize_written_capsule(
             result = finalize_capsule(
                 capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
                 proof=proof,
+                before_digests=before_digests,
                 seal=None if incomplete_reason is None else (lambda *_: incomplete_reason),
             )
     except Exception as exc:  # noqa: BLE001 — never fail the user's call
