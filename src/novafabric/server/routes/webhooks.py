@@ -93,6 +93,10 @@ def _dispatcher(request: Request) -> Any:
     return dispatcher
 
 
+def _served(record: dict[str, Any]) -> dict[str, Any]:
+    return {**record, "url": store.mask_password(record["url"])}
+
+
 @router.post("", status_code=201)
 async def create_webhook(
     body: CreateWebhookRequest,
@@ -120,7 +124,7 @@ async def create_webhook(
     ) as exc:
         raise BadRequestError(str(exc)) from exc
 
-    return {"webhook": record, "secret": secret, "note": _SECRET_NOTE}
+    return {"webhook": _served(record), "secret": secret, "note": _SECRET_NOTE}
 
 
 @router.get("")
@@ -129,7 +133,7 @@ async def list_webhooks(
     _auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
 ) -> dict[str, Any]:
     """List subscriptions (admin, auditor) — metadata only, never secrets."""
-    rows = store.list_webhooks(db_path=_db_path(request))
+    rows = [_served(row) for row in store.list_webhooks(db_path=_db_path(request))]
     return {"webhooks": rows, "total": len(rows)}
 
 
@@ -141,7 +145,7 @@ async def get_webhook(
 ) -> dict[str, Any]:
     """Get one subscription (admin, auditor); unknown → 404."""
     try:
-        return {"webhook": store.get_webhook(hook_id, db_path=_db_path(request))}
+        return {"webhook": _served(store.get_webhook(hook_id, db_path=_db_path(request)))}
     except store.UnknownWebhookError as exc:
         raise NotFoundError(f"webhook {hook_id!r} not found") from exc
 
@@ -191,7 +195,7 @@ async def update_webhook(
         store.UnknownWorkspaceError,
     ) as exc:
         raise BadRequestError(str(exc)) from exc
-    return {"webhook": record}
+    return {"webhook": _served(record)}
 
 
 @router.delete("/{hook_id}")

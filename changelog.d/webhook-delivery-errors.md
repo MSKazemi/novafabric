@@ -9,3 +9,4 @@ section: Security
 - A webhook URL with an invalid host or port is refused, and a delivery that
   cannot be attempted is recorded as failed. The HTTP client no longer logs the
   URL of a webhook delivery.
+- Webhook API answers show a URL password as `***`.
