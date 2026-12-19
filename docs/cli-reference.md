@@ -6997,7 +6997,12 @@ same id (for example an edited copy of a capsule directory in the scan root) ref
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
 listed twice with identical bytes is imported and counted once.
 
-`--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute\npath, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a\nrelative path is refused (exit 1). A directory inside a sealed capsule, given as a path or a `file:` URI, is refused (exit 2, nothing written). The manifest records the decoded path.\n\n**experimental** — implemented; API may change.
+`--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute
+path, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a
+relative path is refused (exit 1). A directory inside a sealed capsule, given as a path or a
+`file:` URI, is refused (exit 2, nothing written). The manifest records the decoded path.
+
+**experimental** — implemented; API may change.
 
 ```bash
 # Local directory (always works, fully offline)
@@ -9082,7 +9087,8 @@ the history, or a `--to` target without production history lacks a `promote_dire
 
 Hard-delete an asset version from the registry. Removes the asset record, its eval
 results, and approvals. Blocked for `staging`, `production`, and `pending_approval`
-assets unless `--force` is given. The `UNREGISTER` audit entry is written before the delete is\ncommitted: if it cannot be written, the command fails and nothing is deleted.
+assets unless `--force` is given. The `UNREGISTER` audit entry is written before the delete is
+committed: if it cannot be written, the command fails and nothing is deleted.
 
 ```bash
 nova unregister fraud-model@1.0.0
