@@ -634,7 +634,7 @@ def seal_verify_cmd(
     """
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
-    policy_store = PolicyStore(_policy_db(db_path))
+    policy_store = PolicyStore(_policy_db(db_path), read_only=True)
     bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)

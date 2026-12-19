@@ -17,6 +17,7 @@ module exposes ``ledger_app``; it is wired into the top-level CLI elsewhere.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -192,9 +193,20 @@ def ledger_verify_cmd(
     capsule_dir = _resolve_capsule(capsule)
     merkle_log = None
     if merkle_db is not None:
-        from novafabric.trust.novaseal.merkle import open_existing_merkle_log  # noqa: PLC0415
+        from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
+        from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
+            MerkleError,
+            open_existing_merkle_log,
+        )
 
-        merkle_log = open_existing_merkle_log(merkle_db)
+        try:
+            # Verification never writes the log: no migration, no side file (ADR-0297 S2).
+            merkle_log = open_existing_merkle_log(
+                merkle_db, read_only=not is_postgres_dsn(str(merkle_db))
+            )
+        except (MerkleError, sqlite3.DatabaseError) as exc:
+            console.print(f"[red]Merkle log cannot be read:[/red] {safe(exc)}")
+            raise typer.Exit(code=2) from exc
         if merkle_log is None:
             console.print(f"[red]Merkle log not found:[/red] {safe(merkle_db)}")
             raise typer.Exit(code=2)

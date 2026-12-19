@@ -37,6 +37,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from novafabric._sqlite_snapshot import read_without_writing
+
 from .retention import AuditFacts, BundleFacts, HoldFacts, PolicyFacts, TimestampFacts, WormFacts
 
 _MANIFEST = "manifest.json"
@@ -232,39 +234,39 @@ def read_local_worm(
         return {}
     if required and not worm_db.is_file():
         raise CorruptEvidenceError(f"unreadable WORM database {worm_db}: not a file")
-    facts: dict[str, WormFacts] = {}
-    try:
-        conn = sqlite3.connect(worm_db.resolve().as_uri() + "?mode=ro", uri=True)
-        try:
-            columns = {c[1] for c in conn.execute("PRAGMA table_info(worm_capsules)")}
-            holds_col = "hold_ids" if "hold_ids" in columns else "''"
-            query = (
-                f"SELECT locked_until, data, sha256, {holds_col}"  # noqa: S608 — fixed literal
-                " FROM worm_capsules WHERE capsule_id = ?"
+
+    def collect(conn: sqlite3.Connection) -> dict[str, WormFacts]:
+        facts: dict[str, WormFacts] = {}
+        columns = {c[1] for c in conn.execute("PRAGMA table_info(worm_capsules)")}
+        holds_col = "hold_ids" if "hold_ids" in columns else "''"
+        query = (
+            f"SELECT locked_until, data, sha256, {holds_col}"  # noqa: S608 — fixed literal
+            " FROM worm_capsules WHERE capsule_id = ?"
+        )
+        for run_id in dict.fromkeys(run_ids):
+            row = conn.execute(query, (run_id,)).fetchone()
+            if row is None:
+                continue
+            locked_until, data, stored_sha, raw_holds = row
+            retained_until = datetime.fromisoformat(locked_until)
+            hold_ids = _hold_ids(raw_holds)
+            facts[run_id] = WormFacts(
+                ref=f"{worm_db}#{run_id}",
+                backend_type="local",
+                locked_until=HELD_INDEFINITELY if hold_ids else retained_until,
+                integrity_ok=hashlib.sha256(data).hexdigest() == stored_sha,
+                hold_ids=hold_ids,
             )
-            for run_id in dict.fromkeys(run_ids):
-                row = conn.execute(query, (run_id,)).fetchone()
-                if row is None:
-                    continue
-                locked_until, data, stored_sha, raw_holds = row
-                retained_until = datetime.fromisoformat(locked_until)
-                hold_ids = _hold_ids(raw_holds)
-                facts[run_id] = WormFacts(
-                    ref=f"{worm_db}#{run_id}",
-                    backend_type="local",
-                    locked_until=HELD_INDEFINITELY if hold_ids else retained_until,
-                    integrity_ok=hashlib.sha256(data).hexdigest() == stored_sha,
-                    hold_ids=hold_ids,
-                )
-        finally:
-            conn.close()
+        return facts
+
+    try:
+        return read_without_writing(worm_db, collect)
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
             return {}  # an adapter database that never held a capsule
         raise CorruptEvidenceError(f"unreadable WORM database {worm_db}: {exc}") from exc
     except Exception as exc:  # sqlite3.DatabaseError / bad timestamps — corrupt evidence
         raise CorruptEvidenceError(f"unreadable WORM database {worm_db}: {exc}") from exc
-    return facts
 
 
 def _hold_ids(raw: object) -> list[str]:

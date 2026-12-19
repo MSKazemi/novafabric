@@ -5,9 +5,12 @@ Uses the same SQLite database as MerkleLog (promote_policy table).
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
+from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric._sqlite_util import connect_sqlite
 from novafabric.promote.exceptions import PolicyNotFoundError
 
@@ -22,10 +25,30 @@ CREATE TABLE IF NOT EXISTS promote_policy (
 """
 
 
-class PolicyStore:
-    """Stores signed policy bundles in a SQLite database."""
+def _has_policy_table(connection: sqlite3.Connection) -> bool:
+    query = "SELECT 1 FROM sqlite_master WHERE name = 'promote_policy'"
+    return connection.execute(query).fetchone() is not None
 
-    def __init__(self, db_path: Path) -> None:
+
+class PolicyStore:
+    """Stores signed policy bundles in a SQLite database.
+
+    With *read_only* (verification) no file, table or side file is created or
+    changed; a database or table that is not there reads as holding no policy.
+    """
+
+    def __init__(self, db_path: Path, *, read_only: bool = False) -> None:
+        self._reader: NoWriteReader | None = None
+        if read_only:
+            if db_path.exists():
+                reader = NoWriteReader(db_path)
+                if reader.read(_has_policy_table):
+                    self._reader, self._conn = reader, reader.connection
+                    return
+                reader.close()
+            self._conn = sqlite3.connect(":memory:", check_same_thread=False)
+            self._conn.executescript(_SCHEMA)
+            return
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
@@ -33,7 +56,15 @@ class PolicyStore:
         self._conn.commit()
 
     def close(self) -> None:
-        self._conn.close()
+        if self._reader is not None:
+            self._reader.close()
+        else:
+            self._conn.close()
+
+    def _query(self, sql: str, params: tuple[object, ...] = ()) -> list[Any]:
+        if self._reader is None:
+            return self._conn.execute(sql, params).fetchall()
+        return self._reader.read(lambda connection: connection.execute(sql, params).fetchall())
 
     def put(self, bundle_json: str, namespace: str = "default") -> int:
         """Insert a new policy bundle and return its version number (= row id)."""
@@ -54,10 +85,11 @@ class PolicyStore:
 
     def get_by_version(self, version: int, namespace: str = "default") -> str:
         """Return bundle_json for the given version; raises PolicyNotFoundError."""
-        row = self._conn.execute(
+        rows = self._query(
             "SELECT bundle_json FROM promote_policy WHERE version = ? AND namespace = ?",
             (version, namespace),
-        ).fetchone()
+        )
+        row = rows[0] if rows else None
         if row is None:
             raise PolicyNotFoundError(
                 f"No policy version {version} in namespace {namespace!r}"
@@ -67,12 +99,13 @@ class PolicyStore:
     def get_active_at(self, timestamp: datetime, namespace: str = "default") -> str:
         """Return bundle_json for highest version where created_at <= timestamp."""
         ts_str = timestamp.isoformat()
-        row = self._conn.execute(
+        rows = self._query(
             "SELECT bundle_json FROM promote_policy "
             "WHERE namespace = ? AND created_at <= ? "
             "ORDER BY version DESC LIMIT 1",
             (namespace, ts_str),
-        ).fetchone()
+        )
+        row = rows[0] if rows else None
         if row is None:
             raise PolicyNotFoundError(
                 f"No policy active at {ts_str!r} in namespace {namespace!r}"
@@ -81,11 +114,12 @@ class PolicyStore:
 
     def get_latest(self, namespace: str = "default") -> str:
         """Return bundle_json for the highest version number."""
-        row = self._conn.execute(
+        rows = self._query(
             "SELECT bundle_json FROM promote_policy "
             "WHERE namespace = ? ORDER BY version DESC LIMIT 1",
             (namespace,),
-        ).fetchone()
+        )
+        row = rows[0] if rows else None
         if row is None:
             raise PolicyNotFoundError(
                 f"No policy found in namespace {namespace!r}"
@@ -94,11 +128,12 @@ class PolicyStore:
 
     def get_latest_version(self, namespace: str = "default") -> int:
         """Return the version number of the latest policy."""
-        row = self._conn.execute(
+        rows = self._query(
             "SELECT version FROM promote_policy "
             "WHERE namespace = ? ORDER BY version DESC LIMIT 1",
             (namespace,),
-        ).fetchone()
+        )
+        row = rows[0] if rows else None
         if row is None:
             raise PolicyNotFoundError(
                 f"No policy found in namespace {namespace!r}"
@@ -112,14 +147,14 @@ class PolicyStore:
         namespace then version descending.
         """
         if namespace is not None:
-            rows = self._conn.execute(
+            rows = self._query(
                 "SELECT version, namespace, created_at FROM promote_policy "
                 "WHERE namespace = ? ORDER BY version DESC",
                 (namespace,),
-            ).fetchall()
+            )
         else:
-            rows = self._conn.execute(
+            rows = self._query(
                 "SELECT version, namespace, created_at FROM promote_policy "
                 "ORDER BY namespace, version DESC",
-            ).fetchall()
+            )
         return [{"version": r[0], "namespace": r[1], "created_at": r[2]} for r in rows]
