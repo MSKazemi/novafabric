@@ -341,10 +341,13 @@ show that the benchmark is uncontaminated.
   capsule recorded before is refused by a strict replay, ADR-0319); `smolagents` tools are never served.
   A strict replay of a call made with an explicit provider is refused at the client's Hub lookup (above)
   and, because the call that would follow it never happens, also reports `model_calls_unconsumed` for the
-  recorded call: two divergences, one cause. `--permissive` runs the lookup live. The refusal covers
-  clients that send through `httpx` or `httpx2` (`huggingface_hub` 1.8.0, 2.1.0 and 2.5.0 were tested),
-  not clients that send through `requests` or `urllib3`; the two Hub requests that mocked replay
-  intercepts are the model lookup (refused) and the 2.x registry fetch (answered with a local 404).
+  recorded call: two divergences, one cause (strict replay cannot replay an explicit-provider workload
+  faithfully). `--permissive` runs the lookup live. The refusal covers clients that send through
+  `httpx` or `httpx2` (`huggingface_hub` 1.x and later do, so this covers the supported clients; 1.8.0,
+  2.1.0 and 2.5.0 were tested), not clients that send through `requests` or `urllib3`: for those, neither
+  the lookup refusal nor the local 404 for `/api/agent-harnesses` applies. The two Hub requests that
+  mocked replay intercepts are the model lookup (refused) and the 2.x registry fetch (answered with a
+  local 404).
 - **`CodeAgent`:** tools called from generated code are not individually visible.
 - **Identity:** the reported model of an Inference Providers call is the one its reply names; the served
   provider is recorded as unknown (`null`), not guessed.
