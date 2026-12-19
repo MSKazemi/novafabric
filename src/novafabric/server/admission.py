@@ -104,7 +104,14 @@ def install_server_admission(app: FastAPI, config: ServerConfig) -> None:
         upload = getattr(route, "endpoint", None) is upload_capsule
         budget = uploads if upload else bodies if _needs_credential(route) else anonymous
         # Inside the per-request cap: a body over it is 413, busy or not.
-        counted = BodyBudgetMiddleware(inner, budget=budget, refusal=_busy_response)
+        counted = BodyBudgetMiddleware(
+            inner,
+            budget=budget,
+            refusal=_busy_response,
+            # The framework reads a declared body before anything of the route's
+            # runs; without one, only the handler can be the reader.
+            read_before_handler=getattr(route, "body_field", None) is not None,
+        )
         if upload:
             # The declared length is refused with the route's own answer.
             ingest.check_content_length(

@@ -12,6 +12,11 @@ A request is never refused for its own size: with nothing else in hand it is
 served, and the per-request cap is what bounds it. One budget therefore holds at
 most the larger of the budget and that cap.
 
+A refusal made before any handler ran carries ``X-Nova-Admission: busy``, which
+tells a client that sending the request again is safe. That is every refusal of a
+declared length, and a refusal while the framework reads the body. A handler that
+reads its own body has already started, so its refusal carries no mark.
+
 The counts are per server process and are only touched from its event loop.
 """
 
@@ -26,6 +31,7 @@ from starlette.datastructures import Headers
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from novafabric._admission_mark import ADMISSION_BUSY, ADMISSION_HEADER
 from novafabric.serve.body_limits import declared_over
 
 __all__ = ["RETRY_AFTER_S", "BodyBudget", "BodyBudgetMiddleware", "BodyBusyError"]
@@ -43,12 +49,11 @@ class BodyBusyError(HTTPException):
     instead of answering ``400``.
     """
 
-    def __init__(self, limit: int, setting: str) -> None:
-        super().__init__(
-            status_code=503,
-            detail="server is busy",
-            headers={"Retry-After": str(RETRY_AFTER_S)},
-        )
+    def __init__(self, limit: int, setting: str, *, before_handler: bool) -> None:
+        headers = {"Retry-After": str(RETRY_AFTER_S)}
+        if before_handler:
+            headers[ADMISSION_HEADER] = ADMISSION_BUSY
+        super().__init__(status_code=503, detail="server is busy", headers=headers)
         self.limit = limit
         self.setting = setting
 
@@ -72,7 +77,8 @@ class BodyBudgetMiddleware:
 
     A declared length that does not fit is answered with ``refusal`` before the
     body is read. Otherwise the read that does not fit raises
-    :class:`BodyBusyError`.
+    :class:`BodyBusyError`. ``read_before_handler`` says that this route's body is
+    read before its handler runs.
     """
 
     def __init__(
@@ -81,19 +87,23 @@ class BodyBudgetMiddleware:
         *,
         budget: BodyBudget,
         refusal: Callable[[BodyBusyError], Response],
+        read_before_handler: bool,
     ) -> None:
         self.app = app
+        self.read_before_handler = read_before_handler
         self.budget = budget
         self.refusal = refusal
 
-    def _refuse(self) -> BodyBusyError:
+    def _refuse(self, *, before_handler: bool) -> BodyBusyError:
         logger.info(
             "request body refused: %d bytes in hand, limit %d (%s)",
             self.budget.held,
             self.budget.limit,
             self.budget.setting,
         )
-        return BodyBusyError(self.budget.limit, self.budget.setting)
+        return BodyBusyError(
+            self.budget.limit, self.budget.setting, before_handler=before_handler
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -104,7 +114,8 @@ class BodyBudgetMiddleware:
         if budget.limit and budget.held:
             room = max(0, budget.limit - budget.held)
             if declared_over(Headers(scope=scope).get("content-length"), room):
-                await self.refusal(self._refuse())(scope, receive, send)
+                refused = self._refuse(before_handler=True)
+                await self.refusal(refused)(scope, receive, send)
                 return
 
         own = 0
@@ -116,7 +127,7 @@ class BodyBudgetMiddleware:
                 size = len(message.get("body", b""))
                 if size:
                     if not budget.fits(size, own):
-                        refused = self._refuse()
+                        refused = self._refuse(before_handler=self.read_before_handler)
                         # Now, not when the request has unwound: bodies judged in
                         # the meantime would all be refused for this one's bytes.
                         budget.held -= own

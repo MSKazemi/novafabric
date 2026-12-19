@@ -1281,8 +1281,12 @@ The environment variable wins over the file.
 | capsule uploads (`POST /v0/capsules`) | `ingest.max_inflight_upload_bytes` | `NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES` | `1073741824` (1 GiB, four uploads of the largest size) |
 
 - A request that would take the total past its setting is answered **503** `server_busy` with
-  `Retry-After: 5` and `details.limit_bytes`. There is no queue. The Python client does not retry a
-  `POST` by itself, so an uploader has to.
+  `Retry-After: 5` and `details.limit_bytes`. There is no queue.
+- **Is it safe to send again?** `X-Nova-Admission: busy` on that answer says that no handler saw the
+  request. It is absent where a route reads the body itself (the SCIM routes and the SAML consumer)
+  and the refusal comes while it reads. The Python client retries a `POST` only with the header, at
+  most 3 times ([Python API](python-api.md#rest-client)); other uploaders can do the same.
+  A proxy in front must pass the header through, as nginx does by default.
 - Bytes are counted as they arrive and given back when the request ends. A declared `Content-Length`
   reserves nothing; one that already does not fit is answered without reading the body.
 - A request is never refused for its own size: with nothing else in hand it is served. So each total

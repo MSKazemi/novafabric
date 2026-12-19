@@ -226,6 +226,73 @@ def test_the_refusal_is_503_whoever_reads_the_body(
     asyncio.run(scenario())
 
 
+# ---------- the mark that says a retry is safe ----------
+
+
+def test_a_refusal_before_the_body_is_read_is_marked(tmp_path: Path) -> None:
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        first = await _holding(app, BULK, JSON, 8 * KIB)
+
+        refused = await _Call(app, BULK, JSON, declared=4 * KIB).answered()
+
+        assert refused.status == 503
+        assert refused.headers["x-nova-admission"] == "busy"
+        first.hang_up()
+        await first.answered()
+
+    asyncio.run(scenario())
+
+
+def test_a_refusal_while_the_framework_reads_is_marked_and_nothing_ran(
+    tmp_path: Path,
+) -> None:
+    ran: list[str] = []
+
+    def capsule_dir() -> Path:  # a dependency: resolved only after the body is read
+        ran.append("dependency")
+        return tmp_path / "runs"
+
+    async def scenario() -> None:
+        app = _app(tmp_path)
+        app.dependency_overrides[deps.get_capsule_dir] = capsule_dir
+        first = await _holding(app, BULK, JSON, 8 * KIB)
+
+        refused = await _Call(app, BULK, JSON).finish(_bulk(4 * KIB))
+
+        assert refused.status == 503
+        assert refused.headers["x-nova-admission"] == "busy"
+        assert ran == []
+        first.hang_up()
+        await first.answered()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "path", ["/scim/v2/Users", "/scim/v2/Groups"], ids=["users", "groups"]
+)
+def test_a_refusal_inside_a_handler_is_not_marked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """These handlers read the body themselves, so they have already started."""
+    monkeypatch.setenv("NOVAFABRIC_SCIM_TOKEN", TOKEN)
+
+    async def scenario() -> None:
+        app = _app(tmp_path, scim={"enabled": True})
+        first = await _holding(app, BULK, JSON, 8 * KIB)
+
+        refused = await _Call(app, path, JSON).finish(b" " * (4 * KIB))
+
+        assert refused.status == 503
+        assert refused.headers["retry-after"] == "5"
+        assert "x-nova-admission" not in refused.headers
+        first.hang_up()
+        await first.answered()
+
+    asyncio.run(scenario())
+
+
 def test_the_credential_is_checked_before_the_budget(tmp_path: Path) -> None:
     async def scenario() -> None:
         app = _app(tmp_path)

@@ -25,7 +25,9 @@ from novafabric.client._errors import (
     NovaFabricConfigError,
     NovaFabricTimeout,
     NovaFabricTransportError,
+    ServerBusyError,
     error_from_response,
+    is_admission_busy,
 )
 from novafabric.client._models import (
     ApiResult,
@@ -40,8 +42,10 @@ from novafabric.client._models import (
     ServerHealth,
 )
 from novafabric.client._retry import (
+    POST_BUSY_MAX_ATTEMPTS,
     RetryConfig,
     _sleep,
+    busy_delay,
     compute_backoff,
     parse_retry_after,
 )
@@ -278,10 +282,17 @@ class NovaFabricClient:
                 return
 
     def upload_capsule(self, source: Path | bytes) -> ApiResult[CapsuleSummary]:
-        """``POST /capsules`` — upload a capsule ZIP (multipart, never retried).
+        """``POST /capsules`` — upload a capsule ZIP (multipart).
 
         *source* is a directory (packed to a deterministic in-memory ZIP), a
-        path to an existing ``.zip`` file, or raw ZIP ``bytes``.
+        path to an existing ``.zip`` file, or raw ZIP ``bytes``. The archive is
+        held in memory, so a retry sends it again in full.
+
+        Retried only when the server had no room and says no handler saw the
+        request.
+
+        Raises:
+            ServerBusyError: it stayed that way for every attempt.
         """
         if isinstance(source, bytes):
             payload = source
@@ -360,7 +371,8 @@ class NovaFabricClient:
 
         ``201`` ⇒ ``data`` is the stored record; a ``200`` idempotent replay
         carries no body ⇒ ``data is None`` (inspect ``meta.status``).
-        Never auto-retried.
+        Retried only when the server had no room and says no handler saw the
+        request (see :meth:`upload_capsule`).
         """
         body = (
             score.model_dump(exclude_none=True)
@@ -410,9 +422,12 @@ class NovaFabricClient:
         files: dict[str, tuple[str, bytes, str]] | None = None,
         absolute_url: str | None = None,
     ) -> tuple[httpx.Response, ResponseMeta]:
-        """Shared request core: auth, bounded GET-only retries, deprecation
-        surfacing, typed errors on any non-2xx
-        (redirects are not followed)."""
+        """Shared request core: auth, bounded retries, deprecation surfacing,
+        typed errors on any non-2xx (redirects are not followed).
+
+        Bodies are ``bytes`` or JSON values, never streams, so each attempt
+        sends the whole request.
+        """
         url = absolute_url if absolute_url is not None else f"{self._base_url}{path}"
         query = {k: v for k, v in (params or {}).items() if v is not None}
         headers = {
@@ -425,6 +440,12 @@ class NovaFabricClient:
 
         config = self._retries
         max_attempts = config.max_attempts if method == "GET" else 1
+        # A POST is sent again only when the server says no handler saw it.
+        busy_attempts = (
+            min(config.max_attempts, POST_BUSY_MAX_ATTEMPTS)
+            if method == "POST" and 503 in config.retry_statuses
+            else 1
+        )
         attempt = 0
         while True:
             attempt += 1
@@ -459,8 +480,16 @@ class NovaFabricClient:
                 _sleep(delay)
                 continue
 
+            if is_admission_busy(response) and attempt < busy_attempts:
+                retry_after = parse_retry_after(response.headers.get("Retry-After"))
+                _sleep(busy_delay(config, attempt - 1, retry_after))
+                continue
+
             meta = _meta_from_response(response)
             _surface_deprecation(endpoint, meta)
             if not response.is_success:
-                raise error_from_response(response, meta)
+                error = error_from_response(response, meta)
+                if isinstance(error, ServerBusyError):
+                    error.attempts = attempt
+                raise error
             return response, meta

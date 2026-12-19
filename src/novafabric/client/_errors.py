@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING, Any
 
+from novafabric._admission_mark import ADMISSION_BUSY, ADMISSION_HEADER
+
 if TYPE_CHECKING:
     import httpx
 
@@ -115,6 +117,38 @@ class ServerError(NovaFabricAPIError):
     """5xx — the server failed."""
 
 
+class ServerBusyError(ServerError):
+    """503 — the server had no room, and no handler saw the request.
+
+    Sending it again is safe. ``attempts`` is how often the client sent it and
+    ``retry_after`` the wait the last answer asked for, when it did.
+    """
+
+    def __init__(
+        self,
+        *,
+        status: int,
+        code: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+        meta: ResponseMeta,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(
+            status=status, code=code, message=message, details=details, meta=meta
+        )
+        self.retry_after = retry_after
+        self.attempts = 1
+
+
+def is_admission_busy(response: httpx.Response) -> bool:
+    """Whether the server marked this answer as given before the request ran."""
+    return (
+        response.status_code == 503
+        and response.headers.get(ADMISSION_HEADER) == ADMISSION_BUSY
+    )
+
+
 _STATUS_CLASSES: dict[int, type[NovaFabricAPIError]] = {
     401: AuthenticationError,
     403: AuthorizationError,
@@ -162,9 +196,18 @@ def error_from_response(
     location = response.headers.get("Location")
     if 300 <= status < 400 and location:
         message = f"{message} (redirect to {location} not followed; check base_url)"
-    if status == 429:
-        from novafabric.client._retry import parse_retry_after
+    from novafabric.client._retry import parse_retry_after
 
+    if is_admission_busy(response):
+        return ServerBusyError(
+            status=status,
+            code=code,
+            message=message,
+            details=details,
+            meta=meta,
+            retry_after=parse_retry_after(response.headers.get("Retry-After")),
+        )
+    if status == 429:
         return RateLimitedError(
             status=status,
             code=code,
