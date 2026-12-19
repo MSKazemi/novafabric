@@ -27,6 +27,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 pytest.importorskip("fastapi")
@@ -41,6 +42,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from typer.testing import CliRunner  # noqa: E402
 
 from novafabric.cli.main import app as cli  # noqa: E402
+from novafabric.promote import rekor_client  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
 from novafabric.trust.novaseal import sigstore_signer  # noqa: E402
 from novafabric.trust.novaseal.sigstore_signer import SigstoreSigner  # noqa: E402
@@ -601,3 +603,96 @@ def test_nova_verify_reports_a_bad_signature_as_exit_1(
     result = _nova_verify(tmp_path)
     assert result.exit_code == 1, result.output
     assert "NOT CHECKED" not in result.output
+
+
+# ── NOVA_CAPTURE_LEVEL=air_gapped: no path connects to Sigstore or Rekor ─────
+
+AIR = "NOVA_CAPTURE_LEVEL=air_gapped"
+
+
+@pytest.fixture()
+def air_gapped(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "air_gapped")
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+@pytest.mark.parametrize("interactive", [True, False])
+def test_an_air_gapped_signer_asks_nothing(
+    fake: _Sigstore, air_gapped: None, interactive: bool
+) -> None:
+    fake.token = "ambient-token"
+    with pytest.raises(sigstore_signer.AirGappedError, match=AIR):
+        SigstoreSigner().sign_artifact(b"manifest", interactive=interactive)
+    assert fake.calls == []  # not even the ambient credential, which is itself a request
+
+
+def test_the_air_gapped_sign_route_refuses(
+    client: TestClient, fake: _Sigstore, air_gapped: None, home: Path
+) -> None:
+    fake.token = "ambient-token"
+    response = _sign(client)
+    assert response.status_code == 503, response.text
+    assert "Not signed" in response.json()["detail"] and AIR in response.json()["detail"]
+    assert fake.calls == []
+    assert not list(home.rglob("*.bundle.json"))
+
+
+def test_nova_seal_sign_refuses_when_air_gapped(
+    fake: _Sigstore, air_gapped: None, home: Path, tmp_path: Path
+) -> None:
+    fake.token = "ambient-token"
+    manifest = tmp_path / "runs" / RUN / "capsule.yaml"
+    result = CliRunner().invoke(
+        cli, ["seal", "sign", str(manifest), "--backend", "sigstore", "--home", str(home)]
+    )
+    assert result.exit_code == 1, result.output
+    assert "Not signed" in _flat(result.output) and AIR in _flat(result.output)
+    assert "OIDC" not in result.output
+    assert fake.calls == []
+    assert not list(home.rglob("*.bundle.json"))
+
+
+def test_an_air_gapped_verifier_fetches_no_trust_root(
+    fake: _Sigstore, air_gapped: None
+) -> None:
+    with pytest.raises(sigstore_signer.TrustRootUnavailableError, match=AIR):
+        SigstoreSigner().verify_bundle({}, b"manifest")
+    with pytest.raises(sigstore_signer.TrustRootUnavailableError, match=AIR):
+        sigstore_signer.fetch_trust_root()
+    assert fake.offline == []
+
+
+def test_air_gapped_nova_verify_without_a_cached_root_is_not_verified(
+    fake: _Sigstore, signed: Path, air_gapped: None, tmp_path: Path
+) -> None:
+    result = _nova_verify(tmp_path)
+    assert result.exit_code == 3, result.output
+    assert "not verified" in _flat(result.output) and AIR in _flat(result.output)
+    assert "network access" not in _flat(result.output)
+    assert fake.offline == []
+
+
+def test_air_gapped_nova_verify_uses_the_cached_root(
+    fake: _Sigstore, signed: Path, air_gapped: None, tmp_path: Path
+) -> None:
+    _cache_a_trust_root()
+    result = _nova_verify(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "cached trust root" in _flat(result.output)
+    assert fake.offline == [True]
+
+
+def test_an_air_gapped_rekor_publish_is_not_sent(
+    air_gapped: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """``nova seal approve``, ``nova seal bypass`` and ``export-evidence`` publish here."""
+    posted: list[object] = []
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: posted.append(a))
+    monkeypatch.setenv("NOVA_REKOR_URL", "https://rekor.invalid")
+    with caplog.at_level(logging.WARNING, logger=rekor_client.__name__):
+        assert rekor_client.maybe_publish(b'{"payload": "", "signatures": []}') is None
+    assert posted == []
+    assert AIR in caplog.text

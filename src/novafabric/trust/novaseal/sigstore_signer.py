@@ -94,6 +94,24 @@ class SigstoreVerificationResult:
         return ", ".join(parts)
 
 
+#: Why nothing is sent to Sigstore on an air-gapped host.
+AIR_GAPPED_REASON = "NOVA_CAPTURE_LEVEL=air_gapped makes no connection to Sigstore or Rekor"
+
+
+class AirGappedError(RuntimeError):
+    """NOVA_CAPTURE_LEVEL=air_gapped: the connection the call needs is not made."""
+
+
+def air_gapped() -> bool:
+    """Whether the capture level is ``air_gapped``, spelt exactly, as for capture."""
+    from novafabric.policies.capture_level import (  # noqa: PLC0415
+        CaptureLevel,
+        CaptureLevelPolicy,
+    )
+
+    return CaptureLevelPolicy.from_env().level is CaptureLevel.AIR_GAPPED
+
+
 class NoAmbientCredentialError(RuntimeError):
     """No ambient OIDC credential, and an interactive sign-in was not allowed."""
 
@@ -146,6 +164,8 @@ def fetch_trust_root() -> None:
     Raises:
         TrustRootUnavailableError: it could not be fetched.
     """
+    if air_gapped():
+        raise TrustRootUnavailableError(f"{AIR_GAPPED_REASON}, so no trust root is fetched")
     url = _tuf_cache()[0]
     log.warning("fetching the Sigstore trust root from %s", urlsplit(url).hostname)
     try:
@@ -159,7 +179,7 @@ def fetch_trust_root() -> None:
 def _load_verifier(cached_only: bool) -> tuple[Any, bool]:
     """A Sigstore verifier, and whether it uses the cached trust root.
 
-    Without *cached_only* a fresh root is tried first.
+    Without *cached_only* a fresh root is tried first, except when air-gapped.
 
     Raises:
         TrustRootUnavailableError: there is none to be had.
@@ -167,6 +187,9 @@ def _load_verifier(cached_only: bool) -> tuple[Any, bool]:
     from sigstore.verify import Verifier  # noqa: PLC0415
 
     failure = "there is no cached trust root"
+    if air_gapped():
+        cached_only = True
+        failure = f"{failure}, and {AIR_GAPPED_REASON}"
     if not cached_only:
         try:
             return Verifier.production(), False
@@ -238,9 +261,14 @@ class SigstoreSigner:
             ImportError: if ``novafabric[sigstore]`` is not installed.
             NoAmbientCredentialError: ``interactive`` is ``False`` and no ambient
                           credential was found or could be obtained.
+            AirGappedError: the capture level is ``air_gapped``; nothing was asked
+                          of anyone.
             RuntimeError: if signing fails (no OIDC token, Rekor unavailable,
                           etc.).
         """
+        # First of all: even looking for an ambient credential can be a request.
+        if air_gapped():
+            raise AirGappedError(f"Not signed: {AIR_GAPPED_REASON}")
         try:
             from sigstore.models import ClientTrustConfig
             from sigstore.oidc import IdentityToken, Issuer, detect_credential

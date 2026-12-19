@@ -6262,6 +6262,7 @@ def create_app(
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
         try:
             from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+                AirGappedError,
                 NoAmbientCredentialError,
                 SigstoreBundleStore,
                 SigstoreSigner,
@@ -6336,6 +6337,8 @@ def create_app(
                 "public entry. Check the capsule's seal status before retrying: `nova verify "
                 f"--backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
             ) from exc
+        except AirGappedError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except NoAmbientCredentialError as exc:
             raise HTTPException(
                 status_code=503,
@@ -6432,6 +6435,7 @@ def create_app(
 
         from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
             TrustRootUnavailableError,
+            air_gapped,
             fetch_trust_root,
             has_cached_trust_root,
         )
@@ -6475,12 +6479,7 @@ def create_app(
         fetched = False
         try:
             if not has_cached_trust_root():
-                from novafabric.policies.capture_level import (  # noqa: PLC0415
-                    CaptureLevel,
-                    CaptureLevelPolicy,
-                )
-
-                if CaptureLevelPolicy.from_env().level is CaptureLevel.AIR_GAPPED:
+                if air_gapped():
                     raise HTTPException(
                         status_code=503,
                         detail="Not verified: trust root unavailable, so the signature was "

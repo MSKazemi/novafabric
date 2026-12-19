@@ -2,6 +2,7 @@
 
 Publish DSSE envelopes to a Rekor instance when NOVA_REKOR_URL is set.
 If NOVA_REKOR_URL is not set, all functions are no-ops.
+With NOVA_CAPTURE_LEVEL=air_gapped nothing is published, whatever the URL.
 Network errors are logged as warnings and do NOT raise — Rekor is additive.
 """
 
@@ -17,6 +18,7 @@ from typing import Any
 # published to Rekor is computed from it, so a decoder that drifts from the
 # encoder writes a wrong hash into a transparency log.
 from novafabric.trust.novaseal.envelope import _b64_decode as _decode_b64url
+from novafabric.trust.novaseal.sigstore_signer import AIR_GAPPED_REASON, air_gapped
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +53,9 @@ def maybe_publish(envelope_bytes: bytes, *, timeout_s: float = 10.0) -> str | No
     """
     rekor_url = os.environ.get(REKOR_URL_ENV)
     if not rekor_url:
+        return None
+    if air_gapped():
+        logger.warning("not published to Rekor: %s", AIR_GAPPED_REASON)
         return None
 
     try:

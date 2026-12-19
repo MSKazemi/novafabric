@@ -286,6 +286,32 @@ def test_sigstore_flag_publishes_or_skips(tmp_path: Path) -> None:
     assert "rekor" in result.output.lower()
 
 
+def test_sigstore_flag_says_why_an_air_gapped_publish_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    posted: list[object] = []
+    monkeypatch.setattr(httpx, "post", lambda *a, **k: posted.append(a))
+    capsule_dir = _make_capsule(tmp_path)
+    monkeypatch.setenv("NOVA_REKOR_URL", "https://rekor.invalid")
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "air_gapped")
+    result = runner.invoke(
+        app,
+        [
+            "export-evidence", str(capsule_dir),
+            "--key", str(_make_keypair(tmp_path)),
+            "--output", str(tmp_path / "evidence.zip"),
+            "--sigstore",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    out = " ".join(result.output.split())
+    assert "Rekor publish refused" in out and "NOVA_CAPTURE_LEVEL=air_gapped" in out
+    assert "set NOVA_REKOR_URL" not in out
+    assert posted == []
+
+
 @pytest.mark.parametrize("missing", ["model-calls.jsonl", "tool-calls.jsonl"])
 def test_other_required_capsule_files_validated(tmp_path: Path, missing: str) -> None:
     capsule_dir = _make_capsule(tmp_path)

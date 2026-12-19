@@ -1125,6 +1125,7 @@ def _verify_sigstore(
         SigstoreBundleStore,
         SigstoreSigner,
         TrustRootUnavailableError,
+        air_gapped,
     )
 
     home_path = Path(home) if home else _nf_paths.nova_home()
@@ -1169,9 +1170,10 @@ def _verify_sigstore(
     try:
         result = signer.verify_bundle(bundle_dict, artifact_bytes)
     except TrustRootUnavailableError as exc:
+        hint = "" if air_gapped() else " Run this again with network access."
         err_console.print(
-            f"NOT CHECKED: no Sigstore trust root for {dir_name}, so the signature was "
-            f"not judged. Run this again with network access. ({exc})",
+            f"NOT CHECKED: {dir_name} is not verified: no Sigstore trust root, so the "
+            f"signature was not judged.{hint} ({exc})",
             style="yellow",
             markup=False,
         )
@@ -1180,7 +1182,7 @@ def _verify_sigstore(
     console.print(f"\n[bold]Sigstore verification:[/bold] {dir_name}")
     if result.trust_root_cached:
         console.print(
-            "[yellow]Used the cached trust root: a fresh one could not be fetched.[/yellow]"
+            "[yellow]Used the cached trust root; a fresh one was not fetched.[/yellow]"
         )
     _print_check("Sigstore bundle signature + Rekor inclusion", result.valid)
     if result.identity:
