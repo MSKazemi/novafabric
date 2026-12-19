@@ -105,6 +105,12 @@ def _check_bundle(path: Path) -> tuple[str, BundleVerification]:
         # unsupported archive (RuntimeError for an encrypted member, OSError, ...).
         except Exception as exc:
             raise ScittError(f"{path} is not a verifiable Evidence Bundle: {exc}") from exc
+    if outcome.unreadable:
+        # An encrypted or damaged member is not a changed one: say it could not be read.
+        raise ScittError(
+            f"{path} is not a verifiable Evidence Bundle: cannot read member(s) "
+            + ", ".join(outcome.unreadable[:5])
+        )
     if not outcome.ok:
         raise ScittError(
             "the Evidence Bundle does not verify: " + "; ".join(outcome.problems()[:5])

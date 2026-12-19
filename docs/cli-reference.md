@@ -11108,8 +11108,8 @@ Mandatory flag: `--experimental`. Without it the command prints the gate banner 
 | `--capsule-dir` | `$NOVAFABRIC_CAPSULE_DIR`, else `$NOVAFABRIC_HOME/capsules/` | Where to look for capsules (the store `nova capture` writes to). A capsule whose `capsule.yaml` is not valid UTF-8 YAML holding a mapping is left out of the run list rather than failing it. |
 | `--db-path` | `$NOVAFABRIC_DB_PATH`, else `$NOVAFABRIC_HOME/registry.db` | Registry/lineage SQLite path; the startup panel prints the resolved path. |
 | `--no-browser` | off | Don't auto-open a browser tab. |
-| `--max-diff-calls N` | none on a local server, `100000` on a shared one (env `NOVA_SERVE_MAX_DIFF_CALLS`) | Largest comparison `GET /api/diff` answers, in model-call and tool-call records of both runs together; a larger one is a 413 ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
-| `--max-diff-bytes N` | none on a local server, `60000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_BYTES`) | The same, in bytes of both runs' `model-calls.jsonl` and `tool-calls.jsonl`; either limit refuses. [What makes a server shared](api-reference.md#long-runs-paging-and-the-comparison-limits). To compare long runs on a shared server, raise the byte limit and size its memory for it. |
+| `--max-diff-calls N` | none on a local server, `100000` on a shared one (env `NOVA_SERVE_MAX_DIFF_CALLS`) | Largest comparison `GET /api/diff` answers, in model-call and tool-call records of both runs together; a larger one is a 413. `GET /api/runs/{id}` holds one run to it, and to the three limits below ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
+| `--max-diff-bytes N` | none on a local server, `60000000` on a shared one (env `NOVA_SERVE_MAX_DIFF_BYTES`) | The same, in bytes of both runs' `model-calls.jsonl` and `tool-calls.jsonl` (for `GET /api/runs/{id}`, of all the run's record files); either limit refuses. A paged run read (`limit` or `offset`) is refused with 413 when the record files exceed ten times this; it is never answered short. [What makes a server shared](api-reference.md#long-runs-paging-and-the-comparison-limits). To compare long runs on a shared server, raise the byte limit and size its memory for it. |
 | `--max-diff-concurrency N` | none on a local server, `2` on a shared one (env `NOVA_SERVE_MAX_DIFF_CONCURRENCY`) | Most `GET /api/diff` requests answered at once; a further one is a 503 with `Retry-After` ([API reference](api-reference.md#long-runs-paging-and-the-comparison-limits)). `nova diff` has no limit. |
 | `--max-diff-values N` | none on a local server, `2400000` on a shared one (env `NOVA_SERVE_MAX_DIFF_VALUES`) | Most values `GET /api/diff` parses for one comparison, counted before parsing ([how](api-reference.md#long-runs-paging-and-the-comparison-limits)); more is a 413. |
 | `--max-diff-depth N` | none on a local server, `100` on a shared one (env `NOVA_SERVE_MAX_DIFF_DEPTH`) | Deepest nesting `GET /api/diff` parses; deeper is a 413. |
@@ -12473,6 +12473,40 @@ Supported event types (read from `model-calls.jsonl`, `tool-calls.jsonl`, or `ev
 **Re-ingest All** button) to trigger an immediate bulk ingest without waiting
 for the next auto-ingest tick.  Already-ingested directories are tracked in a
 SQLite sidecar (`ingest_tracker.db`) that persists across server restarts.
+
+#### The graph in `nova serve`: isolation and recovery
+
+`nova serve` never opens the KuzuDB store itself. Every operation on it, including
+auto-ingest and the dashboard's KG views, runs in a short-lived worker process, one
+at a time, because a damaged store can end the process that opens it. A request
+takes about as long as starting that process, plus the query.
+
+If a worker dies, stops responding for five minutes, or cannot open the store, the
+server logs one `Knowledge graph disabled` error and keeps serving. The KG routes
+answer `503` with `KG unavailable: <reason>` until `nova serve` is restarted. A
+store that another process holds (for example a running `nova kg ingest`) also
+answers `503`, but is not disabled and is tried again. Shutting the server down
+ends the worker too.
+
+**On 0.114.0, moving the store aside does not fix the crash.** That release opens
+the store twice in one process, so a new store can crash the server too. Until you
+upgrade, only the `NOVA_KG_PATH` setting at the end of this section avoids it.
+
+To recover from a damaged store without losing data:
+
+1. Stop `nova serve`.
+2. Move, do not delete, `nova_kg.kuzu`, `nova_kg.kuzu.wal`, `nova_kg.kuzu.shadow`
+   and `ingest_tracker.db*` into a backup folder. The tracker has to move too,
+   or the new graph stays empty because every capsule looks already ingested.
+3. Run `nova kg init --path <store path>`, start `nova serve`, and let auto-ingest
+   (or `nova kg ingest --all`) rebuild the graph from your capsules.
+
+The rebuilt graph holds what the capsules still on disk record. Keep the moved
+files: they may hold edges from capsules that no longer exist.
+
+To run the dashboard without the graph and leave the store untouched, point
+`NOVA_KG_PATH` at a path that cannot exist:
+`NOVA_KG_PATH=/dev/null/kg.kuzu nova serve --experimental`.
 
 ### nova kg build-provenance
 

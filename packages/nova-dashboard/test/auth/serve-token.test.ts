@@ -13,8 +13,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DASHBOARD_BASE_KEY,
   DASHBOARD_DEFAULT_BASE,
+  DASHBOARD_ORIGINS,
   DASHBOARD_TOKEN_KEY,
   SESSION_TOKEN_KEY,
+  TOPOLOGY_READY,
+  TOPOLOGY_TOKEN,
+  acquireServeToken,
   authFetch,
   consumeTokenFromUrl,
   dashboardTokenFor,
@@ -489,5 +493,124 @@ describe("source guard", () => {
   it("no module puts the token in a URL", () => {
     const offenders = files.filter((f) => putsTokenInUrl(f.text)).map((f) => f.rel);
     expect(offenders).toEqual([]);
+  });
+});
+
+describe("acquireServeToken: the hand-off from the opening dashboard", () => {
+  const OWN = "http://127.0.0.1:8080";
+  const DASHBOARD = "http://127.0.0.1:4321";
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    resetServeTokenForTests();
+  });
+
+  function memory() {
+    const data = new Map<string, string>();
+    return {
+      getItem: (k: string) => data.get(k) ?? null,
+      setItem: (k: string, v: string) => void data.set(k, v),
+      removeItem: (k: string) => void data.delete(k),
+      size: () => data.size,
+    };
+  }
+
+  /** A window opened by `opener`, which the test can speak through. */
+  function viewer(opener: { postMessage: ReturnType<typeof vi.fn> } | null, search = "") {
+    const listeners = new Set<(e: MessageEvent) => void>();
+    return {
+      opener: opener as unknown,
+      location: { search, origin: OWN },
+      addEventListener: (_: "message", fn: (e: MessageEvent) => void) => void listeners.add(fn),
+      removeEventListener: (_: "message", fn: (e: MessageEvent) => void) => void listeners.delete(fn),
+      say: (source: unknown, data: unknown, origin: string = DASHBOARD) => {
+        for (const fn of [...listeners]) fn({ source, data, origin } as MessageEvent);
+      },
+      listening: () => listeners.size,
+    };
+  }
+
+  it("asks the opener and keeps the answer in memory only", async () => {
+    const session = memory();
+    const local = memory();
+    vi.stubGlobal("window", { sessionStorage: session, localStorage: local });
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+
+    const pending = acquireServeToken(win, 1000);
+    expect(opener.postMessage.mock.calls).toEqual([[{ type: TOPOLOGY_READY }, "*"]]);
+    win.say(opener, { type: TOPOLOGY_TOKEN, token: "handed" });
+
+    await expect(pending).resolves.toBe("handed");
+    expect(session.size()).toBe(0);
+    expect(local.size()).toBe(0);
+    // The link stays: a reload asks again.
+    expect(win.opener).toBe(opener);
+    expect(win.listening()).toBe(0);
+    expect(getServeToken()).toBe("handed");
+  });
+
+  it("asks the opener again on the next page load", async () => {
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+    for (const token of ["first", "second"]) {
+      const pending = acquireServeToken(win, 1000);
+      win.say(opener, { type: TOPOLOGY_TOKEN, token });
+      await expect(pending).resolves.toBe(token);
+      resetServeTokenForTests(); // a reload: module state is gone
+    }
+    expect(opener.postMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([...DASHBOARD_ORIGINS, OWN])("takes a token from a dashboard origin: %s", async (origin) => {
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+    const pending = acquireServeToken(win, 1000);
+    win.say(opener, { type: TOPOLOGY_TOKEN, token: "handed" }, origin);
+    await expect(pending).resolves.toBe("handed");
+  });
+
+  it.each([
+    "http://127.0.0.1:9999",
+    "http://evil.example",
+    "http://127.0.0.1:4321.evil.example",
+    "https://127.0.0.1:4321",
+    "null",
+    "",
+  ])("refuses a token from the opener at another origin: %j", async (origin) => {
+    vi.useFakeTimers();
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+    const pending = acquireServeToken(win, 1000);
+    win.say(opener, { type: TOPOLOGY_TOKEN, token: "planted" }, origin);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(pending).resolves.toBe("");
+    expect(win.listening()).toBe(0);
+  });
+
+  it("takes a token from the opener only", async () => {
+    vi.useFakeTimers();
+    const opener = { postMessage: vi.fn() };
+    const win = viewer(opener);
+
+    const pending = acquireServeToken(win, 1000);
+    win.say({}, { type: TOPOLOGY_TOKEN, token: "from-elsewhere" });
+    win.say(opener, { type: "other", token: "x" });
+    win.say(opener, { type: TOPOLOGY_TOKEN, token: 7 });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    await expect(pending).resolves.toBe("");
+    expect(win.listening()).toBe(0);
+  });
+
+  it("does not ask when the URL carries a token, or there is no opener", async () => {
+    const opener = { postMessage: vi.fn() };
+    await acquireServeToken(viewer(opener, "?token=printed-link"), 1000);
+    expect(opener.postMessage).not.toHaveBeenCalled();
+    resetServeTokenForTests();
+    const alone = viewer(null);
+    await acquireServeToken(alone, 1000);
+    expect(alone.listening()).toBe(0);
   });
 });

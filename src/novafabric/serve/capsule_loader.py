@@ -242,7 +242,8 @@ def load_jsonl_counted(capsule_dir: Path, filename: str) -> tuple[list[dict[str,
             continue
         try:
             record = json.loads(line.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (ValueError, RecursionError):
+            # Not UTF-8, not JSON, or nested too deeply to parse.
             skipped += 1
             continue
         if isinstance(record, dict):
@@ -463,10 +464,24 @@ def _list_dir_files(capsule_dir: Path, subdir: str) -> list[dict[str, Any]]:
     return sorted(files, key=lambda x: x["name"])
 
 
+#: Reads one JSONL file of a capsule: its records and the lines skipped.
+RecordReader = Callable[[Path, str], tuple[list[dict[str, Any]], int]]
+#: Reads ``model-calls.jsonl``: logical records, transport records, lines skipped.
+ModelCallReader = Callable[
+    [Path], tuple[list[dict[str, Any]], list[dict[str, Any]], int]
+]
+
+
 def load_full_capsule(
-    capsule_dir: Path, read_manifest: ManifestReader | None = None
+    capsule_dir: Path,
+    read_manifest: ManifestReader | None = None,
+    read_records: RecordReader | None = None,
+    read_model_calls: ModelCallReader | None = None,
 ) -> dict[str, Any]:
-    """Manifest + every parsed sub-file. Used by /api/runs/{run_id}."""
+    """Manifest + every parsed sub-file. Used by /api/runs/{run_id}.
+
+    The readers replace the plain ones, for a caller that bounds or pages them.
+    """
     manifest = load_capsule_manifest(capsule_dir, read_manifest)
     # ADR-0305: ``model_calls`` holds one record per logical call; the wire
     # hook's transport records (HTTP attempts under an SDK call) are kept,
@@ -474,12 +489,17 @@ def load_full_capsule(
     unparsed: dict[str, int] = {}
 
     def _load(filename: str) -> list[dict[str, Any]]:
-        records, skipped = load_jsonl_counted(capsule_dir, filename)
+        records, skipped = (read_records or load_jsonl_counted)(capsule_dir, filename)
         if skipped:
             unparsed[filename] = skipped
         return records
 
-    model_calls, transport = split_model_calls(_load("model-calls.jsonl"))
+    if read_model_calls is None:
+        model_calls, transport = split_model_calls(_load("model-calls.jsonl"))
+    else:
+        model_calls, transport, skipped = read_model_calls(capsule_dir)
+        if skipped:
+            unparsed["model-calls.jsonl"] = skipped
     detail: dict[str, Any] = {
         "run_id": manifest.get("run_id", capsule_dir.name),
         "capsule_path": str(capsule_dir.resolve()),

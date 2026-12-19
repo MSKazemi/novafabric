@@ -1211,6 +1211,7 @@ def _verify_evidence_bundle(
     import zipfile
 
     from novafabric.evidence.bundle_verify import (
+        ARCHIVE_OPEN_ERRORS,
         DEFAULT_MAX_MEMBERS,
         DEFAULT_MAX_UNCOMPRESSED_BYTES,
         BundleArchiveError,
@@ -1233,8 +1234,12 @@ def _verify_evidence_bundle(
             raise typer.Exit(code=1) from None
     try:
         zf = zipfile.ZipFile(bundle_path)
-    except zipfile.BadZipFile as exc:
-        console.print(f"[red]Error:[/red] not a readable ZIP: {bundle_path} ({exc})")
+    except ARCHIVE_OPEN_ERRORS as exc:
+        console.print(
+            f"[red]Error:[/red] not a readable ZIP: {escape(str(bundle_path))} "
+            f"({escape(str(exc))})",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1) from exc
 
     # One verifier for the CLI and `POST /api/evidence/{bundle_id}/verify`, so the two
@@ -1362,18 +1367,22 @@ def _bundle_tsa_check(
     The token timestamps ``attestations/run.intoto.json`` (ADR-0030), so its
     message imprint must equal that entry's SHA-256. Reads are size-bounded.
     """
+    from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS  # noqa: PLC0415
     from novafabric.trust.novaseal.tsa_token import MAX_TOKEN_BYTES  # noqa: PLC0415
 
     if "manifest.dsse.tsr" not in names:
         return _tsa_chain_check(None, b"", [tsa_ca_bundle])
     if "attestations/run.intoto.json" not in names:
         return False, "bundle has a timestamp token but no attestations/run.intoto.json", []
-    with zf.open("manifest.dsse.tsr") as handle:
-        token = handle.read(MAX_TOKEN_BYTES + 1)
     digest = hashlib.sha256()
-    with zf.open("attestations/run.intoto.json") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
+    try:
+        with zf.open("manifest.dsse.tsr") as handle:
+            token = handle.read(MAX_TOKEN_BYTES + 1)
+        with zf.open("attestations/run.intoto.json") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+    except MEMBER_READ_ERRORS as exc:
+        return False, f"timestamp input is unreadable: {type(exc).__name__}", []
     return _tsa_chain_check(
         token, digest.digest(), [tsa_ca_bundle], crl_dir=crl_dir, crl_strict=crl_strict
     )

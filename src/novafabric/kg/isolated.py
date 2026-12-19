@@ -1,0 +1,239 @@
+"""Run knowledge-graph operations outside the calling process.
+
+A damaged Kuzu store, or two ``Database`` objects on one store in one process,
+ends the process with a segmentation fault that Python cannot catch. A long-lived
+server therefore never opens the store: :class:`IsolatedKG` starts one
+:mod:`novafabric.kg.worker` process per operation and runs them one at a time.
+
+A worker that dies, hangs, or cannot open the store disables the knowledge graph
+for the life of this object, with one log message saying how to recover. A store
+locked by another process is only busy, and is tried again next time.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import signal
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any, NoReturn
+
+logger = logging.getLogger(__name__)
+
+#: ``-P``: the current directory is not an import location for the worker.
+WORKER_COMMAND: tuple[str, ...] = (sys.executable, "-P", "-m", "novafabric.kg.worker")
+
+#: A worker silent for this long (no capsule finished, no reply) is stopped.
+IDLE_TIMEOUT_S = 300.0
+#: How long a caller waits for the operation ahead of it.
+WAIT_TIMEOUT_S = 30.0
+#: How long :meth:`IsolatedKG.stop` lets a worker finish before killing it.
+STOP_GRACE_S = 10.0
+
+
+class KGWorkerError(RuntimeError):
+    """A knowledge-graph operation did not produce a result."""
+
+
+class KGBusyError(KGWorkerError):
+    """The store or the worker slot is in use; try again. The text is caller-safe."""
+
+
+class KGUnavailableError(KGWorkerError):
+    """The knowledge graph is disabled. The text is caller-safe."""
+
+
+class KGOpError(KGWorkerError):
+    """The operation raised inside the worker. The text may quote the exception."""
+
+
+def _describe_exit(code: int) -> str:
+    if code < 0:
+        try:
+            return f"was killed by {signal.Signals(-code).name}"
+        except ValueError:
+            return f"was killed by signal {-code}"
+    return f"exited with status {code} without a result"
+
+
+class IsolatedKG:
+    """Serialised, crash-contained access to a knowledge-graph store."""
+
+    def __init__(
+        self,
+        *,
+        command: tuple[str, ...] | None = None,
+        idle_timeout: float = IDLE_TIMEOUT_S,
+        wait_timeout: float = WAIT_TIMEOUT_S,
+        stop_grace: float | None = None,
+    ) -> None:
+        self._command = command or WORKER_COMMAND
+        self._idle_timeout = idle_timeout
+        self._wait_timeout = wait_timeout
+        self._stop_grace = STOP_GRACE_S if stop_grace is None else stop_grace
+        self._slot = threading.Lock()  # one worker, so one open store, at a time
+        self._proc: subprocess.Popen[bytes] | None = None
+        self._stopping = False
+        self.disabled_reason: str | None = None
+
+    def start(self) -> None:
+        """Accept operations again after :meth:`stop`."""
+        self._stopping = False
+
+    def stop(self) -> None:
+        """End the running worker, if any, and do not start another.
+
+        Closing its stdin asks it to finish what it is writing and close the
+        store; one still running after the grace period is killed. Blocks until
+        the process is gone, so no worker outlives the server.
+        """
+        self._stopping = True
+        proc = self._proc
+        if proc is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=self._stop_grace)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+    def call(self, db_path: str | Path, op: str, args: dict[str, Any] | None = None) -> Any:
+        """Run *op* on the store at *db_path* in a worker and return its result.
+
+        Blocking: call it off an event loop.
+
+        Raises:
+            KGUnavailableError: the knowledge graph is disabled, now or before.
+            KGBusyError: the store is locked, or another operation is running.
+            KGOpError: the operation failed; the worker and store are fine.
+            ImportError: Kuzu is not installed.
+        """
+        self._check_available()
+        if not self._slot.acquire(timeout=self._wait_timeout):
+            raise KGBusyError("another knowledge-graph operation is still running")
+        try:
+            self._check_available()  # the operation ahead may have disabled it
+            request = {"op": op, "path": str(db_path), "args": args or {}}
+            return self._run(Path(db_path), request)
+        finally:
+            self._proc = None
+            self._slot.release()
+
+    def _check_available(self) -> None:
+        if self.disabled_reason is not None:
+            raise KGUnavailableError(self.disabled_reason)
+        if self._stopping:
+            raise KGBusyError("the server is shutting down")
+
+    def _run(self, db_path: Path, request: dict[str, Any]) -> Any:
+        try:
+            # Its own session, so Ctrl-C at the terminal does not interrupt a
+            # write: the server stops it through stdin instead.
+            proc = subprocess.Popen(
+                self._command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                start_new_session=True,
+            )
+        except OSError as exc:
+            self._disable(db_path, "the worker process could not be started", str(exc))
+        assert proc.stdin is not None and proc.stdout is not None
+        self._proc = proc
+        last_output = time.monotonic()
+        finished = threading.Event()
+        timed_out = threading.Event()
+
+        def _watchdog() -> None:
+            while not finished.wait(min(1.0, self._idle_timeout)):
+                if time.monotonic() - last_output > self._idle_timeout:
+                    timed_out.set()
+                    proc.kill()
+                    return
+
+        threading.Thread(target=_watchdog, daemon=True, name="nova-kg-watchdog").start()
+        reply: dict[str, Any] | None = None
+        during = ""
+        try:
+            try:
+                proc.stdin.write(json.dumps(request).encode() + b"\n")
+                proc.stdin.flush()
+                if self._stopping:  # stop() ran before it could see this process
+                    proc.stdin.close()
+            except (OSError, ValueError):
+                pass  # it already exited, or stop() closed stdin: read what it says
+            for line in proc.stdout:
+                last_output = time.monotonic()
+                try:
+                    message = json.loads(line)
+                    kind = message["type"]
+                except (ValueError, KeyError, TypeError):
+                    continue
+                if kind == "log":
+                    _relay(message)
+                elif kind == "progress":
+                    during = f" while ingesting capsule {message['item']}"
+                elif kind == "closing":
+                    during = " while closing the store"
+                else:
+                    reply = message
+            code = proc.wait()
+        finally:
+            finished.set()
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            for pipe in (proc.stdin, proc.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+        if reply is not None and reply["type"] == "result":
+            return reply["value"]
+        if reply is not None:
+            error, detail = reply["kind"], reply["message"]
+            if error == "busy":
+                raise KGBusyError("the store is locked by another process")
+            if error == "import":
+                raise ImportError(detail)
+            if error == "open":
+                self._disable(db_path, "the store could not be opened", detail)
+            raise KGOpError(detail)
+        if timed_out.is_set():
+            self._disable(
+                db_path,
+                f"the worker did not respond for {self._idle_timeout:g}s{during} "
+                "and was stopped",
+            )
+        self._disable(db_path, f"the worker {_describe_exit(code)}{during}")
+
+    def _disable(self, db_path: Path, why: str, detail: str = "") -> NoReturn:
+        """Latch the knowledge graph off, say so once, and raise."""
+        self.disabled_reason = (
+            f"Knowledge graph disabled until the server restarts: {why}."
+        )
+        logger.error(
+            "%s%s The server keeps running. If this repeats, stop the server, move "
+            "(do not delete) %s, %s.wal, %s.shadow and ingest_tracker.db* from the "
+            "same folder somewhere safe, then run `nova kg init --path %s` and start "
+            "the server again to rebuild the graph from your capsules.",
+            self.disabled_reason,
+            f" Detail: {detail}." if detail else "",
+            db_path, db_path, db_path, db_path,
+        )
+        raise KGUnavailableError(self.disabled_reason)
+
+
+def _relay(message: dict[str, Any]) -> None:
+    """Log a worker's record here, under the logger that wrote it."""
+    log = logging.getLogger(str(message.get("logger", __name__)))
+    level = int(message.get("level", logging.INFO))
+    if log.isEnabledFor(level):
+        log.log(level, "%s", message.get("message", ""))

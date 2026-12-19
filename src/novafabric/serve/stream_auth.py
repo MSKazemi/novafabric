@@ -16,7 +16,6 @@ two things that follow from that:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import logging
 import math
@@ -28,6 +27,7 @@ from typing import Final
 from novafabric.serve import token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
 from novafabric.serve.download_tickets import DownloadTicketError, DownloadTicketStore
+from novafabric.serve.stream_guard import StreamGuard
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ class StreamAuth:
         self.recheck_s = recheck_s
         # The store's "bundle id" slot holds the stream's route path.
         self.tickets = DownloadTicketStore(ttl_s=STREAM_TICKET_TTL_S)
-        self._wakes: set[asyncio.Event] = set()
+        self._guard = StreamGuard(recheck_s=recheck_s)
         self._warned: set[str] = set()
 
     # ---------- credentials ----------
@@ -185,16 +185,7 @@ class StreamAuth:
 
     def token_revoked(self) -> None:
         """Make every open stream re-check now."""
-        for wake in list(self._wakes):
-            wake.set()
-
-    async def _until_inactive(self, credential: StreamCredential, wake: asyncio.Event) -> None:
-        while True:
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(wake.wait(), timeout=self.recheck_s)
-            wake.clear()
-            if not credential.is_active():
-                return
+        self._guard.wake()
 
     async def guard(
         self, body: AsyncIterator[str], credential: StreamCredential
@@ -204,27 +195,11 @@ class StreamAuth:
             async for chunk in body:
                 yield chunk
             return
-        wake = asyncio.Event()
-        self._wakes.add(wake)
-        watcher = asyncio.ensure_future(self._until_inactive(credential, wake))
-        pending: asyncio.Future[str] | None = None
-        try:
-            while not watcher.done():
-                pending = asyncio.ensure_future(anext(body))
-                await asyncio.wait({pending, watcher}, return_when=asyncio.FIRST_COMPLETED)
-                if watcher.done():
-                    return
-                try:
-                    chunk = pending.result()
-                except StopAsyncIteration:
-                    return
+
+        async def still_active() -> bool:
+            return credential.is_active()
+
+        # aclosing: closing this generator closes the guard, and its watcher, too.
+        async with contextlib.aclosing(self._guard.guard(body, still_active)) as guarded:
+            async for chunk in guarded:
                 yield chunk
-        finally:
-            self._wakes.discard(wake)
-            watcher.cancel()
-            if pending is not None and not pending.done():
-                # Cancels the source at its await, so its own cleanup runs. Not
-                # awaited: this block may itself be running under a cancellation.
-                pending.cancel()
-            elif isinstance(body, AsyncGenerator):
-                await body.aclose()
