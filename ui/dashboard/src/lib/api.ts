@@ -2276,7 +2276,7 @@ export const api = {
       '/api/admin/new-run-id'
     ),
   getRunChildren: (runId: string) =>
-    request<{ run_id: string; status: string | null; exit_code: number | null; child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null }> }>(
+    request<{ run_id: string; status: string | null; exit_code: number | null; child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null }>; skipped_lines?: number }>(
       `/api/runs/${encodeURIComponent(runId)}/children`
     ),
   validateDistributed: (runId: string) =>
@@ -2653,7 +2653,7 @@ export const api = {
   runSpoolLineage: (run_id: string, edge_types?: string) =>
     request<{
       ok: boolean; run_id: string; edge_types_filter: string[] | null;
-      edges: Array<Record<string, unknown>>; count: number;
+      edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number;
     }>(`/api/runs/${encodeURIComponent(run_id)}/run-lineage`, edge_types ? { edge_types } : {}),
 
   // nova lineage-store profile
