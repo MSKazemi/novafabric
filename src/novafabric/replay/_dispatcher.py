@@ -54,6 +54,10 @@ from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
 from novafabric.capture.hooks._bedrock import model_path as bedrock_model_path
 from novafabric.capture.hooks._mcp import MCP_TOOL_ERROR
+from novafabric.capture.hooks._reply_blocks import (
+    CONTENT_BLOCKS_NOT_RECORDED_EXT,
+    served_reply_blocks,
+)
 from novafabric.capture.hooks._sdk_streams import (
     ANTHROPIC_STREAM_HELPER,
     RESPONSE_STATUS_EXT,
@@ -67,7 +71,6 @@ from novafabric.capture.hooks._stream_fragments import (
     messages_event_kind,
     responses_event_kind,
 )
-from novafabric.capture.hooks._tool_call_refs import CONTENT_BLOCKS_NOT_RECORDED_EXT
 from novafabric.replay._bedrock_serve import (
     BEDROCK_QUEUES,
     SERVED_URLLIB3_SURFACE,
@@ -730,6 +733,9 @@ def _anthropic_payload(stored: dict[str, Any]) -> dict[str, Any]:
                 "name": ref["name"],
                 "input": arguments if isinstance(arguments, dict) else {},
             })
+    kept, _ = served_reply_blocks(stored)
+    for offset, (at, block) in enumerate(kept):
+        blocks.insert(min(at + offset, len(blocks)), dict(block))
     if not blocks:
         blocks.append({"type": "text", "text": ""})
     return {
@@ -757,15 +763,37 @@ def _mock_anthropic_response(stored: dict[str, Any]) -> Any:
             "record these blocks of it: %s",
             ", ".join(f"{kind} x{count}" for kind, count in sorted(missing.items())),
         )
+    _, refused = served_reply_blocks(stored)
+    if refused:
+        logger.warning(
+            "novafabric replay: the served reply is incomplete: these blocks of it are "
+            "not served: %s",
+            "; ".join(f"{kind}: {reason}" for kind, reason in refused),
+        )
     payload = _anthropic_payload(stored)
     built = _construct("anthropic", "anthropic.types", "Message", payload)
     if isinstance(built, types.SimpleNamespace):
         # A tool_use block's input is a JSON object (a dict in the SDK too),
         # not an attribute object.
         for block, raw in zip(built.content, payload["content"], strict=True):
-            if raw["type"] == "tool_use":
+            if "input" in raw:
                 block.input = raw["input"]
     return built
+
+
+def _kept_block_events(block: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """A kept block as its ``content_block_start`` value and the deltas after it."""
+    if block["type"] == "thinking":
+        deltas = [
+            {"type": f"{name}_delta", name: block[name]}
+            for name in ("thinking", "signature") if block.get(name)
+        ]
+        return {**block, "thinking": "", "signature": ""}, deltas
+    arguments = block.get("input")
+    if isinstance(arguments, dict) and arguments:
+        delta = {"type": "input_json_delta", "partial_json": _arguments_json(arguments)}
+        return {**block, "input": {}}, [delta]
+    return block, []
 
 
 def _anthropic_events(
@@ -779,10 +807,11 @@ def _anthropic_events(
     """
     plan = plan if plan is not None else StreamPlan(stored)
     message = _mock_anthropic_response(stored)
-    blocks = list(message.content)
+    # The served blocks as recorded, in the order of ``message.content``.
+    blocks = list(_anthropic_payload(stored)["content"])
     position = -1  # of the tool_use block among the recorded tool calls
     if partial:
-        blocks = [b for b in blocks if b.type == "tool_use" or b.text]
+        blocks = [b for b in blocks if b["type"] != "text" or b["text"]]
     events: list[dict[str, Any]] = [{
         "type": "message_start",
         "message": {
@@ -793,26 +822,31 @@ def _anthropic_events(
         },
     }]
     for index, block in enumerate(blocks):
-        if block.type == "tool_use":
-            start = {"type": "tool_use", "id": block.id, "name": block.name, "input": {}}
+        deltas: list[dict[str, Any]]
+        if block["type"] == "tool_use":
+            start = {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}}
             # An argument string cut off mid-stream was kept verbatim under
             # "_unparsed"; _arguments_json serves it back as it was delivered.
-            has_content = bool(block.input)
+            has_content = bool(block["input"])
             position += 1
-            arguments = plan.arguments(0, position, block.input)
+            arguments = plan.arguments(0, position, block["input"])
             if arguments is None:
-                arguments = _arguments_json(block.input)
-            tool, sent, kind, field = position, arguments, "input_json_delta", "partial_json"
-        else:
+                arguments = _arguments_json(block["input"])
+            deltas = [{"type": "input_json_delta", "partial_json": piece}
+                      for piece in plan.pieces(0, position, arguments)]
+        elif block["type"] == "text":
             start = {"type": "text", "text": ""}
-            has_content = bool(block.text)
-            tool, sent, kind, field = None, block.text, "text_delta", "text"
+            has_content = bool(block["text"])
+            deltas = [{"type": "text_delta", "text": piece}
+                      for piece in plan.pieces(0, None, block["text"])]
+        else:
+            start, deltas = _kept_block_events(block)
+            has_content = bool(deltas)
         events.append({"type": "content_block_start", "index": index, "content_block": start})
         if has_content or not partial:
             events += [
-                {"type": "content_block_delta", "index": index,
-                 "delta": {"type": kind, field: piece}}
-                for piece in plan.pieces(0, tool, sent)
+                {"type": "content_block_delta", "index": index, "delta": delta}
+                for delta in deltas
             ]
         if not partial or index < len(blocks) - 1:
             events.append({"type": "content_block_stop", "index": index})

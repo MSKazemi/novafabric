@@ -242,15 +242,16 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture="SDK hook: the stream is folded into one record when it ends",
         replay="served",
         replay_note=(
-            "raw stream events; a plain text stream is compared byte for byte and "
-            "`thinking`, `redacted_thinking` and citation blocks are reported as not compared"
+            "raw stream events; a plain text stream is compared byte for byte, a citation, "
+            "a withheld block or a block that arrived in more pieces than replay serves is "
+            "reported as not compared"
         ),
         streaming="served",
         asynchronous="not tested against the real SDK (stand-in only; see the row above)",
         status="works today (real SDK in CI: sync text stream)",
         evidence=(
             "tests/replay/test_stream_blocks_anthropic_sdk.py::"
-            "test_a_block_replay_does_not_serve_is_not_compared",
+            "test_the_verdict_says_whether_each_block_was_served_as_it_arrived",
         ),
     ),
     SurfaceRow(
@@ -259,17 +260,27 @@ ROWS: tuple[SurfaceRow, ...] = (
             "(for example `thinking`)"
         ),
         capture=(
-            "the block is not kept; its type and count are, in "
-            '`extensions["io.novafabric.content_blocks_not_recorded"]` (experimental)'
+            "the block is kept as delivered, under "
+            '`extensions["io.novafabric.content_blocks"]` (experimental), and redacted and '
+            "withheld like other response text"
         ),
         replay="served",
-        replay_note="without those blocks, with a warning that the reply is incomplete",
+        replay_note=(
+            "a block is served only while it is what was delivered: one that redaction or "
+            "masking rewrote, or that a redaction rule matches, is left out with a warning "
+            "that says why. Long signatures and `redacted_thinking` data often match a "
+            "rule by chance, and such a block is left out. A block between two text blocks "
+            "is served after the joined text; text citations are not kept"
+        ),
         streaming="served",
         asynchronous="served",
-        status="partial",
+        status="experimental (tested against a stand-in `anthropic` package)",
         evidence=(
-            "tests/capture/test_content_blocks_not_recorded.py::"
-            "test_replay_says_that_the_served_reply_is_missing_blocks",
+            "tests/capture/test_reply_blocks.py::test_every_block_is_served_back_in_its_place",
+            "tests/capture/test_reply_blocks.py::"
+            "test_a_streamed_reply_is_served_back_with_its_blocks",
+            "tests/capture/test_reply_blocks.py::"
+            "test_a_secret_in_a_thinking_block_is_redacted_and_the_block_withheld",
         ),
     ),
     SurfaceRow(

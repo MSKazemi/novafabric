@@ -20,6 +20,7 @@ from novafabric.capture.hooks._otel_genai import (
     build_record_envelope,
     extract_request_attributes,
 )
+from novafabric.capture.hooks._reply_blocks import keep_reply_blocks
 from novafabric.capture.hooks._sdk_errors import (
     SDK_ERROR_EXT,
     describe_sdk_error,
@@ -45,7 +46,6 @@ from novafabric.capture.hooks._sdk_streams import (
 from novafabric.capture.hooks._tool_call_refs import (
     anthropic_tool_call_refs_with_dropped,
     note_dropped_tool_calls,
-    note_unrecorded_blocks,
 )
 from novafabric.capture.hooks._wire_body import unserved_sdk_call
 from novafabric.capture.record_roles import sdk_call_scope, stamp_logical_record
@@ -399,7 +399,7 @@ class AnthropicHook:
         if helper:
             record["extensions"][SDK_HELPER_EXT] = helper
         note_dropped_tool_calls(record, dropped)
-        note_unrecorded_blocks(record, parts)
+        keep_reply_blocks(record, parts)
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)

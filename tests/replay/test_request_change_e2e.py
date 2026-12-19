@@ -529,11 +529,11 @@ def test_responses_output_items_fed_back_are_not_a_change(
     assert "msg_provider" not in ids  # replay made up other item ids
 
 
-def test_omitted_thinking_blocks_are_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]
+def test_thinking_blocks_passed_back_are_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]
     run = capture("anthropic_thinking")
     result, report = run.replay()
     _assert_unchanged(result, report, calls=2)
-    assert run.seen() == [["text", "tool_use"]]  # replay did not serve the thinking
+    assert run.seen() == [["thinking", "redacted_thinking", "text", "tool_use"]]
 
 
 def test_an_ollama_reply_passed_back_is_not_a_change(capture) -> None:  # type: ignore[no-untyped-def]

@@ -36,10 +36,10 @@ pytestmark = [pytest.mark.timeout(300), pytest.mark.xdist_group("replay-fidelity
 
 @pytest.mark.parametrize(
     ("extra", "verdict"),
-    [("none", "faithful"), ("thinking", "not_compared"),
-     ("redacted_thinking", "not_compared"), ("citation", "not_compared")],
+    [("none", "faithful"), ("thinking", "faithful"),
+     ("redacted_thinking", "faithful"), ("citation", "not_compared")],
 )
-def test_a_block_replay_does_not_serve_is_not_compared(
+def test_the_verdict_says_whether_each_block_was_served_as_it_arrived(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server,
     extra: str, verdict: str,
 ) -> None:
@@ -51,5 +51,5 @@ def test_a_block_replay_does_not_serve_is_not_compared(
     fidelity, check = _replay(env, capsule)
 
     assert server.hits == 1, "the replay reached the server"
-    assert check["equal"] is (True if extra == "none" else None), check
+    assert check["equal"] is (None if extra == "citation" else True), check
     assert fidelity["verdict"] == verdict, fidelity
