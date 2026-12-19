@@ -40,6 +40,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from novafabric.capture._ulid import new_ulid
+from novafabric.events.hygiene import redact_url
 from novafabric.events.model import EventType
 from novafabric.trust.novaseal.signing_backend import (
     KeyWrappingBackend,
@@ -460,7 +461,7 @@ def validate_url(
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise InvalidWebhookUrlError(
-            f"webhook url must be an absolute http(s) URL, got {url!r}"
+            f"webhook url must be an absolute http(s) URL, got {redact_url(url)!r}"
         )
     if (
         parsed.scheme == "http"
@@ -468,7 +469,7 @@ def validate_url(
         and not allow_insecure_url
     ):
         raise InvalidWebhookUrlError(
-            f"http:// is only allowed for loopback hosts, got {url!r} "
+            f"http:// is only allowed for loopback hosts, got {redact_url(url)!r} "
             f"(set server.webhooks.allow_insecure_url to override)"
         )
     if not allow_internal_targets:
