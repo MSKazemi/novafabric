@@ -566,6 +566,15 @@ whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored c
 longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
 seals.
 
+## Writes into a sealed capsule (works today)
+
+When a directory the server writes to (for example the evidence directory or
+`NOVAFABRIC_HOME`) is inside a sealed capsule, a request refused for that reason answers
+**409** and writes nothing there. The message names no server path; the log does. `nova serve`
+answers `{"detail": "..."}`, and `nova server` answers its error envelope with code
+`sealed_capsule`. `POST /api/otlp/v1/logs` is the exception: it stores nothing, logs a warning
+and counts the records as rejected (`partialSuccess`).
+
 ## Health & meta  (10)
 
 | Method | Path | Summary |
