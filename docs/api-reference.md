@@ -518,6 +518,14 @@ pinned signer CA applies.
 | `GET /api/runs/{run_id}/ledger` | `ok` is `false` and `reasons` names the seal; a ledger that was OK reads `TAMPER` (`exit_code` 3) |
 | `GET /api/runs/{run_id}/redaction-proof` | the flag only |
 | `GET /api/runs/{run_id}/redaction-xray` | `coverage` is `null` |
+| `GET /api/lineage/{run_id}/emit-openlineage` | the flag only; the events are unchanged |
+
+The run tree and lineage routes flag each run they list instead, with `seal_invalid: true` (the
+field is absent otherwise); they refuse nothing. `GET /api/runs/{run_id}/tree` flags the nodes,
+`GET /api/runs/{run_id}/children` flags the children and `GET /api/runs/{run_id}/run-lineage` the
+edges read from such a capsule. The last two also carry `seal_status` and `seal_reason` for the
+run asked about. `POST /api/lineage/import` still imports, and lists those capsules in
+`seal_invalid_runs`.
 
 ## Health & meta  (10)
 

@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api } from '../../../lib/api';
 import type { AssetSummary, LineageEdgePayload, LineageRecord, OpenLineageExportResult } from '../../../lib/api';
+import SealStatusNotice from '../../ui/SealStatusNotice';
 import type { AssetRecord, LineageEdgeRecord } from '../../../lib/fixtures';
 import type { LineageNode } from '../../../lib/lineage';
 import LineageExplorer from './lineage/LineageExplorer';
@@ -251,11 +252,11 @@ function QueryPanel({ onClose, assets, runIds, edgeTypeFilter }: { onClose: () =
 
 // ── LineageImportPanel ────────────────────────────────────────────────────────
 
-function LineageImportPanel({ runIds }: { runIds: string[] }) {
+export function LineageImportPanel({ runIds }: { runIds: string[] }) {
   const [capsulePath, setCapsulePath] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; imported: number; skipped: number; file_count: number; note: string } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[] } | null>(null);
 
   const run = useCallback(async () => {
     const path = capsulePath.trim();
@@ -348,6 +349,11 @@ function LineageImportPanel({ runIds }: { runIds: string[] }) {
               </div>
             </div>
           )}
+          {!!result.seal_invalid_runs?.length && (
+            <p role="alert" className="text-xs text-[var(--color-status-failure)] bg-[color-mix(in_oklab,var(--color-status-failure)_8%,transparent)] border border-[color-mix(in_oklab,var(--color-status-failure)_25%,transparent)] rounded px-3 py-2 break-all">
+              Seal does not verify: {result.seal_invalid_runs.join(', ')}. Do not rely on the lineage imported from these runs.
+            </p>
+          )}
           <p className="text-[10px] text-[var(--color-text-faint)]">{result.note}</p>
         </div>
       )}
@@ -368,7 +374,7 @@ function LineageImportPanel({ runIds }: { runIds: string[] }) {
 
 // ── OpenLineageExportPanel — mirrors `nova lineage emit-openlineage` ──────────
 
-function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
+export function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
   const [runId, setRunId] = useState('');
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<OpenLineageExportResult | null>(null);
@@ -458,6 +464,8 @@ function OpenLineageExportPanel({ runIds }: { runIds: string[] }) {
           {error}
         </div>
       )}
+
+      <SealStatusNotice source={result} />
 
       {result && (
         <div className="space-y-2">

@@ -19,7 +19,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from contextvars import ContextVar, copy_context
@@ -1157,6 +1157,12 @@ def create_app(
     # #273: per app, like the cache — remembers each manifest's marker check.
     _incomplete_counter = IncompleteRunCounter()
     _seal_listing = SealListing()
+
+    async def _seal_invalid_dirs(dirs: Iterable[Path]) -> set[str]:
+        """Those of *dirs* whose seal does not verify, as the run lists judge it."""
+        probes: list[dict[str, Any]] = [{"capsule_path": str(d)} for d in dict.fromkeys(dirs)]
+        await asyncio.to_thread(_seal_listing.flag, probes)
+        return {p["capsule_path"] for p in probes if p.get(SEAL_INVALID_FIELD)}
 
     # Mutable holder so that topology startup hooks (defined later in the
     # topology_enabled block) are visible to _lifespan at runtime.  The
@@ -3943,6 +3949,12 @@ def create_app(
                     "file_count": 0,
                     "note": "no capsule found: neither a capsule nor a directory of capsules",
                 }
+            # The lineage store is a derived index, so a broken seal is named, not
+            # refused (as `/api/kg/ingest` does).
+            single = (cap_dir / "capsule.yaml").is_file()
+            invalid = await _seal_invalid_dirs(
+                cap_dir if single else cap_dir / r.capsule_run_id for r in results
+            )
             imported = sum(r.edges_indexed for r in results)
             skipped = sum(1 for r in results if r.skipped)
             return {
@@ -3952,6 +3964,11 @@ def create_app(
                 "skipped": skipped,
                 "file_count": len(results),
                 "note": f"Imported {imported} lineage event(s) from {len(results)} capsule(s)",
+                **(
+                    {"seal_invalid_runs": sorted(Path(d).name for d in invalid)}
+                    if invalid
+                    else {}
+                ),
             }
         except Exception as exc:  # noqa: BLE001
             return {
@@ -3966,6 +3983,10 @@ def create_app(
     async def lineage_emit_openlineage_endpoint(run_id: str) -> dict[str, Any]:
         """Return OpenLineage events for a capsule as JSON (nova lineage emit-openlineage)."""
         cdir = _resolve_capsule(run_id, capsule_dir)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        # A read answer that sends nothing, so it says so beside the events.
+        seal = await asyncio.to_thread(broken_seal, cdir)
         try:
             from novafabric.lineage._openlineage import build_events_from_capsule  # noqa: PLC0415
             events = build_events_from_capsule(cdir)
@@ -3976,8 +3997,15 @@ def create_app(
                 "event_count": 0,
                 "events": [],
                 "error": client_error_text(exc, where="building OpenLineage events"),
+                **seal.fields(),
             }
-        return {"ok": True, "run_id": run_id, "event_count": len(events), "events": events}
+        return {
+            "ok": True,
+            "run_id": run_id,
+            "event_count": len(events),
+            "events": events,
+            **seal.fields(),
+        }
 
     # ---------- OTLP GenAI ingest (NF-034, ADR-0098; experimental) ----------
 
@@ -9012,6 +9040,7 @@ def create_app(
             )
         manifest = parent_manifest.data
         children: list[dict[str, Any]] = []
+        listed_dirs: list[Path] = []
         # A sibling is listed only as a real directory, and each file is read
         # without following a link (iter_capsule_dirs / read_capsule_text_or_none).
         scan = _lineage_scan(request)
@@ -9034,6 +9063,7 @@ def create_app(
                             "edge_type": rec.get("edge_type"),
                             "exit_code": child.data.get("exit_code"),
                         })
+                        listed_dirs.append(child_dir)
                 except CapsuleManifestError:
                     children.append({
                         "run_id": child_dir.name,
@@ -9041,9 +9071,18 @@ def create_app(
                         "edge_type": rec.get("edge_type"),
                         "exit_code": None,
                     })
+                    listed_dirs.append(child_dir)
                 except Exception:  # noqa: BLE001 - one unreadable run is not listed
                     continue
                 break
+
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        invalid = await _seal_invalid_dirs(listed_dirs)
+        for row, child_dir in zip(children, listed_dirs, strict=True):
+            if str(child_dir) in invalid:
+                row[SEAL_INVALID_FIELD] = True
+        parent_seal = await asyncio.to_thread(broken_seal, parent_dir)
 
         return {
             "run_id": run_id,
@@ -9052,6 +9091,7 @@ def create_app(
             "child_count": len(children),
             "children": children,
             "skipped_lines": scan.skipped_lines,
+            **parent_seal.fields(),
         }
 
     @app.post("/api/runs/{run_id}/validate-distributed", dependencies=[Depends(verify_token)])
@@ -10975,6 +11015,8 @@ def create_app(
         if not is_safe_path_segment(run_id):
             raise HTTPException(status_code=400, detail="invalid run_id")
 
+        invalid: set[str] = set()
+
         def _node_dict(n: CapsuleNode) -> dict[str, Any]:
             return {
                 "run_id": n.run_id,
@@ -10982,6 +11024,7 @@ def create_app(
                 "capsule_role": n.capsule_role,
                 "is_synthetic": n.is_synthetic,
                 "children": [_node_dict(c) for c in n.children],
+                **({SEAL_INVALID_FIELD: True} if str(n.capsule_dir) in invalid else {}),
             }
 
         try:
@@ -10990,6 +11033,10 @@ def create_app(
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="GET /api/runs/{run_id}/tree")
             ) from exc
+        nodes = [tree.root, *tree.orphan_children]
+        for node in nodes:  # grows as it is walked: every descendant
+            nodes.extend(node.children)
+        invalid.update(await _seal_invalid_dirs(node.capsule_dir for node in nodes))
         return {
             "ok": True,
             "root": _node_dict(tree.root),
@@ -11025,6 +11072,7 @@ def create_app(
             filter_types = set(raw_types)
 
         edges: list[dict[str, Any]] = []
+        edge_dirs: list[Path] = []
         scan = _lineage_scan(request)
         if capsule_dir.is_dir():
             # Every sibling is scanned: list only real directories, and never
@@ -11043,9 +11091,24 @@ def create_app(
                         scan.keep(size)
                     except LineageAnswerTooLargeError as exc:
                         raise _lineage_too_large(exc, run_id) from exc
+                    record.pop(SEAL_INVALID_FIELD, None)  # the server's to say
                     edges.append(record)
+                    edge_dirs.append(entry)
+
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        broken_dirs = await _seal_invalid_dirs(edge_dirs)
+        for edge, entry in zip(edges, edge_dirs, strict=True):
+            if str(entry) in broken_dirs:
+                edge[SEAL_INVALID_FIELD] = True
+        # The run asked about, even when no edge was read from its own capsule.
+        asked = capsule_dir / run_id
+        asked_seal: dict[str, str] = {}
+        if asked.is_dir() and not asked.is_symlink():
+            asked_seal = (await asyncio.to_thread(broken_seal, asked)).fields()
 
         return {
+            **asked_seal,
             "ok": True,
             "run_id": run_id,
             "edge_types_filter": sorted(filter_types) if filter_types else None,

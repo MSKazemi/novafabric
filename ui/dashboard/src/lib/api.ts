@@ -303,6 +303,7 @@ export interface CapsuleTreeNode {
   status: string;
   capsule_role: string;
   is_synthetic: boolean;
+  seal_invalid?: boolean;
   children: CapsuleTreeNode[];
 }
 
@@ -1118,6 +1119,8 @@ export interface OpenLineageExportResult {
   event_count: number;
   events: unknown[];
   error?: string;
+  seal_status?: string;
+  seal_reason?: string;
 }
 
 // ---------- B-3: SSE stream helper ----------
@@ -2355,7 +2358,7 @@ export const api = {
       '/api/admin/new-run-id'
     ),
   getRunChildren: (runId: string) =>
-    request<{ run_id: string; status: string | null; exit_code: number | null; child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null }>; skipped_lines?: number }>(
+    request<{ run_id: string; status: string | null; exit_code: number | null; child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null; seal_invalid?: boolean }>; skipped_lines?: number; seal_status?: string; seal_reason?: string }>(
       `/api/runs/${encodeURIComponent(runId)}/children`
     ),
   validateDistributed: (runId: string) =>
@@ -2537,7 +2540,7 @@ export const api = {
 
   // ---------- v0.27.0: lineage import + eval compare ----------
   lineageImport: (capsule_path: string) =>
-    postJson<{ ok: boolean; capsule_path: string; imported: number; skipped: number; file_count: number; note: string }>(
+    postJson<{ ok: boolean; capsule_path: string; imported: number; skipped: number; file_count: number; note: string; seal_invalid_runs?: string[] }>(
       '/api/lineage/import', { capsule_path }
     ),
 
@@ -2735,6 +2738,7 @@ export const api = {
     request<{
       ok: boolean; run_id: string; edge_types_filter: string[] | null;
       edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number;
+      seal_status?: string; seal_reason?: string;
     }>(`/api/runs/${encodeURIComponent(run_id)}/run-lineage`, edge_types ? { edge_types } : {}),
 
   // nova lineage-store profile
