@@ -207,11 +207,11 @@ def test_the_default_output_is_checked_once(
     (capsule / "capsule.yaml").write_text("run_id: x\n")
     (capsule / "aibom.json").write_text("{}")
     seen: list[Path] = []
-    monkeypatch.setattr(_sealed_output, "sealed_capsule_protecting", lambda p: seen.append(p))
+    monkeypatch.setattr(_sealed_output, "is_sealed", lambda p: bool(seen.append(p)))
 
     runner.invoke(cli_main.app, ["export-aibom", str(capsule)])
 
-    assert [p.name for p in seen] == ["aibom.json"]
+    assert seen == [capsule]
 
 
 # ── 3. every output-like parameter is decided ────────────────────────────────

@@ -1,10 +1,14 @@
-"""No command writes its output over a file a capsule's seal covers.
+"""What a command may write into a sealed capsule: by default, nothing.
 
 Commands write where the user says. When that is inside a sealed capsule, on a
 file the seal covers, the write breaks the seal, so it is refused before the
 command runs -- the rule the score writers follow. The rule is applied to the
 whole command tree, by option name, so a new command with an output option has it
 without asking.
+
+A default output goes into the capsule the command reads. A sealed capsule takes
+no such file: strict verification and the commands that sign refuse a file the
+seal does not cover, so the command says to name a path outside it.
 """
 
 from __future__ import annotations
@@ -16,7 +20,7 @@ from typing import Any
 
 import typer
 
-from novafabric.capsule._manifest_write import sealed_capsule_protecting
+from novafabric.capsule._manifest_write import is_sealed, sealed_capsule_protecting
 
 #: Option names that name what a command writes.
 OUTPUT_FLAGS: frozenset[str] = frozenset(
@@ -61,6 +65,38 @@ def refuse_sealed_output(value: Any, *, flag: str = "--output") -> None:
             "capsule.",
             param_hint=f"'{flag}'",
         )
+
+
+def sealed_default_refusal(
+    capsule_dir: Path,
+    name: str,
+    *,
+    instead: str = "Give --output a path outside the capsule.",
+    label: str | None = None,
+) -> str | None:
+    """Why *name*, written by default, must not go into *capsule_dir*.
+
+    ``None`` for an unsealed capsule. *label* names the capsule where its path
+    must not be shown. The check reads nothing but the capsule's entries.
+    """
+    if not is_sealed(capsule_dir):
+        return None
+    return (
+        f"capsule {label or capsule_dir} is sealed, so {name} is not written into it: "
+        "`nova verify --strict` fails on a file the seal does not cover. "
+        f"Nothing was written. {instead}"
+    )
+
+
+def refuse_default_in_sealed_capsule(capsule_dir: Path, name: str) -> None:
+    """Refuse a command whose default output would go into a sealed capsule.
+
+    Raises:
+        typer.BadParameter: the capsule is sealed; the command must not run.
+    """
+    reason = sealed_default_refusal(capsule_dir, name)
+    if reason is not None:
+        raise typer.BadParameter(reason, param_hint="'--output'")
 
 
 def _guard_command(command: Any) -> None:

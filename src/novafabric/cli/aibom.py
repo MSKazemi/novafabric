@@ -10,6 +10,7 @@ from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
 from novafabric.cli._output import emit_json
+from novafabric.cli._sealed_output import sealed_default_refusal
 
 console = Console()
 
@@ -184,6 +185,16 @@ def aibom_generate_cmd(
         out_path = cap / _AIBOM_FILENAME
         if out_path.exists() and not force:
             return False
+        reason = sealed_default_refusal(
+            cap,
+            _AIBOM_FILENAME,
+            instead=(
+                f"Export it outside the capsule: nova export-aibom {cap} "
+                "--output <path outside the capsule>."
+            ),
+        )
+        if reason is not None:
+            raise typer.BadParameter(reason, param_hint="'CAPSULE_DIR'")
         doc = exporter.build_aibom(
             cap,
             citations=citations,
@@ -201,6 +212,7 @@ def aibom_generate_cmd(
             raise typer.Exit(code=1)
         written = 0
         skipped = 0
+        sealed = 0
         failed = 0
         for entry in sorted(resolved_dir.iterdir()):
             if not entry.is_dir() or not (entry / "capsule.yaml").exists():
@@ -210,14 +222,23 @@ def aibom_generate_cmd(
                     written += 1
                 else:
                     skipped += 1
+            except typer.BadParameter:
+                sealed += 1
+                console.print(f"[yellow]⚠[/yellow] {entry.name}: sealed, not written")
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 console.print(f"[yellow]⚠[/yellow] {entry.name}: {exc}")
         console.print(
             f"[green]✓[/green] AI-SBOM generate: "
-            f"{written} written, {skipped} skipped (already present), {failed} failed."
+            f"{written} written, {skipped} skipped (already present), "
+            f"{sealed} sealed (not written), {failed} failed."
         )
-        if failed:
+        if sealed:
+            console.print(
+                "[dim]A sealed capsule takes no new file. Export its AI-BOM outside it: "
+                "nova export-aibom <capsule_dir> --output <path>.[/dim]"
+            )
+        if failed or sealed:
             raise typer.Exit(code=1)
         return
 
@@ -228,6 +249,8 @@ def aibom_generate_cmd(
         raise typer.Exit(code=1)
     try:
         wrote = _generate_one(cap)
+    except typer.BadParameter:
+        raise
     except Exception as exc:
         console.print(f"[red]✗[/red] AI-SBOM generation failed: {exc}")
         raise typer.Exit(code=1) from exc
@@ -300,8 +323,10 @@ def aibom_status_cmd(
 
     if total > 0 and covered < total:
         console.print(
-            "\n[dim]Run [bold]nova export-aibom <capsule_dir> --output "
-            f"<capsule_dir>/{_AIBOM_FILENAME}[/bold] for each uncovered capsule.[/dim]"
+            "\n[dim]Run [bold]nova aibom generate <capsule_dir>[/bold] for each uncovered "
+            "unsealed capsule. This count reads only files inside capsules, and a sealed "
+            "capsule takes no new one: export its AI-BOM outside it with "
+            "[bold]nova export-aibom <capsule_dir> --output <path>[/bold].[/dim]"
         )
     if invalid:
         console.print(

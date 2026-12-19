@@ -3716,6 +3716,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "RAPL sysfs base to read (default: /sys/class/powercap; for testing/non-Linux).",
         "flag": "--rapl-base"
+      },
+      {
+        "key": "output",
+        "label": "--output",
+        "type": "text",
+        "hint": "File to write the receipts to (default: <capsule_dir>/energy-receipts.jsonl; a sealed capsule needs a path outside it).",
+        "flag": "--output"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -5640,7 +5647,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "output",
         "label": "--output",
         "type": "text",
-        "hint": "Output JSON file path (default: <capsule_dir>/c2pa-manifest.json). Never written through a symlink; inside the capsule a planted link or hard link is replaced.",
+        "hint": "Output JSON file path (default: <capsule_dir>/c2pa-manifest.json; a sealed capsule needs a path outside it). Never written through a symlink; inside the capsule a planted link or hard link is replaced.",
         "flag": "--output"
       },
       {

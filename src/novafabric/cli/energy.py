@@ -18,6 +18,7 @@ import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule._manifest_write import SealedCapsuleError
+from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.energy._attribution import (
     EnergySamplesError,
     attest_capsule,
@@ -72,11 +73,27 @@ def attest(
         typer.Option(help="Node id recorded in each receipt (default: this host's name)."),
     ] = None,
     rapl_base: _RaplBase = None,
+    output: Annotated[
+        Path | None,
+        typer.Option(
+            "--output",
+            "-o",
+            help=(
+                "File to write the receipts to (default: "
+                "<capsule_dir>/energy-receipts.jsonl; a sealed capsule needs a "
+                "path outside it)."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Write energy receipts for every action in the capsule.
 
     Job-level receipts already in the capsule (the SLURM runner's) are kept.
+    A sealed capsule takes no new file: give --output a path outside it.
+    ``energy verify`` and ``energy report`` read only the file in the capsule.
     """
+    if output is None:  # a named --output is checked for every command
+        refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")
     try:
         receipts = attest_capsule(capsule_dir, rapl_base=base, node_id=node_id)
@@ -84,7 +101,11 @@ def attest(
         typer.echo(f"error: {exc}; no receipts written", err=True)
         raise typer.Exit(code=2) from exc
     try:
-        path = write_receipts(capsule_dir, [*job_receipts(capsule_dir), *receipts])
+        if output is not None:
+            output.parent.mkdir(parents=True, exist_ok=True)
+        path = write_receipts(
+            capsule_dir, [*job_receipts(capsule_dir), *receipts], output=output
+        )
     except SealedCapsuleError as exc:
         raise typer.BadParameter(str(exc)) from exc
     except ValueError as exc:
