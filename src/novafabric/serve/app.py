@@ -313,6 +313,15 @@ def _too_large_text(exc: Exception) -> str:
     )
 
 
+def _profile_refusal_text(exc: ValueError) -> str:
+    """The client text of a 422 for a control profile that cannot be loaded."""
+    return client_error_text(
+        exc,
+        where="control profile",
+        message="unknown or unusable control profile; name a packaged one or a valid file",
+    )
+
+
 def _validate_bundle_id(bundle_id: str) -> None:
     """Reject any evidence bundle_id that is not a safe path segment."""
     if not _BUNDLE_ID_RE.match(bundle_id):
@@ -5953,7 +5962,7 @@ def create_app(
         try:
             ctrl_profile = load_profile(_profile_arg(profile))
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
 
         checkers: list[dict[str, Any]] = []
         for ctrl in ctrl_profile.controls:
@@ -5996,7 +6005,7 @@ def create_app(
         try:
             ctrl_profile = load_profile(_profile_arg(profile))
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
 
         # Exactly the requested capsule (review serve-05: data_dir=capsule.parent
         # made the engine look in <store>/capsules and report 0 capsules).
@@ -9004,7 +9013,7 @@ def create_app(
         try:
             ctrl_profile = load_profile(_profile_arg(profile))
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
             engine = AuditEngine(
@@ -9054,7 +9063,7 @@ def create_app(
         try:
             ctrl_profile = load_profile(_profile_arg(profile))
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
             engine = AuditEngine(
@@ -9115,9 +9124,10 @@ def create_app(
             try:
                 report_data = _json.loads(report_data)
             except (ValueError, RecursionError) as exc:  # the caller's own JSON
-                raise HTTPException(
-                    status_code=422, detail=f"report is not valid JSON: {exc}"
-                ) from exc
+                detail = client_error_text(
+                    exc, where="audit report check", message="report is not valid JSON"
+                )
+                raise HTTPException(status_code=422, detail=detail) from exc
         note = (
             "Schema check only — the report is not signed. overall_score and "
             "claimed_evidence_seal_verified are claimed by the report, not re-checked "
@@ -9450,7 +9460,12 @@ def create_app(
             from_dt = _utc_bound(body.get("from_date"))
             to_dt = _utc_bound(body.get("to_date"), end_of_day=True)
         except (ValueError, OverflowError) as exc:
-            raise HTTPException(status_code=422, detail=f"invalid date format: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="EU AI Act export",
+                message="invalid date format; use ISO 8601 (YYYY-MM-DD)",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         try:
             exporter = EuAiActExporter(capsule_dir)
             records = exporter.export(from_dt=from_dt, to_dt=to_dt)
