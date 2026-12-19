@@ -79,6 +79,7 @@ from novafabric.replay._result import ReplayResult, write_replay_result
 from novafabric.replay._servability import (
     covered_not_servable_records,
     describe_by_system,
+    describe_live_count,
     endpoint_host,
     not_servable_by_system,
     not_servable_records,
@@ -1084,8 +1085,11 @@ class ReplayEngine:
             report.divergences[:0] = [{
                 "kind": ModelSurfaceNotServableError.kind,
                 "message": (
-                    "recorded model calls mocked replay cannot serve ran live if the "
-                    f"workload made them ({describe_by_system(not_servable)})"
+                    "recorded model calls mocked replay cannot serve were not served "
+                    f"from the capsule ({describe_by_system(not_servable)}): a call "
+                    "replay intercepts gets no recorded response and does not reach "
+                    "the network; a call it does not intercept reaches its server; "
+                    f"{describe_live_count(report.model_calls_live)}"
                 ),
                 "by_system": {k: dict(v) for k, v in not_servable.items()},
             }]

@@ -485,14 +485,16 @@ def replay_cmd(
                 "model_calls_not_servable_by_system"
             ) or {}
             recorded = int(result.model_calls_available or 0) + unserved
+            live_calls = int((result.replay_contract or {}).get("model_calls_live") or 0)
             served_line = (
                 f"  model calls: {result.model_calls_mocked} of {recorded} recorded "
                 "served from the capsule"
                 + (f" ({errors} raised as the recorded error{'s' if errors != 1 else ''})"
                    if errors else "")
                 + f", {result.model_calls_unmatched or 0} unmatched; {unserved} NOT "
-                f"servable ({describe_by_system(by_system)}) — not intercepted, live "
-                "if the workload made it"
+                f"servable ({describe_by_system(by_system)}) — not served from the "
+                f"capsule; {live_calls} model call{'s' if live_calls != 1 else ''} "
+                "counted live"
             )
             console.print(served_line, style="yellow", markup=False, highlight=False)
         else:

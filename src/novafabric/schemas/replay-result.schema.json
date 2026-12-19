@@ -348,7 +348,7 @@
               }
             }
           },
-          "description": "ADR-0319: recorded model calls mocked replay cannot serve, by gen_ai.system: their count and up to 10 endpoint host[:port]. Non-empty only under --permissive (a strict replay refuses to start); they ran live if the workload made them."
+          "description": "ADR-0319: recorded model calls mocked replay cannot serve, by gen_ai.system: their count and up to 10 endpoint host[:port]. Non-empty only under --permissive (a strict replay refuses to start); they are not served from the capsule: a call replay intercepts gets no recorded response, a call it does not intercept reaches its server (counted in model_calls_live)."
         },
         "child_processes_observed": {
           "type": "boolean",

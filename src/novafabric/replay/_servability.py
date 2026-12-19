@@ -394,3 +394,16 @@ def describe_by_system(by_system: Mapping[str, Mapping[str, Any]]) -> str:
         hosts = ", ".join(entry.get("hosts") or []) or "host not recorded"
         parts.append(f"{system}: {entry.get('count', 0)} ({hosts})")
     return "; ".join(parts)
+
+
+def describe_live_count(live: int) -> str:
+    """What the replay counted live, for the report of an unservable call.
+
+    An unservable call is not served from the capsule; whether it reached the
+    network depends on the surface, so the report states the count the dispatcher
+    made (``model_calls_live``) and does not guess."""
+    if live <= 0:
+        return "no model call was counted live in this replay (model_calls_live: 0)"
+    if live == 1:
+        return "1 model call was counted live in this replay (model_calls_live)"
+    return f"{live} model calls were counted live in this replay (model_calls_live)"
