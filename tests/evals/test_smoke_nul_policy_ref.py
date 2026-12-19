@@ -54,8 +54,11 @@ def test_helper_refuses_a_nul_without_calling_lstat(
     def _boom(*_a: object, **_k: object) -> None:
         raise AssertionError("lstat must not be reached for a NUL name")
 
-    monkeypatch.setattr("novafabric.evals.suites.smoke.os.lstat", _boom)
-    assert _is_root_regular_file(tmp_path, "replay.yaml\x00") is False
+    # ``smoke.os`` is the ``os`` module, so the patch is process-wide: undo it before
+    # fixture teardown, which resolves paths.
+    with monkeypatch.context() as patched:
+        patched.setattr("novafabric.evals.suites.smoke.os.lstat", _boom)
+        assert _is_root_regular_file(tmp_path, "replay.yaml\x00") is False
 
 
 def test_helper_treats_a_valueerror_from_lstat_as_not_a_file(
@@ -64,5 +67,6 @@ def test_helper_treats_a_valueerror_from_lstat_as_not_a_file(
     def _raise(*_a: object, **_k: object) -> None:
         raise ValueError("path not representable on this filesystem")
 
-    monkeypatch.setattr("novafabric.evals.suites.smoke.os.lstat", _raise)
-    assert _is_root_regular_file(tmp_path, "replay.yaml") is False
+    with monkeypatch.context() as patched:
+        patched.setattr("novafabric.evals.suites.smoke.os.lstat", _raise)
+        assert _is_root_regular_file(tmp_path, "replay.yaml") is False

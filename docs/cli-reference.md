@@ -4694,6 +4694,8 @@ are not invalid, they are unbound — and a check that did not run is never repo
 **Files added after sealing** — `nova export-c2pa` writes `c2pa-manifest.json`, for
 instance — are listed as `not covered by the seal` but never fail the capsule. Adding a
 derived artifact next to a capsule is normal; failing on it would make the check unusable.
+`nova verify --strict` and the commands that sign an attestation over a capsule do refuse such
+a file. If a capsule still has to be attested, write exports outside it (`--output`).
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or
@@ -6767,6 +6769,10 @@ is written in place, but a symlink, FIFO or device there is refused. A refusal p
 `x` line and exits 1; nothing is written. A `capsule.yaml` that is not valid YAML is refused
 the same way ("not valid YAML", exit 1); unquoted YAML timestamps in it are written as
 ISO 8601 text, and `model-calls.jsonl` lines that are not JSON objects are skipped.
+
+A file a capsule's seal covers is never overwritten (works today): on a capsule captured
+with `--mark-provenance`, `c2pa-manifest.json` is sealed, so the default output is refused
+(exit 2, nothing written). Write the export outside the capsule with `--output`.
 
 Note: the manifest is structurally valid for TSP signing. Hard-binding C2PA verification
 requires operator enrollment with a C2PA-certified Trust Service Provider (TSP signing
@@ -13800,6 +13806,10 @@ such as the SLURM runner's `sacct` total, are kept; the printed count covers the
 receipts only. If the existing file cannot be read, the command exits 2 and leaves it unchanged.
 A counter value in `energy-samples.jsonl` that is not a number also exits 2, and nothing is
 written.
+
+When the capsule's seal covers `energy-receipts.jsonl` (job-level receipts the runner added
+before sealing), the command exits 2 and writes nothing: writing the file again would break
+the seal (works today).
 
 ```bash
 nova energy attest ./my-capsule

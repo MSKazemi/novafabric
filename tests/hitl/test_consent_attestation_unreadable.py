@@ -88,9 +88,33 @@ def test_attest_refuses_an_unreadable_capsule_file(
     def _root(*_args: object, **_kwargs: object) -> str:
         raise _denied(cap / "trace.jsonl")
 
-    monkeypatch.setattr(consent_attestation, "capsule_merkle_root", _root)
+    monkeypatch.setattr(consent_attestation, "capsule_root", _root)
     with pytest.raises(ConsentAttestationError) as info:
         _attest(data, keys[0], cap)
+    message = str(info.value)
+    assert "trace.jsonl: Permission denied" in message
+    assert "refusing to attest" in message
+    assert str(tmp_path) not in message
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="needs POSIX permissions that apply to the current user",
+)
+def test_attest_refuses_a_file_it_really_cannot_read(
+    tmp_path: Path, keys: tuple[Path, Path]
+) -> None:
+    """No patched seam: the file mode alone makes the read fail."""
+    data = _doc()
+    cap = _capsule_dir(tmp_path, data)
+    trace = cap / "trace.jsonl"
+    trace.write_text("{}\n")
+    trace.chmod(0)
+    try:
+        with pytest.raises(ConsentAttestationError) as info:
+            _attest(data, keys[0], cap)
+    finally:
+        trace.chmod(0o600)
     message = str(info.value)
     assert "trace.jsonl: Permission denied" in message
     assert "refusing to attest" in message

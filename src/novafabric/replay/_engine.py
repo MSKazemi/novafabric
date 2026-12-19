@@ -285,6 +285,8 @@ class ReplayEngine:
         self._flags = flags
         self._base_dir = base_dir or default_replays_dir()
         self._actor = actor
+        #: ADR-0332 verdict on the source capsule's seal, set by :meth:`run`.
+        self._source_seal: dict[str, Any] | None = None
 
     def run(self) -> ReplayResult:
         """Replay the capsule according to the flags; write ``replay_result.yaml``.
@@ -313,9 +315,13 @@ class ReplayEngine:
         seal = read_capsule_seal(self._capsule_dir)
         if seal.state == "invalid":
             return self._refuse_seal(manifest, seal)
+        self._source_seal = seal.as_dict()
         result = self._run_mode(manifest)
         result.capsule_seal = seal.as_dict()
-        write_replay_result(result, self._base_dir / result.replay_id)
+        # A replay capsule's result is written once, before its seal: writing it
+        # again here would change a sealed file.
+        if result.replay_capsule_ref is None:
+            write_replay_result(result, self._base_dir / result.replay_id)
         return result
 
     def _refuse_seal(self, manifest: dict[str, Any], seal: CapsuleSeal) -> ReplayResult:
@@ -1142,7 +1148,54 @@ class ReplayEngine:
         # then the outcome-equivalence verdict over it.
         end = _now()
         stdout, stderr = outputs if outputs is not None else (None, None)
-        stored = write_mocked_replay_capsule(
+        # The replay capsule's last file: the engine hands this to the capsule
+        # writer, which calls it before the capsule is sealed.
+        def _finish(replay_capsule: Path | None) -> ReplayResult:
+            fidelity = compute_fidelity(
+                capsule_dir=self._capsule_dir,
+                manifest=manifest,
+                model_calls=model_calls,
+                tool_calls=tool_calls,
+                events=events,
+                report=report,
+                exit_code=exit_code,
+                run_error=run_error,
+                stdout=stdout,
+                stderr=stderr,
+                replay_capsule=replay_capsule,
+                # The replayed command ran in this process's working directory.
+                cwd=Path.cwd(),
+                home=Path.home(),
+                files_before=files_before,
+                enforce_requests=not self._flags.allow_request_changes,
+            )
+            result = ReplayResult(
+                replay_id=replay_id,
+                replay_of_run_id=run_id,
+                mode="mocked",
+                status=status,
+                start_time=start,
+                end_time=end,
+                duration_ms=int((time.monotonic() - t0) * 1000),
+                policy_flags_used=self._flags.active_flag_names(),
+                env_warnings=[w.as_dict() for w in env_warnings],
+                exit_code=exit_code,
+                schema_drift=schema_drift or None,
+                fidelity=fidelity.as_dict(),
+                replay_capsule_ref=REPLAY_CAPSULE_FILE,
+                hermetic=sandbox.describe(writable) if sandbox is not None else None,
+                capsule_seal=self._source_seal,
+                **_contract_fields(report),
+            )
+            if status == "failure":
+                result.error = run_error or {
+                    "type": "NonZeroExit",
+                    "message": f"Replayed command exited with code {exit_code}",
+                }
+            write_replay_result(result, result_dir)
+            return result
+
+        return write_mocked_replay_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
             source_run_id=run_id,
@@ -1156,50 +1209,8 @@ class ReplayEngine:
             stderr=stderr,
             created_at=start,
             finished_at=end,
+            finish=_finish,
         )
-        fidelity = compute_fidelity(
-            capsule_dir=self._capsule_dir,
-            manifest=manifest,
-            model_calls=model_calls,
-            tool_calls=tool_calls,
-            events=events,
-            report=report,
-            exit_code=exit_code,
-            run_error=run_error,
-            stdout=stdout,
-            stderr=stderr,
-            replay_capsule=result_dir if stored else None,
-            # The replayed command ran in this process's working directory.
-            cwd=Path.cwd(),
-            home=Path.home(),
-            files_before=files_before,
-            enforce_requests=not self._flags.allow_request_changes,
-        )
-
-        result = ReplayResult(
-            replay_id=replay_id,
-            replay_of_run_id=run_id,
-            mode="mocked",
-            status=status,
-            start_time=start,
-            end_time=end,
-            duration_ms=int((time.monotonic() - t0) * 1000),
-            policy_flags_used=self._flags.active_flag_names(),
-            env_warnings=[w.as_dict() for w in env_warnings],
-            exit_code=exit_code,
-            schema_drift=schema_drift or None,
-            fidelity=fidelity.as_dict(),
-            replay_capsule_ref=REPLAY_CAPSULE_FILE,
-            hermetic=sandbox.describe(writable) if sandbox is not None else None,
-            **_contract_fields(report),
-        )
-        if status == "failure":
-            result.error = run_error or {
-                "type": "NonZeroExit",
-                "message": f"Replayed command exited with code {exit_code}",
-            }
-        write_replay_result(result, result_dir)
-        return result
 
     def _run_mocked_subprocess(
         self,
