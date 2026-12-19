@@ -64,6 +64,19 @@ def _sanitize(message: str) -> str:
     return redact_text(message)[:_MAX_MESSAGE_CHARS]
 
 
+def _mask_instance(error: Any) -> str:
+    """The message of a validation *error* with the value it quotes redacted as the
+    field it came from: a rule that needs a key name misses the value alone."""
+    from novafabric.capture.secrets import redact_json_strings
+
+    names = [part for part in error.absolute_path if isinstance(part, str)]
+    if names:
+        shown = next(iter(redact_json_strings({names[-1]: error.instance}).values()))
+    else:
+        shown = redact_json_strings(error.instance)
+    return str(error.message).replace(repr(error.instance), repr(shown))
+
+
 def _packaged_schema_dir() -> Path:
     return (Path(__file__).resolve().parents[1] / "schemas").resolve()
 
@@ -149,6 +162,7 @@ def _check_target(
     errors: list[dict[str, Any]],
     *,
     trusted: bool = True,
+    redact_instance: bool = False,
 ) -> bool | None:
     """Validate *payload* against the schema at *ref*, appending SchemaErrors.
 
@@ -185,7 +199,9 @@ def _check_target(
             found.append({
                 "target": target,
                 "path": str(err.json_path),
-                "message": _sanitize(err.message),
+                "message": _sanitize(
+                    _mask_instance(err) if redact_instance else err.message
+                ),
                 "keyword": str(err.validator) if err.validator else "unknown",
             })
     except SchemaRefUnresolved as exc:
@@ -219,7 +235,8 @@ def _check_target(
 
 
 def compute_verdict(
-    record: dict[str, Any], schema_base_dir: Path, *, trusted: bool = True
+    record: dict[str, Any], schema_base_dir: Path, *, trusted: bool = True,
+    redact_instance: bool = False,
 ) -> dict[str, Any] | None:
     """Compute the ``schema_validation`` verdict block for a tool-call record.
 
@@ -245,12 +262,12 @@ def compute_verdict(
     if args_ref is not None:
         arguments_valid = _check_target(
             record.get("arguments"), args_ref, "arguments", schema_base_dir, errors,
-            trusted=trusted,
+            trusted=trusted, redact_instance=redact_instance,
         )
     if result_ref is not None and record.get("status", "success") == "success":
         result_valid = _check_target(
             record.get("result"), result_ref, "result", schema_base_dir, errors,
-            trusted=trusted,
+            trusted=trusted, redact_instance=redact_instance,
         )
     return {
         "arguments_valid": arguments_valid,
@@ -451,7 +468,9 @@ def revalidate_tool_calls(
     drift: list[dict[str, Any]] = []
     for record in tool_calls:
         try:
-            verdict = compute_verdict(record, capsule_dir, trusted=False)
+            verdict = compute_verdict(
+                record, capsule_dir, trusted=False, redact_instance=True
+            )
         except Exception:  # noqa: BLE001 — replay surfacing must not crash replay
             continue
         if _is_violation(verdict):
