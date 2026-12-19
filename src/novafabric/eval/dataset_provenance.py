@@ -219,6 +219,9 @@ def write_facet(capsule_dir: str | Path, facet: DatasetProvenanceFacet) -> Path:
 
     capsule_dir = Path(capsule_dir)
     refuse_covered_write(capsule_dir / facet_relpath(facet.name))
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(capsule_dir / facet_relpath(facet.name))
     capsule_dir.mkdir(parents=True, exist_ok=True)
     parts = FACET_DIRNAME.parts
     for depth in range(1, len(parts) + 1):

@@ -139,6 +139,9 @@ class CapsuleWriter:
             self._appends_sealed = self._sealed = True
 
     def open(self) -> None:
+        from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+        say_uncovered(self._base_dir)  # a new capsule under a sealed one adds to it
         self._dir = self._base_dir / self._run_id
         self._dir.mkdir(parents=True, exist_ok=True)
         (self._dir / "inputs").mkdir(exist_ok=True)

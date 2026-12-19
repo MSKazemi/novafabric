@@ -89,6 +89,9 @@ class LineageWriter:
 
         path = self._capsule_dir / "lineage.jsonl"
         refuse_covered_write(path)
+        from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+        say_uncovered(path)
         lines = [json.dumps(e.as_dict(), ensure_ascii=False) for e in edges]
         # An atomic rename: never written through a link planted at the name.
         replace_capsule_file(

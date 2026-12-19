@@ -306,6 +306,9 @@ def _refuse_sealed(score_log: Path) -> None:
             f"capsule {capsule_dir} is sealed and the seal covers {score_log.name}; "
             "writing it would break the seal. Nothing was written."
         )
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(score_log)
 
 
 def append_score(path: str | Path, score: Score) -> None:

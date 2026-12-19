@@ -31,6 +31,7 @@ import stat
 import tempfile
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from novafabric.capsule._atomic import atomic_replace
@@ -156,14 +157,28 @@ def check_export_target(path: str | os.PathLike[str]) -> None:
     real = Path(os.path.realpath(path))
     refuse_covered_write(Path(path))
     refuse_covered_write(real)  # a plain write follows a link at the name
-    capsule_dir = sealed_capsule_containing(real)
+    say_uncovered(real)
+
+
+@lru_cache(maxsize=256)  # one line for each file, however often it is written
+def _log_uncovered(path: str, capsule_dir: str) -> None:
+    _log.warning(
+        "%s is in the sealed capsule %s; the seal does not cover it, so "
+        "`nova verify --strict` fails.",
+        path,
+        capsule_dir,
+    )
+
+
+def say_uncovered(path: str | os.PathLike[str]) -> None:
+    """Log that writing *path* adds to a sealed capsule what its seal does not cover.
+
+    For a writer that has already refused a covered file. Nothing is said for a
+    path outside every sealed capsule, or under a command that has said it.
+    """
+    capsule_dir = sealed_capsule_containing(Path(path))
     if capsule_dir is not None and not uncovered_reported.get():
-        _log.warning(
-            "%s is in the sealed capsule %s; the seal does not cover it, so "
-            "`nova verify --strict` fails.",
-            path,
-            capsule_dir,
-        )
+        _log_uncovered(os.fspath(path), str(capsule_dir))
 
 
 def check_export_directory(path: str | os.PathLike[str]) -> None:

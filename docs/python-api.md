@@ -270,6 +270,10 @@ A writer that names its own files in a directory you give (BagIt, Annex IV and s
 exporters, the experiment, view, promotion, local export and key stores) raises the same error
 for any directory inside a sealed capsule.
 
+The writers that add to a capsule after it is sealed (scores, comments, dataset facets, lineage,
+asset consumption, energy receipts, C2PA export) still refuse a covered file, and log one warning
+when what they add is not covered by the seal.
+
 ## Extended event recording (experimental)
 
 ```python
