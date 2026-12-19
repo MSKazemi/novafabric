@@ -492,6 +492,21 @@ shows the model calls there were when the read began. One whose model-call file 
 replaced while it is read is answered **409**; ask again. A server reads one bounded or paged run
 detail at a time, and other such requests wait.
 
+**Routes that load a whole run** *(works today)*. These hold the run to the run-detail limits above,
+with the same defaults and settings, before they load it:
+
+- `GET /api/runs/{run_id}/diagnose`, `POST /api/runs/{run_id}/replay/{forensic,dry-run,semantic,exact}`
+- `POST /api/runs/{run_id}/validate`, `POST /api/runs/{run_id}/export-system-card`
+- `GET /api/assure/{run_id}`, `GET /api/evidence/completeness/{run_id}`, `POST /api/evidence/{run_id}`
+- `POST /api/lineage/export-prov`, `POST /api/compliance/export/{aibom,rocrate,c2pa}`,
+  `POST /api/aibom/generate`
+
+A run over a limit is answered **413**, naming the limit. These routes take no pages: raise the limit,
+or use the `nova` command line, which has none. With `"all": true`, `POST /api/aibom/generate` counts
+such a run as failed and goes on. The check reads the files as they stand, so records that a running
+capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
+and other routes are not covered by it.
+
 The manifest, value and depth limits also apply, on every route, when a run is looked up by the
 `run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
 that lookup, so such a run is found by its directory name only.
@@ -537,12 +552,14 @@ read; it is not queued, so send it again. A request counts while its comparison 
 sending the response does not count. A local server has no default limit (local or shared is decided as above),
 and `nova diff` has none. Set it with `nova serve --max-diff-concurrency` or
 `NOVA_SERVE_MAX_DIFF_CONCURRENCY`, honoured on both. The memory figures above are measured for one
-comparison. For two at once, about twice that is an estimate, not a measurement; a response still
+comparison. Two at once peaked at 811 MB on the worst text measured; a response still
 being sent also holds memory until it is sent. The dashboard's comparison of several
 runs sends one request at a time and, on this 503, asks again after the time `Retry-After` names.
 
-Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
-([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).
+Inside the defaults, one comparison stayed under 512 MB at every record size and text measured.
+**The limits do not keep every request under 512 MB:** on ordinary large runs inside them, other
+requests can need about 900 MB each. Size a shared server from the
+[measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate).
 
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 

@@ -101,6 +101,7 @@ from novafabric.serve.diff_limits import (
     is_shared_server,
     read_bounds,
     too_large_detail,
+    whole_run_detail,
 )
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
@@ -1303,6 +1304,28 @@ def create_app(
     # Bounded and paged reads of a run's detail: off the event loop, and one at a
     # time, so that their memory does not add up.
     run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
+
+    async def _hold_to_run_limits(cdir: Path, request: Request) -> None:
+        """413 for a run too large for a route that loads it whole (ADR-0339).
+
+        The limits and defaults of the run detail; none on a local server unless set.
+        """
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        if bounds is None:
+            return
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+        )
+        from novafabric.serve.run_detail_read import check_run  # noqa: PLC0415
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                run_reads, check_run, cdir, ReadLimits(*bounds)
+            )
+        except ComparisonTooLargeError as exc:
+            message = whole_run_detail(exc.measure, exc.limit, exc.found, exc.file)
+            raise HTTPException(status_code=413, detail=message) from exc
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -4266,6 +4289,7 @@ def create_app(
 
     @app.post("/api/evidence/{run_id}")
     async def export_evidence_endpoint(
+        request: Request,
         run_id: str,
         body: ExportEvidenceRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4284,6 +4308,7 @@ def create_app(
         output_path = _confine_write(body.output_path) if body.output_path else out_default
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.compliance.export._seal_guard import (
                 CapsuleSealInvalidError,
@@ -4662,6 +4687,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/forensic")
     async def forensic_replay_endpoint(
+        request: Request,
         run_id: str,
         body: ForensicReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4672,6 +4698,7 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
@@ -4710,6 +4737,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/dry-run")
     async def dry_run_replay_endpoint(
+        request: Request,
         run_id: str,
         body: DryRunReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4720,6 +4748,7 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
@@ -4769,6 +4798,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/semantic")
     async def semantic_replay_endpoint(
+        request: Request,
         run_id: str,
         body: SemanticReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4779,6 +4809,7 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
@@ -4820,6 +4851,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/exact")
     async def exact_replay_endpoint(
+        request: Request,
         run_id: str,
         body: ExactReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4830,6 +4862,7 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
@@ -5024,7 +5057,7 @@ def create_app(
     # ---------- Layer B: Validate capsule ----------
 
     @app.post("/api/runs/{run_id}/validate", dependencies=[Depends(verify_token)])
-    async def validate_capsule_endpoint(run_id: str) -> dict[str, Any]:
+    async def validate_capsule_endpoint(request: Request, run_id: str) -> dict[str, Any]:
         """Validate a capsule's schema and required files.
 
         Replicates the logic of `nova validate <capsule_dir>` without
@@ -5038,6 +5071,7 @@ def create_app(
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
 
         _CAPSULE_SCHEMAS = {
             "capsule.yaml": "run-capsule.schema.json",
@@ -9216,7 +9250,9 @@ def create_app(
     # ---------- Assurance — OWASP LLM evidence report (E-10 / nova assure) ----------
 
     @app.get("/api/assure/{run_id}", dependencies=[Depends(verify_token)])
-    async def api_assure(run_id: str, capsule_path: str | None = None) -> dict[str, Any]:
+    async def api_assure(
+        request: Request, run_id: str, capsule_path: str | None = None
+    ) -> dict[str, Any]:
         """Run OWASP Top 10 for LLM evidence checks against a capsule.
 
         ``capsule_path`` is a bare run id or a directory path. A path must lie
@@ -9241,6 +9277,7 @@ def create_app(
             raise
         if not (cap / "capsule.yaml").is_file():
             return not_found
+        await _hold_to_run_limits(cap, request)
 
         try:
             from novafabric.assure.checker import AssuranceChecker
@@ -9543,6 +9580,7 @@ def create_app(
 
     @app.post("/api/compliance/export/rocrate", dependencies=[Depends(verify_token)])
     async def compliance_export_rocrate_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export a capsule as W3C RO-Crate v1.1 ZIP (base64-encoded)."""
@@ -9562,6 +9600,7 @@ def create_app(
                 detail=f"ro_crate module not available: {exc}",
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = Path(tmp) / f"{cap_dir.name}.rocrate.zip"
@@ -9600,6 +9639,7 @@ def create_app(
 
     @app.post("/api/lineage/export-prov", dependencies=[Depends(verify_token)])
     async def lineage_export_prov_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export W3C PROV-JSON lineage document for a capsule."""
@@ -9614,6 +9654,7 @@ def create_app(
                 detail=f"prov_json module not available: {exc}",
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             doc = export_prov_json(cap_dir)
             return {
@@ -9630,6 +9671,7 @@ def create_app(
 
     @app.post("/api/compliance/export/c2pa", dependencies=[Depends(verify_token)])
     async def compliance_export_c2pa_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export C2PA v2.3 manifest for a capsule (ADR-0074 / EU AI Act Art.50)."""
@@ -9650,6 +9692,7 @@ def create_app(
                 detail=f"c2pa_exporter module not available: {exc}",
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 out_path = Path(tmp) / "c2pa-manifest.json"
@@ -9726,6 +9769,7 @@ def create_app(
 
     @app.post("/api/compliance/export/aibom", dependencies=[Depends(verify_token)])
     async def compliance_export_aibom_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom."""
@@ -9740,6 +9784,7 @@ def create_app(
                 detail=f"aibom module not available: {exc}",
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             exporter = AIBOMExporter()
             doc = exporter.build_aibom(cap_dir)
@@ -10243,7 +10288,9 @@ def create_app(
         return {"ok": True, "classification": result.model_dump(mode="json")}
 
     @app.post("/api/aibom/generate", dependencies=[Depends(verify_token)])
-    async def aibom_generate_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def aibom_generate_endpoint(
+        request: Request, body: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
         from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
 
@@ -10273,10 +10320,14 @@ def create_app(
                 # outside the capsule dir.
                 for entry in iter_capsule_dirs(capsule_dir):
                     try:
+                        await _hold_to_run_limits(entry, request)
                         if _generate_one(entry):
                             written += 1
                         else:
                             skipped += 1
+                    except HTTPException as exc:
+                        failed += 1
+                        errors.append(f"{entry.name}: {exc.detail}")
                     except Exception as exc:  # noqa: BLE001
                         failed += 1
                         errors.append(
@@ -10292,6 +10343,7 @@ def create_app(
             }
 
         cdir = _resolve_capsule(str(run_id), capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             wrote = _generate_one(cdir)
         except Exception as exc:  # noqa: BLE001
@@ -11382,13 +11434,14 @@ def create_app(
     # ---------- Diagnose — failure attribution (nova diagnose, ADR-0084) ----------
 
     @app.get("/api/runs/{run_id}/diagnose", dependencies=[Depends(verify_token)])
-    async def api_diagnose(run_id: str) -> dict[str, Any]:
+    async def api_diagnose(request: Request, run_id: str) -> dict[str, Any]:
         """Attribute a failed run to its most likely responsible step."""
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        await _hold_to_run_limits(cap, request)
         try:
             from novafabric.diagnose import attribute_failure
 
@@ -11403,13 +11456,14 @@ def create_app(
     # ---------- Evidence assertions (nova evidence, ADR-0087) ----------
 
     @app.get("/api/evidence/completeness/{run_id}", dependencies=[Depends(verify_token)])
-    async def api_evidence_completeness(run_id: str) -> dict[str, Any]:
+    async def api_evidence_completeness(request: Request, run_id: str) -> dict[str, Any]:
         """Compute the completeness assertion for a capsule."""
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        await _hold_to_run_limits(cap, request)
         try:
             from novafabric.evidence.completeness import compute_completeness
 
@@ -11549,13 +11603,14 @@ def create_app(
     # ---------- System card (nova export-system-card, ADR-0085) ----------
 
     @app.post("/api/runs/{run_id}/export-system-card", dependencies=[Depends(verify_token)])
-    async def api_export_system_card(run_id: str) -> dict[str, Any]:
+    async def api_export_system_card(request: Request, run_id: str) -> dict[str, Any]:
         """Generate and SEAL an auto-generated system/audit card."""
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        await _hold_to_run_limits(cap, request)
         try:
             from novafabric._paths import nova_home
             from novafabric.compliance.system_card import SystemCardGenerator
