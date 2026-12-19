@@ -498,6 +498,17 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.119.0 — say when the seal is broken
+
+Read the [release note](../releases/v0.119.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading.
+
+- **Dashboard sign-in:** a pasted token is no longer stored; sessions end after 30 minutes without a request.
+- **Scripts** that read `GET /api/health` details or a shared server's `/api/openapi.json` need a token.
+- **Reverse proxies** must pass the public `Host`, or the WebSockets are refused.
+- **A capsule whose seal does not verify** takes no score and does not pass `nova eval run`.
+- **Request bodies** of the wrong type answer 422.
+
 ### v0.118.0 — sealed capsules stay sealed
 
 Read the [release note](../releases/v0.118.0.md#behaviour-changes-and-upgrade-notes)

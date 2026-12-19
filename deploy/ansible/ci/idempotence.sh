@@ -15,13 +15,13 @@
 # modified. Paths below are the role's defaults.
 #
 # Usage: deploy/ansible/ci/idempotence.sh            (needs docker, uv on PATH)
-#   NOVAFABRIC_VERSION  release to install (default 0.118.0)
+#   NOVAFABRIC_VERSION  release to install (default 0.119.0)
 #   ANSIBLE_CORE        ansible-core pin (default 2.22.0)
 #   IDEMPOTENCE_IMAGE   systemd-capable base image (default jrei/systemd-ubuntu:24.04)
 #   KEEP_CONTAINER=1    leave the container running for debugging
 set -euo pipefail
 
-version="${NOVAFABRIC_VERSION:-0.118.0}"
+version="${NOVAFABRIC_VERSION:-0.119.0}"
 ansible_core="${ANSIBLE_CORE:-2.22.0}"
 image="${IDEMPOTENCE_IMAGE:-jrei/systemd-ubuntu:24.04}"
 name="nova-ansible-idem-$$"
