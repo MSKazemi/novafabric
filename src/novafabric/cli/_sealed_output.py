@@ -20,7 +20,10 @@ from novafabric.capsule._manifest_write import sealed_capsule_protecting
 
 #: Option names that name what a command writes.
 OUTPUT_FLAGS: frozenset[str] = frozenset(
-    {"--output", "-o", "--out", "--report", "--slsa-out", "--public-key-out", "--html", "--json"}
+    {
+        "--output", "-o", "--out", "--report", "--slsa-out", "--public-key-out", "--html",
+        "--json", "--target-db",
+    }
 )
 
 #: Set on a callback that checks its output options.
@@ -31,7 +34,9 @@ def refuse_sealed_output(value: Any, *, flag: str = "--output") -> None:
     """Refuse *value* when writing it would change what a capsule's seal covers.
 
     *value* is what an output option was given: a path, a list of paths, or
-    nothing to check (``None``, a flag's ``bool``).
+    nothing to check (``None``, a number, ``-`` for stdout). Only an existing file
+    is looked at, through any link, as a plain write would follow it; the check
+    reads the seal and writes nothing.
 
     Raises:
         typer.BadParameter: the seal covers the file; the command must not run.
@@ -40,9 +45,14 @@ def refuse_sealed_output(value: Any, *, flag: str = "--output") -> None:
         for item in value:
             refuse_sealed_output(item, flag=flag)
         return
-    if not isinstance(value, (str, os.PathLike)) or not str(value):
+    if not isinstance(value, (str, os.PathLike)) or str(value) in ("", "-"):
         return
-    path = Path(value).expanduser()
+    try:
+        path = Path(os.path.realpath(Path(value).expanduser()))
+        if not path.is_file():
+            return
+    except (OSError, ValueError):  # not a usable name: the command says so
+        return
     capsule = sealed_capsule_protecting(path)
     if capsule is not None:
         raise typer.BadParameter(

@@ -832,7 +832,8 @@ def export_aibom_cmd(
     from novafabric.compliance.export.aibom import AIBOMExporter
 
     out_path = output if output is not None else capsule_dir / "aibom.json"
-    refuse_sealed_output(out_path)
+    if output is None:  # a named --output is checked for every command
+        refuse_sealed_output(out_path)
 
     exporter = AIBOMExporter()
     try:
@@ -897,7 +898,8 @@ def export_hipaa_proof_cmd(
     from novafabric.compliance.export.hipaa_safe_harbor import HIPAASafeHarborExporter
 
     out_path = output if output is not None else capsule_dir / "hipaa-proof.json"
-    refuse_sealed_output(out_path)
+    if output is None:  # a named --output is checked for every command
+        refuse_sealed_output(out_path)
 
     exporter = HIPAASafeHarborExporter()
     try:

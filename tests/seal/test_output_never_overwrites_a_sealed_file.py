@@ -137,3 +137,19 @@ def test_every_command_with_an_output_option_is_guarded() -> None:
             if not getattr(command.callback, GUARDED, False):
                 unguarded.append(" ".join(path))
     assert seen > 50 and unguarded == []
+
+
+@pytest.mark.usefixtures("sealing")
+def test_pricing_add_never_rewrites_a_sealed_catalog(tmp_path: Path) -> None:
+    """``--catalog`` names a file the command writes, under its own option name."""
+    code = (
+        "import os; open(os.path.join(os.environ['NOVAFABRIC_CAPSULE_DIR'], "
+        "'prices.yaml'), 'w').write('schema_version: \"1\"\\nmodels: []\\n')"
+    )
+    capsule = _capture(tmp_path, code)
+
+    _assert_refused(
+        capsule, "prices.yaml",
+        ["pricing", "add", "m", "--input", "1", "--catalog",
+         str(capsule / "prices.yaml")],
+    )

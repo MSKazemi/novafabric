@@ -446,7 +446,8 @@ def export_prov_cmd(
         raise typer.Exit(code=1) from exc
 
     out_path = Path(output) if output else capsule_dir / default_name
-    refuse_sealed_output(out_path)
+    if not output:  # a named --output is checked for every command
+        refuse_sealed_output(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered, encoding="utf-8")
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"

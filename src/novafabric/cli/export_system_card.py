@@ -78,7 +78,8 @@ def export_system_card_cmd(
         raise typer.Exit(code=1)
 
     out_path = output or (capsule_dir / "system-card.intoto.json")
-    refuse_sealed_output(out_path)
+    if not output:  # a named --output is checked for every command
+        refuse_sealed_output(out_path)
 
     try:
         signer = _resolve_signer(key)
