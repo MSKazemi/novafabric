@@ -52,6 +52,7 @@ from urllib.parse import urlsplit
 
 from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
+from novafabric.capture.hooks._aiohttp_wire import full_url, is_websocket, request_body
 from novafabric.capture.hooks._bedrock import model_path as bedrock_model_path
 from novafabric.capture.hooks._mcp import MCP_TOOL_ERROR
 from novafabric.capture.hooks._sdk_streams import (
@@ -68,6 +69,7 @@ from novafabric.capture.hooks._stream_fragments import (
     responses_event_kind,
 )
 from novafabric.capture.hooks._tool_call_refs import CONTENT_BLOCKS_NOT_RECORDED_EXT
+from novafabric.replay._aiohttp_serve import SERVED_AIOHTTP_SURFACE, served_client_response
 from novafabric.replay._bedrock_serve import (
     BEDROCK_QUEUES,
     SERVED_URLLIB3_SURFACE,
@@ -1283,6 +1285,14 @@ class MockModelDispatcher:
             self.installed_surfaces.append(
                 f"{MODEL_SURFACES[GENERIC_WIRE_QUEUE]} (urllib3 transport)"
             )
+        # aiohttp is imported only for a capsule that recorded model calls.
+        if (
+            self._wire_active or self._unserved_systems
+            or self._recorded_model_hosts or self._recorded_model_systems
+        ) and self._patcher.patch(*SERVED_AIOHTTP_SURFACE, self._make_aiohttp_request):
+            self.installed_surfaces.append(
+                f"{MODEL_SURFACES[GENERIC_WIRE_QUEUE]} (aiohttp transport)"
+            )
 
     def _transport_queue(self, request: Any) -> str | None:
         """The Ollama queue a transport request is served from; ``None`` = live."""
@@ -1435,6 +1445,43 @@ class MockModelDispatcher:
         if stream:
             self._note_body(queue, record, ndjson_signature(b"".join(chunks)))
         return chunks, stream
+
+    def _make_aiohttp_request(self, original: Any) -> Any:
+        """Serve generic-wire calls made through an ``aiohttp`` session."""
+        dispatcher = self
+
+        @functools.wraps(original)
+        async def _request(session: Any, method: Any, str_or_url: Any, **kwargs: Any) -> Any:
+            claimed = dispatcher._aiohttp_claim(session, str(method), str_or_url, kwargs)
+            if claimed is not None:
+                url, body = claimed
+                wire = dispatcher._serve_wire(str(method), url, body, asynchronous=True)
+                if wire is not None:
+                    return await served_client_response(
+                        session, str(method), url, wire, kwargs
+                    )
+            return await original(session, method, str_or_url, **kwargs)
+
+        return _request
+
+    def _aiohttp_claim(
+        self, session: Any, method: str, str_or_url: Any, kwargs: dict[str, Any]
+    ) -> tuple[str, Any] | None:
+        """``(URL, body)`` of an aiohttp request the generic engine serves, or
+        ``None`` (pass through, counted like an unclaimed httpx request). A call
+        aiohttp itself would reject passes through and consumes nothing."""
+        if is_handled_upstream() or getattr(session, "closed", False) or (
+            kwargs.get("data") is not None and kwargs.get("json") is not None
+        ):
+            return None
+        url = full_url(session, str_or_url, kwargs.get("params"))
+        if is_websocket(kwargs) or not self._wire_claims(url):
+            if not self._count_unserved_live(url):
+                self._count_unrecorded_live(method, url)
+            return None
+        readable, body = request_body(session, kwargs)
+        # A body that cannot be read matches no recorded request.
+        return url, body if readable else object()
 
     def _bedrock_queue(self, pool: Any, method: Any, url: Any) -> tuple[str, str] | None:
         """``(queue, full URL)`` of a urllib3 request served from the capsule, or
