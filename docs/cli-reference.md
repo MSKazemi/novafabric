@@ -14066,6 +14066,10 @@ Releases up to v0.107.0 decided these from the files' existence: an eval whose i
 wholly below the threshold, a completeness assertion reporting dropped events, any parseable
 `seal.json`, and an unsigned hand-written replay file were all SUPPORTED.
 
+When the capsule has a seal that does not verify (with your `novaseal.yaml` profile, so a
+pinned signer CA applies), no claim is SUPPORTED: every claim that would be is CONTESTED with
+the reason "The capsule's seal does not verify."
+
 ```bash
 nova safety-case build ./my-capsule --template clymer-generic-v0 --output case.json
 nova safety-case build ./my-capsule --replay-pubkey ed25519.pub.pem --output case.json

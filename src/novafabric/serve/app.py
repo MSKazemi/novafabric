@@ -2681,6 +2681,7 @@ def create_app(
         run_id: str, template: str = "clymer-generic-v0"
     ) -> dict[str, Any]:
         """Compile an evidence-grounded safety case for a run (ADR-0095)."""
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
         from novafabric.safetycase.compiler import NotACapsuleError, SafetyCaseCompiler
         from novafabric.safetycase.templates import TemplateError
 
@@ -2701,7 +2702,8 @@ def create_app(
                 run_id=run_id,
             )
             raise HTTPException(status_code=422, detail=detail) from exc
-        return case.model_dump(mode="json")
+        seal = await asyncio.to_thread(broken_seal, cdir)
+        return {**case.model_dump(mode="json"), **seal.fields()}
 
     @app.post("/api/runs/{run_id}/verify", dependencies=[Depends(verify_token)])
     async def capsule_verify_endpoint(run_id: str) -> dict[str, Any]:
@@ -5298,6 +5300,7 @@ def create_app(
         import yaml
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cdir, request)
@@ -5370,7 +5373,12 @@ def create_app(
             if not (cdir / dname).is_dir():
                 errors.append(f"missing directory: {dname}")
 
-        return {"valid": len(errors) == 0, "errors": errors, "run_id": run_id}
+        # Well-formed files that are not the signed ones are not a valid capsule.
+        seal = await asyncio.to_thread(broken_seal, cdir)
+        if seal.broken:
+            errors.append(f"seal: the capsule's seal does not verify (reason: {seal.reason})")
+
+        return {"valid": len(errors) == 0, "errors": errors, "run_id": run_id, **seal.fields()}
 
     # ---------- Layer B: External score submission (ADR-0119, experimental) ----------
 
@@ -6108,6 +6116,7 @@ def create_app(
         is not a YAML mapping.
         """
         try:
+            from novafabric.compliance.export._seal_guard import broken_seal
             from novafabric.governance.capsule_record import (
                 CapsuleSystemError,
                 record_from_manifest,
@@ -6160,13 +6169,22 @@ def create_app(
                 detail=client_error_text(exc, where="classification"),
             ) from exc
 
+        seal = await asyncio.to_thread(broken_seal, capsule_path)
+        warning = (
+            "The capsule's seal does not verify, so the asset block this was classified "
+            "from cannot be trusted. "
+            if seal.broken
+            else ""
+        )
         return {
+            **seal.fields(),
             "run_id": run_id,
             "vocabulary": vocabulary,
             "result": result.model_copy(
                 update={"classification_capsule_id": capsule_path.name}
             ).model_dump(),
             "note": (
+                f"{warning}"
                 "Classified from the capsule's asset block with all bundled vocabularies. "
                 "To describe the system in full, run `nova classify run --input "
                 "<system.yaml>`."

@@ -432,6 +432,21 @@ Browsers cannot set headers on a WebSocket connect, so they use a ticket. A WebS
 path is closed with code
 **1011**.
 
+## Reads of a capsule whose seal does not verify (experimental)
+
+*Status: **experimental**. Hand-maintained, like the section above.*
+
+The routes below still answer for a capsule whose seal does not verify, and say so: the
+response carries `seal_status` (`invalid` or `digest_mismatch`) and `seal_reason`. Both are
+absent for a sound or never-sealed capsule. The check uses the `novaseal.yaml` profile, so a
+pinned signer CA applies.
+
+| Route | What else changes |
+|---|---|
+| `POST /api/runs/{run_id}/validate` | `valid` is `false` and `errors` names the seal |
+| `GET /api/governance/classify` | `note` starts with a warning that the asset block cannot be trusted |
+| `GET /api/runs/{run_id}/safety-case` | no claim is `SUPPORTED` (those are `CONTESTED`) |
+
 ## Health & meta  (11)
 
 | Method | Path | Summary |
