@@ -83,7 +83,6 @@ from novafabric.hitl.consent import (
     load_consents,
     receipt_digest_matches,
 )
-from novafabric.trust.ledger._anchor import anchor_exclude
 
 CONSENT_ATTESTATION_PREDICATE_TYPE = "https://novafabric.io/consent-attestation/v0"
 SCHEMA_VERSION = "0.1.0"
@@ -185,6 +184,9 @@ def build_consent_statement(
         "notice": CONSENT_NOTICE,
     }
     if capsule_dir is not None:
+        # Lazy: the ledger package imports the evidence package.
+        from novafabric.trust.ledger._anchor import anchor_exclude  # noqa: PLC0415
+
         try:
             predicate["capsule_merkle_root"] = capsule_root(
                 capsule_dir, exclude=anchor_exclude(capsule_dir)
@@ -385,6 +387,8 @@ def verify_consent_attestation(
     result.passed("run_id")
 
     _compare_with_capsule(attested, capsule, result)
+
+    from novafabric.trust.ledger._anchor import anchor_exclude  # noqa: PLC0415
 
     if capsule_dir is not None and isinstance(predicate.get("capsule_merkle_root"), str):
         # v2 or a pre-ADR-0310 v1 root (see evidence.merkle.capsule_root_matches)
