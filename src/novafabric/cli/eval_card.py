@@ -45,7 +45,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from novafabric.capsule._manifest_write import SealedCapsuleError
+from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_containing
 from novafabric.cli._output import emit_json
 from novafabric.cli.score_config import config_app
 from novafabric.eval.card import (
@@ -425,7 +425,8 @@ def score_add(
 
     With ``--capsule``, an unsealed capsule gets the line in its ``scores.jsonl``; a
     sealed one is not changed and the line goes to the score store under
-    ``$NOVAFABRIC_HOME/scores``, where every score reader finds it. Refuses if the card ref does
+    ``$NOVAFABRIC_HOME/scores``, where every score reader finds it. Any other file in a
+    sealed capsule is refused, with nothing written. Refuses if the card ref does
     not resolve to a registered eval card (req 2), or — with ``--validate-scores`` — if
     the value violates the score config governing ``--name`` (ADR-0117 D2).
     """
@@ -437,6 +438,13 @@ def score_add(
     except ScoreStoreError as exc:
         raise typer.BadParameter(str(exc)) from exc
     path = None if target is not None else _resolve_scores_path(scores_file, None)
+    log_file = path if target is None else target.capsule_log
+    sealed = None if log_file is None else sealed_capsule_containing(log_file)
+    if sealed is not None:
+        raise typer.BadParameter(
+            f"{log_file} is in the sealed capsule {sealed}; nothing was written. "
+            "Use --capsule with the capsule directory, or a file outside it."
+        )
     card_id, version = _parse_ref(card)
     try:
         eval_card = get_card(card_id, version)

@@ -51,15 +51,15 @@ def import_inspect_cmd(
     """Import an Inspect-AI JSON eval log's scores into a capsule (NF-024).
 
     Maps each sample scorer result to an evidence-grade Score in the capsule's
-    scores.jsonl, or the score store when the capsule is sealed (source stamped
-    inspect-ai). Fields with no Score target are
+    scores.jsonl (source stamped inspect-ai). Fields with no Score target are
     preserved in extensions/org.inspect/import.json, or named there in
     "omitted" and not copied when they can hold prompts, outputs or other free
     text. None is silently dropped. A conformance summary is printed.
 
-    A sealed capsule is refused, with nothing written, when the import would
-    change a file its seal covers; other files are added and reported as not
-    covered. A capsule that is a symlink, or holds one, is refused.
+    Nothing is written into a sealed capsule: its scores go to the score store,
+    and the import record and dataset facet are not written, which the command
+    says. A directory inside a sealed capsule, and a capsule that is a symlink or
+    holds one, are refused.
 
     \b
     Examples:
@@ -71,12 +71,8 @@ def import_inspect_cmd(
         refuse_capsule_links,
         replace_capsule_file,
     )
-    from novafabric.capsule._manifest_write import is_sealed, seal_protects
-    from novafabric.eval.dataset_provenance import (
-        DatasetProvenanceFacet,
-        facet_relpath,
-        write_facet,
-    )
+    from novafabric.capsule._manifest_write import is_sealed, sealed_capsule_containing
+    from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
     from novafabric.eval.inspect_interop import (
         IMPORT_RECORD_PATH,
         InspectLogError,
@@ -94,6 +90,12 @@ def import_inspect_cmd(
         raise CapsuleLinkError(f"capsule {capsule} is a symlink; import-inspect never follows one")
     if capsule.is_dir():
         refuse_capsule_links(capsule, operation="import-inspect")
+    sealed = is_sealed(capsule)
+    outer = None if sealed else sealed_capsule_containing(capsule)
+    if outer is not None:
+        raise typer.BadParameter(
+            f"{capsule} is in the sealed capsule {outer}. Nothing was written."
+        )
 
     try:
         result = import_inspect_log(log)
@@ -103,38 +105,30 @@ def import_inspect_cmd(
     # NF-028 tie-in: the dataset facet (no hashes in Inspect logs → unknown).
     name = result.provenance.dataset_name
     facet = DatasetProvenanceFacet(name=name, status="unknown") if name else None
-    record_rel = PurePosixPath(IMPORT_RECORD_PATH)
-    targets = [record_rel.as_posix()]
     if result.scores:
         try:
             score_target(capsule)  # a sealed capsule's scores go to the store
         except ScoreStoreError as exc:
             raise typer.BadParameter(str(exc)) from exc
-        if not is_sealed(capsule):
-            targets.append(SCORES_FILENAME)
-    if facet:
-        targets.append(facet_relpath(facet.name).as_posix())
-    covered = [rel for rel in targets if seal_protects(capsule, rel)]
-    if covered:
-        raise typer.BadParameter(
-            f"{capsule} is sealed and the import would change what the seal covers: "
-            f"{', '.join(covered)}. Nothing was written."
-        )
 
-    capsule.mkdir(parents=True, exist_ok=True)
-    for parent in reversed(record_rel.parents[:-1]):
-        make_capsule_dir(capsule, parent, operation="import-inspect")
-    log_path = str(capsule / SCORES_FILENAME)
+    record_path = capsule / IMPORT_RECORD_PATH
+    log_path = str(capsule if sealed else capsule / SCORES_FILENAME)
+    if not sealed:
+        record_rel = PurePosixPath(IMPORT_RECORD_PATH)
+        capsule.mkdir(parents=True, exist_ok=True)
+        for parent in reversed(record_rel.parents[:-1]):
+            make_capsule_dir(capsule, parent, operation="import-inspect")
     for score in result.scores:
         log_path = append_capsule_score(capsule, score)
 
-    # Preserve the honesty ledger under the org.inspect extension namespace.
-    record_path = capsule / IMPORT_RECORD_PATH
-    record = json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str)
-    replace_capsule_file(capsule, record_rel, record.encode("utf-8"), operation="import-inspect")
-
-    if facet:
-        write_facet(capsule, facet)
+    if not sealed:
+        # Preserve the honesty ledger under the org.inspect extension namespace.
+        record = json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str)
+        replace_capsule_file(
+            capsule, record_rel, record.encode("utf-8"), operation="import-inspect"
+        )
+        if facet:
+            write_facet(capsule, facet)
 
     prov = result.provenance
     console.print(
@@ -142,13 +136,23 @@ def import_inspect_cmd(
         f"[bold]{safe(prov.task or log.name)}[/bold] (model: {safe(prov.model or '-')}) "
         f"into {safe(log_path)}"
     )
-    console.print(
-        f"Conformance: mapping v{safe(prov.mapping_version)}, "
-        f"log version {safe(prov.log_version)}; "
-        f"{len(result.unmapped)} unmapped field(s) preserved, "
+    kept = (
+        f"{len(result.unmapped)} unmapped field(s) not written, "
+        f"{len(result.omitted)} content field(s) omitted (not copied)"
+        if sealed
+        else f"{len(result.unmapped)} unmapped field(s) preserved, "
         f"{len(result.omitted)} content field(s) omitted (not copied) — "
         f"see {safe(record_path)}"
     )
+    console.print(
+        f"Conformance: mapping v{safe(prov.mapping_version)}, "
+        f"log version {safe(prov.log_version)}; {kept}"
+    )
+    if sealed:
+        console.print(
+            "The capsule is sealed: the import record and dataset facet were not "
+            "written. Import before sealing to keep them."
+        )
 
 
 def export_inspect_cmd(

@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from _sealed_capsule import seal_home, sealed_capsule, tree, verifies
+from _sealed_capsule import nothing_added, seal_home, sealed_capsule, tree, verifies
 from typer.testing import CliRunner
 
 import novafabric.trust.keyring as kr
@@ -357,6 +357,37 @@ def test_score_add_scores_file_in_a_subdirectory(tmp_path: Path) -> None:
     assert "sealed" in refused.output
     assert tree(capsule) == before
     assert verifies(capsule)
+
+
+@pytest.mark.parametrize(
+    "option, rel",
+    [
+        ("--scores-file", "other.jsonl"),
+        ("--scores-file", "extra/scores.jsonl"),
+        ("--capsule", "extra"),
+    ],
+)
+def test_score_add_adds_nothing_to_a_sealed_capsule(
+    tmp_path: Path, option: str, rel: str
+) -> None:
+    _register_card(tmp_path)
+    capsule = _log_not_covered(tmp_path)
+    (tmp_path / "to-capsule").symlink_to(capsule)
+    before = tree(capsule)
+    for root in (capsule, tmp_path / "to-capsule"):
+        refused = _add([option, str(root / rel)])
+        assert refused.exit_code == 2, refused.output
+        assert "sealed" in refused.output
+        assert tree(capsule) == before
+    assert nothing_added(capsule)
+
+
+def test_score_add_writes_a_scores_file_outside_every_capsule(tmp_path: Path) -> None:
+    _register_card(tmp_path)
+    log = tmp_path / "elsewhere" / "scores.jsonl"
+    done = _add(["--scores-file", str(log)])
+    assert done.exit_code == 0, done.output
+    assert len(read_scores(log)) == 1
 
 
 # ── experiment run ───────────────────────────────────────────────────────────

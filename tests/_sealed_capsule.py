@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -45,3 +46,13 @@ def tree(root: Path) -> dict[str, bytes | None]:
 
 def verifies(capsule: Path) -> bool:
     return CliRunner().invoke(app, ["verify", str(capsule)]).exit_code == 0
+
+
+def nothing_added(capsule: Path) -> bool:
+    """True when ``nova verify --strict`` finds no file the seal does not cover.
+
+    Its exit code is not used: a local test seal always has a self-asserted identity.
+    """
+    done = CliRunner().invoke(app, ["verify", str(capsule), "--strict", "--json"])
+    report = json.loads(done.stdout)
+    return bool(report["signature_ok"]) and report["not_covered_by_seal"] == []
