@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import csv
 import io
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -287,6 +289,39 @@ def iter_run_history_csv(
             return
 
 
+def _state_seals(
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    members: Iterable[tuple[object, object]],
+    seals: SealListing | None,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Say in each summed row how many of its runs have a bad or unchecked seal.
+
+    *members* holds ``(capsule_path, key)`` per summed run, newest first; the key
+    is the run's value of ``columns[0]``. The runs stay in the totals, and a
+    column is added only when its count is not zero.
+    """
+    key_of = {path: key for path, key in members if isinstance(path, str) and path}
+    invalid, unchecked = (seals or SealListing()).check_among(key_of)
+    stated = list(columns)
+    for column, paths in (("seal_invalid_runs", invalid), ("seal_unchecked_runs", unchecked)):
+        if paths:
+            counts = Counter(key_of[path] for path in paths)
+            for row in rows:
+                row[column] = counts[row[columns[0]]]
+            stated.append(column)
+    return stated, rows
+
+
+def _newest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
+
+
+def _agent_of(row: dict[str, Any]) -> str:
+    cmd = row.get("command") or []
+    return str(cmd[0]) if cmd else "(unknown)"
+
+
 # ── 2. Cost Burn ──────────────────────────────────────────────────────────────
 
 COST_BURN_COLS = ["agent", "runs", "model_calls", "tool_calls"]
@@ -296,15 +331,21 @@ def report_cost_burn(
     from_ts: str | None = None,
     to_ts: str | None = None,
     db_path: Path | None = None,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if db_path is not None:
         con = _cache_conn(db_path)
         if con is not None:
-            from novafabric.registry.runs_cache import aggregate_runs_by_agent
+            from novafabric.registry.runs_cache import (
+                aggregate_runs_by_agent,
+                capsule_groups_in_window,
+            )
 
             try:
                 out = aggregate_runs_by_agent(con, since=from_ts, until=to_ts)
-                return COST_BURN_COLS, out
+                groups = capsule_groups_in_window(con, since=from_ts, until=to_ts)
+                members = [(path, agent) for path, agent, _ in groups]
+                return _state_seals(COST_BURN_COLS, out, members, seals)
             except Exception:  # noqa: BLE001
                 pass  # fall through to the filesystem scan
             finally:
@@ -313,14 +354,14 @@ def report_cost_burn(
     rows = _filter_by_date(rows, from_ts, to_ts)
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
-        cmd = r.get("command") or []
-        key = cmd[0] if cmd else "(unknown)"
+        key = _agent_of(r)
         b = buckets.setdefault(key, {"agent": key, "runs": 0, "model_calls": 0, "tool_calls": 0})
         b["runs"] += 1
         b["model_calls"] += int(r.get("model_call_count") or 0)
         b["tool_calls"] += int(r.get("tool_call_count") or 0)
     out = sorted(buckets.values(), key=lambda x: x["runs"], reverse=True)
-    return COST_BURN_COLS, out
+    scanned = [(r.get("capsule_path"), _agent_of(r)) for r in _newest_first(rows)]
+    return _state_seals(COST_BURN_COLS, out, scanned, seals)
 
 
 # ── 3. Throughput ─────────────────────────────────────────────────────────────
@@ -333,12 +374,16 @@ def report_throughput(
     to_ts: str | None = None,
     resolution: str = "1d",
     db_path: Path | None = None,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     prefix_len = {"1h": 13, "1d": 10, "1w": 7}.get(resolution, 10)
     if db_path is not None:
         con = _cache_conn(db_path)
         if con is not None:
-            from novafabric.registry.runs_cache import aggregate_runs_windowed
+            from novafabric.registry.runs_cache import (
+                aggregate_runs_windowed,
+                capsule_groups_in_window,
+            )
 
             try:
                 windows = aggregate_runs_windowed(
@@ -350,7 +395,9 @@ def report_throughput(
                         round(b["successes"] / b["runs"] * 100, 1) if b["runs"] else 0.0
                     )
                     out.append({**b, "success_rate_pct": rate})
-                return THROUGHPUT_COLS, out
+                groups = capsule_groups_in_window(con, since=from_ts, until=to_ts)
+                members = [(path, ts[:prefix_len]) for path, _, ts in groups]
+                return _state_seals(THROUGHPUT_COLS, out, members, seals)
             except Exception:  # noqa: BLE001
                 pass  # fall through to the filesystem scan
             finally:
@@ -372,7 +419,12 @@ def report_throughput(
     for b in sorted(buckets.values(), key=lambda x: x["window"]):
         rate = round(b["successes"] / b["runs"] * 100, 1) if b["runs"] else 0.0
         out.append({**b, "success_rate_pct": rate})
-    return THROUGHPUT_COLS, out
+    scanned = [
+        (r.get("capsule_path"), window)
+        for r in _newest_first(rows)
+        if (window := _ts_str(r.get("created_at"))[:prefix_len])
+    ]
+    return _state_seals(THROUGHPUT_COLS, out, scanned, seals)
 
 
 # ── 4. Executive Summary ──────────────────────────────────────────────────────

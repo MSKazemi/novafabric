@@ -150,10 +150,13 @@ class CapsuleTreeAssembler:
         return str(manifest.get("status", "unknown"))
 
     def get_children(self, parent_run_id: str) -> list[dict[str, Any]]:
-        """Return all capsule manifests whose parent_run_id matches (FR-13)."""
+        """Return all capsule manifests whose parent_run_id matches (FR-13).
+
+        ``status`` is the signed one for a sealed run, as in :meth:`assemble_tree`.
+        """
         all_manifests = self._scan_capsules()
         return [
-            m for m in all_manifests.values()
+            {**m, "status": self._status(m)} for m in all_manifests.values()
             if m.get("parent_run_id") == parent_run_id
         ]
 

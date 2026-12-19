@@ -25,7 +25,8 @@ excludes network), and asserts p95 over 30 requests per endpoint (10 for the dee
 | `GET /api/audit?limit=200` (100K-line log) | 100 ms | reverse-block tail reads (S1) |
 
 The seeded rows name no capsule directory, so these thresholds do not measure seal checks. Over
-real capsules, the executive summary and `/api/analytics/summary` also look for a seal on every
+real capsules, the executive summary, cost burn, throughput and `/api/analytics/summary` also
+look for a seal on every
 run in the window and verify at most the newest 1,000 sealed ones (results are
 [cached](../dashboard.md#broken-seals-in-the-run-lists-experimental)).
 

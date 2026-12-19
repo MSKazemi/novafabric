@@ -461,7 +461,8 @@ the last two seconds, or when the profile sets `ca_bundle`, `crl_dir` or `tsa_ca
 logs to Postgres: those runs are checked on every request. The run detail does not carry this
 field, and neither do the counts of `GET /api/stats`.
 
-Run history, capsule compare, the executive summary and `GET /api/analytics/summary` report
+Run history, capsule compare, the executive summary, cost burn, throughput and
+`GET /api/analytics/summary` report
 broken seals too, with the fields listed per route in the
 [API reference](api-reference.md#reads-of-a-capsule-whose-seal-does-not-verify-experimental).
 The **Reports** tab, the **Analytics** tab and the Runs aggregate strip show how many runs have

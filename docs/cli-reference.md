@@ -1296,9 +1296,10 @@ nova run show .novafabric/spool/ --run-id 01HXPARENT --with-children --output js
 
 Options:
 - `--run-id TEXT` — parent run_id (inferred from `capsule.json` if omitted)
-- `--with-children` — render the full child tree. The status of a sealed run in the tree comes
-  from its signed manifest, not from `capsule.json` (`unknown` when that manifest cannot be
-  read). This does not check the signature; run `nova verify <capsule_dir>` for that.
+- `--with-children` — render the full child tree. With or without it, and in both output
+  formats, the status of a sealed run comes from its signed manifest, not from `capsule.json`
+  (`unknown` when that manifest cannot be read). This does not check the signature; run
+  `nova verify <capsule_dir>` for that.
 - `--output text|json` — output format (default: `text`)
 
 ### nova run lineage \<run-id\>

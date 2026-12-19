@@ -12548,14 +12548,36 @@ def create_app(
             "aggregate": computable(len(rows), unit="rows").as_dict(),
         }
 
+    async def _summed_report(
+        build: Callable[[], tuple[list[str], list[dict[str, Any]]]],
+        fmt: str,
+        filename: str,
+    ) -> Any:
+        """:func:`_aggregate_report` off the event loop, with the seal counts.
+
+        The reports check seals, which hashes evidence files. The counts of the
+        rows are summed into ``seal_invalid_count`` and ``seal_unchecked_count``.
+        """
+        answer = await asyncio.to_thread(_aggregate_report, build, fmt, filename)
+        if isinstance(answer, dict):
+            answer.update(
+                SealCounts(
+                    invalid=sum(r.get("seal_invalid_runs", 0) for r in answer["rows"]),
+                    unchecked=sum(r.get("seal_unchecked_runs", 0) for r in answer["rows"]),
+                ).fields()
+            )
+        return answer
+
     @app.get("/api/reports/cost-burn", dependencies=[Depends(verify_token)])
     async def report_cost_burn(
         from_ts: str | None = Query(default=None, alias="from"),
         to_ts: str | None = Query(default=None, alias="to"),
         format: str = Query(default="json"),
     ) -> Any:
-        return _aggregate_report(
-            lambda: _reports.report_cost_burn(capsule_dir, from_ts, to_ts, db_path=db_path),
+        return await _summed_report(
+            lambda: _reports.report_cost_burn(
+                capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
+            ),
             format,
             "cost-burn.csv",
         )
@@ -12567,9 +12589,10 @@ def create_app(
         resolution: str = Query(default="1d"),
         format: str = Query(default="json"),
     ) -> Any:
-        return _aggregate_report(
+        return await _summed_report(
             lambda: _reports.report_throughput(
-                capsule_dir, from_ts, to_ts, resolution, db_path=db_path
+                capsule_dir, from_ts, to_ts, resolution,
+                db_path=db_path, seals=_seal_listing,
             ),
             format,
             "throughput.csv",
@@ -12581,23 +12604,13 @@ def create_app(
         to_ts: str | None = Query(default=None, alias="to"),
         format: str = Query(default="json"),
     ) -> Any:
-        answer = await asyncio.to_thread(
-            _aggregate_report,
+        return await _summed_report(
             lambda: _reports.report_executive_summary(
                 capsule_dir, from_ts, to_ts, db_path=db_path, seals=_seal_listing
             ),
             format,
             "executive-summary.csv",
         )
-        if isinstance(answer, dict) and answer["rows"]:
-            row = answer["rows"][0]
-            answer.update(
-                SealCounts(
-                    invalid=row.get("seal_invalid_runs", 0),
-                    unchecked=row.get("seal_unchecked_runs", 0),
-                ).fields()
-            )
-        return answer
 
     @app.get("/api/reports/evidence-inventory", dependencies=[Depends(verify_token)])
     async def report_evidence_inventory(
