@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.console import Console
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -242,13 +243,25 @@ def test_new_link_in_a_home_no_server_has_used_fails(
     assert "ticket=" not in result.output
 
 
+@pytest.mark.parametrize("width", [60, 80, 200])
 def test_the_start_panel_says_how_to_get_another_link(
-    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch, width: int
 ) -> None:
+    """The command sits on a line of its own, whole, at any terminal width.
+
+    ``serve.console`` fixes its width when the module is imported, so the width is set on
+    the console itself: setting ``COLUMNS`` here would depend on which test imported
+    ``serve`` first. A command split across two lines cannot be selected and pasted.
+    """
     monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
-    monkeypatch.setenv("COLUMNS", "200")
+    monkeypatch.setattr("novafabric.cli.serve.console", Console(width=width))
     result = _serve(tmp_path)
-    assert "nova serve --new-link" in result.output, result.output
+    command_lines = [
+        line for line in result.output.splitlines() if "nova serve --new-link" in line
+    ]
+    assert any(
+        re.fullmatch(r"│\s+nova serve --new-link\s+│", line) for line in command_lines
+    ), result.output
 
 
 @pytest.mark.parametrize(
