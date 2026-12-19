@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._paths import registry_db_path
-from novafabric._sqlite_util import connect_sqlite
+from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
 from novafabric.query.content_index import delete_run as _content_delete_run
 from novafabric.query.content_index import maybe_index_capsule
 from novafabric.registry.runs_cache import (
@@ -41,6 +41,7 @@ def open_index(db_path: Path | None) -> sqlite3.Connection:
     Ensures the ``runs_cache`` table exists. Caller closes the connection.
     """
     path = db_path if db_path is not None else registry_db_path()
+    refuse_database_in_sealed_capsule(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     # B8: this index is written by EVERY uvicorn worker on every upload, so it
     # is a concurrently-written SQLite store regardless of --backend.

@@ -53,6 +53,8 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from novafabric._paths import nova_home
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.query.indexer import (
     INDEXED_FILENAMES,
     CallRow,
@@ -197,6 +199,11 @@ def _open(path: Path, *, write: bool) -> sqlite3.Connection | None:
     a thrown-in error and yield a fallback value.
     """
     conn: sqlite3.Connection | None = None
+    try:
+        refuse_database_in_sealed_capsule(path)
+    except SealedCapsuleError as exc:
+        logger.warning("query cache not used: %s", exc)
+        return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # isolation_level=None puts transaction control here rather than in the

@@ -148,6 +148,19 @@ def sealed_capsule_containing(path: Path) -> Path | None:
     return None
 
 
+def capsule_containing(path: Path) -> Path | None:
+    """The capsule, sealed or not, that *path* is or lies in, or None.
+
+    A directory is a capsule when it holds ``capsule.yaml`` or ``.seal/``. *path* need
+    not exist. Links and ``..`` are resolved first.
+    """
+    target = Path(os.path.realpath(path))
+    for candidate in (target, *target.parents):
+        if is_sealed(candidate) or os.path.lexists(candidate / MANIFEST_NAME):
+            return candidate
+    return None
+
+
 def sealed_capsule_protecting(path: Path) -> Path | None:
     """The sealed capsule that writing *path* would change, or None.
 

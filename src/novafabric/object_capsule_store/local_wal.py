@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.object_capsule_store.models import WalEntry
 
 log = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ class LocalWal:
     def __init__(self, db_path: str | Path) -> None:
         self._db_path = str(db_path)
         self._lock = threading.Lock()
+        refuse_database_in_sealed_capsule(self._db_path)
         self._conn = sqlite3.connect(self._db_path, check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=FULL")  # fsync on every commit

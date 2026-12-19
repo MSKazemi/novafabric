@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 from novafabric._paths import nova_home
-from novafabric._sqlite_util import connect_sqlite, ensure_wal
+from novafabric._sqlite_util import connect_sqlite, ensure_wal, refuse_database_in_sealed_capsule
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +74,7 @@ class NonceStore:
             self._db_path: Optional[Path] = None
             return
         self._db_path = _resolve_nonce_store_path(path)
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
 

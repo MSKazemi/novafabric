@@ -45,6 +45,7 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.session.manifest import (
     SESSION_MANIFEST_FILENAME,
     SessionError,
@@ -114,6 +115,7 @@ def index_path(root: Path | None = None) -> Path:
 @contextmanager
 def _connect(path: Path) -> Iterator[sqlite3.Connection]:
     """Open *path* with WAL + busy_timeout; always closes the connection."""
+    refuse_database_in_sealed_capsule(path)
     conn = sqlite3.connect(str(path), timeout=BUSY_TIMEOUT_MS / 1000, isolation_level=None)
     with closing(conn):
         conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
@@ -190,6 +192,7 @@ def rebuild_index(root: Path | None = None) -> RebuildReport:
         SessionIndexError: The index file cannot be created or written.
     """
     base = sessions_root(root)
+    refuse_database_in_sealed_capsule(index_path(root))
     try:
         base.mkdir(parents=True, exist_ok=True)
     except OSError as exc:

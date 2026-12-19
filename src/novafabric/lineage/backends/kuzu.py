@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.lineage._types import LineageEdge, node_from_edge_dict, node_id_for
 from novafabric.lineage.store import AbstractLineageStore, NodeRow
 
@@ -73,6 +74,7 @@ class KuzuLineageStore(AbstractLineageStore):
         else:
             db_path = Path(db_path) / "lineage.kuzu" if db_path.is_dir() else db_path
 
+        refuse_database_in_sealed_capsule(db_path)
         self._db = kuzu.Database(str(db_path))
         self._conn = kuzu.Connection(self._db)
         self._conn.execute(_DDL_NODE)
