@@ -337,6 +337,8 @@ def record_asset_consumption(
     Raises:
         CapsuleLinkError: ``assets.jsonl`` is a symlink. It is never appended
             through: a link planted in the capsule must not redirect the write.
+        SealedCapsuleError: *capsule_dir* is sealed and the seal covers
+            ``assets.jsonl``. Nothing is written.
     """
     record = {
         "asset_ref": asset_ref,
