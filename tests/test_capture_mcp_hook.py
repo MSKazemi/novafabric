@@ -435,3 +435,94 @@ def test_cancellation_still_propagates_and_records_nothing() -> None:
         _call_hooked(writer, asyncio.CancelledError())
 
     assert writer.appends == 0
+
+
+# ── the whole CallToolResult is recorded, and served back ─────────────────────
+
+
+def _record_result(tmp_path: Path, result: object) -> dict:  # type: ignore[type-arg]
+    """Record one call that returned *result*, through the hook on the fake session."""
+    from novafabric.capture.hooks._mcp import MCPHook
+
+    class _Returns(_FakeSession):
+        async def call_tool(self, name: str, arguments: dict | None = None):  # type: ignore[override,no-untyped-def]
+            return result
+
+    with patch.dict(sys.modules, _patched_mcp_modules()):
+        sys.modules["mcp.client.session"].ClientSession = _Returns  # type: ignore[attr-defined]
+        hook = MCPHook(writer=_make_writer(tmp_path), parent_span_id="0" * 16)
+        hook.install()
+        try:
+            asyncio.run(_Returns().call_tool("lookup", {"x": 21}))
+        finally:
+            hook.uninstall()
+    (record,) = _tool_calls(tmp_path)
+    return record
+
+
+def _rich_result():  # type: ignore[no-untyped-def]
+    mcp_types = pytest.importorskip("mcp.types")
+    return mcp_types.CallToolResult.model_validate({
+        "content": [
+            {"type": "text", "text": "42", "annotations": {"priority": 0.5}},
+            {"type": "image", "data": "aGk=", "mimeType": "image/png"},
+            {"type": "resource", "resource": {
+                "uri": "file:///tmp/a.txt", "mimeType": "text/plain", "text": "body"}},
+        ],
+        "structuredContent": {"value": 42, "none": None, "nested": {"items": [1, 2]}},
+        "_meta": {"trace": "t-1"},
+        "isError": False,
+    })
+
+
+def test_the_full_result_envelope_is_recorded(tmp_path: Path) -> None:
+    result = _rich_result()
+    record = _record_result(tmp_path, result)
+    wire = result.model_dump(mode="json", by_alias=True, exclude_none=True)
+    assert record["result"] == wire
+    assert record["mcp"]["response_envelope"]["result"] == wire
+    assert wire["structuredContent"]["value"] == 42
+    jsonschema.validate(record, SCHEMA)
+
+
+def test_the_recorded_result_is_served_back_whole(tmp_path: Path) -> None:
+    from novafabric.replay._dispatcher import _mcp_result_from_record
+
+    result = _rich_result()
+    assert _mcp_result_from_record(_record_result(tmp_path, result)) == result
+
+
+def test_structured_content_goes_through_the_capsule_scanner(tmp_path: Path) -> None:
+    from novafabric.capture.secrets import SecretScannerV0
+
+    mcp_types = pytest.importorskip("mcp.types")
+    secret = "AKIA" + "IOSFODNN7EXAMPLE"
+    _record_result(tmp_path, mcp_types.CallToolResult(
+        content=[], structuredContent={"deep": {"key": secret}}))
+    SecretScannerV0(capsule_dir=tmp_path / RUN_ID, run_id=RUN_ID).scan_and_redact()
+    scanned = (tmp_path / RUN_ID / "tool-calls.jsonl").read_text()
+    assert "structuredContent" in scanned
+    assert secret not in scanned
+
+
+def test_a_result_that_cannot_be_dumped_still_records_text_and_error_flag(
+    tmp_path: Path,
+) -> None:
+    mcp_types = pytest.importorskip("mcp.types")
+    result = mcp_types.CallToolResult(
+        content=[mcp_types.TextContent(type="text", text="kept")], extra=object())
+    record = _record_result(tmp_path, result)
+    assert record["result"] == {"content": [{"type": "text", "text": "kept"}], "isError": False}
+
+
+def test_a_record_written_before_the_full_envelope_still_replays() -> None:
+    from novafabric.replay._dispatcher import _mcp_result_from_record
+
+    pytest.importorskip("mcp")
+    lossy = {"content": [{"type": "text", "text": "42"}], "isError": False}
+    served = _mcp_result_from_record(
+        {"status": "success", "result": lossy,
+         "mcp": {"response_envelope": {"jsonrpc": "2.0", "id": "1", "result": lossy}}})
+    assert served.content[0].text == "42"
+    assert served.structuredContent is None
+    assert served.isError is False

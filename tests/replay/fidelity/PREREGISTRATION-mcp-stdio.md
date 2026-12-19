@@ -130,3 +130,18 @@ with `send_request` is refused as an unmatched call under the default policy.
 
 What would falsify the amendment: a `tools/call` in the `extra-live-tool` replay log, or that
 control or the report reading `faithful`.
+
+## Amendment 2026-12-19 (the text above is unchanged)
+
+The hook now records the whole `CallToolResult`, so the registered limitation
+"`structuredContent` is not replayed" no longer holds for new captures.
+
+1. **New required result for the structured variant:** the replay output equals the recording,
+   `structuredContent` included, no `tools/call` reaches the server, verdict `faithful`.
+2. **`structured-content:S15`** stays a control with the same expected result (verdict
+   `diverged`, `null` at replay, `status: success`), now on a capsule with `structuredContent`
+   removed from both recorded result fields, which is what the earlier hook wrote.
+
+What would falsify the amendment: `structuredContent` missing from the replay of a new
+capture, or the stripped capsule scored `faithful`. Image and embedded-resource content over
+stdio remains unmeasured here.
