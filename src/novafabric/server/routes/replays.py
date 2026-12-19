@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
 import threading
 import time
 import uuid
@@ -215,6 +216,14 @@ async def replay_events(
             try:
                 job = _current_job(replay_id)
             except JobNotFoundError:
+                break
+            except (sqlite3.Error, OSError) as exc:
+                # The response has started: raising now would only break the connection.
+                logger.warning(
+                    "replay %s: ending the event stream, jobs database unreadable (%s)",
+                    replay_id,
+                    type(exc).__name__,
+                )
                 break
 
             with _EVENTS_LOCK:
