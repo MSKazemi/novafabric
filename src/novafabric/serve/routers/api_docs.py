@@ -1,8 +1,8 @@
-"""``GET /api/docs``: a short page that points at the OpenAPI document.
+"""The API docs page of ``nova serve`` (``/api/docs``) and ``nova server`` (``/docs``).
 
-The page is served from the dashboard's origin, so it runs no script and loads
-nothing (FastAPI's built-in Swagger UI loads its script from a CDN). Its own
-Content-Security-Policy says so.
+A short page that points at the OpenAPI document. It runs no script and loads
+nothing (FastAPI's built-in Swagger UI and ReDoc load their script from a CDN),
+and its own Content-Security-Policy says so.
 
 A router, not an inline route: ``serve/app.py``'s inline-route count is frozen.
 """
@@ -14,26 +14,26 @@ from fastapi.responses import HTMLResponse
 
 from novafabric.serve.csp import NO_SCRIPT_POLICY
 
+# The link is relative: the document sits beside the page, behind any path prefix.
 _PAGE = """<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>NovaFabric local API</title></head>
+<head><meta charset="utf-8"><title>NovaFabric API</title></head>
 <body>
-<h1>NovaFabric local API (experimental)</h1>
+<h1>NovaFabric API</h1>
 <p>The API is described by its OpenAPI document:
-<a href="/api/openapi.json">/api/openapi.json</a>.</p>
+<a href="openapi.json">openapi.json</a>.</p>
 <p>This server has no interactive API browser. To browse or try the routes, load
-that document into an OpenAPI tool you run yourself. The route table is also in
-<code>docs/api-reference.md</code>.</p>
+that document into an OpenAPI client you run yourself.</p>
 </body>
 </html>
 """
 
 
-def build_api_docs_router() -> APIRouter:
-    """The router with the one public ``/api/docs`` page."""
+def build_api_docs_router(path: str) -> APIRouter:
+    """A router with the one docs page at *path*, beside its ``openapi.json``."""
     router = APIRouter()
 
-    @router.get("/api/docs", response_class=HTMLResponse, include_in_schema=False)
+    @router.get(path, response_class=HTMLResponse, include_in_schema=False)
     async def api_docs_page() -> HTMLResponse:
         """Page without script that links to the OpenAPI document."""
         return HTMLResponse(_PAGE, headers={"Content-Security-Policy": NO_SCRIPT_POLICY})

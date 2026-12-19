@@ -131,6 +131,9 @@ API docs: http://0.0.0.0:7433/docs
 Press Ctrl+C to stop.
 ```
 
+`/docs` is a page without script that links to the OpenAPI document (`/openapi.json`). There is no
+interactive API browser: load that document into an OpenAPI client you run.
+
 ### Migrate existing SQLite data
 
 To copy the local registry tables into the Postgres backend:

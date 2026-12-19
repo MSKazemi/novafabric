@@ -128,7 +128,7 @@ def test_the_api_docs_page_loads_nothing_and_runs_no_script(client: TestClient) 
     assert res.headers["content-type"].startswith("text/html")
     assert not _EXTERNAL_LOAD.search(res.text)
     assert "<script" not in res.text.lower()
-    assert 'href="/api/openapi.json"' in res.text
+    assert 'href="openapi.json"' in res.text
     directives = _directives(res.headers[CSP])
     assert directives["script-src"] == ["'none'"]
     assert directives["default-src"] == ["'none'"]

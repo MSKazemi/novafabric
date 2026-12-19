@@ -2,8 +2,7 @@
 section: Security
 ---
 
-- **The `/api/docs` page of `nova serve` runs no script and loads nothing from another host.** It
-  was a Swagger UI page that loaded its script from a CDN. It is now a short page that links to
-  `/api/openapi.json`, served with `script-src 'none'`. To browse or try the routes, load that
-  document into an OpenAPI tool you run yourself. `/docs/oauth2-redirect`, which belonged to
-  Swagger UI, is gone.
+- **The API docs pages run no script and load nothing from another host.** `/api/docs` of
+  `nova serve` and `/docs` of `nova server` were Swagger UI pages that loaded their script from a
+  CDN. Each is now a short page without script, served with `script-src 'none'`.
+  `/docs/oauth2-redirect`, which belonged to Swagger UI, is gone from both.

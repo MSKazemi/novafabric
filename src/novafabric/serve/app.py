@@ -3161,7 +3161,7 @@ def create_app(
     app.state.stream_auth = _stream_auth
     app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
     app.include_router(build_browser_session_router(sessions))
-    app.include_router(build_api_docs_router())
+    app.include_router(build_api_docs_router("/api/docs"))
 
     def _open_stream(
         path: str, ticket: str | None, authorization: str | None
