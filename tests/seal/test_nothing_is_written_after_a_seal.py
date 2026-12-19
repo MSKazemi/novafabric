@@ -26,6 +26,7 @@ from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.eval.experiment import ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import load_dataset
 from novafabric.eval.experiment_runner import run_experiment
+from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.tool_report import parse_garak, write_test_run_capsule
 from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule
 from novafabric.replay._engine import ReplayEngine
@@ -74,6 +75,21 @@ def _mocked_replay(tmp_path: Path) -> None:
     ReplayEngine(capsule_dir=capsule, flags=flags, base_dir=tmp_path / "replays").run()
 
 
+def _intervention_replay(tmp_path: Path) -> None:
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "capsule.yaml").write_text("run_id: source\n")
+    (source / "tool-calls.jsonl").write_text(
+        json.dumps({"tool_call_id": "t1", "tool_name": "db", "result": {"rows": 3}}) + "\n"
+    )
+    spec = tmp_path / "spec.yaml"
+    spec.write_text(
+        "target: {stream: tool-calls, event_index: 0}\nreplace_tool_result: {rows: 0}\n"
+    )
+    flags = ReplayFlags(mode="intervention", intervention_file=spec)
+    ReplayEngine(capsule_dir=source, flags=flags, base_dir=tmp_path / "replays").run()
+
+
 def _decorated_agent(tmp_path: Path) -> None:
     @agent(name="guard", version="1.0", capsule_dir=tmp_path / "runs")
     def _run() -> str:
@@ -109,6 +125,7 @@ def _otel_import(tmp_path: Path) -> None:
     [
         (_capture, 1),
         (_mocked_replay, 2),
+        (_intervention_replay, 1),
         (_decorated_agent, 1),
         (_test_report_import, 1),
         (_otel_import, 1),
@@ -128,7 +145,7 @@ def test_a_sealed_capsule_is_not_written_again(
 
 
 @pytest.mark.usefixtures("sealing")
-def test_an_experiment_only_adds_its_facet_and_scores(
+def test_an_experiment_only_adds_its_scores(
     tmp_path: Path, at_seal: dict[Path, _Files]
 ) -> None:
     dataset = tmp_path / "items.jsonl"
@@ -143,7 +160,6 @@ def test_an_experiment_only_adds_its_facet_and_scores(
     ((capsule, sealed_files),) = at_seal.items()
     now = _files(capsule)
     assert {name: now.get(name) for name in sealed_files} == sealed_files
-    assert sorted(set(now) - set(sealed_files)) == [
-        "extensions/dev.novafabric.dataset-provenance/items.json",
-        "scores.jsonl",
-    ]
+    assert "extensions/dev.novafabric.dataset-provenance/items.json" in sealed_files
+    assert sorted(set(now) - set(sealed_files)) == []  # the scores go to the score store
+    assert capsule_scores(capsule)

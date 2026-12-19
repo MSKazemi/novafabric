@@ -583,7 +583,9 @@ export interface paths {
         put?: never;
         /**
          * Append an externally-computed score to a capsule
-         * @description Append one externally-computed score to the capsule's ``scores.jsonl``.
+         * @description Append one externally-computed score to the capsule.
+         *
+         *     It goes to ``scores.jsonl``, or to the score store when the capsule is sealed.
          *
          *     ADR-0119 D2: the same validation core as the local SDK/CLI, exposed over the
          *     v0.7 REST API. Append-only and fail-closed (a rejection writes nothing);
@@ -1385,6 +1387,8 @@ export interface components {
             created_at: string;
             /** Run Id */
             run_id: string;
+            /** Seal Notes */
+            seal_notes?: string[] | null;
             /** Size Bytes */
             size_bytes: number;
         };

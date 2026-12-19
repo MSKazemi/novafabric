@@ -171,6 +171,9 @@ def export_ro_crate(capsule_dir: Path, output_path: Path) -> Path:
 def _write_crate(
     capsule_dir: Path, output_path: Path, outside: Sequence[ExcludedFile]
 ) -> Path:
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(output_path)
     if not capsule_dir.exists():
         raise FileNotFoundError(
             f"Capsule directory not found: {capsule_dir}"

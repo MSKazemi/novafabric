@@ -191,6 +191,9 @@ class NISTAIRMFReporter:
 
     def export_json(self, report: NISTRMFReport, output_path: Path) -> Path:
         """Write the NIST AI RMF report to *output_path* as JSON."""
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = report.model_dump(mode="json")
         with open(output_path, "w", encoding="utf-8") as fh:

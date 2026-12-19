@@ -428,6 +428,9 @@ class SigstoreBundleStore:
         Returns:
             ``Path`` to the written bundle file.
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(home)
         bundle_dir = home / _BUNDLE_DIR_NAME
         bundle_dir.mkdir(parents=True, exist_ok=True)
         bundle_path = bundle_dir / f"{capsule_id}.bundle.json"

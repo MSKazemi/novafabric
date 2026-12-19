@@ -234,7 +234,13 @@ def append_comment(path: str | Path, comment: Comment) -> None:
     :class:`~novafabric.capture._line_append.StreamEndsInPartialRecordError`
     (:mod:`novafabric.capture._line_append`).
     """
+    from novafabric.capsule._manifest_write import refuse_covered_write  # noqa: PLC0415
+
     p = Path(path)
+    refuse_covered_write(p)
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (comment.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     with open_capsule_member_for_write(p, mode="a", operation="append_comment") as fh:

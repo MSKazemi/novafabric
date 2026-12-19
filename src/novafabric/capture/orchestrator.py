@@ -5,6 +5,7 @@ import os
 import stat
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from importlib.metadata import version as _pkg_version
@@ -378,6 +379,7 @@ class CaptureOrchestrator:
         variant_assigned_at: str | None = None,
         session_id: str | None = None,
         session_sequence: int | None = None,
+        before_seal: Callable[[Path], None] | None = None,
     ) -> CaptureResult:
         """Run *command* under capture and write its capsule.
 
@@ -390,6 +392,10 @@ class CaptureOrchestrator:
         tag (*environment*), the variant attribution (*experiment*, *variant*,
         *variant_label*, *variant_source*, *variant_assigned_at*) and the session
         back-reference (*session_id*, *session_sequence*).
+
+        *before_seal* is called with the capsule directory once the workload's
+        evidence is written, for a file the caller adds: it is scanned and
+        covered by the seal like any other, which a later write would not be.
 
         A workload that fails is not an exception: the capsule records
         ``status: failure`` and the result carries the exit code.
@@ -889,13 +895,18 @@ class CaptureOrchestrator:
             _health_seen.append(_event_recorder.drop_counts)
             _event_recorder.finalize_health()
 
+        def _write_late_evidence() -> None:
+            _write_capture_health()
+            if before_seal is not None:
+                before_seal(capsule_dir)
+
         # Lineage (ADR-0251 §6), late scans, ADR-0009 residual pass, the proof,
         # ADR-0251 evidence_digests, the fail-closed manifest gate and the opt-in
         # NovaSeal — one path shared with adapter and @agent capsules.
         finalized = finalize_capsule(
             capsule_dir, manifest, run_id=run_id, writer=writer, scanner=scanner,
             proof=proof, masking_pipeline=self._masking_pipeline,
-            before_residual=_write_capture_health,
+            before_residual=_write_late_evidence,
             digests=_evidence_digests, seal=_seal_capsule,
         )
         manifest = finalized.manifest

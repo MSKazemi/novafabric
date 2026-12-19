@@ -20,6 +20,7 @@ from novafabric.capture.hooks._finish_reason import (
     attach_provider_finish_reasons,
     canonical_finish_reason,
 )
+from novafabric.capture.hooks._hf_identity import note_reported_model
 from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 
 #: ``(provider, model, usage payload, raw finish reasons)``.
@@ -116,6 +117,7 @@ def apply_usage(record: dict[str, Any], chunks: list[str]) -> None:
         provider, model, usage, raw = decoded
         if isinstance(model, str) and model:
             record["gen_ai.response.model"] = model
+            note_reported_model(record, model)  # a Hugging Face record's identity block only
         read = usage_from_anthropic if provider == "anthropic" else usage_from_openai
         block = read(usage)
         reasons = [canonical_finish_reason(provider, r) for r in raw if isinstance(r, str)]

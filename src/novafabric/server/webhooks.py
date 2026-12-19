@@ -37,9 +37,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from novafabric.capture._ulid import new_ulid
+from novafabric.events.hygiene import redact_url, sanitize_stored_error
 from novafabric.events.model import EventType
 from novafabric.trust.novaseal.signing_backend import (
     KeyWrappingBackend,
@@ -457,10 +458,17 @@ def validate_url(
     (``server.webhooks.allow_internal_targets``, default false). Loopback
     remains permitted — local webhooks are a supported feature.
     """
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+        _ = parsed.port  # raises for a port that is not a number in 0-65535
+    except ValueError:
+        # "from None": the parser's message quotes part of the URL.
+        raise InvalidWebhookUrlError(
+            "webhook url has an invalid host or port"
+        ) from None
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise InvalidWebhookUrlError(
-            f"webhook url must be an absolute http(s) URL, got {url!r}"
+            f"webhook url must be an absolute http(s) URL, got {redact_url(url)!r}"
         )
     if (
         parsed.scheme == "http"
@@ -468,7 +476,7 @@ def validate_url(
         and not allow_insecure_url
     ):
         raise InvalidWebhookUrlError(
-            f"http:// is only allowed for loopback hosts, got {url!r} "
+            f"http:// is only allowed for loopback hosts, got {redact_url(url)!r} "
             f"(set server.webhooks.allow_insecure_url to override)"
         )
     if not allow_internal_targets:
@@ -476,6 +484,19 @@ def validate_url(
         if blocked:
             raise _ssrf_refusal(parsed.hostname, blocked)
     return url
+
+
+_MASKED_PASSWORD = "***"
+
+
+def mask_password(url: str) -> str:
+    """*url* as served: the password of ``user:password@host`` reads ``***``."""
+    parts = urlsplit(url)
+    if not parts.password:
+        return url
+    userinfo, _, host = parts.netloc.rpartition("@")
+    user = userinfo.partition(":")[0]
+    return urlunsplit(parts._replace(netloc=f"{user}:{_MASKED_PASSWORD}@{host}"))
 
 
 def _validate_event_types(event_types: list[str] | None) -> list[str] | None:
@@ -664,14 +685,14 @@ def create_webhook(
         actor,
         hook_id,
         {
-            "url": url,
+            "url": redact_url(url),
             "event_types": type_list,
             "workspace": workspace,
             "disabled": disabled,
         },
         audit_log_path,
     )
-    logger.info("Created webhook %s -> %s", hook_id, url)
+    logger.info("Created webhook %s -> %s", hook_id, redact_url(url))
     return f"{SECRET_PREFIX}{hook_id}_{secret_part}", _row_to_record(row)
 
 
@@ -730,8 +751,14 @@ def update_webhook(
             allow_insecure_url=allow_insecure_url,
             allow_internal_targets=allow_internal_targets,
         )
-        updates["url"] = url
-        changed["url"] = url
+        if urlsplit(url).password != _MASKED_PASSWORD:
+            updates["url"] = url
+            changed["url"] = redact_url(url)
+        elif url != mask_password(get_webhook(hook_id, db_path=db_path)["url"]):
+            # The served form sent back keeps the stored URL; an edited one cannot.
+            raise InvalidWebhookUrlError(
+                "the webhook url password is masked; send the real password"
+            )
     if description is not _UNSET:
         updates["description"] = description
         changed["description"] = description
@@ -1032,7 +1059,15 @@ def get_delivery(
         conn.close()
     if row is None:
         raise UnknownDeliveryError(f"delivery '{delivery_id}' not found")
-    return dict(row)
+    return _row_to_delivery(row)
+
+
+def _row_to_delivery(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    """One delivery row as served: ``last_error`` is cleaned on the way out too."""
+    d = dict(row)
+    if d.get("last_error"):
+        d["last_error"] = sanitize_stored_error(d["last_error"])[:_ERROR_TRUNCATE]
+    return d
 
 
 def list_deliveries(
@@ -1059,4 +1094,4 @@ def list_deliveries(
             ).fetchall()
     finally:
         conn.close()
-    return [dict(row) for row in rows]
+    return [_row_to_delivery(row) for row in rows]

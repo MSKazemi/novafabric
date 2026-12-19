@@ -60,13 +60,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
 from novafabric.compliance.export._seal_guard import sealed_export
+from novafabric.eval.score_store import capsule_scores as scores_of_capsule
 from novafabric.eval.scores import (
-    SCORES_FILENAME,
     Score,
     ScoreSource,
     ScoreValueType,
     effective_scores,
-    read_scores,
 )
 
 #: Version of the Inspect ↔ NovaFabric score mapping implemented here (spec R2).
@@ -467,7 +466,7 @@ def export_inspect_log(capsule: str | Path) -> dict[str, Any]:
     if not capsule_dir.is_dir():
         raise FileNotFoundError(f"not a capsule directory: {capsule_dir}")
     # A correction replaces the score it supersedes (ADR-0119), here as in nova query.
-    scores = effective_scores(read_scores(capsule_dir / SCORES_FILENAME, capsule_member=True))
+    scores = effective_scores(scores_of_capsule(capsule_dir))
 
     record = _read_import_record(capsule_dir)
     prov = record.get("provenance", {}) if isinstance(record.get("provenance"), dict) else {}

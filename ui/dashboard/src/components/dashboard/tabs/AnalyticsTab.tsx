@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type AnalyticsBucket, type AnalyticsSummary, type QueryPanelResult } from '../../../lib/api';
+import CapabilityGate from '../../ui/CapabilityGate';
+import { FEATURE_CAPABILITY } from '../../../lib/featureGate';
+import { readFailureText } from '../../../lib/capabilityState';
 import AggregateRefusal from '../AggregateRefusal';
 import TabShell from './TabShell';
 import ChartCard from '../../ui/ChartCard';
@@ -283,7 +286,20 @@ const DEFAULT_QUERY_TEXT = JSON.stringify(
  * raw SQL, no new grammar). Results render in the shared DataTable; a
  * "copy as CLI" chip lets an operator paste the equivalent `nova query …`
  * invocation into a terminal. */
-function CustomQueryPanel() {
+/**
+ * #283: the query panel posts to /api/query only when the server may serve it
+ * (`query` in /api/version); otherwise the shared "not available here" state
+ * with the `nova query` equivalent.
+ */
+export function CustomQueryPanel() {
+  return (
+    <CapabilityGate gate={FEATURE_CAPABILITY.queryPanel}>
+      <QueryPanelBody />
+    </CapabilityGate>
+  );
+}
+
+function QueryPanelBody() {
   const [text, setText] = useState(DEFAULT_QUERY_TEXT);
   const [engine, setEngine] = useState('');
   const [result, setResult] = useState<QueryPanelResult | null>(null);
@@ -297,7 +313,7 @@ function CustomQueryPanel() {
     try {
       setResult(await api.runQuery(text, engine.trim() || undefined));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(readFailureText(e));
       setResult(null);
     } finally {
       setLoading(false);

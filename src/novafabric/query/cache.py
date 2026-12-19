@@ -53,6 +53,9 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from novafabric._paths import nova_home
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.capsule._manifest_write import SealedCapsuleError
+from novafabric.eval.score_store import ScoreKey, score_store, stored_score_keys
 from novafabric.query.indexer import (
     INDEXED_FILENAMES,
     CallRow,
@@ -93,9 +96,12 @@ CACHE_SCHEMA_VERSION = 1
 #: ``supersedes`` is no longer indexed. Load-bearing: a version-3 cache would keep
 #: averaging the original with its correction.
 #:
+#: ``6``: scores of a sealed capsule are read from the score store too, and a row
+#: records the store files it was built from.
+#:
 #: ``5``: a number that is not finite (``.nan``, ``.inf``) or does not fit a float is
 #: indexed as missing. A version-4 cache would keep serving it.
-INDEXER_SCHEMA_VERSION = 5
+INDEXER_SCHEMA_VERSION = 6
 
 #: Files whose content the indexer reads. Any change to one of these changes the
 #: rows a capsule contributes, so each is part of the signature.
@@ -155,7 +161,19 @@ def capsule_signature(capsule_dir: Path) -> str:
     return "|".join(parts)
 
 
-def _encode(calls: list[CallRow], scores: list[ScoreRow]) -> str:
+def _store_stamps(capsule_dir: Path) -> list[list[str]]:
+    """``[run_id, seal_id, revision]`` of each score-store entry of a capsule.
+
+    The store is outside the capsule, so the directory signature cannot see it. Taken
+    before the rows are read: a later append then costs a rescan, never a stale row.
+    """
+    store = score_store()
+    return [
+        [key.run_id, key.seal_id, store.revision(key)] for key in stored_score_keys(capsule_dir)
+    ]
+
+
+def _encode(calls: list[CallRow], scores: list[ScoreRow], stamps: list[list[str]]) -> str:
     """Serialize one capsule's index rows as a single compact payload.
 
     Rows are stored positionally rather than as objects: the field names are
@@ -166,6 +184,7 @@ def _encode(calls: list[CallRow], scores: list[ScoreRow]) -> str:
         {
             "calls": [[getattr(r, f) for f in _CALL_FIELDS] for r in calls],
             "scores": [[getattr(r, f) for f in _SCORE_FIELDS] for r in scores],
+            "stores": stamps,
         },
         separators=(",", ":"),
     )
@@ -178,6 +197,12 @@ def _decode(payload: str) -> tuple[list[CallRow], list[ScoreRow]]:
     payload is a cache problem, never a query failure (D3).
     """
     data = json.loads(payload)
+    store = score_store()
+    if any(
+        store.revision(ScoreKey(run_id, seal_id)) != revision
+        for run_id, seal_id, revision in data["stores"]
+    ):
+        raise ValueError("the score store changed")
     return (
         [CallRow(**dict(zip(_CALL_FIELDS, values))) for values in data["calls"]],
         [ScoreRow(**dict(zip(_SCORE_FIELDS, values))) for values in data["scores"]],
@@ -197,6 +222,11 @@ def _open(path: Path, *, write: bool) -> sqlite3.Connection | None:
     a thrown-in error and yield a fallback value.
     """
     conn: sqlite3.Connection | None = None
+    try:
+        refuse_database_in_sealed_capsule(path)
+    except SealedCapsuleError as exc:
+        logger.warning("query cache not used: %s", exc)
+        return None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         # isolation_level=None puts transaction control here rather than in the
@@ -322,7 +352,7 @@ def scan_capsule_dir_cached(
     calls: list[CallRow] = []
     score_rows: list[ScoreRow] = []
     capsule_count = 0
-    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow]]] = {}
+    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]] = {}
     live_keys: list[str] = []
 
     for key, child, signature in discovered:
@@ -340,6 +370,7 @@ def scan_capsule_dir_cached(
                 score_rows.extend(capsule_scores)
                 continue
 
+        stamps = _store_stamps(child)
         scanned = scan_capsule(child)
         if scanned is None:
             continue  # not a capsule
@@ -347,7 +378,7 @@ def scan_capsule_dir_cached(
         capsule_calls, capsule_scores = scanned
         calls.extend(capsule_calls)
         score_rows.extend(capsule_scores)
-        refreshed[key] = (signature, capsule_calls, capsule_scores)
+        refreshed[key] = (signature, capsule_calls, capsule_scores, stamps)
 
     # One cache file serves every capsule directory: only this directory's own
     # children can be stale here — never a sibling's or a nested directory's.
@@ -363,7 +394,7 @@ def scan_capsule_dir_cached(
 
 def _write_back(
     path: Path,
-    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow]]],
+    refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]],
     stale: set[str],
     *,
     rebuild: bool,
@@ -399,11 +430,12 @@ def _write_back(
                 "INSERT OR REPLACE INTO capsules (capsule_key, signature, payload) "
                 "VALUES (?, ?, ?)",
                 [
-                    (key, signature, _encode(capsule_calls, capsule_scores))
+                    (key, signature, _encode(capsule_calls, capsule_scores, stamps))
                     for key, (
                         signature,
                         capsule_calls,
                         capsule_scores,
+                        stamps,
                     ) in refreshed.items()
                 ],
             )

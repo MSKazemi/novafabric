@@ -192,6 +192,9 @@ def _write_page(out_path: Path, page: str) -> None:
     UTF-8) cannot be encoded. It is written as ``\\udXXX``, which the embedded
     JSON reads back as the same string.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(out_path)
     data = page.encode("utf-8", errors="backslashreplace")
     # A link, pipe or /dev/stdout is written through, not replaced by a file.
     if out_path.is_symlink() or (out_path.exists() and not out_path.is_file()):

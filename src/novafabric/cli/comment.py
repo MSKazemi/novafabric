@@ -23,6 +23,10 @@ from pathlib import Path
 import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
+from novafabric.capsule._manifest_write import (
+    SealedCapsuleError,
+    sealed_capsule_containing,
+)
 from novafabric.capsule.comments import (
     COMMENTS_FILENAME,
     Comment,
@@ -36,6 +40,7 @@ from novafabric.capsule.comments import (
     read_comments,
     resolve_thread,
 )
+from novafabric.cli._sealed_output import sealed_default_refusal
 
 app = typer.Typer(
     help=(
@@ -163,7 +168,9 @@ def comment_add_cmd(
     The body passes the ADR-0009 secret-scan gate before storage: by default a
     body that trips a secret pattern is refused (exit 3); --redact masks it
     instead. Comments are never edited or deleted in place — an edit is a new
-    comment with --reply-to, a delete is --tombstone --reply-to <id>.
+    comment with --reply-to, a delete is --tombstone --reply-to <id>. A sealed
+    capsule takes no comments (exit 2): `nova verify --strict` fails on a file
+    the seal does not cover.
 
     Scope: single capsule.
 
@@ -178,6 +185,16 @@ def comment_add_cmd(
         typer.echo("Error: --tombstone requires --reply-to <comment_id>.", err=True)
         raise typer.Exit(code=2)
     digest, capsule_dir = _resolve_subject(subject, capsule)
+    sealed = sealed_capsule_containing(capsule_dir) if capsule_dir is not None else None
+    if sealed is not None:
+        hint = "'--subject'" if capsule is None else "'--capsule'"
+        raise typer.BadParameter(
+            sealed_default_refusal(
+                sealed, COMMENTS_FILENAME, instead="A sealed capsule takes no comments."
+            )
+            or "",
+            param_hint=hint,
+        )
 
     try:
         stored_body, redaction_applied = gate_comment_body(body, redact=redact)
@@ -213,6 +230,8 @@ def comment_add_cmd(
     else:
         try:
             append_comment(capsule_dir / COMMENTS_FILENAME, comment)
+        except SealedCapsuleError as exc:
+            raise typer.BadParameter(str(exc), param_hint="'--subject'") from exc
         except CapsuleEntryError as exc:
             # A link, FIFO or partial-record tail at comments.jsonl, or a busy lock:
             # refused, nothing appended.

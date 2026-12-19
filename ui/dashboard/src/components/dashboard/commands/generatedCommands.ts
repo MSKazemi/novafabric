@@ -374,10 +374,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "policy",
         "label": "--policy",
-        "type": "text",
+        "type": "select",
         "hint": "round-robin (next pending) | manual (reviewer names the item).",
         "flag": "--policy",
-        "defaultValue": "round-robin"
+        "defaultValue": "round-robin",
+        "options": [
+          "",
+          "round-robin",
+          "manual"
+        ]
       },
       {
         "key": "select",
@@ -717,10 +722,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "format",
         "label": "--format",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--format",
-        "defaultValue": "rich"
+        "defaultValue": "rich",
+        "options": [
+          "",
+          "rich",
+          "json"
+        ]
       },
       {
         "key": "require",
@@ -1582,10 +1592,19 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "runner",
         "label": "--runner",
-        "type": "text",
+        "type": "select",
         "hint": "Runner backend for executing the captured command.",
         "flag": "--runner",
-        "defaultValue": "local"
+        "defaultValue": "local",
+        "options": [
+          "",
+          "local",
+          "docker",
+          "kubernetes",
+          "slurm",
+          "lsf",
+          "pbs"
+        ]
       },
       {
         "key": "runner-option",
@@ -2031,10 +2050,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "kind",
         "label": "--kind",
-        "type": "text",
+        "type": "select",
         "hint": "What the subject addresses: capsule | span | run | score | asset.",
         "flag": "--kind",
-        "defaultValue": "capsule"
+        "defaultValue": "capsule",
+        "options": [
+          "",
+          "capsule",
+          "span",
+          "run",
+          "score",
+          "asset"
+        ]
       },
       {
         "key": "reply-to",
@@ -2940,10 +2967,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       },
       {
         "key": "intervene",
@@ -3001,10 +3033,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output-format",
         "label": "--output-format",
-        "type": "text",
+        "type": "select",
         "hint": "Output format: text, json or github-annotation. Applies to capsule and name@version asset diffs alike; --media and --significance take text or json.",
         "flag": "--output-format",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json",
+          "github-annotation"
+        ]
       },
       {
         "key": "assert-no-regressions",
@@ -3716,6 +3754,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "RAPL sysfs base to read (default: /sys/class/powercap; for testing/non-Linux).",
         "flag": "--rapl-base"
+      },
+      {
+        "key": "output",
+        "label": "--output",
+        "type": "text",
+        "hint": "File to write the receipts to (default: <capsule_dir>/energy-receipts.jsonl; a sealed capsule needs a path outside it).",
+        "flag": "--output"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -3899,10 +3944,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "source",
         "label": "--source",
-        "type": "text",
+        "type": "select",
         "hint": "Evaluator kind.",
         "flag": "--source",
-        "required": true
+        "required": true,
+        "options": [
+          "human",
+          "heuristic",
+          "code",
+          "judge"
+        ]
       },
       {
         "key": "card-id",
@@ -4344,10 +4395,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "check",
         "label": "--check",
-        "type": "text",
+        "type": "select",
         "hint": "coverage|contract|metamorphic.",
         "flag": "--check",
-        "required": true
+        "required": true,
+        "options": [
+          "coverage",
+          "contract",
+          "metamorphic"
+        ]
       },
       {
         "key": "declared-tools",
@@ -4390,7 +4446,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "emit-score",
         "label": "--emit-score",
         "type": "toggle",
-        "hint": "Append the Score to <capsule>/scores.jsonl.",
+        "hint": "Record the Score (sealed capsule: score store).",
         "flag": "--emit-score"
       },
       {
@@ -4485,24 +4541,37 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "capsule",
         "label": "--capsule",
         "type": "text",
-        "hint": "Capsule dir; writes <capsule>/scores.jsonl (sealed).",
+        "hint": "Capsule dir (sealed: score store).",
         "flag": "--capsule"
       },
       {
         "key": "value-type",
         "label": "--value-type",
-        "type": "text",
+        "type": "select",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "defaultValue": "numeric"
+        "defaultValue": "numeric",
+        "options": [
+          "",
+          "boolean",
+          "categorical",
+          "numeric"
+        ]
       },
       {
         "key": "source",
         "label": "--source",
-        "type": "text",
+        "type": "select",
         "hint": "human|heuristic|code|judge.",
         "flag": "--source",
-        "defaultValue": "judge"
+        "defaultValue": "judge",
+        "options": [
+          "",
+          "human",
+          "heuristic",
+          "code",
+          "judge"
+        ]
       },
       {
         "key": "name",
@@ -4555,10 +4624,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "value-type",
         "label": "--value-type",
-        "type": "text",
+        "type": "select",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "required": true
+        "required": true,
+        "options": [
+          "boolean",
+          "categorical",
+          "numeric"
+        ]
       },
       {
         "key": "description",
@@ -4592,9 +4666,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "direction",
         "label": "--direction",
-        "type": "text",
+        "type": "select",
         "hint": "higher-better|lower-better (numeric only, informative).",
-        "flag": "--direction"
+        "flag": "--direction",
+        "defaultValue": "",
+        "options": [
+          "",
+          "higher-better",
+          "lower-better"
+        ]
       },
       {
         "key": "label",
@@ -4690,9 +4770,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "source",
         "label": "--source",
-        "type": "text",
+        "type": "select",
         "hint": "Filter by source.",
-        "flag": "--source"
+        "flag": "--source",
+        "defaultValue": "",
+        "options": [
+          "",
+          "human",
+          "heuristic",
+          "code",
+          "judge"
+        ]
       },
       {
         "key": "json",
@@ -4863,10 +4951,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "mode",
         "label": "--mode",
-        "type": "text",
+        "type": "select",
         "hint": "Replay mode for re-performance",
         "flag": "--mode",
-        "defaultValue": "mocked"
+        "defaultValue": "mocked",
+        "options": [
+          "",
+          "mocked",
+          "forensic",
+          "semantic",
+          "exact"
+        ]
       },
       {
         "key": "output",
@@ -5224,10 +5319,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "target-kind",
         "label": "--target-kind",
-        "type": "text",
+        "type": "select",
         "hint": "Target kind.",
         "flag": "--target-kind",
-        "defaultValue": "agent"
+        "defaultValue": "agent",
+        "options": [
+          "",
+          "asset",
+          "prompt",
+          "agent"
+        ]
       },
       {
         "key": "target-label",
@@ -5529,7 +5630,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "dest",
         "label": "--dest",
         "type": "text",
-        "hint": "Destination: a local directory (always works) or s3://bucket[/prefix] (any S3-compatible endpoint; set NOVA_S3_ENDPOINT_URL for a private one). azure:// and gcs:// are planned (ADR-0141 P2).",
+        "hint": "Destination: a local directory or file:///path (always works) or s3://bucket[/prefix] (any S3-compatible endpoint; set NOVA_S3_ENDPOINT_URL for a private one). azure:// and gcs:// are planned (ADR-0141 P2).",
         "flag": "--dest",
         "required": true
       },
@@ -5640,7 +5741,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "output",
         "label": "--output",
         "type": "text",
-        "hint": "Output JSON file path (default: <capsule_dir>/c2pa-manifest.json). Never written through a symlink; inside the capsule a planted link or hard link is replaced.",
+        "hint": "Output JSON file path (default: <capsule_dir>/c2pa-manifest.json; a sealed capsule needs a path outside it). Never written through a symlink; inside the capsule a planted link or hard link is replaced.",
         "flag": "--output"
       },
       {
@@ -6525,10 +6626,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "regime",
         "label": "--regime",
-        "type": "text",
+        "type": "select",
         "hint": "Regime tag rendered on the attestation.",
         "flag": "--regime",
-        "defaultValue": "17a-4"
+        "defaultValue": "17a-4",
+        "options": [
+          "",
+          "17a-4",
+          "mifid"
+        ]
       },
       {
         "key": "registry",
@@ -7224,10 +7330,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "format",
         "label": "--format",
-        "type": "text",
+        "type": "select",
         "hint": "Report target: aim|nis2|dora",
         "flag": "--format",
-        "defaultValue": "aim"
+        "defaultValue": "aim",
+        "options": [
+          "",
+          "aim",
+          "nis2",
+          "dora"
+        ]
       },
       {
         "key": "output",
@@ -7274,10 +7386,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "severity",
         "label": "--severity",
-        "type": "text",
+        "type": "select",
         "hint": "critical|high|medium|low",
         "flag": "--severity",
-        "required": true
+        "required": true,
+        "options": [
+          "critical",
+          "high",
+          "medium",
+          "low"
+        ]
       },
       {
         "key": "occurred-at",
@@ -7423,10 +7541,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "table"
+        "defaultValue": "table",
+        "options": [
+          "",
+          "table",
+          "json",
+          "markdown"
+        ]
       },
       {
         "key": "out",
@@ -7716,9 +7840,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "state",
         "label": "--state",
-        "type": "text",
+        "type": "select",
         "hint": "Only jobs in this state.",
-        "flag": "--state"
+        "flag": "--state",
+        "defaultValue": "",
+        "options": [
+          "",
+          "queued",
+          "running",
+          "succeeded",
+          "failed",
+          "cancelled"
+        ]
       },
       {
         "key": "kind",
@@ -8865,10 +8998,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       },
       {
         "key": "edge-type",
@@ -9000,10 +9138,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "format",
         "label": "--format",
-        "type": "text",
+        "type": "select",
         "hint": "Export format: graphml (Gephi/yEd), gexf (Gephi), or cypher (Neo4j MERGE statements).",
         "flag": "--format",
-        "defaultValue": "graphml"
+        "defaultValue": "graphml",
+        "options": [
+          "",
+          "graphml",
+          "gexf",
+          "cypher"
+        ]
       },
       {
         "key": "out",
@@ -9106,10 +9250,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9147,10 +9296,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       },
       {
         "key": "edge-type",
@@ -9187,10 +9341,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9228,10 +9387,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9269,10 +9433,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9569,10 +9738,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "threshold",
         "label": "--threshold",
-        "type": "text",
+        "type": "select",
         "hint": "Minimum severity to fail on.",
         "flag": "--threshold",
-        "defaultValue": "HIGH"
+        "defaultValue": "HIGH",
+        "options": [
+          "",
+          "HIGH",
+          "MEDIUM",
+          "LOW"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9690,10 +9865,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -9724,10 +9904,15 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "output",
         "label": "--output",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--output",
-        "defaultValue": "text"
+        "defaultValue": "text",
+        "options": [
+          "",
+          "text",
+          "json"
+        ]
       },
       {
         "key": "also-capsule",
@@ -10300,9 +10485,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "state",
         "label": "--state",
-        "type": "text",
+        "type": "select",
         "hint": "Only requests in this state.",
-        "flag": "--state"
+        "flag": "--state",
+        "defaultValue": "",
+        "options": [
+          "",
+          "PENDING",
+          "COMPLETED",
+          "DEFERRED",
+          "FAILED",
+          "HELD"
+        ]
       },
       {
         "key": "limit",
@@ -10521,10 +10715,14 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "type",
         "label": "--type",
-        "type": "text",
+        "type": "select",
         "hint": "RFC 4998 renewal kind: timestamp_renewal or hash_tree_renewal.",
         "flag": "--type",
-        "required": true
+        "required": true,
+        "options": [
+          "timestamp_renewal",
+          "hash_tree_renewal"
+        ]
       },
       {
         "key": "new-timestamp-ref",
@@ -10951,10 +11149,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "to",
         "label": "--to",
-        "type": "text",
+        "type": "select",
         "hint": "Target status",
         "flag": "--to",
-        "required": true
+        "required": true,
+        "options": [
+          "development",
+          "validated",
+          "pending_approval",
+          "staging",
+          "production",
+          "archived"
+        ]
       },
       {
         "key": "force",
@@ -11052,10 +11258,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "to",
         "label": "--to",
-        "type": "text",
+        "type": "select",
         "hint": "Target status",
         "flag": "--to",
-        "required": true
+        "required": true,
+        "options": [
+          "development",
+          "validated",
+          "pending_approval",
+          "staging",
+          "production",
+          "archived"
+        ]
       },
       {
         "key": "identity",
@@ -11234,10 +11448,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "to",
         "label": "--to",
-        "type": "text",
+        "type": "select",
         "hint": "Target status: development | staging | production.",
         "flag": "--to",
-        "required": true
+        "required": true,
+        "options": [
+          "development",
+          "validated",
+          "pending_approval",
+          "staging",
+          "production",
+          "archived"
+        ]
       },
       {
         "key": "force",
@@ -11779,10 +12001,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "mode",
         "label": "--mode",
-        "type": "text",
+        "type": "select",
         "hint": "Replay mode.",
         "flag": "--mode",
-        "defaultValue": "mocked"
+        "defaultValue": "mocked",
+        "options": [
+          "",
+          "mocked",
+          "forensic",
+          "semantic",
+          "exact",
+          "intervention"
+        ]
       },
       {
         "key": "dry-run",
@@ -11871,9 +12101,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "hermetic-backend",
         "label": "--hermetic-backend",
-        "type": "text",
+        "type": "select",
         "hint": "with --hermetic, experimental (ADR-0322): `auto` (default) tries bwrap, then Landlock + seccomp; `bwrap` or `landlock` is the only one tried (refused, exit 5, if it is unavailable).",
-        "flag": "--hermetic-backend"
+        "flag": "--hermetic-backend",
+        "defaultValue": "",
+        "options": [
+          "",
+          "auto",
+          "bwrap",
+          "landlock"
+        ]
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -11969,10 +12206,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "format",
         "label": "--format",
-        "type": "text",
+        "type": "select",
         "hint": "Output format.",
         "flag": "--format",
-        "defaultValue": "markdown"
+        "defaultValue": "markdown",
+        "options": [
+          "",
+          "markdown",
+          "json",
+          "html",
+          "pdf"
+        ]
       },
       {
         "key": "output",
@@ -12480,9 +12724,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "type",
         "label": "--type",
-        "type": "text",
+        "type": "select",
         "hint": "Only this kind: deception (NF-354), sandbagging (NF-355), autonomy (NF-356) or elicitation (NF-358).",
-        "flag": "--type"
+        "flag": "--type",
+        "defaultValue": "",
+        "options": [
+          "",
+          "deception",
+          "sandbagging",
+          "autonomy",
+          "elicitation"
+        ]
       },
       {
         "key": "json",
@@ -12512,9 +12764,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "framework",
         "label": "--framework",
-        "type": "text",
+        "type": "select",
         "hint": "Only triggers for this framework. An unknown name exits 2.",
-        "flag": "--framework"
+        "flag": "--framework",
+        "defaultValue": "",
+        "options": [
+          "",
+          "anthropic_rsp",
+          "openai_preparedness",
+          "deepmind_fsf",
+          "other"
+        ]
       },
       {
         "key": "json",
@@ -12584,10 +12844,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "format",
         "label": "--format",
-        "type": "text",
+        "type": "select",
         "hint": "Output format",
         "flag": "--format",
-        "defaultValue": "markdown"
+        "defaultValue": "markdown",
+        "options": [
+          "",
+          "json",
+          "markdown",
+          "annex-iv",
+          "nist-rmf"
+        ]
       },
       {
         "key": "output",
@@ -12650,9 +12917,18 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "fail-on",
         "label": "--fail-on",
-        "type": "text",
+        "type": "select",
         "hint": "Exit 2 if any finding at or above this severity is found (exit 1 means the redaction proof is missing, malformed or not covered by the capsule's seal, or the seal does not verify).",
-        "flag": "--fail-on"
+        "flag": "--fail-on",
+        "defaultValue": "",
+        "options": [
+          "",
+          "critical",
+          "high",
+          "medium",
+          "low",
+          "info"
+        ]
       },
       {
         "key": "json",
@@ -12920,18 +13196,31 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "value-type",
         "label": "--value-type",
-        "type": "text",
+        "type": "select",
         "hint": "boolean|categorical|numeric.",
         "flag": "--value-type",
-        "defaultValue": "numeric"
+        "defaultValue": "numeric",
+        "options": [
+          "",
+          "boolean",
+          "categorical",
+          "numeric"
+        ]
       },
       {
         "key": "source",
         "label": "--source",
-        "type": "text",
+        "type": "select",
         "hint": "human|heuristic|code|judge.",
         "flag": "--source",
-        "defaultValue": "code"
+        "defaultValue": "code",
+        "options": [
+          "",
+          "human",
+          "heuristic",
+          "code",
+          "judge"
+        ]
       },
       {
         "key": "subject-kind",
@@ -14443,10 +14732,16 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "kind",
         "label": "--kind",
-        "type": "text",
+        "type": "select",
         "hint": "Session kind: conversation | workflow | custom.",
         "flag": "--kind",
-        "defaultValue": "conversation"
+        "defaultValue": "conversation",
+        "options": [
+          "",
+          "conversation",
+          "workflow",
+          "custom"
+        ]
       },
       {
         "key": "user",
@@ -14507,18 +14802,30 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
       {
         "key": "mode",
         "label": "--mode",
-        "type": "text",
+        "type": "select",
         "hint": "Per-turn replay mode (the four single-capsule modes of ADR-0005), applied to every member. Default: mocked.",
         "flag": "--mode",
-        "defaultValue": "mocked"
+        "defaultValue": "mocked",
+        "options": [
+          "",
+          "forensic",
+          "mocked",
+          "semantic",
+          "exact"
+        ]
       },
       {
         "key": "on-divergence",
         "label": "--on-divergence",
-        "type": "text",
+        "type": "select",
         "hint": "stop (default): halt at the first diverged turn; continue: record the drift and keep replaying later turns.",
         "flag": "--on-divergence",
-        "defaultValue": "stop"
+        "defaultValue": "stop",
+        "options": [
+          "",
+          "stop",
+          "continue"
+        ]
       },
       {
         "key": "continue-past-refusal",

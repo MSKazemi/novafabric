@@ -4,12 +4,16 @@ Three properties of :mod:`novafabric.cli._sealed_output`:
 
 * help text, signatures and exit behaviour are the same with and without it;
 * it looks only at an existing file, never at ``-``, and writes nothing;
-* every parameter that looks like an output is either guarded or listed here with
-  the reason it is not, so a new one has to be decided.
+* every parameter that looks like an output, a database file or a directory is
+  either guarded or listed here with the reason it is not, so a new one has to be
+  decided;
+* every library function that writes a file into a capsule directory is listed
+  with the reason it cannot replace a sealed one.
 """
 
 from __future__ import annotations
 
+import ast
 import inspect
 import re
 import socket
@@ -23,7 +27,15 @@ from typer.testing import CliRunner
 
 from novafabric.cli import _sealed_output
 from novafabric.cli import main as cli_main
-from novafabric.cli._sealed_output import GUARDED, OUTPUT_FLAGS, refuse_sealed_output
+from novafabric.cli._sealed_output import (
+    DIRECTORY_FLAGS,
+    GUARDED,
+    OUTPUT_FLAGS,
+    STORE_FLAGS,
+    refuse_sealed_output,
+)
+
+GUARDED_FLAGS = OUTPUT_FLAGS | STORE_FLAGS | DIRECTORY_FLAGS
 
 runner = CliRunner()
 
@@ -207,11 +219,11 @@ def test_the_default_output_is_checked_once(
     (capsule / "capsule.yaml").write_text("run_id: x\n")
     (capsule / "aibom.json").write_text("{}")
     seen: list[Path] = []
-    monkeypatch.setattr(_sealed_output, "sealed_capsule_protecting", lambda p: seen.append(p))
+    monkeypatch.setattr(_sealed_output, "is_sealed", lambda p: bool(seen.append(p)))
 
     runner.invoke(cli_main.app, ["export-aibom", str(capsule)])
 
-    assert [p.name for p in seen] == ["aibom.json"]
+    assert seen == [capsule]
 
 
 # ── 3. every output-like parameter is decided ────────────────────────────────
@@ -230,9 +242,7 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
     "names something the command reads": (
         "restore --signer-key",
         "export-model-independence --policy-db",
-        "trend --views-dir",
         "replay capsule",
-        "verify --dest",
         "doctor --advisory-snapshot",
         "toolschema track --to-schema",
         "export-compliance iso42001 --catalog",
@@ -247,7 +257,6 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
         "audit bundle --data-dir",
         "audit coverage --data-dir",
         "classify from-capsule --data-dir",
-        "ledger verify --merkle-db",
         "cost estimate --pricing-catalog",
         "pricing list --pricing-catalog",
         "pricing show --pricing-catalog",
@@ -285,11 +294,7 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
     ),
     "a directory: the command names the files it creates there": (
         "import --capsule-dir",
-        "export-blob --dest",
         "serve --capsule-dir",
-        "a2a-card capture --outputs",
-        "evidence attest-replay --output-dir",
-        "lineage consume --kuzu-path",
         "diagnose --replay-dir",
     ),
     "works on capsules in place under its own seal rule, not an output": (
@@ -298,7 +303,6 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
         "pii erase --capsule-dir",
     ),
     "the command itself refuses a covered file": (
-        "eval score add --capsule",
         "pricing add --catalog",
     ),
 }
@@ -350,7 +354,7 @@ def _output_like(param: Any, help_text: str) -> bool:
 
 
 def _covered(param: Any) -> bool:
-    return param.param_type_name == "option" and bool(OUTPUT_FLAGS.intersection(param.opts))
+    return param.param_type_name == "option" and bool(GUARDED_FLAGS.intersection(param.opts))
 
 
 def test_every_output_like_parameter_is_guarded_or_excluded_with_a_reason() -> None:
@@ -384,3 +388,122 @@ def test_every_guarded_parameter_is_on_a_guarded_command() -> None:
     missing = [c for c in sorted(covered) if not getattr(tree[tuple(c.split())].callback,
                                                        GUARDED, False)]
     assert missing == []
+
+
+# ── 4. database and directory parameters are decided ─────────────────────────
+
+_STORE_OR_DIRECTORY_NAME = re.compile(r"(^|[-_])(db|database|dir|dirs|home|root|path|folder)$")
+
+#: Named like a database or directory, not guarded by option name, and why.
+_UNGUARDED_STORES: dict[str, tuple[str, ...]] = {
+    "capsules, or a store of capsules, that the command reads or adds new ones to; "
+    "a command that changes one has its own seal rule": (
+        "--capsule-dir", "--capsules-dir", "--capsule-root", "--root", "capsule_dir",
+        "capsule_path",
+    ),
+    "a hash, not a path": ("--old-root",),
+    "only read": (
+        "--data-dir", "--policy-db", "--replay-dir", "--crl-dir", "--ocs-data-dir", "--spool-dir",
+        "path", "set_path", "baseline_path", "candidate_path", "report_path", "vectors_dir",
+    ),
+}
+
+
+def test_every_database_and_directory_parameter_is_guarded_or_excluded() -> None:
+    listed = {name for names in _UNGUARDED_STORES.values() for name in names}
+    found = {
+        _flag(param)
+        for _, param, annotation, _ in _params()
+        if not _covered(param)
+        and ("Path" in annotation or "str" in annotation)
+        and _STORE_OR_DIRECTORY_NAME.search(_flag(param).lstrip("-"))
+    }
+
+    assert sorted(found - listed) == [], "guard it, or list it in _UNGUARDED_STORES"
+    assert sorted(listed - found) == [], "no longer exists: remove it"
+
+
+# ── 5. library functions that write into a capsule are decided ───────────────
+
+_WRITERS = frozenset(
+    {"replace_capsule_file", "open_capsule_file_for_write", "open_capsule_member_for_write"}
+)
+
+#: Every function that writes through the capsule write helpers, and why it
+#: cannot replace a file a seal covers.
+_CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
+    "checks the seal before it writes": (
+        "capsule/comments.py:append_comment",
+        "capture/schema_validation.py:write_back_verdicts",
+        "cli/eval_interop.py:import_inspect_cmd",
+        "energy/_attribution.py:write_receipts",
+        "eval/dataset_provenance.py:write_facet",
+        "eval/scores.py:append_score",
+        "eval/scores.py:write_scores",
+        "evidence/c2pa_exporter.py:export",
+        "lineage/_writer.py:write",
+        "registry/service.py:record_asset_consumption",
+    ),
+    "part of recording a run, before the capsule is sealed": (
+        "capture/capsule.py:_append",
+        "capture/capsule.py:write_bytes",
+        "capture/event_recorder.py:_append",
+        "capture/event_recorder.py:finalize_health",
+        "capture/file_effects.py:_write_handoff",
+        "capture/media.py:_store_blob",
+        "capture/orchestrator.py:_emit_otel_genai_spans",
+        "capture/orchestrator.py:_mark_content_provenance",
+        "capture/secrets.py:_scan_large_artifact",
+        "capture/secrets.py:_scan_text_bytes",
+        "capture/workload_health.py:flush_workload_drops",
+        "energy/_sampler.py:_flush_locked",
+        "masking/_pipeline.py:_rewrite",
+        "pii/capture_stage.py:_write_manifest",
+        "pii/capture_stage.py:run",
+        "pii/capture_stage.py:_rewrite",
+        "runners/_slurm_energy.py:_append_receipt",
+    ),
+    "writes the seal, or follows the seal's own rules (unseal, redact, anchor)": (
+        "capsule/_unseal.py:_move_digests",
+        "capsule/_unseal.py:_write_record",
+        "capture/finalize.py:_write_seal_files",
+        "cli/evidence.py:_anchor_attestation",
+        "cli/redact.py:_write_proof",
+    ),
+    "writes into the new capsule it has just created": (
+        "capsule_migration/_converter.py:_write_migration_edge",
+        "eval/inspect_eval_log.py:_import_archive",
+    ),
+    "appends to the score store under the data directory, at names no seal lists": (
+        "eval/score_store.py:append",
+    ),
+    "the helper itself": ("_capsule_fs.py:open_capsule_member_for_write",),
+}
+
+
+def _capsule_writer_functions() -> set[str]:
+    source = Path(_sealed_output.__file__).parents[1]
+    found: set[str] = set()
+
+    def _visit(node: ast.AST, module: str, name: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inner = name
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inner = child.name
+            if isinstance(child, ast.Call):
+                called = getattr(child.func, "attr", getattr(child.func, "id", ""))
+                if called in _WRITERS:
+                    found.add(f"{module}:{name}")
+            _visit(child, module, inner)
+
+    for file in source.rglob("*.py"):
+        _visit(ast.parse(file.read_text()), file.relative_to(source).as_posix(), "<module>")
+    return found
+
+
+def test_every_function_that_writes_into_a_capsule_is_decided() -> None:
+    listed = {entry for entries in _CAPSULE_WRITERS.values() for entry in entries}
+    found = _capsule_writer_functions()
+
+    assert sorted(found - listed) == [], "check the seal, or list it with a reason"
+    assert sorted(listed - found) == [], "no longer writes: remove it"

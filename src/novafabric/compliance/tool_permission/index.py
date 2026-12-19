@@ -19,7 +19,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from novafabric._sqlite_util import connect_sqlite
+from novafabric._sqlite_util import connect_sqlite, refuse_database_in_sealed_capsule
 
 from .models import ToolPermissionEvent
 
@@ -65,6 +65,7 @@ class PermissionEventIndex:
 
     def open(self) -> None:
         """Open the database and create the schema if needed."""
+        refuse_database_in_sealed_capsule(self._db_path)
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(self._db_path), check_same_thread=False)
         self._conn.executescript(_DDL)

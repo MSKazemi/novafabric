@@ -14,6 +14,7 @@ import logging
 import time
 import urllib.request
 from collections.abc import Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -33,6 +34,21 @@ DEFAULT_BACKOFF_S = 0.5
 #: 0.5 * 2**attempt with a configured 10 retries blocked for minutes (review misc-2-10).
 MAX_RETRIES_CAP = 5
 MAX_BACKOFF_S = 5.0
+#: Longest delivery error that is returned, logged or recorded.
+MAX_ERROR_CHARS = 512
+
+
+#: True while this thread or task is POSTing to a webhook.
+_DELIVERING: ContextVar[bool] = ContextVar("novafabric_webhook_delivering", default=False)
+
+
+def _outside_delivery(_record: logging.LogRecord) -> bool:
+    return not _DELIVERING.get()
+
+
+# httpx logs every request's full URL, userinfo included, and the receiver's
+# reason phrase at INFO. The sink logs its own failures, with a redacted URL.
+logging.getLogger("httpx").addFilter(_outside_delivery)
 
 
 class EventSink(Protocol):
@@ -93,6 +109,17 @@ class FileSink:
         self._path = path
 
     def send(self, record: dict[str, Any]) -> None:
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            SealedCapsuleError,
+            check_export_target,
+            say_skipped,
+        )
+
+        try:
+            check_export_target(self._path)
+        except SealedCapsuleError as exc:
+            say_skipped(str(exc))  # events are emitted from inside the workload
+            return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         line = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8")
         # "a+b": append, and readable so append_line can check the last byte.
@@ -125,6 +152,24 @@ def env_proxy_for(url: httpx.URL) -> str | None:
     if urllib.request.proxy_bypass(url.host):
         return None
     return proxy
+
+
+def _delivery_error(exc: Exception, url: str, shown: str) -> str:
+    """The bounded text of a failed delivery, safe to store and serve.
+
+    The receiver chooses the reason phrase, the ``Location`` header and the
+    bytes of a broken reply, all of which httpx quotes, so none of those
+    messages is passed on: the status code or the error type says what happened.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        status = f"HTTP {code} {httpx.codes.get_reason_phrase(code)}".rstrip()
+        text = f"{status} from {shown}"
+    elif isinstance(exc, (httpx.ProtocolError, httpx.ProxyError)):
+        text = f"{type(exc).__name__} from {shown}"
+    else:
+        text = scrub_url(str(exc), url)
+    return text[:MAX_ERROR_CHARS]
 
 
 class WebhookSink:
@@ -241,9 +286,10 @@ class WebhookSink:
         if headers:
             merged.update(headers)
 
-        last_error: Exception | None = None
+        last_error: Exception = RuntimeError("nothing was sent")
         last_status: int | None = None
         for attempt in range(self._max_retries + 1):
+            quiet = _DELIVERING.set(True)
             try:
                 response = self._post(payload, merged)
                 last_status = response.status_code
@@ -255,7 +301,9 @@ class WebhookSink:
                 last_error = exc
                 if attempt < self._max_retries and self._backoff > 0:
                     time.sleep(min(self._backoff * (2**attempt), MAX_BACKOFF_S))
-        error = scrub_url(str(last_error), self._url)
+            finally:
+                _DELIVERING.reset(quiet)
+        error = _delivery_error(last_error, self._url, self._shown_url)
         logger.warning(
             "lifecycle webhook delivery failed url=%s after %d attempt(s): %s",
             self._shown_url,

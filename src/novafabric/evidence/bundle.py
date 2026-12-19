@@ -133,6 +133,40 @@ def _uncovered_proof(capsule_dir: Path) -> UnsafeSkipsError:
     )
 
 
+def _read_proof(capsule_dir: Path) -> dict[str, Any]:
+    """``redaction-proof.json`` as a mapping whose ``unsafe_skips`` can be counted."""
+    try:
+        proof = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+    except (ValueError, RecursionError):
+        raise _unusable_proof(capsule_dir, "it is not readable JSON") from None
+    if not isinstance(proof, dict):
+        raise _unusable_proof(capsule_dir, "it is not a JSON object")
+    if not isinstance(proof.get("unsafe_skips") or [], list):
+        raise _unusable_proof(capsule_dir, "unsafe_skips is not a list")
+    return proof
+
+
+def _require_attested_fields(capsule_dir: Path, proof: dict[str, Any]) -> None:
+    """Refuse a proof that lacks a value the redaction attestation states."""
+    counts, scanner = proof.get("findings_count"), proof.get("scanner")
+    checks = {
+        "proof_id": proof.get("proof_id"),
+        "chain_hash": proof.get("chain_hash"),
+        "scanner.name": scanner.get("name") if isinstance(scanner, dict) else None,
+    }
+    bad = [name for name, value in checks.items() if not (isinstance(value, str) and value)]
+    if not (isinstance(counts, dict) and type(counts.get("total")) is int):
+        bad.append("findings_count.total")
+    if bad:
+        raise _unusable_proof(capsule_dir, "missing or invalid " + ", ".join(bad))
+
+
+def _unusable_proof(capsule_dir: Path, why: str) -> UnusableProofError:
+    return UnusableProofError(
+        f"capsule {capsule_dir.name}: redaction-proof.json is unusable ({why}); not exported"
+    )
+
+
 def _capsule_text(capsule_dir: Path, name: str) -> str:
     """A top-level capsule file's text, opened without following a link (CapsuleLinkError)."""
     return read_capsule_file(
@@ -142,6 +176,10 @@ def _capsule_text(capsule_dir: Path, name: str) -> str:
 
 class CapsuleValidationError(Exception):
     pass
+
+
+class UnusableProofError(CapsuleValidationError):
+    """``redaction-proof.json`` cannot be read, or lacks what an export attests."""
 
 
 class UnsafeSkipsError(Exception):
@@ -364,6 +402,9 @@ def reseal_bundle_members(bundle_path: Path, signer: LocalSigner) -> None:
     other member is re-vouched for as it now is, so call this only on a bundle you
     built. The archive is rewritten through a temporary file and renamed into place.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(bundle_path)
     from novafabric.evidence.bundle_verify import verify_bundle_archive  # noqa: PLC0415
 
     with zipfile.ZipFile(bundle_path) as zf:
@@ -466,12 +507,14 @@ class EvidenceBundleBuilder:
         if seal_is_valid_or_refuse(capsule_dir, require=self._require_seal):
             self._sealed.add(capsule_dir.resolve())
 
-        proof_data = json.loads(_capsule_text(capsule_dir, "redaction-proof.json"))
+        proof_data = _read_proof(capsule_dir)
         if redaction_proof_not_covered(capsule_dir):
             if not self._allow_unsafe_skips:
                 raise _uncovered_proof(capsule_dir)
             # Waived, and still a skipped check: a policy that refuses skips sees it.
             self._unsafe_skip_count += 1
+        else:
+            _require_attested_fields(capsule_dir, proof_data)
         skips = proof_data.get("unsafe_skips") or []
         self._unsafe_skip_count += len(skips)
         if skips and not self._allow_unsafe_skips:
@@ -481,6 +524,9 @@ class EvidenceBundleBuilder:
             )
 
     def build(self) -> Path:
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(self._output_path)
         self._validate_capsule()
         self._run_policy_gate()
 
@@ -533,6 +579,14 @@ class EvidenceBundleBuilder:
                 for d in (capsule_dirs or (self._capsule_dir,))
             )
         )
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            redaction_proof_not_covered,
+        )
+
+        # A waiver lets such a capsule out; it does not make its proof count.
+        uncovered = any(
+            redaction_proof_not_covered(d) for d in (capsule_dirs or (self._capsule_dir,))
+        )
         inp = PolicyInput(
             action="evidence_export",
             subject=PolicySubject(user=self._actor),
@@ -540,8 +594,9 @@ class EvidenceBundleBuilder:
                 kind="capsule",
                 ref=capsule_ref,
                 redaction_proof_present=(
-                    self._capsule_dir / "redaction-proof.json"
-                ).exists(),
+                    not uncovered and (self._capsule_dir / "redaction-proof.json").exists()
+                ),
+                redaction_proof_uncovered=uncovered,
                 # The real count, plus whether --allow-unsafe-skips waived it.
                 # The built-in gate honours the waiver; a custom one need not.
                 unsafe_skips=self._unsafe_skip_count,

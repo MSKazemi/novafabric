@@ -4,7 +4,47 @@
  * behavior frozen.
  */
 import type { RunSummary } from '../../../../lib/api';
+import { refusalStatus } from '../../../../lib/capabilityState';
+import { FEATURE_CAPABILITY, type GatedFeature } from '../../../../lib/featureGate';
+import { isReplayAction, replayActionErrorText } from './replayOutcome';
 import type { RunAction } from './types';
+
+/**
+ * The route capability and CLI equivalent behind each run action (#283): the
+ * buttons are disabled with this reason and command when the server's
+ * `/api/version` says the route is not served, and behave as before otherwise.
+ */
+export const RUN_ACTION_GATE: Readonly<Record<RunAction, GatedFeature>> = {
+  export: FEATURE_CAPABILITY.runEvidenceExport,
+  replay: FEATURE_CAPABILITY.runReplay,
+  'dry-run': FEATURE_CAPABILITY.runDryRun,
+  semantic: FEATURE_CAPABILITY.runSemantic,
+  exact: FEATURE_CAPABILITY.runExact,
+  redact: FEATURE_CAPABILITY.runRedact,
+  delete: FEATURE_CAPABILITY.runDelete,
+};
+
+/**
+ * Pure: the words for a run action the server did not carry out. A refusal
+ * (401/403) is said as one and a route the server does not have (404/501) as
+ * that, each with the CLI equivalent as the safe alternative; anything else is
+ * a failure in the server's own words.
+ */
+export function runActionFailureText(action: RunAction, e: unknown, cli: string): string {
+  const message = e instanceof Error ? e.message : String(e);
+  const alternative = `CLI equivalent (on the server host): ${cli}`;
+  const status = (e as { status?: unknown } | null)?.status;
+  const refused = refusalStatus(e);
+  if (refused === null && (status === 404 || status === 501)) {
+    return `${action} is not available on this server (HTTP ${status}): ${message}. ${alternative}`;
+  }
+  const base = isReplayAction(action)
+    ? replayActionErrorText(action, e)
+    : refused !== null
+    ? `${action} refused by the server (HTTP ${refused}): ${message}`
+    : `${action} failed: ${message}`;
+  return refused !== null ? `${base}. ${alternative}` : base;
+}
 
 export interface ActionMeta {
   title: string;

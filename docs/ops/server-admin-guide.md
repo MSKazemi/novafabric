@@ -139,7 +139,11 @@ default.** The same holds for a change made by the CLI or directly in the store 
 example an organisation-level membership, which has no REST route). Set the interval
 with `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0; a larger value than 30 is
 lowered to 30, and a value that is not a positive number means 15), the same variable
-`nova serve` uses.
+`nova serve` uses. The re-check reads the registry database, so it runs off the event loop
+that serves other requests, and it has a time limit of 5 seconds: a re-check that does not
+answer in time is treated as a failed one, and the stream ends (the server logs "re-check
+timed out"). At most 4 re-check threads exist at once, including ones whose read has not
+returned; a re-check that finds them all busy does not wait and is treated the same way.
 
 ## 4. Tenancy and isolation
 
@@ -307,7 +311,8 @@ registry schema change with no ROADMAP target).
   **If the rollback also fails** the response is 500 `delete_inconsistent`: the
   tombstone then holds the capsule's *only* copy. It is renamed to
   `<data>/.deleting/<run_id>.<epoch>.<hex>.inconsistent` (the exact path is in
-  the error text, the `details.tombstone` field and the audit entry) and is
+  the server log and the audit entry; an API answer names only the tombstone, in
+  `details.tombstone` and the error text) and is
   **never reaped, whatever its age**. Restore it with
   `mv <data>/.deleting/<run_id>.<epoch>.<hex>.inconsistent <data>/capsules/<run_id>`,
   then the next list request re-syncs the runs-cache; or remove the
@@ -479,7 +484,11 @@ Operating notes:
   internal network. The host is resolved and checked again before **every
   delivery attempt**, so a name that later resolves to an internal address
   (DNS rebinding) receives nothing: the attempt is recorded as failed, with the
-  blocked address in `last_error`, and retried on the normal schedule. Each
+  blocked address in `last_error`, and retried on the normal schedule.
+  `last_error` is bounded and names the endpoint by scheme, host and port only:
+  no URL credentials, path or query, and no response body, reason phrase or
+  redirect target from the receiver. The `webhook.create` and `webhook.update`
+  audit entries name the URL the same way. Each
   attempt resolves the host once and connects to an address that lookup
   returned (the `Host` header and TLS server name still name the original
   host), so a direct connection always goes where the check looked. A name that
@@ -496,6 +505,10 @@ Operating notes:
   address and the setting that overrides it. **Config-file only:** unlike the
   other webhook settings there is no `NOVAFABRIC_SERVER_WEBHOOKS_*` env
   override for this one today, so it must be set in `server.yaml`.
+- **Credentials in the URL:** percent-encode reserved characters (`/ ? # @ : %`)
+  in a webhook user name or password; an unencoded `/` ends the host part.
+  API answers show the password as `***`; sending that URL back unchanged keeps
+  the stored one.
 - **Signing secret** (`nvwh_…`) is returned **exactly once** by
   `POST /v0/webhooks` and is never retrievable afterwards. At rest it is
   wrapped via the ADR-0185 key-wrapping path when

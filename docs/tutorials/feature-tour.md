@@ -1276,6 +1276,7 @@ nova energy probe
 # (receipts will be honestly marked 'unavailable').
 
 nova energy attest $BASE
+# with sealing set up (§9) the capsule takes no new file: add --output <path outside it>
 # wrote 3 energy receipt(s) to /tmp/nova-tour/01KXK4AB…/energy-receipts.jsonl
 
 nova energy report $BASE --format table

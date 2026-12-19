@@ -153,6 +153,26 @@ class TestFailedExportsAreForgotten:
         assert _registry() == {}
 
 
+    def test_a_policy_denial_is_a_403_with_fixed_text(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from novafabric.policy import PolicyDeniedError
+
+        def deny(*_args: Any, **_kwargs: Any) -> None:
+            raise PolicyDeniedError("capsule holds /srv/nova/runs/key.pem", "d-1")
+
+        monkeypatch.setattr(
+            "novafabric.evidence.bundle.EvidenceBundleBuilder._run_policy_gate", deny
+        )
+
+        resp = client.post("/v0/evidence", json={"run_id": CLEAN_RUN})
+
+        assert resp.status_code == 403, resp.text
+        assert "policy denied export [policy.denied]" in resp.json()["error"]["message"]
+        assert "/srv/" not in resp.text
+        assert _registry() == {}
+
+
 class TestSuccessfulExportsAreKept:
     def test_a_successful_export_is_registered_and_readable(self, client: TestClient) -> None:
         resp = client.post("/v0/evidence", json={"run_id": CLEAN_RUN})

@@ -268,6 +268,11 @@ before the body is read; a chunked body is read no further than the cap. The OTL
 (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap, and
 `/api/dashboards/validate` and `/api/dashboards/apply` their lower 256 KiB one.
 
+`nova serve` also bounds the body bytes of all requests together (**experimental**): a request that would
+take the total past `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` (default 64 MiB on a shared server, off on
+one only this machine reaches) is answered **503** with `Retry-After: 5`. See
+[request bodies in hand](operator-guide.md#request-bodies-in-hand-nova-serve).
+
 `nova serve` and `nova server` check the credential first: with a body within the size limit, a
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
 length is not read for it. Role and scope checks (**403**) apply as usual within the limit.
@@ -471,10 +476,10 @@ path is closed with code
 | `POST` | `/api/runs/{run_id}/replay/exact` | exact replay endpoint |
 | `POST` | `/api/runs/{run_id}/replay/forensic` | forensic replay endpoint |
 | `POST` | `/api/runs/{run_id}/replay/semantic` | semantic replay endpoint |
-| `GET` | `/api/runs/{run_id}/run-lineage` | List spool lineage edges for a distributed run — nova run lineage. |
+| `GET` | `/api/runs/{run_id}/run-lineage` | List spool lineage edges for a distributed run — nova run lineage. `skipped_lines` counts lines left out; see [routes that look through every run](#long-runs-paging-and-the-comparison-limits). |
 | `GET` | `/api/runs/{run_id}/safety-case` | Compile an evidence-grounded safety case for a run (ADR-0095). |
 | `GET` | `/api/runs/{run_id}/scan-secrets` | Report secret/PII findings from the redaction log — nova scan-secrets. |
-| `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run's ``scores.jsonl``. |
+| `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run (``scores.jsonl``, or the score store when sealed). |
 | `GET` | `/api/runs/{run_id}/tool-permission-events` | Return ToolPermissionEvent records for a capsule. |
 | `GET` | `/api/runs/{run_id}/tree` | Show the parent/child capsule tree — nova run show --with-children. |
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
@@ -578,6 +583,15 @@ or use the `nova` command line, which has none. With `"all": true`, `POST /api/a
 such a run as failed and goes on. The check reads the files as they stand, so records that a running
 capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
 and other routes are not covered by it.
+
+**Routes that look through every run** *(works today)*. `GET /api/runs/{run_id}/children` and
+`/run-lineage` read the `lineage.jsonl` of each run a line at a time. A line that is not a JSON object
+is left out and counted in `skipped_lines`. A shared server (or a local one with any `--max-diff-*`
+limit set) also leaves out and counts a line over 1,000,000 bytes, so `edges`, `children` and
+`child_count` can be incomplete when `skipped_lines` is above 0, and it answers **413** when the
+matching lines of one answer are over 8,000,000 bytes. Neither number has a setting;
+`nova run lineage <run_id> --spool-dir <capsule_dir>` has no such limit. The manifests of child runs
+are not covered by these two limits.
 
 The manifest, value and depth limits also apply, on every route, when a run is looked up by the
 `run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
@@ -730,7 +744,7 @@ always reported as a gap, never fabricated. Each source is capped
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. |
+| `POST` | `/api/aibom/generate` | Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate. A sealed capsule takes no new file: 409, or counted as failed with `"all": true`. |
 | `GET` | `/api/aibom/status` | Show CRA SBOM compliance status — nova aibom status. |
 | `GET` | `/api/compliance/annex-iv` | Build and return an EU AI Act Annex IV document as JSON-LD. |
 | `POST` | `/api/compliance/audit/bundle` | Export a compliance evidence bundle as base64-encoded ZIP (nova audit bundle). |
@@ -847,7 +861,7 @@ The routes that read or write the knowledge graph store run in a worker process 
 |---|---|---|
 | `POST` | `/api/db/upgrade` | Always **501**: migrations are not run over this API. Use `nova db upgrade` on the server host. |
 | `GET` | `/api/infra/backups` | List backup archives in `NOVA_BACKUP_DIR` (manifest-claimed, not hash-verified — that's `nova backup verify`); an archive that cannot be read (truncated, corrupt, a manifest that is not UTF-8 JSON) is its own row with `ok: false` and an `error`, never a failed listing; `{detected: false}` when unconfigured (ADR-0201 P7). |
-| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if not running. A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A metrics endpoint that answers wins over either. A value that was not reported is `null`; the metrics counter is `events_processed_total`, not a rate. |
+| `GET` | `/api/infra/collector` | Return collector health. Returns {detected: false} if no health file is found. **Nothing in NovaFabric writes the health file** and the collector binary exports no metrics endpoint: the response is what an external writer put in the file, and the server reads no metrics endpoint (a metrics fallback that read two metric names the collector never exported was removed). A health file older than 120 s (by write time or `last_heartbeat`) is returned with `stale: true` and its `age_seconds`; one whose age cannot be told (unreadable or zoneless heartbeat, or a time in the future) has `stale: null`. A value that was not reported is `null`. `events_processed_total` is **deprecated** (`deprecated: true` in the generated spec): it is always `null`, never read from anywhere, because the collector exports no such metric; it is removed in a future minor release. |
 | `GET` | `/api/storage/inspect/{run_id}` | Show dual-object split for a run (DB-STG-1, cap-003). |
 | `GET` | `/api/storage/manifest-chain` | Return the last N entries in the manifest chain. |
 | `GET` | `/api/storage/stats` | Return object capsule store statistics. |

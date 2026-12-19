@@ -3,21 +3,32 @@
 ``docs/browser-verifier/bundle-verifier.html`` is a port of the Python recipe. Its inline
 script is run here in Node, over bundles built by the real builders from the golden capsules,
 and compared with the Python verdict. Skipped when Node 22+ is not installed.
+
+The last section feeds the page hostile archives (a member declaring more than the page will
+hold, a lying size, overlapping or duplicate entries, damaged bytes, ZIP64, truncation) and
+requires a verdict that is not PASSED, with the reason in ``problems``. Each test says in its
+docstring whether it fails when the page's guard is removed (it catches that defect) or only
+pins a result that a second guard also produces (a regression pin).
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
 import shutil
+import struct
 import subprocess
+import sys
+import warnings
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import _bundle_layout as one_reading
 import _golden_capsule as gc
 import pytest
 
@@ -217,7 +228,7 @@ def test_another_signers_key_fails_in_both(built: dict[str, Any]) -> None:
 def test_non_ascii_manifest_hashes_as_python_does(built: dict[str, Any]) -> None:
     def edit(members: dict[str, bytes]) -> None:
         manifest = json.loads(members["manifest.json"])
-        manifest["note \U0001f600 é"] = ["\u007f\t\"\\", -0, 10**30, None, True]
+        manifest["note \U0001f600 é"] = ['\u007f\t"\\', -0, 10**30, None, True]
         manifest["manifest_hash"] = _canonical_manifest_hash(manifest)
         members["manifest.json"] = json.dumps(manifest, ensure_ascii=False).encode()
 
@@ -238,9 +249,7 @@ def test_a_number_it_cannot_canonicalise_is_not_verified(built: dict[str, Any]) 
 
 
 @pytest.mark.parametrize("missing", ["crypto", "DecompressionStream"])
-def test_a_browser_without_a_needed_api_never_passes(
-    built: dict[str, Any], missing: str
-) -> None:
+def test_a_browser_without_a_needed_api_never_passes(built: dict[str, Any], missing: str) -> None:
     result = _browser(built, built["corrected"], built["key"], without=missing)
     assert result["verdict"] == "not_verified"
 
@@ -281,3 +290,249 @@ def test_the_page_cannot_reach_the_network() -> None:
         "innerHTML",
     ):
         assert not re.search(forbidden, page), forbidden
+
+
+# ── hostile archives: the bundle is untrusted input ──────────────────────────────────────
+
+MIB = 1 << 20
+#: What the page will hold in memory (``MAX_TOTAL_BYTES`` in the page); declare more and it refuses.
+PAGE_TOTAL_CAP = 256 * MIB
+
+
+def _members_of(bundle: Path) -> dict[str, bytes]:
+    with zipfile.ZipFile(bundle) as zf:
+        return {n: zf.read(n) for n in zf.namelist()}
+
+
+def _pack(members: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # a duplicate name is the point of one test
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def _directory_entry(blob: bytes | bytearray, name: str) -> int:
+    """Offset of *name*'s central-directory record."""
+    end = bytes(blob).rfind(b"PK\x05\x06")
+    count, _size, at = struct.unpack_from("<HII", blob, end + 10)
+    for _ in range(count):
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", blob, at + 28)
+        if bytes(blob[at + 46 : at + 46 + name_len]).decode() == name:
+            return int(at)
+        at += 46 + name_len + extra_len + comment_len
+    raise AssertionError(f"{name} is not in the archive")
+
+
+def _hostile(built: dict[str, Any], name: str, blob: bytes) -> dict[str, Any]:
+    bundle: Path = built["root"] / f"hostile-{name}.zip"
+    bundle.write_bytes(blob)
+    return _browser(built, bundle, built["key"])
+
+
+def test_a_member_declaring_more_than_the_page_holds_is_refused_unopened(
+    built: dict[str, Any],
+) -> None:
+    """A deflate stream of zeros is ~1 KiB per MiB, so the file stays small. The page must
+    answer from the directory's declared sizes, before it inflates anything.
+
+    Catches: fails with the ``declared > MAX_TOTAL_BYTES`` guard removed."""
+    members = _members_of(built["corrected"])
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
+        for name, data in members.items():
+            zf.writestr(name, data)
+        with zf.open("bomb.bin", "w") as handle:
+            for _ in range(PAGE_TOTAL_CAP // MIB + 44):
+                handle.write(bytes(MIB))
+    assert len(buf.getvalue()) < 8 * MIB
+    result = _hostile(built, "bomb", buf.getvalue())
+    assert result["verdict"] == "not_verified"
+    assert result["checks"] == []
+    assert any("too large" in p for p in result["problems"])
+
+
+def test_a_member_that_inflates_past_its_declared_size_is_damaged_not_trusted(
+    built: dict[str, Any],
+) -> None:
+    """Regression pin, not a catch. The page also compares the inflated length and the CRC with
+    the directory, so removing the streaming bound in ``inflate`` leaves this verdict unchanged;
+    that bound limits memory, which this test does not measure."""
+    members = _members_of(built["corrected"])
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, data in members.items():
+            if name == "README.md":
+                with zf.open(name, "w") as handle:
+                    for _ in range(50):
+                        handle.write(bytes(MIB))
+            else:
+                zf.writestr(name, data)
+    blob = bytearray(buf.getvalue())
+    at = _directory_entry(blob, "README.md")
+    header = struct.unpack_from("<I", blob, at + 42)[0]
+    struct.pack_into("<I", blob, at + 24, 10)  # directory: 10 bytes
+    struct.pack_into("<I", blob, header + 22, 10)  # local header: 10 bytes
+    bundle = built["root"] / "lying-size.zip"
+    bundle.write_bytes(bytes(blob))
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == "failed"
+    assert "artifact modified: README.md" in result["problems"]
+
+
+def test_overlapping_members_are_refused(built: dict[str, Any]) -> None:
+    """Catches: fails with the ``o < previousEnd`` overlap check removed."""
+    blob = bytearray(_pack(_members_of(built["corrected"])))
+    first = _directory_entry(blob, "README.md")
+    second = _directory_entry(blob, "run-capsule/env.lock")
+    struct.pack_into("<I", blob, second + 42, struct.unpack_from("<I", blob, first + 42)[0])
+    result = _hostile(built, "overlap", bytes(blob))
+    assert result["verdict"] == "failed"
+    assert "overlapping or missing member header" in result["problems"]
+
+
+def test_a_duplicate_member_fails_in_both(built: dict[str, Any]) -> None:
+    """Catches: fails with the duplicate-name tracking in ``readZip`` removed."""
+    members = _members_of(built["corrected"])
+    bundle = built["root"] / "duplicate.zip"
+    buf = io.BytesIO()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            for name, data in members.items():
+                zf.writestr(name, data)
+            zf.writestr("README.md", b"# a second README the first one hides\n")
+    bundle.write_bytes(buf.getvalue())
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == "failed"
+    assert "duplicate archive member: README.md" in result["problems"]
+
+
+def test_damaged_member_bytes_fail_in_both(built: dict[str, Any]) -> None:
+    """Regression pin, not a catch of one guard. A flipped byte is rejected three ways (inflate or
+    the length check, the CRC, and the artifact digest in the manifest); removing the CRC
+    comparison alone leaves the verdict unchanged, so no single guard makes this fail."""
+    blob = bytearray(_pack(_members_of(built["corrected"])))
+    header = struct.unpack_from("<I", blob, _directory_entry(blob, "README.md") + 42)[0]
+    name_len, extra_len = struct.unpack_from("<HH", blob, header + 26)
+    blob[header + 30 + name_len + extra_len + 5] ^= 0xFF
+    bundle = built["root"] / "damaged.zip"
+    bundle.write_bytes(bytes(blob))
+    result = _same(built, bundle, built["key"])
+    assert result["verdict"] == "failed"
+    assert "artifact modified: README.md" in result["problems"]
+
+
+def test_a_zip64_archive_is_not_verified_rather_than_guessed_at(built: dict[str, Any]) -> None:
+    """Catches: fails with the ``cdOffset === 0xffffffff`` marker check removed."""
+    blob = bytearray(_pack(_members_of(built["corrected"])))
+    end = bytes(blob).rfind(b"PK\x05\x06")
+    struct.pack_into("<I", blob, end + 16, 0xFFFFFFFF)  # the ZIP64 "see the other record" marker
+    result = _hostile(built, "zip64", bytes(blob))
+    assert result["verdict"] == "not_verified"
+    assert any("ZIP64" in p for p in result["problems"])
+
+
+@pytest.mark.parametrize("keep", [0.0, 0.01, 0.5, 0.99])
+def test_a_bundle_cut_anywhere_never_passes(built: dict[str, Any], keep: float) -> None:
+    """Catches: fails with the end-of-directory check in ``readZip`` removed."""
+    whole = built["corrected"].read_bytes()
+    result = _hostile(built, f"cut-{keep}", whole[: int(len(whole) * keep)])
+    assert result["verdict"] == "failed"
+    assert result["problems"] == ["not a readable ZIP"]
+
+
+@pytest.mark.parametrize("name", list(one_reading._ADDED))
+def test_added_bytes_fail_in_both_verifiers(built: dict[str, Any], name: str) -> None:
+    change, reason = one_reading._ADDED[name]
+    bundle = built["root"] / f"added-{name}.zip"
+    bundle.write_bytes(change(built["corrected"].read_bytes()))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith((reason, "overlapping"))], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+@pytest.mark.parametrize("field", list(one_reading._LOCAL_FIELDS))
+def test_a_differing_member_header_fails_in_both_verifiers(
+    built: dict[str, Any], field: str
+) -> None:
+    data = bytearray(built["corrected"].read_bytes())
+    data[one_reading._second_member(bytes(data)) + one_reading._LOCAL_FIELDS[field]] ^= 0x01
+    bundle = built["root"] / f"header-{field}.zip"
+    bundle.write_bytes(bytes(data))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith(one_reading._DISAGREE)], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+# Bundles from released versions, written by their own `nova export-evidence`. Downloads the
+# releases from PyPI, so it runs only when asked for: pytest -m released_compat
+_RELEASES = ("0.90.0", "0.100.0", "0.115.0")
+
+
+def _released_env(home: Path) -> dict[str, str]:
+    """No NovaFabric setting and no import path from this checkout."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("NOVAFABRIC_") and k not in ("PYTHONPATH", "VIRTUAL_ENV")
+    }
+    return {**env, "HOME": str(home), "NOVAFABRIC_HOME": str(home / "nova")}
+
+
+@pytest.mark.released_compat
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("release", _RELEASES)
+def test_a_released_version_s_bundles_still_verify(
+    request: pytest.FixtureRequest, tmp_path: Path, release: str
+) -> None:
+    if "released_compat" not in request.config.getoption("markexpr"):
+        pytest.skip("asked for with -m released_compat (downloads releases from PyPI)")
+    assert shutil.which("node"), "this proof needs Node for the browser verifier"
+    uv = shutil.which("uv")
+    assert uv, "this proof needs uv"
+    env = _released_env(tmp_path)
+
+    def run(*args: str) -> str:
+        done = subprocess.run(
+            args, capture_output=True, text=True, timeout=600, env=env, cwd=tmp_path
+        )
+        assert done.returncode == 0, (args, done.stdout[-2000:], done.stderr[-2000:])
+        return done.stdout
+
+    venv = tmp_path / "venv"
+    run(uv, "venv", "--python", sys.executable, str(venv))
+    python = str(venv / "bin" / "python")
+    run(uv, "pip", "install", "--python", python, f"novafabric=={release}")
+    version = run(python, "-I", "-c", "import importlib.metadata as m; print(m.version('novafabric'))")
+    assert version.strip() == release
+
+    capsule = gc.materialise(gc.fixture_dirs()[0], tmp_path / "golden") / "corrected"
+    keys = run(
+        python, "-I", "-c",
+        "import sys; from pathlib import Path; "
+        "from novafabric.evidence.signing import generate_keypair; "
+        "print(*generate_keypair(Path(sys.argv[1])), sep=chr(10))",
+        str(tmp_path / "keys"),
+    ).split()
+    private, public = Path(keys[0]), Path(keys[1])
+    (tmp_path / "harness.js").write_text(HARNESS)
+    for name, options in (("plain", ()), ("custody", ("--with-custody", "--custodian", "compat"))):
+        bundle = tmp_path / f"{name}.zip"
+        run(
+            str(venv / "bin" / "nova"), "export-evidence", str(capsule),
+            "--output", str(bundle), "--key", str(private), "--no-timestamp", *options,
+        )
+        with zipfile.ZipFile(bundle) as zf:
+            outcome = verify_bundle_archive(zf, trusted_public_pems=[public.read_bytes()])
+        assert outcome.ok, (release, name, outcome.problems())
+        result = _same({"root": tmp_path}, bundle, public)
+        assert result["verdict"].startswith("passed"), (release, name, result["problems"])
+

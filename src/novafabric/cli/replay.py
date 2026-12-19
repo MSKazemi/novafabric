@@ -600,6 +600,13 @@ def replay_cmd(
         _print_fidelity(result.fidelity)
         _print_native_gaps(result.replay_contract)
 
+    if result.intervention is not None and result.intervention.get("output_capsule_removed"):
+        console.print(
+            "  [yellow]⚠ no output capsule: "
+            f"{escape(str(result.intervention['output_capsule_removed']))}[/yellow]",
+            highlight=False,
+        )
+
     if result.intervention is not None and not result.intervention.get(
         "substitution_delivered_to_workload", True
     ):

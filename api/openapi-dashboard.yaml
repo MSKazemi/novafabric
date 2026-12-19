@@ -222,6 +222,67 @@ components:
       - added_at
       title: CartItemIn
       type: object
+    CollectorStatusResponse:
+      description: '``GET /api/infra/collector``: documents the body; it does not filter it.
+
+
+        Every value is what an external writer put in the health file, or ``None``.'
+      properties:
+        age_seconds:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Age Seconds
+        collector_version:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Collector Version
+        detected:
+          title: Detected
+          type: boolean
+        events_per_sec:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Events Per Sec
+        events_processed_total:
+          anyOf:
+          - type: number
+          - type: 'null'
+          deprecated: true
+          description: removed in a future minor release; it never returned real data because the collector
+            exports no such metric
+          title: Events Processed Total
+        last_heartbeat:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Last Heartbeat
+        signing_p99_ms:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Signing P99 Ms
+        source:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source
+        spool_lag:
+          anyOf:
+          - type: number
+          - type: 'null'
+          title: Spool Lag
+        stale:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Stale
+      required:
+      - detected
+      title: CollectorStatusResponse
+      type: object
     DashboardDetailResponse:
       properties:
         cli_equivalent:
@@ -1612,7 +1673,7 @@ info:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
   version: 0.117.0
-  x-nova-api-contract: '1.3'
+  x-nova-api-contract: '1.5'
   x-nova-capabilities:
     alerts: GET /api/alerts/recent
     analytics: GET /api/analytics/summary
@@ -2262,7 +2323,12 @@ paths:
       x-nova-contract: pending
   /api/aibom/status:
     get:
-      description: Show CRA SBOM compliance status — nova aibom status.
+      description: 'Show CRA SBOM compliance status — nova aibom status.
+
+
+        ``capsules_sealed_without_aibom`` counts sealed capsules with no
+
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.'
       parameters:
       - in: query
         name: token
@@ -6502,7 +6568,18 @@ paths:
       x-nova-contract: pending
   /api/infra/collector:
     get:
-      description: 'Return collector health. Returns {detected: false} if not running.
+      description: 'Return collector health. Returns {detected: false} if no health file is found.
+
+
+        Nothing in NovaFabric writes the health file and the collector binary
+
+        exports no metrics endpoint, so this reports only what an external writer
+
+        put in the file (``spool_lag``, ``signing_p99_ms``, ``events_per_sec``,
+
+        ``last_heartbeat``, ``version``). ``events_processed_total`` is deprecated
+
+        and always ``null``.
 
 
         ``stale: true`` means the only source is a health file that has not been
@@ -6532,9 +6609,7 @@ paths:
           content:
             application/json:
               schema:
-                additionalProperties: true
-                title: Response Collector Status Endpoint Api Infra Collector Get
-                type: object
+                $ref: '#/components/schemas/CollectorStatusResponse'
           description: Successful Response
         '422':
           content:
@@ -10788,7 +10863,10 @@ paths:
       x-nova-contract: pending
   /api/runs/{run_id}/scores:
     post:
-      description: 'Append one externally-computed score to the run''s ``scores.jsonl``.
+      description: 'Append one externally-computed score to the run.
+
+
+        It goes to ``scores.jsonl``, or to the score store when the capsule is sealed.
 
 
         The ADR-0119 ingest surface over the shared validation core

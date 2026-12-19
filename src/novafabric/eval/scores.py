@@ -210,6 +210,11 @@ def read_scores(path: str | Path, *, capsule_member: bool = False) -> list[Score
         return []
     else:
         text = p.read_text(encoding="utf-8", errors="surrogateescape")
+    return parse_scores(text, p)
+
+
+def parse_scores(text: str, p: Path) -> list[Score]:
+    """The records of score log *text*, read from *p* (named in errors)."""
     scores: list[Score] = []
     # Only "\n" ends a record: str.splitlines would also split inside a JSON
     # string at U+2028 / U+0085, which the JSON encoder writes unescaped.
@@ -306,6 +311,9 @@ def _refuse_sealed(score_log: Path) -> None:
             f"capsule {capsule_dir} is sealed and the seal covers {score_log.name}; "
             "writing it would break the seal. Nothing was written."
         )
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(score_log)
 
 
 def append_score(path: str | Path, score: Score) -> None:

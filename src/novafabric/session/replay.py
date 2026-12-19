@@ -512,6 +512,9 @@ def plan_session_replay(
 
 def write_session_replay_result(result: SessionReplayResult, output_dir: Path) -> Path:
     """Persist one ``SessionReplayResult`` as JSON; returns the file path."""
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / SESSION_REPLAY_RESULT_FILENAME
     path.write_text(json.dumps(result.to_json_dict(), indent=2) + "\n", encoding="utf-8")

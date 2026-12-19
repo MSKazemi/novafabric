@@ -801,6 +801,10 @@ def report_counters(result: dict[str, Any]) -> dict[str, Any]:
         "network_connections_live_children": contract.get("network_connections_live_children"),
         "divergences": [d.get("kind") for d in contract.get("divergences") or []],
         "fidelity_verdict": (result.get("fidelity") or {}).get("verdict"),
+        # ADR-0347: cross-checked against the capture oracles, never scored by.
+        "recorded_call_substitution_exercised": (result.get("fidelity") or {}).get(
+            "recorded_call_substitution_exercised"
+        ),
         "fidelity_failing": [
             c.get("name")
             for c in (result.get("fidelity") or {}).get("checks") or []

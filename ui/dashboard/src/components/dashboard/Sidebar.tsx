@@ -6,7 +6,7 @@ import Icon from '../ui/primitives/Icon';
 
 export type Tab = 'home' | 'analytics' | 'runs' | 'registry' | 'lineage' | 'diff' | 'capture' | 'audit' | 'evidence' | 'holds' | 'policy' | 'seal' | 'infra' | 'commands' | 'admin' | 'compliance' | 'governance' | 'kg' | 'cost' | 'schema' | 'reports' | 'eval' | 'risk' | 'storage' | 'incidents' | 'spine' | 'ops' | 'alerts' | 'export' | 'dashboards';
 
-interface NavItem {
+export interface NavItem {
   id: Tab;
   label: string;
   badge?: string;
@@ -14,7 +14,7 @@ interface NavItem {
   shortcut: string;
 }
 
-interface NavGroup {
+export interface NavGroup {
   label: string;
   items: NavItem[];
 }

@@ -207,6 +207,7 @@ other parameter is optional and maps onto a `nova capture` flag.
 | `experiment`, `variant`, `variant_label`, `variant_source`, `variant_assigned_at` | `str \| None` | `None` | `--experiment`, `--variant`, `--variant-label`, `--variant-source`, `--variant-assigned-at` |
 | `session_id` | `str \| None` | `None` | `--session-id` |
 | `session_sequence` | `int \| None` | `None` | `--session-sequence` |
+| `before_seal` | `Callable[[Path], None] \| None` | `None`; called with the capsule directory so a file it adds is scanned and covered by the seal | — |
 
 Pre-flight checks raise **before anything is written to disk**:
 `AssetStatusCheckError` (`novafabric.capture.orchestrator`) when `asset_ref` is set
@@ -256,6 +257,26 @@ only `runner_status == "failed_setup"` identifies the latter. `None` means the
 runner did not say, not "completed".
 
 ---
+
+### Exporters and sealed capsules (works today)
+
+An exporter that writes a file you name (compliance, diff, trend, viewer, evidence bundle,
+session and support bundle exporters) raises `SealedCapsuleError`
+(`novafabric.capsule._manifest_write`) when a capsule's seal covers that file, and writes
+nothing. Any other path inside a sealed capsule is written, with one logged warning: the seal
+does not cover it, so `nova verify --strict` fails on the capsule.
+
+A writer that names its own files in a directory you give (BagIt, Annex IV and science crate
+exporters, the experiment, view, promotion, local export and key stores) raises the same error
+for any directory inside a sealed capsule.
+
+The writers that add to a capsule after it is sealed (scores, comments, dataset facets, lineage,
+asset consumption, energy receipts, C2PA export) still refuse a covered file, and log one warning
+when what they add is not covered by the seal.
+
+The event log sink and the OpenLineage file emit of a capture run on their own, so they never
+raise for a sealed file: they log one warning and write nothing. A call that names the target,
+such as `emit_to`, raises like any exporter.
 
 ## Extended event recording (experimental)
 
@@ -1150,6 +1171,7 @@ seal = NovaSeal(
 
 # Sign a capsule manifest (dict)
 bundle = seal.seal(capsule_manifest)
+# Call seal.close() when done, or use `with NovaSeal(...) as seal:` (see below)
 # bundle.dsse_envelope  → bytes  (DSSE JSON)
 # bundle.tsr            → bytes  (RFC 3161 DER; b"" if TSA skipped/unavailable)
 # bundle.log_entry      → dict   (leaf_index, leaf_hash, root_hash, tree_size,
@@ -1163,6 +1185,11 @@ A leading `~` in `key_path`, `cert_path` and a file `db_path` is expanded to the
 (`MerkleLog` and `open_merkle_log` expand it too). A Postgres DSN `db_path` is used exactly as
 given. Up to v0.106.0 `NovaSeal(...)` and `MerkleLog(...)` did not expand `~`, so the example above
 created a literal `./~` directory in the working directory.
+
+`close()` closes the Merkle log, and `NovaSeal` is also a context manager that calls it. A SQLite
+log that is only dropped stays open until Python's cycle collector runs, and its `-wal` file
+stays beside it until then. Do not use a `NovaSeal` after closing it: `seal()` and `verify()` raise
+`SealError`.
 
 `seal()` accepts an optional `intent` (a `SigningIntent`, default
 `SigningIntent.AUTHORED`) recorded in the DSSE envelope to support FDA 21 CFR

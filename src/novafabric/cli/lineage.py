@@ -12,7 +12,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.tree import Tree
 
-from novafabric.cli._sealed_output import refuse_sealed_output
+from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.lineage._importer import (
     ImportResult,
     import_capsule_dir,
@@ -447,7 +447,7 @@ def export_prov_cmd(
 
     out_path = Path(output) if output else capsule_dir / default_name
     if not output:  # a named --output is checked for every command
-        refuse_sealed_output(out_path)
+        refuse_default_in_sealed_capsule(capsule_dir, default_name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(rendered, encoding="utf-8")
     label = "PROV-N" if fmt_norm == "prov-n" else "PROV-JSON"

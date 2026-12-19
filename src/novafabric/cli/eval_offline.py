@@ -21,10 +21,10 @@ seals) a ``code`` ``Score``:
     nova eval offline --capsule <dir> --check contract --schema schema.json [--field output]
     nova eval offline --capsule <dir> --check metamorphic --spec check-spec.yaml [--emit-score]
 
-``--emit-score`` appends the Score to ``<capsule>/scores.jsonl`` so it is covered by the
-capsule Merkle root; a log the seal already covers is refused. The ``metamorphic`` check
-is driven by a declarative check-spec
-(``schemas/features/metamorphic-check-v0.schema.json``) passed via ``--spec``.
+``--emit-score`` records the Score in ``<capsule>/scores.jsonl``; a sealed capsule is not
+changed and the Score goes to the score store. The ``metamorphic`` check is driven by a
+declarative check-spec (``schemas/features/metamorphic-check-v0.schema.json``) passed via
+``--spec``.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _bounded_yaml
-from novafabric.capsule._manifest_write import seal_protects
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
     CapsuleRecordError,
@@ -51,7 +50,11 @@ from novafabric.eval.offline import (
     run_coverage,
     run_metamorphic_spec,
 )
-from novafabric.eval.scores import SCORES_FILENAME, append_score
+from novafabric.eval.score_store import (
+    ScoreStoreError,
+    append_capsule_score,
+    score_target,
+)
 
 console = Console()
 err_console = Console(stderr=True)
@@ -110,18 +113,18 @@ def offline_cmd(
         str, typer.Option(help="JSONL file within the capsule (contract).")
     ] = "tool-calls.jsonl",
     emit_score: Annotated[
-        bool, typer.Option("--emit-score", help="Append the Score to <capsule>/scores.jsonl.")
+        bool, typer.Option("--emit-score", help="Record the Score (sealed capsule: score store).")
     ] = False,
     as_json: Annotated[bool, typer.Option("--json", help="Emit the Score as JSON.")] = False,
 ) -> None:
     """Run a zero-token structural check over a stored capsule (NF-009)."""
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
-    if emit_score and seal_protects(capsule, SCORES_FILENAME):
-        raise typer.BadParameter(
-            f"{capsule} is sealed and the seal covers {SCORES_FILENAME}; "
-            "--emit-score would break the seal"
-        )
+    if emit_score:
+        try:
+            score_target(capsule)  # refuse before the check runs
+        except ScoreStoreError as exc:
+            raise typer.BadParameter(str(exc)) from exc
 
     try:
         if check is OfflineCheck.coverage:
@@ -155,6 +158,5 @@ def offline_cmd(
         console.print(f"{escape(score.name)} = {score.value}  (source={source}, zero-token)")
 
     if emit_score:
-        append_score(capsule / SCORES_FILENAME, score)
-        recorded = escape(str(capsule / SCORES_FILENAME))
+        recorded = escape(append_capsule_score(capsule, score))
         err_console.print(f"[green]Recorded[/green] {score.score_id} → {recorded}")

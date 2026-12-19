@@ -22,6 +22,7 @@ from rich.markup import escape
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import (
     StrictCoverageError,
@@ -305,7 +306,9 @@ def evidence_attest_replay_cmd(
     ``semantic-match`` or ``mismatch`` only when a ``mocked`` replay compared the replay with
     the recording, and ``not-compared`` otherwise (the forensic, exact and semantic checks
     execute nothing). Exit 2 on ``mismatch``. ``--certify`` and ``--anchor`` (ADR-0094,
-    experimental) add output; they do not change the verdict or the exit code.
+    experimental) add output; they do not change the verdict or the exit code. On a
+    sealed capsule the files ``--anchor`` writes are not covered by the seal; one
+    warning on stderr says so.
 
     ``--mode exact`` re-executes nothing: it attests whether the recorded run
     meets the exact-replay preconditions, and refuses (exit 1, nothing signed)
@@ -354,6 +357,12 @@ def evidence_attest_replay_cmd(
         f"(mode={safe(attestation.replay_mode)}, match={safe(attestation.match)})"
     )
     checkpoint = _anchor_attestation(capsule_dir, path, signer) if anchor else None
+    if anchor and sealed_capsule_containing(capsule_dir) is not None:
+        typer.echo(
+            "warning: attestations.jsonl and .ledger/ are not covered by the seal; "
+            "nova verify --strict will report them",
+            err=True,
+        )
     if certify:
         _certify_attestation(
             capsule_dir, attestation, signer, path, checkpoint, replay_capsule=replay_capsule

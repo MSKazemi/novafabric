@@ -72,12 +72,12 @@ from novafabric.eval.score_config_pin import (
     ScoreConfigComparability,
     score_config_comparability,
 )
+from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
     ScoreValueType,
     effective_scores,
-    read_scores,
 )
 
 EXPERIMENT_COMPARISON_SCHEMA_VERSION: Literal["0.1.0"] = "0.1.0"
@@ -236,7 +236,7 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
     scores_path = Path(run.capsule_ref) / SCORES_FILENAME
     # A capsule's own score log: never through a link, never a FIFO.
     try:
-        scores = read_scores(scores_path, capsule_member=True)
+        scores = capsule_scores(Path(run.capsule_ref))
     except (ValueError, OSError) as exc:
         raise ScoreEvidenceMissingError(
             f"item {run.item_id!r}: its score log {scores_path} cannot be read: {exc}"
@@ -249,8 +249,9 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
     if missing:
         raise ScoreEvidenceMissingError(
             f"item {run.item_id!r}: the experiment records score(s) {', '.join(missing)}, "
-            f"but {scores_path} does not hold them (the capsule was moved or deleted, or "
-            "its score log replaced); the comparison cannot be judged without them"
+            f"but {scores_path}, with the score store, does not hold them (the capsule was "
+            "moved or deleted, its score log replaced, or NOVAFABRIC_HOME is not the one "
+            "the run used); the comparison cannot be judged without them"
         )
     wanted = _with_corrections(set(run.score_ids), scores)
     for score in effective_scores(scores):

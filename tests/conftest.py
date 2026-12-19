@@ -14,6 +14,23 @@ import _live_audit_guard
 import _logger_registry  # noqa: F401 -- patches pytest's log capture on import
 import pytest
 from _data_roots import changed_state_files, real_state_dirs, state_files, stray_data_roots
+from _directory_fixtures import (  # noqa: F401 -- fixtures
+    _clean_events_env,
+    _fresh_deprecation_registry,
+    _self_signed_promote_fixtures,
+    admin_cert_path,
+    admin_key_path,
+    approver_cert_path,
+    approver_key_path,
+    approver_subject,
+    local_bundle_store,
+    local_policy_store,
+    no_sleep,
+    proposer_cert_path,
+    proposer_key_path,
+    proposer_subject,
+    webhook_server,
+)
 from _setup_traceback import pytest_runtest_makereport  # noqa: F401 -- a hook
 from _shard import ShardPlugin, ShardSpec, ShardSpecError
 
@@ -246,6 +263,34 @@ def _docker_run_follows_a_faked_subprocess_run(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(_docker, "_run_bounded", route)
 
 
+_EVIDENCE_TESTS = Path(__file__).parent / "evidence"
+
+
+@pytest.fixture(autouse=True)
+def _capsule_seals_verify(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence tests treat both capsules of a measured pair as sealed and verifying.
+
+    Sealing a fixture capsule is the same for every test that needs a pair, so it is
+    stubbed here; a test about the seal opts out with ``@pytest.mark.real_seal`` and
+    seals its capsules with ``_seal_capsule.seal_in_place``.
+
+    Here, not in ``tests/evidence/conftest.py``: pytest binds a conftest's fixtures to
+    the first node it builds for that directory. Naming a file of ``tests/`` between two
+    evidence files builds a second node, whose tests would get none of them.
+    The ``real_seal`` marker is registered there.
+    """
+    if not request.path.is_relative_to(_EVIDENCE_TESTS):
+        return
+    if request.node.get_closest_marker("real_seal"):
+        return
+    from novafabric.replay._capsule_seal import CapsuleSeal
+
+    monkeypatch.setattr(
+        "novafabric.evidence.measured_outcome.read_capsule_seal",
+        lambda _capsule_dir: CapsuleSeal("verified"),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Hermetic ``NOVAFABRIC_*`` environment for every test (suite-health 2026-07-15).
@@ -277,6 +322,19 @@ def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     from novafabric.registry.store import reset_schema_memo
 
     reset_schema_memo()
+
+
+@pytest.fixture(autouse=True)
+def _service_data_dir_warns_afresh() -> Iterator[None]:
+    """The once-per-process warning latch of the seal bundle store directory starts and ends
+    every test unset, so test order (and the order xdist gives a worker) never hides or fakes
+    the "logged once" result. ``novafabric.promote.service_data_dir._warned`` is module state.
+    """
+    from novafabric.promote import service_data_dir
+
+    service_data_dir._warned = False
+    yield
+    service_data_dir._warned = False
 
 
 _REAL_STATE_DIRS = real_state_dirs()

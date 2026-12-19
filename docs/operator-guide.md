@@ -1188,7 +1188,7 @@ request.
 | `NOVAFABRIC_SERVER_SELF_TRACING_ENDPOINT` | — | OTLP destination for those spans |
 | `NOVAFABRIC_SERVER_METRICS_EXEMPT` | `false` | Exempt `/metrics` from auth |
 | `NOVA_BUILD_SHA` | — | Build SHA reported in observability output, `nova --version` and `/api/version` (as a stamp, `build_sha_source: "stamp"`). Overrides the commit stamped into a release build; leave it unset to report the stamp |
-| `NOVA_COLLECTOR_METRICS_URL` | `http://localhost:9464/metrics` | Where the dashboard scrapes collector metrics |
+| `NOVA_COLLECTOR_METRICS_URL` | — | **Deprecated, ignored.** It fed a metrics fallback for the dashboard's collector card that read two metric names the collector never exports, so it never returned data; the collector exports no metrics endpoint. Setting it logs one warning per process. Removed in a future minor release |
 
 ### Cluster collector receiver (`collector_app`)
 
@@ -1233,6 +1233,7 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVA_SERVE_MAX_DIFF_MANIFEST_BYTES` | none (local), `4000000` (shared) | Largest `capsule.yaml` or `env.lock` read by `GET /api/diff` and `GET /api/runs/{id}` (also `--max-diff-manifest-bytes`) |
 | `NOVA_SERVE_MAX_DIFF_CONCURRENCY` | none (local), `2` (shared) | Most `GET /api/diff` requests `nova serve` answers at once (also `--max-diff-concurrency`); a further one is a 503 with `Retry-After`. [Local or shared](api-reference.md#long-runs-paging-and-the-comparison-limits) |
 | `NOVA_SERVE_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova serve` request-body cap: a larger body is a 413. The OTLP routes (`/api/otlp/v1/traces`, `/api/otlp/v1/logs`) keep their own 16 MiB cap |
+| `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` | `67108864` (64 MiB) on a shared server, off on a loopback-only one | Request-body bytes `nova serve` holds at once, all routes together; a request beyond it is a 503 with `Retry-After`. `0` switches it off. [Bodies in hand](#request-bodies-in-hand-nova-serve) (**experimental**) |
 
 ### Request body limits (`nova server`)
 
@@ -1348,6 +1349,69 @@ has arrived in full. Clients behind one NAT address share a `limit_conn` count. 
 or a load balancer in front, limit by the real client address, not the last hop.
 
 Not bounded by these settings: responses that are built and not yet sent.
+
+### Request bodies in hand (`nova serve`)
+
+*Status: experimental.*
+
+`NOVA_SERVE_MAX_BODY_BYTES` bounds one request body (16 MiB by default). Memory under load is about
+the number of bodies in flight times that cap, so `nova serve` also bounds the bodies it holds
+together:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` | `67108864` (64 MiB, four bodies of the default cap) on a **shared** server; **off** on a server only this machine reaches | Request-body bytes held at once, all routes together, the OTLP routes included. `0` switches it off |
+
+- **Which server is shared** is decided as for the [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits):
+  it binds beyond loopback, has OIDC configured, or lists a host (`--allowed-host`). A setting in
+  the environment applies to both kinds. An unusable value (not a whole number of bytes) is not read as
+  "no limit": the default is used and the log says so.
+- **Upgrading.** A server only this machine reaches behaves as before. A shared server now answers
+  **503** `server is busy`, with `Retry-After: 5`, to a request that would take the bodies in hand
+  past 64 MiB; with the default per-request cap that is the fifth 16 MiB body at once. There is no
+  queue. Set `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES=0` to keep the earlier behaviour.
+- Bytes are counted as the server reads them and given back when the request ends. A declared
+  `Content-Length` reserves nothing; one that already does not fit is answered without reading the
+  body, and the answer carries `X-Nova-Admission: busy` (no handler saw the request, so sending it
+  again is safe). A refusal while a body is being read carries no mark. A request is never refused
+  for its own size: with nothing else in hand it is served, and the per-request cap bounds it.
+- The check of the credential comes first for a body with no declared length; one whose declared
+  length does not fit is refused before the credential is looked at, as for the per-request cap.
+- The total is per server process: with several processes, multiply by their number.
+
+**Memory under load: designed bound, not yet measured on a VM.** With the limit, the memory held for
+request bodies is bounded by the larger of the setting and the per-request cap, plus what the framework
+makes of the bytes it has read (parsed JSON takes more memory than the bytes received). That is the
+design, labelled as such until a measurement on a VM, not on a laptop, is recorded here. The script
+that makes it is `scripts/bench_serve_bodies.py`: it starts one `nova serve` process, holds N bodies
+of 16 MiB at once (each sent but for its last MiB) and reads the process's peak resident memory and how
+many requests were served or turned away. For each N in 4, 8 and 16, with and without the limit, and for each content:
+
+```bash
+python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 0          # without
+python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 67108864   # 64 MiB
+python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --content nested    # worst case
+```
+
+`--content padding` (the default) sends JSON padded with spaces, plain text. `--content nested` sends
+the worst case the script knows: one field holding 100 levels of arrays around a long run of empty
+arrays, valid JSON within the per-request cap. An empty array takes about 64 bytes in CPython against 3
+bytes of JSON, so it should parse to roughly twenty times the bytes received (an estimate from object
+sizes, not a measurement). Other content, and longer runs, are not covered by the script.
+
+#### Connections and clients (`nova serve`)
+
+**A reverse proxy stays the recommended outer limit.** The setting bounds body bytes only.
+`nova serve` does not limit connections, or requests per client, and sets no time limit on receiving
+a body or sending a response. For any server reached beyond loopback, set those limits at the proxy;
+the nginx starting point for [`nova server`](#connections-and-clients) applies unchanged (a
+`limit_conn` per client address, `client_max_body_size` at least the per-request cap,
+`client_header_timeout`, `client_body_timeout` and `send_timeout`). Keep `proxy_request_buffering on`,
+so that a body reaches `nova serve` only once it has arrived in full. With several proxies or a load
+balancer in front, limit by the real client address, not the last hop.
+
+Not bounded by this setting: responses that are built and not yet sent, and a send that makes no
+progress.
 
 ### Object store and paths
 

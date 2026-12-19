@@ -16,6 +16,10 @@ silently swallowed; ``fatal: true`` aborts the replay.
 from __future__ import annotations
 
 import copy
+import json
+import logging
+import shutil
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -24,6 +28,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from novafabric import _bounded_yaml
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
+
+logger = logging.getLogger(__name__)
 
 
 class InterventionError(Exception):
@@ -297,11 +303,12 @@ def run_checks(
     """Evaluate every check; failures are reported, never swallowed."""
     outcomes: list[CheckOutcome] = []
     for check in checks:
+        name = redact_secrets_in_text(check.name)  # spec text, written to disk
         events = model_calls if check.stream == "model-calls" else tool_calls
         if not 0 <= check.event_index < len(events):
             outcomes.append(
                 CheckOutcome(
-                    name=check.name,
+                    name=name,
                     passed=False,
                     detail=(
                         f"event_index {check.event_index} out of range for "
@@ -318,7 +325,7 @@ def run_checks(
                 check.contains in value
             )
         outcomes.append(CheckOutcome(
-            name=check.name, passed=passed,
+            name=name, passed=passed,
             detail=_detail(check, events[check.event_index], value),
         ))
     return outcomes
@@ -334,13 +341,24 @@ def write_intervention_capsule(
     model_calls: list[dict[str, Any]],
     tool_calls: list[dict[str, Any]],
     check_outcomes: list[CheckOutcome],
+    finish: Callable[[str | None], None],
 ) -> None:
     """Write the output as a minimal, diffable Run Capsule.
 
     Hard-marked: ``replay_mode: intervention`` + an ``intervention`` block so
     the output can never be mistaken for an original run.
+
+    A substitution comes from the spec and not from a scanned capsule, so the
+    capsule is finalized like every in-process capsule (secret scan, manifest
+    redaction, digests, opt-in seal); the workload was already given the value as
+    written. A capsule that could not be scanned is removed.
+
+    *finish* writes ``replay_result.yaml``, the capsule's last file. It is called
+    once, before the seal, with ``None``, or with why the capsule was removed.
+    What it raises is raised here.
     """
-    from novafabric.replay._replay_capsule import write_capsule_streams
+    from novafabric.capture.capsule import CapsuleWriter
+    from novafabric.capture.finalize import finalize_in_process_capsule
 
     manifest: dict[str, Any] = {
         "run_id": replay_id,
@@ -352,5 +370,36 @@ def write_intervention_capsule(
             "matched_event_index": matched_index,
             "checks": [o.model_dump() for o in check_outcomes],
         },
+        "redaction_proof_ref": "redaction-proof.json",
     }
-    write_capsule_streams(result_dir, manifest, model_calls, tool_calls)
+    writer = CapsuleWriter(run_id=result_dir.name, base_dir=result_dir.parent)
+    writer.open()
+    for name, events in (("model-calls.jsonl", model_calls), ("tool-calls.jsonl", tool_calls)):
+        writer.write_text(name, "".join(json.dumps(e) + "\n" for e in events))
+    finished: list[bool] = []
+    failed: list[Exception] = []
+
+    def _last_file() -> None:
+        finished.append(True)
+        try:
+            finish(None)
+        except Exception as exc:  # finalization swallows it; the replay must not
+            failed.append(exc)
+            raise
+
+    finalize_in_process_capsule(
+        result_dir, manifest, run_id=replay_id, writer=writer, before_digests=_last_file
+    )
+    if failed:
+        raise failed[0]
+    if not (result_dir / "redaction-proof.json").is_file():  # never leave it unscanned
+        reason = "the secret scan of the intervention capsule did not complete"
+        logger.warning("novafabric: %s; capsule removed", reason)
+        for path in result_dir.iterdir():  # this replay's own directory
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path, ignore_errors=True)
+            elif path.name != "replay_result.yaml":
+                path.unlink(missing_ok=True)
+        finish(reason)
+    elif not finished:  # finalization stopped early; the capsule is unsealed
+        finish(None)

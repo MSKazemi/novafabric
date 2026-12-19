@@ -1,5 +1,5 @@
 /**
- * SigmaRenderer — WebGL2 Sigma.js wrapper with click-to-expand and
+ * SigmaRenderer — WebGL2 Sigma.js 4 wrapper with click-to-expand and
  * partial-graph refresh (OQ-03 resolved: partialGraph + skipIndexation).
  *
  * Readability features:
@@ -10,8 +10,8 @@
  *    Call-graph view reuse this same renderer with dagre positions.
  */
 
-import Sigma from "sigma";
-import { NodeCircleProgram } from "sigma/rendering";
+import Sigma, { DEFAULT_STYLES } from "sigma";
+import type { NodeDisplayData } from "sigma/types";
 import type { GraphologyModel } from "../graph/model.js";
 import { computeLayeredLayout } from "../graph/layoutDagre.js";
 import { computeFitRatio } from "./fit.js";
@@ -22,6 +22,7 @@ export type NodeClickHandler = (clusterId: number | null, nodeId: string) => voi
 // selected. Higher than the old default (8) so the full-graph view is legible.
 const LABEL_SIZE_THRESHOLD = 14;
 
+const DEFAULT_NODE_COLOR = "#6366f1";
 
 export class SigmaRenderer {
   private _sigma: Sigma;
@@ -34,14 +35,25 @@ export class SigmaRenderer {
 
   constructor(container: HTMLElement, model: GraphologyModel) {
     this._model = model;
+    // sigma 4: label settings live under `settings`; there are no per-type node programs
+    // (every node is a circle by default, whatever its `type` attribute says); and the
+    // default node colour is a style rule rather than the `defaultNodeColor` setting.
     this._sigma = new Sigma(model.graph, container, {
-      renderEdgeLabels: false,
-      labelRenderedSizeThreshold: LABEL_SIZE_THRESHOLD,
-      defaultNodeColor: "#6366f1",
-      nodeProgramClasses: {
-        cluster: NodeCircleProgram,
-        agent: NodeCircleProgram,
-        model: NodeCircleProgram,
+      settings: {
+        renderEdgeLabels: false,
+        labelRenderedSizeThreshold: LABEL_SIZE_THRESHOLD,
+        // sigma 4 defaults to "positions": a node `size` is then in graph units and is
+        // scaled by the pixels per unit, so a graph of one node (a degenerate bounding
+        // box) draws it as large as the canvas. Our sizes (and fit(), and the label
+        // threshold) are screen pixels, as they were in sigma 3.
+        itemSizesReference: "screen",
+      },
+      styles: {
+        nodes: {
+          ...DEFAULT_STYLES.nodes,
+          color: { attribute: "color", defaultValue: DEFAULT_NODE_COLOR },
+        },
+        edges: DEFAULT_STYLES.edges,
       },
       nodeReducer: (node, data) => this._reduceNode(node, data),
     });
@@ -68,7 +80,7 @@ export class SigmaRenderer {
     this._sigma.on("doubleClickStage", (e) => e.preventSigmaDefault());
     this._sigma.on("clickStage", () => {
       this._selectedNode = null;
-      this._sigma.getCamera().animatedReset();
+      void this._sigma.getCamera().reset();
     });
 
     // Register refresh callback so model updates trigger redraws.
@@ -82,16 +94,16 @@ export class SigmaRenderer {
   // ---- Zoom controls (wired to on-screen +/-/Fit buttons) ----
 
   zoomIn(): void {
-    this._sigma.getCamera().animatedZoom({ duration: 200 });
+    void this._sigma.getCamera().zoomIn({ duration: 200 });
   }
 
   zoomOut(): void {
-    this._sigma.getCamera().animatedUnzoom({ duration: 200 });
+    void this._sigma.getCamera().zoomOut({ duration: 200 });
   }
 
   /** Frame the whole graph, including node radii.
    *
-   * `animatedReset()` alone returns the camera to ratio 1, which frames the
+   * `reset()` alone returns the camera to ratio 1, which frames the
    * normalised [0,1] coordinate space — but NOT the nodes drawn in it. Node
    * `size` is in screen pixels, so a large cluster sitting near the edge of
    * that space is drawn half outside the viewport and looks clipped (a
@@ -103,7 +115,7 @@ export class SigmaRenderer {
     const camera = this._sigma.getCamera();
     const graph = this._model.graph;
     if (graph.order === 0) {
-      camera.animatedReset({ duration: 300 });
+      void camera.reset({ duration: 300 });
       return;
     }
 
@@ -114,7 +126,7 @@ export class SigmaRenderer {
     });
 
     const { width, height } = this._sigma.getDimensions();
-    camera.animate(
+    void camera.animate(
       { x: 0.5, y: 0.5, ratio: computeFitRatio(maxSize, width, height), angle: 0 },
       { duration: 300 },
     );
@@ -169,13 +181,11 @@ export class SigmaRenderer {
 
   // ---- internals ----
 
-  private _reduceNode(
-    node: string,
-    data: { [k: string]: unknown },
-  ): { [k: string]: unknown } {
+  private _reduceNode(node: string, data: NodeDisplayData): Partial<NodeDisplayData> {
     const isFocus = node === this._hoveredNode || node === this._selectedNode;
     if (isFocus) {
-      return { ...data, highlighted: true, forceLabel: true, zIndex: 1 };
+      // sigma 4 renamed `forceLabel` to `labelVisibility: "visible"`.
+      return { ...data, highlighted: true, labelVisibility: "visible", zIndex: 1 };
     }
     return data;
   }

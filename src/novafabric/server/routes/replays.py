@@ -37,6 +37,7 @@ from fastapi.responses import StreamingResponse
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
 from novafabric.serve.refusal_text import path_refusal
+from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
@@ -122,7 +123,7 @@ async def schedule_replay(
         raise BadRequestError("run_id is required")
     if not mode:
         raise BadRequestError("mode is required")
-    valid_modes = {"forensic", "mocked", "shadow", "dry_run"}
+    valid_modes = {"forensic", "mocked", "dry_run"}
     if not isinstance(mode, str) or mode not in valid_modes:
         raise BadRequestError(f"mode must be one of {sorted(valid_modes)}")
 
@@ -296,7 +297,11 @@ def _run_replay_job(
         from novafabric.replay._engine import ReplayEngine
         from novafabric.replay._flags import ReplayFlags
 
-        flags = ReplayFlags(mode=mode)  # type: ignore[arg-type]
+        # "dry_run" is `nova replay --dry-run`: the mocked checks, nothing run.
+        flags = (
+            ReplayFlags(mode="mocked", dry_run=True) if mode == "dry_run"
+            else ReplayFlags(mode=mode)  # type: ignore[arg-type]
+        )
         engine = ReplayEngine(
             capsule_dir=capsule_path,
             flags=flags,
@@ -316,7 +321,7 @@ def _run_replay_job(
         _push_event(replay_id, "completed", {"replay_id": replay_id, "result": report})
 
     except Exception as exc:  # noqa: BLE001  # pragma: no cover
-        err_msg = str(exc)
+        err_msg = client_error_text(exc, where="replay")
         _push_event(replay_id, "error", {"message": err_msg})
         try:
             _jobs().fail(replay_id, worker_id, err_msg)

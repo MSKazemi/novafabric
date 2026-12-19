@@ -353,6 +353,10 @@ file path nor a supported DSN is a config error (§3.4); it is never used as a f
 name. Loading the config creates nothing on disk. The SQLite file and its directory
 are created the first time something appends to the log.
 
+The log is never written inside a capsule (works today). A `merkle_db` inside a sealed capsule, or
+inside the capsule being sealed, is refused: nothing is written there, the capture stays unsealed,
+and the warning names `merkle_db`.
+
 `nova seal init` writes `merkle_db: $NOVAFABRIC_HOME/novaseal-merkle.db`.
 `nova seal init --force` keeps a `merkle_db` you set in the managed file, and
 records the rotation in the log this rule resolves.

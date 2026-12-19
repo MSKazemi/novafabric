@@ -23,23 +23,25 @@
  *                        its API contract predates the capability's name. The
  *                        control behaves exactly as it did before this module
  *                        existed: enabled, and the server answers.
- *
- * There is no `stale` state: the `/api/version` answer is read once per server
- * for the life of the page and carries no timestamp, so there is no age to
- * judge it by. Adding one needs a freshness notion in versionContract.ts first.
+ *   - `stale`          — the server gave a readable answer, but the latest
+ *                        re-read (lib/featureGate.ts re-reads when the page is
+ *                        shown again or the browser comes back online) got no
+ *                        answer: the server may have stopped, restarted or
+ *                        changed. Whatever the old answer said, the control is
+ *                        enabled and says why; the server decides the request.
  *
  * Server authorization stays authoritative: a `supported` action can still be
  * refused, and the UI reports success only from the server's own answer.
  */
 import { unavailableProps, type CapabilityState, type GatedFeature } from './featureGate';
 
-export const CAPABILITY_STATUSES = ['supported', 'unsupported', 'not-configured', 'denied', 'unknown'] as const;
+export const CAPABILITY_STATUSES = ['supported', 'unsupported', 'not-configured', 'denied', 'unknown', 'stale'] as const;
 export type CapabilityStatus = (typeof CAPABILITY_STATUSES)[number];
 
 /** What a control for one action should do and say. */
 export interface ActionAvailability {
   status: CapabilityStatus;
-  /** False only for `unsupported` and `not-configured`. */
+  /** False only for `unsupported` and `not-configured` (never for `stale`). */
   enabled: boolean;
   /** Why the action is unavailable or was refused, in words; null otherwise. */
   reason: string | null;
@@ -56,9 +58,17 @@ export function refusalStatus(e: unknown): 401 | 403 | null {
   return status === 401 || status === 403 ? status : null;
 }
 
-/** Pure: the vocabulary state for one route-capability state and the action's last refusal, if any. */
-export function capabilityStatus(gate: CapabilityState, refusal: 401 | 403 | null = null): CapabilityStatus {
+/**
+ * Pure: the vocabulary state for one route-capability state, the action's last
+ * refusal, if any, and whether the capability answer is stale.
+ */
+export function capabilityStatus(
+  gate: CapabilityState,
+  refusal: 401 | 403 | null = null,
+  stale = false,
+): CapabilityStatus {
   if (refusal !== null) return 'denied';
+  if (stale) return 'stale';
   switch (gate.state) {
     case 'available':
       return 'supported';
@@ -86,16 +96,40 @@ export function actionAvailability(
   feature: GatedFeature,
   gate: CapabilityState,
   refusal: unknown = null,
+  stale = false,
 ): ActionAvailability {
   const refused = refusalStatus(refusal);
-  const status = capabilityStatus(gate, refused);
+  const status = capabilityStatus(gate, refused, stale);
   const cli = feature.cli ?? null;
   if (status === 'denied' && refused !== null) {
     return { status, enabled: true, reason: deniedReason(refused), cli, unavailable: null };
+  }
+  if (status === 'stale') {
+    return {
+      status,
+      enabled: true,
+      reason:
+        "this server's capability list could not be re-read (it did not answer the last check), so what it serves may have changed. The server decides when you try.",
+      cli,
+      unavailable: null,
+    };
   }
   if (gate.state === 'not-enabled' || gate.state === 'not-served') {
     const unavailable = unavailableProps(feature, gate);
     return { status, enabled: false, reason: unavailable.reason, cli, unavailable };
   }
   return { status, enabled: true, reason: null, cli, unavailable: null };
+}
+
+/**
+ * Pure: the words for a failed read, so a refusal reads as a refusal and a route
+ * the server does not have reads as that, never as a bare "Not Found".
+ */
+export function readFailureText(e: unknown): string {
+  const message = e instanceof Error ? e.message : String(e);
+  const refused = refusalStatus(e);
+  if (refused !== null) return `Refused by the server (HTTP ${refused}): ${message}`;
+  const status = (e as { status?: unknown } | null)?.status;
+  if (status === 404 || status === 501) return `Not available on this server (HTTP ${status}): ${message}`;
+  return message;
 }

@@ -54,6 +54,7 @@ from uuid import UUID
 
 from novafabric._safe_path import fsync_dir, is_safe_path_segment
 from novafabric.capsule._manifest_write import UNSEALED_SEAL_PREFIX
+from novafabric.eval.score_store import keys_removed_with, remove_stored_scores
 from novafabric.server import capsule_index
 
 if TYPE_CHECKING:
@@ -509,8 +510,11 @@ def reap_tombstones(
             continue  # unfinished delete (or audit unreadable): keep the bytes
         if _run_still_referenced(run_id, conn, store, tenant_id) is not False:
             continue  # indexed, or index unreadable: keep the bytes
+        score_keys = keys_removed_with(entry, run_id)
         shutil.rmtree(entry, ignore_errors=True)
-        removed += not entry.exists()
+        if not entry.exists():
+            remove_stored_scores(score_keys)
+            removed += 1
     return removed
 
 
@@ -580,6 +584,7 @@ def execute_delete(
             details={"stage": "pending", "tombstone": str(pending[0])},
         )
     src = capsule_dir / run_id
+    score_keys = keys_removed_with(src)  # read from the seal while it is still there
     tomb_dir = capsule_dir.parent / TOMBSTONE_DIRNAME
     tomb = tomb_dir / f"{run_id}.{int(time.time())}.{secrets.token_hex(4)}"
     try:
@@ -650,6 +655,7 @@ def execute_delete(
             details={"stage": "index"},
         ) from exc
 
+    remove_stored_scores(score_keys)  # the delete stands, whatever the purge below leaves
     residue: str | None = None
     try:
         shutil.rmtree(tomb)

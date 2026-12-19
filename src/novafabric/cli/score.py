@@ -17,7 +17,8 @@
 A one-shot, offline append for CI jobs and human tools: validates an
 externally-computed score against the target capsule (subject anchoring,
 ADR-0117 score config, idempotency, append-only ``supersedes`` corrections)
-and appends it to the capsule's ``scores.jsonl``. JSON in / JSON out; on any
+and appends it to the capsule's ``scores.jsonl``, or to the score store when the capsule is
+sealed. JSON in / JSON out; on any
 rejection **nothing is written** and the exit code is non-zero. No server, no
 internet, no model call.
 """
@@ -48,8 +49,8 @@ from novafabric.eval.scores import ScoreSource, ScoreValueType
 
 score_app = typer.Typer(
     help=(
-        "Submit externally-computed evaluation scores into a capsule's "
-        "append-only scores.jsonl (experimental, ADR-0119)."
+        "Submit externally-computed evaluation scores for a capsule, append-only "
+        "(experimental, ADR-0119)."
     ),
     no_args_is_help=True,
 )

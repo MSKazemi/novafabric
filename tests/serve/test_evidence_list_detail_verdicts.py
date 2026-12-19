@@ -129,6 +129,19 @@ def test_detail_reports_the_signed_run_and_the_verdict(env: dict[str, Any]) -> N
     assert relabel["manifest"]["run_id"] == VICTIM  # shown as data, never as the run
 
 
+def _first_data_byte(bundle: Path, member: str) -> int:
+    """Offset of the first compressed byte of the member whose name ends in *member*.
+
+    Not an arbitrary offset: ZIP also holds header fields that readers ignore (times,
+    attributes, the local copy of the sizes), and changing one of those changes no
+    content, so the bundle rightly or wrongly still verifies.
+    """
+    with zipfile.ZipFile(bundle) as zf:
+        (header,) = [i.header_offset for i in zf.infolist() if i.filename.endswith(member)]
+    fixed = bundle.read_bytes()[header + 26 : header + 30]
+    return header + 30 + int.from_bytes(fixed[:2], "little") + int.from_bytes(fixed[2:], "little")
+
+
 def test_a_bundle_edited_in_place_with_its_mtime_restored_is_reverified(
     env: dict[str, Any],
 ) -> None:
@@ -136,9 +149,9 @@ def test_a_bundle_edited_in_place_with_its_mtime_restored_is_reverified(
     assert _listed(client)["genuine"]["verified"] is True
     path = env["evidence"] / "genuine.zip"
     st = path.stat()
-    # Same inode, same size, same mtime: only ctime tells the cache it changed.
+    # Same inode, same size, same mtime: the cache is keyed by content, not by file times.
     data = bytearray(path.read_bytes())
-    data[len(data) // 3] ^= 0xFF
+    data[_first_data_byte(path, "/outputs/stdout.txt")] ^= 0xFF
     with open(path, "r+b") as handle:
         handle.write(bytes(data))
     os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))

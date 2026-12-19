@@ -1987,7 +1987,7 @@ export const api = {
       spool_lag?: number | null;
       signing_p99_ms?: number | null;
       events_per_sec?: number | null;
-      /** Events since the collector started (from its metrics endpoint). */
+      /** @deprecated Always null; the collector exports no such metric. Removed in a future minor release. */
       events_processed_total?: number | null;
       last_heartbeat?: string | null;
       collector_version?: string;
@@ -2276,7 +2276,7 @@ export const api = {
       '/api/admin/new-run-id'
     ),
   getRunChildren: (runId: string) =>
-    request<{ run_id: string; status: string | null; exit_code: number | null; child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null }> }>(
+    request<{ run_id: string; status: string | null; exit_code: number | null; child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null }>; skipped_lines?: number }>(
       `/api/runs/${encodeURIComponent(runId)}/children`
     ),
   validateDistributed: (runId: string) =>
@@ -2556,7 +2556,9 @@ export const api = {
     request<{
       ok: boolean; regulation: string; cra_deadline: string; spec_version: string;
       capsule_directory: string; total_capsules: number; capsules_with_aibom: number;
-      capsules_missing_aibom: number; coverage_status: 'no_capsules' | 'partial' | 'complete'; note: string;
+      capsules_missing_aibom: number; capsules_invalid_aibom: number;
+      capsules_sealed_without_aibom: number;
+      coverage_status: 'no_capsules' | 'partial' | 'complete'; note: string;
     }>('/api/aibom/status'),
 
   // ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
@@ -2653,7 +2655,7 @@ export const api = {
   runSpoolLineage: (run_id: string, edge_types?: string) =>
     request<{
       ok: boolean; run_id: string; edge_types_filter: string[] | null;
-      edges: Array<Record<string, unknown>>; count: number;
+      edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number;
     }>(`/api/runs/${encodeURIComponent(run_id)}/run-lineage`, edge_types ? { edge_types } : {}),
 
   // nova lineage-store profile

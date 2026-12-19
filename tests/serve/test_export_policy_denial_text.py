@@ -163,3 +163,18 @@ def test_each_engine_reason_has_its_rule(
 
     monkeypatch.setattr(_opa_engine, "run_opa", _slow)
     assert rule(opa.evaluate(_input()).reason) == "policy.timeout"
+
+
+def test_a_single_run_export_refusal_is_a_403_with_the_same_fixed_text(
+    client: tuple[TestClient, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "novafabric.evidence.bundle.get_policy_engine",
+        lambda: FailClosedEngine("capsule holds /srv/nova/runs/key.pem"),
+    )
+
+    r = client[0].post(f"/api/evidence/{client[1]}", headers=HEADERS, json={"confirmed": True})
+
+    assert r.status_code == 403, r.text
+    assert "policy denied export [policy.denied]" in r.json()["detail"]
+    assert "/srv/" not in r.text and str(tmp_path) not in r.text

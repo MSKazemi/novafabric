@@ -768,6 +768,24 @@ def _one_state(method: _Read) -> _Read:
     return cast("_Read", read)
 
 
+def _refuse_inside_capsule(db_path: Path) -> None:
+    """A log is never written inside a capsule: it would change the evidence.
+
+    Raises:
+        MerkleLocationError: *db_path* lies in a capsule, sealed or not.
+    """
+    from novafabric.capsule._manifest_write import capsule_containing  # noqa: PLC0415
+    from novafabric.trust.novaseal.log_location import MerkleLocationError  # noqa: PLC0415
+
+    capsule = capsule_containing(db_path)
+    if capsule is not None:
+        raise MerkleLocationError(
+            f"merkle_db {db_path} is inside the capsule {capsule}; writing the log there "
+            "would change the capsule, and break its seal. Nothing was written. Set "
+            "merkle_db to a path outside every capsule."
+        )
+
+
 class MerkleLog:
     """Append-only Merkle log backed by SQLite.
 
@@ -794,6 +812,7 @@ class MerkleLog:
         if read_only:
             self._open_read_only(db_path, root_version)
             return
+        _refuse_inside_capsule(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
         # Two captures may open a new log at the same moment. An unconditional
@@ -1733,6 +1752,8 @@ def open_merkle_log(uri: Union[str, Path]) -> "MerkleLog | PostgresMerkleLog":
       ``PostgresMerkleLog`` (connects lazily)
     - any other ``scheme:/…`` string → ``MerkleLocationError`` (a ``ValueError``):
       it is never opened, or created, as a file (audit H2)
+    - a path inside a capsule → ``MerkleLocationError`` (from ``MerkleLog`` itself):
+      writing the log there would change the evidence
 
     Install Postgres support: ``pip install novafabric[seal-postgres]``
     """

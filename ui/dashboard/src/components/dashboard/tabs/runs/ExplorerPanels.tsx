@@ -25,6 +25,7 @@ import type { RunAction } from './types';
 import TrustChecks from '../../trust/TrustChecks';
 import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
+import SkippedLineageNote from './SkippedLineageNote';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -67,6 +68,9 @@ export function CapsuleSummary({
   // Disabled, with the reason and the CLI equivalent, only when /api/version
   // says the evidence routes are not mounted (#283); the server still decides.
   const exportGate = useActionAvailability(FEATURE_CAPABILITY.runEvidenceExport);
+  // Both replays ride on the "runs" route capability: one gate, one note.
+  const replayGate = useActionAvailability(FEATURE_CAPABILITY.runReplay);
+  const replayOff = replayGate.enabled ? undefined : `Not available on this server: ${replayGate.reason}`;
 
   return (
     <section
@@ -93,8 +97,22 @@ export function CapsuleSummary({
         </code>
       )}
       <div className="flex items-center gap-1.5 flex-wrap" role="group" aria-label="Run actions">
-        <Button size="sm" variant="secondary" onClick={() => onAction(run, 'dry-run')}>Replay dry-run</Button>
-        <Button size="sm" variant="secondary" onClick={() => onAction(run, 'replay')}>Forensic replay</Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => onAction(run, 'dry-run')}
+          disabled={!replayGate.enabled}
+          title={replayOff}
+          aria-describedby={replayOff ? 'run-replay-unavailable' : undefined}
+        >Replay dry-run</Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          onClick={() => onAction(run, 'replay')}
+          disabled={!replayGate.enabled}
+          title={replayOff}
+          aria-describedby={replayOff ? 'run-replay-unavailable' : undefined}
+        >Forensic replay</Button>
         <Button
           size="sm"
           variant="secondary"
@@ -105,6 +123,7 @@ export function CapsuleSummary({
         >Export evidence</Button>
         {link && <CopyButton text={link} label="Copy link" />}
       </div>
+      <ActionGateNote id="run-replay-unavailable" availability={replayGate} />
       <ActionGateNote id="run-export-unavailable" availability={exportGate} />
     </section>
   );
@@ -332,9 +351,9 @@ export function LineageNeighbours({
   runId: string;
   onOpen: (runId: string) => void;
   onCompareTo?: (ids: string[]) => void;
-  load?: (runId: string) => Promise<{ edges: Array<Record<string, unknown>>; count: number }>;
+  load?: (runId: string) => Promise<{ edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number }>;
 }) {
-  const [state, setState] = useState<{ loading: boolean; edges: Edge[] | null; error: string | null }>({
+  const [state, setState] = useState<{ loading: boolean; edges: Edge[] | null; error: string | null; skipped?: number }>({
     loading: true, edges: null, error: null,
   });
   const [tick, setTick] = useState(0);
@@ -343,7 +362,7 @@ export function LineageNeighbours({
     let cancelled = false;
     setState({ loading: true, edges: null, error: null });
     load(runId)
-      .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null }); })
+      .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null, skipped: r.skipped_lines }); })
       .catch(e => { if (!cancelled) setState({ loading: false, edges: null, error: (e as Error).message }); });
     return () => { cancelled = true; };
   }, [runId, load, tick]);
@@ -358,10 +377,11 @@ export function LineageNeighbours({
       </header>
       {state.loading && <Loading />}
       {state.error && <ErrorBox message={state.error} onRetry={() => setTick(t => t + 1)} />}
+      <SkippedLineageNote count={state.skipped} />
       {state.edges && state.edges.length === 0 && (
         <EmptyState
           variant="inline"
-          message="No lineage edges recorded for this run."
+          message={state.skipped ? 'No lineage edges to show for this run.' : 'No lineage edges recorded for this run.'}
           hint="Edges are written by distributed (parent/worker) capsules and spool lineage."
         />
       )}

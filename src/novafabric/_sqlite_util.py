@@ -40,6 +40,34 @@ WAL_BACKOFF_S = 0.02
 WAL_BACKOFF_MAX_S = 0.25
 
 
+def refuse_database_in_sealed_capsule(db_path: str | Path) -> None:
+    """Refuse to open for writing a database that lies inside a sealed capsule.
+
+    Call it before anything is created, the parent directory included. Paths come from
+    ``NOVAFABRIC_*`` variables, options and library arguments alike; ``:memory:`` and
+    ``file:`` URIs name no file of ours.
+
+    Raises:
+        SealedCapsuleError: the database would add to a sealed capsule, or write into
+            a file its seal covers.
+    """
+    text = str(db_path)
+    if not text or text.startswith((":memory:", "file:")):
+        return
+    from novafabric.capsule._manifest_write import (  # noqa: PLC0415 -- import cycle
+        SealedCapsuleError,
+        sealed_capsule_containing,
+    )
+
+    capsule = sealed_capsule_containing(Path(text))
+    if capsule is not None:
+        raise SealedCapsuleError(
+            f"the database {text} is inside the sealed capsule {capsule}; writing it "
+            "would break the seal. Nothing was written. Use a path outside every "
+            "capsule (check the option or environment variable that names it)."
+        )
+
+
 def connect_sqlite(
     db_path: str | Path,
     *,
@@ -51,6 +79,7 @@ def connect_sqlite(
     Args mirror ``sqlite3.connect`` for the options we use; callers remain free
     to set journal mode / synchronous afterwards.
     """
+    refuse_database_in_sealed_capsule(db_path)
     conn = sqlite3.connect(str(db_path), check_same_thread=check_same_thread)
     conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
     return conn

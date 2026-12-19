@@ -662,6 +662,9 @@ def export_science_rocrate(
         CrateCarrierError: the manifest or carrier output is unusable.
         ScienceProvenanceError: the declared DAG is malformed.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(out_dir)
     manifest = _read_manifest(capsule_dir)
     facet = facet_from_capsule(manifest)
     receipt = receipt_from_capsule(manifest)

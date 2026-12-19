@@ -18,6 +18,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 
@@ -31,6 +32,17 @@ pytestmark = pytest.mark.skipif(shutil.which("flock") is None, reason="needs flo
 
 #: Set when this suite itself runs under `make`; every test starts without them.
 _WORKER_VARS = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "NOVA_TEST_WORKERS", "NOVA_TEST_WORKERS_AUTO")
+
+
+def _default_signals() -> None:
+    """Start a child with the dispositions a user's terminal gives it, whatever started pytest.
+
+    `nohup` (and a harness that backgrounds a run) leaves SIGHUP ignored, and an ignored signal
+    is inherited through `exec`: a "default" grandchild then ignored HUP, and the HUP case of
+    the forwarded-signal test timed out. TERM is reset for the same reason.
+    """
+    for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
 
 
 def _env(lock: pathlib.Path, **extra: str) -> dict[str, str]:
@@ -51,6 +63,7 @@ def _pool(lock: pathlib.Path, *cmd: str, **extra: str) -> subprocess.CompletedPr
         text=True,
         check=False,
         env=_env(lock, **extra),
+        preexec_fn=_default_signals,
         timeout=60,
     )
 
@@ -66,19 +79,30 @@ def test_it_runs_the_command_and_returns_its_exit_status(tmp_path: pathlib.Path)
     assert bad.returncode == 7
 
 
-def test_a_second_pool_waits_and_gives_up_with_75(tmp_path: pathlib.Path) -> None:
+def _holder_argv(*cmd: str, delay: float = 0.0) -> list[str]:
+    """The wrapper running *cmd*, started *delay* seconds late (a loaded machine's slow start)."""
+    if not delay:
+        return ["bash", str(POOL), *cmd]
+    return ["bash", "-c", f'sleep {delay}; exec "$@"', "_", "bash", str(POOL), *cmd]
+
+
+@pytest.mark.parametrize("delay", [0.0, 6.0], ids=["prompt-holder", "slow-holder"])
+def test_a_second_pool_waits_and_gives_up_with_75(tmp_path: pathlib.Path, delay: float) -> None:
     lock = tmp_path / "lock"
     holder = subprocess.Popen(
-        ["bash", str(POOL), "sleep", "30"],
+        _holder_argv("sleep", "30", delay=delay),
         env=_env(lock),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        preexec_fn=_default_signals,
     )
     try:
-        for _ in range(100):  # wait until the holder has written who it is
-            if (tmp_path / "lock.holder").exists() and (tmp_path / "lock.holder").read_text():
-                break
-            time.sleep(0.05)
+        holder_file = tmp_path / "lock.holder"
+        # Until the holder has written who it is, it may not hold the lock yet, and the
+        # second run would then take it. Wait for that, whatever the load.
+        assert _wait_for(lambda: holder_file.exists() and holder_file.read_text(), 60), (
+            "the holder never took the lock"
+        )
         second = _pool(lock, "true", NOVA_TEST_POOL_WAIT="1")
     finally:
         holder.kill()
@@ -154,18 +178,18 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
     """
     release = lock.with_name("release")
     holder = subprocess.Popen(
-        ["bash", str(POOL), "bash", "-c", f'until [ -e "{release}" ]; do sleep 0.05; done'],
+        _holder_argv("bash", "-c", f'until [ -e "{release}" ]; do sleep 0.05; done'),
         env=_env(lock),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        preexec_fn=_default_signals,
     )
     err_path = lock.with_name("second.err")
     try:
         holder_file = lock.with_name(lock.name + ".holder")
-        for _ in range(400):
-            if holder_file.exists() and holder_file.read_text():
-                break
-            time.sleep(0.05)
+        assert _wait_for(lambda: holder_file.exists() and holder_file.read_text(), 60), (
+            "the holder never took the lock"
+        )
         with err_path.open("w") as err:
             second = subprocess.Popen(
                 ["bash", str(POOL), *_SHOW],
@@ -173,14 +197,15 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
                 stdout=subprocess.PIPE,
                 stderr=err,
                 text=True,
+                preexec_fn=_default_signals,
             )
-            for _ in range(400):
-                if (
+            assert _wait_for(
+                lambda: (
                     "another test pool is running" in err_path.read_text()
                     or second.poll() is not None
-                ):
-                    break
-                time.sleep(0.05)
+                ),
+                60,
+            ), "the second run never said it was waiting"
             release.touch()
             out, _ = second.communicate(timeout=60)
     finally:
@@ -337,17 +362,6 @@ def _lock_free(lock: pathlib.Path) -> bool:
     return (
         subprocess.run(["flock", "-n", str(lock), "true"], check=False, timeout=10).returncode == 0
     )
-
-
-def _default_signals() -> None:
-    """Start a child with the dispositions a user's terminal gives it, whatever started pytest.
-
-    `nohup` (and a harness that backgrounds a run) leaves SIGHUP ignored, and an ignored signal
-    is inherited through `exec`: a "default" grandchild then ignored HUP, and the HUP case of
-    the forwarded-signal test timed out. TERM is reset for the same reason.
-    """
-    for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM):
-        signal.signal(sig, signal.SIG_DFL)
 
 
 def _start(
@@ -564,12 +578,54 @@ def test_the_command_keeps_stdin_and_does_not_ignore_ctrl_c(tmp_path: pathlib.Pa
         text=True,
         check=False,
         env=_env(tmp_path / "lock"),
+        preexec_fn=_default_signals,
         timeout=30,
     )
     assert piped.returncode == 0 and piped.stdout == "from-stdin"
     out = _pool(tmp_path / "lock", "grep", "SigIgn", "/proc/self/status")
     ignored = int(out.stdout.split()[1], 16)
     assert not ignored & 0b10, "SIGINT is ignored in the command (pytest would not see Ctrl-C)"
+
+
+def _ignoring_signals() -> None:
+    """Start pytest the way a background job of a non-interactive shell, or `nohup`, does."""
+    for sig in (signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def test_the_signal_tests_do_not_depend_on_how_pytest_was_started() -> None:
+    """Run them in a pytest that was started with INT and HUP ignored.
+
+    An ignored signal is inherited through `exec` and bash cannot reset it, so a wrapper started
+    from such a pytest handed its command SIGINT ignored: the Ctrl-C test failed every time.
+    """
+    me = f"{pathlib.Path(__file__).relative_to(REPO)}::"
+    wanted = (
+        "test_the_command_keeps_stdin_and_does_not_ignore_ctrl_c",
+        "test_every_forwarded_signal_stops_the_group",
+        "test_the_grandchild_helper_publishes_its_pid_only_once_its_signals_are_set",
+    )
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            "-q",
+            "--tb=short",
+            *(me + name for name in wanted),
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+        preexec_fn=_ignoring_signals,
+        timeout=180,
+    )
+    assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-1000:]
 
 
 def test_the_command_is_its_own_session_leader(tmp_path: pathlib.Path) -> None:

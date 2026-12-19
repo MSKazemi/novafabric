@@ -425,6 +425,9 @@ class HIPAASafeHarborExporter:
         Returns:
             The path written.
         """
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(proof.model_dump_json(indent=2), encoding="utf-8")
         return output_path

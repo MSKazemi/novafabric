@@ -44,7 +44,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, FailFast
+from pydantic import BaseModel, FailFast, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_yaml import YamlLimitError
@@ -72,7 +72,7 @@ from novafabric.serve import paths as _serve_paths
 from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
-from novafabric.serve.aibom_check import aibom_state
+from novafabric.serve.aibom_check import coverage_state
 from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
 from novafabric.serve.auth import (
     extract_bearer,
@@ -121,7 +121,12 @@ from novafabric.serve.download_tickets import (
     TicketInvalidError,
 )
 from novafabric.serve.http_cache import conditional_json
+from novafabric.serve.inflight_bodies import install_body_budget
+from novafabric.serve.inflight_bodies import (
+    max_inflight_body_bytes as resolve_max_inflight_body_bytes,
+)
 from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.lineage_scan import LineageAnswerTooLargeError, LineageScan
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
@@ -458,6 +463,48 @@ def _max_file_response_bytes() -> int:
     except ValueError:
         value = 5_000_000
     return max(1, value)
+
+
+class CollectorStatusResponse(BaseModel):
+    """``GET /api/infra/collector``: documents the body; it does not filter it.
+
+    Every value is what an external writer put in the health file, or ``None``.
+    """
+
+    detected: bool
+    stale: bool | None = None
+    age_seconds: float | None = None
+    spool_lag: float | None = None
+    signing_p99_ms: float | None = None
+    events_per_sec: float | None = None
+    events_processed_total: float | None = Field(
+        default=None,
+        deprecated=True,
+        description=(
+            "removed in a future minor release; it never returned real data because the "
+            "collector exports no such metric"
+        ),
+    )
+    last_heartbeat: str | None = None
+    collector_version: str | None = None
+    source: str | None = None
+
+
+#: ``NOVA_COLLECTOR_METRICS_URL`` fed a metrics fallback that read names the collector never
+#: exported. It is not read any more; setting it is said once per process.
+_metrics_url_warned = False
+
+
+def _warn_collector_metrics_url_ignored() -> None:
+    global _metrics_url_warned  # noqa: PLW0603 - once per process, by design
+    if _metrics_url_warned or not os.environ.get("NOVA_COLLECTOR_METRICS_URL"):
+        return
+    _metrics_url_warned = True
+    logger.warning(
+        "NOVA_COLLECTOR_METRICS_URL is set and ignored: the collector status is read from "
+        "its health file only, and the collector exports no metrics endpoint (deprecated "
+        "setting, to be removed)"
+    )
 
 
 def _collector_health_paths() -> list[Path]:
@@ -1016,6 +1063,7 @@ def create_app(
     max_diff_calls: int | None = None,
     max_diff_bytes: int | None = None,
     max_diff_concurrency: int | None = None,
+    max_inflight_body_bytes: int | None = None,
     loopback_bind: bool = False,
     max_diff_values: int | None = None,
     max_diff_depth: int | None = None,
@@ -1210,6 +1258,18 @@ def create_app(
     # Read by the HTTP guard below and by every WebSocket route (TV-5 included).
     app.state.allowed_hosts = resolve_allowed_hosts(allowed_hosts)
 
+    # The bodies in hand together (default: on a shared server only). Added before
+    # the per-request cap, so that the cap wraps it: a body over the cap is a 413,
+    # busy or not.
+    install_body_budget(
+        app,
+        resolve_max_inflight_body_bytes(
+            max_inflight_body_bytes,
+            shared=is_shared_server(
+                loopback_bind=loopback_bind, listed_hosts=bool(app.state.allowed_hosts)
+            ),
+        ),
+    )
     # Added first, so it is innermost: the host guard and the response headers
     # wrap its 413 like any other answer.
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
@@ -1375,6 +1435,19 @@ def create_app(
             message = whole_run_detail(exc.measure, exc.limit, exc.found, exc.file)
             raise HTTPException(status_code=413, detail=message) from exc
 
+    def _lineage_scan(request: Request) -> LineageScan:
+        """A scan of the runs' lineage files, limited as the run reads are (ADR-0339)."""
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        return LineageScan(bounded=bounds is not None)
+
+    def _lineage_too_large(exc: LineageAnswerTooLargeError, run_id: str) -> HTTPException:
+        return HTTPException(
+            status_code=413,
+            detail=f"Not done: the matching lineage edges are over {exc.limit:,} bytes, the "
+            "API limit of one answer. `nova run lineage "
+            f"{run_id} --spool-dir <capsule_dir>` has no such limit.",
+        )
+
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
     if os.environ.get(_serve_paths.LEGACY_ALLOW_ANY_ENV, "").strip():
@@ -1394,10 +1467,24 @@ def create_app(
         return _confine_path(candidate, lambda c: _serve_paths.confine_key(c, capsule_dir))
 
     def _confine_write(candidate: str | Path) -> Path:
-        """A path the request asks the server to write: the export/evidence dirs only."""
-        return _confine_path(
+        """A path the request asks the server to write: the export/evidence dirs only.
+
+        Never a file a capsule's seal covers, nor a directory in a sealed capsule.
+        """
+        from novafabric.cli._sealed_output import (  # noqa: PLC0415
+            sealed_directory_reason,
+            sealed_output_reason,
+        )
+
+        target = _confine_path(
             candidate, lambda c: _serve_paths.confine(c, _serve_paths.write_roots())
         )
+        reason = sealed_output_reason(target) or (
+            sealed_directory_reason(target) if target.is_dir() else None
+        )
+        if reason is not None:
+            raise HTTPException(status_code=409, detail=reason)
+        return target
 
     def _capsule_target(capsule_path_str: str, *, require_manifest: bool = True) -> Path:
         """Resolve a ``capsule_path`` field: a bare run id, or a confined directory path.
@@ -4356,7 +4443,18 @@ def create_app(
                 "metrics": [m.model_dump() for m in report.metrics],
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "regression_detected": False, "summary": str(exc), "metrics": []}
+            from pydantic import ValidationError as _InvalidResult  # noqa: PLC0415
+
+            summary = client_error_text(
+                exc,
+                where="eval comparison",
+                message=(
+                    "baseline_json or candidate_json is not a valid EvalResult"
+                    if isinstance(exc, _InvalidResult)
+                    else None
+                ),
+            )
+            return {"ok": False, "regression_detected": False, "summary": summary, "metrics": []}
 
     @app.post("/api/evidence/{run_id}")
     async def export_evidence_endpoint(
@@ -4391,6 +4489,8 @@ def create_app(
                 UnsafeSkipsError,
             )
             from novafabric.evidence.signing import LocalSigner
+            from novafabric.policy import PolicyDeniedError
+            from novafabric.policy._denial import public_denial
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -4448,6 +4548,23 @@ def create_app(
                 require_seal=body.require_seal,
             )
             out = builder.build()
+        except PolicyDeniedError as e:
+            # The reason is free text (paths, `opa` output): logged, never returned.
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message=f"policy denied export {public_denial(e.reason)}; not exported",
+            )
+            audit.append(
+                action="export_evidence",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=str(e),
+            )
+            raise HTTPException(status_code=403, detail=detail) from e
         except CapsuleSealInvalidError as e:
             detail = client_error_text(
                 e,
@@ -4521,6 +4638,9 @@ def create_app(
             "bundle_path": str(out),
             "size_bytes": size,
             "key_autogenerated": key_was_autogenerated,
+            # What `nova export-evidence` prints: a check the export skipped, files
+            # the seal does not cover.
+            "seal_notes": builder.seal_notes,
         }
 
     # ---------- Layer B: Promote ----------
@@ -5020,10 +5140,8 @@ def create_app(
                 detail="redaction proof not found — run `nova redact <capsule>` first",
             )
         try:
-            import json as _json
-            data: dict[str, Any] = _json.loads(
-                read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
-            )
+            data = _proof_document(cdir)
+            _require_ranked_findings(data.get("findings"))
             from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
                 redaction_proof_not_covered,
             )
@@ -5033,6 +5151,8 @@ def create_app(
                 redaction_proof_not_covered, cdir
             )
             return data
+        except HTTPException:
+            raise
         except Exception as e:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(e, where="reading the redaction proof")
@@ -5175,6 +5295,7 @@ def create_app(
         import json as _json
 
         import jsonschema  # type: ignore[import-untyped]
+        import yaml
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
@@ -5210,8 +5331,16 @@ def create_app(
                 jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
             except jsonschema.ValidationError as exc:
                 errors.append(f"{filename}: {exc.message}")
-            except Exception as exc:  # noqa: BLE001
+            except (ValueError, yaml.YAMLError, YamlLimitError) as exc:
+                # What is wrong inside the caller's own file.
                 errors.append(f"{filename}: {exc}")
+            except Exception as exc:  # noqa: BLE001 — an OS error names server paths
+                errors.append(
+                    f"{filename}: "
+                    + client_error_text(
+                        exc, where=f"reading {filename}", message="cannot be read"
+                    )
+                )
 
         # Required JSONL files
         for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
@@ -5251,7 +5380,9 @@ def create_app(
         body: dict = Body(...),  # type: ignore[type-arg]
         actor_fp: str = Depends(verify_token),
     ) -> JSONResponse:
-        """Append one externally-computed score to the run's ``scores.jsonl``.
+        """Append one externally-computed score to the run.
+
+        It goes to ``scores.jsonl``, or to the score store when the capsule is sealed.
 
         The ADR-0119 ingest surface over the shared validation core
         (``novafabric.eval.score_submission``): fail-closed (a rejection writes
@@ -5489,9 +5620,20 @@ def create_app(
 
     # ---------- DD-2: Collector status ----------
 
-    @app.get("/api/infra/collector", dependencies=[Depends(verify_token)])
+    @app.get(
+        "/api/infra/collector",
+        dependencies=[Depends(verify_token)],
+        response_model=None,  # the model below documents the body; it must not filter it
+        responses={200: {"model": CollectorStatusResponse}},
+    )
     async def collector_status_endpoint() -> dict[str, Any]:
-        """Return collector health. Returns {detected: false} if not running.
+        """Return collector health. Returns {detected: false} if no health file is found.
+
+        Nothing in NovaFabric writes the health file and the collector binary
+        exports no metrics endpoint, so this reports only what an external writer
+        put in the file (``spool_lag``, ``signing_p99_ms``, ``events_per_sec``,
+        ``last_heartbeat``, ``version``). ``events_processed_total`` is deprecated
+        and always ``null``.
 
         ``stale: true`` means the only source is a health file that has not been
         updated recently (``age_seconds`` says for how long); ``stale: null``
@@ -5499,6 +5641,7 @@ def create_app(
         """
         import json as _json
 
+        _warn_collector_metrics_url_ignored()
         stale_report: dict[str, Any] | None = None
         for health_path in _collector_health_paths():
             # The /tmp fallback lives in a world-writable directory: only
@@ -5521,6 +5664,8 @@ def create_app(
                         "spool_lag": data.get("spool_lag"),
                         "signing_p99_ms": data.get("signing_p99_ms"),
                         "events_per_sec": data.get("events_per_sec"),
+                        # Deprecated: always null, never read from the file.
+                        "events_processed_total": None,
                         "last_heartbeat": data.get("last_heartbeat"),
                         "collector_version": data.get("version", "unknown"),
                         "source": str(health_path),
@@ -5532,33 +5677,7 @@ def create_app(
                 except Exception:  # noqa: BLE001
                     pass
 
-        try:
-            import urllib.request
-
-            collector_url = os.environ.get(
-                "NOVA_COLLECTOR_METRICS_URL", "http://localhost:9464/metrics"
-            )
-            with urllib.request.urlopen(collector_url, timeout=1) as resp:  # noqa: S310
-                raw = resp.read().decode()
-            spool_lag = _parse_prom_gauge(raw, "nova_spool_queue_depth")
-            # A counter since start, not a rate: reported under its own name.
-            processed = _parse_prom_gauge(raw, "nova_events_processed_total")
-            return {
-                "detected": True,
-                "stale": False,
-                "age_seconds": None,
-                "spool_lag": spool_lag,
-                "signing_p99_ms": None,
-                "events_per_sec": None,
-                "events_processed_total": processed,
-                "last_heartbeat": None,
-                "collector_version": "running",
-                "source": collector_url,
-            }
-        except Exception:  # noqa: BLE001
-            pass
-
-        return stale_report or {"detected": False}
+        return stale_report or {"detected": False, "events_processed_total": None}
 
     # ---------- Admin: token + role management (DD-8) ----------
 
@@ -6330,7 +6449,8 @@ def create_app(
         try:
             location = resolve_merkle_db_uri()
         except SealConfigError as exc:
-            return {"name": "novaseal_db", "ok": False, "detail": str(exc)}
+            detail = client_error_text(exc, where="reading the seal configuration")
+            return {"name": "novaseal_db", "ok": False, "detail": detail}
         if is_postgres_dsn(location):
             return {
                 "name": "novaseal_db",
@@ -6412,9 +6532,9 @@ def create_app(
             EnvelopeError,
             verify_promote_envelope,
         )
+        from novafabric.promote.service_data_dir import service_seal_data_dir
 
-        nova_data = _nf_paths.nova_home()
-        bundle_store = PromoteBundleStore(nova_data)
+        bundle_store = PromoteBundleStore(service_seal_data_dir())
         summaries: list[dict[str, Any]] = []
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
@@ -6764,10 +6884,10 @@ def create_app(
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
         from novafabric.promote.bundle_store import PromoteBundleStore
         from novafabric.promote.policy_store import PolicyStore
+        from novafabric.promote.service_data_dir import service_seal_data_dir
         from novafabric.promote.verifier import verify_sod
 
-        nova_data = _nf_paths.nova_home()
-        bundle_store = PromoteBundleStore(nova_data)
+        bundle_store = PromoteBundleStore(service_seal_data_dir())
         policy_store = PolicyStore(_seal_db_path(), read_only=True)
         try:
             result = verify_sod(
@@ -6856,6 +6976,7 @@ def create_app(
             sign_promote_envelope,
             validate_predicate,
         )
+        from novafabric.promote.service_data_dir import service_seal_data_dir
 
         reason: str = body.get("reason", "")
         duration_hours: int = _number_field(body, "duration_hours", 24, int)
@@ -6919,7 +7040,7 @@ def create_app(
 
         # Sign the channels put_bypass will deliver to (pending / not_configured);
         # the delivery outcome is audited afterwards (review r6).
-        bundle_store = PromoteBundleStore(_nf_paths.nova_home())
+        bundle_store = PromoteBundleStore(service_seal_data_dir())
         notification = bypass_notification_fields(bundle_store.notification_channels())
 
         predicate = build_bypass_predicate(
@@ -8676,7 +8797,7 @@ def create_app(
         }
 
     @app.get("/api/runs/{run_id}/children", dependencies=[Depends(verify_token)])
-    async def get_run_children_endpoint(run_id: str) -> dict[str, Any]:
+    async def get_run_children_endpoint(run_id: str, request: Request) -> dict[str, Any]:
         """Return parent capsule metadata + list of child capsule summaries."""
         parent_dir = capsule_dir / _require_path_segment(run_id, "run_id")
         if not parent_dir.is_dir():
@@ -8704,46 +8825,44 @@ def create_app(
         children: list[dict[str, Any]] = []
         # A sibling is listed only as a real directory, and each file is read
         # without following a link (iter_capsule_dirs / read_capsule_text_or_none).
+        scan = _lineage_scan(request)
         for child_dir in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
             if child_dir.name == parent_dir.name:
                 continue
-            lineage_text = read_capsule_text_or_none(
-                child_dir, "lineage.jsonl", operation="nova serve"
-            )
-            if lineage_text is not None:
-                import json as _json
-                for line in lineage_text.splitlines():
-                    try:
-                        rec = _json.loads(line)
-                        if rec.get("parent_run_id") == run_id or rec.get("parent_id") == run_id:
-                            try:
-                                child = read_capsule_manifest(
-                                    child_dir, operation="nova serve"
-                                )
-                            except CapsuleManifestError:
-                                children.append({
-                                    "run_id": child_dir.name,
-                                    "status": "unknown",
-                                    "edge_type": rec.get("edge_type"),
-                                    "exit_code": None,
-                                })
-                            else:
-                                if child is not None:
-                                    children.append({
-                                        "run_id": child_dir.name,
-                                        "status": child.data.get("status"),
-                                        "edge_type": rec.get("edge_type"),
-                                        "exit_code": child.data.get("exit_code"),
-                                    })
-                            break
-                    except Exception:  # noqa: BLE001
-                        continue
+            for rec, size in scan.records(child_dir):
+                if rec.get("parent_run_id") != run_id and rec.get("parent_id") != run_id:
+                    continue
+                try:
+                    scan.keep(size)
+                except LineageAnswerTooLargeError as exc:
+                    raise _lineage_too_large(exc, run_id) from exc
+                try:
+                    child = read_capsule_manifest(child_dir, operation="nova serve")
+                    if child is not None:
+                        children.append({
+                            "run_id": child_dir.name,
+                            "status": child.data.get("status"),
+                            "edge_type": rec.get("edge_type"),
+                            "exit_code": child.data.get("exit_code"),
+                        })
+                except CapsuleManifestError:
+                    children.append({
+                        "run_id": child_dir.name,
+                        "status": "unknown",
+                        "edge_type": rec.get("edge_type"),
+                        "exit_code": None,
+                    })
+                except Exception:  # noqa: BLE001 - one unreadable run is not listed
+                    continue
+                break
+
         return {
             "run_id": run_id,
             "status": manifest.get("status"),
             "exit_code": manifest.get("exit_code"),
             "child_count": len(children),
             "children": children,
+            "skipped_lines": scan.skipped_lines,
         }
 
     @app.post("/api/runs/{run_id}/validate-distributed", dependencies=[Depends(verify_token)])
@@ -8803,13 +8922,17 @@ def create_app(
             if stranded:
                 # Same signal as DELETE /v0/capsules: a failed delete's rollback
                 # failed, so the only copy is a never-reaped tombstone -- not 404.
+                logger.error(
+                    "capsule %r: the only copy is stranded at %s; rename it back to %s",
+                    run_id, stranded[0], cap_dir,
+                )
                 raise HTTPException(
                     status_code=409,
                     detail=(
                         f"delete_inconsistent_pending: capsule '{run_id}' is absent from "
-                        f"the store but a failed delete left its only copy at "
-                        f"{stranded[0]}; restore it by renaming it back to "
-                        f"'{capsule_dir / run_id}'."
+                        f"the store but a failed delete left its only copy as "
+                        f"{stranded[0].name} in the store's .deleting directory; rename "
+                        f"it back to '{run_id}' beside the other capsules."
                     ),
                 )
             raise HTTPException(status_code=404, detail=f"Capsule not found: {run_id}")
@@ -8931,7 +9054,8 @@ def create_app(
                 "db_path": str(db_path or _nf_paths.registry_db_path()),
             })
         except Exception as exc:  # noqa: BLE001
-            checks.append({"name": "registry_db", "ok": False, "detail": str(exc)})
+            detail = client_error_text(exc, where="the registry check")
+            checks.append({"name": "registry_db", "ok": False, "detail": detail})
 
         try:
             from novafabric.lineage._store import LineageStore
@@ -8939,7 +9063,8 @@ def create_app(
             edge_count = ls._conn.execute("SELECT COUNT(*) FROM lineage_edges").fetchone()[0]
             checks.append({"name": "lineage_store", "ok": True, "detail": f"{edge_count} edges"})
         except Exception as exc:  # noqa: BLE001
-            checks.append({"name": "lineage_store", "ok": False, "detail": str(exc)})
+            detail = client_error_text(exc, where="the lineage store check")
+            checks.append({"name": "lineage_store", "ok": False, "detail": detail})
 
         opa_bin = shutil.which("opa")
         checks.append({
@@ -8952,7 +9077,7 @@ def create_app(
         if not kg_path.exists():
             checks.append({
                 "name": "kg_store", "ok": False,
-                "detail": f"not initialised — run `nova kg init` (expected at {kg_path})",
+                "detail": "not initialised — run `nova kg init`",
             })
         else:
             try:
@@ -8965,7 +9090,8 @@ def create_app(
                     "detail": f"{store_health} · {edge_count_kg} edges",
                 })
             except Exception as exc:  # noqa: BLE001
-                checks.append({"name": "kg_store", "ok": False, "detail": str(exc)})
+                detail = client_error_text(exc, where="the knowledge graph check")
+                checks.append({"name": "kg_store", "ok": False, "detail": detail})
 
         checks.append({
             "name": "python_version",
@@ -9301,6 +9427,7 @@ def create_app(
         import zipfile
 
         try:
+            from novafabric.compliance.audit.bundle import collect_evidence
             from novafabric.compliance.audit.engine import AuditEngine
             from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
@@ -9324,18 +9451,31 @@ def create_app(
                 status_code=500, detail=client_error_text(exc, where="audit scan")
             ) from exc
 
+        # What `nova audit bundle` would hand over, or its refusal.
+        from novafabric._capsule_fs import CapsuleEntryError
+        from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
+
+        try:
+            evidence = collect_evidence(capsule_dir, report)
+        except CapsuleSealInvalidError as exc:
+            # The directory name and reason code only: never the server's path.
+            raise HTTPException(
+                status_code=409,
+                detail=f"capsule {exc.capsule_dir.name}: seal does not verify "
+                f"({exc.reason}); not exported",
+            ) from exc
+        except CapsuleEntryError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
+            ) from exc
+
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             report_json = _json.dumps(report.model_dump(by_alias=True, mode="json"), indent=2)
             zf.writestr("audit-report.json", report_json)
-            for cov in report.coverages:
-                for ev_path in getattr(cov, "evidence_paths", []) or []:
-                    p = Path(ev_path)
-                    if p.exists():
-                        try:
-                            zf.write(p, arcname=f"evidence/{p.name}")
-                        except Exception:  # noqa: BLE001
-                            pass
+            for arc_name, data in evidence:
+                zf.writestr(arc_name, data)
         raw = buf.getvalue()
         filename = f"nova-audit-{profile}-{report.report_id[:8]}.zip"
         return {
@@ -9347,6 +9487,7 @@ def create_app(
             "filename": filename,
             "content_base64": base64.b64encode(raw).decode(),
             "size_bytes": len(raw),
+            "findings": [f.model_dump() for f in report.findings],
         }
 
     @app.post("/api/compliance/audit/verify", dependencies=[Depends(verify_token)])
@@ -10174,20 +10315,25 @@ def create_app(
 
     @app.get("/api/aibom/status", dependencies=[Depends(verify_token)])
     async def aibom_status_endpoint() -> dict[str, Any]:
-        """Show CRA SBOM compliance status — nova aibom status."""
+        """Show CRA SBOM compliance status — nova aibom status.
+
+        ``capsules_sealed_without_aibom`` counts sealed capsules with no
+        ``aibom.json``: they are not part of ``capsules_missing_aibom``.
+        """
         _CRA_DEADLINE = "2027-12-11"  # SBOM duties (Art. 71(2))
         caps_dir = capsule_dir
 
         def _states() -> list[str]:
             if not caps_dir.is_dir():
                 return []
-            return [aibom_state(entry) for entry in iter_capsule_dirs(caps_dir)]
+            return [coverage_state(entry) for entry in iter_capsule_dirs(caps_dir)]
 
         states = await asyncio.to_thread(_states)
         total = len(states)
         covered = states.count("valid")
         invalid = states.count("invalid")
         missing = states.count("missing")
+        sealed = states.count("sealed")
         if total == 0:
             coverage_status = "no_capsules"
         elif covered == total:
@@ -10204,6 +10350,7 @@ def create_app(
             "capsules_with_aibom": covered,
             "capsules_missing_aibom": missing,
             "capsules_invalid_aibom": invalid,
+            "capsules_sealed_without_aibom": sealed,
             "coverage_status": coverage_status,
             "note": "nova aibom status — CRA SBOM compliance coverage",
         }
@@ -10464,6 +10611,7 @@ def create_app(
         request: Request, body: dict[str, Any] = Body(...)
     ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
+        from novafabric.cli._sealed_output import sealed_default_refusal  # noqa: PLC0415
         from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
 
         run_id = body.get("run_id") or None
@@ -10478,6 +10626,14 @@ def create_app(
             out_path = cap / "aibom.json"
             if out_path.exists() and not force:
                 return False
+            reason = sealed_default_refusal(
+                cap,
+                "aibom.json",
+                label=cap.name,
+                instead="Export it with POST /api/compliance/export/aibom.",
+            )
+            if reason is not None:
+                raise HTTPException(status_code=409, detail=reason)
             doc = exporter.build_aibom(cap)
             exporter.export_json(doc, out_path)
             return True
@@ -10518,6 +10674,8 @@ def create_app(
         await _hold_to_run_limits(cdir, request)
         try:
             wrote = _generate_one(cdir)
+        except HTTPException:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/aibom/generate")
@@ -10606,6 +10764,7 @@ def create_app(
     @app.get("/api/runs/{run_id}/run-lineage", dependencies=[Depends(verify_token)])
     async def run_lineage_endpoint(
         run_id: str,
+        request: Request,
         edge_types: str | None = Query(default=None),
     ) -> dict[str, Any]:
         """List spool lineage edges for a distributed run — nova run lineage."""
@@ -10630,37 +10789,33 @@ def create_app(
             filter_types = set(raw_types)
 
         edges: list[dict[str, Any]] = []
+        scan = _lineage_scan(request)
         if capsule_dir.is_dir():
             # Every sibling is scanned: list only real directories, and never
             # follow a linked or special lineage.jsonl (it reads as no edges).
             for entry in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
-                lineage_text = read_capsule_text_or_none(
-                    entry, "lineage.jsonl", operation="nova serve"
-                )
-                if lineage_text is None:
-                    continue
-                for line in lineage_text.splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+                for record, size in scan.records(entry):
                     src = record.get("source_run_id", "")
                     tgt = record.get("target_run_id", "")
                     if run_id not in (src, tgt):
                         continue
                     et = record.get("edge_type", "contains")
-                    if filter_types and et not in filter_types:
+                    # A value that is no text matches no filter.
+                    if filter_types and not (isinstance(et, str) and et in filter_types):
                         continue
+                    try:
+                        scan.keep(size)
+                    except LineageAnswerTooLargeError as exc:
+                        raise _lineage_too_large(exc, run_id) from exc
                     edges.append(record)
+
         return {
             "ok": True,
             "run_id": run_id,
             "edge_types_filter": sorted(filter_types) if filter_types else None,
             "edges": edges,
             "count": len(edges),
+            "skipped_lines": scan.skipped_lines,
         }
 
     @app.get("/api/lineage-store/profile", dependencies=[Depends(verify_token)])
@@ -10721,12 +10876,9 @@ def create_app(
                 status_code=404,
                 detail="missing redaction-proof.json — run `nova redact` first",
             )
-        try:
-            proof = json.loads(
-                read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
-            )
-        except (json.JSONDecodeError, CapsuleEntryError) as exc:
-            raise HTTPException(status_code=500, detail=f"corrupt proof: {exc}") from exc
+        proof = _proof_document(cdir)
+        _require_countable_findings(proof)
+        _require_ranked_findings(proof["findings"])
         from novafabric.capture.seal_scan import (  # noqa: PLC0415
             scan_outside_seal,
             scan_replay_result,
@@ -10735,7 +10887,7 @@ def create_app(
         outside = await asyncio.to_thread(scan_outside_seal, cdir)
         replay_findings, replay_unread = await asyncio.to_thread(scan_replay_result, cdir)
         unproven = [*outside.findings, *replay_findings]
-        findings = [*proof.get("findings", []), *unproven]
+        findings = [*proof["findings"], *unproven]
         counts = proof.get("findings_count", {})
         if unproven:
             by_severity = dict(counts.get("by_severity", {}))
@@ -10745,8 +10897,8 @@ def create_app(
         triggered_count = 0
         if fail_on is not None:
             threshold_idx = severity_order.index(fail_on)
-            # An unrecognized severity ranks lowest (never triggers) rather than
-            # raising ValueError → 500 on a malformed proof entry.
+            # The proof's severities are checked above; any other unrecognized one
+            # ranks lowest rather than raising ValueError.
             lowest = len(severity_order) - 1
 
             def _rank(sev: str) -> int:
@@ -10906,7 +11058,7 @@ def create_app(
                     )
                     tv5_window_id = window_id
                 except Exception as _e:  # noqa: BLE001
-                    errors.append(f"tv5_snapshot failed: {_e}")
+                    errors.append(client_error_text(_e, where="tv5 snapshot"))
 
             result: dict[str, Any] = {
                 "ok": True,
@@ -12138,19 +12290,6 @@ def create_app(
 # ---------- helpers ----------
 
 
-def _parse_prom_gauge(text: str, metric_name: str) -> float | None:
-    """Parse a single gauge value from Prometheus text exposition format."""
-    for line in text.splitlines():
-        if line.startswith(metric_name + " ") or line.startswith(metric_name + "{"):
-            parts = line.rsplit(" ", 1)
-            if len(parts) == 2:
-                try:
-                    return float(parts[1])
-                except ValueError:
-                    pass
-    return None
-
-
 def _require_path_segment(value: object, field: str) -> str:
     """Return *value* if it is one safe path segment, else raise HTTP 400.
 
@@ -12601,6 +12740,58 @@ def _evidence_facts(cdir: Path) -> dict[str, Any]:
         "recorded_inputs": {"input_files": inputs, "asset_records": assets},
         "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
     }
+
+
+_UNUSABLE_PROOF_DETAIL = (
+    "redaction-proof.json cannot be used: it is not a well-formed redaction proof"
+)
+
+
+def _proof_document(cdir: Path) -> dict[str, Any]:
+    """The capsule's redaction proof; a 422 with fixed text unless it is a JSON object."""
+    try:
+        proof = json.loads(
+            read_capsule_text(cdir, "redaction-proof.json", operation="nova serve")
+        )
+    except (ValueError, RecursionError, CapsuleEntryError) as exc:
+        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL) from exc
+    if not isinstance(proof, dict):
+        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
+    return proof
+
+
+def _require_countable_findings(proof: dict[str, Any]) -> None:
+    """A 422 unless the proof's findings can be listed and its counts added to."""
+    findings = proof.get("findings")
+    counts = proof.get("findings_count", {})
+    by_severity = counts.get("by_severity", {}) if isinstance(counts, dict) else None
+    if not (
+        isinstance(findings, list)
+        and all(isinstance(finding, dict) for finding in findings)
+        and isinstance(by_severity, dict)
+        and all(type(number) is int for number in by_severity.values())
+    ):
+        raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
+
+
+def _require_ranked_findings(findings: Any) -> None:
+    """A 422 for a finding with no known severity, which ``nova scan-secrets`` refuses.
+
+    A gate cannot rank it, so it must not pass one.
+    """
+    from novafabric.cli.scan_secrets import _SEVERITY_ORDER  # noqa: PLC0415
+
+    if not isinstance(findings, list):
+        return
+    for index, finding in enumerate(findings):
+        if not (isinstance(finding, dict) and finding.get("severity") in _SEVERITY_ORDER):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"redaction-proof.json cannot be used: findings[{index}].severity is "
+                    f"missing or unknown (expected one of {', '.join(_SEVERITY_ORDER)})"
+                ),
+            )
 
 
 def _strip_spec(asset_row: dict[str, Any]) -> dict[str, Any]:

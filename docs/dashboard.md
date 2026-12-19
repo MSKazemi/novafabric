@@ -1074,6 +1074,24 @@ full-graph view stays legible at scale. Clusters whose only member is a single
 agent (e.g. runs with no captured model calls) are collapsed into one "misc"
 super-node rather than scattered as visual noise.
 
+**Without WebGL** *(works today)*. The Cluster, Call-graph and 3D views draw with WebGL.
+A browser that gives the page no WebGL context does not draw them. This happens when
+WebGL is turned off, the machine has no usable GPU driver, or the driver is
+blocklisted. The page then opens on the **Table** view with a plain notice saying the
+graph views need WebGL. The Table and Treemap views work as usual. The three WebGL
+views are disabled, and each says why in its title. The page checks this once when
+it opens. If the graph renderer fails to start even though a context was available,
+the page falls back the same way rather than going blank. With WebGL, nothing changes.
+
+**On a server without `--topology`** *(works today)*. `nova serve` mounts the topology
+routes only with `--topology`. Started without it, it still serves the `/topology/`
+page, but every topology route answers HTTP 404. The page then says live topology is
+not enabled on this server and gives the command to enable it on the server host:
+`nova serve --experimental --topology`. The dashboard's **Topology** button already
+explains this before opening anything when the server's `/api/version` says
+`topology` is not served. The page covers the other ways in: a bookmark, a typed URL,
+or a server whose capability list could not be read.
+
 **Token handling** *(issue #278; works today in the topology viewer and the dashboard
 bundled with `nova serve`, since v0.110.0)*. When the viewer is served on the same origin as
 the dashboard (the bundled case: `nova serve` serves both), the **Topology** button
@@ -1111,6 +1129,8 @@ with no token in the URL. A browser cannot set a header on the WebSocket
 `/metrics/stream`, so the viewer asks for a single-use
 [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) before each
 connection and puts that in the URL.
+
+Connect the dashboard only to a server you trust to serve the topology view.
 
 ---
 
@@ -1170,7 +1190,7 @@ The dashboard exposes the **majority** of the read-side and many of the write-si
 | Export GDPR Art.30 RoPA entry | `nova export-ropa <capsule> --output ropa.json` | ✅ Compliance tab → **GDPR Art.30 RoPA Export** (v0.37.0) | `POST /api/compliance/export/ropa` — optional `controller_name` / `controller_contact`; completeness badge + missing-fields list + JSON document display. |
 | Export AI-SBOM (CycloneDX 1.7) | `nova export-aibom <capsule> [--output aibom.json]` | ✅ Compliance tab → **AI-SBOM Export** (v0.37.0) | `POST /api/compliance/export/aibom` — component list (type/name/version/description), `serial_number`, `bom_format`. CycloneDX ML-BOM 1.7 (ECMA-424 2nd Edition) since v0.39.0. The result (or error) names its run and shows only while the Run ID field names that run; the HIPAA proof and RO-Crate panels behave the same way. |
 | Export NIST AI RMF report | `nova export-nist-rmf <capsule> --output report.json` | ✅ Compliance tab → **NIST AI RMF Report** (v0.37.0) | `POST /api/compliance/export/nist-rmf` — GOVERN/MAP/MEASURE/MANAGE score bars, risk-level badge, missing-evidence list. The report names its run and shows only while the Run ID field names that run. |
-| Check AIBOM coverage (CRA) | `nova aibom status [--capsules-dir <dir>]` | ✅ Compliance tab → **AI-SBOM Coverage Status** (v0.37.0) | `GET /api/aibom/status` — auto-loads on mount; total/covered/missing capsule counts, coverage progress bar, the date CRA SBOM duties apply (2027-12-11). An `aibom.json` that is empty, corrupt or fails `nova aibom validate` does not count as covered. |
+| Check AIBOM coverage (CRA) | `nova aibom status [--capsules-dir <dir>]` | ✅ Compliance tab → **AI-SBOM Coverage Status** (v0.37.0) | `GET /api/aibom/status` — auto-loads on mount; total, covered, missing, sealed and invalid capsule counts (a sealed capsule without an AIBOM is not "missing"), coverage progress bar, the date CRA SBOM duties apply (2027-12-11). An `aibom.json` that is empty, corrupt or fails `nova aibom validate` does not count as covered. |
 | Execute GDPR Art.17 erasure | `nova pii erase <subject_id>` | ✅ Compliance tab → **GDPR Erasure Request** (**experimental**, ADR-0210) | `POST /api/compliance/erasure/request` — **real DEK destruction** (experimental — makes PII unreadable only in capsules captured with `--pii-subject`, ADR-0314; replaced the v0.18.0 no-op stub): persists the request in `$NOVAFABRIC_HOME/erasure.db`, then destroys the subject's AES-256-GCM DEK through the same `DEKStore.erase_subject` code path as the CLI. Safe-mutations gated — body must carry `confirmed: true` (400 otherwise, nothing mutated). Terminal states `COMPLETED` (receipt + `receipt_sha256`), `DEFERRED` (Art.17(3)(b) retention window, `earliest_erasure_at`), `HELD` (an active legal hold kept the DEK, GDPR Art.17(3)(e) → 409 `legal_hold_active`), `FAILED` (error receipt; unknown subject → `subject_not_found`). Duplicate request while one is PENDING re-attaches to it (idempotency + crash recovery). Both audit surfaces record the action hash-only (`subject_sha256`, never the raw subject). Gated only on crypto-shredding's own prerequisite (the DEK store loads; 409 `crypto_shred_unavailable` otherwise) — `NOVA_CAP003_ENABLED`, which governs the separate dual-object split, does not gate it. `GET /api/compliance/erasure/status` lists the persisted queue. The `/v0` server-mode mirror is **planned** (ADR-0210 D7), not implemented. |
 | Mocked replay (re-execute agent code, cache hits) | `nova replay <capsule> --mode mocked` | ❌ — | Mocked replay spawns the agent subprocess. That straddles Layer B/C; in v0.7 it is **CLI-only** until the sandbox model lands per ADR-0027. The Runs inspector's **Replay modes** view shows its contract, this capsule's replayability report and the exact command to copy — it does not start it (experimental). |
 | Scan secrets | `nova scan-secrets <capsule>` | ✅ Risk tab → **Scan secrets**; Runs tab → **Secret Scan** panel | `GET /api/runs/{run_id}/scan-secrets` (optional `fail_on`) — the findings in the capsule's `redaction-proof.json`, the same file the CLI reads. |
@@ -1284,12 +1304,39 @@ saved view (`saved_views`) are disabled when the capability is absent, with the 
 equivalent (`nova export-evidence CAPSULE_DIR --output BUNDLE_ZIP`, one bundle per capsule;
 `nova view save NAME`) — saved views fall back to browser-local views. A 401/403 from an export reads
 "refused by the server", never "not found", and leaves the button enabled: the server decides each
-request. There is no "stale" state: the `/api/version` answer carries no timestamp.
+request.
 
-Not in this slice: panels inside a run (forensics timeline, trust radar and redaction X-ray, replay
-workspace), the backup status card and the query panel still show the server's error when their route
-is absent. Replay, redact and delete in the Runs tab are not gated: `/api/version` reports no
-capability for their routes. The sidebar does not mark unavailable tabs yet.
+**Run actions and in-run panels** *(experimental — issue #283, fourth slice)*:
+
+| Control | Capability | When absent | CLI equivalent |
+|---|---|---|---|
+| **replay**, **dry-run**, **semantic**, **exact** (Runs row; the run summary's **Forensic replay** and **Replay dry-run**) | `runs` | Disabled, with the reason and the CLI equivalent in the title (and under the run summary's buttons) | `nova replay CAPSULE_DIR --mode forensic` (`--dry-run`, `--mode semantic`, `--mode exact`) |
+| **redact** (Runs row; the secret scan's **Run redact now** and **Re-scan & rewrite proof**) | `runs` | Disabled, with the reason and the CLI equivalent | `nova redact CAPSULE_DIR` |
+| **delete** (Runs row) | `runs` | Disabled, with the reason and the CLI equivalent | `nova capsule delete CAPSULE_ID --registry REGISTRY` |
+| Run **Forensics** view | `forensics_timeline` | The view shows the state and makes no call | — |
+| Run **Replay** workspace | `replay_workspace` | The view shows the state and makes no call | — |
+| Seal tab: **Trust Radar**, **Redaction X-Ray** | `trust_surfaces` | The panel shows the state | `nova trust-radar --capsule CAPSULE_DIR`, `nova redaction-xray --capsule CAPSULE_DIR` |
+| Infra tab: **Backup** card | `backup_status` | The card shows the state and is not polled | — |
+| Analytics tab: **Query** panel | `query` | The panel shows the state | `nova query --query-file QUERY_FILE` |
+
+`/api/version` has no capability name of its own for the replay, redact and delete routes. `nova serve`
+registers them unconditionally, next to `GET /api/runs`, so the dashboard gates them on `runs`: a
+server that lists `runs` serves them. If one of these actions still fails, the message says which
+kind of failure it is. A 401/403 reads "refused by the server" and a 404/501 reads "not available on
+this server". Each message includes the CLI equivalent to run on the server host. Any other error is
+reported as a failure in the server's own words. The forensics timeline, replay workspace, query panel
+and secret scan report a refusal the same way.
+
+**Stale** *(experimental)*. After a readable answer, the dashboard reads `/api/version` again when
+the page is shown again or the browser comes back online, at most once every 30 seconds and never on
+a timer. A readable re-read replaces the answer. A failed one keeps it and marks it **stale**: the
+server may have stopped, restarted or changed. While stale, every gated control is enabled and every
+gated view mounts. A control in that state says it could not re-check the server. The server decides
+each request. A refusal still reads as a refusal.
+
+The command palette (**Ctrl/Cmd+K**) shows a view's CLI equivalent beside it when the table above
+lists one, and typing that command (for example `nova list`) finds the view. The sidebar does not
+mark unavailable tabs yet.
 
 ## Version diagnostics and "About this console" *(experimental — issues #263, #283, first slice)*
 
@@ -1312,7 +1359,8 @@ labelled complementary region, not a live region: a screen reader hears one summ
 through a separate polite announcement, and the notice's details and **Dismiss** button are never
 re-announced. It never disables anything; the server still answers every action. When the server
 cannot be read, the dashboard tries again after 5 s, 30 s and 2 min, then stops until the page is
-reloaded. It says, in words:
+reloaded. After a readable answer it reads again when the page is shown again (see **Stale** above).
+It says, in words:
 
 - **What differs:** for example "the server (novafabric 0.108.0, API contract 1.0) does not serve: Replay workspace";
 - **What still works:** for example "Everything else works. That view will say it is not available here, or show an error from the server.";
@@ -1338,7 +1386,16 @@ the server's release, contract and build SHA, the compatibility verdict, the cap
 flag-dependent capability that is not enabled with the flag that enables it, and the CLI fallback
 (`nova --version` on the server host).
 
-Not in this slice: the static-bundle digest of the dashboard build, a compatibility test matrix across
+The dashboard line also shows the **frontend build digest** *(experimental)*. It shows the first 12
+hex digits; hovering shows the full value. The digest is a sha256 over the inputs the bundle was built
+from: `src/`, `public/`, `astro.config.mjs`, `package.json`, `package-lock.json` and `tsconfig.json`
+under `ui/dashboard/`. Each file is hashed in path order, framed by its path and length
+(`ui/dashboard/scripts/frontend-digest.mjs`). The digest tells two builds of the same release apart, for
+example a locally rebuilt bundle or a cached copy. It is a digest of the inputs, not of the emitted
+files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
+could not compute it shows "frontend build digest not recorded".
+
+Not in this slice: a compatibility test matrix across
 releases (old dashboard with new server and the reverse are **not** tested, only the comparison logic
 is), and a written policy for when the contract version changes.
 

@@ -21,7 +21,10 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from novafabric.eval import score_submission  # noqa: E402
+from novafabric.eval import (
+    score_store,
+    score_submission,  # noqa: E402
+)
 from novafabric.policy import FailClosedEngine  # noqa: E402
 from novafabric.registry import service  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
@@ -322,7 +325,7 @@ def _break_scores(
     if site == "supersedes":  # its own message names the scores file in full
         return {**_SCORE, "supersedes": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}
     if site == "record":
-        monkeypatch.setattr(score_submission, "read_scores", _raiser(ValueError(detail)))
+        monkeypatch.setattr(score_submission, "capsule_scores", _raiser(ValueError(detail)))
         return _SCORE
     if site == "entry":
         monkeypatch.setattr(
@@ -331,7 +334,7 @@ def _break_scores(
         return _SCORE
     monkeypatch.setattr(score_submission, "capsule_known_digests", lambda root: {_SPAN})
     monkeypatch.setattr(
-        score_submission, "append_score", _raiser(StrictAppendRefusedError("scores.jsonl", detail))
+        score_store, "append_score", _raiser(StrictAppendRefusedError("scores.jsonl", detail))
     )
     return _SCORE
 

@@ -55,12 +55,11 @@ from novafabric.eval.experiment import (
 from novafabric.eval.experiment_dataset import DatasetItem, LoadedDataset
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_pin import pinned_ref, resolve_score_config_pin
+from novafabric.eval.score_store import ScoreStoreError, append_capsule_score
 from novafabric.eval.scores import (
-    SCORES_FILENAME,
     Score,
     ScoreSource,
     ScoreValueType,
-    append_score,
 )
 from novafabric.eval.significance import wilson_interval
 
@@ -218,8 +217,9 @@ def run_experiment(
 
     One Run Capsule per item via the existing capture orchestrator; the ADR-0108
     provenance facet is written into each capsule; items with an ``expected``
-    value get a boolean exact-match ``code`` score appended to the capsule's
-    ``scores.jsonl`` (ADR-0099, additive). Zero-token by construction.
+    value get a boolean exact-match ``code`` score (ADR-0099, additive), in the
+    capsule's ``scores.jsonl`` or, when the capsule is sealed, in the score store
+    (:mod:`novafabric.eval.score_store`). Zero-token by construction.
 
     *score_config_ref* (``name``, ``name@version``, or ``sha256:<hex>``) pins the
     aggregate to an immutable ADR-0117 ``ScoreConfig`` (D4): it is resolved
@@ -248,12 +248,22 @@ def run_experiment(
         split_hash=dataset.dataset_ref.split_hash,
     )
 
+    facet_errors: list[Exception] = []
+
+    def _add_facet(capsule_dir: Path) -> None:
+        try:
+            write_facet(capsule_dir, facet_base)
+        except Exception as exc:  # noqa: BLE001 -- raised once the capsule is sealed
+            facet_errors.append(exc)
+
     runs: list[ItemRun] = []
     collected: list[Score] = []
     for item in dataset.items:
         try:
             result = orchestrator.run(
-                command=render_command(command, item), timeout_s=timeout_s
+                command=render_command(command, item),
+                timeout_s=timeout_s,
+                before_seal=_add_facet,
             )
         except Exception:  # noqa: BLE001 — an unspawnable item is evidence, not a crash
             runs.append(
@@ -266,7 +276,8 @@ def run_experiment(
             )
             continue
 
-        write_facet(result.capsule_dir, facet_base)
+        if facet_errors:
+            raise facet_errors[0]
         if result.exit_code != 0:
             runs.append(
                 ItemRun(
@@ -300,10 +311,10 @@ def run_experiment(
             if pin is not None:
                 validate_score_against_config(score, pin)
             try:
-                append_score(result.capsule_dir / SCORES_FILENAME, score)
-            except SealedCapsuleError as exc:
-                # The seal covers a score log the workload wrote itself: an error
-                # item, as for a link left in the capsule, not a broken seal.
+                append_capsule_score(result.capsule_dir, score)
+            except (ScoreStoreError, SealedCapsuleError) as exc:
+                # The score has nowhere to go without changing sealed bytes: an
+                # error item, as for a link left in the capsule.
                 _log.warning("experiment item %s not scored: %s", item.item_id, exc)
                 runs.append(
                     ItemRun(

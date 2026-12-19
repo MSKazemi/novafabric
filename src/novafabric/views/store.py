@@ -194,6 +194,9 @@ def save_view(
     validate_query_object(view.query, source=f"saved view {view.view_id!r}")
 
     base = views_dir if views_dir is not None else default_views_dir()
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(base)
     existing = _files_for_id(base, view.view_id)
     if existing and not force:
         raise ViewExistsError(

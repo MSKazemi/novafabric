@@ -85,7 +85,13 @@ class LineageWriter:
 
     def write(self, edges: list[LineageEdge]) -> Path:
         """Atomically replace the capsule's ``lineage.jsonl`` with *edges*; return its path."""
+        from novafabric.capsule._manifest_write import refuse_covered_write  # noqa: PLC0415
+
         path = self._capsule_dir / "lineage.jsonl"
+        refuse_covered_write(path)
+        from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+        say_uncovered(path)
         lines = [json.dumps(e.as_dict(), ensure_ascii=False) for e in edges]
         # An atomic rename: never written through a link planted at the name.
         replace_capsule_file(

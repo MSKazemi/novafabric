@@ -337,6 +337,8 @@ def record_asset_consumption(
     Raises:
         CapsuleLinkError: ``assets.jsonl`` is a symlink. It is never appended
             through: a link planted in the capsule must not redirect the write.
+        SealedCapsuleError: *capsule_dir* is sealed and the seal covers
+            ``assets.jsonl``. Nothing is written.
     """
     record = {
         "asset_ref": asset_ref,
@@ -344,6 +346,12 @@ def record_asset_consumption(
         "status_at_consumption": status_at_consumption,
     }
     line = json.dumps(record, separators=(",", ":")) + "\n"
+    from novafabric.capsule._manifest_write import refuse_covered_write  # noqa: PLC0415
+
+    refuse_covered_write(capsule_dir / "assets.jsonl")
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(capsule_dir / "assets.jsonl")
     with open_capsule_member_for_write(
         capsule_dir / "assets.jsonl", mode="a", operation="recording asset consumption"
     ) as fh:
@@ -942,13 +950,11 @@ def _check_promote_gates(
         # default behavior is byte-for-byte unchanged.
         observations: list[int] | None = None
         if sig_scores_path is not None:
-            from novafabric.eval.scores import (  # noqa: PLC0415
-                boolean_metric_outcomes,
-                read_scores,
-            )
+            from novafabric.eval.score_store import scores_at  # noqa: PLC0415
+            from novafabric.eval.scores import boolean_metric_outcomes  # noqa: PLC0415
 
             observations = boolean_metric_outcomes(
-                read_scores(sig_scores_path), sig_scores_metric
+                scores_at(sig_scores_path), sig_scores_metric
             )
         blocked, sig_reason = _significant_regression(
             conn,

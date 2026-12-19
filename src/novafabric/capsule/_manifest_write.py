@@ -25,13 +25,18 @@ Unsealed, regular capsules behave exactly as before: the manifest is replaced.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import tempfile
+from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from novafabric.capsule._atomic import atomic_replace
+
+_log = logging.getLogger(__name__)
 
 MANIFEST_NAME = "capsule.yaml"
 #: Seal directory ``nova verify`` and the capture orchestrator use.
@@ -120,6 +125,106 @@ def seal_protects(capsule_dir: Path, rel: str) -> bool:
     except Exception:  # noqa: BLE001 - whatever is wrong with the seal, refuse
         return True
     return not isinstance(digests, dict) or rel in digests
+
+
+def refuse_covered_write(path: Path) -> None:
+    """For a library writer: never change a file a seal covers.
+
+    Raises:
+        SealedCapsuleError: writing *path* would break a capsule's seal.
+    """
+    capsule_dir = sealed_capsule_protecting(path)
+    if capsule_dir is not None:
+        raise SealedCapsuleError(
+            f"capsule {capsule_dir} is sealed and the seal covers {path.name}; "
+            "writing it would break the seal. Nothing was written."
+        )
+
+
+#: True while a command has already told the user that its output is not covered.
+uncovered_reported: ContextVar[bool] = ContextVar("novafabric_uncovered_reported", default=False)
+
+
+def check_export_target(path: str | os.PathLike[str]) -> None:
+    """For a library exporter, before it writes the file the caller named.
+
+    A file a seal covers is never written. Any other path in a sealed capsule is
+    the caller's choice and is written, with one logged warning.
+
+    Raises:
+        SealedCapsuleError: writing *path* would break a capsule's seal.
+    """
+    real = Path(os.path.realpath(path))
+    refuse_covered_write(Path(path))
+    refuse_covered_write(real)  # a plain write follows a link at the name
+    say_uncovered(real)
+
+
+@lru_cache(maxsize=256)  # one line for each file, however often it is written
+def _log_uncovered(path: str, capsule_dir: str) -> None:
+    _log.warning(
+        "%s is in the sealed capsule %s; the seal does not cover it, so "
+        "`nova verify --strict` fails.",
+        path,
+        capsule_dir,
+    )
+
+
+@lru_cache(maxsize=256)  # one line for each refusal, however often it is met
+def say_skipped(reason: str) -> None:
+    """Log that a writer nobody asked for, on a hook path, wrote nothing."""
+    _log.warning("not written: %s", reason)
+
+
+def say_uncovered(path: str | os.PathLike[str]) -> None:
+    """Log that writing *path* adds to a sealed capsule what its seal does not cover.
+
+    For a writer that has already refused a covered file. Nothing is said for a
+    path outside every sealed capsule, or under a command that has said it.
+    """
+    capsule_dir = sealed_capsule_containing(Path(path))
+    if capsule_dir is not None and not uncovered_reported.get():
+        _log_uncovered(os.fspath(path), str(capsule_dir))
+
+
+def check_export_directory(path: str | os.PathLike[str]) -> None:
+    """For a library writer that names its own files in the caller's directory.
+
+    Raises:
+        SealedCapsuleError: the directory is in a sealed capsule, where one of
+            those names can be a file the seal covers.
+    """
+    capsule_dir = sealed_capsule_containing(Path(path))
+    if capsule_dir is not None:
+        raise SealedCapsuleError(
+            f"{path} is in the sealed capsule {capsule_dir}, where the files written "
+            "there can replace sealed ones. Nothing was written."
+        )
+
+
+def sealed_capsule_containing(path: Path) -> Path | None:
+    """The sealed capsule that *path* is or lies in, or None.
+
+    *path* need not exist. Links and ``..`` are resolved first.
+    """
+    target = Path(os.path.realpath(path))
+    for candidate in (target, *target.parents):
+        if is_sealed(candidate):
+            return candidate
+    return None
+
+
+def capsule_containing(path: Path) -> Path | None:
+    """The capsule, sealed or not, that *path* is or lies in, or None.
+
+    A directory is a capsule when it holds ``capsule.yaml`` or ``.seal/``. *path* need
+    not exist. Links and ``..`` are resolved first.
+    """
+    target = Path(os.path.realpath(path))
+    for candidate in (target, *target.parents):
+        if is_sealed(candidate) or os.path.lexists(candidate / MANIFEST_NAME):
+            return candidate
+    return None
 
 
 def sealed_capsule_protecting(path: Path) -> Path | None:

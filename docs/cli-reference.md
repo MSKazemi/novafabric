@@ -215,7 +215,7 @@ Commands grouped by primitive and task. Each entry links to its full section.
 | [`nova import`](#nova-import-source) | Verified batch import of a blob export — DR restore, air-gap transfer, migration (experimental) |
 | [`nova comment`](#nova-comment-add--list-experimental-adr-0121) | Append-only human annotations on capsule evidence |
 | [`nova annotate`](#nova-annotate-experimental-adr-0118) | Human annotation queues — route subjects to reviewers, emit HUMAN scores |
-| [`nova score submit`](#nova-score-submit-experimental-adr-0119) | Submit an externally-computed score into a capsule's append-only scores.jsonl |
+| [`nova score submit`](#nova-score-submit-experimental-adr-0119) | Submit an externally-computed score for a capsule (append-only) |
 | [`nova merkle-tree`](#nova-merkle-tree-document-experimental-adr-0172) | Render an Evidence Provenance Merkle proof tree from a sealed capsule's hashes (experimental) |
 | [`nova trust-radar`](#nova-trust-radar-verification----capsule-dir-experimental-adr-0173) | Trust Attestation Radar over a capsule's verification output (experimental) |
 | [`nova trust-path`](#nova-trust-path-show--verify-experimental-adr-0168) | Show / offline-verify a transitive cross-org trust path against anchors you pin (experimental, NF-363) |
@@ -1675,6 +1675,14 @@ the divergence `unserved_network` and fails the replay (`✗ unserved network: �
 `unserved_network_policy: divergence`); `--permissive` counts it (`reported`). The child
 counts are report-only, except that an unobserved child keeps the fidelity verdict from `faithful`. Up to v0.108.0 a child whose
 environment was stripped was not observed and the replay reported `0` connections for it.
+
+**Hugging Face Hub requests in a mocked replay** (experimental). A `huggingface_hub` client with an explicit
+provider asks the Hub which provider serves the model (`GET /api/models/<id>`), a request no capsule has an
+answer for. A strict replay refuses it before any connection is opened: the divergence `hub_lookup_unserved`
+(new), replay status `failure`; `--permissive` lets it run live and reports it. A 2.x client's background
+`GET /api/agent-harnesses` is not a divergence: it is answered locally with a `404`, never sent, and listed
+in `replay_contract.side_requests_unserved` (informational, status unchanged). See
+[Hugging Face](integrations/huggingface.md).
 
 **A model call the capture never recorded** (experimental). A `POST` sent through an `httpx`/`httpx2`
 client to a `host:port` the capsule recorded a model call to, or to a host the URL registry classifies
@@ -4016,6 +4024,10 @@ address capsule`, exit 2). A record longer than 16 Mi characters is refused the 
 (exit 1) after reading at most that much of it, so a log that is one endless line cannot
 exhaust memory.
 
+A sealed capsule takes no comments (works today): `comment add` exits `2` and writes
+nothing, because `nova verify --strict` fails on a file the seal does not cover. `list` and
+`thread` still read the comments it holds.
+
 Scope: single capsule.
 
 ```bash
@@ -4086,8 +4098,9 @@ Exit codes: `0` (ok), `1` (invalid `comments.jsonl`), `2` (usage / unsupported s
 Human annotation queues: route review subjects (capsules or spans) to human reviewers,
 track each item through `pending → assigned → completed` (with an optional maker-checker
 `checker_pending` step), and land every completed annotation as a typed, `HUMAN`-source
-`Score` in the subject capsule's append-only `scores.jsonl` — the exact evidence path
-every other score uses (ADR-0099). The metrics a reviewer grades are **score configs**
+`Score` in the subject capsule's append-only `scores.jsonl` (or the
+[score store](#score-store-experimental) when the capsule is sealed) — the exact evidence
+path every other score uses (ADR-0099). The metrics a reviewer grades are **score configs**
 (ADR-0117), referenced by name; a queue cannot be created until each criterion is
 registered with `nova eval score config add`. Queue/item workflow state lives in the
 local registry SQLite DB (local-first, offline); annotation is entirely off the live
@@ -4158,8 +4171,8 @@ separation-of-duties refusal), `2` (usage).
 ### nova score submit (experimental, ADR-0119)
 
 Submit one **externally-computed** evaluation score — from a CI job, a third-party
-LLM-as-judge, a human tool, a batch scorer — into a target capsule's append-only
-`scores.jsonl`. This is the documented ingest surface over the same evidence-grade
+LLM-as-judge, a human tool, a batch scorer — for a target capsule, appended to its
+`scores.jsonl` or, when it is sealed, to the [score store](#score-store-experimental). This is the documented ingest surface over the same evidence-grade
 `Score` record every other score uses (ADR-0099): NovaFabric records the value, it
 never runs the evaluator (no model call, no paid API). Fully offline: no server, no
 internet. The same validation core backs the SDK (`novafabric.scores.submit`) and the
@@ -4204,9 +4217,39 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable capsule, or a `scores.jsonl` its seal covers — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable capsule, or a sealed one whose seal cannot be read — `capsule_unusable` — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
+
+---
+
+### Score store (experimental)
+
+A seal covers a capsule's files, so a score written after sealing does not go into the
+capsule. It goes to `$NOVAFABRIC_HOME/scores/<run_id>/<seal id>.jsonl`, one `Score` per
+line as in `scores.jsonl`, where the seal id is the SHA-256 of the signed payload. The
+capsule's bytes and root stay as sealed, and `nova verify --strict` still passes. An
+unsealed capsule keeps its own `scores.jsonl`.
+
+The run id comes from the capsule, so one that is not a single path component is refused, and
+no link below `$NOVAFABRIC_HOME` is followed. The local file store is the only store today; a
+server-mode store is planned.
+
+- **Writers:** `nova experiment run`, `nova eval score add --capsule`, `nova eval offline
+  --emit-score`, `nova score submit` (with the SDK and the server endpoints), `nova annotate
+  submit` and `nova eval import-inspect`. A seal that cannot be read refuses the write.
+- **Readers** see both the capsule's `scores.jsonl` and the store: `nova query`, `nova
+  experiment compare`, `nova diff --significance`, `nova eval score list`, the inter-rater,
+  suite-chain and Inspect export commands, the promotion gate and the capsule HTML view.
+- **Removal and backup:** deleting or purging a capsule removes its stored scores, and
+  `nova backup` carries them.
+- **Limits** (the store is experimental):
+  - Stored scores are **not signed**, and the seal does not cover them.
+  - They are **not carried** in exported evidence bundles, or with a capsule you copy or push
+    somewhere else. `nova validate` and `nova ledger anchor` check the capsule only.
+  - They are **found only under the same `NOVAFABRIC_HOME`** they were written under. No
+    command has a `--data-dir` option for the score store today.
+  - The server storage quota **does not count** them.
 
 ---
 
@@ -4252,6 +4295,9 @@ Options:
   `redaction-proof.json` the capsule's seal does not cover. With it, the check is skipped, never
   counted: the bundle carries no redaction attestation for that run, the signed run statement says
   `redaction_check: LLM02 skipped (unsafe)`, and the policy sees one more unsafe skip.
+- **An unusable redaction proof is refused** (works today): a `redaction-proof.json` that is not a
+  JSON object, or lacks a value the redaction attestation states (`proof_id`, `chain_hash`,
+  `findings_count.total`, `scanner.name`), is named in the error: exit `2`, no file written.
 - **Files the seal does not cover** (works today; added after sealing) are **not in the
   bundle**. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
   the command says so on stderr, and `nova verify <bundle>.zip` prints the list. Derived files
@@ -4701,9 +4747,22 @@ are not invalid, they are unbound — and a check that did not run is never repo
 instance — are listed as `not covered by the seal` but never fail the capsule. Adding a
 derived artifact next to a capsule is normal; failing on it would make the check unusable.
 `nova verify --strict` and the commands that sign an attestation over a capsule do refuse such
-a file. If a capsule still has to be attested, write exports outside it (`--output`).
+a file. So no export adds one by default (works today): for a sealed capsule,
+`export-aibom`, `export-hipaa-proof`, `export-c2pa`, `export-system-card`,
+`lineage export-prov`, `aibom generate` and `energy attest` exit `2` and write nothing.
+Name a path outside the capsule with `--output` (in place of `aibom generate`, use
+`export-aibom --output`). An unsealed capsule gets the default file as before. An explicit
+`--output` inside a sealed capsule still adds the file, with one warning on stderr that the seal
+does not cover it; `--strict` then refuses it.
 An output option (`--output`, `-o`, `--out`, `--report`, …) that names a file the seal covers is
-refused on every command: exit `2`, nothing written (works today).
+refused on every command: exit `2`, nothing written (works today). The same holds for database
+file options (`--db`, `--db-path`, `--alias-db`, `--queue-db`, `--path`, …). A directory that the
+command fills with its own file names (`--output-dir`, `--dest`, `--session-dir`, `--home`, …, or
+an output option that names an existing directory) is refused anywhere in a sealed capsule. A
+server request that names such a path to write answers `409`. The Python writers that add to a
+finished capsule (comments, dataset facets, lineage, asset consumption) raise
+`SealedCapsuleError` for a file the seal covers. A `merkle_db` setting inside a sealed capsule, or
+inside the capsule being sealed, is refused too: the capture stays unsealed and says why.
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or
@@ -6638,7 +6697,8 @@ nova lineage export-prov ~/.novafabric/capsules/01HX.../ --format prov-n -o prov
 
 Options:
 - `--format, -f {prov-json,prov-n}` — serialization (default `prov-json`)
-- `--output, -o PATH` — output path (default: `<capsule_dir>/prov.json` or `prov.provn`)
+- `--output, -o PATH` — output path (default: `<capsule_dir>/prov.json` or `prov.provn`;
+  a sealed capsule needs a path outside it)
 
 #### nova export-hipaa-proof \<capsule_dir\>
 
@@ -6670,7 +6730,8 @@ nova export-hipaa-proof ~/.novafabric/capsules/01HX.../ --output hipaa-proof.jso
 ```
 
 Options:
-- `--output, -o PATH` — path to write the proof JSON (default: `<capsule_dir>/hipaa-proof.json`)
+- `--output, -o PATH` — path to write the proof JSON (default: `<capsule_dir>/hipaa-proof.json`;
+  a sealed capsule needs a path outside it)
 
 #### nova export-aibom \<capsule_dir\>
 
@@ -6695,8 +6756,15 @@ nova aibom generate <cap> --no-include-datasets --force # suppress type:data com
 nova aibom validate <cap>/aibom.json                   # structural + binding check (exit 1 on error)
 ```
 
+A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
+and writes nothing; with `--all` each sealed capsule that would be written is named and counted,
+the others are written, and the exit code is `1`. `nova aibom status` counts a sealed capsule
+without one as `sealed (AIBOM must be written outside)`, not as missing; it reads only the file
+inside a capsule, so it never counts an AI-BOM exported outside one.
+
 Options (`nova export-aibom`):
-- `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`)
+- `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`;
+  a sealed capsule needs a path outside it)
 
 Options (`nova aibom status`):
 - `--capsules-dir PATH` — root directory to scan for capsules (default: `$NOVAFABRIC_CAPSULE_DIR` or `$NOVAFABRIC_HOME/capsules`). A path that is not a directory exits `1`, as `nova aibom generate --all` does.
@@ -6704,7 +6772,8 @@ Options (`nova aibom status`):
 A capsule counts as covered only when its `aibom.json` passes the `nova aibom validate` check.
 An empty, corrupt or schema-invalid `aibom.json` is reported as invalid and is not counted.
 Before this fix, any file named `aibom.json` counted, so an empty file could show as `complete`.
-The dashboard route `GET /api/aibom/status` still counts by existence (a separate fix).
+The dashboard route `GET /api/aibom/status` counts the same way (works today): sealed capsules
+without one are in `capsules_sealed_without_aibom`, not in `capsules_missing_aibom`.
 
 Options (`nova aibom generate`) — **per-deployment automation (CRA)**:
 - `<capsule_dir>` — optional positional: generate for a single capsule
@@ -6765,7 +6834,8 @@ A capsule whose `.seal` does not verify is refused (exit `1`, no manifest; the d
 answers `409`).
 
 Options:
-- `--output, -o PATH` — output JSON file (default: `<capsule_dir>/c2pa-manifest.json`)
+- `--output, -o PATH` — output JSON file (default: `<capsule_dir>/c2pa-manifest.json`;
+  a sealed capsule needs a path outside it)
 - `--training-mining` — include `c2pa.training-mining: notAllowed` assertion (opt-in)
 
 The output is never written through a link (works today). Inside the capsule (the
@@ -6859,7 +6929,8 @@ nova export-system-card ~/.novafabric/capsules/01HX.../ -o card.intoto.json --ke
 ```
 
 Options:
-- `--output, -o PATH` — output DSSE JSON (default: `<capsule_dir>/system-card.intoto.json`)
+- `--output, -o PATH` — output DSSE JSON (default: `<capsule_dir>/system-card.intoto.json`;
+  a sealed capsule needs a path outside it)
 - `--key PATH` — PEM-encoded ed25519 private key to seal with. If omitted, a local
   key under `$NOVAFABRIC_HOME/keys/` is created/loaded.
 
@@ -6911,7 +6982,7 @@ same id (for example an edited copy of a capsule directory in the scan root) ref
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
 listed twice with identical bytes is imported and counted once.
 
-**experimental** — implemented; API may change.
+`--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute\npath, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a\nrelative path is refused (exit 1). The manifest records the decoded path.\n\n**experimental** — implemented; API may change.
 
 ```bash
 # Local directory (always works, fully offline)
@@ -7996,8 +8067,9 @@ An **eval card** is the reproducibility key for a score: it pins the exact evalu
 (judge model identity + endpoint reference, prompt version, rubric, dataset version,
 human-agreement calibration), is content-addressed (`eval_card_digest` = sha256 over the
 card's canonical JSON excluding its signature), and is Ed25519-signed with the local
-keyring. A **score** is one line of an additive, optional `scores.jsonl` file; a capsule
-without that file remains valid.
+keyring. A **score** is one line of an additive, optional `scores.jsonl` file (for a sealed
+capsule, of its [score store](#score-store-experimental) file); a capsule without that file
+remains valid.
 
 ```bash
 # create → sign → register an evaluator
@@ -10662,7 +10734,7 @@ failed).
 | `NOVA_CLICKHOUSE_PASSWORD` | `` | ClickHouse password for Evidence Fabric Tier 2 connection. |
 | `NOVA_COLLECTOR_TOKEN` | — | Token the Python cluster collector (`collector_app`, `POST /capsule`) requires in the `X-Nova-Token` header from every caller, loopback included; compared in constant time. **Unset = local mode:** only a loopback caller with a `localhost`/`127.0.0.1`/`[::1]` `Host` header and no proxy header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`) is served, everyone else gets `403`, and a warning is logged at startup. Set it before the collector is reachable from a network. |
 | `NOVA_COLLECTOR_TENANT` | `default` | The tenant the collector's caller is authenticated as (the token, or the local-mode caller). Every ingested event is stored under it; a request `tenant_id` or event `tenant` naming another tenant is refused with `403`. One collector and token per tenant. |
-| `NOVA_COLLECTOR_HEALTH_FILE` | — (then `$NOVAFABRIC_HOME/collector-health.json`, then `/tmp/novafabric-collector-health.json`) | Collector health-check file that `nova serve` reads for the dashboard's collector status; when set, it is tried first. |
+| `NOVA_COLLECTOR_HEALTH_FILE` | — (then `$NOVAFABRIC_HOME/collector-health.json`, then `/tmp/novafabric-collector-health.json`) | Collector health-check file that `nova serve` reads for the dashboard's collector status; when set, it is tried first. **Nothing in NovaFabric writes this file** (the shipped collector binary does not): the dashboard shows a collector only when an external writer puts a JSON object with `spool_lag`, `signing_p99_ms`, `events_per_sec`, `last_heartbeat` and `version` there. `NOVA_COLLECTOR_METRICS_URL` is deprecated and ignored (it logs one warning per process; the collector exports no metrics endpoint). |
 | `NOVA_CAP003_ENABLED` | `false` | Set to `true` to activate the dual-object-store erasure path (cap-003 compliance). Requires S3 GOVERNANCE Object Lock. |
 | `NOVA_DLQ_DIR` | — | Directory for the dead-letter queue. When set, events that fail forwarding are written here instead of dropped. |
 | `NOVA_LIBSPOOL_PATH` | — | Absolute path to `libspool.so` for the CFFI collector spool. Auto-discovered from `NOVA_LIBSPOOL_PATH`; falls back to the bundled .so. |
@@ -10765,6 +10837,11 @@ The built-in `evidence_export.rego` accepts a waived count. A
 custom policy that requires `unsafe_skips == 0` refuses the export even with the flag
 (`nova export-evidence` exits 1); the production-only rule below does that. Releases up to
 v0.110.0 reported `0` to the policy for a waived export.
+
+For such an uncovered proof `input.resource.redaction_proof_present` is `false`, with or without
+the flag, and `input.resource.redaction_proof_uncovered` is `true`. The built-in policy still
+accepts it under `--allow-unsafe-skips`; a custom policy that requires a proof to be present
+refuses it.
 
 ```rego
 allow if {
@@ -13834,16 +13911,19 @@ receipts only. If the existing file cannot be read, the command exits 2 and leav
 A counter value in `energy-samples.jsonl` that is not a number also exits 2, and nothing is
 written.
 
-When the capsule's seal covers `energy-receipts.jsonl` (job-level receipts the runner added
-before sealing), the command exits 2 and writes nothing: writing the file again would break
-the seal (works today).
+A sealed capsule takes no new file, and a sealed receipts file is never written again: without
+`--output` the command exits 2 and writes nothing (works today). `--output` writes the receipts,
+with the job-level ones already in the capsule, to a file outside it. `nova energy verify` and
+`nova energy report` read only the file inside the capsule, so they do not check that copy.
 
 ```bash
 nova energy attest ./my-capsule
+nova energy attest ./my-sealed-capsule --output receipts.jsonl
 ```
 
 Options: `--node-id TEXT` — node id recorded in each receipt (default: the host name); `--rapl-base PATH` —
-as for `nova energy probe`.
+as for `nova energy probe`; `--output, -o PATH` — where to write the receipts (default:
+`<capsule_dir>/energy-receipts.jsonl`).
 
 ### nova energy verify
 
@@ -13910,7 +13990,10 @@ after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and s
 seal covers the ledger, that capsule cannot be anchored again: no command re-seals a capsule.
 When it covers only `attestations.jsonl`, `nova ledger anchor`, which appends no line, still
 works. A capsule sealed by `nova capture` has no ledger in its seal and can be anchored
-afterwards, more than once.
+afterwards, more than once. The seal does not cover that ledger: `nova ledger anchor` says so in
+one warning on stderr, and `nova verify --strict` then fails on the capsule (`nova verify`
+without `--strict` still passes). `attest-replay --anchor` is the same for `attestations.jsonl`
+and `.ledger/`: one warning on stderr, and `nova verify --strict` then fails on the capsule.
 
 ### nova ledger verify
 

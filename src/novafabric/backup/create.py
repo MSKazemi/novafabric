@@ -49,6 +49,7 @@ from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._dsn import libpq_args, redact_dsn
 from novafabric._paths import capsule_dir_for_home
 from novafabric._safe_path import fsync_dir
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
@@ -66,6 +67,7 @@ from novafabric.backup.models import (
     CoverageEntry,
     ManifestSignature,
 )
+from novafabric.capsule._manifest_write import SealedCapsuleError
 
 if TYPE_CHECKING:  # pragma: no cover
     from novafabric.object_capsule_store.worm.base import WormAdapter
@@ -630,6 +632,11 @@ def _collect_object_store(
             raise BackupCreateError(f"there is no local WAL at {wal_db_path} (--wal-db)")
         from novafabric.object_capsule_store.local_wal import LocalWal
 
+        try:
+            # LocalWal would fall back to an empty in-memory queue: "nothing pending".
+            refuse_database_in_sealed_capsule(wal_db_path)
+        except SealedCapsuleError as exc:
+            raise BackupCreateError(str(exc)) from exc
         wal = LocalWal(wal_db_path)
         pending, poisoned = wal.pending_count(), wal.poisoned_count()
         wal_state = WalState(present=True, pending=pending, poisoned=poisoned)
@@ -904,6 +911,9 @@ def _write_archive(
     target is never touched, and the inventory glob never matches the temporary
     name. Mode is ``0666`` less the umask, as before.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(archive_path)
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = archive_path.with_name(
         f".{archive_path.name}.{secrets.token_hex(8)}.partial"

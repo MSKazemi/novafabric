@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 _LADDER: list[str] = [
     "none",
@@ -48,9 +48,14 @@ def ladder_flag(mutation_class: str) -> str:
     return LADDER_FLAG.get(mutation_class, LADDER_FLAG["unknown"])
 
 
+ReplayMode = Literal["mocked", "forensic", "semantic", "exact", "intervention"]
+#: The engine refuses a mode outside this set: it must not fall through to one that runs.
+REPLAY_MODES: frozenset[str] = frozenset(get_args(ReplayMode))
+
+
 @dataclass
 class ReplayFlags:
-    mode: Literal["mocked", "forensic", "semantic", "exact", "intervention"] = "mocked"
+    mode: ReplayMode = "mocked"
     dry_run: bool = False
     allow_readonly: bool = False
     allow_mutating: bool = False

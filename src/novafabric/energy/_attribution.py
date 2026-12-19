@@ -354,8 +354,12 @@ def _unavailable_receipts(
     return receipts
 
 
-def write_receipts(capsule_dir: Path, receipts: list[EnergyReceipt]) -> Path:
+def write_receipts(
+    capsule_dir: Path, receipts: list[EnergyReceipt], *, output: Path | None = None
+) -> Path:
     """(Re)write the capsule's energy receipts file and return its path.
+
+    *output* writes them to that file instead of into the capsule.
 
     Raises :class:`~novafabric._capsule_fs.CapsuleLinkError` when the receipts
     file is a symlink: a link planted in a capsule is never written through.
@@ -368,13 +372,16 @@ def write_receipts(capsule_dir: Path, receipts: list[EnergyReceipt]) -> Path:
         sealed_capsule_protecting,
     )
 
-    path = capsule_dir / RECEIPTS_FILE
+    path = capsule_dir / RECEIPTS_FILE if output is None else output
     protected = sealed_capsule_protecting(path)
     if protected is not None:
         raise SealedCapsuleError(
-            f"capsule {protected} is sealed and the seal covers {RECEIPTS_FILE}; "
+            f"capsule {protected} is sealed and the seal covers {path.name}; "
             "writing it would break the seal. Nothing was written."
         )
+    from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+
+    say_uncovered(path)
     body = "".join(
         json.dumps(receipt.to_record(), separators=(",", ":")) + "\n" for receipt in receipts
     )

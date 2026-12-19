@@ -358,6 +358,9 @@ def export_session_bundle(
             tampered (or changes during export), a capsule holds a symlink, or
             a resource ceiling is exceeded. No partial archive is left behind.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(output_path)
     limits = limits or BundleLimits()
     manifest = load_session(session_id, root=root)
     if not manifest.member_runs:

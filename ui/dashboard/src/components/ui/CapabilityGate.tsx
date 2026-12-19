@@ -8,14 +8,18 @@
  * (bounded by HOLD_MAX_MS), so the view never mounts and calls a route that
  * turns out to be absent. `unknown` (a server that predates /api/version, a
  * failed read, the hold expired) renders the children unchanged: the server stays authoritative and
- * answers the view's own calls, exactly as before this gate existed.
+ * answers the view's own calls, exactly as before this gate existed. A stale
+ * answer (a later re-read of /api/version failed) is treated the same way: the
+ * old answer may no longer hold, so the view mounts and the server decides.
  */
 import type { ReactNode } from 'react';
-import { isUnavailable, unavailableProps, useCapabilityState, type GatedFeature } from '../../lib/featureGate';
+import { isUnavailable, unavailableProps, useCapabilityStale, useCapabilityState, type GatedFeature } from '../../lib/featureGate';
 import FeatureUnavailable from './FeatureUnavailable';
 
 export default function CapabilityGate({ gate, children }: { gate: GatedFeature; children: ReactNode }) {
   const s = useCapabilityState(gate.capability);
+  const stale = useCapabilityStale();
+  if (stale) return <>{children}</>;
   if (isUnavailable(s)) return <FeatureUnavailable {...unavailableProps(gate, s)} />;
   // The first read has not answered: wait (bounded by HOLD_MAX_MS) rather than
   // mount the view, let it call a route that may be absent, and swap it out.

@@ -56,6 +56,7 @@ _ECHO = "tests/replay/test_echo_and_nested_coverage_e2e.py"
 _ADK = "tests/replay/test_adk_tool_replay_e2e.py"
 _OAI = "tests/replay/test_openai_agents_tool_replay_e2e.py"
 _HF = "tests/capture/test_hf_inference_capture.py"
+_HF_E2E = "tests/replay/test_hf_inference_replay_e2e.py"
 _SMOL = "tests/adapters/test_smolagents.py"
 _UNSERVED = "tests/replay/test_unservable_model_surfaces_e2e.py"
 _OLLAMA = "tests/replay/test_ollama_replay_e2e.py"
@@ -413,16 +414,23 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture=(
             "wire hook, the router and Endpoints hosts (any provider route): request, requested "
             "model and selector, status, timing; since ADR-0324 the response too, as generic "
-            "wire bytes copied as the workload reads them (never read ahead); reported model and "
-            "served provider are not parsed (no identity decoder); token counts are read from an "
-            "OpenAI-shaped response"
+            "wire bytes copied as the workload reads them (never read ahead); the reported model "
+            "is read from an OpenAI-shaped reply that names one, the served provider is not "
+            "parsed (no response field names it); token counts are read from an OpenAI-shaped "
+            "response"
         ),
         replay="served",
         replay_note=(
             "by the generic wire engine (ADR-0324) at the httpx/httpx2 transport, like any "
-            "registry model host; not tested end to end through the real `InferenceClient`; "
-            "a capsule recorded before ADR-0324 holds no response, so a strict replay "
-            "refuses it (`ModelSurfaceNotServable`, ADR-0319)"
+            "registry model host; tested end to end through the real `InferenceClient` (sync, "
+            "async, streamed; the tests skip when `huggingface_hub` is not installed); a "
+            "client's lookup of the model on the Hub (`GET huggingface.co/api/models/<id>`, made "
+            "with an explicit provider) has no recorded answer: a strict replay refuses it "
+            "(`hub_lookup_unserved`) and `--permissive` lets it run; a 2.x client's background "
+            "`GET huggingface.co/api/agent-harnesses` is answered with a local 404 and listed as "
+            "informational `side_requests_unserved`, never sent; a capsule recorded before "
+            "ADR-0324 holds no response, so a strict replay refuses it "
+            "(`ModelSurfaceNotServable`, ADR-0319)"
         ),
         streaming="served as the recorded chunks",
         asynchronous="served (httpx transport)",
@@ -432,6 +440,9 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_HF}::test_only_the_two_hugging_face_inference_hosts_are_classified",
             f"{_HF}::test_a_streamed_response_is_not_read_by_the_hook",
             f"{_HF}::test_real_inference_client_sync_chat_is_recorded_once_with_honest_identity",
+            f"{_HF}::test_the_reported_model_is_what_the_reply_named_not_what_was_requested",
+            f"{_HF_E2E}::test_a_real_inference_client_call_round_trips_through_mocked_replay",
+            f"{_HF_E2E}::test_a_model_lookup_on_the_hub_is_refused_not_sent_during_strict_replay",
             f"{_WIRE}::test_a_mistral_chat_completion_round_trips",
         ),
         patches=(

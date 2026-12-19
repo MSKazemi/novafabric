@@ -79,7 +79,14 @@ def redaction_xray_cmd(
       nova redaction-xray xray.json
       nova redaction-xray xray.json --json --capsule-id run-42
     """
-    from novafabric.masking.xray import build_field_xray, build_proof_xray
+    from novafabric.masking.xray import (
+        build_field_xray,
+        build_proof_xray,
+        uncovered_proof_xray,
+    )
+    from novafabric.trust.novaseal.capsule_verify import redaction_proof_not_covered
+
+    report = None
 
     if capsule is not None:
         if document is not None:
@@ -95,51 +102,58 @@ def redaction_xray_cmd(
                 "metadata to X-Ray."
             )
             raise typer.Exit(2)
-        try:
-            capsule_text = (
-                read_required_capsule_member(proof, operation="nova redaction-xray") or ""
-            )
-            doc = json.loads(capsule_text)
-        except (json.JSONDecodeError, OSError, CapsuleRequiredFileError) as exc:
-            err_console.print(f"[red]Could not read redaction proof:[/red] {exc}")
-            raise typer.Exit(2) from exc
-        if not isinstance(doc, dict):
-            err_console.print("[red]The redaction proof is not a JSON object.[/red]")
-            raise typer.Exit(2)
-        # Read the authoritative id from the proof BEFORE narrowing `doc` —
-        # the directory name is only a fallback for a proof that omits it.
-        capsule_id = capsule_id or str(doc.get("capsule_run_id") or capsule.name)
-        # A capsule with zero findings is a real, meaningful result (nothing
-        # sensitive was found) — not an error and not an empty document.
-        doc.setdefault("findings", [])
-        document = None
+        # A proof the seal does not cover is not read: it may say anything.
+        if redaction_proof_not_covered(capsule):
+            report = uncovered_proof_xray(capsule_id or capsule.name)
+        else:
+            try:
+                capsule_text = (
+                    read_required_capsule_member(proof, operation="nova redaction-xray") or ""
+                )
+                doc = json.loads(capsule_text)
+            except (json.JSONDecodeError, OSError, CapsuleRequiredFileError) as exc:
+                err_console.print(f"[red]Could not read redaction proof:[/red] {exc}")
+                raise typer.Exit(2) from exc
+            if not isinstance(doc, dict):
+                err_console.print("[red]The redaction proof is not a JSON object.[/red]")
+                raise typer.Exit(2)
+            # Read the authoritative id from the proof BEFORE narrowing `doc` —
+            # the directory name is only a fallback for a proof that omits it.
+            capsule_id = capsule_id or str(doc.get("capsule_run_id") or capsule.name)
+            # A capsule with zero findings is a real, meaningful result (nothing
+            # sensitive was found) — not an error and not an empty document.
+            doc.setdefault("findings", [])
+            document = None
     elif document is None:
         err_console.print(
             "[red]Provide a document path or --capsule <dir>.[/red]"
         )
         raise typer.Exit(2)
 
-    if document is not None and not document.exists():
-        err_console.print(f"[red]X-Ray document not found:[/red] {document}")
-        raise typer.Exit(2)
-    if document is not None:
-        try:
-            doc = json.loads(document.read_text())
-        except (json.JSONDecodeError, OSError) as exc:
-            err_console.print(f"[red]Could not read document:[/red] {exc}")
-            raise typer.Exit(2) from exc
-    if not isinstance(doc, dict) or not ("fields" in doc or "findings" in doc):
-        err_console.print("[red]Document must be a JSON object with 'fields' or 'findings'.[/red]")
-        raise typer.Exit(2)
+    if report is None:
+        if document is not None and not document.exists():
+            err_console.print(f"[red]X-Ray document not found:[/red] {document}")
+            raise typer.Exit(2)
+        if document is not None:
+            try:
+                doc = json.loads(document.read_text())
+            except (json.JSONDecodeError, OSError) as exc:
+                err_console.print(f"[red]Could not read document:[/red] {exc}")
+                raise typer.Exit(2) from exc
+        if not isinstance(doc, dict) or not ("fields" in doc or "findings" in doc):
+            err_console.print(
+                "[red]Document must be a JSON object with 'fields' or 'findings'.[/red]"
+            )
+            raise typer.Exit(2)
 
-    try:
-        if "findings" in doc:
-            report = build_proof_xray(doc, capsule_id=capsule_id)
-        else:
-            report = build_field_xray(doc["fields"], capsule_id=capsule_id)
-    except (KeyError, ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid field/finding record:[/red] {exc}")
-        raise typer.Exit(2) from exc
+        try:
+            if "findings" in doc:
+                report = build_proof_xray(doc, capsule_id=capsule_id)
+            else:
+                report = build_field_xray(doc["fields"], capsule_id=capsule_id)
+        except (KeyError, ValueError, TypeError) as exc:
+            err_console.print(f"[red]Invalid field/finding record:[/red] {exc}")
+            raise typer.Exit(2) from exc
 
     if json_out:
         # model_dump carries path+state only — values can never be present here.

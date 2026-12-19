@@ -166,10 +166,12 @@ not a tree over the files of one capsule.
   with a `-wal` is read from a private copy of one committed state (the database
   and its WAL), because any other SQLite connection, `mode=ro` included, creates or
   writes `-shm`. Reading that copy costs time and memory in proportion to the log;
-  a log that never holds still for 10 seconds is reported as unreadable. On a
-  kernel with coarse file times, an append into existing pages by a writer that also
-  disconnects within one clock tick of an earlier write would go unnoticed by the
-  in-place check (the header counter does not move for it).
+  a log that never holds still for 10 seconds is reported as unreadable. An
+  in-place read waits (20 ms at most) until the log's last change is older than a
+  kernel file-time tick, so that a later write cannot carry the same times. On a
+  file system with coarser times (whole seconds), or a network file system whose
+  clock runs behind this host's, an append into existing pages right after an
+  earlier write could still go unnoticed by the in-place check.
 
 **The root is versioned (works today, ADR-0313).** A log has one root version for
 its whole life, recorded in the log database and next to every root it hands out
@@ -219,7 +221,7 @@ in turn:
 | 2 | RFC 3161 token | The token parses strictly, its status is granted and its message imprint matches this envelope. This is integrity, not trusted time: without a TSA CA bundle the line reads `UNANCHORED` and `timestamp_trust` is `unanchored` (see [RFC 3161 timestamp](#rfc-3161-timestamp)). If no token is present, the output says `NOT PRESENT`, `timestamp_ok` is `None` (absent, not passed) and the seal stays valid, unless a TSA CA bundle is supplied. A token that cannot be parsed strictly (a BER encoding) is reported as a structural check only, never as OK, and still must prove the same bindings: the CMS signature verifies, the signed `messageDigest` equals the hash of the TSTInfo, and the TSTInfo `messageImprint` is this envelope's hash. A signature that cannot be extracted or checked fails (`timestamp_ok` False). |
 | 3 | Merkle inclusion | The proof carried in `log-entry.json` reproduces its root at its `tree_size` (under its `root_version`) and the entry names this capsule. If a local log is configured, it is checked as well: the recorded index must hold this leaf (a manifest sealed twice has the same leaf twice; each copy verifies at its own index), and the log's leaves must reproduce the recorded tree head (size and root). A log that holds other seals by the same signer is the signer's log, whatever its root version. An entry missing from the signer's log of the record's root version **fails**, carried proof or not, and so does a record claiming a newer root version than every signer's log (a v2 record against a v1 log: v2 logs came later). A v1 record on a host whose signer's log is v2 is checked against `previous_merkle_dbs`; without them it keeps its carried-proof result but reports `sealer_log: unverifiable-other-version`. Another signer's log, a fresh log, or no log keeps the carried-proof result. |
 | 4 | Manifest binding | The manifest the capsule was sealed with (`_novaseal.manifest`; `capsule.yaml` for any seal that carries `evidence_digests`) exists and equals the signed payload, and `capsule_id` matches. A missing sealed manifest **fails**. Any other manifest-named file (`capsule.yaml`, `capsule.json`) that the seal does not cover and that differs from the payload **fails**: readers accept `capsule.json` as a manifest, so it is a substitute, not an extra file. Only a seal that names no file (made before `evidence_digests`) reports a missing manifest as `NOT PRESENT`. |
-| 5 | Per-file digests | Every file listed in `evidence_digests` exists and matches its SHA-256. A file that a signed `*_ref` field names (for example `tool_calls_ref: tool-calls.jsonl`) but that was added after sealing **fails**. Other extra files, such as `c2pa-manifest.json` from `nova export-c2pa`, are listed as "not covered by the seal" and do not fail (ADR-0251 §5). |
+| 5 | Per-file digests | Every file listed in `evidence_digests` exists and matches its SHA-256. A file that a signed `*_ref` field names (for example `tool_calls_ref: tool-calls.jsonl`) but that was added after sealing **fails**. Other extra files, such as a report another tool saved there, are listed as "not covered by the seal" and do not fail (ADR-0251 §5). |
 
 The exit code is `0` when every check passes, `1` otherwise, and `2` on a usage
 error (an incompatible flag combination, such as `--crl-dir` with no CA bundle). Optional

@@ -176,6 +176,9 @@ def build_support_bundle(
     stamped on every archive entry, so two builds from the same inputs at the
     same ``created_at`` are byte-identical.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(output_path)
     resolved_identity = identity or LocalIdentity.current()
     when = (created_at or datetime.now(timezone.utc)).astimezone(timezone.utc)
     if staging_dir is not None:

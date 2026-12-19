@@ -47,6 +47,11 @@ missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signature
 lineage subjects recomputed from the bundle's own files, the manifest's run claims, and the
 signed members statement.
 
+A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
+listed member or to the ZIP index, there is no ZIP comment, and each member's header agrees
+with that index. NovaFabric writes bundles this way. If another tool has rewritten one (for
+example by unzipping and zipping it again), verification fails: export the bundle again.
+
 It does **not** check RFC 3161 timestamps, Sigstore or Rekor entries, certificate chains or
 revocation, NovaSeal seals inside the capsule copy, custody or admissibility blocks, JSON
 Schema conformance, or whether the captured content is true. Use `nova verify` for timestamps.
@@ -62,6 +67,10 @@ unfamiliar ZIP name encodings.
   [Get the page and check it](#get-the-page-and-check-it)). The page is not signed.
 - **The bundle is hostile input.** The page parses it in memory with size bounds, writes
   untrusted strings as text only, and has no network access to leak the bundle through.
+  Tests feed it archives that declare more than it will hold, lie about a member's size,
+  overlap or repeat members, carry damaged bytes or ZIP64 markers, or are cut short; none may
+  answer PASSED. They run under Node, not in a browser, and measure no memory use: the bound
+  is the page's size checks.
 - **Trust comes only from the key you supply.** A key that cannot be read stops verification;
   it is never dropped in favour of the bundle's own key. No time is trusted and revocation is
   not checked, so a stolen signing key still produces PASSED.

@@ -24,6 +24,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
@@ -93,7 +94,11 @@ def ledger_anchor_cmd(
 
     Writes ``<capsule>/.ledger/<stream>.chain.json`` per stream and a signed
     ``<capsule>/.ledger/checkpoint.json`` with a local finalize anchor. The
-    ``.jsonl`` evidence streams are never modified.
+    ``.jsonl`` evidence streams are never modified. On a sealed capsule
+    ``.ledger/`` is not covered by the seal; one warning on stderr says so.
+
+    Scores written after the capsule was sealed are in the score store
+    ($NOVAFABRIC_HOME/scores), not in the capsule, and are not anchored.
 
     Scope: single capsule (local finalize, offline-safe).
 
@@ -138,6 +143,12 @@ def ledger_anchor_cmd(
         f"[green]✓[/green] Anchored {len(streams)} stream(s); "
         f"checkpoint {safe(record.checkpoint_id)} → {safe(path)}"
     )
+    if sealed_capsule_containing(capsule_dir) is not None:
+        typer.echo(
+            "warning: .ledger/ is not covered by the seal; "
+            "nova verify --strict will report it",
+            err=True,
+        )
 
 
 @ledger_app.command("verify")

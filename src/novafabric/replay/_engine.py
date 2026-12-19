@@ -53,10 +53,11 @@ from novafabric.replay._errors import (
     ModelSurfaceNotServableError,
     ReplayOverrideUnenforceableError,
     ToolSurfaceNotServedError,
+    UnknownReplayModeError,
 )
 from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
-from novafabric.replay._flags import ReplayFlags
+from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
 from novafabric.replay._hermetic import (
     HermeticUnavailableError,
     Sandbox,
@@ -296,12 +297,15 @@ class ReplayEngine:
         ``error``), not raised.
 
         Raises:
+            UnknownReplayModeError: ``flags.mode`` is not a replay mode.
             ValueError: the capsule has no ``capsule.yaml``.
             ReplayEnvironmentMismatchError: ``flags.required_environment`` is set
                 and the capsule recorded another deployment environment, or none.
             PolicyDeniedError: a write-permitting flag is set and the
                 ``replay_mutating`` policy gate denied *actor*.
         """
+        if self._flags.mode not in REPLAY_MODES:
+            raise UnknownReplayModeError(self._flags.mode)
         manifest = _load_capsule(self._capsule_dir)
         # ADR-0126 opt-in gate: refuse before anything runs (no policy call,
         # no replay directory) unless the capsule recorded the environment.
@@ -588,6 +592,16 @@ class ReplayEngine:
                 "message": f"Replayed command exited with code {exit_code}",
             }
         write_replay_result(result, result_dir)
+        def _finish_capsule(removed: str | None) -> None:
+            # The capsule's last file, so it is not written again after a seal.
+            if removed is None:
+                result.replay_capsule_ref = REPLAY_CAPSULE_FILE
+            else:  # a reader must not look for the capsule
+                intervention_meta["output_capsule_removed"] = removed
+                result.replay_capsule_ref = None
+            result.capsule_seal = self._source_seal
+            write_replay_result(result, result_dir)
+
         write_intervention_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
@@ -598,6 +612,7 @@ class ReplayEngine:
             model_calls=mutated_model_calls,
             tool_calls=mutated_tool_calls,
             check_outcomes=check_outcomes,
+            finish=_finish_capsule,
         )
         return result
 

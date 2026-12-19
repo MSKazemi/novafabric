@@ -463,6 +463,9 @@ def export_eval_archive(capsule: str | Path, output: str | Path) -> bool:
         FileNotFoundError: *capsule* is not a directory.
         InspectLogError: the preserved source does not match its ledger.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(output)
     capsule_dir, out = Path(capsule), Path(output)
     if not capsule_dir.is_dir():
         raise FileNotFoundError(f"not a capsule directory: {capsule_dir}")

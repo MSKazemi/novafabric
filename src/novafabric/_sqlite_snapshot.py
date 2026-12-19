@@ -14,9 +14,12 @@ The change time is what catches a page rewritten in place with the size kept and
 modification time put back, which ``os.utime`` can do and cannot do to the change time.
 The counter adds little in WAL mode, where a commit does not bump it: it moves when a
 checkpoint writes a changed header page (the database grew or was vacuumed) or another
-database is copied over the file. So on a kernel with coarse file times a writer that
-appends into existing pages and leaves within one clock tick of an earlier write would
-go unnoticed.
+database is copied over the file.
+
+A kernel with coarse file times gives two writes in one tick the same times, so an in-place
+read does not start until the file's last change is 20 ms old; it waits at most that long.
+What stays: a file system with coarser times than that (whole seconds), or a network file
+system whose clock runs behind this host's.
 
 With a ``-wal``, the database and its WAL are copied into a private temporary
 directory, SQLite recovers the copy there, and the result is loaded into memory. A
@@ -57,6 +60,8 @@ _T = TypeVar("_T")
 
 #: In-place reads a writer may overtake before the copy is used instead.
 _IDLE_ATTEMPTS = 2
+#: The youngest a last change may be when an in-place read starts.
+_SETTLE_NS = 20_000_000
 
 _DEADLINE_SECONDS = 10.0
 _LONGEST_PAUSE_SECONDS = 0.02
@@ -237,6 +242,18 @@ def _idle_state(db: Path) -> _IdleState | None:
     return _IdleState(info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, counter)
 
 
+def _let_the_file_clock_move_on(state: _IdleState) -> None:
+    """Wait until a later write must get later times than those in *state*.
+
+    File times advance once a kernel tick (10 ms at most). Writes no probe file, and a
+    time in the future is waited for no longer than any other.
+    """
+    newest = max(state.modified_ns, state.changed_ns)
+    wait = min(newest + _SETTLE_NS - time.time_ns(), _SETTLE_NS)
+    if wait > 0:
+        time.sleep(wait / 1e9)
+
+
 class NoWriteReader:
     """The existing database at *db_path*, opened to be read, writing no file.
 
@@ -268,6 +285,7 @@ class NoWriteReader:
             self.connection = _open_snapshot(self._db)
             return
         self._in_place = state
+        _let_the_file_clock_move_on(state)
         self.connection = sqlite3.connect(
             f"{uri}&immutable=1", uri=True, check_same_thread=False
         )

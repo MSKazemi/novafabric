@@ -33,6 +33,7 @@ import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import unquote_to_bytes
 
 from novafabric._safe_path import atomic_write_bytes
 from novafabric.object_capsule_store.cas import compute_sha256
@@ -128,6 +129,9 @@ class LocalDirDestination:
         # with no file at *path*. ``worm`` is local best-effort immutability (0o444);
         # real retention is destination-side (ADR-0031 caveat — the manifest
         # records the *intent*).
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(path.parent)
         atomic_write_bytes(path, data, mode=0o444 if worm else None)
 
 
@@ -240,6 +244,43 @@ def _is_not_found(exc: Exception) -> bool:
     return code in ("404", "NoSuchKey", "NotFound")
 
 
+def _file_uri_path(uri: str) -> str:
+    """The absolute local path a ``file:`` URI names (RFC 8089), percent-decoded.
+
+    Parsed by hand: ``urlsplit`` silently drops tabs and newlines from a path.
+
+    Raises:
+        DestinationError: another host, a relative form, a query, fragment, NUL,
+            ``..`` segment or ``%2F``.
+    """
+    rest = uri[len("file:") :]
+    if rest.startswith("//"):
+        host, slash, path = rest[2:].partition("/")
+        path = slash + path
+        if host.lower() not in ("", "localhost"):
+            raise DestinationError(
+                "a file: destination must be on this host: use file:///path "
+                "or file://localhost/path"
+            )
+    else:
+        path = rest
+    if not path.startswith("/"):
+        raise DestinationError("a file: destination needs an absolute path: use file:///path")
+    if "?" in path or "#" in path:
+        raise DestinationError(
+            "a file: destination has no query or fragment: percent-encode "
+            "'?' as %3F and '#' as %23"
+        )
+    if "%2f" in path.lower():
+        raise DestinationError("a file: destination cannot hide a '/' as %2F")
+    decoded = os.fsdecode(unquote_to_bytes(path))
+    if ".." in decoded.split("/"):
+        raise DestinationError("a file: destination cannot hold a '..' segment")
+    if "\0" in decoded:
+        raise DestinationError("a file: destination path cannot hold a NUL byte")
+    return decoded
+
+
 def resolve_destination(
     dest: str,
     *,
@@ -249,8 +290,9 @@ def resolve_destination(
 ) -> ExportDestination:
     """Resolve a ``--dest`` URI to a destination over an existing adapter.
 
-    ``s3://bucket[/prefix]`` → :class:`S3Destination`; anything else that is not
-    a known-but-unimplemented cloud scheme is a local directory path.
+    ``s3://bucket[/prefix]`` → :class:`S3Destination`; a ``file:`` URI → the
+    local directory at its absolute path; anything else that is not a
+    known-but-unimplemented cloud scheme is a local directory path.
     """
     if dest.startswith("s3://"):
         rest = dest[len("s3://") :]
@@ -273,6 +315,8 @@ def resolve_destination(
             f"{dest.split('://', 1)[0]}:// destinations are planned (ADR-0141 P2) "
             "and not implemented in this release — use s3:// or a local directory."
         )
+    if dest[: len("file:")].lower() == "file:":
+        dest = _file_uri_path(dest)
     return LocalDirDestination(Path(dest), uri=dest)
 
 
