@@ -131,7 +131,7 @@ def test_an_unreadable_identity_store_fails_closed(
     resp = _client(tmp_path, key, oidc=True).get(
         "/v0/assets", headers={"Authorization": f"Bearer {token}"}
     )
-    assert resp.status_code == 401
+    assert resp.status_code == 503
     assert "could not be read" in resp.text
 
 

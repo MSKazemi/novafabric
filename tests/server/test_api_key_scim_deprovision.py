@@ -174,7 +174,7 @@ def test_an_unreadable_identity_store_refuses_the_key(
     monkeypatch.setattr(scim_store, "is_deprovisioned", _boom)
 
     resp = _client(tmp_path).get("/v0/assets", headers={"Authorization": f"Bearer {key}"})
-    assert resp.status_code == 401
+    assert resp.status_code == 503
     assert "could not be read" in resp.text
 
 

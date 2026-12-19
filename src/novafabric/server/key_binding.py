@@ -19,8 +19,8 @@ binding was attribution only (ADR-0208 metering). With
 **bound** key is refused with 403 when:
 
 - the bound workspace does not exist (``workspace_binding_invalid``) — a
-  phantom binding would otherwise attribute usage to an unbudgeted slug; an
-  unreadable workspace store fails closed the same way;
+  phantom binding would otherwise attribute usage to an unbudgeted slug (an
+  unreadable workspace store is not a missing workspace: 503);
 - the request declares a different workspace, via the
   ``X-NovaFabric-Workspace`` header or the ``workspace`` query parameter
   (``workspace_binding_mismatch``).
@@ -33,7 +33,6 @@ window so a misconfigured client cannot flood it.
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
 import time
 from collections import OrderedDict
@@ -44,7 +43,7 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
-from novafabric.server.auth import AuthContext
+from novafabric.server.auth import AuthContext, registry_check
 
 logger = logging.getLogger(__name__)
 
@@ -149,22 +148,22 @@ def _audit_refusal(reason: str, details: dict[str, Any], subject: str) -> None:
 
 
 def _workspace_exists(slug: str, db_path: Path | None) -> bool:
-    """True iff *slug* names an ADR-0178 workspace. Store errors → False (fail closed)."""
+    """True iff *slug* names an ADR-0178 workspace.
+
+    Raises:
+        RegistryUnavailableError: the workspace store could not be read.
+    """
     from novafabric.server import workspace_store  # noqa: PLC0415
 
-    try:
+    with registry_check("Workspace-binding check"):
         conn = workspace_store._get_conn(db_path=db_path)  # noqa: SLF001 — shared store helper
-    except Exception:  # noqa: BLE001
-        logger.warning("workspace store unavailable for binding check", exc_info=True)
-        return False
-    try:
-        row = conn.execute("SELECT 1 FROM workspaces WHERE slug = ? LIMIT 1", (slug,)).fetchone()
-        return row is not None
-    except sqlite3.Error:
-        logger.warning("workspace lookup failed for binding check", exc_info=True)
-        return False
-    finally:
-        conn.close()
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM workspaces WHERE slug = ? LIMIT 1", (slug,)
+            ).fetchone()
+        finally:
+            conn.close()
+    return row is not None
 
 
 def enforce_key_binding(request: Request, ctx: AuthContext) -> None:
