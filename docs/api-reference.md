@@ -39,6 +39,19 @@ Two rules sit on top of the table:
 - **A derived route is never weaker than its base.** `GET /api/reports/{report_id}/export` needs the scope of `GET /api/reports/{report_id}`: exporting `dashboard-audit` or `policy-audit` needs `audit`, exporting `api-key-inventory` needs `admin`, and an unknown report id needs `admin` (so a non-admin gets 403, not 404).
 - **Rego the server did not ship needs `admin`.** `POST /api/policy/check` with a non-blank `policy_source`, and `POST /api/policy/test` with a `bundle_path`, return **403** below `admin` (audited like any other denial). A `read` credential evaluates and tests the packaged policies only.
 
+### Server paths in responses
+
+Only an `admin` credential gets an absolute server path. Every other scope gets the path
+relative to the server user's home (`~/...`) or, outside it, the last component alone. That
+form is for display: it cannot be sent back, or pasted into a command in place of the full
+path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `/api/kg/status`,
+`/api/doctor`), `bundle_path` (`POST /api/evidence/{run_id}`, `/api/policy/test` and its
+`output`, `/api/policy/list`), `policy_db`, `capsule_directory` (`/api/aibom/status`), the
+`directory` of `/api/infra/backups`, the `source` of `/api/infra/collector`, `socket_path`
+(`/api/ops/daemon-status`), the path details of `/api/doctor`, the saved-view routes
+(`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes. The
+audit trail and policy decisions are records and are returned as written.
+
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.
 
 **The default is unchanged:** the `.serve-token` holds `admin`, as does any token issued before

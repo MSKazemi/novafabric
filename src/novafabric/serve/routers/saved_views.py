@@ -61,8 +61,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from fastapi import APIRouter, Body, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
+
+from novafabric.serve.shown_paths import full_paths, shown_path, shown_text
 
 #: Tag every dashboard-saved view carries, so `nova view list` shows its origin.
 DASHBOARD_TAG: Final[str] = "dashboard:runs"
@@ -191,13 +193,15 @@ def build_saved_views_router(
         response_model=None,
         dependencies=[Depends(verify_token)],
     )
-    async def list_saved_views() -> dict[str, Any]:
+    async def list_saved_views(request: Request) -> dict[str, Any]:
         from novafabric.views import list_views
 
         base = resolve_dir()
         views, warnings = list_views(base)
+        full = full_paths(request)
+        warnings = [shown_text(w, base, full=full) for w in warnings]
         return {
-            "views_dir": str(base),
+            "views_dir": shown_path(base, full=full),
             "views": [_view_payload(v) for v in views],
             "warnings": warnings,
         }
@@ -209,6 +213,7 @@ def build_saved_views_router(
         response_model=None,
     )
     async def save_saved_view(
+        request: Request,
         body: SaveViewRequest = Body(...),
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
@@ -261,11 +266,13 @@ def build_saved_views_router(
         try:
             path = save_view(view, base, force=body.overwrite)
         except ViewExistsError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            detail = shown_text(str(exc), base, full=full_paths(request))
+            raise HTTPException(status_code=409, detail=detail) from exc
         except QueryParseError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         except ViewError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = shown_text(str(exc), base, full=full_paths(request))
+            raise HTTPException(status_code=422, detail=detail) from exc
         audit_append(
             action="view_save",
             args={"view_id": view_id, "query": query, "overwrite": body.overwrite},
@@ -275,7 +282,11 @@ def build_saved_views_router(
         )
         from novafabric.views import load_view
 
-        return {"ok": True, "path": str(path), "view": _view_payload(load_view(view_id, base))}
+        return {
+            "ok": True,
+            "path": shown_path(path, full=full_paths(request)),
+            "view": _view_payload(load_view(view_id, base)),
+        }
 
     @router.delete(
         "/api/views/{view_id}",
@@ -284,6 +295,7 @@ def build_saved_views_router(
         response_model=None,
     )
     async def delete_saved_view(
+        request: Request,
         view_id: str,
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
@@ -292,10 +304,12 @@ def build_saved_views_router(
 
         if not is_valid_view_id(view_id):
             raise HTTPException(status_code=422, detail="invalid view id")
+        base = resolve_dir()
         try:
-            path = delete_view(view_id, resolve_dir(), by_id_only=True)
+            path = delete_view(view_id, base, by_id_only=True)
         except ViewNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            detail = shown_text(str(exc), base, full=full_paths(request))
+            raise HTTPException(status_code=404, detail=detail) from exc
         audit_append(
             action="view_delete",
             args={"view_id": view_id},
@@ -303,6 +317,6 @@ def build_saved_views_router(
             actor_token_fp=actor_fp,
             resource=f"view:{view_id}",
         )
-        return {"ok": True, "deleted": str(path)}
+        return {"ok": True, "deleted": shown_path(path, full=full_paths(request))}
 
     return router
