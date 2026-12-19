@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.cli.main import app
 from novafabric.evidence.signing import LocalSigner
 from novafabric.trust.ledger import _anchor as anchor_module
@@ -222,6 +224,7 @@ def test_anchoring_never_rewrites_a_file_the_seal_covers(command: str, tmp_path:
     assert code == 1, output
     assert "the seal covers" in output and ".ledger/checkpoint.json" in output
     assert "still verifies" in output
+    assert "cannot be anchored again" in output and "before sealing" not in output
     assert _files(capsule) == before
     assert runner.invoke(app, ["verify", str(capsule)]).exit_code == 0
 
@@ -241,8 +244,41 @@ def test_a_seal_covering_only_the_stream_still_refuses_an_appending_anchor(
 
     assert code == 1, output
     assert "attestations.jsonl" in output
+    assert "`nova ledger anchor`, which appends no line" in output
     assert _files(capsule) == before
     # ledger anchor appends nothing, so it may still write the ledger beside the seal
     code, output = _anchor(capsule, key)
     assert code == 0, output
     assert runner.invoke(app, ["verify", str(capsule)]).exit_code == 0
+
+
+# ── what can be done with a sealed capsule, through the product's own commands ────
+
+
+def test_a_capsule_sealed_at_capture_is_anchored_after_and_stays_sealed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _seal(_captured(tmp_path), tmp_path)  # writes the key and novaseal.yaml
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(tmp_path / "novaseal.yaml"))
+    (tmp_path / "sealed").mkdir()
+    capsule = CaptureOrchestrator(base_dir=tmp_path / "sealed").run(
+        command=[sys.executable, "-c", "print('hi')"]
+    ).capsule_dir
+    assert (capsule / ".seal" / "manifest.dsse").is_file(), "capture did not seal"
+    key = _key(tmp_path)
+
+    for _ in range(2):
+        code, output = _anchor(capsule, key)
+        assert code == 0, output
+
+    assert runner.invoke(app, ["verify", str(capsule)]).exit_code == 0
+
+
+def test_no_command_seals_a_capsule_after_it_was_anchored(tmp_path: Path) -> None:
+    capsule = _captured(tmp_path)
+    assert _anchor(capsule, _key(tmp_path))[0] == 0
+
+    result = runner.invoke(app, ["seal", "sign", str(capsule / "capsule.yaml")])
+
+    assert result.exit_code == 2, result.output
+    assert not (capsule / ".seal").exists()

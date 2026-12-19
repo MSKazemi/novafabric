@@ -5249,8 +5249,8 @@ intact, `1` defective, `2` nothing to check. `show` exits `1` on a malformed ent
 rule signed evidence attestations follow (see `nova evidence`): a file added after sealing or a
 seal made before per-file digests exits `1`, a seal that fails verification exits `2`, and
 nothing is written. A `record` or `withdraw` with `--force-unseal` leaves a seal that fails, and
-no command re-seals a capsule, so `attest` refuses that capsule too: record and withdraw before
-sealing. A never-sealed capsule is attested as before.
+no command re-seals a capsule, so `attest` refuses that capsule too, and a capsule sealed by
+`nova capture` cannot be consent-attested after such a change. A never-sealed capsule is attested as before.
 
 `attest` (**experimental**) signs an in-toto Statement v1 (DSSE, the shared writer in
 `evidence/intoto.py`, ed25519 `LocalSigner`) with predicate type
@@ -13749,8 +13749,11 @@ streams have no per-line signature.
 
 An anchor never breaks a seal: when the seal covers a file it would rewrite (a capsule sealed
 after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and so does
-`attest-replay --anchor`, which also refuses when the seal covers `attestations.jsonl`. No
-command re-seals a capsule, so anchor before sealing.
+`attest-replay --anchor`, which also refuses when the seal covers `attestations.jsonl`. When the
+seal covers the ledger, that capsule cannot be anchored again: no command re-seals a capsule.
+When it covers only `attestations.jsonl`, `nova ledger anchor`, which appends no line, still
+works. A capsule sealed by `nova capture` has no ledger in its seal and can be anchored
+afterwards, more than once.
 
 ### nova ledger verify
 

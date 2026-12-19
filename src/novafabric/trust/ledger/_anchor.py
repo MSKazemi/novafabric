@@ -74,12 +74,18 @@ _OTHER_KEY_REMEDY = (
 class SealedLedgerError(ValueError):
     """Anchoring would rewrite a file the capsule's seal covers, breaking the seal."""
 
-    def __init__(self, files: str) -> None:
+    def __init__(self, files: str, remedy: str) -> None:
         super().__init__(
             f"the seal covers {files}, which anchoring would rewrite, breaking the seal. "
             "Nothing was written: an existing checkpoint still verifies (`nova ledger "
-            "verify`). No command re-seals a capsule, so anchor a capsule before sealing it."
+            f"verify`). {remedy}"
         )
+
+
+_NO_REANCHOR_REMEDY = "This capsule cannot be anchored again: no command re-seals a capsule."
+_LEDGER_ONLY_REMEDY = (
+    "Attest without --anchor, or anchor with `nova ledger anchor`, which appends no line."
+)
 
 
 def refuse_rewriting_sealed_files(capsule_dir: Path, *, appending: bool = False) -> None:
@@ -109,7 +115,10 @@ def refuse_rewriting_sealed_files(capsule_dir: Path, *, appending: bool = False)
         if (capsule_dir / name).is_file()
     )
     if covered:
-        raise SealedLedgerError(named_files(covered))
+        # Only the appended stream: an anchor that appends nothing is still possible.
+        stream_only = covered == [ATTESTATION_STREAM]
+        remedy = _LEDGER_ONLY_REMEDY if stream_only else _NO_REANCHOR_REMEDY
+        raise SealedLedgerError(named_files(covered), remedy)
 
 
 def _line_bytes(record: dict[str, Any]) -> bytes:
