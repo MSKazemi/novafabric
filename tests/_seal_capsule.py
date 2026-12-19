@@ -39,10 +39,16 @@ def seal_in_place(cap: Path, work: Path, *, bind_evidence: bool = True) -> None:
         serialization.NoEncryption(),
     ))
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-    bundle = NovaSeal(
+    sealer = NovaSeal(
         config=KeyConfig(profile="local", key_path=str(key_path), cert_path=str(cert_path)),
         tsa_url="", db_path=str(work / "merkle.db"),
-    ).seal(manifest)
+    )
+    try:
+        bundle = sealer.seal(manifest)
+    finally:
+        # A sqlite3 connection is in a reference cycle: left open, it is closed whenever
+        # the cycle collector runs, and removes merkle.db-wal under a later test snapshot.
+        sealer._merkle.close()
     seal_dir = cap / ".seal"
     seal_dir.mkdir()
     (seal_dir / "manifest.dsse").write_bytes(bundle.dsse_envelope)
