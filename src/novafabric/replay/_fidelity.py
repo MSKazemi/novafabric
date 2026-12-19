@@ -116,6 +116,10 @@ from novafabric.replay._stream_bytes import (
 )
 from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
 
+#: Replay events that show a recorded call was substituted: a model call served from the
+#: capsule, or a tool call mocked from its record.
+SERVED_EVENTS: tuple[str, ...] = ("model_served", "tool_mocked")
+
 VERDICT_FAITHFUL = "faithful"
 VERDICT_DIVERGED = "diverged"
 VERDICT_FAILED = "failed"
@@ -260,6 +264,10 @@ class Fidelity:
     verdict: str
     checks: list[FidelityCheck] = field(default_factory=list)
     reason: str | None = None
+    #: Coverage metadata, never part of the verdict (experimental): whether a recorded
+    #: model or tool call was served in this replay. ``None``: unknown (the launched
+    #: process was not observed, or the replay did not run), and then it is not written.
+    recorded_call_substitution_exercised: bool | None = None
 
     @property
     def failing_checks(self) -> list[str]:
@@ -285,6 +293,8 @@ class Fidelity:
         }
         if self.reason:
             out["reason"] = self.reason
+        if self.recorded_call_substitution_exercised is not None:
+            out["recorded_call_substitution_exercised"] = self.recorded_call_substitution_exercised
         return out
 
 
@@ -1101,6 +1111,11 @@ def _observation_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
+def served_recorded_call(events: list[dict[str, Any]]) -> bool:
+    """Was at least one recorded model or tool call served from the capsule?"""
+    return any(ev.get("event") in SERVED_EVENTS for ev in events)
+
+
 def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -> FidelityCheck:
     """Was anything beyond the exit code actually compared?"""
     by_name = {c.name: c for c in checks}
@@ -1111,7 +1126,7 @@ def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -
     files = by_name.get("file_effects")
     if files is not None and files.equal is not None and files.content_compared:
         compared.append("recorded file(s) written again")
-    if any(ev.get("event") in ("model_served", "tool_mocked") for ev in events):
+    if served_recorded_call(events):
         compared.append("served model or tool call(s)")
     if compared:
         return FidelityCheck("outcome_evidence", True, note="compared: " + ", ".join(compared))
@@ -1343,6 +1358,9 @@ def compute_fidelity(
         )
         return Fidelity(verdict=VERDICT_FAILED, checks=checks, reason=reason)
     fidelity = Fidelity(verdict=VERDICT_FAITHFUL, checks=checks)
+    # Known only when the launched process was observed; otherwise absent, never false.
+    if any(c.name == "observation" and c.equal is True for c in checks):
+        fidelity.recorded_call_substitution_exercised = served_recorded_call(events)
     if fidelity.failing_checks:
         fidelity.verdict = VERDICT_DIVERGED
     elif fidelity.uncompared_checks:

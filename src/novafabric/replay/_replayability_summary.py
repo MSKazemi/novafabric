@@ -118,9 +118,12 @@ class ReplayabilitySummary:
     model_calls: Mapping[str, int]
     tool_calls: Mapping[str, int]
     classifier_version: str = "unknown"
+    #: The capsule's call inventory is empty and was read completely (experimental).
+    #: Written only when true: absent means "not established", never "calls recorded".
+    nothing_recorded: bool = False
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        doc: dict[str, Any] = {
             "schema": REPLAYABILITY_SCHEMA,
             "classifier_version": self.classifier_version,
             "replayable": self.replayable,
@@ -131,6 +134,9 @@ class ReplayabilitySummary:
             "tool_calls": dict(self.tool_calls),
             "reasons": [r.as_dict() for r in self.reasons],
         }
+        if self.nothing_recorded:
+            doc["nothing_recorded"] = True
+        return doc
 
     def one_line(self) -> str:
         """The line ``nova capture`` prints."""
@@ -155,6 +161,12 @@ def describe(doc: Mapping[str, Any]) -> str:
         )
     models = int((doc.get("model_calls") or {}).get("recorded", 0))
     tools = int((doc.get("tool_calls") or {}).get("recorded", 0))
+    if doc.get("nothing_recorded") is True:
+        return (
+            f"replay: nothing was recorded ({models} model, {tools} tool), so a strict "
+            "mocked replay has no recorded call to serve and does not check that the "
+            f"workload made none{hint}"
+        )
     return (
         "replay: strict mocked replay would serve every recorded call "
         f"({models} model, {tools} tool)"
@@ -479,6 +491,31 @@ def assess(
         model_calls=model_counts,
         tool_calls=tool_counts,
         classifier_version=_version(),
+        nothing_recorded=_nothing_recorded(
+            manifest, model_counts, tool_counts, unrecorded_model_calls
+        ),
+    )
+
+
+#: ``capture_mode`` of a framework-adapter capsule (``replay/_fidelity.py``): its calls are
+#: accounted for by adapter runs, so an empty call stream does not show an empty inventory.
+_ADAPTER_CAPTURE_MODE: Final[str] = "sdk-decorator"
+
+
+def _nothing_recorded(
+    manifest: Mapping[str, Any],
+    model_counts: Mapping[str, int],
+    tool_counts: Mapping[str, int],
+    unrecorded_model_calls: int,
+) -> bool:
+    """True only for an empty inventory that was read completely: no recorded model or
+    tool call, no model call ``capture-health.json`` says was dropped, not an adapter
+    capsule. Never a statement that the workload made no call."""
+    return (
+        model_counts.get("recorded", 0) == 0
+        and tool_counts.get("recorded", 0) == 0
+        and unrecorded_model_calls == 0
+        and manifest.get("capture_mode") != _ADAPTER_CAPTURE_MODE
     )
 
 
@@ -501,6 +538,11 @@ def parse_replayability(data: bytes) -> dict[str, Any]:
         )
     if not isinstance(doc.get("reasons", []), list):
         raise InvalidReplayabilityError(f"{REPLAYABILITY_REF} reasons is not a list")
+    if "nothing_recorded" in doc and doc["nothing_recorded"] is not True:
+        raise InvalidReplayabilityError(
+            f"{REPLAYABILITY_REF} nothing_recorded is written only as true "
+            "(absent: not established)"
+        )
     return doc
 
 
