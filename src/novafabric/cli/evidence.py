@@ -111,16 +111,22 @@ def _require_covered(capsule_dir: Path) -> None:
         raise typer.Exit(code=1) from exc
 
 
-def _require_signed_lines(capsule_dir: Path, signer: LocalSigner) -> None:
-    """Refuse, before anything is signed, an anchor over lines *signer* did not sign."""
+def _require_anchorable(capsule_dir: Path, signer: LocalSigner) -> None:
+    """Refuse, before anything is signed, an ``--anchor`` that could not be honest.
+
+    It would break the seal, or chain lines *signer* did not sign.
+    """
     from novafabric.trust.ledger._anchor import (  # noqa: PLC0415
+        SealedLedgerError,
         UnsignedAttestationLineError,
+        refuse_rewriting_sealed_files,
         verify_attestation_lines,
     )
 
     try:
+        refuse_rewriting_sealed_files(capsule_dir, appending=True)
         verify_attestation_lines(capsule_dir, signer.public_pem)
-    except UnsignedAttestationLineError as exc:
+    except (SealedLedgerError, UnsignedAttestationLineError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
 
@@ -320,7 +326,7 @@ def evidence_attest_replay_cmd(
     _require_covered(capsule_dir)
     signer = _load_signer(key)
     if anchor:
-        _require_signed_lines(capsule_dir, signer)
+        _require_anchorable(capsule_dir, signer)
     base = output_dir or default_replays_dir()
     flags = ReplayFlags(mode=mode.value, output_dir=base)
     result = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base).run()

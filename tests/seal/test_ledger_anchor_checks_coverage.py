@@ -7,6 +7,7 @@ written after sealing by design, so each of its lines carries its own signature.
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -186,3 +187,62 @@ def test_the_refusal_says_why_and_what_to_do(
     public.write_bytes(LocalSigner(signed_with).public_pem)
     verified = runner.invoke(app, ["ledger", "verify", str(capsule), "--pubkey", str(public)])
     assert verified.exit_code == 0, verified.output
+
+
+def _anchored_then_sealed(tmp_path: Path, key: Path) -> Path:
+    """A capsule anchored first and sealed after, so the seal covers the anchor's files."""
+    capsule = _captured(tmp_path)
+    code, output, _out = _replay_anchor(capsule, key, tmp_path)
+    assert code == 0, output
+    _seal(capsule, tmp_path)
+    return capsule
+
+
+def _files(capsule: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(capsule).as_posix(): p.read_bytes()
+        for p in sorted(capsule.rglob("*"))
+        if p.is_file()
+    }
+
+
+@pytest.mark.parametrize("command", ["ledger-anchor", "attest-replay"])
+def test_anchoring_never_rewrites_a_file_the_seal_covers(command: str, tmp_path: Path) -> None:
+    key = _key(tmp_path)
+    capsule = _anchored_then_sealed(tmp_path, key)
+    before = _files(capsule)
+    (tmp_path / "replay.json").unlink()
+
+    if command == "ledger-anchor":
+        code, output = _anchor(capsule, key)
+    else:
+        code, output, out = _replay_anchor(capsule, key, tmp_path)
+        assert not out.exists()
+
+    assert code == 1, output
+    assert "the seal covers" in output and ".ledger/checkpoint.json" in output
+    assert "still verifies" in output
+    assert _files(capsule) == before
+    assert runner.invoke(app, ["verify", str(capsule)]).exit_code == 0
+
+
+def test_a_seal_covering_only_the_stream_still_refuses_an_appending_anchor(
+    tmp_path: Path,
+) -> None:
+    key = _key(tmp_path)
+    capsule = _captured(tmp_path)
+    code, output, _out = _replay_anchor(capsule, key, tmp_path)
+    assert code == 0, output
+    shutil.rmtree(capsule / ".ledger")
+    _seal(capsule, tmp_path)
+    before = _files(capsule)
+
+    code, output, _out = _replay_anchor(capsule, key, tmp_path)
+
+    assert code == 1, output
+    assert "attestations.jsonl" in output
+    assert _files(capsule) == before
+    # ledger anchor appends nothing, so it may still write the ledger beside the seal
+    code, output = _anchor(capsule, key)
+    assert code == 0, output
+    assert runner.invoke(app, ["verify", str(capsule)]).exit_code == 0

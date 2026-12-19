@@ -13747,6 +13747,11 @@ edited or copied line, a line another key signed, or one written before lines we
 signed therefore cannot be anchored again; its existing checkpoint still verifies. Other `.jsonl`
 streams have no per-line signature.
 
+An anchor never breaks a seal: when the seal covers a file it would rewrite (a capsule sealed
+after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and so does
+`attest-replay --anchor`, which also refuses when the seal covers `attestations.jsonl`. No
+command re-seals a capsule, so anchor before sealing.
+
 ### nova ledger verify
 
 Verify the chains against the signed checkpoint. Detects content edits, reordering, and

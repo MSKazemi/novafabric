@@ -71,6 +71,47 @@ _OTHER_KEY_REMEDY = (
 )
 
 
+class SealedLedgerError(ValueError):
+    """Anchoring would rewrite a file the capsule's seal covers, breaking the seal."""
+
+    def __init__(self, files: str) -> None:
+        super().__init__(
+            f"the seal covers {files}, which anchoring would rewrite, breaking the seal. "
+            "Nothing was written: an existing checkpoint still verifies (`nova ledger "
+            "verify`). No command re-seals a capsule, so anchor a capsule before sealing it."
+        )
+
+
+def refuse_rewriting_sealed_files(capsule_dir: Path, *, appending: bool = False) -> None:
+    """Refuse an anchor that would write over a file the seal covers.
+
+    *appending* also counts ``attestations.jsonl``, which ``attest-replay --anchor``
+    appends to before anchoring. A seal without per-file digests covers no file.
+
+    Raises:
+        SealedLedgerError: nothing may be written.
+    """
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        capsule_digest_binding,
+        files_not_covered,
+        named_files,
+    )
+
+    binding = capsule_digest_binding(capsule_dir)
+    if binding is None or not binding.digests_present:
+        return
+    written = anchor_output_names(capsule_dir)
+    if not appending:
+        written = written - {ATTESTATION_STREAM}
+    covered = sorted(
+        name
+        for name in written - files_not_covered(binding)
+        if (capsule_dir / name).is_file()
+    )
+    if covered:
+        raise SealedLedgerError(named_files(covered))
+
+
 def _line_bytes(record: dict[str, Any]) -> bytes:
     # Lazy, here and below: the evidence package imports this one back.
     from novafabric.evidence.intoto import dsse_pae  # noqa: PLC0415
@@ -195,13 +236,15 @@ def anchor_capsule(
     ``<capsule>/.ledger/checkpoint.json`` with a local finalize anchor.
     Returns the persisted :class:`CheckpointRecord`.
 
-    Raises :class:`ValueError` when the capsule has no ``.jsonl`` streams, and
-    :class:`UnsignedAttestationLineError`, before anything is written, for an
+    Raises :class:`ValueError` when the capsule has no ``.jsonl`` streams, and, before
+    anything is written, :class:`SealedLedgerError` when the seal covers a file this
+    would rewrite or :class:`UnsignedAttestationLineError` for an
     ``attestations.jsonl`` line this key did not sign.
     """
     streams = discover_jsonl_streams(capsule_dir)
     if not streams:
         raise ValueError(f"no .jsonl evidence streams under {capsule_dir}")
+    refuse_rewriting_sealed_files(capsule_dir)
     verify_attestation_lines(capsule_dir, signer.public_pem)
 
     for stream in streams:

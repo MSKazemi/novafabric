@@ -27,6 +27,7 @@ from novafabric.cli._markup import safe
 from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
 from novafabric.trust.ledger._anchor import (
+    SealedLedgerError,
     UnsignedAttestationLineError,
     anchor_capsule,
     discover_jsonl_streams,
@@ -127,7 +128,7 @@ def ledger_anchor_cmd(
             agent_id=agent_id,
             principal=principal,
         )
-    except UnsignedAttestationLineError as exc:
+    except (SealedLedgerError, UnsignedAttestationLineError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     path = checkpoint_path(capsule_dir)
