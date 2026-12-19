@@ -25,9 +25,11 @@ comparing the replay with what the capsule recorded:
   Temporaries (written, then observed removed or renamed) are listed as excluded;
 * ``file_writes_not_recorded`` -- files only the replay wrote or removed, listed
   by path; advisory (such names are often volatile);
-* ``model_request_content`` -- advisory: the model and messages of
-  each served request against the recorded ones (``_request_compare.py``).
-  Responses are served by position, so a changed prompt does not change them;
+* ``model_request_content`` -- the model and messages of each served request
+  against the recorded ones (``_request_compare.py``). Responses are served by
+  position, so a changed prompt does not change them: a changed request is also
+  the divergence ``model_request_mismatch``, and one that could not be compared
+  is ``null``, never ``faithful``. Advisory under ``--allow-request-changes``;
 * ``model_call_sequence`` / ``tool_call_sequence`` -- the calls the replay
   served, in the order it served them, against the recorded order. Model calls
   are compared in strict order; tool calls in strict order *across* model turns
@@ -106,6 +108,7 @@ from novafabric.replay._contract import (
     tool_surface,
 )
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
+from novafabric.replay._request_compare import REQUEST_CHECK_REWRITTEN
 from novafabric.replay._stream_bytes import (
     BYTES_DIFFER,
     BYTES_EXACT,
@@ -226,6 +229,13 @@ class FidelityCheck:
     #: How a sequence check compared (``tool_call_sequence`` only):
     #: :data:`COMPARISON_PER_TURN` or :data:`COMPARISON_STRICT`.
     comparison: str | None = None
+    #: Not serialised: an otherwise advisory check decides the verdict in this
+    #: replay (``model_request_content`` without ``--allow-request-changes``).
+    enforced: bool = False
+
+    @property
+    def advisory(self) -> bool:
+        return self.name in ADVISORY_CHECKS and not self.enforced
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -248,7 +258,7 @@ class FidelityCheck:
             out["uncompared_files"] = self.uncompared_files
         if self.comparison:
             out["comparison"] = self.comparison
-        if self.name in ADVISORY_CHECKS:
+        if self.advisory:
             out["advisory"] = True
         return out
 
@@ -263,18 +273,19 @@ class Fidelity:
 
     @property
     def failing_checks(self) -> list[str]:
-        return [
-            c.name for c in self.checks if c.equal is False and c.name not in ADVISORY_CHECKS
-        ]
+        return [c.name for c in self.checks if c.equal is False and not c.advisory]
 
     @property
     def advisory_differences(self) -> list[str]:
-        return [c.name for c in self.checks if c.equal is False and c.name in ADVISORY_CHECKS]
+        return [c.name for c in self.checks if c.equal is False and c.advisory]
 
     @property
     def uncompared_checks(self) -> list[str]:
         required = REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
-        return [c.name for c in self.checks if c.equal is None and c.name in required]
+        return [
+            c.name for c in self.checks
+            if c.equal is None and (c.name in required or c.enforced)
+        ]
 
     def as_dict(self) -> dict[str, Any]:
         normalizers = sorted({c.normalizer for c in self.checks if c.normalizer})
@@ -1122,10 +1133,13 @@ def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -
     )
 
 
-def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
-    """Advisory: did the replay send the recorded model requests?
+def model_request_check(
+    events: list[dict[str, Any]], *, enforced: bool = False
+) -> FidelityCheck:
+    """Did the replay send the recorded model requests?
     ``recorded`` counts the requests compared, ``replayed`` those that matched.
-    ``null`` when any could not be compared and none differs."""
+    ``null`` when any could not be compared and none differs. *enforced*: the
+    check decides the verdict once a served request exists (else advisory)."""
     name = "model_request_content"
     outcomes = [ev for ev in events if ev.get("event") == "model_request"]
     differing = [ev for ev in outcomes if ev.get("outcome") == "mismatched"]
@@ -1144,13 +1158,21 @@ def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
             f"recording; the recorded responses were served anyway: {listed}{more}"
         )
     if skipped:
-        notes.append(f"{skipped} served request(s) could not be compared")
+        note = f"{skipped} served request(s) could not be compared"
+        rewritten = sum(1 for ev in outcomes if ev.get("reason") == REQUEST_CHECK_REWRITTEN)
+        if rewritten:
+            note += (
+                f"; {rewritten} of them hold values a masker or a PII token rewrote at "
+                "capture, or follow a reply that does"
+            )
+        notes.append(note)
     if not outcomes:
         notes.append("no served model request to compare")
     equal = False if differing else True if compared and not skipped else None
     return FidelityCheck(
         name, equal, compared if outcomes else None,
         compared - len(differing) if outcomes else None, "; ".join(notes) or None,
+        enforced=enforced and bool(outcomes),
     )
 
 
@@ -1249,6 +1271,7 @@ def compute_fidelity(
     cwd: Path | None = None,
     home: Path | None = None,
     files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
+    enforce_requests: bool = False,
 ) -> Fidelity:
     """The fidelity verdict of one mocked replay (ADR-0321).
 
@@ -1322,7 +1345,8 @@ def compute_fidelity(
 
     checks.append(_sequence_check("model_call_sequence", *model_sequences(model_calls, events)))
     checks.append(tool_sequence_check(model_calls, tool_calls, events))
-    checks.append(model_request_check(events))
+    requests = model_request_check(events, enforced=enforce_requests)
+    checks.append(requests)
     stream_bytes = stream_bytes_check(events)
     if stream_bytes is not None:
         checks.append(stream_bytes)
@@ -1349,4 +1373,6 @@ def compute_fidelity(
         fidelity.verdict = VERDICT_NOT_COMPARED
         if stream_bytes is not None and stream_bytes.equal is None:
             fidelity.reason = stream_bytes.note
+        elif requests.enforced and requests.equal is None:
+            fidelity.reason = requests.note
     return fidelity

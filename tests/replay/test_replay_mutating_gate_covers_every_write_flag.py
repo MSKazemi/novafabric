@@ -146,10 +146,11 @@ def test_every_field_is_either_a_classified_permission_or_listed_as_none() -> No
 
 def test_write_classification_matches_the_independent_list() -> None:
     assert _flags.WRITE_PERMITTING_ALLOW_FLAGS == set(WRITE_FIELDS)
-    assert _flags.READ_ONLY_ALLOW_FLAGS == {"allow_readonly"}
+    # ``allow_request_changes`` permits no tool: it only tolerates a changed prompt.
+    assert _flags.READ_ONLY_ALLOW_FLAGS == {"allow_readonly", "allow_request_changes"}
 
 
-@pytest.mark.parametrize("name", [*WRITE_FIELDS, "allow_readonly"])
+@pytest.mark.parametrize("name", [*WRITE_FIELDS, "allow_readonly", "allow_request_changes"])
 def test_classification_agrees_with_permits(name: str) -> None:
     flags = ReplayFlags(**{name: True})
     grants_a_write_class = any(flags.permits(c) for c in _WRITE_CLASSES)

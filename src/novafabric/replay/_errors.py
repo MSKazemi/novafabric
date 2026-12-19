@@ -78,6 +78,15 @@ class ReplayStreamMismatchError(ReplayDivergenceError):
     kind = "stream_mismatch"
 
 
+class ReplayModelRequestMismatchError(ReplayDivergenceError):
+    """The replayed call sends another model or other messages than the recorded
+    one. Reported, never raised: the recorded response is still served, and the
+    run fails at its end (strict) -- refusing the call would turn every wrong
+    report into a crash of the workload."""
+
+    kind = "model_request_mismatch"
+
+
 class ReplayToolUnmatchedError(ReplayDivergenceError):
     """A tool call on an intercepted surface had no unconsumed recorded result.
 

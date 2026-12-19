@@ -165,15 +165,16 @@ def test_a_faithful_replay_is_faithful_and_its_capsule_diffs_clean(
     assert gate.exit_code == 0, gate.output
 
 
-def test_a_changed_prompt_is_reported_beside_an_unchanged_verdict(
+def test_an_allowed_changed_prompt_is_reported_beside_an_unchanged_verdict(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Responses are served by position, so a replay that sends another
-    prompt reproduces every output. The verdict keeps its ADR-0321 meaning; the
-    advisory ``model_request_content`` check and a warning say what differed."""
+    prompt reproduces every output. Under ``--allow-request-changes`` the advisory
+    ``model_request_content`` check and a warning say what differed (without the
+    flag the replay fails: ``test_request_change_e2e.py``)."""
     capsule = _capture(env, monkeypatch)
     monkeypatch.setenv("FID_PROMPT", "a different question")
-    result, replay, _dir = _replay(env, capsule)
+    result, replay, _dir = _replay(env, capsule, "--allow-request-changes")
 
     assert result.exit_code == 0, (result.output, replay)
     assert replay["fidelity"]["verdict"] == "faithful"

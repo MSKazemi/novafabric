@@ -160,6 +160,18 @@ def replay_cmd(
             ),
         ),
     ] = False,
+    allow_request_changes: Annotated[
+        bool,
+        typer.Option(
+            "--allow-request-changes",
+            help=(
+                "mocked mode only: a replayed model request whose model or messages "
+                "differ from the recorded one is only reported (advisory "
+                "model_request_content check), instead of failing the replay. Use it "
+                "when you changed a prompt or model on purpose."
+            ),
+        ),
+    ] = False,
     require_faithful: Annotated[
         bool,
         typer.Option(
@@ -224,15 +236,17 @@ def replay_cmd(
                      run with the NovaFabric tool plugin, for OpenAI
                      Agents function tools and for LangChain tools passed
                      through their wrap_tools (experimental).
-                     Fail-closed: an extra, unmatched or unsupported call, or an
-                     unconsumed recording, fails the replay (--permissive to
-                     only report). replay.yaml tool_overrides are enforced
-                     on every tool surface: `allow: false` is never run live,
-                     `allow: true` re-executes only with the --allow-* flag
-                     for its class (experimental). Other tools (HTTP,
-                     shell, files, other framework-native tools, undeclared
-                     functions) are NOT intercepted: they run live; the
-                     connections replay can observe are reported, not blocked
+                     Fail-closed: an extra, unmatched or unsupported call, an
+                     unconsumed recording, or a changed model request
+                     (--allow-request-changes to only report that one) fails
+                     the replay (--permissive to only report). replay.yaml
+                     tool_overrides are enforced on every tool surface:
+                     `allow: false` is never run live, `allow: true`
+                     re-executes only with the --allow-* flag for its class
+                     (experimental). Other tools (HTTP, shell, files, other
+                     framework-native tools, undeclared functions) are NOT
+                     intercepted: they run live; the connections replay can
+                     observe are reported, not blocked
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
                      responses are to each other (0.0-1.0)
@@ -303,8 +317,12 @@ def replay_cmd(
     is listed.
     It also requires no live call that replay can observe, which is not proof of
     none. An MCP tools/call sent with send_request is refused, not served.
-    Responses are served by position: changed prompts do not change the verdict,
-    they are reported as a warning. The replay directory holds a replay capsule:
+    Responses are served by position, so each served request is compared with
+    the recorded one (model and messages): a changed one is the divergence
+    model_request_mismatch (the response is still served; the replay ends
+    failed), and one that cannot be compared gives not_compared.
+    --allow-request-changes reports changes without failing or changing the
+    verdict. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.
 
     \b
@@ -391,6 +409,9 @@ def replay_cmd(
     if permissive and mode is not ReplayMode.mocked:
         console.print("[red]--permissive only applies to --mode mocked[/red]")
         raise typer.Exit(code=1)
+    if allow_request_changes and mode is not ReplayMode.mocked:
+        console.print("[red]--allow-request-changes only applies to --mode mocked[/red]")
+        raise typer.Exit(code=1)
     if require_faithful and mode is not ReplayMode.mocked:
         console.print("[red]--require-faithful only applies to --mode mocked[/red]")
         raise typer.Exit(code=1)
@@ -412,6 +433,7 @@ def replay_cmd(
         intervention_file=intervention_file,
         required_environment=environment,
         permissive=permissive,
+        allow_request_changes=allow_request_changes,
         hermetic=hermetic,
         hermetic_backend=(hermetic_backend or HermeticBackend.auto).value,
     )
@@ -777,7 +799,10 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     uncompared = [
         str(c.get("name")) for c in checks
         if c.get("equal") is None
-        and c.get("name") in REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
+        and (
+            c.get("name") in REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
+            or (c.get("name") == "model_request_content" and not c.get("advisory"))
+        )
     ]
     line = f"  fidelity: {verdict}"
     if differs:
@@ -798,11 +823,16 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 f"    {check.get('name')}: {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
-    for check in checks:  # "faithful" does not mean the same prompts
+    for check in checks:  # which calls sent something else
         if check.get("name") == "model_request_content" and check.get("equal") is False:
+            how = (
+                "allowed by --allow-request-changes, not in the verdict"
+                if check.get("advisory")
+                else "--allow-request-changes if the change is intended"
+            )
             console.print(
-                "    warning: model requests differ from the recording (the verdict does "
-                f"not cover prompts): {check.get('note')}",
+                "    warning: model requests differ from the recording "
+                f"({how}): {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
     files = next((c for c in checks if c.get("name") == "file_effects"), {})

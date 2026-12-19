@@ -34,7 +34,9 @@ LADDER_FLAG: dict[str, str] = {
 #: the replay behind the ``replay_mutating`` policy gate. A guard test fails
 #: when an ``allow_*`` field is in neither set; until it is classified,
 #: :attr:`ReplayFlags.permits_writes` treats it as write-permitting (fail closed).
-READ_ONLY_ALLOW_FLAGS: frozenset[str] = frozenset({"allow_readonly"})
+READ_ONLY_ALLOW_FLAGS: frozenset[str] = frozenset(
+    {"allow_readonly", "allow_request_changes"}
+)
 WRITE_PERMITTING_ALLOW_FLAGS: frozenset[str] = frozenset(
     {"allow_mutating", "allow_external_side_effects", "allow_unknown_mutation"}
 )
@@ -74,6 +76,10 @@ class ReplayFlags:
     # ADR-0322 amendment: which sandbox `--hermetic` uses -- "auto" tries bwrap,
     # then Landlock + seccomp; "bwrap" / "landlock" name the only one tried.
     hermetic_backend: str = "auto"
+    # Opt-out, `mocked` only: a replayed model request that differs from the
+    # recorded one is reported (advisory) and does not diverge. Grants no tool
+    # permission.
+    allow_request_changes: bool = False
 
     @property
     def divergence_policy(self) -> Literal["fail", "warn"]:
@@ -130,6 +136,8 @@ class ReplayFlags:
             flags.append("--allow-unknown-mutation")
         if self.permissive:
             flags.append("--permissive")
+        if self.allow_request_changes:
+            flags.append("--allow-request-changes")
         if self.hermetic:
             flags.append("--hermetic")
             if self.hermetic_backend != "auto":

@@ -736,7 +736,9 @@ Inside the re-spawned process:
   fact, so the side effect has happened; `--hermetic` (experimental, Linux) blocks instead. *Since v0.106.0 (slice 4, experimental):*
   the result an undeclared function sends back to the model is compared with the
   recorded one and a difference is reported in `replay_contract.tool_result_echo`
-  — report-only, never a failure.
+  — report-only. The same difference also makes the request a changed one, which
+  fails a strict replay (experimental,
+  [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental)).
 
 The replay **fails closed**: an extra model call, a call on an unsupported
 surface, an unmatched MCP, `record.tool`, ADK or Agents SDK tool call, or a recorded response that is never requested

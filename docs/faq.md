@@ -164,8 +164,10 @@ that replay observed, something beyond the exit code was compared, and every fil
 wrote, renamed or removed was compared — a file a served tool wrote is not, so such a run reads
 `not_compared` (see
 [what `faithful` covers](architecture/replay-modes.md#what-faithful-covers-the-supported-scope)).
-It does not cover prompts: responses are served by position, so changed model
-requests are only reported (advisory `model_request_content` check and a warning).
+Responses are served by position, so the model and messages of each served request
+are compared too: a changed one fails the replay
+(`--allow-request-changes` only reports it), and one that cannot be compared gives
+`not_compared`.
 `nova replay --require-faithful` exits `4` unless the verdict is `faithful`. See
 [Fidelity verdict](architecture/replay-modes.md#fidelity-verdict-adr-0321-experimental).
 

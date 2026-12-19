@@ -723,7 +723,8 @@ computed in memory only; divergences and the event log carry the redacted digest
 
 **Divergence policy.** Under the default `fail` policy the replayed process
 raises a named `ReplayDivergenceError` subclass (`replay/_errors.py`) at the call
-that diverged, instead of fabricating a reply or reaching the network:
+that diverged, instead of fabricating a reply or reaching the network (except
+`model_request_mismatch` and the kinds marked "after the run"):
 
 | Divergence kind | When |
 |---|---|
@@ -733,6 +734,7 @@ that diverged, instead of fabricating a reply or reaching the network:
 | `unsupported_surface` | `chat.completions.parse`, `responses.parse`, legacy completions, Anthropic `beta.messages`, `messages.stream()` when the capsule recorded no `messages.stream()` call, `with_raw_response` / `with_streaming_response` |
 | `malformed_recorded_response` | a recorded tool-call entry has no `name` |
 | `stream_mismatch` | a call asks for a stream where the record says the response was not one, or for one response where a stream was recorded (experimental; OpenAI, Responses, Anthropic and Ollama); under `--permissive` it is served as asked. A record made before capture said "not streamed" is served as asked and reads `not_compared` |
+| `model_request_mismatch` | a served call sends another model or other messages than the record answering it (experimental; [what is compared](#changed-model-requests-experimental)). It is **not raised**: the recorded response is served, and the replay ends `failure`. `--allow-request-changes` turns it off; under `--permissive` it is listed and the status stays |
 | `recorded_error_unreconstructable` | the recorded call failed, and replay cannot raise that failure faithfully (`error_type`, `reason` reported); under `--permissive` a `ReplayRecordedModelError` stand-in with the recorded type and message is raised instead |
 | `tool_call_unmatched` | an MCP `call_tool` or `record.tool` call with no unconsumed recorded result, or an MCP `tools/call` sent with `send_request` instead of `call_tool` (never served: capture records `call_tool` only) — **the live tool is not run** |
 | `tool_result_not_servable` | a `record.tool` call matched a record whose result cannot be served, or has an argument that is not JSON-representable; `reason` names the cause (payloads not recorded, tuple/object result, size cap, the parameter) — **the function body is not run**. Counted as a tool divergence |
@@ -776,7 +778,9 @@ A difference — or a result recorded there that the replay no longer sends — 
 `tool_result_echo_mismatch`: the answers served after it were recorded for a
 different question. The check is **report-only** (owner decision, open question
 10): mismatches are listed under `replay_contract.tool_result_echo`, never in
-`divergences`, and never fail a replay. When the capsule kept no request messages
+`divergences`, and the echo check itself fails nothing. The request that carries
+the other result is a [changed model request](#changed-model-requests-experimental),
+which fails a strict replay unless `--allow-request-changes` is passed. When the capsule kept no request messages
 (for the Responses API, every capsule captured before its `input` was recorded)
 the result is `not_checked`, never `matched`. No value is written — only ids, positions and
 counts.
@@ -902,23 +906,54 @@ what the capsule recorded:
 | `observation` (required) | — | `equal: true` when the launched program is a Python interpreter or script the replay can hook **and** that process itself reported its dispatcher, network observer and child-process observer installed; otherwise `null`, with the reason in `note` (see [what `faithful` covers](#what-faithful-covers-the-supported-scope)) |
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
-| `model_request_content` (**advisory**, experimental) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched; `note` names the differing calls and fields, never a value |
+| `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched; `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
-**`faithful` does not mean the replay sent the same prompts.** Served responses
-are chosen by position, so a workload whose prompt changed still gets every
-recorded response, and nothing else in the verdict need differ.
-`model_request_content` reports it, `nova replay` prints a warning, and the
-verdict and `--require-faithful` are unchanged. Both sides go through the
-capture serialisation and secret redaction, and fields that are `null` or empty
-lists are ignored. A `system` argument is compared only when the capsule holds
-it as a leading `system` message. It does **not** compare any other system
-prompt passed outside `messages` (Bedrock `system`, or Anthropic `system` in a
-capsule that did not record it), Responses API `input` /
-`instructions` or Ollama `/api/generate` prompts, tool definitions, or sampling
-parameters. A request it cannot compare (those API shapes, inline media, a
-capsule without request messages) makes the check `null` unless another request
-differs. A request served by the generic wire layer counts as matched because
-that layer serves only a matching request.
+#### Changed model requests (experimental)
+
+Served responses are chosen by position, so a workload whose prompt changed
+still gets every recorded response. Each served request is therefore compared
+with the record answering it. A changed one is the divergence
+`model_request_mismatch`: the response is still served, and the replay ends
+`status: failure`, exit `1`, verdict `diverged`. The message names the first
+differing call, the field, and where the difference is (message number, lengths,
+first differing character; a changed model names both model ids). It never holds
+prompt text.
+
+If you changed a prompt or a model on purpose, pass `--allow-request-changes`:
+the difference is then only reported (advisory check and a `warning:` line).
+
+**Compared:** the model and the messages of OpenAI Chat Completions, the
+Responses API (`instructions` and `input`), Anthropic Messages, Ollama
+`/api/chat` and `/api/generate`, and Bedrock `Converse` / `ConverseStream`.
+Both sides go through the capture serialisation and secret redaction, and fields
+that are `null` or empty lists are ignored. A request served by the generic wire
+layer counts as matched because that layer serves only a matching request.
+
+**Not counted as a change**, because replay causes it: when an earlier reply is
+sent back, only what replay serves of it is compared (text and tool calls, with
+tool arguments parsed), so thinking and reasoning blocks, extra response fields
+and the item ids of a Responses reply may differ.
+
+**Not compared** (a change there is not detected): tool definitions and sampling
+parameters; Bedrock `system`; an Anthropic `system` added to a request whose
+record holds none. A request that cannot be compared (inline media, a capsule
+without request messages, a record a masker or a PII token rewrote at capture,
+and every call served after a reply rewritten that way) makes the check `null`
+unless another request differs, so the verdict is `not_compared`.
+
+**Reported as changes,** although the program did not change:
+
+- A date, time, UUID or temporary path the workload itself writes into a
+  prompt. Nothing is masked.
+- Model calls made in parallel that start in another order: each is served the
+  response at its position, which may belong to the other call.
+- A tool that runs live during replay and returns something else.
+- A prompt built from a part of a reply that replay does not serve as it was:
+  the `created` time (not recorded; replay serves `0`), the boundary between
+  several text blocks of one reply (served joined), a field outside text and
+  tool calls, or a printed dump of the whole response object.
+- A streamed or concurrent call whose message list the workload changes before
+  the call is recorded: the record holds the changed list.
 
 The verdict, in this order:
 
@@ -926,7 +961,7 @@ The verdict, in this order:
 |---|---|
 | `failed` | the replayed command did not run to completion: refused before it ran (`status: aborted`, no checks), timed out, could not be launched, or the replay dispatcher could not be installed |
 | `diverged` | any computed check is unequal (the failing ones are named), except the advisory `stdout_sha256`, `stderr_sha256` and `file_writes_not_recorded`: reported with `advisory: true`, never in the verdict |
-| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, and `stream_bytes` when a streamed call was served — could not be computed: the capsule did not record the exit code, stdout or the pieces of a served stream; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
+| `not_compared` | a required check — `exit_code`, `stdout_normalized_sha256`, `file_effects`, `observation`, `outcome_evidence`, `stream_bytes` when a streamed call was served, and `model_request_content` when a model call was served (without `--allow-request-changes`) — could not be computed: the capsule did not record the exit code, stdout, the pieces of a served stream or a comparable request; it has no `file-effects.json`, or one that is unusable (incomplete, redacted, not matching its evidence digest); a recorded file effect was not compared; the launched process was not one replay observed; or nothing beyond the exit code was compared |
 | `faithful` | every required comparison was made and passed within [the supported scope](#what-faithful-covers-the-supported-scope): every recorded file effect compared and matching (or a complete record listing none), no divergence, no live or unintercepted call that replay can observe, in a launched process replay observed, with something compared |
 
 #### What `faithful` covers (the supported scope)
@@ -1399,10 +1434,9 @@ These limits are stated so you can rely on the parts that do work:
   `connect`, DNS lookups, and connections of non-Python child processes, are
   not seen; the latter are counted (`child_processes_unobserved`,
   `network_observation_coverage: partial`).
-- **Model requests are not compared**, except for the tool results they send
-  back (the echo check, since v0.106.0, report-only). Responses are served by
-  position per API surface; a changed prompt with the same call count and order
-  is not a divergence here. Use `nova diff` against a fresh capture.
+- **A request is compared on its model and messages only.** A change to tool
+  definitions or sampling parameters is not detected; see
+  [changed model requests](#changed-model-requests-experimental) for the rest.
 - **MCP results recorded by the in-process hook are lossy** for non-text content
   (image `mimeType`, embedded resources, `structuredContent` are not recorded);
   `nova mcp-proxy` records the verbatim envelope.

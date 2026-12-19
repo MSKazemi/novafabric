@@ -51,6 +51,7 @@ from typing import Any
 
 from novafabric.capture import _tool_codec
 from novafabric.capture.file_effects import install_replay_write_observer
+from novafabric.capture.hooks._bedrock import model_path as bedrock_model_path
 from novafabric.capture.hooks._mcp import MCP_TOOL_ERROR
 from novafabric.capture.hooks._sdk_streams import (
     ANTHROPIC_STREAM_HELPER,
@@ -117,6 +118,7 @@ from novafabric.replay._contract import (
 )
 from novafabric.replay._errors import (
     ReplayDivergenceError,
+    ReplayModelRequestMismatchError,
     ReplayOrderMismatchError,
     ReplayProviderMismatchError,
     ReplayQueueExhaustedError,
@@ -155,7 +157,15 @@ from novafabric.replay._policy import (
     gating_mutation_class,
 )
 from novafabric.replay._process_observer import ProcessObserver
-from novafabric.replay._request_compare import compare_request
+from novafabric.replay._request_compare import (
+    ECHO_REWRITTEN,
+    REQUEST_CHANGES_ENV,
+    REQUEST_CHANGES_FAIL,
+    REQUEST_CHECK_REWRITTEN,
+    compare_request,
+    describe_difference,
+    rewritten_at_capture,
+)
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
 from novafabric.replay._stream_bytes import StreamPlan, body_outcome, stream_state
 from novafabric.replay._tool_call_outcomes import AFTER_DIVERGENCE
@@ -902,6 +912,12 @@ class _AsyncReplayStream:
         self._items.clear()
 
 
+def _bedrock_sent(body: dict[str, Any], url: str) -> dict[str, Any]:
+    """The Converse request as compared: Bedrock names the model in the URL."""
+    parsed = bedrock_model_path(url)
+    return {**body, "model": parsed[0]} if parsed is not None else body
+
+
 def _include_usage(kwargs: dict[str, Any]) -> bool:
     options = kwargs.get("stream_options")
     return isinstance(options, dict) and bool(options.get("include_usage"))
@@ -1157,6 +1173,14 @@ class MockModelDispatcher:
         #: The patched transport request methods (``HTTPTransport.handle_request``
         #: and friends): a client transport that resolves to one needs no wrapper.
         self._seam_functions: tuple[Any, ...] = ()
+        #: A changed model request is a divergence (a mocked replay without
+        #: ``--allow-request-changes``); otherwise it is only reported.
+        self._request_changes_diverge = (
+            os.environ.get(REQUEST_CHANGES_ENV) == REQUEST_CHANGES_FAIL
+        )
+        #: A served reply held values rewritten at capture, so later requests
+        #: cannot be compared with the recorded ones.
+        self._served_rewritten = False
 
     # Kept for introspection by existing callers/tests.
     @property
@@ -1391,19 +1415,23 @@ class MockModelDispatcher:
                 return original(pool, method, url, *args, **kwargs)
             queue, full_url = target
             named = _urlopen_arguments(original, pool, method, url, args, kwargs)
-            served = dispatcher._serve_bedrock(queue, bedrock_request_json(named.get("body")))
+            served = dispatcher._serve_bedrock(
+                queue, bedrock_request_json(named.get("body")), full_url
+            )
             if served is None:
                 return original(pool, method, url, *args, **kwargs)
             return _urllib3_response(served, named, str(method), full_url)
 
         return urlopen
 
-    def _serve_bedrock(self, queue: str, body: dict[str, Any]) -> ServedHttp | None:
+    def _serve_bedrock(
+        self, queue: str, body: dict[str, Any], url: str = ""
+    ) -> ServedHttp | None:
         """The served HTTP response, or ``None`` when a tolerated divergence
         (``warn``) lets the request go live."""
         record, error = self._take(
-            queue, stream=queue == BEDROCK_QUEUES[1], asynchronous=False, request=body,
-            unservable=unservable_reason,
+            queue, stream=queue == BEDROCK_QUEUES[1], asynchronous=False,
+            request=_bedrock_sent(body, url), unservable=unservable_reason,
         )
         if error is not None:  # a recorded failure is never served as a success
             raise error
@@ -1745,6 +1773,7 @@ class MockModelDispatcher:
                 return
             recorded_messages = tool_result_messages(record.get("gen_ai.request.messages"))
             recorded = recorded_messages or {}
+            rewritten = self._served_rewritten or rewritten_at_capture(record)[0]
             if not any(cid not in self._echo_seen for cid in (*live, *recorded)):
                 return
             base = {
@@ -1759,6 +1788,8 @@ class MockModelDispatcher:
                 self._echo_seen.add(cid)
                 if recorded_messages is None:
                     outcome, reason = "not_checked", ECHO_NOT_RECORDED
+                elif rewritten:
+                    outcome, reason = "not_checked", ECHO_REWRITTEN
                 elif cid not in recorded:
                     outcome, reason = "not_checked", ECHO_NO_COUNTERPART
                 elif _tool_codec.echo_digest(value) == _tool_codec.echo_digest(recorded[cid]):
@@ -1770,7 +1801,7 @@ class MockModelDispatcher:
                     **({"reason": reason} if reason else {}), **base,
                 )
             for cid in recorded:
-                if cid in live or cid in self._echo_seen:
+                if cid in live or cid in self._echo_seen or rewritten:
                     continue
                 self._echo_seen.add(cid)
                 self._events.emit(
@@ -1784,19 +1815,54 @@ class MockModelDispatcher:
     def _check_request(
         self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any]
     ) -> None:
-        """Report whether this request is the recorded one. Never
-        raises and never changes what is served; no value reaches the log."""
+        """Report whether this request is the recorded one; a changed one is also
+        the divergence ``model_request_mismatch`` (issue #697). Never raises and
+        never changes what is served; no message value reaches the log."""
+        reason = None
         try:
+            rewritten, reply_rewritten = rewritten_at_capture(record)
             # A generic-wire request is only served after it matched (ADR-0324).
-            fields = [] if queue == GENERIC_WIRE_QUEUE else compare_request(record, request)
-        except Exception:  # noqa: BLE001 -- a report-only check never breaks a replay
+            if queue == GENERIC_WIRE_QUEUE:
+                fields: list[str] | None = []
+            elif rewritten or self._served_rewritten:
+                fields, reason = None, REQUEST_CHECK_REWRITTEN
+            else:
+                fields = compare_request(record, request, queue)
+            self._served_rewritten = self._served_rewritten or reply_rewritten
+        except Exception:  # noqa: BLE001 -- a request check never breaks a replay
             fields = None
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
         self._events.emit(
             "model_request", outcome=outcome, surface=MODEL_SURFACES[queue],
             call_index=idx, model_call_id=record.get("model_call_id"),
             **({"fields": fields} if fields else {}),
+            **({"reason": reason} if reason else {}),
         )
+        if fields and self._request_changes_diverge:
+            self._report_request_change(queue, idx, record, request, fields)
+
+    def _report_request_change(
+        self, queue: str, idx: int, record: dict[str, Any], request: dict[str, Any],
+        fields: list[str],
+    ) -> None:
+        surface = MODEL_SURFACES[queue]
+        try:
+            detail = describe_difference(record, request, queue, fields)
+        except Exception:  # noqa: BLE001 -- the divergence is reported without detail
+            detail = f"{', '.join(fields)} differ"
+        error = ReplayModelRequestMismatchError(
+            f"call #{idx + 1} to {surface} differs from the recorded request: {detail}; "
+            "the recorded response was served; pass --allow-request-changes if the "
+            "change is intended",
+            provider=QUEUE_PROVIDER[queue],
+            surface=surface,
+            call_index=idx,
+            model_call_id=record.get("model_call_id"),
+            fields=fields,
+        )
+        self._events.emit("divergence", policy=self._policy, **error.as_dict())
+        if self._policy == "warn":
+            print(f"[novafabric] mocked replay (permissive): {error}", file=sys.stderr)
 
     def _serve(self, queue: str, kwargs: dict[str, Any], *, asynchronous: bool) -> Any:
         stream = bool(kwargs.get("stream"))
