@@ -41,6 +41,7 @@ from novafabric.replay._child_observer import (
     NativeTransportObserver,
 )
 from novafabric.replay._contract import summarize
+from novafabric.replay._hermetic import HermeticUnavailableError, select_sandbox
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
 
@@ -80,7 +81,10 @@ elif STEP == "uvloop":
     async def main():
         _, writer = await asyncio.open_connection("127.0.0.1", PORT)
         writer.close()
-    loop.run_until_complete(main())
+    try:
+        loop.run_until_complete(main())
+    except OSError:
+        pass  # refused, as inside a sandbox: the attempt is the point
     loop.close()
 elif STEP == "grpc-and-socket":
     import grpc
@@ -136,10 +140,11 @@ class Workload:
         monkeypatch.setenv("AGENT_OUT", str(root / "out.json"))
         monkeypatch.setenv("LISTENER_PORT", str(listener.port))
         monkeypatch.setenv("COLUMNS", "400")
+        monkeypatch.chdir(root)  # the work dir: visible inside a hermetic sandbox
         for var in ("FORCE_COLOR", "COLORTERM"):
             monkeypatch.delenv(var, raising=False)
 
-    def run(self, step: str) -> tuple[Any, dict[str, Any]]:
+    def capture(self, step: str) -> Path:
         self._mp.setenv("STEP", step)
         captured = runner.invoke(
             app, ["capture", "--output-dir", str(self.runs), sys.executable,
@@ -148,11 +153,17 @@ class Workload:
         assert captured.exit_code == 0, captured.output
         (capsule,) = [p for p in self.runs.iterdir() if (p / "capsule.yaml").exists()]
         self.listener.take()  # what the recording did does not count
-        result = runner.invoke(app, ["replay", str(capsule), "-o", str(self.replays)])
+        return capsule
+
+    def replay(self, capsule: Path, *flags: str) -> tuple[Any, dict[str, Any]]:
+        result = runner.invoke(app, ["replay", str(capsule), "-o", str(self.replays), *flags])
         doc = yaml.safe_load((sorted(self.replays.iterdir())[-1] / "replay_result.yaml").read_text())
         for schema in _SCHEMAS:
             jsonschema.validate(doc, schema)
         return result, doc
+
+    def run(self, step: str, *flags: str) -> tuple[Any, dict[str, Any]]:
+        return self.replay(self.capture(step), *flags)
 
 
 @pytest.fixture
@@ -215,6 +226,46 @@ def test_a_gap_and_a_counted_connection_are_both_reported(work: Workload) -> Non
     assert contract["network_observation_gaps"] == ["grpc"]
     assert contract["network_observation_coverage"] == "partial"
     assert doc["fidelity"]["verdict"] == "diverged"  # the counted connection still decides
+
+
+# ── --hermetic stops a native transport at the kernel ───────────────────────
+
+
+def _hermetic_unavailable(backend: str) -> str | None:
+    try:
+        select_sandbox(backend)
+    except HermeticUnavailableError as exc:
+        return str(exc)
+    return None
+
+
+@pytest.mark.parametrize("backend", ["bwrap", "landlock"])
+@pytest.mark.parametrize("transport", ["grpc", "uvloop"])
+def test_hermetic_stops_a_native_transport_the_observer_cannot_see(
+    work: Workload, transport: str, backend: str
+) -> None:
+    """The sandbox blocks the network below the process (a network namespace, or Landlock
+    TCP rules and seccomp), so a connection opened in native code is stopped as well as one
+    on a Python socket. The control proves the oracle can see this workload reach the host
+    listener when the replay is not hermetic, and the workload's own output file proves it
+    ran inside the sandbox rather than not at all."""
+    pytest.importorskip(transport)
+    why = _hermetic_unavailable(backend)
+    if why is not None:
+        pytest.skip(f"hermetic backend {backend} unavailable here: {why}")
+    capsule = work.capture(transport)
+    control, _ = work.replay(capsule)
+    assert control.exit_code == 0, control.output
+    assert work.listener.take() >= 1, "the control must reach the host listener"
+    out = work.root / "out.json"
+    out.unlink()
+    result, doc = work.replay(capsule, "--hermetic", "--hermetic-backend", backend)
+    assert json.loads(out.read_text()) == {"step": transport}, "the workload ran in the sandbox"
+    assert work.listener.take() == 0, "nothing reached the host listener under --hermetic"
+    assert doc["hermetic"]["enabled"] is True
+    assert doc["hermetic"]["mechanism"] == backend
+    assert result.exit_code == 0, result.output
+    assert doc["replay_contract"]["network_observation_gaps"] == [transport]
 
 
 # ── folding the event log ────────────────────────────────────────────────────

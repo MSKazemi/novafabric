@@ -1649,7 +1649,7 @@ did not report their own connections are counted in `child_processes_unobserved`
 `network_observation_coverage: partial` marks the connection count as a lower bound —
 `nova replay` says so in words. A process that loads `grpcio` or `uvloop` is named in
 `replay_contract.network_observation_gaps` (experimental; the transport was *loaded*, not proven
-used) and makes the coverage `partial` too; `nova replay` prints the gap next to the fidelity
+used) and makes the coverage `partial` too (`--hermetic` still blocks such a transport at the kernel); `nova replay` prints the gap next to the fidelity
 verdict. It is reported only: the verdict is not changed by it yet (planned for the strict
 policy). File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
