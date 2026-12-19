@@ -122,6 +122,7 @@ from novafabric.serve.download_tickets import (
 )
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.json_stream import streamed_json_response
+from novafabric.serve.lineage_scan import LineageAnswerTooLargeError, LineageScan
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
@@ -1374,6 +1375,19 @@ def create_app(
         except ComparisonTooLargeError as exc:
             message = whole_run_detail(exc.measure, exc.limit, exc.found, exc.file)
             raise HTTPException(status_code=413, detail=message) from exc
+
+    def _lineage_scan(request: Request) -> LineageScan:
+        """A scan of the runs' lineage files, limited as the run reads are (ADR-0339)."""
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        return LineageScan(bounded=bounds is not None)
+
+    def _lineage_too_large(exc: LineageAnswerTooLargeError, run_id: str) -> HTTPException:
+        return HTTPException(
+            status_code=413,
+            detail=f"Not done: the matching lineage edges are over {exc.limit:,} bytes, the "
+            "API limit of one answer. `nova run lineage "
+            f"{run_id} --spool-dir <capsule_dir>` has no such limit.",
+        )
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -8676,7 +8690,7 @@ def create_app(
         }
 
     @app.get("/api/runs/{run_id}/children", dependencies=[Depends(verify_token)])
-    async def get_run_children_endpoint(run_id: str) -> dict[str, Any]:
+    async def get_run_children_endpoint(run_id: str, request: Request) -> dict[str, Any]:
         """Return parent capsule metadata + list of child capsule summaries."""
         parent_dir = capsule_dir / _require_path_segment(run_id, "run_id")
         if not parent_dir.is_dir():
@@ -8704,46 +8718,44 @@ def create_app(
         children: list[dict[str, Any]] = []
         # A sibling is listed only as a real directory, and each file is read
         # without following a link (iter_capsule_dirs / read_capsule_text_or_none).
+        scan = _lineage_scan(request)
         for child_dir in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
             if child_dir.name == parent_dir.name:
                 continue
-            lineage_text = read_capsule_text_or_none(
-                child_dir, "lineage.jsonl", operation="nova serve"
-            )
-            if lineage_text is not None:
-                import json as _json
-                for line in lineage_text.splitlines():
-                    try:
-                        rec = _json.loads(line)
-                        if rec.get("parent_run_id") == run_id or rec.get("parent_id") == run_id:
-                            try:
-                                child = read_capsule_manifest(
-                                    child_dir, operation="nova serve"
-                                )
-                            except CapsuleManifestError:
-                                children.append({
-                                    "run_id": child_dir.name,
-                                    "status": "unknown",
-                                    "edge_type": rec.get("edge_type"),
-                                    "exit_code": None,
-                                })
-                            else:
-                                if child is not None:
-                                    children.append({
-                                        "run_id": child_dir.name,
-                                        "status": child.data.get("status"),
-                                        "edge_type": rec.get("edge_type"),
-                                        "exit_code": child.data.get("exit_code"),
-                                    })
-                            break
-                    except Exception:  # noqa: BLE001
-                        continue
+            for rec, size in scan.records(child_dir):
+                if rec.get("parent_run_id") != run_id and rec.get("parent_id") != run_id:
+                    continue
+                try:
+                    scan.keep(size)
+                except LineageAnswerTooLargeError as exc:
+                    raise _lineage_too_large(exc, run_id) from exc
+                try:
+                    child = read_capsule_manifest(child_dir, operation="nova serve")
+                    if child is not None:
+                        children.append({
+                            "run_id": child_dir.name,
+                            "status": child.data.get("status"),
+                            "edge_type": rec.get("edge_type"),
+                            "exit_code": child.data.get("exit_code"),
+                        })
+                except CapsuleManifestError:
+                    children.append({
+                        "run_id": child_dir.name,
+                        "status": "unknown",
+                        "edge_type": rec.get("edge_type"),
+                        "exit_code": None,
+                    })
+                except Exception:  # noqa: BLE001 - one unreadable run is not listed
+                    continue
+                break
+
         return {
             "run_id": run_id,
             "status": manifest.get("status"),
             "exit_code": manifest.get("exit_code"),
             "child_count": len(children),
             "children": children,
+            "skipped_lines": scan.skipped_lines,
         }
 
     @app.post("/api/runs/{run_id}/validate-distributed", dependencies=[Depends(verify_token)])
@@ -10606,6 +10618,7 @@ def create_app(
     @app.get("/api/runs/{run_id}/run-lineage", dependencies=[Depends(verify_token)])
     async def run_lineage_endpoint(
         run_id: str,
+        request: Request,
         edge_types: str | None = Query(default=None),
     ) -> dict[str, Any]:
         """List spool lineage edges for a distributed run — nova run lineage."""
@@ -10630,37 +10643,33 @@ def create_app(
             filter_types = set(raw_types)
 
         edges: list[dict[str, Any]] = []
+        scan = _lineage_scan(request)
         if capsule_dir.is_dir():
             # Every sibling is scanned: list only real directories, and never
             # follow a linked or special lineage.jsonl (it reads as no edges).
             for entry in iter_capsule_dirs(capsule_dir, markers=("lineage.jsonl",)):
-                lineage_text = read_capsule_text_or_none(
-                    entry, "lineage.jsonl", operation="nova serve"
-                )
-                if lineage_text is None:
-                    continue
-                for line in lineage_text.splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
+                for record, size in scan.records(entry):
                     src = record.get("source_run_id", "")
                     tgt = record.get("target_run_id", "")
                     if run_id not in (src, tgt):
                         continue
                     et = record.get("edge_type", "contains")
-                    if filter_types and et not in filter_types:
+                    # A value that is no text matches no filter.
+                    if filter_types and not (isinstance(et, str) and et in filter_types):
                         continue
+                    try:
+                        scan.keep(size)
+                    except LineageAnswerTooLargeError as exc:
+                        raise _lineage_too_large(exc, run_id) from exc
                     edges.append(record)
+
         return {
             "ok": True,
             "run_id": run_id,
             "edge_types_filter": sorted(filter_types) if filter_types else None,
             "edges": edges,
             "count": len(edges),
+            "skipped_lines": scan.skipped_lines,
         }
 
     @app.get("/api/lineage-store/profile", dependencies=[Depends(verify_token)])

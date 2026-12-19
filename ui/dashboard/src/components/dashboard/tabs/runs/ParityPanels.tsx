@@ -12,6 +12,7 @@ import { SuggestInput } from '../../../ui/SuggestInput';
 import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ScanCoverage, { scanIsPartial } from '../../trust/ScanCoverage';
+import SkippedLineageNote from './SkippedLineageNote';
 
 function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) {
   return (
@@ -111,7 +112,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
   const [edgeTypes, setEdgeTypes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [data, setData] = useState<{ edges: Array<Record<string, unknown>>; count: number } | null>(null);
+  const [data, setData] = useState<{ edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number } | null>(null);
 
   async function query() {
     if (!runId.trim() || busy) return;
@@ -180,8 +181,11 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
           <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">
             {data.count} edge{data.count !== 1 ? 's' : ''}
           </p>
+          <SkippedLineageNote count={data.skipped_lines} />
           {data.edges.length === 0 ? (
-            <p className="text-xs text-[var(--color-text-muted)]">No lineage edges recorded for this run.</p>
+            <p className="text-xs text-[var(--color-text-muted)]">
+              {data.skipped_lines ? 'No lineage edges to show for this run.' : 'No lineage edges recorded for this run.'}
+            </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-[10px] font-mono text-[var(--color-text-muted)]">

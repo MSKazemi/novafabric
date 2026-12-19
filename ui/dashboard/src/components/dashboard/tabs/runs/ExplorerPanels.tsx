@@ -25,6 +25,7 @@ import type { RunAction } from './types';
 import TrustChecks from '../../trust/TrustChecks';
 import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
+import SkippedLineageNote from './SkippedLineageNote';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -350,9 +351,9 @@ export function LineageNeighbours({
   runId: string;
   onOpen: (runId: string) => void;
   onCompareTo?: (ids: string[]) => void;
-  load?: (runId: string) => Promise<{ edges: Array<Record<string, unknown>>; count: number }>;
+  load?: (runId: string) => Promise<{ edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number }>;
 }) {
-  const [state, setState] = useState<{ loading: boolean; edges: Edge[] | null; error: string | null }>({
+  const [state, setState] = useState<{ loading: boolean; edges: Edge[] | null; error: string | null; skipped?: number }>({
     loading: true, edges: null, error: null,
   });
   const [tick, setTick] = useState(0);
@@ -361,7 +362,7 @@ export function LineageNeighbours({
     let cancelled = false;
     setState({ loading: true, edges: null, error: null });
     load(runId)
-      .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null }); })
+      .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null, skipped: r.skipped_lines }); })
       .catch(e => { if (!cancelled) setState({ loading: false, edges: null, error: (e as Error).message }); });
     return () => { cancelled = true; };
   }, [runId, load, tick]);
@@ -376,10 +377,11 @@ export function LineageNeighbours({
       </header>
       {state.loading && <Loading />}
       {state.error && <ErrorBox message={state.error} onRetry={() => setTick(t => t + 1)} />}
+      <SkippedLineageNote count={state.skipped} />
       {state.edges && state.edges.length === 0 && (
         <EmptyState
           variant="inline"
-          message="No lineage edges recorded for this run."
+          message={state.skipped ? 'No lineage edges to show for this run.' : 'No lineage edges recorded for this run.'}
           hint="Edges are written by distributed (parent/worker) capsules and spool lineage."
         />
       )}

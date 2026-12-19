@@ -471,7 +471,7 @@ path is closed with code
 | `POST` | `/api/runs/{run_id}/replay/exact` | exact replay endpoint |
 | `POST` | `/api/runs/{run_id}/replay/forensic` | forensic replay endpoint |
 | `POST` | `/api/runs/{run_id}/replay/semantic` | semantic replay endpoint |
-| `GET` | `/api/runs/{run_id}/run-lineage` | List spool lineage edges for a distributed run — nova run lineage. |
+| `GET` | `/api/runs/{run_id}/run-lineage` | List spool lineage edges for a distributed run — nova run lineage. `skipped_lines` counts lines left out; see [routes that look through every run](#long-runs-paging-and-the-comparison-limits). |
 | `GET` | `/api/runs/{run_id}/safety-case` | Compile an evidence-grounded safety case for a run (ADR-0095). |
 | `GET` | `/api/runs/{run_id}/scan-secrets` | Report secret/PII findings from the redaction log — nova scan-secrets. |
 | `POST` | `/api/runs/{run_id}/scores` | Append one externally-computed score to the run's ``scores.jsonl``. |
@@ -578,6 +578,15 @@ or use the `nova` command line, which has none. With `"all": true`, `POST /api/a
 such a run as failed and goes on. The check reads the files as they stand, so records that a running
 capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
 and other routes are not covered by it.
+
+**Routes that look through every run** *(works today)*. `GET /api/runs/{run_id}/children` and
+`/run-lineage` read the `lineage.jsonl` of each run a line at a time. A line that is not a JSON object
+is left out and counted in `skipped_lines`. A shared server (or a local one with any `--max-diff-*`
+limit set) also leaves out and counts a line over 1,000,000 bytes, so `edges`, `children` and
+`child_count` can be incomplete when `skipped_lines` is above 0, and it answers **413** when the
+matching lines of one answer are over 8,000,000 bytes. Neither number has a setting;
+`nova run lineage <run_id> --spool-dir <capsule_dir>` has no such limit. The manifests of child runs
+are not covered by these two limits.
 
 The manifest, value and depth limits also apply, on every route, when a run is looked up by the
 `run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
