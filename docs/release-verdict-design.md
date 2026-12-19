@@ -206,7 +206,7 @@ The candidate-construction and post-publish boxes belong to other issues (#218, 
 | A newer failing attempt hidden behind an older pass | newest eligible run decides | none |
 | A security workflow that failed but is not consulted (the v0.109.0 case) | manifest of mandatory checks | the manifest itself is the control: changes need review and a new digest |
 | Skipped or missing job inside a green workflow | required jobs must exist and pass; no failed/skipped sibling | a job renamed upstream fails a drift test |
-| Stale evidence | 24-hour age bound on every mandatory check | the gate is not asked again while a publishing job waits for approval |
+| Stale evidence | 24-hour age bound on every mandatory check | the gate is not asked again after it passes, so re-running a failed publishing job does not repeat the age check |
 | Candidate edits the policy to drop a check | evaluated policy must equal a trusted digest | **Advisory against accidents only today.** `require-green-ci.yml` sparse-checks `scripts/require_green_ci.py` out of the **tag itself**, and the publishing jobs `needs:` that gate from the same tag. A candidate that edits the evaluator, or drops `needs: ci-green`, bypasses every check here, the digest comparison included. It becomes a real control only when the evaluator runs from a trusted ref the candidate cannot change (a required workflow, environment or ruleset: #216) |
 | Manual dispatch from an attacker-controlled branch | only an immutable release tag ref is a release | PyPI-side trusted-publisher conditions are outside this repository |
 | API timeout, truncated or malformed response | parsing rejects it; unusable evidence fails | none |

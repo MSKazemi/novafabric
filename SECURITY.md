@@ -49,10 +49,12 @@ when a complete fix needs longer than the window.
   publication**. They do not block the PyPI package, the GitHub Release or the Helm chart,
   which run as independent workflows. Only a run on a `v*` tag ref publishes; a manual run
   on any other ref is scan-only. The gate is part of the workflow file of the tag being
-  released. The publishing jobs run in the GitHub Environment `release`, so a person can
-  approve each release run; its protection rules (tag-only deployment policy, required
-  reviewer, the Docker Hub token as an environment secret) are maintainer settings listed in
-  the [release process](docs/release-process.md). The GHCR push uses the job's own token, not
+  released. The publishing jobs run in the GitHub Environment `release`; its protection rules
+  (tag-only deployment policy, the Docker Hub token as an environment secret) are maintainer
+  settings listed in the [release process](docs/release-process.md). No publishing environment
+  (`release`, or `pypi` for the PyPI upload) has a required reviewer: only repository admins
+  can create a `v*` tag, creating it is the release gate, and publishing then runs without a
+  human approval. The GHCR push uses the job's own token, not
   an environment secret. This ordering is **experimental** until a tag run has executed it
   (see "The image gate" there).
 - `main` requires one status check, `ci-ok`, which covers the jobs of

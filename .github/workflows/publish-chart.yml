@@ -58,8 +58,9 @@ jobs:
     # tag: a manual run from a branch skips this job even without the gate.
     if: github.repository == 'MSKazemi/novafabric' && startsWith(github.ref, 'refs/tags/v')
     # Every run of this job pushes to GHCR, so it always runs in the `release`
-    # environment; its protection rules (tag-only deployment policy, required
-    # reviewer) are maintainer settings listed in docs/release-process.md.
+    # environment; its protection rules (tag-only deployment policy) are maintainer
+    # settings listed in docs/release-process.md. It has no required reviewer:
+    # creating the v* tag is the release gate.
     environment: release
     permissions:
       contents: read

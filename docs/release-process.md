@@ -233,7 +233,7 @@ scan. What it does after the scan depends on the ref it is started on:
   job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
   The run never logs in to GHCR or Docker Hub, and never promotes, signs, attests or tags anything;
   every step that could is skipped on a ref that is not a `v*` tag. The run uses no environment, so
-  it needs no approval and never sees the Docker Hub token. Use it to check an image before
+  it never sees the Docker Hub token. Use it to check an image before
   tagging; the reports are attached to the run as `trivy-report-<sha>`. Like every run, it first
   waits for a green `ci.yml` run on that exact commit (the `ci-green` job accepts a push or a
   manual `ci.yml` run, and push CI runs only on `main`), so start CI on the branch first:
@@ -282,7 +282,7 @@ suffix; real GHCR and Docker Hub wording is unverified, and a mismatch would fai
 closed rather than pass it), `cosign sign` and the attestation on the promoted digest, the run time
 of the copy for the real image, the
 automatic `scanned-…` stage-tag retry against a real registry, and the `release` environment: the
-approval on a tag run, and the expression that gives a scan-only run no environment (it evaluates
+expression that gives a scan-only run no environment (it evaluates
 to an empty name; GitHub's documentation does not state how an empty name is treated, so the first
 branch dispatch shows it; the production steps are skipped on such a run by their own conditions
 either way).
@@ -344,20 +344,18 @@ settings pages before relying on them.
   always does. Settings to apply:
   - Deployment branches and tags: **Selected branches and tags**, with the single tag rule `v*`
     (no branch rules).
-  - Required reviewers: the maintainer. With a single maintainer, leave "Prevent self-review" off,
-    or no one can approve.
+  - Required reviewers: none. Creating the `v*` tag is the release gate (see "Tag rules" below).
   - Environment secret `DOCKERHUB_TOKEN`, moved from the repository secrets (delete the repository
     secret afterwards), so that only a job in this environment can read it.
-  The candidate registry lives only as long as one job, so the approval is given before the build
-  starts, not after the scan.
 - **GitHub Environment `pypi`**: `publish-pypi.yml` publishes from it, and the PyPI Trusted
   Publisher is bound to that name, so it is not renamed to `release`. Apply the same deployment
-  tag rule (`v*`) and required reviewer to it.
+  tag rule (`v*`) to it, also with no required reviewer.
 - **Docker Hub immutable tags** (repository settings → General → Immutable tags): enable for the
   rule `^\d+\.\d+\.\d+$`, so Docker Hub refuses to overwrite a released `X.Y.Z`. `latest` and `X.Y`
   stay mutable. GHCR has no equivalent setting.
-- **Tag rules** (Settings → Rules): `refs/tags/v*` cannot be updated or deleted, which is what keeps
-  a release tag, and so its concurrency group, pointing at one commit.
+- **Tag rules** (Settings → Rules): only repository admins can create `refs/tags/v*`, and a tag
+  cannot be updated or deleted, which keeps a release tag, and so its concurrency group, pointing
+  at one commit.
 
 ## 2. Run ruff
 
@@ -506,7 +504,7 @@ policy that the gate skips and names in its log; requiring them now would block 
 | Candidate image scan (`oci-candidate-scan`, #218) | `release-image.yml` scans the image in its own publishing job, after the gate and before any release tag. | No workflow produces a scan of the release commit before the tag. |
 | Helm install smoke (`helm-candidate-smoke`, #224) | `publish-chart.yml` runs the Kind lifecycle after the gate and before it pushes the chart. | No workflow produces that run before the tag. |
 | Build integrity (`build-integrity`, #220) | The tests that require pinned build inputs run in `ci`. | No workflow produces build evidence for a release commit. |
-| Owner authorization | The publishing environments can require an approval (see "Maintainer settings"); `release.yml` uses none. | No record ties an approval to a tag, commit and policy version, and who may authorize and where that is stored is not decided. |
+| Owner authorization | Only repository admins can create a `v*` tag. The publishing environments have no required reviewer (see "Maintainer settings"), and `release.yml` uses no environment. | No record ties an authorization to a tag, commit and policy version, and who may authorize and where that is stored is not decided. |
 | Promotion state (in progress, published, partial) | Each channel refuses or skips an existing version in its own way (see "When a channel is missing or wrong"). | Nothing records the state across channels. |
 
 Also outside the gate:
@@ -514,7 +512,7 @@ Also outside the gate:
 - Workflows that are not in the table of required checks, such as CodeQL and Scorecard, are not
   consulted.
 - A check that passed is not fetched again while the gate waits for another one, and nothing is
-  checked again while a publishing job waits for approval.
+  checked again after the gate job has passed.
 - The gate script is checked out from the tag itself, so it guards against mistakes, not against a
   commit that edits it.
 
@@ -547,6 +545,10 @@ A manual run takes the head of `main`, so hold other merges until the runs have 
 `--pre-tag` command prints one line per check, with the command for each missing one, and exits `0`
 only when the gate would accept the commit (`1` when it would not, `2` when it cannot tell).
 
+Pushing the tag is the decision to publish. Only repository admins can create a `v*` tag, and no
+human approval follows: the publishing jobs run as soon as the gate and their other prerequisite
+jobs pass.
+
 ### If the gate refuses
 
 - **A run on `main` failed for a transient reason, and it was started before the tag:** re-run that
@@ -556,7 +558,6 @@ only when the gate would accept the commit (`1` when it would not, `2` when it c
   published; see "When a channel is missing or wrong" below.
 - **A later job of a tag workflow failed, after the gate passed:** use "Re-run failed jobs", which
   keeps the passed gate job. "Re-run all jobs" runs the gate again, and after 24 hours it refuses.
-  The gate is not asked again when a job waits for environment approval.
 
 The image job also fails closed on the vulnerability scan: when `release-image.yml` fails in its
 scan step, **no image tag for that version exists** in GHCR or Docker Hub (see §1c, "The image
@@ -605,9 +606,9 @@ gh workflow run verify-release.yml -f version=X.Y.Z
 gh workflow run verify-release.yml -f version=0.109.0 -f image-signer=publish-image.yml
 ```
 
-A release whose deployments are still waiting for approval fails the daily run (PyPI has no such
-version yet), and the scheduled-run alert opens an issue for it. That is expected: the issue closes
-on the first green daily run after every channel is published.
+A daily run that finds a channel not yet published (a publishing run still going, or one that
+failed) fails, for example because PyPI has no such version, and the scheduled-run alert opens an
+issue for it. The issue closes on the first green daily run after every channel is published.
 
 **Then refresh the operator playbook (manual).** [Operator playbook](ops/playbook.md) names one release,
 with its hashes, digests and signer identities, and nothing updates it. Once the release check has
