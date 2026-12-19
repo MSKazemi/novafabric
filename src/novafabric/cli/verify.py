@@ -1299,9 +1299,14 @@ def _verify_evidence_bundle(
     try:
         zf = zipfile.ZipFile(bundle_path)
     except ARCHIVE_OPEN_ERRORS as exc:
+        reason = str(exc)
+        if isinstance(exc, UnicodeDecodeError):
+            # The one open error that carries the member's name: its raw bytes,
+            # which ``repr`` keeps printable.
+            reason = f"member name {exc.object[:200]!r} is not valid UTF-8"
         console.print(
             f"[red]Error:[/red] not a readable ZIP: {escape(str(bundle_path))} "
-            f"({escape(str(exc))})",
+            f"({escape(reason)})",
             soft_wrap=True,
         )
         raise typer.Exit(code=1) from exc

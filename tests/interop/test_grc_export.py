@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from seal.test_verify_unreadable_members import DAMAGE
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.evidence.bundle import EvidenceBundleBuilder
@@ -134,6 +135,22 @@ def test_unreadable_bundle_is_an_error(tmp_path: Path, content: bytes) -> None:
     record = build_grc_record(path)
     assert record.status == "error"
     assert record.problem_count == 1
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
+@pytest.mark.parametrize("member", ["manifest.json", "README.md"])
+def test_an_unreadable_member_is_a_record_not_an_exception(
+    built: dict[str, Any], tmp_path: Path, member: str, damage: str
+) -> None:
+    bad = tmp_path / "bad.zip"
+    bad.write_bytes(DAMAGE[damage](built["bundle"].read_bytes(), member))
+
+    record = build_grc_record(bad, trusted_public_pems=built["trusted"])
+
+    assert record.status in {"error", "failed"}
+    assert record.problems
+    assert record.run_ids == [] or record.status == "failed"
+    assert str(tmp_path) not in record.model_dump_json()
 
 
 def test_missing_bundle_is_an_error_without_its_directory(tmp_path: Path) -> None:

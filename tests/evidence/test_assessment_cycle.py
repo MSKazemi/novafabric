@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 import yaml
+from seal.test_verify_unreadable_members import DAMAGE
 
 from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.evidence.assessment_cycle import (
@@ -175,6 +176,20 @@ def test_a_tampered_or_absent_bundle_stops_the_comparison(world: _World, side: s
     path.write_bytes(path.read_bytes() + b"x")
     with pytest.raises(AssessmentCycleError, match="altered"):
         world.diff(world.q1(), world.q2())
+
+
+@pytest.mark.parametrize("damage", DAMAGE)
+@pytest.mark.parametrize("member", ["manifest.json", "README.md"])
+def test_a_listed_bundle_with_an_unreadable_member_stops_the_comparison(
+    world: _World, member: str, damage: str
+) -> None:
+    raw = DAMAGE[damage](world.q1_path.read_bytes(), member)
+    world.q1_path.write_bytes(raw)
+    # List the damaged file itself, so it is opened rather than refused as altered.
+    listed = "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    with pytest.raises(AssessmentCycleError, match="(cannot verify|failed verification)"):
+        world.diff(world.q1(bundles=(listed,)), world.q2())
 
 
 def test_an_edited_or_unsigned_manifest_is_refused(world: _World) -> None:
