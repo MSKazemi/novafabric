@@ -11,8 +11,12 @@ section: Changed
   **409** until it ends), and after 60 seconds the answer is **504** (the signing may still complete;
   its bundle is then stored, so check the capsule's seal status before retrying). A server without
   the `sigstore` extra answers **501** instead of 500.
-- **The dashboard's Sigstore verify fetches nothing and no longer blocks other requests.**
-  `POST /api/seal/sigstore/verify` uses the cached Sigstore trust root of the server's user. Without
-  one it answers **503**, saying that the signature was not judged: run
-  `nova verify --backend sigstore` once as that user. It runs one verification at a time and answers
-  **504** after 30 seconds.
+- **A Sigstore verification that could not run is no longer reported as invalid.**
+  Without a Sigstore trust root (no cached one and none can be fetched), `nova verify
+  --backend sigstore` prints `NOT CHECKED` and exits **2** instead of reporting an invalid
+  signature with exit 1, and `POST /api/seal/sigstore/verify` answers **503**. When the fetch
+  fails but an earlier run cached a root, the command uses it and says so.
+- **The dashboard's Sigstore verify uses the cached trust root and no longer blocks other
+  requests.** It fetches a root only when there is none, runs one verification at a time and
+  answers **504** after 30 seconds. Run `nova verify --backend sigstore` as the server's user
+  to refresh its cached root.

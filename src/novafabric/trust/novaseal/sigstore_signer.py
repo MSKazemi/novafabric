@@ -72,12 +72,14 @@ class SigstoreVerificationResult:
                          Fulcio certificate, or None if unavailable.
         rekor_log_index: Rekor v2 log index of the inclusion proof, or None.
         error:           Human-readable error message when ``valid=False``.
+        trust_root_cached: True if the cached trust root was used, not a fresh one.
     """
 
     valid: bool
     identity: str | None
     rekor_log_index: int | None
     error: str | None
+    trust_root_cached: bool = False
 
     def __str__(self) -> str:
         parts = [f"valid={self.valid}"]
@@ -95,19 +97,49 @@ class NoAmbientCredentialError(RuntimeError):
 
 
 class TrustRootUnavailableError(RuntimeError):
-    """No cached Sigstore trust root could be loaded, so nothing was judged."""
+    """No Sigstore trust root could be fetched or read, so nothing was judged."""
 
 
-def trust_root_cache_path() -> Path:
-    """Where Sigstore keeps the trust root it last fetched, for this user.
+def has_cached_trust_root() -> bool:
+    """Whether this user holds a trust root that Sigstore once fetched.
+
+    Sigstore also ships a copy and puts it into an empty cache when used offline.
+    That copy has no fetched metadata beside it and does not count: it may be old.
 
     Raises:
         ImportError: if ``novafabric[sigstore]`` is not installed.
     """
-    # Asked of the SDK, so the two cannot disagree about the directory.
+    # Asked of the SDK, so the two cannot disagree about the directories.
     from sigstore._internal.tuf import DEFAULT_TUF_URL, _get_dirs  # noqa: PLC0415
 
-    return _get_dirs(DEFAULT_TUF_URL)[1] / "trusted_root.json"
+    metadata_dir, targets_dir = _get_dirs(DEFAULT_TUF_URL)
+    return (metadata_dir / "targets.json").is_file() and (
+        targets_dir / "trusted_root.json"
+    ).is_file()
+
+
+def _load_verifier(prefer_cached: bool) -> tuple[Any, bool]:
+    """A Sigstore verifier, and whether it uses the cached trust root.
+
+    The cached root and a fresh one are tried in the order *prefer_cached* gives.
+
+    Raises:
+        TrustRootUnavailableError: neither can be had.
+    """
+    from sigstore.verify import Verifier  # noqa: PLC0415
+
+    failures: list[str] = []
+    for cached in (True, False) if prefer_cached else (False, True):
+        try:
+            if not cached:
+                return Verifier.production(), False
+            if has_cached_trust_root():
+                return Verifier.production(offline=True), True
+            failures.append("there is no cached trust root")
+        except Exception as exc:
+            source = "the cached trust root" if cached else "fetching the trust root"
+            failures.append(f"{source}: {exc}")
+    raise TrustRootUnavailableError("; ".join(failures))
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +258,7 @@ class SigstoreSigner:
         bundle_dict: dict[str, Any],
         artifact_bytes: bytes,
         *,
-        offline: bool = False,
+        prefer_cached: bool = False,
     ) -> SigstoreVerificationResult:
         """Verify a Sigstore bundle against *artifact_bytes*.
 
@@ -234,11 +266,13 @@ class SigstoreSigner:
             bundle_dict:    Sigstore bundle as returned by ``sign_artifact``.
             artifact_bytes: The original artifact bytes (used to recompute the
                             digest for verification).
-            offline:        Use the cached trust root and fetch nothing.
+            prefer_cached:  Use the cached trust root without fetching, and
+                            fetch only if there is none. By default the root is
+                            fetched, and the cached one is used if that fails.
 
         Raises:
-            TrustRootUnavailableError: ``offline`` and no cached trust root can
-                            be loaded; the signature was not judged.
+            TrustRootUnavailableError: there is no trust root to judge with; the
+                            signature was neither accepted nor rejected.
 
         Returns:
             ``SigstoreVerificationResult`` with ``valid``, ``identity``,
@@ -246,7 +280,7 @@ class SigstoreSigner:
         """
         try:
             from sigstore.models import Bundle
-            from sigstore.verify import Verifier
+            from sigstore.verify import Verifier  # noqa: F401
         except ImportError:
             return SigstoreVerificationResult(
                 valid=False,
@@ -258,21 +292,9 @@ class SigstoreSigner:
                 ),
             )
 
-        verifier = None
-        if offline:
-            # Refused rather than reported invalid: without a trust root nothing
-            # is judged. Checked first, as the SDK would otherwise put the root
-            # it ships with into an empty cache.
-            try:
-                if not trust_root_cache_path().is_file():
-                    raise TrustRootUnavailableError("there is no cached trust root")
-                verifier = Verifier.production(offline=True)
-            except TrustRootUnavailableError:
-                raise
-            except Exception as exc:
-                raise TrustRootUnavailableError(
-                    f"the cached trust root cannot be loaded: {exc}"
-                ) from exc
+        # Outside the block below: without a trust root nothing is judged, which
+        # must not read as an invalid signature.
+        verifier, cached = _load_verifier(prefer_cached)
 
         try:
             bundle_json = json.dumps(bundle_dict)
@@ -280,8 +302,6 @@ class SigstoreSigner:
 
             from sigstore.verify.policy import UnsafeNoOp
 
-            if verifier is None:
-                verifier = Verifier.production()
             # UnsafeNoOp mirrors the previous no-identity-policy behaviour:
             # signature/SCT/Rekor inclusion are verified; the signing identity
             # is extracted below and surfaced to the caller for human review.
@@ -296,6 +316,7 @@ class SigstoreSigner:
                 identity=identity,
                 rekor_log_index=rekor_log_index,
                 error=None,
+                trust_root_cached=cached,
             )
 
         except Exception as exc:
@@ -304,6 +325,7 @@ class SigstoreSigner:
                 identity=None,
                 rekor_log_index=None,
                 error=str(exc),
+                trust_root_cached=cached,
             )
 
 

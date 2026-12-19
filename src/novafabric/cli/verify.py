@@ -196,7 +196,8 @@ def verify_cmd(
       • Merkle log inclusion (proof carried in the capsule, and/or the local log)
 
     With ``--backend sigstore``, verifies the Sigstore bundle stored under
-    ``<home>/sigstore/<capsule_id>.bundle.json``.
+    ``<home>/sigstore/<capsule_id>.bundle.json``. If no Sigstore trust root can be
+    fetched or read from the cache, it prints NOT CHECKED and exits 2.
 
     Also reports the signer's trust level (ADR-0301): SELF-ASSERTED (the holder of
     the key signed; no anchor you trust vouches for it), LOCAL CA PINNED (chains to a
@@ -1123,6 +1124,7 @@ def _verify_sigstore(
     from novafabric.trust.novaseal.sigstore_signer import (
         SigstoreBundleStore,
         SigstoreSigner,
+        TrustRootUnavailableError,
     )
 
     home_path = Path(home) if home else _nf_paths.nova_home()
@@ -1163,10 +1165,23 @@ def _verify_sigstore(
     # Verify bundle; artifact_bytes defaults to manifest if available
     artifact_bytes = manifest_bytes or effective_capsule_id.encode("utf-8")
     signer = SigstoreSigner()
-    result = signer.verify_bundle(bundle_dict, artifact_bytes)
-
     dir_name = capsule_dir.name if capsule_dir != Path("") else effective_capsule_id
+    try:
+        result = signer.verify_bundle(bundle_dict, artifact_bytes)
+    except TrustRootUnavailableError as exc:
+        err_console.print(
+            f"NOT CHECKED: no Sigstore trust root for {dir_name}, so the signature was "
+            f"not judged. Run this again with network access. ({exc})",
+            style="yellow",
+            markup=False,
+        )
+        raise typer.Exit(code=2) from exc
+
     console.print(f"\n[bold]Sigstore verification:[/bold] {dir_name}")
+    if result.trust_root_cached:
+        console.print(
+            "[yellow]Used the cached trust root: a fresh one could not be fetched.[/yellow]"
+        )
     _print_check("Sigstore bundle signature + Rekor inclusion", result.valid)
     if result.identity:
         console.print(f"    Identity: {result.identity}")
