@@ -235,6 +235,7 @@ class SafetyCaseCompiler:
         self._producer_version = producer_version
         self._replay_public_keys = tuple(replay_public_keys)
         self._evidence_counter = 0
+        self._seal_broken = False
 
     # -- public API ----------------------------------------------------------
 
@@ -250,6 +251,8 @@ class SafetyCaseCompiler:
         step (:meth:`sign`); the *signer* argument is accepted for API symmetry
         and, when given, the caller may pass the returned case to :meth:`sign`.
         """
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
         _ = signer  # signing is an explicit follow-up step via .sign()
         template = load_template(template_id)
         run_id = self._run_id(capsule_dir)
@@ -257,6 +260,7 @@ class SafetyCaseCompiler:
 
         nodes: list[Node] = []
         self._evidence_counter = 0
+        self._seal_broken = broken_seal(capsule_dir).broken
         root_state = self._compile_claim(
             template.root, capsule_dir, nodes
         )
@@ -356,6 +360,10 @@ class SafetyCaseCompiler:
         nodes: list[Node],
     ) -> BackingState:
         resolved = self._resolve_leaf(spec, capsule_dir)
+        if self._seal_broken and resolved.state is BackingState.SUPPORTED:
+            # Evidence read from a capsule whose seal does not verify supports nothing.
+            resolved.state = BackingState.CONTESTED
+            resolved.contest_reason = "The capsule's seal does not verify."
         evidence_ids: list[str] = []
         children: list[str] = []
 
