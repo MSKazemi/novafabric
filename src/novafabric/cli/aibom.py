@@ -9,6 +9,8 @@ from rich.console import Console
 from rich.table import Table
 
 from novafabric._paths import default_capsule_dir
+from novafabric.capsule._manifest_write import is_sealed
+from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 from novafabric.cli._sealed_output import sealed_default_refusal
 
@@ -60,13 +62,18 @@ def _aibom_state(capsule: Path) -> str:
     return "invalid" if errors else "valid"
 
 
-def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int, int]:
-    """Return (total_capsules, capsules_with_a_valid_aibom, capsules_with_an_invalid_one)."""
+def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int, int, int]:
+    """Return (total, with a valid AIBOM, with an invalid one, sealed without one).
+
+    A sealed capsule without an AIBOM is not "missing" one: it takes no new
+    file, so its AIBOM is written outside it, where this count does not look.
+    """
     if not capsules_dir.is_dir():
-        return 0, 0, 0
+        return 0, 0, 0, 0
     total = 0
     covered = 0
     invalid = 0
+    sealed = 0
     for entry in capsules_dir.iterdir():
         if not entry.is_dir():
             continue
@@ -78,7 +85,9 @@ def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int, int]:
             covered += 1
         elif state == "invalid":
             invalid += 1
-    return total, covered, invalid
+        elif is_sealed(entry):
+            sealed += 1
+    return total, covered, invalid, sealed
 
 
 @aibom_app.command("generate")
@@ -224,7 +233,7 @@ def aibom_generate_cmd(
                     skipped += 1
             except typer.BadParameter:
                 sealed += 1
-                console.print(f"[yellow]⚠[/yellow] {entry.name}: sealed, not written")
+                console.print(f"[yellow]⚠[/yellow] {safe(entry.name)}: sealed, not written")
             except Exception as exc:  # noqa: BLE001
                 failed += 1
                 console.print(f"[yellow]⚠[/yellow] {entry.name}: {exc}")
@@ -282,8 +291,9 @@ def aibom_status_cmd(
     AI component metadata required by the EU Cyber Resilience Act SBOM mandate
     (applies from 2027-12-11). A capsule counts as covered only when its aibom.json
     passes the `nova aibom validate` check; an empty, corrupt or schema-invalid
-    one is reported as invalid and is not coverage. A --capsules-dir that is
-    not a directory exits 1.
+    one is reported as invalid and is not coverage. A sealed capsule without
+    one is counted as sealed, not as missing. A --capsules-dir that is not a
+    directory exits 1.
 
     Scope: one capsule store (every capsule directly under --capsules-dir).
 
@@ -296,17 +306,19 @@ def aibom_status_cmd(
         console.print(f"[red]✗[/red] Capsules directory not found: {capsules_dir}")
         raise typer.Exit(code=1)
     resolved_dir = (capsules_dir or default_capsule_dir()).resolve()
-    total, covered, invalid = _count_capsule_coverage(resolved_dir)
+    total, covered, invalid, sealed = _count_capsule_coverage(resolved_dir)
+    missing = total - covered - invalid - sealed
 
     if total == 0:
         coverage_str = "[dim]no capsules found[/dim]"
     elif covered == total:
         coverage_str = f"[green]{covered}/{total} (complete)[/green]"
     else:
-        missing = total - covered - invalid
         gaps = []
         if missing:
             gaps.append(f"{missing} capsule(s) missing AIBOM")
+        if sealed:
+            gaps.append(f"{sealed} sealed (AIBOM must be written outside)")
         if invalid:
             gaps.append(f"{invalid} invalid AIBOM(s), not counted")
         coverage_str = f"[yellow]{covered}/{total} — {', '.join(gaps)}[/yellow]"
@@ -321,12 +333,16 @@ def aibom_status_cmd(
     table.add_row("AIBOM coverage", coverage_str)
     console.print(table)
 
-    if total > 0 and covered < total:
+    if missing:
         console.print(
-            "\n[dim]Run [bold]nova aibom generate <capsule_dir>[/bold] for each uncovered "
-            "unsealed capsule. This count reads only files inside capsules, and a sealed "
-            "capsule takes no new one: export its AI-BOM outside it with "
-            "[bold]nova export-aibom <capsule_dir> --output <path>[/bold].[/dim]"
+            "\n[dim]Run [bold]nova aibom generate <capsule_dir>[/bold] for each missing "
+            "capsule.[/dim]"
+        )
+    if sealed:
+        console.print(
+            "[dim]A sealed capsule takes no new file: export its AI-BOM with "
+            "[bold]nova export-aibom <capsule_dir> --output <path>[/bold]. This count "
+            "does not read files outside capsules.[/dim]"
         )
     if invalid:
         console.print(

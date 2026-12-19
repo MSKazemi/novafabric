@@ -122,6 +122,18 @@ def seal_protects(capsule_dir: Path, rel: str) -> bool:
     return not isinstance(digests, dict) or rel in digests
 
 
+def sealed_capsule_containing(path: Path) -> Path | None:
+    """The sealed capsule that *path* is or lies in, or None.
+
+    *path* need not exist. Links and ``..`` are resolved first.
+    """
+    target = Path(os.path.realpath(path))
+    for candidate in (target, *target.parents):
+        if is_sealed(candidate):
+            return candidate
+    return None
+
+
 def sealed_capsule_protecting(path: Path) -> Path | None:
     """The sealed capsule that writing *path* would change, or None.
 

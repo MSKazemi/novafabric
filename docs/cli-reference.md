@@ -4706,7 +4706,8 @@ a file. So no export adds one by default (works today): for a sealed capsule,
 `lineage export-prov`, `aibom generate` and `energy attest` exit `2` and write nothing.
 Name a path outside the capsule with `--output` (in place of `aibom generate`, use
 `export-aibom --output`). An unsealed capsule gets the default file as before. An explicit
-`--output` inside a sealed capsule still adds the file, and `--strict` then refuses it.
+`--output` inside a sealed capsule still adds the file, with one warning on stderr that the seal
+does not cover it; `--strict` then refuses it.
 An output option (`--output`, `-o`, `--out`, `--report`, …) that names a file the seal covers is
 refused on every command: exit `2`, nothing written (works today).
 
@@ -6704,8 +6705,9 @@ nova aibom validate <cap>/aibom.json                   # structural + binding ch
 
 A sealed capsule takes no new file (works today). `nova aibom generate <capsule_dir>` exits `2`
 and writes nothing; with `--all` each sealed capsule that would be written is named and counted,
-the others are written, and the exit code is `1`. `nova aibom status` reads only the file inside a
-capsule, so an AI-BOM exported outside a sealed capsule is not counted there.
+the others are written, and the exit code is `1`. `nova aibom status` counts a sealed capsule
+without one as `sealed (AIBOM must be written outside)`, not as missing; it reads only the file
+inside a capsule, so it never counts an AI-BOM exported outside one.
 
 Options (`nova export-aibom`):
 - `--output, -o PATH` — path to write the AIBOM JSON (default: `<capsule_dir>/aibom.json`;

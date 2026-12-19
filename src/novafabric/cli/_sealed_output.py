@@ -20,7 +20,11 @@ from typing import Any
 
 import typer
 
-from novafabric.capsule._manifest_write import is_sealed, sealed_capsule_protecting
+from novafabric.capsule._manifest_write import (
+    is_sealed,
+    sealed_capsule_containing,
+    sealed_capsule_protecting,
+)
 
 #: Option names that name what a command writes.
 OUTPUT_FLAGS: frozenset[str] = frozenset(
@@ -65,6 +69,32 @@ def refuse_sealed_output(value: Any, *, flag: str = "--output") -> None:
             "capsule.",
             param_hint=f"'{flag}'",
         )
+
+
+def warn_uncovered_output(values: list[Any]) -> None:
+    """Say once, on stderr, that an output in a sealed capsule is not covered.
+
+    A named output is the user's choice and is written. Nothing is said for
+    ``-``, a URL, a number or a path outside every sealed capsule.
+    """
+    for value in values:
+        for item in value if isinstance(value, (list, tuple)) else (value,):
+            if not isinstance(item, (str, os.PathLike)) or str(item) in ("", "-"):
+                continue
+            if "://" in str(item):
+                continue
+            try:
+                capsule = sealed_capsule_containing(Path(item).expanduser())
+            except (OSError, ValueError):  # not a usable name: the command says so
+                continue
+            if capsule is not None:
+                typer.echo(
+                    f"warning: {item} is in the sealed capsule {capsule}; the seal does "
+                    "not cover what is written there, so `nova verify` lists it as not "
+                    "covered and `nova verify --strict` fails.",
+                    err=True,
+                )
+                return
 
 
 def sealed_default_refusal(
@@ -113,6 +143,7 @@ def _guard_command(command: Any) -> None:
     def guarded(*args: Any, **kwargs: Any) -> Any:
         for name, flag in outputs.items():
             refuse_sealed_output(kwargs.get(name), flag=flag)
+        warn_uncovered_output([kwargs.get(name) for name in outputs])
         return original(*args, **kwargs)
 
     setattr(guarded, GUARDED, True)
