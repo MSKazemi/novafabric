@@ -1,9 +1,10 @@
 """The capture variables a run fixes when it starts (internal).
 
-``NOVA_CAPTURE_LEVEL`` and ``NOVAFABRIC_CAPTURE_WIRE_RESPONSES`` are read once per
-run, by the run's :class:`~novafabric.capture.capsule.CapsuleWriter`. Every capture
-hook asks :func:`run_settings`, so nothing the workload does to its environment
-afterwards changes what the run keeps. Code with no run live reads them when asked.
+``NOVA_CAPTURE_LEVEL``, ``NOVAFABRIC_CAPTURE_WIRE_RESPONSES`` and
+``NOVAFABRIC_CAPTURE_MEDIA`` are read once per run, by the run's
+:class:`~novafabric.capture.capsule.CapsuleWriter`. Every capture hook asks
+:func:`run_settings`, so nothing the workload does to its environment afterwards
+changes what the run keeps. Code with no run live reads them when asked.
 """
 from __future__ import annotations
 
@@ -15,6 +16,8 @@ from novafabric.policies.capture_level import CaptureLevel, CaptureLevelPolicy
 
 #: Switch: ``off``/``0``/``false``/``no`` records no wire response bodies.
 WIRE_RESPONSES_ENV: Final[str] = "NOVAFABRIC_CAPTURE_WIRE_RESPONSES"
+#: Switch: ``1`` stores media bytes (ADR-0125).
+MEDIA_CAPTURE_ENV: Final[str] = "NOVAFABRIC_CAPTURE_MEDIA"
 _OFF_VALUES = frozenset({"off", "0", "false", "no"})
 
 
@@ -23,6 +26,8 @@ class RunSettings:
     level: CaptureLevel
     #: The "off" value the wire switch held, or ``None`` when bodies are recorded.
     wire_off: str | None
+    #: Media bytes are stored, not only their digests.
+    media: bool = False
 
 
 def read_run_settings() -> RunSettings:
@@ -31,6 +36,7 @@ def read_run_settings() -> RunSettings:
     return RunSettings(
         level=CaptureLevelPolicy.from_env().level,
         wire_off=wire if wire in _OFF_VALUES else None,
+        media=os.environ.get(MEDIA_CAPTURE_ENV) == "1",
     )
 
 
