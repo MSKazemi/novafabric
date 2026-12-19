@@ -99,13 +99,25 @@ pairing is not guaranteed to be the best one, so the report is marked: `approxim
 JSON and in `GET /api/diff`, and a notice in the `nova diff` output and on the Diff tab.
 
 The aligner alone, on two runs whose sequences differ by one dropped call (CPython 3.12, the same
-laptop at load 8 to 12, one measurement each; "before" at 100,000 was not run):
+laptop at load 3 to 10, one measurement each). Tool calls repeat three names and none has equal
+arguments in both runs; model calls repeat three requests. "Before" is the exact matcher with no
+work limit; "after" is the aligner as shipped. Memory is how far the process's peak resident size
+grew while both aligners ran, and, in brackets, the largest peak allocation of either
+(`tracemalloc`, in a second pass):
 
-| Calls per run | Tool calls, three names: before | after | Model calls, three repeated requests: before | after |
+| Calls per run | Time before: tool calls / model calls | Time after: tool calls / model calls | Memory before | Memory after |
 |---|---|---|---|---|
-| 1,000 | 0.08 s | 0.09 s | 0.12 s | 0.09 s |
-| 10,000 | 7.0 s | 0.13 s (approximate) | 5.2 s | 0.13 s (approximate) |
-| 100,000 | about 10 minutes (extrapolated) | 1.8 s (approximate) | about 10 minutes (extrapolated) | 1.3 s (approximate) |
+| 1,000 | 0.06 s / 0.06 s | 0.06 s / 0.07 s | 0.7 MB (0.5 MB) | 0.6 MB (0.5 MB) |
+| 10,000 | 5.7 s / 5.6 s | 0.10 s / 0.11 s (approximate) | 5.2 MB (4.5 MB) | 5.4 MB (4.5 MB) |
+| 100,000 | 791 s / 812 s | 1.1 s / 1.0 s (approximate) | 57.8 MB (not measured) | 58.1 MB (49.0 MB) |
+
+At 1,000 calls both are exact (the same pass, under the limit). What grew with the square of the
+number of calls was time: the exact matcher took about 140 times as long at 100,000 calls as at
+10,000, for ten times the calls. Memory grew in proportion to the number of calls, before and after.
+On these inputs the bounded pass leaves the same call unpaired as the exact one (one call of run A
+without a partner, none of run B). To repeat it:
+`python scripts/bench_diff_scale.py --aligner-only --calls 100000`, with `--exact` for the unbounded
+matcher (about 13 minutes per stream at 100,000 calls) and `--trace-memory` for the allocation peak.
 
 The whole engine on the `churn-drop` shape of the script (`churn` with one tool call missing from run
 B) took 1.0 s at 10,000 calls and 13 s at 100,000, with a peak of 106 MB and 781 MB.
