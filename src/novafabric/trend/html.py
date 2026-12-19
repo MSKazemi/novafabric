@@ -142,6 +142,9 @@ def render_trend_html(report: dict[str, Any]) -> str:
 
 def write_trend_html(report: dict[str, Any], output: str | Path) -> Path:
     """Write the single self-contained HTML artifact; returns the path."""
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(output)
     out_path = Path(output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(render_trend_html(report), encoding="utf-8")

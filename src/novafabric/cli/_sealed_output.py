@@ -25,6 +25,7 @@ from novafabric.capsule._manifest_write import (
     is_sealed,
     sealed_capsule_containing,
     sealed_capsule_protecting,
+    uncovered_reported,
 )
 
 #: Option names that name what a command writes.
@@ -137,8 +138,10 @@ def _refuse_sealed_directory(value: Any, *, flag: str, existing_only: bool) -> N
             raise typer.BadParameter(reason, param_hint=f"'{flag}'")
 
 
-def warn_uncovered_output(values: list[Any]) -> None:
+def warn_uncovered_output(values: list[Any]) -> bool:
     """Say once, on stderr, that an output in a sealed capsule is not covered.
+
+    Returns True when it was said.
 
     A named output is the user's choice and is written. Nothing is said for
     ``-``, a URL, a number or a path outside every sealed capsule.
@@ -160,7 +163,8 @@ def warn_uncovered_output(values: list[Any]) -> None:
                     "covered and `nova verify --strict` fails.",
                     err=True,
                 )
-                return
+                return True
+    return False
 
 
 def sealed_default_refusal(
@@ -217,10 +221,15 @@ def _guard_command(command: Any, path: str) -> None:
             refuse_sealed_output(value, flag=flag)
             if flag in OUTPUT_FLAGS:  # an output may name a directory
                 _refuse_sealed_directory(value, flag=flag, existing_only=True)
-        warn_uncovered_output(
+        said = warn_uncovered_output(
             [kwargs.get(name) for name, flag in outputs.items() if flag not in DIRECTORY_FLAGS]
         )
-        return original(*args, **kwargs)
+        # A library writer under this command does not say it a second time.
+        token = uncovered_reported.set(said or uncovered_reported.get())
+        try:
+            return original(*args, **kwargs)
+        finally:
+            uncovered_reported.reset(token)
 
     setattr(guarded, GUARDED, True)
     command.callback = guarded

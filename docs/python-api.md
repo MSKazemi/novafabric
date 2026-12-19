@@ -258,6 +258,14 @@ runner did not say, not "completed".
 
 ---
 
+### Exporters and sealed capsules (works today)
+
+An exporter that writes a file you name (compliance, diff, trend, viewer, evidence bundle,
+session and support bundle exporters) raises `SealedCapsuleError`
+(`novafabric.capsule._manifest_write`) when a capsule's seal covers that file, and writes
+nothing. Any other path inside a sealed capsule is written, with one logged warning: the seal
+does not cover it, so `nova verify --strict` fails on the capsule.
+
 ## Extended event recording (experimental)
 
 ```python

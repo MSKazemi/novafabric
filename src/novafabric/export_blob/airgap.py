@@ -168,6 +168,9 @@ def build_bundle(
     ``evidence/signing.LocalSigner`` format). Unsigned bundles are not a
     thing — a bundle that cannot be verified offline defeats its purpose.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(out_path)
     from novafabric.evidence.intoto import dsse_sign_payload
     from novafabric.evidence.signing import LocalSigner
 
