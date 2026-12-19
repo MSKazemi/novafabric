@@ -310,7 +310,7 @@ class WebhookDispatcher:
                     "webhook delivery attempt failed internally "
                     "(delivery=%s): %s",
                     attempt.delivery_id,
-                    exc,
+                    type(exc).__name__,
                 )
 
     def _process_event(self, task: _EventTask) -> None:
@@ -401,6 +401,24 @@ class WebhookDispatcher:
 
     def _attempt(self, attempt: _Attempt) -> None:
         try:
+            result = self._send(attempt)
+        except Exception as exc:  # noqa: BLE001 — every failure is recorded on the row
+            # The type only: the text may quote the URL, userinfo included.
+            kind = type(exc).__name__
+            logger.warning(
+                "webhook delivery could not be attempted (delivery=%s): %s",
+                attempt.delivery_id,
+                kind,
+            )
+            result = DeliveryResult(
+                ok=False, attempts=0, error=f"delivery could not be attempted ({kind})"
+            )
+        if result is not None:
+            self._record_result(attempt, result)
+
+    def _send(self, attempt: _Attempt) -> DeliveryResult | None:
+        """One POST for *attempt*; None when the row is already recorded as failed."""
+        try:
             hook = store.get_webhook(attempt.hook_id, db_path=self._db_path)
             secret = store.load_secret(
                 attempt.hook_id,
@@ -416,7 +434,7 @@ class WebhookDispatcher:
                 next_attempt_at=None,
                 db_path=self._db_path,
             )
-            return
+            return None
 
         # The SSRF guard ran only at registration, so a name resolving to a
         # public address then and to 169.254.169.254 or 10.x now (DNS
@@ -433,9 +451,7 @@ class WebhookDispatcher:
                 allow_internal_targets=self._config.allow_internal_targets,
             )
         except store.InvalidWebhookUrlError as exc:
-            refusal = str(exc)[:MAX_ERROR_CHARS]
-            self._record_result(attempt, DeliveryResult(ok=False, attempts=0, error=refusal))
-            return
+            return DeliveryResult(ok=False, attempts=0, error=str(exc)[:MAX_ERROR_CHARS])
 
         timestamp = int(time.time())
         headers = {
@@ -453,8 +469,7 @@ class WebhookDispatcher:
             max_retries=0,
             connect_addresses=target.addresses,
         )
-        result = sink.deliver({}, headers=headers, body=attempt.body)
-        self._record_result(attempt, result)
+        return sink.deliver({}, headers=headers, body=attempt.body)
 
     def _record_result(self, attempt: _Attempt, result: DeliveryResult) -> None:
         chain_attempt = attempt.chain_attempt + 1  # 1-based count so far
