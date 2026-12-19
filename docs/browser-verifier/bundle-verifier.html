@@ -234,6 +234,12 @@ source you trust, not from whoever sent you the bundle.</p>
   }
 
   /** {names, files: Map name -> {size, data|null}, duplicates}; data null means damaged. */
+  // A bundle has one reading: the rules and words of novafabric.evidence.zip_layout.
+  const AGAIN = " (if another tool rewrote this bundle, export it again)";
+  const OUTSIDE = "bundle has bytes outside its listed members" + AGAIN;
+  const COMMENT = "bundle has a ZIP comment" + AGAIN;
+  const DISAGREE = "bundle ZIP headers disagree" + AGAIN;
+
   async function readZip(buf) {
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
     const u16 = (o) => view.getUint16(o, true);
@@ -242,14 +248,15 @@ source you trust, not from whoever sent you the bundle.</p>
     for (let o = buf.length - 22; o >= 0 && o >= buf.length - 22 - 65535; o--) {
       if (u32(o) === 0x06054b50) { end = o; break; }
     }
-    if (end < 0 || end + 22 + u16(end + 20) !== buf.length) throw new Invalid("not a readable ZIP");
+    if (end < 0) throw new Invalid("not a readable ZIP");
+    if (end + 22 + u16(end + 20) !== buf.length) throw new Invalid(OUTSIDE);
+    if (u16(end + 20)) throw new Invalid(COMMENT);
     const count = u16(end + 10), cdSize = u32(end + 12), cdOffset = u32(end + 16);
     if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
       throw new Unsupported("ZIP64 archives are not supported here; use nova verify");
     }
-    if (u16(end + 4) || u16(end + 6) || u16(end + 8) !== count || cdOffset + cdSize !== end) {
-      throw new Invalid("inconsistent ZIP directory (split archive or extra data)");
-    }
+    if (u16(end + 4) || u16(end + 6) || u16(end + 8) !== count) throw new Invalid(DISAGREE);
+    if (cdOffset + cdSize !== end) throw new Invalid(OUTSIDE);
     if (count > MAX_MEMBERS) throw new Unsupported("too many archive members to check here");
     const entries = [];
     let at = cdOffset, declared = 0;
@@ -266,6 +273,7 @@ source you trust, not from whoever sent you the bundle.</p>
           throw new Unsupported("ZIP64 or alternate-name extra fields are not supported here");
         }
       }
+      if (commentLen) throw new Invalid(COMMENT);
       const rawName = buf.subarray(at + 46, at + 46 + nameLen);
       if (!(flags & 0x800) && rawName.some((b) => b > 0x7f)) {
         throw new Unsupported("non-UTF-8 member names are not supported here");
@@ -273,8 +281,9 @@ source you trust, not from whoever sent you the bundle.</p>
       let name;
       try { name = utf8(rawName); } catch { throw new Invalid("member name is not UTF-8"); }
       if (name.includes("\0")) throw new Invalid("member name contains NUL");
+      if (extraLen) throw new Invalid(OUTSIDE);
       declared += size;
-      entries.push({ name, rawName, method, crc, csize, size, offset });
+      entries.push({ name, rawName, flags, method, crc, csize, size, offset });
       at = next;
     }
     if (at !== end) throw new Invalid("ZIP directory has unlisted data");
@@ -288,13 +297,19 @@ source you trust, not from whoever sent you the bundle.</p>
       if (o < previousEnd || o + 30 > cdOffset || u32(o) !== 0x04034b50) {
         throw new Invalid("overlapping or missing member header");
       }
+      if (o !== previousEnd) throw new Invalid(OUTSIDE);
+      if (u16(o + 28)) throw new Invalid(OUTSIDE);
       const start = o + 30 + u16(o + 26) + u16(o + 28);
       previousEnd = start + e.csize;
       if (previousEnd > cdOffset) throw new Invalid("member data runs past the archive");
-      if (!equalBytes(buf.subarray(o + 30, o + 30 + u16(o + 26)), e.rawName) || u16(o + 8) !== e.method) {
-        throw new Invalid("member header differs from the ZIP directory");
+      if (!equalBytes(buf.subarray(o + 30, o + 30 + u16(o + 26)), e.rawName) || u16(o + 6) !== e.flags ||
+          u16(o + 8) !== e.method || u32(o + 14) !== e.crc || u32(o + 18) !== e.csize ||
+          u32(o + 22) !== e.size) {
+        throw new Invalid(DISAGREE);
       }
+      if (e.method === 0 && e.csize !== e.size) throw new Invalid(OUTSIDE);
     }
+    if (previousEnd !== cdOffset) throw new Invalid(OUTSIDE);
     for (const e of entries) {
       const start = e.offset + 30 + u16(e.offset + 26) + u16(e.offset + 28);
       const stored = buf.subarray(start, start + e.csize);

@@ -1,0 +1,153 @@
+"""Does a bundle archive have exactly one reading?
+
+ZIP states most member facts twice (the header in front of the data and the central
+directory) and lets an archive carry bytes a given reader skips. A bundle may do neither:
+every byte belongs to the header or data of a listed member, to the central directory or
+to the end record, and the two statements about a member agree. This is what the
+NovaFabric builders write; the browser verifier applies the same rules.
+"""
+
+from __future__ import annotations
+
+import struct
+import zipfile
+import zlib
+from typing import IO, Final
+
+_AGAIN: Final = " (if another tool rewrote this bundle, export it again)"
+OUTSIDE: Final = "bundle has bytes outside its listed members" + _AGAIN
+COMMENT: Final = "bundle has a ZIP comment" + _AGAIN
+DISAGREE: Final = "bundle ZIP headers disagree" + _AGAIN
+METHOD: Final = "bundle uses a compression method no builder writes" + _AGAIN
+
+_LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
+_CENTRAL_SIZE: Final = 46
+_END: Final = struct.Struct("<4sHHHHIIH")
+_END64: Final = struct.Struct("<4sQHHIIQQQQ")
+_LOCATOR_SIZE: Final = 20
+_CHUNK: Final = 64 * 1024
+
+
+def layout_problems(zf: zipfile.ZipFile) -> list[str]:
+    """One line per kind of fault in the open archive *zf*; ``[]`` when it has one reading.
+
+    Reads each member's compressed bytes once, a chunk at a time, and never inflates past
+    the size the directory declares.
+    """
+    handle = zf.fp
+    assert handle is not None, "the archive is closed"
+    found: list[str] = []
+    infos = sorted(zf.infolist(), key=lambda i: i.header_offset)
+    position = 0
+    for info in infos:
+        if info.header_offset != position:
+            found.append(OUTSIDE)
+        position = _member_end(handle, info, found)
+    directory = int(zf.start_dir)
+    if position != directory:
+        found.append(OUTSIDE)
+    _check_directory(handle, infos, directory, found)
+    return list(dict.fromkeys(found))
+
+
+def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> int:
+    """Check one member against its own header; return the offset after its data."""
+    handle.seek(info.header_offset)
+    head = handle.read(_LOCAL.size)
+    if len(head) < _LOCAL.size or head[:4] != b"PK\x03\x04":
+        found.append(DISAGREE)
+        return info.header_offset
+    _, _, flags, method, _, crc, csize, size, name_len, extra_len = _LOCAL.unpack(head)
+    name = handle.read(name_len)
+    encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
+    stated = (flags, method, crc, csize, size, name)
+    listed = (
+        info.flag_bits, info.compress_type, info.CRC, info.compress_size, info.file_size,
+        info.orig_filename.encode(encoding, "replace"),
+    )
+    if stated != listed:
+        found.append(DISAGREE)
+    if extra_len or info.extra:
+        found.append(OUTSIDE)
+    if info.comment:
+        found.append(COMMENT)
+    start = info.header_offset + _LOCAL.size + name_len + extra_len
+    if not info.flag_bits & 0x1:  # an encrypted member is already unreadable
+        handle.seek(start)
+        _check_stream(handle, info, found)
+    return int(start) + info.compress_size
+
+
+def _check_stream(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> None:
+    """The compressed bytes are one whole stream of the declared size and nothing else."""
+    if info.compress_type == zipfile.ZIP_STORED:
+        if info.compress_size != info.file_size:
+            found.append(OUTSIDE)
+        return
+    if info.compress_type != zipfile.ZIP_DEFLATED:
+        found.append(METHOD)
+        return
+    inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+    remaining, produced = info.compress_size, 0
+    try:
+        while remaining and not inflater.eof:
+            chunk = handle.read(min(_CHUNK, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            while chunk and not inflater.eof and produced <= info.file_size:
+                produced += len(inflater.decompress(chunk, _CHUNK))
+                chunk = inflater.unconsumed_tail
+            if produced > info.file_size:
+                break
+    except zlib.error:
+        return  # a damaged stream fails the digest check
+    if not inflater.eof or remaining or inflater.unused_data or produced != info.file_size:
+        found.append(OUTSIDE)
+
+
+def _check_directory(
+    handle: IO[bytes], infos: list[zipfile.ZipInfo], directory: int, found: list[str]
+) -> None:
+    """The central directory and the end record fill the rest of the file exactly."""
+    total = handle.seek(0, 2)
+    end = total - _END.size
+    handle.seek(max(end, 0))
+    tail = handle.read(_END.size)
+    if end < 0 or tail[:4] != b"PK\x05\x06" or tail[-2:] != b"\0\0":
+        found.append(COMMENT if _has_comment(handle, total) else OUTSIDE)
+        return
+    _, disk, start_disk, here, count, size, offset, _ = _END.unpack(tail)
+    if count == 0xFFFF or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:  # ZIP64
+        end -= _LOCATOR_SIZE + _END64.size
+        handle.seek(max(end, 0))
+        record = handle.read(_END64.size)
+        if end < 0 or record[:4] != b"PK\x06\x06":
+            found.append(OUTSIDE)
+            return
+        _, _, _, _, disk, start_disk, here, count, size, offset = _END64.unpack(record)
+    if disk or start_disk or here != len(infos) or count != len(infos):
+        found.append(DISAGREE)
+    if offset != directory or directory + size != end:
+        found.append(OUTSIDE)
+        return
+    position = directory
+    for _ in infos:
+        handle.seek(position)
+        record = handle.read(_CENTRAL_SIZE)
+        if len(record) < _CENTRAL_SIZE or record[:4] != b"PK\x01\x02":
+            break
+        position += _CENTRAL_SIZE + sum(struct.unpack("<HHH", record[28:34]))
+    if position != end:
+        found.append(OUTSIDE)
+
+
+def _has_comment(handle: IO[bytes], total: int) -> bool:
+    """Whether the file ends in an end record followed by exactly the comment it declares."""
+    handle.seek(max(total - _END.size - 0xFFFF, 0))
+    tail = handle.read()
+    at = tail.rfind(b"PK\x05\x06")
+    if at < 0 or len(tail) - at < _END.size:
+        return False
+    length = int.from_bytes(tail[at + 20 : at + 22], "little")
+    return bool(length) and len(tail) - at - _END.size == length
