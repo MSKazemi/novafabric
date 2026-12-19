@@ -157,6 +157,17 @@ routes answers with a short fixed message, `capsule <run id>:` where there is on
 reference. It does not repeat the underlying exception or name a server directory; search the server
 log for the reference to get the detail.
 
+A policy denial of an evidence cart export (403) also carries a rule id and a sentence from this
+fixed set; the decision's own reason is in the audit log, not in the answer:
+
+| Rule id | Meaning |
+|---|---|
+| `policy.denied` | the export policy refused this export |
+| `policy.engine_missing` | a policy is required and `opa` is not installed |
+| `policy.engine_error` | the policy engine could not evaluate the export policy |
+| `policy.timeout` | the policy engine did not answer in time |
+| `policy.not_boolean` | the export policy did not answer true or false |
+
 ### Capsule files and symbolic links
 
 No route returns the target of a symbolic link planted in a capsule.

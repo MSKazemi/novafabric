@@ -299,6 +299,7 @@ def build_evidence_cart_router(
         )
         from novafabric.evidence.signing import LocalSigner
         from novafabric.policy import PolicyDeniedError
+        from novafabric.policy._denial import public_denial
 
         actor_label, identity_source = _identity(actor_fp)
 
@@ -497,7 +498,7 @@ def build_evidence_cart_router(
             detail = client_error_text(
                 exc,
                 where="evidence cart export",
-                message="policy denied export; nothing was exported",
+                message=f"policy denied export {public_denial(exc.reason)}; nothing was exported",
             )
             raise HTTPException(status_code=403, detail=detail) from exc
         except CapsuleSealInvalidError as exc:
