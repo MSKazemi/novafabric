@@ -303,7 +303,6 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
         "pii erase --capsule-dir",
     ),
     "the command itself refuses a covered file": (
-        "eval score add --capsule",
         "pricing add --catalog",
     ),
 }
@@ -474,6 +473,9 @@ _CAPSULE_WRITERS: dict[str, tuple[str, ...]] = {
     "writes into the new capsule it has just created": (
         "capsule_migration/_converter.py:_write_migration_edge",
         "eval/inspect_eval_log.py:_import_archive",
+    ),
+    "appends to the score store under the data directory, at names no seal lists": (
+        "eval/score_store.py:append",
     ),
     "the helper itself": ("_capsule_fs.py:open_capsule_member_for_write",),
 }
