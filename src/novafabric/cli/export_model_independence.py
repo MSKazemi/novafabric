@@ -29,7 +29,6 @@ console = Console()
 err_console = Console(stderr=True)
 
 _MARK = {"complete": "[green]✓[/green]", "partial": "[yellow]◐[/yellow]", "missing": "[red]✗[/red]"}
-_SEAL_HOME = Path.home() / ".local" / "share" / "novafabric"
 
 
 def export_model_independence_cmd(
@@ -56,9 +55,13 @@ def export_model_independence_cmd(
         ),
     ] = None,
     data_dir: Annotated[
-        Path,
-        typer.Option("--data-dir", help="NovaSeal promote-bundle data directory."),
-    ] = _SEAL_HOME,
+        Path | None,
+        typer.Option(
+            "--data-dir",
+            help="NovaSeal promote-bundle data directory. Default: $NOVAFABRIC_HOME, else "
+            "$XDG_DATA_HOME/novafabric, else ~/.local/share/novafabric.",
+        ),
+    ] = None,
     policy_db: Annotated[
         Path | None,
         typer.Option(
@@ -86,7 +89,7 @@ def export_model_independence_cmd(
       nova export-model-independence --model credit-scorer --json
       nova export-model-independence --model credit-scorer --capsule-id <capsule-id>
     """
-    from novafabric._paths import registry_db_path
+    from novafabric._paths import registry_db_path, seal_data_dir
     from novafabric.compliance.export.finance.model_independence import (
         build_model_independence_file,
     )
@@ -114,7 +117,9 @@ def export_model_independence_cmd(
         for capsule_ref in capsule_ids or []:
             assert resolved_policy_db is not None  # resolved above whenever capsule_ids
             rec = collect_seal_record(
-                _run_id_or_exit(capsule_ref), data_dir=data_dir, policy_db=resolved_policy_db,
+                _run_id_or_exit(capsule_ref),
+                data_dir=data_dir or seal_data_dir(),
+                policy_db=resolved_policy_db,
                 capsule_dir=_capsule_dir_or_absent(capsule_ref),
             )
             if rec is not None:

@@ -59,9 +59,10 @@ _DB_BYPASS_HELP = (
     "Promotion-policy SQLite DB, read to refuse a window longer than the latest "
     "policy allows. Default: as for nova seal verify."
 )
-_DEFAULT_DATA_DIR = Path.home() / ".local" / "share" / "novafabric"
 _DATA_DIR_HELP = (
-    "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/"
+    "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. "
+    "Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else "
+    "~/.local/share/novafabric."
 )
 
 _CA_BUNDLE_HELP = (
@@ -277,7 +278,7 @@ def seal_propose_cmd(
     cert: Path = typer.Option(..., "--cert", help="Path to X.509 certificate PEM"),
     target_env: str = typer.Option("staging", "--target-env", help="Target environment"),
     db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
-    data_dir: Path = typer.Option(_DEFAULT_DATA_DIR, "--data-dir", help=_DATA_DIR_HELP),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
 ) -> None:
     """Propose a NovaSeal signature for a capsule (maker step).
 
@@ -360,7 +361,7 @@ def seal_propose_cmd(
         raise typer.Exit(code=1)
 
     # Store
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
     proposal_uuid = bundle_store.put_proposal(capsule_id, envelope)
 
     console.print(f"[green]Proposal created:[/green] {proposal_uuid}")
@@ -382,7 +383,7 @@ def seal_approve_cmd(
     key: Path = typer.Option(..., "--key", help="Path to ECDSA P-256 private key PEM"),
     cert: Path = typer.Option(..., "--cert", help="Path to X.509 certificate PEM"),
     db_path: Path | None = typer.Option(None, "--db", help=_DB_UNUSED_HELP),
-    data_dir: Path = typer.Option(_DEFAULT_DATA_DIR, "--data-dir", help=_DATA_DIR_HELP),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
     ca_bundle: Path | None = typer.Option(None, "--ca-bundle", help=_CA_BUNDLE_HELP),
     insecure_self_signed: bool = typer.Option(
         False, "--insecure-self-signed", help=_INSECURE_HELP
@@ -402,7 +403,7 @@ def seal_approve_cmd(
         --key ~/.novafabric/keys/bob.key --cert ~/.novafabric/keys/bob.crt
     """
     capsule_id = _run_id_or_exit(capsule_id)
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
 
     # Fetch proposal
     try:
@@ -593,7 +594,7 @@ def seal_verify_cmd(
     ),
     offline: bool = typer.Option(False, "--offline", help="Skip network checks"),
     db_path: Path | None = typer.Option(None, "--db", help=_DB_HELP),
-    data_dir: Path = typer.Option(_DEFAULT_DATA_DIR, "--data-dir", help=_DATA_DIR_HELP),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
     ca_bundle: Path | None = typer.Option(None, "--ca-bundle", help=_CA_BUNDLE_HELP),
     insecure_self_signed: bool = typer.Option(
         False, "--insecure-self-signed", help=_INSECURE_HELP
@@ -628,7 +629,7 @@ def seal_verify_cmd(
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
     policy_store = PolicyStore(_policy_db(db_path))
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)
     result = verify_sod(
@@ -670,11 +671,7 @@ def seal_bypass_cmd(
         ),
     ),
     db_path: Path | None = typer.Option(None, "--db", help=_DB_BYPASS_HELP),
-    data_dir: Path = typer.Option(
-        _DEFAULT_DATA_DIR,
-        "--data-dir",
-        help=_DATA_DIR_HELP,
-    ),
+    data_dir: Path | None = typer.Option(None, "--data-dir", help=_DATA_DIR_HELP),
 ) -> None:
     """Create a time-limited bypass of the maker-checker SoD requirement.
 
@@ -757,7 +754,7 @@ def seal_bypass_cmd(
 
     # The store's channels are what put_bypass delivers to: sign that configuration
     # (pending / not_configured), never a claimed "sent" (review r6).
-    bundle_store = PromoteBundleStore(data_dir)
+    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
     notification = bypass_notification_fields(
         bundle_store.notification_channels(), list(notify)
     )
