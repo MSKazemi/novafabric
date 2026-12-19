@@ -512,3 +512,28 @@ def test_aibom_status_counts_a_sealed_capsule_as_the_cli_does(
     assert body["capsules_invalid_aibom"] == invalid
     assert body["capsules_sealed_without_aibom"] == sealed
     assert body["capsules_missing_aibom"] == total - covered - invalid - sealed
+
+
+def test_aibom_status_counts_no_linked_capsule_directory_and_says_so(
+    client: TestClient, capsule_dir: Path, tmp_path: Path
+) -> None:
+    from typer.testing import CliRunner
+
+    from novafabric.cli.main import app
+
+    run = capsule_dir / "01COMPLIANCE000000000001"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "capsule.yaml").write_text((run / "capsule.yaml").read_text())
+    (capsule_dir / "latest").symlink_to(run, target_is_directory=True)
+    (capsule_dir / "pulled-in").symlink_to(elsewhere, target_is_directory=True)
+
+    body = client.get("/api/aibom/status", headers=AUTH_HEADERS).json()
+    result = CliRunner().invoke(
+        app, ["aibom", "status", "--capsules-dir", str(capsule_dir)], env={"COLUMNS": "200"}
+    )
+
+    assert body["total_capsules"] == 1
+    assert result.exit_code == 0, result.output
+    assert "0/1" in result.output
+    assert "2 linked capsule directories not counted" in result.output

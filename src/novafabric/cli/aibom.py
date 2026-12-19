@@ -8,6 +8,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._capsule_fs import iter_capsule_dirs
 from novafabric._paths import default_capsule_dir
 from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._markup import safe
@@ -62,6 +63,15 @@ def _aibom_state(capsule: Path) -> str:
     return "invalid" if errors else "valid"
 
 
+def _count_linked_capsules(capsules_dir: Path) -> int:
+    """Links in *capsules_dir* to a capsule directory; the scan does not follow them."""
+    if not capsules_dir.is_dir():
+        return 0
+    return sum(
+        1 for e in capsules_dir.iterdir() if e.is_symlink() and (e / "capsule.yaml").is_file()
+    )
+
+
 def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int, int, int]:
     """Return (total, with a valid AIBOM, with an invalid one, sealed without one).
 
@@ -74,11 +84,7 @@ def _count_capsule_coverage(capsules_dir: Path) -> tuple[int, int, int, int]:
     covered = 0
     invalid = 0
     sealed = 0
-    for entry in capsules_dir.iterdir():
-        if not entry.is_dir():
-            continue
-        if not (entry / "capsule.yaml").exists():
-            continue
+    for entry in iter_capsule_dirs(capsules_dir):
         total += 1
         state = _aibom_state(entry)
         if state == "valid":
@@ -296,6 +302,7 @@ def aibom_status_cmd(
     directory exits 1.
 
     Scope: one capsule store (every capsule directly under --capsules-dir).
+    Linked capsule directories are not followed; their number is printed.
 
     \b
     Examples:
@@ -333,6 +340,9 @@ def aibom_status_cmd(
     table.add_row("AIBOM coverage", coverage_str)
     console.print(table)
 
+    linked = _count_linked_capsules(resolved_dir)
+    if linked:
+        console.print(f"[dim]{safe(linked)} linked capsule directories not counted.[/dim]")
     if missing:
         console.print(
             "\n[dim]Run [bold]nova aibom generate <capsule_dir>[/bold] for each missing "
