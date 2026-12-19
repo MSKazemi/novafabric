@@ -1385,14 +1385,19 @@ makes of the bytes it has read (parsed JSON takes more memory than the bytes rec
 design, labelled as such until a measurement on a VM, not on a laptop, is recorded here. The script
 that makes it is `scripts/bench_serve_bodies.py`: it starts one `nova serve` process, holds N bodies
 of 16 MiB at once (each sent but for its last MiB) and reads the process's peak resident memory and how
-many requests were served or turned away. For each N in 4, 8 and 16, with and without the limit:
+many requests were served or turned away. For each N in 4, 8 and 16, with and without the limit, and for each content:
 
 ```bash
 python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 0          # without
 python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --budget 67108864   # 64 MiB
+python scripts/bench_serve_bodies.py --clients 16 --body-mib 16 --content nested    # worst case
 ```
 
-Other content than padded JSON, and longer runs, are not covered by the script.
+`--content padding` (the default) sends JSON padded with spaces, plain text. `--content nested` sends
+the worst case the script knows: one field holding 100 levels of arrays around a long run of empty
+arrays, valid JSON within the per-request cap. An empty array takes about 64 bytes in CPython against 3
+bytes of JSON, so it should parse to roughly twenty times the bytes received (an estimate from object
+sizes, not a measurement). Other content, and longer runs, are not covered by the script.
 
 #### Connections and clients (`nova serve`)
 
