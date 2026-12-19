@@ -155,6 +155,7 @@ from novafabric.serve.stream_auth import (
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 
 if TYPE_CHECKING:
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.serve.evidence_verify import BundleVerdictCache
 
 logger = logging.getLogger(__name__)
@@ -272,6 +273,15 @@ def _number_field[N: (int, float)](
         return cast(body.get(key, default))
     except (TypeError, ValueError, OverflowError):
         raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
+
+
+def _seal_refusal_text(exc: CapsuleSealInvalidError, what: str) -> str:
+    """The 409 text for a broken seal: the run id to the client, the path to the log."""
+    logger.warning("nova serve: %s refused: %s", what, exc)
+    return (
+        f"capsule {exc.capsule_dir.name}: failed seal verification (reason: {exc.reason}); "
+        "not exported. Run `nova verify` on this capsule for the details."
+    )
 
 
 def _validate_bundle_id(bundle_id: str) -> None:
@@ -6000,7 +6010,8 @@ def create_app(
             # A capsule whose .seal fails verification is refused: the request conflicts
             # with the capsule's state, it is not a server fault.
             raise HTTPException(
-                status_code=409, detail=f"examiner export failed: {exc}"
+                status_code=409,
+                detail=f"examiner export failed: {_seal_refusal_text(exc, 'examiner export')}",
             ) from exc
         except FileNotFoundError as exc:
             # PCCPExporter raises it for a run or baseline with no manifest.
@@ -9393,7 +9404,12 @@ def create_app(
                 try:
                     export_ro_crate(cap_dir, zip_path)
                 except CapsuleEntryError as exc:
-                    raise HTTPException(status_code=422, detail=str(exc)) from exc
+                    logger.warning("nova serve: RO-Crate export refused: %s", exc)
+                    # Some of these name the capsule directory in full.
+                    detail = str(exc)
+                    for where in (str(cap_dir.resolve()), str(cap_dir)):
+                        detail = detail.replace(where, cap_dir.name)
+                    raise HTTPException(status_code=422, detail=detail) from exc
                 zip_bytes = zip_path.read_bytes()
             return {
                 "ok": True,
@@ -9517,7 +9533,9 @@ def create_app(
                 "note": "GDPR Art.30 Records of Processing Activities (RoPA)",
             }
         except CapsuleSealInvalidError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=409, detail=_seal_refusal_text(exc, "RoPA export")
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
