@@ -1246,6 +1246,16 @@ components:
         run_id:
           title: Run Id
           type: string
+        seal_reason:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Seal Reason
+        seal_status:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Seal Status
       required:
       - run_id
       - recorded_state

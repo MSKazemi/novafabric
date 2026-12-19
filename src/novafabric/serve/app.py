@@ -2666,33 +2666,48 @@ def create_app(
             handle = open_capsule_file(cdir, filepath, operation="nova serve")
         except (CapsuleEntryError, FileNotFoundError, NotADirectoryError, ValueError):
             raise HTTPException(status_code=404, detail="file not found") from None
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
         with handle:
-            return _file_response(filepath, handle, _max_file_response_bytes())
+            body = _file_response(filepath, handle, _max_file_response_bytes())
+        seal = await asyncio.to_thread(broken_seal, cdir)
+        return {**body, **seal.fields()}
 
     @app.get("/api/runs/{run_id}/energy", dependencies=[Depends(verify_token)])
     async def get_run_energy(run_id: str) -> dict[str, Any]:
         """Energy-Anchored Action Receipts + conservation for a run (ADR-0093)."""
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
         from novafabric.energy._attribution import load_receipts
         from novafabric.energy._conservation import compute_conservation
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        seal = await asyncio.to_thread(broken_seal, cdir)
         receipts = load_receipts(cdir)
         if not receipts:
-            return {"receipts": [], "conservation": None}
+            return {"receipts": [], "conservation": None, **seal.fields()}
         conservation = compute_conservation(receipts, run_id=receipts[0].run_id)
         return {
             "receipts": [r.to_record() for r in receipts],
             "conservation": conservation.model_dump(),
+            **seal.fields(),
         }
 
     @app.get("/api/runs/{run_id}/ledger", dependencies=[Depends(verify_token)])
     async def get_run_ledger(run_id: str) -> dict[str, Any]:
         """Adversary-anchored ledger verification status (ADR-0094)."""
-        from novafabric.trust.ledger._verify import exit_code_for, verify_ledger
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+        from novafabric.trust.ledger._verify import LedgerExit, exit_code_for, verify_ledger
 
         cdir = _resolve_capsule(run_id, capsule_dir)
         verdict = verify_ledger(cdir)
+        seal = await asyncio.to_thread(broken_seal, cdir)
+        if seal.broken:
+            verdict.reasons.append(f"the capsule's seal does not verify (reason: {seal.reason})")
+            # A ledger that fails on its own keeps its own status and code.
+            if verdict.ok:
+                verdict.ok, verdict.exit = False, LedgerExit.TAMPER
         return {
+            **seal.fields(),
             "ok": verdict.ok,
             "status": verdict.exit.name,
             "exit_code": exit_code_for(verdict),
@@ -5166,6 +5181,8 @@ def create_app(
         run_id: str,
         actor_fp: str = Depends(verify_token),
     ) -> dict[str, Any]:
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
         cdir = _resolve_capsule(run_id, capsule_dir)
         proof_path = cdir / "redaction-proof.json"
         if not proof_path.exists():
@@ -5184,6 +5201,10 @@ def create_app(
             data["proof_not_covered_by_seal"] = await asyncio.to_thread(
                 redaction_proof_not_covered, cdir
             )
+            data.pop("seal_status", None)
+            data.pop("seal_reason", None)
+            seal = await asyncio.to_thread(broken_seal, cdir)
+            data.update(seal.fields())
             return data
         except HTTPException:
             raise
@@ -11831,15 +11852,24 @@ def create_app(
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
         await _hold_to_run_limits(cap, request)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        seal = await asyncio.to_thread(broken_seal, cap)
         try:
             from novafabric.diagnose import attribute_failure
 
-            attribution = attribute_failure(cap)
-            return {"ok": True, "run_id": run_id, "attribution": _dump(attribution)}
+            attribution = _dump(attribute_failure(cap))
+            if seal.broken:
+                attribution["note"] = (
+                    "The capsule's seal does not verify, so what this diagnosis read "
+                    f"cannot be trusted. {attribution.get('note') or ''}"
+                )
+            return {"ok": True, "run_id": run_id, "attribution": attribution, **seal.fields()}
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "run_id": run_id,
                 "error": client_error_text(exc, where="failure attribution"),
+                **seal.fields(),
             }
 
     # ---------- Evidence assertions (nova evidence, ADR-0087) ----------
@@ -11853,15 +11883,19 @@ def create_app(
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
         await _hold_to_run_limits(cap, request)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        seal = await asyncio.to_thread(broken_seal, cap)
         try:
             from novafabric.evidence.completeness import compute_completeness
 
             assertion = await asyncio.to_thread(compute_completeness, cap, run_id)
-            return {"ok": True, "run_id": run_id, "assertion": _dump(assertion)}
+            return {"ok": True, "run_id": run_id, "assertion": _dump(assertion), **seal.fields()}
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "run_id": run_id,
                 "error": client_error_text(exc, where="evidence completeness"),
+                **seal.fields(),
             }
 
     @app.post("/api/evidence/{run_id}/bind", dependencies=[Depends(verify_token)])
