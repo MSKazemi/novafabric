@@ -303,7 +303,10 @@ def _path_refusal_text(exc: _serve_paths.PathConfinementError) -> str:
             "path has '..' segments or resolves outside the directories this server "
             f"may use; an operator can add one with {_serve_paths.PATH_ROOTS_ENV}"
         )
-    return client_error_text(exc, where="request path check", message=message)
+    # A policy refusal: logged, and answered without a reference, so that two refusals
+    # of the same rule are identical whatever is behind the path.
+    client_error_text(exc, where="request path check", message=message)
+    return message
 
 
 def _too_large_text(exc: Exception) -> str:

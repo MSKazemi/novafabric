@@ -15,6 +15,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.capture.secrets import rule_severity, scan_text_rule_ids
 
@@ -112,8 +113,11 @@ def scan_replay_result(directory: Path) -> tuple[list[dict[str, Any]], bool]:
         return [], True
     text = data.decode("utf-8", errors="replace")
     found = dict.fromkeys(scan_text_rule_ids(text))
+    unread = False
     try:  # parsed too: a long string is folded over several lines in the file
-        document = yaml.safe_load(text)
+        document = _bounded_yaml.safe_load(text)
+    except _bounded_yaml.YamlLimitError:
+        document, unread = None, True  # refused unparsed: the scan is not complete
     except (yaml.YAMLError, RecursionError, ValueError):
         document = None  # the raw text above is what there is to read
     found.update(dict.fromkeys(scan_text_rule_ids("\n".join(_strings(document)))))
@@ -126,4 +130,4 @@ def scan_replay_result(directory: Path) -> tuple[list[dict[str, Any]], bool]:
         }
         for rule_id in found
     ]
-    return findings, False
+    return findings, unread

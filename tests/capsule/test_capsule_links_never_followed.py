@@ -473,7 +473,9 @@ def test_audit_bundle_refuses_a_linked_capsule(
     os.replace(capsule, data_dir / "capsules" / RUN_ID)
     _file_link(data_dir / "capsules" / RUN_ID, secret)
     report = SimpleNamespace(
-        coverages=[SimpleNamespace(capsule_ids=[RUN_ID])],
+        coverages=[
+            SimpleNamespace(capsule_ids=[RUN_ID], integrity_not_established_capsule_ids=[])
+        ],
         model_dump_json=lambda **_: "{}",
         overall_score=1.0,
         covered_controls=1,
@@ -482,7 +484,7 @@ def test_audit_bundle_refuses_a_linked_capsule(
     monkeypatch.setattr(
         audit_cli,
         "_load_engine",
-        lambda *_: SimpleNamespace(scan=lambda: report, capsules_dir=data_dir / "capsules"),
+        lambda *_, **__: SimpleNamespace(scan=lambda: report, capsules_dir=data_dir / "capsules"),
     )
     out = tmp_path / "bundle.zip"
     result = CliRunner().invoke(
