@@ -1149,7 +1149,7 @@ The route indexes without opening a file watcher. Before 2026-10-23 each request
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure, a capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
+| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
 
 ## readyz  (1)
 

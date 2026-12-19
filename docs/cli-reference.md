@@ -2288,8 +2288,9 @@ model-call or score record) does not fail the query. It is left out of every fig
 the table output warns on stderr, and the JSON result gains
 `unusable_capsules: {total, capsule_ids}` (directory names, the first 100; absent when nothing
 was skipped). With `--scope root|tree` the tree is then reported as incomplete. `nova view run`
-and the dashboard's query panel, filter bar and widgets report the same. `nova drift collect`
-still refuses such a store, because a sample with a run left out would read as evidence.
+and the dashboard's query panel, filter bar and widgets report the same.
+[`nova drift collect`](#nova-drift-collect-experimental-adr-0147) still refuses such a store
+for its window-based outputs, because a sample with a run left out would read as evidence.
 
 Aggregation runs on an in-process index, built fresh on each query. **The
 default engine is stdlib SQLite**, even when DuckDB is installed. Measured
@@ -2428,9 +2429,10 @@ Subcommands:
   The JSON result is the `nova query` result plus a
   `view {view_id, name, view_hash}` provenance block. A stale view whose query
   no longer parses fails loudly (exit 2), never silently. Table and CSV output
-  cannot carry the JSON's `truncated` and `tree_scope` flags, so a result cut at
-  the view's `limit`, or a scoped view whose capsule tree is incomplete, prints a
-  `Warning:` line on stderr for each (stdout stays clean CSV).
+  cannot carry the JSON's `truncated`, `tree_scope` and `unusable_capsules`
+  fields, so a result cut at the view's `limit`, a scoped view whose capsule tree
+  is incomplete, or a skipped capsule prints a `Warning:` line on stderr for each
+  (stdout stays clean CSV).
 - `nova view list` — list saved views (`view_id`, name, description, tags);
   `--json` adds `view_hash` per view. An empty or missing views directory
   prints `(no views)`, exit 0. Corrupt view files are skipped with a warning —
@@ -2968,6 +2970,10 @@ existed, every `nova drift` subcommand took a hand-written document.
 It reads through the same ADR-0129 scanner `nova query` uses — one definition of
 what a capsule is, one meaning for a window (`since` inclusive, `until`
 exclusive) — with the ADR-0225 row cache in front of it.
+
+Unlike `nova query`, the window-based outputs (`--emit runs`, `detect`, `silent-failure`) do not
+skip a capsule that cannot be indexed: they exit `2` and give the reason. `--emit fingerprint`
+reads only the runs you name, so an unreadable manifest elsewhere in the store does not stop it.
 
 ```bash
 nova drift collect --capsules ./capsules --window 7d.. --json

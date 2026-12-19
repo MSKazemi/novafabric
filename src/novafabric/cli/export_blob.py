@@ -167,7 +167,9 @@ def export_blob_cmd(
     (exit 2, nothing written): packing never follows a link. So does a member
     whose capsule.yaml or redaction-proof.json is present but unusable (a FIFO,
     directory); in a --since/--until/--query scan such a capsule refuses the
-    selection (exit 1) instead of silently dropping out of the batch.
+    selection (exit 1) instead of silently dropping out of the batch. A
+    capsule the filter cannot be applied to (no parsable created_at, or with
+    --query an unreadable manifest or record) is left out and named on stderr.
 
     Scope: batch (N capsules).
 
