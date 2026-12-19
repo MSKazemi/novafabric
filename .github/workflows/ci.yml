@@ -190,6 +190,14 @@ jobs:
             > "$RUNNER_TEMP/mem-trace.txt" 2>/dev/null &
           echo "sampler_pid=$!"
 
+      - name: Pre-pull the live-Docker test images
+        # Once per shard, bounded, before pytest: the tests would otherwise pull them on first
+        # use, and four pull requests lost a shard to a Docker fault that left no stderr in
+        # the log. Never fails the job; a pull that still fails is a warning with docker's
+        # message, and the tests pull again (tests/_docker_image.py). The list is
+        # tests/docker-images.txt, kept equal to what the tests run by a guard test.
+        run: scripts/ci_prepull_test_images.sh
+
       - name: Run unit tests with coverage (this shard)
         # Excludes tests/integration/ which requires optional external services.
         # Coverage is collected here and ENFORCED in the `coverage` job over the

@@ -340,7 +340,13 @@ def _lock_free(lock: pathlib.Path) -> bool:
 
 
 def _default_signals() -> None:
-    for sig in (signal.SIGINT, signal.SIGQUIT):
+    """Start a child with the dispositions a user's terminal gives it, whatever started pytest.
+
+    `nohup` (and a harness that backgrounds a run) leaves SIGHUP ignored, and an ignored signal
+    is inherited through `exec`: a "default" grandchild then ignored HUP, and the HUP case of
+    the forwarded-signal test timed out. TERM is reset for the same reason.
+    """
+    for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, signal.SIG_DFL)
 
 
@@ -353,7 +359,7 @@ def _start(
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
         start_new_session=True,
-        # a harness may start the tests with SIGINT/SIGQUIT ignored; an ignored signal
+        # a harness may start the tests with SIGINT/SIGQUIT/SIGHUP ignored; an ignored signal
         # cannot be trapped, and a user's terminal does not ignore them
         preexec_fn=_default_signals,
     )
@@ -828,6 +834,7 @@ def test_the_grandchild_helper_publishes_its_pid_only_once_its_signals_are_set(
             leader = subprocess.Popen(
                 ["bash", "-c", _grandchild(pidfile, stubborn=stubborn, before_exec=before_exec)],
                 start_new_session=True,
+                preexec_fn=_default_signals,
             )
             gc = 0
             try:
