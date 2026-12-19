@@ -424,13 +424,18 @@ class LLM05Check(BaseCheck):
             )
         if unreadable:
             return self._skip_unreadable("tool-calls.jsonl", unreadable)
-        captured = sum(
-            1 for r in records if isinstance(r.get("tool_call_id"), str) and r["tool_call_id"]
+        # A tool_call_id is unique within a capsule, so a repeated one is one call.
+        captured = len(
+            {
+                r["tool_call_id"]
+                for r in records
+                if isinstance(r.get("tool_call_id"), str) and r["tool_call_id"]
+            }
         )
         if captured < tool_count:
             return self._fail(
-                f"tool-calls.jsonl holds {captured} tool call record(s) but the manifest"
-                f" records tool_call_count={tool_count}",
+                f"tool-calls.jsonl holds records for {captured} distinct tool call id(s) but"
+                f" the manifest records tool_call_count={tool_count}",
                 {"tool_call_count": tool_count, "missing": "tool-calls.jsonl"},
             )
         return self._pass(

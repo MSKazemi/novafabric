@@ -1,6 +1,6 @@
 """ADR-0336 D3: a sealed capsule whose evidence digests do not match cannot pass.
 
-This is a digest comparison only. It never says the signature verifies.
+The signature is verified too: ``test_assure_verifies_the_seal.py``.
 """
 
 from __future__ import annotations
@@ -170,24 +170,45 @@ def _rewrite_digests(cap: Path, table: dict[str, Any]) -> None:
     (cap / "capsule.yaml").write_text(yaml.safe_dump(written))
 
 
-def test_a_match_is_not_a_signature_check(sealed: Path) -> None:
-    """A rewritten envelope matches the edited files. Only ``nova verify`` rejects it."""
+def test_digests_rewritten_without_signing_fail(sealed: Path) -> None:
+    """A rewritten envelope matches the edited files; its signature does not verify."""
     _edit(sealed)
     _rewrite_digests(sealed, corpus.digests(sealed))
-    assert _assure(sealed, 0)["integrity"] == "digests_match"
+    assert _assure(sealed, 1)["integrity"] == "seal_invalid"
     assert CliRunner().invoke(app, ["verify", str(sealed)]).exit_code == 1
 
 
-def test_a_seal_without_digests_says_files_were_not_compared(sealed: Path) -> None:
-    _rewrite_payload(sealed, lambda payload: payload.pop("evidence_digests"))
-    written = yaml.safe_load((sealed / "capsule.yaml").read_text())
+def _sealed_without_digests(tmp_path: Path) -> Path:
+    cap = tmp_path / "old"
+    written = corpus.write(cap, corpus.files(), corpus.manifest())
     del written["evidence_digests"]
-    (sealed / "capsule.yaml").write_text(yaml.safe_dump(written))
-    assert _assure(sealed, 0)["integrity"] == "no_digests"
+    (cap / "capsule.yaml").write_text(yaml.safe_dump(written))
+    corpus.seal(cap, written)
+    return cap
+
+
+def test_a_seal_without_digests_covers_no_file_and_fails(tmp_path: Path, home: Path) -> None:
+    """Nothing says whether the files were edited, so the checks cannot vouch for them."""
+    data = _assure(_sealed_without_digests(tmp_path), 1)
+    assert data["integrity"] == "unbound_evidence"
+    assert data["overall_status"] == "FAIL"
+    assert "without evidence digests" in " ".join(data["integrity_detail"])
+    assert data["fail_count"] == 0
+
+
+def test_a_broken_seal_without_digests_is_reported_as_broken(
+    tmp_path: Path, home: Path
+) -> None:
+    cap = _sealed_without_digests(tmp_path)
+    _rewrite_payload(cap, lambda payload: payload.update(duration_ms=11))
+    written = yaml.safe_load((cap / "capsule.yaml").read_text())
+    written["duration_ms"] = 11
+    (cap / "capsule.yaml").write_text(yaml.safe_dump(written))
+    assert _assure(cap, 1)["integrity"] == "seal_invalid"
 
 
 @pytest.mark.parametrize("damage", [None, _edit, _garbage], ids=["intact", "edited", "garbage"])
-def test_the_text_report_states_integrity_without_claiming_a_signature(
+def test_the_text_report_states_integrity(
     sealed: Path, damage: Any
 ) -> None:
     if damage is not None:
@@ -195,8 +216,7 @@ def test_the_text_report_states_integrity_without_claiming_a_signature(
     result = CliRunner().invoke(app, ["assure", str(sealed)])
     line = next(x for x in result.output.splitlines() if x.startswith("Integrity:"))
     assert ("FAIL" in line) is (damage is not None)
-    assert "verified" not in line.lower()
-    assert "does not verify the seal" in result.output
+    assert "nova assure pins no signer" in result.output
 
 
 def test_a_hostile_file_name_is_shown_inert(sealed: Path) -> None:

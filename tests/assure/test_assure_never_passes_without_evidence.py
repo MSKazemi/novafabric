@@ -267,7 +267,7 @@ def test_the_text_report_names_what_was_not_assessed(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["assure", str(_capsule(tmp_path))])
     assert result.exit_code == 0
     assert "Not assessed: LLM01" in result.stdout
-    assert "does not verify the seal" in result.stdout
+    assert "nova assure pins no signer" in result.stdout
 
 
 @pytest.mark.parametrize("variant", ["corrected", "unsafe"])
@@ -311,13 +311,27 @@ def test_a_tool_call_reply_is_a_recorded_reply(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "records", ["{}\n", _jsonl({"tool_call_id": "t1"}), _jsonl({"tool_call_id": ""}, {})]
+    "records",
+    [
+        "{}\n",
+        _jsonl({"tool_call_id": "t1"}),
+        _jsonl({"tool_call_id": ""}, {}),
+        _jsonl({"tool_call_id": "t1"}, {"tool_call_id": "t1"}),
+    ],
 )
 def test_fewer_tool_records_than_recorded_calls_fail(tmp_path: Path, records: str) -> None:
     cap = _capsule(
         tmp_path, capsule__yaml=_manifest(tool_call_count=2), tool_calls__jsonl=records
     )
     assert _status(cap, "LLM05") == "FAIL"
+
+
+def test_every_recorded_call_under_its_own_id_passes(tmp_path: Path) -> None:
+    records = _jsonl({"tool_call_id": "t1"}, {"tool_call_id": "t1"}, {"tool_call_id": "t2"})
+    cap = _capsule(
+        tmp_path, capsule__yaml=_manifest(tool_call_count=2), tool_calls__jsonl=records
+    )
+    assert _status(cap, "LLM05") == "PASS"
 
 
 @pytest.mark.parametrize("records", [_jsonl({"tool_call_id": "t1"}), "{torn\n"])

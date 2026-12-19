@@ -1,7 +1,7 @@
 import { useState, useCallback } from 'react';
 import { clsx } from 'clsx';
 import { api } from '../../../../lib/api';
-import { ASSURE_TONE_COLOR, assureIntegrity, assureVerdict } from '../../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict } from '../../../../lib/assureVerdict';
 import { SuggestInput } from '../../../ui/SuggestInput';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 
@@ -47,6 +47,7 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
   const toneCls = { success: 'PASS', failure: 'FAIL', warning: 'WARN', muted: 'SKIP' } as const;
   const verdict = result?.overall_status ? assureVerdict(result) : null;
   const integrity = result ? assureIntegrity(result) : null;
+  const completeness = result ? assureCompleteness(result) : null;
 
   const statusIcon = (s: string) => {
     switch (s) {
@@ -119,6 +120,11 @@ export default function AssurancePanel({ runIds }: { runIds: string[] }) {
           {integrity && (
             <p data-testid="assure-integrity" className="text-[10px] font-mono break-words" style={{ color: ASSURE_TONE_COLOR[integrity.tone] }}>
               {integrity.text}
+            </p>
+          )}
+          {completeness && (
+            <p data-testid="assure-completeness" className="text-[10px] font-mono break-words" style={{ color: ASSURE_TONE_COLOR[completeness.tone] }}>
+              {completeness.text}
             </p>
           )}
           {verdict.notAssessed.length > 0 && (

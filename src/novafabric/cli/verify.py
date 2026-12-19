@@ -216,6 +216,9 @@ def verify_cmd(
     TSA certificate and sign any time, so the genTime it shows is a claim, not trusted
     time. It does not fail verification unless --strict.
 
+    Completeness is never checked (--json: completeness=not_checked): a valid seal
+    does not show that every event of the run was recorded.
+
     Exits 0 if all checks pass, 1 otherwise. Needs only the capsule: no NovaSeal
     config and no Merkle log are required (an independent auditor can verify on a
     fresh machine). With novaseal.yaml (or NOVAFABRIC_SEAL_CONFIG) the entry is also
@@ -360,6 +363,7 @@ def verify_cmd(
                         "capture_incomplete": True,
                         "error": incomplete,
                         "not_covered_by_seal": None,
+                        "completeness": "not_checked",
                     }
                 )
                 raise typer.Exit(code=1)
@@ -375,6 +379,7 @@ def verify_cmd(
                     "identity_trust": "none",
                     "error": "capsule is not sealed (no .seal/ directory)",
                     "not_covered_by_seal": None,
+                    "completeness": "not_checked",
                 }
             )
             raise typer.Exit(code=1)
@@ -709,6 +714,12 @@ def _verify_capsule_dir(
 
     console.print()
     console.print(str(result))
+    # A seal shows that files are as sealed, never that every event was written.
+    console.print(
+        "  [yellow]⊘[/yellow] Completeness: [yellow]UNKNOWN[/yellow] — a seal does not "
+        "show that every event of the run was recorded",
+        soft_wrap=True,
+    )
 
     overall_ok = report.valid
     claims = report.strict_claims()
@@ -720,6 +731,7 @@ def _verify_capsule_dir(
                 "capsule": capsule_dir.name,
                 "sealed": True,
                 "valid": overall_ok,
+                "completeness": "not_checked",
                 "strict": strict,
                 "unanchored_claims": claims,
                 "timestamp_trust": result.timestamp_trust,

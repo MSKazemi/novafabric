@@ -13,16 +13,21 @@ class CheckStatus(str, Enum):
     SKIP = "SKIP"
 
 
-#: ADR-0336 D3. A digest comparison, never a signature verification.
+#: ADR-0336 D3. What the seal showed: the signature and the sealed digests. The signer
+#: is not judged here (``signer_trust``).
 IntegrityState = Literal[
     "not_checked",  # the report was built without looking at a seal
     "unsealed",  # no .seal: nothing to compare against
-    "digests_match",  # every file the seal names has its sealed digest
-    "no_digests",  # sealed before evidence digests: files were not compared
+    "digests_match",  # the seal verifies and every file it names has its sealed digest
+    "no_digests",  # no longer reported (now unbound_evidence); older reports carry it
     "digest_mismatch",  # the capsule differs from what was sealed
-    "unverifiable",  # a seal is present and its digests cannot be read
+    "seal_invalid",  # the files match the envelope and the seal does not verify
+    "unbound_evidence",  # the seal records no evidence digests: it covers none of the files
+    "unverifiable",  # a seal is present and cannot be read or checked
 ]
-FAILING_INTEGRITY: frozenset[str] = frozenset({"digest_mismatch", "unverifiable"})
+FAILING_INTEGRITY: frozenset[str] = frozenset(
+    {"digest_mismatch", "seal_invalid", "unbound_evidence", "unverifiable"}
+)
 
 
 class AssuranceResult(BaseModel):
@@ -40,6 +45,18 @@ class AssuranceReport(BaseModel):
     integrity: IntegrityState = "not_checked"
     #: One line per difference when ``integrity`` is failing.
     integrity_detail: list[str] = []
+    #: ``identity_trust`` of a seal that verified (ADR-0301); ``not_checked`` otherwise.
+    #: ``self-asserted`` means no trust anchor vouches for who signed.
+    signer_trust: str = "not_checked"
+    #: Never "complete": a capsule cannot show that an event was never written.
+    completeness: Literal["unknown", "incomplete"] = "unknown"
+    #: One line per gap when ``completeness`` is ``incomplete``.
+    completeness_detail: list[str] = []
+    #: Files in the capsule that its (verifying) seal does not cover: added after sealing.
+    #: Plain ``nova assure`` skips what would rest on them; ``--strict`` fails.
+    not_covered_by_seal: list[str] = []
+    #: ``nova assure --strict`` was given: a file outside the seal fails the report.
+    strict: bool = False
     #: Check ids the caller demanded be PASS (``nova assure --require``, ADR-0336 D2).
     required: list[str] = []
 
@@ -79,8 +96,11 @@ class AssuranceReport(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def overall_status(self) -> CheckStatus:
-        if self.integrity in FAILING_INTEGRITY or any(
-            r.status == CheckStatus.FAIL for r in self.results
+        if (
+            self.integrity in FAILING_INTEGRITY
+            or self.completeness == "incomplete"
+            or (self.strict and bool(self.not_covered_by_seal))
+            or any(r.status == CheckStatus.FAIL for r in self.results)
         ):
             return CheckStatus.FAIL
         if any(r.status == CheckStatus.WARN for r in self.results):
