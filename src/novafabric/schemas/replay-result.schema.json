@@ -665,6 +665,10 @@
           "type": "string",
           "description": "Why the verdict is failed, or, when not_compared, why a served stream could not be compared and what to do."
         },
+        "recorded_call_substitution_exercised": {
+          "type": "boolean",
+          "description": "Experimental, additive and optional (new in v0.117.0). Coverage metadata, not a safety claim, and never part of the verdict or the exit code. true: at least one recorded model call was served or one recorded tool call was mocked in this replay (not: every call was, or that no live call happened). false: the launched process was observed and no recorded call was served -- a workload that recorded no call, or whose recorded calls were not served; not a statement that the replay was unsafe. Absent: unknown (the launched process was not observed, the replay was refused or did not complete, or the mode is not mocked); absent is never false."
+        },
         "unchecked": {
           "type": "array",
           "items": {
