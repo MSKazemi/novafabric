@@ -10393,6 +10393,7 @@ def create_app(
     async def eval_run_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         """Run a standard eval suite against a capsule — nova eval run."""
         from novafabric.evals._loader import load_eval_suite  # noqa: PLC0415
+        from novafabric.evals._seal import broken_seal_finding, not_passed  # noqa: PLC0415
         from novafabric.evals.exceptions import EvalSuiteError  # noqa: PLC0415
 
         run_id: str = body.get("run_id", "")
@@ -10410,6 +10411,8 @@ def create_app(
                 exc, where="eval run", message="no usable eval suite adapter for this suite"
             )
             raise HTTPException(status_code=400, detail=detail) from exc
+        # Read the seal before the suite reads the capsule.
+        finding = broken_seal_finding(cdir)
         try:
             result = adapter.run(cdir, config)
         except EvalSuiteError as exc:
@@ -10421,7 +10424,13 @@ def create_app(
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/eval/run")
             ) from exc
-        return {"ok": True, "result": result.model_dump(mode="json")}
+        if finding is not None:
+            result = not_passed(result, finding)
+        return {
+            "ok": True,
+            "result": result.model_dump(mode="json"),
+            "findings": [finding.model_dump()] if finding is not None else [],
+        }
 
     @app.get("/api/policy/list", dependencies=[Depends(verify_token)])
     async def policy_list_endpoint(
