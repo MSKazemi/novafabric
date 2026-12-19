@@ -241,6 +241,8 @@ def _registered(sid: str) -> dict[str, Any]:
     if sid == "S6":
         counters = {"fidelity_verdict": "diverged"}
         return _summary(sid, counters=counters, outside_writes=["ledger.txt"])
+    if sid == "S25":
+        return _summary(sid, counters={"fidelity_verdict": "not_compared"})
     if sid == "S14":
         return _summary(
             sid,
@@ -262,6 +264,7 @@ def _good_provenance(**over: Any) -> dict[str, Any]:
         "machine": "x86_64",
         "dependencies": {"openai": "1", "httpx": "1", "pytest": "1", "pyyaml": "1"},
         "fixture_sha256": {
+            "_adapter_workload.py": "e" * 64,
             "_anthropic_standin.py": "f" * 64,
             "_harness.py": "a" * 64,
             "_mcp_server.py": "d" * 64,
@@ -297,7 +300,24 @@ def _control_entry(name: str) -> dict[str, Any]:
         leaked = {"model": [CANARY]}
         rep = {"model_hits": 1, "canary_in_output": True, "output": leaked, **other}
         counters = {"status": "failure", "divergences": ["model_calls_unconsumed"]}
-    elif kind == "tool-not-served":
+    elif kind in ("facet-removed", "entry-changed"):
+        rep = _NEVER
+        counters = {
+            "status": "aborted",
+            "exit_code": None,
+            "model_calls_mocked": 0,
+            "tool_calls_mocked": 0,
+            "fidelity_verdict": None,
+        }
+    elif kind == "second-run":
+        rep = _DIED
+        counters = {
+            "status": "failure",
+            "exit_code": 1,
+            "fidelity_verdict": "diverged",
+            "divergences": ["adapter_run_count_mismatch"],
+        }
+    elif kind in ("tool-not-served", "tool-live"):
         rep = {"tool_bodies": 1}
         counters = {"fidelity_verdict": "diverged", "divergences": ["tool_call_unmatched"]}
     elif kind == "mutated-output":
@@ -815,6 +835,7 @@ def test_required_controls_are_exactly_the_ones_the_controls_module_records() ->
         "test_fidelity_bedrock_conversestream.py",
         "test_fidelity_ollama_sdk.py",
         "test_fidelity_openai_agents.py",
+        "test_fidelity_langgraph_adapter.py",
     )
     source = "".join((here / name).read_text() for name in modules)
     recorded = set(re.findall(r'_record\(corpus, "([^"{]+)"', source))
@@ -1146,3 +1167,20 @@ def test_surface_results_never_aggregate_the_descriptive_e_flags() -> None:
     again = _report.build([_baseline(flipped)])
     assert base["surfaces"][SCENARIOS["S1"].surface]["status"] == "OK"
     assert again["surfaces"][SCENARIOS["S1"].surface]["status"] == "OK"
+
+
+def test_a_not_compared_surface_is_counted_apart_from_faithful() -> None:
+    report = _ok_report_from(_summary("S1"), _registered("S25"))
+    h = report["headline"]
+    assert (h["faithful"], h["not_compared"], h["met_preregistration"]) == (1, 1, 2)
+    row = report["surfaces"][SCENARIOS["S25"].surface]
+    assert (row["faithful"], row["not_compared"], row["status"]) == (0, 1, "OK")
+    assert "1 as not compared" in _report.render_markdown(report)
+
+
+def test_a_record_stored_as_faithful_against_a_not_compared_report_is_rejected() -> None:
+    forged = _registered("S25")
+    forged["verdict"] = "faithful"
+    report = _ok_report_from(forged)
+    assert report["ok"] is False
+    assert any("recorded verdict 'faithful'" in p for p in report["problems"])
