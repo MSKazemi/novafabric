@@ -874,9 +874,9 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/api/kg/agents/{agent_id}/edges` | Return models, tools, and MCP servers called by an agent (DB-KG-1). |
 | `GET` | `/api/kg/aliases` | List all alias-table entries, optionally filtered by canonical entity id. |
 | `POST` | `/api/kg/aliases` | Register (upsert) an alias into the Tier-2 alias table. |
-| `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). |
-| `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). |
-| `POST` | `/api/kg/detect` | Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111). |
+| `POST` | `/api/kg/attack-path` | Shortest attack path between two entities — mirrors `nova kg attack-path` (UC2). **API only:** no dashboard panel. |
+| `POST` | `/api/kg/blast-radius` | Impact/blast-radius of an entity — mirrors `nova kg blast-radius` (UC3). **API only:** no dashboard panel. |
+| `POST` | `/api/kg/detect` | Unsupervised SPKG anomaly scan of a capsule — mirrors `nova kg detect` (ADR-0111). **API only:** no dashboard panel. |
 | `GET` | `/api/kg/entity-queue` | Return pending ReviewItems from the Tier-3 human review queue (bounded: `limit` default 200, max 1000; adds true `total` + `truncated`). |
 | `GET` | `/api/kg/entity-queue/stats` | Return pending/approved/rejected counts for the entity review queue. |
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
@@ -888,7 +888,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |
 | `GET` | `/v1/kg/audit` | KG health audit: node/edge counts, zero-call-count edges. |
 | `GET` | `/v1/kg/query` | Query models and tools for an agent.  Mirrors `nova kg query`. |
-| `GET` | `/v1/kg/status` | KG store health check (Tier 2+ aware).  Alias of /api/kg/status. |
+| `GET` | `/v1/kg/status` | KG store health check (Tier 2+ aware).  Alias of /api/kg/status. **API only:** no dashboard panel. |
 
 The routes that read or write the knowledge graph store run in a worker process and answer
 `503` with `KG unavailable: <reason>` when it cannot be used ([details](cli-reference.md)).

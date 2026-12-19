@@ -83,6 +83,11 @@ nova hitl override list  --capsule <dir|run-id>
 nova hitl rationale show --capsule <dir|run-id> --turn t1
 ```
 
+The dashboard's Governance tab (**experimental**) lists the thread, overrides and rationale of one run
+from the record `GET /api/runs/{run_id}` returns. It flags broken parents, duplicate and dangling turn
+ids and entries that do not fit the record shape, but it is not the full check: it applies fewer format
+rules than the CLI, and it does not check context receipts, handoff signatures or delegation hops.
+
 Each receipt carries a `context_root`: a SHA-256 Merkle root over the ordered shown items, built the
 same way as the capsule's own Merkle root. `context verify` recomputes it, so reordering, dropping,
 or swapping a shown item is caught. The receipt lives in `capsule.yaml`, which the capsule seal
