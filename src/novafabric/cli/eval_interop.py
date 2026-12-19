@@ -56,16 +56,25 @@ def import_inspect_cmd(
     "omitted" and not copied when they can hold prompts, outputs or other free
     text. None is silently dropped. A conformance summary is printed.
 
-    A sealed capsule is refused and nothing is written; import before sealing.
-    A capsule that holds a symlink is refused the same way.
+    A sealed capsule is refused, with nothing written, when the import would
+    change a file its seal covers; other files are added and reported as not
+    covered. A capsule that holds a symlink is refused.
 
     \b
     Examples:
       nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
     """
-    from novafabric._capsule_fs import make_capsule_dir, refuse_capsule_links, replace_capsule_file
-    from novafabric.capsule._manifest_write import is_sealed
-    from novafabric.eval.dataset_provenance import DatasetProvenanceFacet, write_facet
+    from novafabric._capsule_fs import (
+        make_capsule_dir,
+        refuse_capsule_links,
+        replace_capsule_file,
+    )
+    from novafabric.capsule._manifest_write import seal_protects
+    from novafabric.eval.dataset_provenance import (
+        DatasetProvenanceFacet,
+        facet_relpath,
+        write_facet,
+    )
     from novafabric.eval.inspect_interop import (
         IMPORT_RECORD_PATH,
         InspectLogError,
@@ -73,20 +82,32 @@ def import_inspect_cmd(
     )
     from novafabric.eval.scores import SCORES_FILENAME, append_score
 
-    # Files added after sealing are outside the seal's digests (as for .eval).
-    if is_sealed(capsule):
-        raise typer.BadParameter(f"{capsule} is sealed; import before sealing")
+    # Refuse a planted link before the first write, not at whichever write meets it.
+    if capsule.is_dir():
+        refuse_capsule_links(capsule, operation="import-inspect")
 
     try:
         result = import_inspect_log(log)
     except (FileNotFoundError, InspectLogError) as exc:
         raise typer.BadParameter(str(exc)) from exc
 
-    # Refuse a planted link before the first write, not at whichever write meets it.
-    if capsule.is_dir():
-        refuse_capsule_links(capsule, operation="import-inspect")
-    capsule.mkdir(parents=True, exist_ok=True)
+    # NF-028 tie-in: the dataset facet (no hashes in Inspect logs → unknown).
+    name = result.provenance.dataset_name
+    facet = DatasetProvenanceFacet(name=name, status="unknown") if name else None
     record_rel = PurePosixPath(IMPORT_RECORD_PATH)
+    targets = [record_rel.as_posix()]
+    if result.scores:
+        targets.append(SCORES_FILENAME)
+    if facet:
+        targets.append(facet_relpath(facet.name).as_posix())
+    covered = [rel for rel in targets if seal_protects(capsule, rel)]
+    if covered:
+        raise typer.BadParameter(
+            f"{capsule} is sealed and the import would change what the seal covers: "
+            f"{', '.join(covered)}. Nothing was written."
+        )
+
+    capsule.mkdir(parents=True, exist_ok=True)
     for parent in reversed(record_rel.parents[:-1]):
         make_capsule_dir(capsule, parent, operation="import-inspect")
     for score in result.scores:
@@ -97,12 +118,8 @@ def import_inspect_cmd(
     record = json.dumps(result.model_dump(exclude={"scores"}), indent=2, default=str)
     replace_capsule_file(capsule, record_rel, record.encode("utf-8"), operation="import-inspect")
 
-    # NF-028 tie-in: record the dataset facet (no hashes in Inspect logs → unknown).
-    if result.provenance.dataset_name:
-        write_facet(
-            capsule,
-            DatasetProvenanceFacet(name=result.provenance.dataset_name, status="unknown"),
-        )
+    if facet:
+        write_facet(capsule, facet)
 
     prov = result.provenance
     console.print(

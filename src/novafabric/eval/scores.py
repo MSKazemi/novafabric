@@ -51,7 +51,7 @@ from novafabric._capsule_fs import (
     replace_capsule_file,
 )
 from novafabric._capsule_incomplete import is_partial_record
-from novafabric.capsule._manifest_write import SealedCapsuleError, is_sealed
+from novafabric.capsule._manifest_write import SealedCapsuleError, seal_protects
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
@@ -290,15 +290,15 @@ def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:
 
 
 def _refuse_sealed(score_log: Path) -> None:
-    """Refuse to write the score log of a sealed capsule (the log's directory)."""
-    if is_sealed(score_log.parent):
+    """Refuse to write a score log its capsule's seal covers (:func:`seal_protects`)."""
+    if seal_protects(score_log.parent, score_log.name):
         raise SealedCapsuleError(
-            f"capsule {score_log.parent} is sealed (.seal/ present); a score cannot be "
-            "added after sealing. Score before sealing."
+            f"capsule {score_log.parent} is sealed and the seal covers {score_log.name}; "
+            "writing it would break the seal. Nothing was written."
         )
 
 
-def append_score(path: str | Path, score: Score, *, allow_sealed: bool = False) -> None:
+def append_score(path: str | Path, score: Score) -> None:
     """Append one ``Score`` as a JSONL line, creating the file if needed.
 
     *path* is usually ``<capsule>/scores.jsonl``. The file itself is opened
@@ -308,16 +308,14 @@ def append_score(path: str | Path, score: Score, *, allow_sealed: bool = False) 
     through, and a hard-linked file gets a private copy before the append. The
     parent directory may be a link the caller named.
 
-    A score added after sealing sits outside the seal, so a sealed capsule is
-    refused. *allow_sealed* is only for a caller scoring the capsule its own
-    capture has just sealed (the experiment runner).
+    A log the capsule's seal covers is refused. One it does not cover may be
+    written: it is reported as added after sealing.
 
     Raises:
-        SealedCapsuleError: the capsule is sealed; nothing is written.
+        SealedCapsuleError: the seal covers the log; nothing is written.
     """
     p = Path(path)
-    if not allow_sealed:
-        _refuse_sealed(p)
+    _refuse_sealed(p)
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:
@@ -333,7 +331,7 @@ def write_scores(path: str | Path, scores: Iterable[Score]) -> None:
     is replaced, never written through.
 
     Raises:
-        SealedCapsuleError: the capsule is sealed; nothing is written.
+        SealedCapsuleError: the seal covers the log; nothing is written.
     """
     p = Path(path)
     _refuse_sealed(p)

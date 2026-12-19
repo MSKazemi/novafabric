@@ -63,7 +63,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._capsule_incomplete import strict_append_refused
-from novafabric.capsule._manifest_write import SealedCapsuleError, is_sealed
+from novafabric.capsule._manifest_write import SealedCapsuleError, seal_protects
 from novafabric.capture._line_append import (
     LOCK_WAIT_S,
     StreamLockBusyError,
@@ -138,7 +138,7 @@ class ScoresStreamBusyError(CapsuleUnusableError):
 
 
 class CapsuleSealedError(CapsuleUnusableError):
-    """The capsule is sealed; a score added now would sit outside the seal.
+    """The capsule's seal covers ``scores.jsonl``; writing it would break the seal.
 
     As a :class:`CapsuleUnusableError` it keeps that error's CLI exit code and
     HTTP status.
@@ -315,10 +315,10 @@ def submit_request(
             )
 
     # After the replay check: re-submitting a stored record writes nothing.
-    if is_sealed(root):
+    if seal_protects(root, SCORES_FILENAME):
         raise CapsuleSealedError(
-            f"capsule {root.name} is sealed (.seal/ present); a score cannot be added "
-            "after sealing. Nothing was written."
+            f"capsule {root.name} is sealed and the seal covers {SCORES_FILENAME}; "
+            "writing it would break the seal. Nothing was written."
         )
 
     # Rule 5 — a correction must point at a record present in the same log, and

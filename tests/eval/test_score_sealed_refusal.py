@@ -12,10 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""A score is never added to a sealed capsule: it would sit outside the seal.
+"""A score write is refused only when it would change a file the seal covers.
 
-The one exception is the experiment runner, which scores the capsule its own
-capture has just finalized (and, with NovaSeal configured, sealed).
+A score log the seal does not list was added after sealing, or will be: it is
+reported as not covered and left out of exports, so writing it stays allowed.
+A seal that lists no per-file digests, or cannot be read, refuses every write.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _sealed_capsule import seal_home, sealed_capsule, tree, verifies
 from typer.testing import CliRunner
 
 import novafabric.trust.keyring as kr
@@ -58,89 +60,104 @@ from novafabric.eval.scores import (
 runner = CliRunner()
 
 _SPAN = "sha256:" + "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+_TRACE = {"trace.jsonl": json.dumps({"span_id": "s1", "span_digest": _SPAN}) + "\n"}
 
 
 @pytest.fixture(autouse=True)
 def iso_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "nfhome"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setattr(kr, "_KEYRING_DIR", tmp_path / "keyring")
-
-
-@pytest.fixture()
-def capsule(tmp_path: Path) -> Path:
-    cap = tmp_path / "capsule"
-    cap.mkdir()
-    (cap / "capsule.yaml").write_text("run_id: 01HXAY7M5JZ8R7K4P9DPBYK2WX\n")
-    (cap / "trace.jsonl").write_text(json.dumps({"span_digest": _SPAN}) + "\n")
-    return cap
-
-
-def _seal(capsule: Path) -> None:
-    (capsule / ".seal").mkdir()
-
-
-def _tree(root: Path) -> dict[str, bytes | None]:
-    return {
-        str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
-        for p in root.rglob("*")
-    }
+    seal_home(tmp_path / "nfhome", monkeypatch)
 
 
 def _score() -> Score:
     return Score(
         subject=_SPAN,
         name="m",
-        value=True,
-        value_type=ScoreValueType.BOOLEAN,
+        value=0.5,
+        value_type=ScoreValueType.NUMERIC,
         source=ScoreSource.CODE,
-        evaluator_id="t",
+        evaluator_id="ci://x",
         eval_card_digest=_SPAN,
     )
 
 
-def test_append_score_refuses_a_sealed_capsule_and_writes_nothing(capsule: Path) -> None:
-    _seal(capsule)
-    before = _tree(capsule)
+def _log_covered(tmp_path: Path) -> Path:
+    """Sealed with a score log already in it: the seal lists scores.jsonl."""
+    log = _score().model_dump_json(exclude_none=True) + "\n"
+    return sealed_capsule(tmp_path / "covered", {**_TRACE, SCORES_FILENAME: log})
+
+
+def _log_not_covered(tmp_path: Path) -> Path:
+    """Sealed with no score log: writing one changes nothing the seal covers."""
+    return sealed_capsule(tmp_path / "uncovered", dict(_TRACE))
+
+
+# ── the writer layer, called directly ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("write", ["append", "rewrite"])
+def test_writers_refuse_a_covered_score_log_and_write_nothing(tmp_path: Path, write: str) -> None:
+    capsule = _log_covered(tmp_path)
+    before = tree(capsule)
     with pytest.raises(SealedCapsuleError, match="sealed"):
-        append_score(capsule / SCORES_FILENAME, _score())
-    assert _tree(capsule) == before
+        if write == "append":
+            append_score(capsule / SCORES_FILENAME, _score())
+        else:
+            write_scores(capsule / SCORES_FILENAME, [_score()])
+    assert tree(capsule) == before
+    assert verifies(capsule)
 
 
-def test_write_scores_refuses_a_sealed_capsule_and_writes_nothing(capsule: Path) -> None:
-    write_scores(capsule / SCORES_FILENAME, [_score()])
-    _seal(capsule)
-    before = _tree(capsule)
-    with pytest.raises(SealedCapsuleError, match="sealed"):
-        write_scores(capsule / SCORES_FILENAME, [_score(), _score()])
-    assert _tree(capsule) == before
-
-
-def test_append_score_on_an_unsealed_capsule_and_the_explicit_opt_out(capsule: Path) -> None:
+def test_writers_allow_a_score_log_the_seal_does_not_cover(tmp_path: Path) -> None:
+    capsule = _log_not_covered(tmp_path)
     append_score(capsule / SCORES_FILENAME, _score())
-    _seal(capsule)
-    append_score(capsule / SCORES_FILENAME, _score(), allow_sealed=True)
+    append_score(capsule / SCORES_FILENAME, _score())  # still not covered
     assert len(read_scores(capsule / SCORES_FILENAME)) == 2
+    write_scores(capsule / SCORES_FILENAME, [_score()])
+    assert len(read_scores(capsule / SCORES_FILENAME)) == 1
+    assert verifies(capsule)
 
 
-def test_offline_emit_score_refuses_a_sealed_capsule(capsule: Path) -> None:
-    _seal(capsule)
-    before = _tree(capsule)
-    check = [
-        "eval", "offline", "--capsule", str(capsule), "--check", "coverage",
-        "--declared-tools", "a",
-    ]
-    refused = runner.invoke(app, [*check, "--emit-score"])
+@pytest.mark.parametrize("seal", ["no-digest-list", "no-envelope", "garbage-envelope"])
+def test_a_seal_that_cannot_say_what_it_covers_refuses(tmp_path: Path, seal: str) -> None:
+    if seal == "no-digest-list":
+        capsule = sealed_capsule(tmp_path / "old", dict(_TRACE), digests=False)
+    else:
+        capsule = tmp_path / "broken"
+        (capsule / ".seal").mkdir(parents=True)
+        if seal == "garbage-envelope":
+            (capsule / ".seal" / "manifest.dsse").write_text("[1]")
+    before = tree(capsule)
+    with pytest.raises(SealedCapsuleError):
+        append_score(capsule / SCORES_FILENAME, _score())
+    assert tree(capsule) == before
+
+
+# ── the surfaces ─────────────────────────────────────────────────────────────
+
+
+def test_offline_emit_score(tmp_path: Path) -> None:
+    def check(capsule: Path, *extra: str) -> Any:
+        return runner.invoke(
+            app,
+            ["eval", "offline", "--capsule", str(capsule), "--check", "coverage",
+             "--declared-tools", "a", *extra],
+        )
+
+    covered = _log_covered(tmp_path)
+    before = tree(covered)
+    refused = check(covered, "--emit-score")
     assert refused.exit_code == 2, refused.output
     assert "sealed" in refused.output
-    assert _tree(capsule) == before
-    # The check itself only reads, so it still runs without --emit-score.
-    read_only = runner.invoke(app, check)
-    assert read_only.exit_code == 0, read_only.output
+    assert tree(covered) == before
+    assert check(covered).exit_code == 0  # without --emit-score it only reads
+    allowed = check(_log_not_covered(tmp_path), "--emit-score")
+    assert allowed.exit_code == 0, allowed.output
 
 
 @pytest.mark.parametrize("target", ["--capsule", "--scores-file"])
-def test_score_add_refuses_a_sealed_capsule(tmp_path: Path, capsule: Path, target: str) -> None:
+def test_score_add(tmp_path: Path, target: str) -> None:
     card = tmp_path / "card.json"
     for args in (
         ["new", "--source", "code", "--card-id", "c", "--name", "C", "--out", str(card)],
@@ -149,38 +166,52 @@ def test_score_add_refuses_a_sealed_capsule(tmp_path: Path, capsule: Path, targe
     ):
         done = runner.invoke(app, ["eval", "card", *args])
         assert done.exit_code == 0, done.output
-    _seal(capsule)
-    before = _tree(capsule)
-    where = capsule if target == "--capsule" else capsule / SCORES_FILENAME
-    refused = runner.invoke(
-        app,
-        ["eval", "score", "add", "--card", "c@0.1.0", "--subject", _SPAN, "--value", "0.5",
-         target, str(where)],
-    )
+
+    def add(capsule: Path) -> Any:
+        where = capsule if target == "--capsule" else capsule / SCORES_FILENAME
+        return runner.invoke(
+            app,
+            ["eval", "score", "add", "--card", "c@0.1.0", "--subject", _SPAN, "--value", "0.5",
+             target, str(where)],
+        )
+
+    covered = _log_covered(tmp_path)
+    before = tree(covered)
+    refused = add(covered)
     assert refused.exit_code == 2, refused.output
     assert "sealed" in refused.output
-    assert _tree(capsule) == before
+    assert tree(covered) == before
+    allowed = add(_log_not_covered(tmp_path))
+    assert allowed.exit_code == 0, allowed.output
 
 
-def test_annotation_submit_refuses_a_sealed_capsule(tmp_path: Path, capsule: Path) -> None:
+def test_annotation_submit(tmp_path: Path) -> None:
     db = tmp_path / "registry.db"
     register_config("factuality", ScoreValueType.BOOLEAN, "Correct?", db_path=db)
     create_queue("q1", ["factuality"], db_path=db)
-    item = enqueue_item(
-        "q1", subject=_SPAN, subject_kind="span", capsule_ref=str(capsule), db_path=db
-    )
-    claim_next("reviewer:a", db_path=db)
-    _seal(capsule)
-    before = _tree(capsule)
+
+    def claimed(capsule: Path) -> str:
+        item = enqueue_item(
+            "q1", subject=_SPAN, subject_kind="span", capsule_ref=str(capsule), db_path=db
+        )
+        claim_next("reviewer:a", db_path=db)
+        return item.item_id
+
+    covered = _log_covered(tmp_path)
+    before = tree(covered)
+    item_id = claimed(covered)
     with pytest.raises(ItemStateError, match="sealed"):
-        submit_item(item.item_id, {"factuality": "true"}, db_path=db)
-    assert _tree(capsule) == before
-    assert get_item(item.item_id, db_path=db).state is ItemState.ASSIGNED
+        submit_item(item_id, {"factuality": "true"}, db_path=db)
+    assert tree(covered) == before
+    assert get_item(item_id, db_path=db).state is ItemState.ASSIGNED
+
+    item, _ = submit_item(
+        claimed(_log_not_covered(tmp_path)), {"factuality": "true"}, db_path=db
+    )
+    assert item.state is ItemState.COMPLETED
 
 
-def test_submission_refuses_a_sealed_capsule_but_replays_a_stored_score(
-    tmp_path: Path, capsule: Path
-) -> None:
+def test_submission(tmp_path: Path) -> None:
     kwargs: dict[str, Any] = {
         "name": "m",
         "value": 0.5,
@@ -191,47 +222,56 @@ def test_submission_refuses_a_sealed_capsule_but_replays_a_stored_score(
         "eval_card_digest": _SPAN,
         "db_path": tmp_path / "registry.db",
     }
-    stored = submit(capsule, **kwargs)
-    _seal(capsule)
-    before = _tree(capsule)
+    covered = _log_covered(tmp_path)
+    stored = read_scores(covered / SCORES_FILENAME)[0]
+    before = tree(covered)
     with pytest.raises(CapsuleSealedError, match="sealed"):
-        submit(capsule, **kwargs)
+        submit(covered, **kwargs)
     # Re-submitting the stored record writes nothing, so it stays a no-op success.
-    again = submit(capsule, score_id=stored.score.score_id, **kwargs)
-    assert again.idempotent_replay is True
-    assert _tree(capsule) == before
-
+    assert submit(covered, score_id=stored.score_id, **kwargs).idempotent_replay is True
     cli = runner.invoke(
         app,
-        ["score", "submit", "--capsule", str(capsule), "--name", "m", "--value", "0.5", "--value-type",
-         "numeric", "--evaluator", "ci://x", "--subject", _SPAN, "--source", "code",
-         "--eval-card", _SPAN],
+        ["score", "submit", "--capsule", str(covered), "--name", "m", "--value", "0.5",
+         "--value-type", "numeric", "--evaluator", "ci://x", "--subject", _SPAN,
+         "--source", "code", "--eval-card", _SPAN],
     )
     assert cli.exit_code == 2, cli.output
     assert "sealed" in cli.output
-    assert _tree(capsule) == before
+    assert tree(covered) == before
+
+    uncovered = _log_not_covered(tmp_path)
+    assert submit(uncovered, **kwargs).idempotent_replay is False
+    assert verifies(uncovered)
 
 
-def test_experiment_still_scores_a_capsule_its_capture_sealed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from novafabric.capture.orchestrator import CaptureOrchestrator
+# ── experiment run ───────────────────────────────────────────────────────────
 
-    real_run = CaptureOrchestrator.run
 
-    def sealing_run(self: CaptureOrchestrator, *args: Any, **kwargs: Any) -> Any:
-        result = real_run(self, *args, **kwargs)
-        _seal(result.capsule_dir)
-        return result
-
-    monkeypatch.setattr(CaptureOrchestrator, "run", sealing_run)
+def _experiment(tmp_path: Path) -> Any:
     data = tmp_path / "ds.jsonl"
     data.write_text(json.dumps({"item_id": "a", "input": "hi", "expected": "hi"}) + "\n")
-    experiment = run_experiment(
+    return run_experiment(
         load_dataset(data),
         [sys.executable, "-c", "import sys; print(sys.argv[1])", "{input}"],
         target=ExperimentTarget(kind=TargetKind.AGENT, ref="stub-agent@1.0.0"),
         runs_dir=tmp_path / "runs",
     )
-    scores = read_scores(Path(experiment.runs[0].capsule_ref) / SCORES_FILENAME)
-    assert len(scores) == 1
+
+
+def test_experiment_scores_the_capsule_its_capture_sealed(tmp_path: Path) -> None:
+    capsule = Path(_experiment(tmp_path).runs[0].capsule_ref)
+    assert (capsule / ".seal").is_dir()
+    assert len(read_scores(capsule / SCORES_FILENAME)) == 1
+    assert verifies(capsule)
+
+
+def test_experiment_item_is_an_error_when_the_seal_covers_its_score_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(*_args: object) -> None:
+        raise SealedCapsuleError("sealed")
+
+    monkeypatch.setattr("novafabric.eval.experiment_runner.append_score", refuse)
+    run = _experiment(tmp_path).runs[0]
+    assert run.status.value == "error"
+    assert run.score_ids == []

@@ -20,6 +20,8 @@ import json
 from pathlib import Path
 
 import pytest
+from _sealed_capsule import seal_home, sealed_capsule, tree, verifies
+from click.testing import Result
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -66,26 +68,55 @@ def test_import_inspect_writes_scores_record_and_facet(tmp_path: Path) -> None:
     assert json.loads(facets[0].read_text())["name"] == "hello-dataset"
 
 
-def _tree(root: Path) -> dict[str, bytes | None]:
-    """Every path under *root*, with file bytes, so a new directory shows too."""
-    return {
-        str(p.relative_to(root)): p.read_bytes() if p.is_file() else None
-        for p in root.rglob("*")
-    }
+_FACET = "extensions/dev.novafabric.dataset-provenance/hello-dataset.json"
 
 
-def test_import_inspect_refuses_a_sealed_capsule_and_writes_nothing(tmp_path: Path) -> None:
-    cap = tmp_path / "capsule"
-    (cap / ".seal").mkdir(parents=True)
-    (cap / "capsule.yaml").write_text("run_id: sealed-run\n", encoding="utf-8")
-    before = _tree(cap)
-    result = runner.invoke(
-        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
+def _import(capsule: Path) -> Result:
+    return runner.invoke(
+        app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(capsule)]
     )
+
+
+@pytest.mark.parametrize("covered", [SCORES_FILENAME, IMPORT_RECORD_PATH, _FACET])
+def test_import_inspect_refuses_to_change_a_sealed_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covered: str
+) -> None:
+    seal_home(tmp_path / "nfhome", monkeypatch)
+    cap = sealed_capsule(tmp_path / "capsule", {covered: ""})
+    before = tree(cap)
+    result = _import(cap)
     assert result.exit_code == 2, result.output
     assert "sealed" in result.output
     assert "Imported" not in result.output
-    assert _tree(cap) == before
+    assert tree(cap) == before
+    assert verifies(cap)
+
+
+def test_import_inspect_adds_files_a_seal_does_not_cover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seal_home(tmp_path / "nfhome", monkeypatch)
+    cap = sealed_capsule(tmp_path / "capsule")
+    result = _import(cap)
+    assert result.exit_code == 0, result.output
+    assert len(read_scores(cap / SCORES_FILENAME)) == 7
+    assert verifies(cap)  # the new files are listed as not covered, nothing changed
+
+
+@pytest.mark.parametrize("seal", ["no-digest-list", "no-envelope"])
+def test_import_inspect_refuses_a_seal_that_cannot_say_what_it_covers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seal: str
+) -> None:
+    cap = tmp_path / "capsule"
+    if seal == "no-digest-list":
+        seal_home(tmp_path / "nfhome", monkeypatch)
+        sealed_capsule(cap, digests=False)
+    else:
+        (cap / ".seal").mkdir(parents=True)
+    before = tree(cap)
+    result = _import(cap)
+    assert result.exit_code == 2, result.output
+    assert tree(cap) == before
 
 
 def test_import_inspect_into_an_existing_unsealed_capsule(tmp_path: Path) -> None:
@@ -122,14 +153,14 @@ def test_import_inspect_never_follows_a_link_in_the_capsule(tmp_path: Path, link
         link.symlink_to(outside / "target")
     else:
         link.symlink_to(outside, target_is_directory=True)
-    before_cap, before_outside = _tree(cap), _tree(outside)
+    before_cap, before_outside = tree(cap), tree(outside)
     result = runner.invoke(
         app, ["eval", "import-inspect", str(VALID_LOG), "--capsule", str(cap)]
     )
     assert result.exit_code == 2, result.output
     assert "symlink" in result.output
-    assert _tree(outside) == before_outside
-    assert _tree(cap) == before_cap
+    assert tree(outside) == before_outside
+    assert tree(cap) == before_cap
 
 
 def test_import_inspect_invalid_log_fails(tmp_path: Path) -> None:

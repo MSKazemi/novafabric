@@ -4160,7 +4160,7 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable or sealed capsule — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable capsule, or a `scores.jsonl` its seal covers — `capsule_unusable` — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
 
@@ -7884,13 +7884,14 @@ external URL is hardcoded. **A score in an unsealed capsule is part of its evide
 score log (`scores.jsonl`) is covered by the capsule Merkle root, so an Evidence Bundle
 built from that capsule (`nova export-evidence`) detects score tampering.
 
-**A sealed capsule takes no new score** (works today). A score added after sealing would sit
-outside the seal, so `eval score add`, `eval offline --emit-score`, `annotate submit`,
-`score submit` (also the SDK and the server endpoints) and the Inspect importers refuse a
-capsule with a `.seal/` directory and write nothing. With NovaSeal configured, `nova capture`
-seals each capsule as it finishes, so those capsules can no longer be scored by hand. The one
-exception is `nova experiment run`, which scores the capsule it has just captured; that
-`scores.jsonl` is not covered by the seal.
+**What a sealed capsule accepts** (works today). A write that would change a file the seal covers
+(one listed in the seal's per-file digests) is refused and nothing is written. Any other file may be
+added: `nova verify` lists it as added after sealing and exports leave it out. So the first score of
+a capsule sealed without a `scores.jsonl` is accepted, but it is not covered by the seal; a
+`scores.jsonl` that existed at sealing time takes no new record. A seal made before per-file
+digests, or one that cannot be read, refuses every write. This applies to `eval score add`,
+`eval offline --emit-score`, `annotate submit`, `score submit` (also the SDK and the server
+endpoints) and `eval import-inspect`.
 
 ### nova eval score config (experimental)
 
@@ -7997,9 +7998,10 @@ nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
 nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 ```
 
-**Import before sealing** (works today): `import-inspect` refuses a sealed capsule (a `.seal/`
-directory is present), exits 2 and writes nothing. Files added after sealing would be outside what
-the seal covers.
+**Sealed capsules** (works today): `import-inspect` exits 2 and writes nothing when the import
+would change a file the seal covers (see [what a sealed capsule accepts](#nova-eval-card--nova-eval-score-experimental)).
+Otherwise it adds its files, and they are reported as added after sealing. The `.eval` archive
+importer refuses every sealed capsule.
 A capsule that holds a symlink is refused the same way: nothing is written through it or beside it.
 
 **Import** maps each sample scorer result (and each aggregate `results` metric) to a typed `Score`:
@@ -8055,8 +8057,8 @@ nova eval offline --capsule ./my-capsule --check metamorphic --spec check-spec.y
 inside the capsule, default `tool-calls.jsonl`).
 
 `--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is covered by the capsule
-Merkle root (see `nova eval score`); a sealed capsule is refused (exit 2), and the check without
-`--emit-score` still runs on it. Because the capsule is already on disk, these checks spend **zero
+Merkle root (see `nova eval score`); a `scores.jsonl` the capsule's seal covers is refused (exit 2),
+and the check without `--emit-score` still runs on it. Because the capsule is already on disk, these checks spend **zero
 tokens** — they are pure arithmetic/validation over recorded events.
 
 The `contract` schema is validated **offline**: a `$ref` resolves only inside the `--schema` file

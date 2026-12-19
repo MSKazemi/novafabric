@@ -1360,7 +1360,7 @@ edit a prior record: submit a *new* score whose `supersedes` names the prior
 | `SignificanceBlock` | Optional ADR-0080 significance context carried on a score. |
 | `ScoreSubmissionError` | Base class of the rejections above. Nothing was written. |
 | `CapsuleUnusableError` | The capsule holds a symlink, or a file swapped for a FIFO or device. |
-| `CapsuleSealedError` | Subclass of `CapsuleUnusableError`: the capsule is sealed, so a new score would sit outside the seal. |
+| `CapsuleSealedError` | Subclass of `CapsuleUnusableError`: the capsule's seal covers `scores.jsonl` (or cannot say what it covers), so writing it would break the seal. |
 
 ---
 
