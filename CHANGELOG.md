@@ -11,7 +11,335 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.118.0] - 2026-12-19
+
+A security and correctness minor release with behaviour changes; **read the upgrade notes.** No export or write path
+adds a file to a sealed capsule by default any more, and webhooks keep credentials and receiver text out of their
+records. **0.117.0 was tagged but never published; all of its changes ship in this release.** The 0.116.0 container
+image was not published either; use the 0.118.0 image.
+
+### Changed
+
+- **`POST /api/compliance/audit/bundle` answers differently.** It answers 409 for a capsule
+  whose seal fails verification or that holds a linked file (it answered 200). The archive holds
+  the capsule files as `capsules/<id>/<path>`, as `nova audit bundle` writes them (it used a flat
+  `evidence/` folder). The answer also lists the report's `findings`.
+- **Evidence exports over HTTP say what the seal does not cover.** `POST /api/evidence/{run_id}`
+  and `/v0/evidence` answer with `seal_notes`, the lines `nova export-evidence` prints, such as
+  a redaction check skipped under `allow_unsafe_skips`.
+
+- **A bundle rewritten by another tool no longer verifies.** An archive with a ZIP comment, extra
+  fields, data descriptors or other bytes NovaFabric does not write fails verification with a short
+  reason; export the bundle again.
+
+- **`nova comment add` refuses a sealed capsule.** The comment log is a file the seal does not
+  cover, so `nova verify --strict` failed after a comment. It now exits 2 and writes nothing.
+
+- Dashboard: the run actions (replay, dry-run, semantic, exact, redact, delete) are disabled, with the
+  reason and the equivalent `nova` command, when the server's `GET /api/version` capability list says
+  it does not serve the run routes. A server without `/api/version`, or an answer the console cannot
+  read, leaves them enabled as before, and the server still decides each request (#283).
+- Dashboard: the backup card, the query panel, the replay workspace, the trust radar, the redaction
+  X-ray and the run forensics timeline no longer call a route the server says it does not serve; they
+  show the shared "not available here" state instead (#283).
+- Dashboard: a capability state the console read earlier but could not re-read is now shown as stale.
+  The console re-reads `/api/version` when the page is shown again or the browser comes back online,
+  at most once every 30 seconds; a stale control stays enabled and says why (#283).
+- Dashboard: a run action the server refuses (HTTP 401/403) reads as a refusal and one it does not
+  have (HTTP 404/501) reads as not available, each with the equivalent `nova` command; the forensics
+  timeline, the replay workspace, the query panel and the secret scan say a refusal the same way (#283).
+- Dashboard: the command palette shows each view's `nova` command beside it where one exists, and
+  finds a view by that command. "About this console" shows the frontend build digest, a sha256 over
+  the dashboard's build inputs that tells two builds of the same release apart (#283).
+- Dashboard: the trust radar and redaction X-ray panels name `nova trust-radar --capsule CAPSULE_DIR`
+  and `nova redaction-xray --capsule CAPSULE_DIR`; the command they showed before passed a run id
+  where the CLI reads a JSON file (#283).
+- Dashboard command builder: options whose values are a fixed list (for example `nova replay --mode`)
+  offer that list again; with Typer 0.29 the registry generator had recorded them as free text.
+
+- **The scale guide now carries measured time and memory for the diff's call aligner at 1,000, 10,000
+  and 100,000 calls, before and after the work limit.** On two runs that differ by one dropped call,
+  the exact matcher took 5.7 s at 10,000 calls and about 13 minutes at 100,000 (measured, no longer
+  extrapolated); the bounded aligner takes 0.1 s and 1.1 s, marked `approximate_alignment`, and its
+  memory grows in proportion to the number of calls (58 MB of peak resident growth at 100,000). The
+  alignment itself is unchanged. `scripts/bench_diff_scale.py` gained `--aligner-only`, `--exact` and
+  `--trace-memory` to repeat the measurement; they are for operators and need no new dependency.
+
+- A policy-denied evidence export on `POST /v0/evidence` and on the dashboard's
+  `POST /api/evidence/{run_id}` now answers 403 with fixed text. It answered 500
+  before.
+
+- **No export adds a file to a sealed capsule by default.** A sealed capsule with a file its seal
+  does not cover fails `nova verify --strict` and `nova evidence attest-replay`. For a sealed
+  capsule, `nova export-aibom`, `nova export-hipaa-proof`, `nova export-c2pa`,
+  `nova export-system-card`, `nova lineage export-prov`, `nova aibom generate` and
+  `nova energy attest` now exit 2 and write nothing: name a path outside the capsule with
+  `--output` (new on `nova energy attest`; in place of `nova aibom generate`, use
+  `nova export-aibom --output`). `nova aibom generate --all` writes the other capsules and
+  exits 1, and `POST /api/aibom/generate` answers 409. An `--output` that names a path inside a
+  sealed capsule is still written, with one warning on stderr. `nova aibom status` counts a sealed
+  capsule without an AI-BOM as sealed, not as missing. Unsealed capsules are unchanged. This
+  replaces the 0.116.0 note that such exports make strict checks fail.
+
+- **A Hugging Face model call now records which model its reply named.** The
+  `io.novafabric.model_identity` block of a Hugging Face record carries `reported_model` read from a
+  successful OpenAI-shaped reply (buffered or streamed), with `identity_source` `request_and_reply`; it
+  stays `null` and `request_only` when the reply is an error, names no model, or has a shape the decoder
+  does not know, and it is never copied from the request. `served_provider` is still `null`: no response
+  field names the provider. A mocked replay records the same block, read from the served bytes. The
+  block's other fields and every other provider's records are unchanged (experimental).
+
+- **`nova ledger anchor` warns on a sealed capsule.** It still anchors, and now says on stderr that
+  `.ledger/` is not covered by the seal, so `nova verify --strict` reports it.
+- **`nova evidence attest-replay --anchor` warns the same way** for `attestations.jsonl` and
+  `.ledger/`, which the seal does not cover.
+
+- **The dashboard's run children and run lineage read other runs' lineage a line at a time.** They
+  no longer load each `lineage.jsonl` whole. Both answers add `skipped_lines`, and a line that is
+  not a JSON object is counted there instead of failing the request. On a shared `nova serve` a line
+  over 1,000,000 bytes is left out and counted too, and an answer whose matching lines are over
+  8,000,000 bytes is refused with **413**; `nova run lineage` has no such limit. The dashboard says
+  how many lines were not shown wherever it lists children or lineage edges.
+
+- **A replay request with mode `dry_run` used to run the replay; it now only plans it, and
+  unknown modes are refused.** `POST /v0/replays` with `dry_run` now does what
+  `nova replay --dry-run` does, so the captured command is not run. `shadow` was never
+  implemented and now answers 400; the accepted modes are `forensic`, `mocked` and `dry_run`.
+
+- **A score written after a capsule was sealed no longer changes the capsule** (experimental).
+  It goes to `$NOVAFABRIC_HOME/scores/`, keyed by the run and its seal, so
+  `nova verify --strict` still passes after `nova experiment run` and every other score writer.
+  Score readers see both places; deleting or purging a capsule removes its stored scores, and
+  `nova backup` carries them. Writes that were refused because the seal covered `scores.jsonl`
+  now succeed. Stored scores are not signed, are not part of exported bundles, and do not travel
+  with a copied or uploaded capsule.
+
+- **The REST server and the dashboard now keep seal proposals, approvals and bypasses in the
+  directory `nova seal` uses.** `nova seal propose`, `approve`, `verify` and `bypass` use
+  `$NOVAFABRIC_HOME`, else `$XDG_DATA_HOME/novafabric`, else `~/.local/share/novafabric`. The
+  `/v0/seal/*` server routes and the dashboard's `/api/seal/*` routes used `$NOVAFABRIC_HOME`,
+  else `~/.novafabric`, so with `NOVAFABRIC_HOME` unset a proposal made on the command line was
+  invisible to them. They now follow the command line. **For a server or dashboard with
+  `NOVAFABRIC_HOME` unset, seal bundles written earlier under `~/.novafabric/promote/` (for
+  example a bypass created in the dashboard) are not read.** The first request that finds such
+  bundles logs one warning naming both directories. Move them to the new directory, or set
+  `NOVAFABRIC_HOME=~/.novafabric` to keep using the old one (the command line then uses it too).
+  With `NOVAFABRIC_HOME` set nothing changes. The old directory is never read or moved.
+
+- **A shared `nova serve` now turns away request bodies beyond 64 MiB held at once.** Upgrading: a
+  server that binds beyond loopback, has OIDC configured or lists a host (`--allowed-host`) answers
+  503 with `Retry-After: 5` to a request that would take the bytes of all request bodies in hand past
+  64 MiB, which with the default 16 MiB per-request cap is the fifth body at once. Set
+  `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES=0` to keep the earlier behaviour, or a larger number of bytes to
+  allow more. A server only this machine reaches is unchanged (off unless the variable is set). The
+  variable's exact semantics are **experimental**: it counts bytes as they are read, the OTLP routes
+  included, and a refusal before a body is read carries `X-Nova-Admission: busy`. The operator guide
+  states the default, the nginx limits to set at a reverse proxy, and what is not bounded: responses
+  built and not yet sent. The bound is the design; its memory under load is not yet measured on a VM.
+  The measuring script is `scripts/bench_serve_bodies.py`.
+
+- Live topology viewer (`/topology/`): the Cluster and Call-graph views now draw with sigma 4
+  (4.1.2, MIT). The views, their controls and the WebGL-absent fallback behave as before. The
+  viewer's dependency range is `^4.1.2`, so a later major version cannot arrive unreviewed.
+  The viewer bundle shipped with `nova serve` is rebuilt at release time.
+
+- **Webhook API answers show a URL password as `***`.** Creating, listing, reading and updating a
+  webhook answer `user:***@host`. Sending that URL back unchanged keeps the stored password; an
+  edited URL that still holds `***` is refused with 400. Deliveries use the full URL.
+
+- **A write that adds to a sealed capsule says so.** Comments, dataset facets, lineage, asset
+  consumption, energy receipts and C2PA exports that add a file the seal does not cover, a score
+  file you name inside a sealed capsule (`--scores-file`), and a new capsule created under a sealed
+  one, now log one warning: `nova verify --strict` fails on such a capsule. Scores for a sealed
+  capsule itself go to the score store and leave it unchanged.
+
+### Deprecated
+
+- **`events_processed_total` in `GET /api/infra/collector` and `NOVA_COLLECTOR_METRICS_URL`.** Neither
+  ever returned real data, because the collector exports no such metric. The field is now always
+  `null` (it is marked `deprecated` in the API description) and the variable is ignored: setting it
+  logs one warning per process. Both are removed in a future minor release.
+
+### Fixed
+
+- `GET /api/aibom/status` no longer counts a sealed capsule without an AI-BOM as
+  missing one. The new `capsules_sealed_without_aibom` field holds that count, as
+  `nova aibom status` shows it, and the dashboard panel shows it and the invalid
+  count.
+  `nova aibom status` no longer follows linked capsule directories, as the API never did; it prints
+  how many were not counted.
+
+- **The dashboard's audit bundle now refuses what `nova audit bundle` refuses.** A capsule
+  whose seal fails verification is no longer bundled, files no seal covers are left out, and
+  linked files are not followed.
+
+- **An in-process capture no longer leaves the Merkle log's `-wal` file behind.** Sealing closed
+  the log only when Python's garbage collector ran. `NovaSeal` now has `close()` and works as a
+  context manager, and capture closes the log when the capsule is sealed or sealing fails.
+
+- **The dashboard's collector card now says what it reads.** Nothing in NovaFabric writes the
+  collector health file, and the shipped collector binary exports no metrics endpoint, so the card
+  shows a collector only when your own tooling writes that JSON file; it now says so, and no longer
+  suggests that installing the binary produces a status. `GET /api/infra/collector` no longer falls
+  back to a metrics endpoint: that fallback read two metric names (`nova_spool_queue_depth`,
+  `nova_events_processed_total`) the collector never exports, so it could not succeed against it.
+  A health file written by an external tool is read exactly as before. The response field and the
+  variable that fed that fallback are deprecated, not removed (see the Deprecated entry).
+
+- **Paths a command takes as an argument or chooses itself are checked like `--output`.**
+  `nova eval card sign`, which rewrites the card it is given, exits 2 and writes nothing when a
+  capsule's seal covers that file. The default output files of `nova incident export` and the
+  promotion provenance are checked the same way, and one warning on stderr says when the seal does
+  not cover what was written.
+
+- **`nova experiment run` writes its dataset provenance before the capsule is sealed.** It was
+  added afterwards, so `nova verify --strict` failed on every sealed item capsule. Scores for
+  items with an expected value are still added after sealing.
+
+- `nova export-blob --dest file:///path` writes to that absolute path instead of
+  a relative directory named `file:`. A `file:` URI naming another host or a
+  relative path is refused.
+  Blobs that earlier `file:///` exports wrote are not moved: they are under `./file:/`
+  in the directory the command ran from, and verifying such a manifest elsewhere
+  needs `--dest`.
+  A `file:` URI with a `..` segment or `%2F` is refused too, and verification no
+  longer follows a recorded destination that contains `..`: it reads the directory
+  the manifest is in, or `--dest`, and says where it looked for a missing member.
+
+- `nova export-evidence` no longer crashes on an empty or incomplete
+  `redaction-proof.json`. It names the unusable proof, writes no bundle and
+  exits 2; the export API routes answer 422.
+
+- **A mocked replay no longer sends a Hugging Face client's model lookup to the Hub.** A
+  `huggingface_hub` client given an explicit provider first asks `GET https://huggingface.co/api/models/<id>`
+  which provider serves the model; capture never recorded that request, so a replay could only let it run
+  live. A default `nova replay` of a capsule with Hugging Face model calls now refuses it before any
+  connection is opened (the divergence `hub_lookup_unserved`, a new divergence kind; replay status `failure`); `--permissive`
+  still lets it run and reports it. Calls made without an explicit provider ask no such question and
+  replay as before. The replay support matrix and the Hugging Face guide now say that this path is tested
+  end to end through the real `InferenceClient` and what the replay does not cover (experimental).
+- **A mocked replay no longer sends a `huggingface_hub` 2.x client's background registry fetch either.**
+  The anonymous `GET https://huggingface.co/api/agent-harnesses` (at most once a day, cached in
+  `HF_HOME`, errors swallowed by the client) is answered locally with a `404` before any connection is
+  opened, under the strict and the `--permissive` policy alike. It is not a divergence and changes no
+  replay status. `replay_result.yaml` lists it under the new, additive and optional
+  `replay_contract.side_requests_unserved` (`method`, `host`, `path`, `status`, `count`, first 20, the
+  rest counted in `side_requests_unserved_not_listed`); the key is absent when there was none. The
+  three copies of `replay-result.schema.json` declare it (experimental).
+
+- **Writers that run on their own never stop your program over a sealed file.** The lifecycle
+  event log (`NOVA_EVENTS_LOG`) and the OpenLineage file (`OPENLINEAGE_FILE`) log one warning and
+  write nothing when a capsule's seal covers the file they are configured to write.
+
+- **The Python exporters do not write over a sealed file.** An exporter given a path that a
+  capsule's seal covers, directly or through a link, raises `SealedCapsuleError` and writes nothing.
+  Any other path in a sealed capsule is written, with one logged warning that the seal does not
+  cover it.
+
+- **Python writers that name their own files stay out of a sealed capsule.** Writers given a
+  directory inside one (BagIt, Annex IV and science crate exporters, experiment, view, promotion,
+  local export and key stores, among others) raise `SealedCapsuleError` and write nothing. Writers
+  given one file refuse a sealed file the same way.
+
+- **No database is written inside a sealed capsule.** A database path taken from a variable
+  (`NOVAFABRIC_DB_PATH`, `NOVAFABRIC_JOBS_DB`, `NOVAFABRIC_HOME` and the others), an option or a
+  library argument that lands inside a sealed capsule is now refused before any file or directory
+  is created. `MerkleLog` also refuses to write inside any capsule, sealed or not; opening one
+  read-only still works. Where the refusal would stop an instrumented program (session index
+  write-through, the object store's local WAL, the lineage consumer) it is one warning and no write;
+  the WAL then lives in memory only and `nova lineage consume` exits with status 1.
+
+- **No write path rewrites a sealed file.** Database options (`--db`, `--db-path`, `--alias-db`,
+  `--queue-db`, the `nova kg --path` and similar) could write into a file a capsule's seal covers,
+  after which `nova verify` failed. They now exit 2 and write nothing. Directory options
+  (`--output-dir`, `--dest`, `--session-dir`, `--home` and similar) are refused inside a sealed
+  capsule, server requests that name such a write path answer 409, and the Python writers for
+  comments, dataset facets, lineage and asset consumption raise `SealedCapsuleError`. A `merkle_db`
+  setting that points inside a sealed capsule, or inside the capsule being sealed, is refused: the
+  capture stays unsealed and says why. `NovaSeal.verify()` after `close()` raises `SealError`.
+
+- The dashboard API's redaction-proof and secret-scan views answer 422 with a
+  fixed message for a `redaction-proof.json` that is not a well-formed proof,
+  instead of an internal error.
+- Both views also refuse a proof holding a finding with no known severity, as
+  `nova scan-secrets` does, so such a finding cannot pass a `fail_on` gate.
+
+- **The start panel of `nova serve` keeps `nova serve --new-link` on a line of its own,** so on an
+  80-column terminal the command is no longer split across two lines where it cannot be selected and
+  pasted.
+
+- **The credential re-check of an open `novafabric server` event stream can no longer stall the
+  server.** It reads the registry database, which it did on the event loop that serves every other
+  request. It now runs in a worker thread and has a 5 second limit: a re-check that does not answer
+  in time is a failed one and ends the stream, as a refusal does (the server logs "re-check timed
+  out"). At most 4 such threads exist at once, so a stalled database cannot pile up threads or use
+  up the ones the other endpoints need; a re-check that finds them all busy ends the stream too.
+  When a stream ends is otherwise unchanged. The dashboard documentation now says to connect only
+  to a server you trust to serve the topology view.
+
+- Live topology (`/topology/`): in a browser without WebGL the page no longer goes blank. It opens
+  on the Table view with a plain notice, and the Cluster, Call-graph and 3D views are disabled
+  with the reason. With WebGL the page is unchanged.
+- Live topology (`/topology/`): on a server started without `--topology` the page no longer ends
+  in a bare "HTTP 404". It says live topology is not enabled on this server and gives the command
+  that enables it, `nova serve --experimental --topology`.
+
+- **The dashboard's trace comparison now always says what it compared.** It reads span names,
+  nesting and duration only, and said so only when it found no difference or the runs differed.
+  Beside a result that found a changed, added or removed span it now also says it does not compare
+  what the spans contain (status, attributes, inputs or outputs).
+
+- **A redaction proof the capsule's seal does not cover no longer counts.** `nova redaction-xray
+  --capsule` does not report from it and says so instead. The export policy no longer sees such a proof as
+  present (`redaction_proof_present: false`, new `redaction_proof_uncovered: true`). The
+  built-in policy still accepts it under `--allow-unsafe-skips`; a custom policy that requires
+  a proof now refuses that export.
+
+- **A read-only log check on a kernel with coarse file times no longer misses a write made
+  within one clock tick of the previous one.** The check of an idle log now starts only once the
+  last change is 20 ms old.
+
+### Security
+
+- **Evidence Bundle verification is stricter about the archive itself.** `nova verify`, `nova serve`
+  and the browser verifier now check that a bundle archive has exactly one reading.
+
+- **The capsule an intervention replay writes is now secret-scanned** (works today). Capture's
+  secret scan runs over its files, including substituted values from the intervention file, and
+  writes a `redaction-proof.json` there; `nova scan-secrets` can read it. The re-run workload is
+  given the substitution as written. If the scan fails, the capsule is not kept and
+  `replay_result.yaml` remains.
+  Secrets in a check's name are masked too, and when the scan fails `replay_result.yaml`
+  records that the capsule was removed (`intervention.output_capsule_removed`).
+  The capsule is finalized like every other capsule: it gets evidence digests and, when
+  signing is configured, a seal.
+
+- More server answers no longer carry server paths or library error text: a
+  failed or bulk capsule delete, the stranded-copy refusal (which now names the
+  tombstone, not its path), failed replay jobs, the doctor, eval-compare,
+  capsule-validation and topology results, bad dashboard files and spec parse
+  errors. The detail is in the server log.
+- An evidence export the policy denies answers 403 with fixed text instead of an
+  internal error.
+
+- **Webhook URL credentials in old logs and audit entries.** `nova server` wrote a webhook's whole URL, including any
+  user name, password, path or query in it, to its INFO log when the webhook was created, and to the `webhook.create`
+  and `webhook.update` audit entries. All three now name only the scheme, host and port. Existing log lines and audit
+  entries are not rewritten: rotate URL credentials and restrict access to old logs and audit files.
+
+- A failed webhook delivery records a short, bounded error: the status code or
+  error type and the endpoint's scheme and host. It no longer carries the URL's
+  credentials, path or query, or text chosen by the receiver. Errors stored
+  earlier are cleaned when they are read. A refused webhook URL, and the URL in
+  the create and update audit entries, are named by scheme and host.
+- A webhook URL with an invalid host or port is refused, and a delivery that
+  cannot be attempted is recorded as failed. The HTTP client no longer logs the
+  URL of a webhook delivery.
+- Webhook API answers show a URL password as `***`.
+
 ## [0.117.0] - 2026-12-19
+
+**Tagged but never published.** These changes ship in 0.118.0.
 
 A security and correctness minor release with behaviour changes; **read the upgrade notes.** A mocked replay now
 fails when the model request changed, the dashboard link no longer carries the token, `nova audit` counts only
