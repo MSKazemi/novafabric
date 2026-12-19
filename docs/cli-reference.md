@@ -4243,10 +4243,13 @@ server-mode store is planned.
   suite-chain and Inspect export commands, the promotion gate and the capsule HTML view.
 - **Removal and backup:** deleting or purging a capsule removes its stored scores, and
   `nova backup` carries them.
-- **Limits:** stored scores are not signed and not covered by the seal. `nova validate`,
-  `nova ledger anchor` and exported bundles cover the capsule only. Stored scores do not
-  travel with a copied or uploaded capsule, and a different `NOVAFABRIC_HOME` does not see
-  them. The server storage quota does not count them.
+- **Limits** (the store is experimental):
+  - Stored scores are **not signed**, and the seal does not cover them.
+  - They are **not carried** in exported evidence bundles, or with a capsule you copy or push
+    somewhere else. `nova validate` and `nova ledger anchor` check the capsule only.
+  - They are **found only under the same `NOVAFABRIC_HOME`** they were written under. No
+    command has a `--data-dir` option for the score store today.
+  - The server storage quota **does not count** them.
 
 ---
 
