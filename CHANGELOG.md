@@ -11,6 +11,268 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.116.0] - 2026-12-19
+
+A security and correctness minor release: **several commands now refuse input they accepted before; read the
+upgrade notes.** Exports, reports and signed attestations now say only what a capsule's seal covers, `nova assure`
+verifies the seal, sealed replay capsules verify, release builds record their commit, and the Helm chart is signed
+(experimental).
+
+### Added
+
+- **Release builds now record the commit they were built from, so a release candidate and the
+  release cut from it can be told apart.** The wheel, the container image and the Helm chart carry
+  the commit; `nova --version` prints `novafabric X.Y.Z (build <commit>)`, and `/api/version` and
+  `/v0/version` report it as `build_sha` (`git_sha`), with a new additive field `build_sha_source`:
+  `stamp` for a release build (or `NOVA_BUILD_SHA`), `git` for a source checkout, `unknown` otherwise.
+  The release workflows fail when an artifact reports `unknown` or anything but a stamp. An installed
+  wheel or image made without a commit still works and says `unknown`; a source checkout shows its
+  git commit labelled `(git <commit>, not a release build)` and is never presented as a build.
+  `nova --version` stays one line, with the build appended: a script that compares the whole line
+  with `novafabric X.Y.Z` now sees the suffix, while one that reads the second word is unaffected.
+  The airgap bundle is not stamped yet.
+
+- **The Helm chart is signed and attested from this release (experimental).** `publish-chart.yml`
+  signs the chart's OCI digest keyless with cosign and attests its build provenance, as the image
+  is, and the post-publication release check verifies both for v0.116.0 and later. Earlier charts
+  were published unsigned and are still checked against the tagged source only. This is the first release to run
+  the new steps; its release check shows whether cosign and GitHub accept an OCI chart this way.
+  See [Release manifest](docs/release-manifest.md#signed-helm-chart-experimental).
+
+- **The Anthropic SDK stream-replay case now runs in CI, not just locally.** `anthropic`
+  (Apache-2.0) is a development-only dependency (ADR-0024 Tier A); it is never required at
+  runtime. The case errors, rather than skipping, when the SDK is missing.
+
+### Changed
+
+- **`nova assure` verifies the seal of a sealed capsule, not only its digests.** A seal that does not
+  verify (`integrity: seal_invalid`), or that records no evidence digests at all (`unbound_evidence`;
+  before, `no_digests` passed), now exits `1`. Exports still accept a seal made before per-file
+  digests. The report adds
+  `signer_trust`; no signer is required, so use `nova verify --ca-bundle` to require yours.
+- **A `novaseal.yaml` that cannot be used now fails a sealed capsule in `nova assure`.** The report
+  says `integrity: unverifiable` and the command exits `1`.
+- **`nova assure` exits `1` on visibly incomplete evidence** (`completeness: incomplete`, each gap
+  named in `completeness_detail`): an unreadable line in a record file, a capture that stopped part
+  way, or fewer distinct `tool_call_id`s than the manifest's `tool_call_count` (check `LLM05` now
+  counts a repeated id once). Otherwise `completeness` is `unknown`, never complete.
+  `nova verify` now says `Completeness: UNKNOWN` (`--json`: `"completeness": "not_checked"`).
+- **`GET /api/assure/{run_id}` returns the same report**, so it now carries `signer_trust`,
+  `completeness` and `completeness_detail`, and `overall_status` is `FAIL` in the cases above.
+- **`nova export-adverse-action` and `nova export-cat` verify the seal** with the same shared check
+  as every other export, against the `novaseal.yaml` profile (a pinned CA applies). A seal that does
+  not verify exits `2`. The adverse-action `seal` row is `partial` when the seal does not cover
+  every file read.
+- **`nova assure --strict` exits `1` when the capsule holds a file its seal does not cover** (added
+  after sealing), like `nova verify --strict`. Plain `nova assure` is unchanged for such a file: a
+  check that would rest on it is skipped and the exit code stays `0`, and the file is now listed
+  (`Not covered by the seal`; `--format json`: `not_covered_by_seal`).
+
+- **Writing an export into a sealed capsule makes it fail strict checks.** `nova export-aibom`,
+  `nova export-hipaa-proof`, `nova export-c2pa`, `nova export-system-card` and
+  `nova lineage export-prov` write into the capsule by default; `nova verify --strict` and
+  `nova evidence attest-replay` then fail on it. Write these outside the capsule with `--output`.
+  `nova energy attest` and `nova aibom generate` also write into the capsule and have no
+  `--output`: move the added file out before those checks, or for an AI-BOM use
+  `nova export-aibom --output`.
+
+- **The replay docs now say what the Anthropic, Hugging Face and Responses stream claims rest
+  on.** Anthropic non-streamed and async `create` and recorded Anthropic errors are labelled
+  experimental: they are tested against a stand-in `anthropic` package only. A sync text
+  stream is tested against the real SDK in CI and stays "works today". The Hugging Face page
+  says its real-library tests are skipped in CI. A replayed Responses API stream's lifecycle
+  events are rebuilt, so the sequence can differ from the delivered one. Ollama through
+  `requests` is served (the page said it was not).
+- **The golden-capsule job scores three more surfaces:** a recorded OpenAI SDK rate limit
+  (S22), OpenAI Responses `failed` / `incomplete` responses and a stream with an `error`
+  event (S23), and a raw `httpx` call to a registry model host with no SDK (S24).
+- **Documented replay limitations are strict xfail tests** (`tests/replay/test_documented_replay_limitations.py`):
+  each names the sentence of the replay page that admits it and fails the run when it is fixed
+  without removing the mark.
+
+- **The release check compares the Helm chart's image with the signed image by digest
+  (experimental).** `verify-release.yml` resolves every reference the chart renders to this
+  project's image and fails unless it is the digest it verified, instead of comparing the version
+  tag only. The published chart still names the image by tag.
+
+- **A release now publishes only when every mandatory check passed on the tagged commit
+  (experimental).** Besides CI, the gate requires Collector CI, the pip and npm audits, the license
+  policy and the metadata-store gate, each from a run on `main` started before the tag and at most
+  24 hours old; a missing, stale or unreadable result blocks. Maintainers push the release commit
+  first, run the path-filtered checks on `main`, confirm with
+  `scripts/require_green_ci.py --pre-tag vX.Y.Z --sha <commit>`, then push the tag
+  ([release process](docs/release-process.md), step 7). `Collector CI` can now be run by hand.
+
+- **Writing a score no longer breaks a seal.** `nova eval score add`, `nova eval offline
+  --emit-score`, `nova annotate submit` and `nova score submit` (also `novafabric.scores.submit` and
+  the server score endpoints) write nothing when the capsule's seal covers `scores.jsonl`, or cannot
+  say what it covers. A score log the seal does not cover is written as before and reported as added
+  after sealing.
+
+- **`nova seal propose`, `approve`, `verify` and `bypass`, and `nova export-model-independence`,
+  now default `--data-dir` to `$NOVAFABRIC_HOME` when that is set.** Else they use
+  `$XDG_DATA_HOME/novafabric` when that is an absolute path, else `~/.local/share/novafabric`
+  as before. **This is a change of default for anyone who sets `NOVAFABRIC_HOME`:** their
+  proposals, approvals and bypasses were read from and written to `~/.local/share/novafabric`
+  and are now looked for under `$NOVAFABRIC_HOME/promote/`. Move them or pass
+  `--data-dir ~/.local/share/novafabric` to keep the old place. With neither variable set
+  nothing changes. The directory is now worked out when the command runs, not when the program
+  starts, so a process that changes `HOME` is followed; the server config
+  (`~/.config/novafabric/server.yaml`), the stored credentials and the support-bundle
+  collector get the same treatment with no change of location.
+
+- **A waived redaction proof is a skipped check, and exports say what a seal did not cover** (works
+  today). With `--allow-unsafe-skips`, an export of a capsule whose seal does not cover
+  `redaction-proof.json` records LLM02 as `skipped (unsafe)`: the Evidence Bundle carries no
+  redaction attestation for that run, and the export policy sees one more unsafe skip. A capsule
+  sealed before per-file digests still exports, and the bundle or export manifest records `seal
+  predates per-file digests; files not individually covered`. `nova verify` and the dashboard print
+  these notes; the verify API adds `seal_notes`. `nova assure` names the redaction proof when it
+  skips LLM02 for this reason.
+
+- **`nova verify --strict` and files the seal does not cover** (works today). `--strict` now exits 1
+  when a capsule holds a file its seal does not cover, or was sealed before per-file digests
+  (claim `files-not-covered`). Plain `nova verify` is unchanged: it lists them and exits 0. Files
+  under `.seal/` that are not part of the seal are now listed too.
+
+### Fixed
+
+- **A refused export in `nova serve` names the run, not a server directory.** The HTTP 409 of the RoPA
+  and examiner exports over a broken capsule seal now gives the run id and the reason; the capsule's
+  path is written to the server log. The RO-Crate and evidence cart refusals that included the path
+  name the capsule the same way. When an export is refused has not changed.
+
+- **`nova energy attest` and `nova export-c2pa` no longer break a seal.** Both could write over a
+  file the seal covers (job-level energy receipts, the provenance marker of
+  `nova capture --mark-provenance`, or any capsule file named by `--output`), after which
+  `nova verify` failed. They now refuse with exit 2 and write nothing. `nova export-c2pa --output`
+  outside the capsule still works.
+
+- **The incident triage panel now says what its export command changes.** It described
+  `nova incident export <id> --format aim` as changing no record. The command moves an open incident
+  to `reported`, which cannot be undone. The command itself behaves as before.
+
+- **`nova eval import-inspect` no longer changes files a capsule's seal covers.** It exits non-zero
+  and writes nothing when the import would change one, or when the seal cannot say what it covers.
+  Other files it adds are reported as added after sealing.
+
+- **The NIS2 completeness summary no longer says a capsule value is plainly present when the seal
+  does not vouch for it.** Where the capsule's seal fails verification, or predates per-file digests
+  and the value comes from another file than `capsule.yaml`, the reason now reads
+  `present but not verified`. Operator-supplied values, `status` values and the report schema are
+  unchanged.
+
+- **A sealed replay capsule verifies.** A mocked replay wrote `replay_result.yaml` into its
+  replay capsule after sealing it, so `nova verify` failed that capsule. The file is now written
+  before the seal, which covers it. Replay capsules sealed by 0.115.0 and earlier do not verify;
+  re-run the replay to get a verifiable one.
+
+- **A score write no longer changes a sealed file in a subdirectory of a capsule.** `nova eval score
+  add --scores-file` checked the seal only for a file directly in the capsule. It now refuses (exit 2)
+  any path that leads to a file the seal covers, including through a linked directory or `..`, and
+  any path into `.seal/`.
+
+- **Stopping `nova serve --topology` (or `--tv5`) with SIGTERM no longer leaves processes running.** The
+  server now waits for its 3D layout process to exit before it stops, and ends a layout that is still
+  running after a few seconds.
+
+- **A trace comparison that finds nothing now says it was limited.** The Diff tab's trace comparison
+  reads span names, nesting and duration, and says so when nothing differs. It also counts
+  `trace.jsonl` lines that could not be read. The aligned diff's "No differences" now says that
+  trace spans are not part of that comparison.
+
+- **Trust Center verdict and uncovered files** (works today). The verdict now states the files in a
+  capsule that the seal does not cover, and does not read "Every check passed" while there is one.
+
+- **Evidence the seal does not cover** (works today). `nova assure` no longer reports PASS on a file
+  added or changed after sealing: the check reports SKIP, insufficient evidence. A
+  `redaction-proof.json` the seal does not cover is not counted elsewhere either: the trust radar
+  scores it as unusable, `nova scan-secrets --fail-on` exits non-zero, the EU AI Act export says
+  `not_covered_by_seal`, and `nova export-evidence` and `nova export-blob` refuse the capsule unless
+  `--allow-unsafe-skips` is given.
+  A broken seal covers nothing: `nova export-blob` now refuses a capsule whose seal fails
+  verification (exit 2), with or without the flag. Replay does not compare streams on a proof the
+  seal does not cover, and the dashboard's proof and redaction views say so. A capsule sealed
+  before per-file digests now gets SKIP, not PASS, from every `nova assure` check that reads a file
+  other than `capsule.yaml` (of LLM02, LLM03, LLM04, LLM05, LLM07, LLM08 and LLM09, those whose
+  file the capsule holds). This coverage check compares file digests; it is not signature
+  verification. Only `nova verify` with trust anchors proves who sealed a capsule.
+
+### Security
+
+- **The EU AI Act Art. 12 report and the GDPR RoPA entry no longer read files added to a capsule
+  after it was sealed.** An Art. 12 row that such a file would have served now says it was not read,
+  the evidence reference no longer digests it, and an added event stream or trace leaves
+  `tamper_evidence` not established. Regenerate reports made from sealed capsules that may have
+  gained files.
+- **A regulatory report whose sealed view cannot be made now stops with the error** instead of
+  reading the capsule in place, added files included.
+
+- **Signed evidence attestations are no longer issued over files a capsule's seal does not
+  cover.** `nova evidence completeness --key`, `bind --key`, `attest-replay` and `bind-custody`
+  previously refused at most a broken seal, so their output could speak for files added after
+  sealing. Re-check attestations issued for sealed capsules that may have gained files.
+  Behaviour changes: these commands now exit 1 and write nothing for a capsule holding a file
+  added after sealing or sealed before per-file digests; there is no flag to relax this, and no
+  command re-seals a capsule. The exact files anchoring writes (`attestations.jsonl`, the
+  checkpoint and the per-stream chains in `.ledger/`) do not cause a refusal, and are never read
+  as evidence when added after sealing. `attest-replay` now also refuses a broken seal in every mode (exit 2). Never-sealed
+  capsules and the unsigned `completeness` and `bind` reports are unchanged.
+- **`nova consent attest` now refuses what a capsule's seal does not cover.** It signed a capsule
+  root over edited or added files. It now exits 2 on a broken seal and 1 on a file added after
+  sealing or a seal made before per-file digests. This includes a sealed capsule rewritten with
+  `consent record --force-unseal` or `withdraw --force-unseal`: no command re-seals it.
+
+- **The Inspect importers no longer write through a link inside a capsule.** `nova eval
+  import-inspect` could write its import record outside the capsule through a planted symlink. Both
+  importers now refuse a capsule that holds a symlink, or a capsule path that is one, before writing
+  anything.
+
+- **A broken seal now refuses commands that exported over it before** (works today). A
+  sealed file edited after sealing, or a damaged seal, refuses, with nothing written and no flag to
+  waive it: `export-blob`, `export-rocrate`, `export-rocrate-science`, `export-c2pa`,
+  `export-system-card`, `export-adverse-action`, `export-cat`, `export-aibom`, `aibom generate`,
+  `export --html`, `lineage export-prov`, `eval export-inspect`, `session export`, `audit bundle`,
+  `evidence bind --key`, `evidence bind-custody`, `evidence completeness --key`,
+  `dataset provenance-card --from-capsule`, and their HTTP routes (`409`). `nova verify` lists the
+  problem and the capsule's files stay readable in its directory. The other exports refused already.
+- **No export carries a file added after sealing.** It is left out: an Evidence Bundle lists it
+  with its digest in the signed run statement, a blob export names it inside the member the signed
+  manifest pins, and `nova verify` prints the list. **Derived files written after sealing are no
+  longer exported.** The seal is verified against the `novaseal.yaml` profile `nova verify` loads,
+  so a pinned signer CA applies to exports; an absent profile pins nothing.
+- The regulatory reports (`export-annex-iv`, `export-nis2`, `export-hipaa-proof`, `euaiact export`
+  and their routes) are still written over a broken or edited seal and now say so: `seal_status`
+  (`invalid`, `digest_mismatch`, `not_covered`) and `seal_reason`, a warning, and nothing read from
+  a broken capsule is `capsule_verified`; the dashboard shows the status beside the result.
+  `export-hipaa-proof` and `euaiact export` did not check the seal before. The annex IV JSON Schema
+  gains the two optional properties: **copies of the schema taken before this release reject a
+  report that carries them.**
+- A capsule sealed before per-file digests still exports and is recorded as such. `--strict` on
+  `nova export-evidence` and `nova export-blob` refuses any coverage gap, such a seal or a file
+  added after sealing: exit 1, the files named, nothing written.
+- `nova scan-secrets` scans files added after sealing and reports edited sealed files as tampered;
+  `--fail-on` does not exit 0 over a tampered file, an uncovered redaction proof or a seal that
+  does not verify, which it now says.
+  `nova trust-radar` names uncovered files, never reports `attested` over them and shows no clean
+  secret or redaction axis beside them.
+- Under a seal made before per-file digests, the NIS2 `actions_taken` row and the EU AI Act
+  Art. 12 rows read from event-stream files are `unverifiable`, not `capsule_verified`: that seal
+  checks `capsule.yaml` only.
+- `nova verify --seal-config` no longer leaves `NOVAFABRIC_SEAL_CONFIG` set in the process.
+- A seal refused over a pinned signer CA or TSA anchor now says so (`signer_chain_invalid`,
+  `timestamp_untrusted`, `signing_intent_mismatch`) instead of `seal_failed`.
+- **Behaviour changes.** A pin in the `novaseal.yaml` profile now applies to exports, as it does to
+  `nova verify`:
+  - A signer that the profile's `ca_bundle` does not vouch for now refuses export
+    (`signer_chain_invalid`): add the issuing CA certificates to that file, or run the export with
+    `NOVAFABRIC_SEAL_CONFIG` naming a copy of the profile without `ca_bundle` (and without any
+    `crl_` line), which then does not check who signed.
+  - A capsule with no timestamp token, under a profile that sets `tsa_ca_certs`, now refuses export
+    (`timestamp_untrusted`). No command re-seals a sealed capsule: if it needs no trusted timestamp,
+    export with a profile without `tsa_ca_certs`. A new capture with `tsa_url` set and the TSA
+    reachable gets a token, but it is a new run.
+
 ## [0.115.0] - 2026-12-19
 
 A security and correctness minor release: some behaviour changes, see the upgrade notes. `nova serve` no longer ends with a segmentation fault
