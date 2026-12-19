@@ -1794,6 +1794,12 @@ exit code. A command that itself exits `124` also yields `124`, but with no
 
 Output is written to `$NOVAFABRIC_HOME/replays/<replay-ulid>/replay_result.yaml`.
 
+When the launched process was observed and no recorded model or tool call was served (a run that
+recorded none, for example), a line `recorded calls: none were served, so no recorded model or tool
+call was checked (coverage note, not a safety claim)` follows the fidelity line
+(**experimental**, new in v0.117.0; the verdict and the exit code do not change). The same fact is
+the optional `fidelity.recorded_call_substitution_exercised` key of `replay_result.yaml`.
+
 ```
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
   model calls: 2 of 2 served from the capsule, 0 unmatched

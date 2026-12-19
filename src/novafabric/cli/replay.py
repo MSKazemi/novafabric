@@ -794,6 +794,12 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     console.print(line, style=colour, markup=False, highlight=False)
     if verdict == FIDELITY_FAITHFUL:  # a verdict never without its scope
         console.print(f"    scope: {FIDELITY_SCOPE}", markup=False, highlight=False)
+    if fidelity.get("recorded_call_substitution_exercised") is False:  # absent: unknown
+        console.print(
+            "    recorded calls: none were served, so no recorded model or tool call was "
+            "checked (coverage note, not a safety claim)",
+            markup=False, highlight=False,
+        )
     for check in checks:  # why a required check could not be computed
         if check.get("name") in uncompared and check.get("note"):
             console.print(

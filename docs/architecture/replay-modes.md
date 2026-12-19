@@ -218,6 +218,7 @@ refusal, the same unservable-model-call count and the same per-tool decision.
 | `reexecution` | `reexecutable`, `source` (`command` or `process_invocation`) and the refusing `guard` |
 | `model_calls` / `tool_calls` | counts: `recorded`, `servable`, `not_servable`, plus `live` (model-host metadata calls), `observed_only` and `not_intercepted` (tools), and `covered` (both; experimental, ADR-0306 r3c): calls recorded inside a tool call a strict replay is certain to serve, never made at replay, counted in no other bucket |
 | `reasons` | one entry per reason, in the order the replay checks them, each with `code`, `count`, `refuses_strict`, a `summary` and a `detail` |
+| `nothing_recorded` | optional, **experimental**, new in v0.117.0: `true` only when the capsule's call inventory is empty and was read completely: no recorded model call, no recorded tool call, no model call `capture-health.json` says was dropped, and not a framework-adapter capsule. Never written as `false`: absent means *not established* (every capsule written before v0.117.0 included), not "something was recorded". Coverage metadata about the recording, not a statement that the workload made no call: a call through a client capture does not recognise is recorded as nothing too. `replayable` and `strict_mocked` do not change |
 
 Reason codes: `capsule_not_reexecutable` (with `guard`), `model_surface_not_servable`
 (with `by_system`), `tool_surface_not_served` (LangChain tools observed but not passed
@@ -233,7 +234,10 @@ request; it runs live), `model_call_not_recorded` (experimental: the `model-call
 count of `capture-health.json` — a write that failed, or a `urllib.request` `POST` to a
 registry model host, which no hook records; a strict replay starts).
 
-`nova capture` prints one line from it after `Capsule written`, for example
+`nova capture` prints one line from it after `Capsule written`. For a capsule with
+`nothing_recorded: true` the line says that nothing was recorded and that a strict mocked
+replay does not check that the workload made no call, instead of "would serve every recorded
+call (0 model, 0 tool)". Another example:
 `! replay: strict mocked replay would refuse -- 3 model calls not servable (mistral: 3
 (api.mistral.ai)) (see nova replay --dry-run)`, and `nova capture --require-replayable`
 exits `4` unless `replayable` is `full` (the workload runs and the capsule is written
@@ -828,7 +832,7 @@ used to permit anything.
 | `replay_contract.network_observation_coverage` / `child_processes_network_observed` / `child_processes_unobserved` | whether the processes of the tree reported in (ADR-0319, works today, new in v0.109.0). This is process coverage, not connection coverage: it never says that every connection was seen. `child_processes_network_observed` children reported their own connections; `child_processes_unobserved` (= spawned − observed) did not -- non-Python programs (`bash`, `curl`, `ssh`, `git`), Python started with `-I`/`-E`, or a child started through `os.posix_spawn`/`os.execve` with an explicit environment. `network_observation_coverage` is `complete` when no started child is unobserved (the capsule's own command, when it is not Python, is not counted among them), `partial` when one is (then `network_connections_live` is a **lower bound** and `nova replay` says so), `none` when no observer was installed. An unobserved child makes the fidelity verdict `diverged` (`live_calls`); an observed one does not by itself |
 | `replay_contract.child_processes_spawned` / `child_processes_argv0` | processes the replayed Python process started (ADR-0319, `replay/_process_observer.py:ProcessObserver`, a CPython audit hook on `subprocess.Popen`, `os.system`, `os.posix_spawn`, `os.fork`/`os.forkpty` and `os.exec`), with the distinct program basenames (first 10; never arguments or environment). Their file activity is **not observed**; their network activity is observed when they report in (row below), and `nova replay` warns about those that did not. Report-only: never a divergence. `child_processes_observed: false` means the hook was not installed (e.g. a non-Python command); `child_processes_capped: true` marks a lower bound after 10,000. A process started from C code that bypasses these calls is not seen. A started system `uname` that meets the probe rule (below, under what `faithful` covers) is counted in the optional `child_processes_read_only_probes` instead of here |
 | `intervention` | for `--mode intervention`: the spec, `matched_event_index`, the check outcomes, `downstream_reexecuted` (and `downstream_not_reexecuted_reason`), and `substitution_delivered_to_workload` with a `substitution_note` when it is `false` |
-| `fidelity` | `mocked` only, **experimental** (ADR-0321): outcome equivalence with the recorded run — `verdict` (`faithful`, `diverged`, `failed`, `not_compared`), `normalization` (the volatile-token rule set the normalised checks used: `volatile-ids/1`; `none` when nothing was compared), and one `{name, equal, recorded, replayed, note?, normalizer?, differences?, advisory?}` per check; see [Fidelity verdict](#fidelity-verdict-adr-0321-experimental) |
+| `fidelity` | `mocked` only, **experimental** (ADR-0321): outcome equivalence with the recorded run — `verdict` (`faithful`, `diverged`, `failed`, `not_compared`), the optional `recorded_call_substitution_exercised` (see [below](#fidelity-verdict-adr-0321-experimental)), `normalization` (the volatile-token rule set the normalised checks used: `volatile-ids/1`; `none` when nothing was compared), and one `{name, equal, recorded, replayed, note?, normalizer?, differences?, advisory?}` per check; see [Fidelity verdict](#fidelity-verdict-adr-0321-experimental) |
 | `replay_capsule_ref` | `mocked` only (ADR-0321): `capsule.yaml`, the replay capsule beside the result, for `nova diff` |
 | `capsule_seal` | `mocked` and `intervention`, **experimental** (ADR-0332): `{state, reason?}` — see [The seal check](#the-seal-check-mocked-and-intervention-experimental) |
 
@@ -903,6 +907,20 @@ what the capsule recorded:
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
 | `model_request_content` (**advisory**, experimental) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched; `note` names the differing calls and fields, never a value |
+
+**`recorded_call_substitution_exercised`** (optional key of the `fidelity` block, beside
+`verdict`; **experimental**, new in v0.117.0). `true`: at least one recorded model call was
+served or one recorded tool call was mocked in this replay. `false`: the launched process was
+observed and no recorded call was served: a workload that recorded no call, or whose recorded
+calls were not served. The key is **absent** when that is unknown: the launched process was
+not observed (a non-Python command, `python -I`), the replay was refused before it ran or did
+not complete, or the mode is not `mocked`. Absent is never `false`. It is coverage metadata,
+**not a safety claim**: `true` does not say every call was substituted or that no live call
+happened, and `false` does not say the replay was unsafe. It never changes the verdict, the
+exit code or `--require-faithful` (a zero-call run that compared its stdout is still
+`faithful`, and a run with an extra live call is still not), and `nova replay` prints one
+extra line, `recorded calls: none were served ...`, only when it is `false`. It is not part of
+the signed re-performance record, whose digest is unchanged.
 
 **`faithful` does not mean the replay sent the same prompts.** Served responses
 are chosen by position, so a workload whose prompt changed still gets every
