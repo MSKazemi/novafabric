@@ -5,6 +5,7 @@ Each is a fixed sentence and an error reference; what was raised goes to the ser
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -130,3 +131,57 @@ def test_the_server_evidence_route_does_not_repeat_the_error(
     assert str(tmp_path) not in r.text and "SENTINEL-DETAIL" not in r.text
     assert RUN in r.text and "error ref " in r.text
     assert "SENTINEL-DETAIL" in caplog.text
+
+
+def _export_kind(client: TestClient, kind: str, content: str) -> str:
+    r = client.post(
+        f"/api/compliance/export/{kind}",
+        headers={**HEADERS, "content-type": "application/json"},
+        content=content,
+    )
+    assert r.status_code == 400, r.text
+    detail: str = r.json()["detail"]
+    return detail
+
+
+def test_an_export_kind_refusal_cuts_the_submitted_value_and_keeps_the_allowed_ones(
+    client: TestClient,
+) -> None:
+    body = {"content_ref": "c", "provenance_receipt_ref": "p", "disclosure_label": "x" * 5000}
+
+    detail = _export_kind(client, "election-disclosure", json.dumps(body))
+
+    assert "disclosure_label" in detail and "synthetic_media" in detail
+    assert "x" * 65 not in detail and len(detail) < 400
+
+
+def test_an_export_kind_refusal_cuts_and_counts_unknown_keys(client: TestClient) -> None:
+    body = {f"{i:02d}" + "k" * 500: 1 for i in range(50)}
+
+    detail = _export_kind(client, "foia", json.dumps(body))
+
+    assert "(and 40 more)" in detail and "decision_ref" in detail
+    assert "k" * 65 not in detail and len(detail) < 1000
+
+
+def test_an_export_kind_refusal_is_one_printable_line(client: TestClient) -> None:
+    # Keys reach this builder's message unquoted: a newline, and a lone surrogate
+    # that no response could encode.
+    content = (
+        '{"content_digest": "d", "authenticity_attestation": "a",'
+        ' "submitter_email\\n\\ud800": "x"}'
+    )
+
+    detail = _export_kind(client, "whistleblower", content)
+
+    assert "source-identifying" in detail and "submitter_email" in detail
+    assert detail.isprintable()
+
+
+def test_an_export_kind_refusal_has_a_total_cap(client: TestClient) -> None:
+    body = {"decision_ref": "d", "human_involvement": "solely_automated"}
+    body["factors"] = [f"ssn of person {i}" for i in range(500)]  # type: ignore[assignment]
+
+    detail = _export_kind(client, "citizen-explanation", json.dumps(body))
+
+    assert "raw identifiers" in detail and len(detail) <= 1000
