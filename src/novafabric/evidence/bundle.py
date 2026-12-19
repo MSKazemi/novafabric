@@ -573,6 +573,14 @@ class EvidenceBundleBuilder:
                 for d in (capsule_dirs or (self._capsule_dir,))
             )
         )
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            redaction_proof_not_covered,
+        )
+
+        # A waiver lets such a capsule out; it does not make its proof count.
+        uncovered = any(
+            redaction_proof_not_covered(d) for d in (capsule_dirs or (self._capsule_dir,))
+        )
         inp = PolicyInput(
             action="evidence_export",
             subject=PolicySubject(user=self._actor),
@@ -580,8 +588,9 @@ class EvidenceBundleBuilder:
                 kind="capsule",
                 ref=capsule_ref,
                 redaction_proof_present=(
-                    self._capsule_dir / "redaction-proof.json"
-                ).exists(),
+                    not uncovered and (self._capsule_dir / "redaction-proof.json").exists()
+                ),
+                redaction_proof_uncovered=uncovered,
                 # The real count, plus whether --allow-unsafe-skips waived it.
                 # The built-in gate honours the waiver; a custom one need not.
                 unsafe_skips=self._unsafe_skip_count,

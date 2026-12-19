@@ -123,6 +123,7 @@ def test_a_capsule_set_reports_the_total(
     assert (engine.seen[0].unsafe_skips, engine.seen[0].unsafe_skips_waived) == (3, True)
 
 
+@pytest.mark.real_opa
 @pytest.mark.skipif(shutil.which("opa") is None, reason="opa binary not on PATH")
 @pytest.mark.parametrize(
     ("skips", "waived", "expected"),

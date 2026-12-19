@@ -27,6 +27,9 @@ class PolicyResource(BaseModel):
     asset_type: str | None = None  # "agent" | "tool" | "dataset" | "prompt" (kind == "asset")
     eval_score: float | None = None
     redaction_proof_present: bool = False
+    # True when a capsule's seal does not cover its redaction proof; "present" is
+    # then False, and only --allow-unsafe-skips lets the built-in gate pass it.
+    redaction_proof_uncovered: bool = False
     unsafe_skips: int | None = 0  # None (Rego ``null``): could not be determined
     # True when the operator passed --allow-unsafe-skips to the export; the count
     # above stays the real one, so a policy can still refuse it.
