@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import Final
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import PathEscapeError, resolve_inside
 
 __all__ = [
     "KEY_SUFFIXES",
@@ -83,6 +84,7 @@ __all__ = [
     "confine",
     "confine_key",
     "confine_read",
+    "confine_read_checked",
     "extra_roots",
     "key_material_paths",
     "read_roots",
@@ -280,6 +282,27 @@ def confine_read(candidate: str | os.PathLike[str], capsule_dir: Path | None = N
         deny=(*secret_paths(), *key_material_paths()),
         deny_suffixes=KEY_SUFFIXES,
     )
+
+
+def confine_read_checked(
+    candidate: str | os.PathLike[str], capsule_dir: Path | None = None
+) -> Path:
+    """:func:`confine_read`, for a function that opens the path itself.
+
+    The same rules and errors. The result also passes
+    :func:`novafabric._safe_path.resolve_inside`, a string-prefix check on the
+    real path that static analysis recognises, so a caller that has not
+    confined the path cannot reach the filesystem with it.
+    """
+    checked = confine_read(candidate, capsule_dir)
+    for root in read_roots(capsule_dir):
+        if checked == root:
+            return root
+        try:
+            return resolve_inside(root, checked)
+        except PathEscapeError:
+            continue
+    raise PathOutsideRootsError("path resolves outside the directories this server may use")
 
 
 def confine_key(candidate: str | os.PathLike[str], capsule_dir: Path | None = None) -> Path:

@@ -131,16 +131,25 @@ def sealed_capsule(capsule_dir: Path, run_id: str) -> bool:
 
     A capsule unsealed on purpose still holds its old seal
     (``.seal.unsealed-*``) and stays protected: deleting it would delete that.
+
+    A *run_id* that is not one safe path segment counts as sealed too: nothing
+    outside *capsule_dir* is looked at, and nothing is called deletable for it.
     """
+    if not is_valid_run_id(run_id):
+        return True
+    base = os.path.realpath(capsule_dir)
+    run_path = os.path.normpath(os.path.join(base, run_id))
+    if not run_path.startswith(os.path.join(base, "")):
+        return True
     try:
-        os.lstat(capsule_dir / run_id / SEAL_DIR_NAME)
+        os.lstat(os.path.join(run_path, SEAL_DIR_NAME))
         return True
     except (FileNotFoundError, NotADirectoryError):
         pass
     except OSError:
         return True
     try:
-        with os.scandir(capsule_dir / run_id) as entries:
+        with os.scandir(run_path) as entries:
             return any(e.name.startswith(UNSEALED_SEAL_PREFIX) for e in entries)
     except (FileNotFoundError, NotADirectoryError):
         return False

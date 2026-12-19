@@ -2492,10 +2492,14 @@ def create_app(
             try:
                 state = unseal_state(cdir)
             except UnsealError as exc:
+                logger.warning("nova serve: capsule %r: %s", cdir.name, exc)
                 return {
                     "sealed": False,
                     "configured": None,
-                    "message": str(exc),
+                    "message": (
+                        "unseal-record.json cannot be used; this capsule is not verified. "
+                        "Run `nova verify` on this capsule for the details."
+                    ),
                     "not_covered_by_seal": None,
                 }
             if state is None:
@@ -5816,7 +5820,7 @@ def create_app(
     ) -> dict[str, Any]:
         """List evidence checkers for a compliance profile."""
         try:
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -5824,7 +5828,7 @@ def create_app(
             ) from exc
 
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -5852,7 +5856,7 @@ def create_app(
         """Run compliance audit against a capsule and return a coverage report."""
         try:
             from novafabric.compliance.audit.engine import AuditEngine
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -5867,7 +5871,7 @@ def create_app(
         capsule_path = _resolve_capsule(run_id, capsule_dir)
 
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -8895,14 +8899,14 @@ def create_app(
         """Per-control coverage analysis for the local capsule store (nova audit coverage)."""
         try:
             from novafabric.compliance.audit.engine import AuditEngine
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
                 detail=f"compliance audit module not available: {exc}",
             ) from exc
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
@@ -8944,7 +8948,7 @@ def create_app(
 
         try:
             from novafabric.compliance.audit.engine import AuditEngine
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
@@ -8952,7 +8956,7 @@ def create_app(
             ) from exc
         profile = body.get("profile", "nist-ai-rmf")
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         try:
@@ -10133,7 +10137,7 @@ def create_app(
         try:
             if all_capsules:
                 return {"ok": True, "indexed": watcher.ingest_all()}
-            found, is_new = watcher.ingest_one(target)
+            found, is_new = watcher.ingest_confined(target)
         finally:
             watcher.close()
         if not found:
@@ -11202,10 +11206,12 @@ def create_app(
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
         try:
+            from novafabric.compliance.audit.loader import load_profile_confined
             from novafabric.evidence.binding import build_bindings
 
+            ctrl_profile = load_profile_confined(profile, capsule_dir=capsule_dir)
             # Blocking capsule IO stays off the event loop (review trust-evidence-05).
-            bindings = await asyncio.to_thread(build_bindings, cap, profile)
+            bindings = await asyncio.to_thread(build_bindings, cap, ctrl_profile)
             return {"ok": True, "run_id": run_id, "profile": profile,
                     "count": len(bindings), "bindings": [_dump(b) for b in bindings]}
         except Exception as exc:  # noqa: BLE001
