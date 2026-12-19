@@ -16,6 +16,7 @@ export const DIGEST_INPUTS = [
   'src',
   'public',
   'astro.config.mjs',
+  'scripts/ajv-standalone.mjs',
   'package.json',
   'package-lock.json',
   'tsconfig.json',

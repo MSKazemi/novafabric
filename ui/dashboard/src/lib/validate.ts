@@ -2,25 +2,17 @@
  * In-browser JSON-Schema validation. The schemas are the same files committed
  * under /schemas/ in the main repo — vendored into the bundle so the showcase
  * page proves the format is real, not marketing.
+ *
+ * The validators are compiled at build time (scripts/ajv-standalone.mjs), so
+ * validating needs no `Function`/`eval`.
  */
 
-import Ajv2020, { type ErrorObject } from 'ajv/dist/2020.js';
-import addFormats from 'ajv-formats';
+import type { ErrorObject } from 'ajv/dist/2020.js';
+import {
+  validateCapsule as runCapsuleValidator,
+  validateDiff as diffReportValidator,
+} from 'virtual:capsule-validators';
 import { schemas } from './fixtures';
-
-let cachedAjv: Ajv2020 | null = null;
-
-function getAjv(): Ajv2020 {
-  if (!cachedAjv) {
-    cachedAjv = new Ajv2020({
-      allErrors: true,
-      strict: false,
-      validateFormats: true,
-    });
-    addFormats(cachedAjv);
-  }
-  return cachedAjv;
-}
 
 export interface ValidationResult {
   ok: boolean;
@@ -29,19 +21,22 @@ export interface ValidationResult {
   durationMs: number;
 }
 
-export function validateCapsule(data: unknown): ValidationResult {
-  const ajv = getAjv();
-  const schema = schemas.runCapsule as unknown as object;
-  const validate = ajv.compile(schema);
+function run(
+  validate: typeof runCapsuleValidator,
+  schema: object,
+  fallbackVersion: string,
+  data: unknown,
+): ValidationResult {
+  const schemaVersion = (schema as { $id?: string }).$id ?? fallbackVersion;
   const t0 = performance.now();
   const ok = validate(data);
   const durationMs = performance.now() - t0;
   if (ok) {
-    return { ok: true, schemaVersion: (schema as { $id?: string }).$id ?? 'run-capsule.schema.json', durationMs };
+    return { ok: true, schemaVersion, durationMs };
   }
   return {
     ok: false,
-    schemaVersion: (schema as { $id?: string }).$id ?? 'run-capsule.schema.json',
+    schemaVersion,
     durationMs,
     errors: (validate.errors ?? []).map((e: ErrorObject) => ({
       path: e.instancePath || '/',
@@ -51,24 +46,10 @@ export function validateCapsule(data: unknown): ValidationResult {
   };
 }
 
+export function validateCapsule(data: unknown): ValidationResult {
+  return run(runCapsuleValidator, schemas.runCapsule, 'run-capsule.schema.json', data);
+}
+
 export function validateDiff(data: unknown): ValidationResult {
-  const ajv = getAjv();
-  const schema = schemas.diffReport as unknown as object;
-  const validate = ajv.compile(schema);
-  const t0 = performance.now();
-  const ok = validate(data);
-  const durationMs = performance.now() - t0;
-  if (ok) {
-    return { ok: true, schemaVersion: (schema as { $id?: string }).$id ?? 'diff-report.schema.json', durationMs };
-  }
-  return {
-    ok: false,
-    schemaVersion: (schema as { $id?: string }).$id ?? 'diff-report.schema.json',
-    durationMs,
-    errors: (validate.errors ?? []).map((e: ErrorObject) => ({
-      path: e.instancePath || '/',
-      message: e.message ?? 'unknown error',
-      keyword: e.keyword,
-    })),
-  };
+  return run(diffReportValidator, schemas.diffReport, 'diff-report.schema.json', data);
 }
