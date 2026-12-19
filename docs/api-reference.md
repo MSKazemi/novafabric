@@ -116,6 +116,11 @@ directory that another user owns or can write to. A link that was used, has expi
 is unknown opens the connect screen, which says so and names the command. The token can be pasted
 there instead.
 
+**A pasted token** is exchanged the same way (`POST /api/session` with `Authorization: Bearer`), and
+the dashboard stores only the page key; a token stored by an earlier version is removed when it
+starts. The exchange needs the page and the server to be one origin: a dashboard pointed at another
+server holds the token in memory only, so a reload asks for it again.
+
 ### Live streams: tickets and token re-checks
 
 **Works today (experimental).** `GET /api/runs/stream` and `GET /metrics/stream` (Server-Sent

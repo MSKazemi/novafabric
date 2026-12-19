@@ -88,7 +88,7 @@ test.describe('boot (journey 1)', () => {
     await page.goto('/dashboard');
 
     await expect(page.getByPlaceholder('paste token from terminal')).toBeVisible();
-    await expect(page.getByText(/Token rejected/i)).toBeVisible();
+    await expect(page.getByText(/dashboard session ended/i)).toBeVisible();
     await expect(nav(page)).toHaveCount(0);
   });
 });

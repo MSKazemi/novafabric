@@ -40,7 +40,7 @@ function capsuleOf(id: string, command: string) {
 type Foreign = { status: 404 | 403; detail: string };
 
 /**
- * Answer `/api/**` by the bearer token: each token sees only its own run.
+ * Answer `/api/**` by the session's page key: each sees only its own run.
  * `foreign` is the answer for another tenant's run; `served` records every
  * request the page made, with the status it got.
  */
@@ -55,7 +55,7 @@ async function mockTenants(page: Page, foreign: Foreign) {
   await page.route((url) => url.pathname.startsWith('/api/'), (route: Route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
-    const token = (request.headers()['authorization'] ?? '').replace(/^Bearer /, '');
+    const token = request.headers()['x-nova-session'] ?? '';
     const mine = own(token);
     const reply = (status: number, body: unknown) => {
       served.push({ path, status });

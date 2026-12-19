@@ -248,7 +248,7 @@ test.describe('first-run onboarding (#265)', () => {
     expect(page.url()).not.toContain(SECRET);
     expect(await page.locator('body').innerText()).not.toContain(SECRET);
 
-    // The token lives in exactly one place, the key src/lib/api.ts owns for it.
+    // The pasted token is in no store: it has no cookie session here, so memory holds it.
     const holders = await page.evaluate((secret) => {
       const out: string[] = [];
       const stores: Array<[string, Storage]> = [['localStorage', localStorage], ['sessionStorage', sessionStorage]];
@@ -260,6 +260,6 @@ test.describe('first-run onboarding (#265)', () => {
       }
       return out;
     }, SECRET);
-    expect(holders).toEqual(['localStorage:novafabric.serve-token']);
+    expect(holders).toEqual([]);
   });
 });

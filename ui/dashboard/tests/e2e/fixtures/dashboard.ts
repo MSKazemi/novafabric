@@ -6,8 +6,9 @@
  * request is answered from a small in-memory table, so the specs need no
  * server process, no real token, and no capsule store.
  *
- * Token mechanism: a link carries no token, so {@link seedConnection} puts what a
- * Connect leaves behind into localStorage, under the keys owned by `src/lib/api.ts`:
+ * Sign-in: {@link seedConnection} puts what a Connect leaves behind into
+ * localStorage (a cookie session's page key, never a token; here the key is the
+ * fixture's `TOKEN`), under the keys owned by `src/lib/api.ts`:
  *   - `novafabric.serve-token`
  *   - `novafabric.serve-base`  (set to `window.location.origin`)
  * Because the base is the page origin, every subsequent API call is
@@ -217,7 +218,7 @@ export async function seedConnection(page: Page, token: string = TOKEN): Promise
       const seeded = `e2e-seeded:${value}`;
       if (sessionStorage.getItem(seeded)) return;
       sessionStorage.setItem(seeded, '1');
-      localStorage.setItem('novafabric.serve-token', value);
+      localStorage.setItem('novafabric.serve-token', `@cookie:${value}`);
       localStorage.setItem('novafabric.serve-base', window.location.origin);
     } catch {
       // A frame without storage (about:blank) needs no connection.
