@@ -253,6 +253,41 @@ def test_the_tag_push_run_of_a_publisher_is_not_candidate_evidence(key: str) -> 
     assert result.state == "fail" and f"{key}: no eligible run" in result.message
 
 
+_CANDIDATES = ["oci-candidate-scan", "helm-candidate-smoke"]
+
+
+@pytest.mark.parametrize("key", _CANDIDATES)
+def test_the_automatic_push_run_of_a_release_commit_on_main_is_evidence(key: str) -> None:
+    api = Api()
+    api.runs[key] = [run(key, event="push")]
+    assert gate_on(api).state == "pass"
+
+
+@pytest.mark.parametrize("key", _CANDIDATES)
+def test_a_failed_push_run_on_main_blocks(key: str) -> None:
+    api = Api()
+    api.runs[key] = [run(key, event="push", conclusion="failure")]
+    assert gate_on(api).state == "fail"
+
+
+def test_a_failed_publishing_run_on_the_tag_does_not_block_the_other_publishers() -> None:
+    """The tag push run of release-image.yml is the publication, not a candidate scan."""
+    key = "oci-candidate-scan"
+    api = Api()
+    api.runs[key] = [
+        run(key, event="push"),
+        run(key, rid=401, event="push", created=TAGGED, branch=TAG, conclusion="failure"),
+    ]
+    assert gate_on(api).state == "pass"
+
+
+@pytest.mark.parametrize("name", ["release-image.yml", "helm-kind.yml"])
+def test_a_release_commit_on_main_starts_the_candidate_run_by_itself(name: str) -> None:
+    push = _triggers(name)["push"]
+    assert push["branches"] == ["main"]
+    assert push["paths"] == ["pyproject.toml", "docs/releases/**"]
+
+
 def test_the_nightly_helm_smoke_on_main_is_evidence_but_a_nightly_image_scan_is_not() -> None:
     api = Api()
     api.runs["helm-candidate-smoke"] = [run("helm-candidate-smoke", event="schedule")]

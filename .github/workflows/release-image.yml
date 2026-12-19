@@ -25,6 +25,13 @@ on:
   push:
     tags:
       - "v*"
+    # The push of a release commit to main runs it SCAN-ONLY (see below): that run is
+    # the release gate's image scan. Paths are not evaluated for a tag push.
+    branches:
+      - main
+    paths:
+      - "pyproject.toml"
+      - "docs/releases/**"
   # Manual run from the Actions tab. It runs the SAME job, so it cannot skip the
   # scan. On a v* tag ref (`--ref vX.Y.Z`) it is a full re-publish of that tag; on
   # any other ref it is SCAN-ONLY: build, scan and check the reports, and nothing

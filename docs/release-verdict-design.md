@@ -145,8 +145,8 @@ verdict a failed or absent check produces.
 | `license-policy` | `license-policy.yml` | license policy | push, schedule, dispatch | 24 h | FAIL | implemented |
 | `metadata-store-security-gate` | `metadata_store_security_gate.yml` | MetadataStore Security Gate | push, dispatch | 24 h | FAIL | implemented |
 | `golden-capsule` | `ci.yml` (job) | golden-capsule | push, dispatch | 24 h | BLOCK | implemented (the job; not its artifact) |
-| `oci-candidate-scan` | `release-image.yml` | Build candidate, scan, promote by digest | dispatch | 24 h | BLOCK | implemented (scan-only run on `main`) |
-| `helm-candidate-smoke` | `helm-kind.yml` | helm-smoke | schedule, dispatch | 24 h | BLOCK | implemented |
+| `oci-candidate-scan` | `release-image.yml` | Build candidate, scan, promote by digest | push on `main`, dispatch | 24 h | BLOCK | implemented (scan-only run on `main`) |
+| `helm-candidate-smoke` | `helm-kind.yml` | helm-smoke | push on `main`, schedule, dispatch | 24 h | BLOCK | implemented |
 | `scorecard`, `release-toolchain`, `docs`, `capture-action` | as named | — | — | — | — | informational |
 
 A build-integrity check (#220) was listed here and removed: no workflow or job produces
@@ -164,8 +164,9 @@ verdict computed before that job starts. The evidence is therefore a scan-only r
 `release-image.yml` on `main`. The publishing run still builds and scans the image it promotes.
 
 **What it takes to satisfy the gate.** A push to `main` starts `ci`, `pip-audit` and
-`license-policy`; the three path-filtered checks usually need a manual run on `main`, and the
-image scan and Helm smoke are started there by hand (the nightly Helm run also counts). All of it
+`license-policy`; the three path-filtered checks usually need a manual run on `main`. The image
+scan and Helm smoke start by themselves on a push that changes `pyproject.toml` or
+`docs/releases/`, and can be started by hand (the nightly Helm run also counts). All of it
 happens before the tag, and `require_green_ci.py --pre-tag vX.Y.Z --sha <commit>` asks the gate's
 question while there is no tag yet ([release process](release-process.md), step 7). Evidence
 cannot be added after the tag, so a tag pushed without it needs a new version.

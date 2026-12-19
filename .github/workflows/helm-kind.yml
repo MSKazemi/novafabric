@@ -23,6 +23,13 @@ name: Helm Kind smoke
 # Not covered yet: installing with values-production.yaml.
 
 on:
+  # The push of a release commit to main: this run is the release gate's Helm smoke.
+  push:
+    branches:
+      - main
+    paths:
+      - "pyproject.toml"
+      - "docs/releases/**"
   pull_request:
     paths:
       - "deploy/helm/**"

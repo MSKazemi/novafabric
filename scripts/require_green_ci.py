@@ -186,6 +186,9 @@ class CheckSpec:
     on_failure: str = "FAIL"
     implemented: bool = True
     owner_issue: str = ""
+    # A push of this workflow counts only from the default branch: its push of a v* tag
+    # is the publication itself, not a check of the commit.
+    push_on_main_only: bool = False
 
 
 _WF = ".github/workflows/"
@@ -258,12 +261,14 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
         on_failure="BLOCK",
         owner_issue="#225",
     ),
-    # A scan-only run on main (a manual run of the publishing workflow from a branch).
+    # A scan-only run on main: the publishing workflow on the push of a release commit, or
+    # a manual run of it from a branch.
     CheckSpec(
         "oci-candidate-scan",
         f"{_WF}release-image.yml",
         required_jobs=("Build candidate, scan, promote by digest",),
-        events=("workflow_dispatch",),
+        events=("push", "workflow_dispatch"),
+        push_on_main_only=True,
         on_failure="BLOCK",
         owner_issue="#218",
     ),
@@ -271,7 +276,8 @@ RELEASE_POLICY_V1: tuple[CheckSpec, ...] = (
         "helm-candidate-smoke",
         f"{_WF}helm-kind.yml",
         required_jobs=("helm-smoke",),
-        events=("schedule", "workflow_dispatch"),
+        events=("push", "schedule", "workflow_dispatch"),
+        push_on_main_only=True,
         on_failure="BLOCK",
         owner_issue="#224",
     ),
@@ -531,6 +537,8 @@ def _evaluate(
     # evidence nor a reason to distrust the evidence: anyone can open a pull request whose head
     # is the release commit. Identity is enforced only on runs that could count.
     runs = [r for r in (ev.runs if ev else ()) if r["event"] in spec.events]
+    if spec.push_on_main_only:
+        runs = [r for r in runs if r["event"] != "push" or r["head_branch"] == DEFAULT_BRANCH]
     for r in runs:
         if r["head_sha"] != req.sha:
             return "INVALID", (

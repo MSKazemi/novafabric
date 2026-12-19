@@ -229,7 +229,8 @@ scan. What it does after the scan depends on the ref it is started on:
   the full release, identical to the tag push, including the immutable `X.Y.Z` and the `release`
   environment. It passes the same release gate, so evidence older than 24 hours is refused (step 7). A tag up to and including v0.109.0 has no `release-image.yml`; its old
   `publish-image.yml` is retired (see "Maintainer settings").
-- **From any other ref** (a branch): **scan-only**. A scan-only run from `main` is the
+- **From any other ref** (a branch): **scan-only**, like the run that a push of a release commit
+  to `main` starts (a change to `pyproject.toml` or `docs/releases/`). A scan-only run from `main` is the
   release gate's `oci-candidate-scan` evidence. The image is built from that commit into the
   job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
   The run never logs in to GHCR or Docker Hub, and never promotes, signs, attests or tags anything;
@@ -297,7 +298,7 @@ arm64-only vulnerable fixture fails on `linux/arm64` and passes on `linux/amd64`
 names its own architecture).
 
 The release gate takes its image scan from a scan-only run of `release-image.yml` on `main`
-before the tag (step 7). The scan inside the publishing run cannot be that evidence, since it
+before the tag (step 7): the run the push of the release commit starts, or one started by hand. The scan inside the publishing run cannot be that evidence, since it
 starts after the gate.
 
 `publish-chart.yml` is a separate workflow: a failed image gate does not stop the Helm chart for the
@@ -473,8 +474,8 @@ passes only when each of these checks has evidence on the tagged commit:
 | `npm-audit` | `npm-audit.yml` | only when its paths change |
 | `metadata-store-security-gate` | `metadata_store_security_gate.yml` | only when its paths change |
 | `golden-capsule` | the `golden-capsule` job of `ci.yml` | every push |
-| `oci-candidate-scan` | `release-image.yml`, run by hand from `main` (scan-only) | never: start it by hand |
-| `helm-candidate-smoke` | `helm-kind.yml` | never: nightly, or start it by hand |
+| `oci-candidate-scan` | `release-image.yml` on `main` (scan-only) | a push that changes `pyproject.toml` or `docs/releases/` |
+| `helm-candidate-smoke` | `helm-kind.yml` | a push that changes `pyproject.toml` or `docs/releases/`; also nightly |
 
 Evidence is a run that:
 
@@ -534,8 +535,8 @@ git push origin main                  # the commit only, no tag yet
 gh workflow run collector-ci.yml --ref main
 gh workflow run npm-audit.yml --ref main
 gh workflow run metadata_store_security_gate.yml --ref main
-gh workflow run helm-kind.yml --ref main
-gh workflow run release-image.yml --ref main    # scan-only; it first waits for ci.yml
+# The push of the release commit starts helm-kind.yml and a scan-only release-image.yml
+# by itself. Only if one is missing or older than 24 hours: gh workflow run <file> --ref main
 
 # when every run is green, ask the gate's question before there is a tag:
 GITHUB_TOKEN=$(gh auth token) python3 scripts/require_green_ci.py \

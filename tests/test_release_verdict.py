@@ -831,6 +831,7 @@ _FIELD_CHANGES: dict[str, Any] = {
     "on_failure": "BLOCK",
     "implemented": False,
     "owner_issue": "owner-x",
+    "push_on_main_only": True,
 }
 
 
