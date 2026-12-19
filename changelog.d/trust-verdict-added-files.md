@@ -2,7 +2,7 @@
 section: Security
 ---
 
-- **A broken seal now refuses commands that exported over it before** (works today, 0.114.1). A
+- **A broken seal now refuses commands that exported over it before** (works today). A
   sealed file edited after sealing, or a damaged seal, refuses, with nothing written and no flag to
   waive it: `export-blob`, `export-rocrate`, `export-rocrate-science`, `export-c2pa`,
   `export-system-card`, `export-adverse-action`, `export-cat`, `export-aibom`, `aibom generate`,
@@ -30,3 +30,9 @@ section: Security
   does not verify, which it now says.
   `nova trust-radar` names uncovered files, never reports `attested` over them and shows no clean
   secret or redaction axis beside them.
+- Under a seal made before per-file digests, the NIS2 `actions_taken` row and the EU AI Act
+  Art. 12 rows read from event-stream files are `unverifiable`, not `capsule_verified`: that seal
+  checks `capsule.yaml` only.
+- `nova verify --seal-config` no longer leaves `NOVAFABRIC_SEAL_CONFIG` set in the process.
+- A seal refused over a pinned signer CA or TSA anchor now says so (`signer_chain_invalid`,
+  `timestamp_untrusted`, `signing_intent_mismatch`) instead of `seal_failed`.

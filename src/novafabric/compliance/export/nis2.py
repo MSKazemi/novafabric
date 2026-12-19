@@ -36,7 +36,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
 
-from ._seal_guard import ReportSeal, report_view
+from ._seal_guard import ReportSeal, report_view, unverifiable_before_file_digests
 from .models import (
     COMPLETENESS_COMPLETE,
     COMPLETENESS_MISSING,
@@ -428,6 +428,10 @@ class NIS2Exporter:
             legacy_events,
         )
         completeness = _demote_on_broken_seal(completeness, seal)
+        # actions_taken comes from the event files, not from capsule.yaml.
+        completeness = unverifiable_before_file_digests(
+            completeness, capsule_dir, ("actions_taken",)
+        )
 
         return NIS2IncidentReport(
             seal_status=seal.status,

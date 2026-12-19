@@ -53,7 +53,7 @@ import functools
 import hashlib
 import inspect
 import tempfile
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -73,7 +73,8 @@ from novafabric.trust.novaseal.capsule_verify import (
     uncovered_files,
 )
 
-from .provenance import CAPSULE_REF_FILES
+from .models import CompletenessSummaryEntry
+from .provenance import CAPSULE_REF_FILES, EvidenceSource
 
 
 class CapsuleSealInvalidError(ValueError):
@@ -346,6 +347,30 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
         yield path, seal
     finally:
         view.__exit__(None, None, None)
+
+
+def unverifiable_before_file_digests(
+    entries: list[CompletenessSummaryEntry],
+    capsule_dir: Path,
+    rows_from_other_files: Collection[str],
+) -> list[CompletenessSummaryEntry]:
+    """A seal made before per-file digests checks ``capsule.yaml`` and nothing else.
+
+    The rows named in *rows_from_other_files* were read from other files, so under
+    such a seal they are ``unverifiable``. Every other capsule keeps its labels.
+    """
+    if not seal_predates_file_digests(capsule_dir):
+        return entries
+    demoted = {"evidence_source": EvidenceSource.unverifiable, "evidence_ref": None}
+    return [
+        entry.model_copy(
+            update={**demoted, "reason": f"{PRE_DIGEST_SEAL_NOTE}; {entry.reason}"}
+        )
+        if entry.field_name in rows_from_other_files
+        and entry.evidence_source is EvidenceSource.capsule_verified
+        else entry
+        for entry in entries
+    ]
 
 
 _F = TypeVar("_F", bound=Callable[..., Any])

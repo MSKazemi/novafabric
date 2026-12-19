@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
@@ -388,17 +390,18 @@ def verify_cmd(
     if json_out:
         console.quiet = True  # the text report is replaced by one JSON object
     try:
-        _verify_capsule_dir(
-            capsule_dir,
-            seal_dir,
-            seal_config=seal_config,
-            ca_bundle=ca_bundle,
-            crl_dir=crl_dir,
-            crl_strict=crl_strict,
-            tsa_ca_bundle=tsa_ca_bundle,
-            json_out=json_out,
-            strict=strict,
-        )
+        with _seal_config_env(seal_config):
+            _verify_capsule_dir(
+                capsule_dir,
+                seal_dir,
+                seal_config=seal_config,
+                ca_bundle=ca_bundle,
+                crl_dir=crl_dir,
+                crl_strict=crl_strict,
+                tsa_ca_bundle=tsa_ca_bundle,
+                json_out=json_out,
+                strict=strict,
+            )
     finally:
         console.quiet = previous_quiet
 
@@ -522,6 +525,27 @@ def _emit_json(payload: dict[str, Any]) -> None:
     typer.echo(json.dumps(payload, indent=2, sort_keys=True, default=str))
 
 
+@contextmanager
+def _seal_config_env(seal_config: str | None) -> Iterator[None]:
+    """``--seal-config`` for this command only.
+
+    The profile and Merkle log readers find the file through the environment. Left
+    set, it would pin this file's anchors on everything run later in the process.
+    """
+    if not seal_config:
+        yield
+        return
+    previous = os.environ.get("NOVAFABRIC_SEAL_CONFIG")
+    os.environ["NOVAFABRIC_SEAL_CONFIG"] = seal_config
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("NOVAFABRIC_SEAL_CONFIG", None)
+        else:
+            os.environ["NOVAFABRIC_SEAL_CONFIG"] = previous
+
+
 def _verify_capsule_dir(
     capsule_dir: Path,
     seal_dir: Path,
@@ -537,9 +561,6 @@ def _verify_capsule_dir(
     """Verify one sealed capsule directory (local backend) and print the report."""
 
     # Load signing profile for Merkle DB location
-    if seal_config:
-        os.environ["NOVAFABRIC_SEAL_CONFIG"] = seal_config
-
     try:
         from novafabric.trust.novaseal.config import SealConfigError, load_signing_profile
 

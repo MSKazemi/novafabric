@@ -85,7 +85,7 @@ these instruments.
 ### Which exporters refuse a broken seal
 
 A capsule whose `.seal` exists but fails verification (edited after sealing, or a damaged or
-substituted seal) is treated in one of two ways (works today, 0.114.1). A capsule with no `.seal`
+substituted seal) is treated in one of two ways (works today). A capsule with no `.seal`
 still exports, visibly unsigned.
 
 **Refused, with nothing written.** No flag waives it, and `nova verify <capsule>` lists the problem;

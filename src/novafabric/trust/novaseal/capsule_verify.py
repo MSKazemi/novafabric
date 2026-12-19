@@ -1059,6 +1059,9 @@ SEAL_REASONS: frozenset[str] = frozenset(
         "special_entry",  # a link, FIFO or device inside the capsule
         "log_integrity_failed",  # the transparency-log proof does not verify
         "timestamp_invalid",  # the RFC 3161 token is broken or for other bytes
+        "signing_intent_mismatch",  # the unsigned intent label was edited after signing
+        "signer_chain_invalid",  # the signer does not chain to the pinned CA bundle
+        "timestamp_untrusted",  # pinned TSA anchors: no token, or one they do not vouch for
         "verification_error",  # verification raised; not valid by default
         "seal_failed",  # fails for a reason not listed above
         "unbound_files",  # verifies, but a must_cover file is not named by the seal
@@ -1096,6 +1099,14 @@ def _failure_reason(result: CapsuleVerification) -> str:
         return "log_integrity_failed"
     if result.result.timestamp_ok is False:
         return "timestamp_invalid"
+    if result.result.signing_intent_status == "mismatch":
+        return "signing_intent_mismatch"
+    if not result.chain_ok:
+        return "signer_chain_invalid"
+    # What is left of the seal's own verdict is a configured TSA anchor: no token,
+    # or one that does not chain to it.
+    if not result.tsa_ok or not result.result.valid:
+        return "timestamp_untrusted"
     return "seal_failed"
 
 

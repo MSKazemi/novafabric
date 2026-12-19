@@ -3769,7 +3769,7 @@ Options:
 Exit codes: `0` (clean or below threshold), `1` (missing proof / invalid input), `2` (threshold exceeded).
 A capsule whose seal does not verify (for example a broken signature over unchanged files) is said
 on stderr with the reason (`--json` adds `seal_status` and `seal_reason`), and `--fail-on` does not
-exit `0` over it (works today, 0.114.1).
+exit `0` over it (works today).
 The recorded proof says nothing about a file added after sealing, so such files are scanned by
 this command with the same rules, listed on stderr as outside the seal, and counted by
 `--fail-on` (`--json` adds `outside_seal`). A sealed file edited after sealing is reported as
@@ -4185,7 +4185,7 @@ A capsule whose `.seal/` is present and **fails verification** is refused: exit 
 is written.
 
 **Every export that carries capsule files or signs a statement applies the same seal rule** (works
-today, 0.114.1): `export-evidence`, `export-blob`, `export-rocrate`, `export-c2pa`, the finance
+today): `export-evidence`, `export-blob`, `export-rocrate`, `export-c2pa`, the finance
 packs, `export` (HTML), `lineage export-prov`, `eval export-inspect`, `session export`,
 `audit bundle`, the signed `evidence` statements and their HTTP routes (`409`). The regulatory
 reports (`export-annex-iv`, `export-nis2`, `export-hipaa-proof`, `euaiact export`) are written and
@@ -4216,7 +4216,7 @@ Options:
   `redaction-proof.json` the capsule's seal does not cover. With it, the check is skipped, never
   counted: the bundle carries no redaction attestation for that run, the signed run statement says
   `redaction_check: LLM02 skipped (unsafe)`, and the policy sees one more unsafe skip.
-- **Files the seal does not cover** (works today, 0.114.1; added after sealing) are **not in the
+- **Files the seal does not cover** (works today; added after sealing) are **not in the
   bundle**. The signed run statement lists each one under `not_covered_by_seal` (path and sha256),
   the command says so on stderr, and `nova verify <bundle>.zip` prints the list. Derived files
   written after sealing are therefore no longer exported.
@@ -4836,7 +4836,7 @@ Options:
 
 A capsule holding files its seal does not cover, or sealed before per-file digests, is never
 `attested`: the radar says `partial` at best, and lists the files (`not_covered_by_seal`). Beside
-uncovered files the secret-scan and redaction axes are not `ok`: nothing read those files (0.114.1).
+uncovered files the secret-scan and redaction axes are not `ok`: nothing read those files.
 
 Exit codes: `0` (attested / partial / unsealed — informational), `1` (critical: a seal-integrity anchor — signature or log-integrity — failed), `2` (missing or malformed input).
 
@@ -5487,7 +5487,7 @@ Options:
 - `--deployment-id TEXT` (required) — operator-assigned deployment identifier
 - `--pdf / --no-pdf` — also render a PDF (requires `weasyprint`, included in `novafabric[compliance]`). Every value is HTML-escaped before rendering, so the PDF shows capsule and operator text literally.
 
-Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why (0.114.1). `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken before 0.114.1 allows no unknown property, so it rejects a document that carries them.
+Output fields include: system description, intended purpose, training data characteristics, human oversight measures, robustness metrics, and post-market monitoring plan. Fields are marked `complete`, `partial`, or `missing` based on capsule content: an empty manifest value counts as absent, and a `*_ref` key (such as `environment_ref`) counts only when the file it names is a regular file inside the capsule. Each element carries an [`evidence_source`](#provenance-marking--evidence_source-adr-0197-experimental) provenance marker (ADR-0197). An element is `capsule_verified` only if the capsule is unsealed or its seal verifies. If a `.seal` is present and fails verification, the document is still written (exit `0`, with a warning): those elements are `unverifiable` with no reference, and `seal_status` and `seal_reason` at the top of the document say why. `annex-iv-document.schema.json` declares both as optional properties (`seal_status` is one of `invalid`, `digest_mismatch`, `not_covered`) and keeps its `$id`; a copy of the schema taken earlier allows no unknown property, so it rejects a document that carries them.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -5523,7 +5523,7 @@ because the capsule reference does not digest that file.
 A field read from the capsule is `capsule_verified` only if the capsule is unsealed or its seal
 verifies. If a `.seal` is present and fails verification, the report is still written (exit `0`,
 with a warning): those fields are `unverifiable`, the reason names the seal failure, and
-`seal_status` and `seal_reason` sit at the top of the report (0.114.1).
+`seal_status` and `seal_reason` sit at the top of the report.
 
 Exit codes: `0` (success), `1` (missing compliance extra or export error).
 
@@ -6568,7 +6568,7 @@ is `complete`. `evidence_status` says whether the evidence was read, never wheth
 is met.
 
 The proof is written over a capsule whose `.seal` fails verification too (exit `0`, with a
-warning; 0.114.1): `seal_status` and `seal_reason` sit at its top, and every identifier carries
+warning): `seal_status` and `seal_reason` sit at its top, and every identifier carries
 `evidence_source: unverifiable` and a `reason`.
 
 **DISCLAIMER:** This is a technical evidence artifact only. It is NOT legal
@@ -6988,7 +6988,7 @@ Options:
 - `--pretty` — Rich table output instead of JSON on stdout; with `--output` the JSON file is
   still written
 
-A run whose `.seal` fails verification is still listed (exit `0`, with a warning; 0.114.1): its
+A run whose `.seal` fails verification is still listed (exit `0`, with a warning): its
 record starts with `seal_status`, `seal_reason` and `evidence_source: unverifiable`, and
 `secret_redaction_proof` and `pii_redaction_manifest` read `unverifiable` (or
 `not_covered_by_seal`), never `present` or `absent`.
@@ -11664,7 +11664,10 @@ optional: `evidence_modified` (a file the seal binds was edited, removed or subs
 `signature_invalid`, `certificate_not_bound` (a signature entry carries a certificate whose
 public key is not the key the signature verified under), `seal_is_a_link`,
 `seal_not_a_directory`, `seal_unreadable`, `capsule_id_mismatch`, `capture_tampered`, `special_entry`, `log_integrity_failed`,
-`timestamp_invalid`, `verification_error` or `seal_failed` for a seal that fails, and
+`timestamp_invalid`, `signing_intent_mismatch`, `signer_chain_invalid` (the `ca_bundle` in
+`novaseal.yaml` does not vouch for the signer), `timestamp_untrusted` (its `tsa_ca_certs` do not
+vouch for the timestamp, or there is none), `verification_error` or `seal_failed` for a seal that
+fails, and
 `unbound_files` or `no_evidence_digests` for one that verifies but does not bind the evidence
 streams. `nova verify <capsule>` still prints every failed check in full.
 

@@ -102,7 +102,8 @@ def scan_secrets_cmd(
     failed = broken_seal(capsule_dir)
     if failed.status:
         err_console.print(
-            f"[red]✗[/red] the capsule's seal does not verify (reason: {failed.reason}): "
+            "[red]✗[/red] the capsule's seal does not verify "
+            f"(reason: {escape(str(failed.reason))}): "
             f"run `nova verify {escape(str(capsule_dir))}`",
             soft_wrap=True,
         )
