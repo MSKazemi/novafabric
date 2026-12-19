@@ -12,6 +12,7 @@ still wins.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -76,6 +77,8 @@ def _propose(*extra: str) -> object:
             "--justification", "Ready for production promotion today",
             "--key", str(FIXTURE_KEYS / "proposer.pem"),
             "--cert", str(FIXTURE_KEYS / "proposer_cert.pem"),
+            # The command's default store is fixed at import, so it names the real home.
+            "--data-dir", os.environ["NOVAFABRIC_HOME"],
             *extra,
         ],
     )
