@@ -11700,8 +11700,10 @@ works today).** A seal made before ADR-0251 carries no `evidence_digests` (it si
 only), and a stream added to a capsule after sealing is not named by its seal; either way the
 seal verifies but could not show an edit to those streams. Each such capsule gets a
 `seal_unbound` finding (the streams are the ones knowledge-graph ingest reads, and each capsule
-is verified once). It is **non-blocking**: it never changes an exit code and never changes
-`gate_passed`; only `seal_invalid` blocks. The summary prints it as a `Notice` instead of an
+is verified once). The finding is **non-blocking**: by itself it never changes an exit code or
+`gate_passed`; only `seal_invalid` blocks. What is counted does change the score: a file such a
+seal cannot verify is not evidence (below), so `nova audit coverage` can fall under its
+threshold. The summary prints it as a `Notice` instead of an
 error line and does not count it in the `Seals` line, `--json` lists it in `findings[]`, and
 `nova audit report --format text` prints `NOTICE seal_unbound`. It does not say the capsule was
 edited: `nova verify <capsule>` shows what the seal covers. A capsule with no `.seal` and one
@@ -11709,7 +11711,10 @@ whose seal names every evidence stream are not findings; with no finding of eith
 `findings` is `[]` as before. Making `seal_unbound` blocking would fail every capsule sealed
 before ADR-0251, which is a separate owner decision. An added file, a stream or
 `redaction_manifest.json`, is not counted toward coverage. A seal made before ADR-0251 names no
-file, so what was added to such a capsule cannot be told apart and still counts.
+file, so its capsule's streams and `redaction_manifest.json` are unverifiable and are not counted
+either; a required one that only such a capsule holds is listed as missing with "files not
+individually covered by the seal (seal predates per-file digests)". The seal itself still counts
+as seal evidence. A never-sealed capsule's files are counted as before.
 
 `GET /api/compliance/audit/coverage` returns the same decision additively: `findings` (the
 list above, `seal_invalid` and `seal_unbound`) and `gate_passed` (score at or above the

@@ -90,7 +90,8 @@ def _broken(root: Path, name: str) -> Path:
 
 def _all_controls_covered(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every control satisfied, so the only thing left to fail an audit is the seal."""
-    monkeypatch.setattr(engine_mod, "_has_evidence", lambda _cd, _t: True)
+    # The engine's whole check: files a seal cannot verify are not counted before it.
+    monkeypatch.setattr(engine_mod.AuditEngine, "_check_evidence", lambda *_args: True)
 
 
 # -- the one named notion of "blocking" ---------------------------------------------------

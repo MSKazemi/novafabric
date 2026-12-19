@@ -17,6 +17,7 @@ from novafabric.compliance.audit.models import (
     ControlProfile,
     EvidenceRequirement,
 )
+from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
 
 LINES = {
     "model_calls": ("model-calls.jsonl", '{"model": "m"}\n'),
@@ -65,11 +66,31 @@ def test_an_edited_stream_is_not_evidence(tmp_path: Path) -> None:
     assert [f.code for f in report.findings] == ["seal_invalid"]
 
 
-@pytest.mark.parametrize("shape", ["covered", "pre-digest", "unsealed"])
-def test_a_stream_nothing_shows_was_added_still_counts(shape: str, tmp_path: Path) -> None:
-    if shape == "unsealed":
-        capsule = _unsealed_capsule(tmp_path)
-    else:
-        capsule = _sealed_capsule(tmp_path, bind_evidence=shape == "covered")
+@pytest.mark.parametrize("shape", ["covered", "unsealed"])
+def test_a_covered_or_never_sealed_stream_counts(shape: str, tmp_path: Path) -> None:
+    capsule = _unsealed_capsule(tmp_path) if shape == "unsealed" else _sealed_capsule(tmp_path)
 
     assert _scan(capsule, "model_calls").coverages[0].status == "covered"
+
+
+def test_a_seal_without_file_digests_leaves_streams_unverifiable(tmp_path: Path) -> None:
+    capsule = _sealed_capsule(tmp_path, bind_evidence=False)
+
+    report = _scan(capsule, "model_calls")
+
+    coverage = report.coverages[0]
+    assert coverage.status == "missing" and coverage.capsule_ids == []
+    assert coverage.evidence_missing == [f"needed — {PRE_DIGEST_SEAL_NOTE}"]
+    assert [f.code for f in report.findings] == ["seal_unbound"]
+    # the seal itself still verifies, and is still evidence of a seal
+    assert _scan(capsule, "seal_signature").coverages[0].status == "covered"
+
+
+def test_a_stream_it_never_captured_stays_missing_not_not_applicable(tmp_path: Path) -> None:
+    capsule = _sealed_capsule(tmp_path, bind_evidence=False)
+    name, line = LINES["tool_permissions"]
+    (capsule / name).write_text(line)
+
+    coverage = _scan(capsule, "tool_permissions").coverages[0]
+
+    assert coverage.status == "missing", coverage
