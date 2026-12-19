@@ -235,3 +235,43 @@ def test_an_event_stream_gives_its_place_back_when_the_client_leaves(
     client = _stream_client(tmp_path)
     for _ in range(3):
         assert _events_status(client, events, AUTH) == 200
+
+
+# ---------- validate ----------
+
+
+def _capsule(tmp_path: Path, lineage: bytes) -> str:
+    run = tmp_path / "runs" / "01TEST00000000000000000001"
+    run.mkdir(parents=True)
+    (run / "capsule.yaml").write_text("run_id: 01TEST00000000000000000001\n")
+    (run / "lineage.jsonl").write_bytes(lineage)
+    return f"/api/runs/{run.name}/validate"
+
+
+def test_validate_refuses_a_lineage_file_over_the_bound(tmp_path: Path) -> None:
+    url = _capsule(tmp_path, b"\n" * 16_000_001)
+    response = _client(tmp_path, loopback_bind=True).post(url, headers=AUTH)
+    assert response.status_code == 413
+    assert "lineage.jsonl" in response.json()["detail"]
+    assert "nova validate" in response.json()["detail"]
+
+
+def test_validate_runs_off_the_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    on_loop: list[bool] = []
+
+    def recording(*_args: object, **_kwargs: object) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            on_loop.append(False)
+        else:
+            on_loop.append(True)
+
+    url = _capsule(tmp_path, b"{}\nnot json\n")
+    monkeypatch.setattr("jsonschema.validate", recording)
+    response = _client(tmp_path).post(url, headers=AUTH)
+    assert response.status_code == 200
+    assert any("lineage.jsonl line 2" in e for e in response.json()["errors"])
+    assert on_loop and not any(on_loop)

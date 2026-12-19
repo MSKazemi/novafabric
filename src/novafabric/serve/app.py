@@ -50,6 +50,7 @@ from novafabric import _paths as _nf_paths
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import (
     CapsuleEntryError,
+    CapsuleFileTooLargeError,
     CapsuleLinkError,
     CapsuleRequiredFileError,
     is_capsule_regular_file,
@@ -134,7 +135,11 @@ from novafabric.serve.inflight_bodies import (
     max_inflight_body_bytes as resolve_max_inflight_body_bytes,
 )
 from novafabric.serve.json_stream import streamed_json_response
-from novafabric.serve.lineage_scan import LineageAnswerTooLargeError, LineageScan
+from novafabric.serve.lineage_scan import (
+    MAX_VALIDATE_LINEAGE_BYTES,
+    LineageAnswerTooLargeError,
+    LineageScan,
+)
 from novafabric.serve.log_redaction import install_token_redaction
 from novafabric.serve.object_store_view import read_manifest_chain, read_storage_stats
 from novafabric.serve.pagination import (
@@ -1433,6 +1438,8 @@ def create_app(
     run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
     # RO-Crate exports hold a whole capsule and its ZIP in memory: one at a time too.
     rocrate_exports = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
+    # Validations apart from the run reads, which a long one would stall.
+    validations = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-validate")
 
     async def _hold_to_run_limits(cdir: Path, request: Request) -> None:
         """413 for a run too large for a route that loads it whole (ADR-0339).
@@ -5390,80 +5397,97 @@ def create_app(
         cdir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cdir, request)
 
-        _CAPSULE_SCHEMAS = {
-            "capsule.yaml": "run-capsule.schema.json",
-            "env.lock": "environment.schema.json",
-            "redaction-proof.json": "secret-redaction.schema.json",
-        }
+        # Reading and schema checks are slow: off the event loop, one at a time.
+        def _validate() -> dict[str, Any]:
+            _CAPSULE_SCHEMAS = {
+                "capsule.yaml": "run-capsule.schema.json",
+                "env.lock": "environment.schema.json",
+                "redaction-proof.json": "secret-redaction.schema.json",
+            }
 
-        schema_dir = Path(__file__).parents[1] / "schemas"
+            schema_dir = Path(__file__).parents[1] / "schemas"
 
-        def _load_schema(name: str) -> dict[str, object]:
-            return _json.loads((schema_dir / name).read_text())  # type: ignore[no-any-return]
+            def _load_schema(name: str) -> dict[str, object]:
+                return _json.loads((schema_dir / name).read_text())  # type: ignore[no-any-return]
 
-        errors: list[str] = []
+            errors: list[str] = []
 
-        # Validate schema-governed files
-        for filename, schema_name in _CAPSULE_SCHEMAS.items():
-            artifact = cdir / filename
-            if not artifact.exists():
-                errors.append(f"missing: {filename}")
-                continue
-            try:
-                schema = _load_schema(schema_name)
-                text = read_capsule_text(cdir, filename, operation="nova serve")
-                if filename.endswith(".json"):
-                    data = _json.loads(text)
-                else:
-                    data = _bounded_yaml.safe_load(text)
-                jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
-            except jsonschema.ValidationError as exc:
-                errors.append(f"{filename}: {exc.message}")
-            except (ValueError, yaml.YAMLError, YamlLimitError) as exc:
-                # What is wrong inside the caller's own file.
-                errors.append(f"{filename}: {exc}")
-            except Exception as exc:  # noqa: BLE001 — an OS error names server paths
-                errors.append(
-                    f"{filename}: "
-                    + client_error_text(
-                        exc, where=f"reading {filename}", message="cannot be read"
-                    )
-                )
-
-        # Required JSONL files
-        for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
-            if not (cdir / fname).exists():
-                errors.append(f"missing: {fname}")
-
-        # Optional lineage.jsonl — validate if present
-        lineage_path = cdir / "lineage.jsonl"
-        if lineage_path.exists():
-            lineage_schema = _load_schema("lineage-edge.schema.json")
-            lineage_text = read_capsule_text(cdir, "lineage.jsonl", operation="nova serve")
-            for i, line in enumerate(lineage_text.splitlines(), 1):
-                line = line.strip()
-                if not line:
+            # Validate schema-governed files
+            for filename, schema_name in _CAPSULE_SCHEMAS.items():
+                artifact = cdir / filename
+                if not artifact.exists():
+                    errors.append(f"missing: {filename}")
                     continue
                 try:
-                    record = _json.loads(line)
-                    jsonschema.validate(record, lineage_schema,
-                                       format_checker=jsonschema.FormatChecker())
-                except _json.JSONDecodeError as exc:
-                    errors.append(f"lineage.jsonl line {i}: invalid JSON: {exc}")
+                    schema = _load_schema(schema_name)
+                    text = read_capsule_text(cdir, filename, operation="nova serve")
+                    if filename.endswith(".json"):
+                        data = _json.loads(text)
+                    else:
+                        data = _bounded_yaml.safe_load(text)
+                    jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
                 except jsonschema.ValidationError as exc:
-                    errors.append(f"lineage.jsonl line {i}: {exc.message}")
+                    errors.append(f"{filename}: {exc.message}")
+                except (ValueError, yaml.YAMLError, YamlLimitError) as exc:
+                    # What is wrong inside the caller's own file.
+                    errors.append(f"{filename}: {exc}")
+                except Exception as exc:  # noqa: BLE001 — an OS error names server paths
+                    errors.append(
+                        f"{filename}: "
+                        + client_error_text(
+                            exc, where=f"reading {filename}", message="cannot be read"
+                        )
+                    )
 
-        # Required subdirectories
-        for dname in ("inputs", "outputs"):
-            if not (cdir / dname).is_dir():
-                errors.append(f"missing directory: {dname}")
+            # Required JSONL files
+            for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
+                if not (cdir / fname).exists():
+                    errors.append(f"missing: {fname}")
 
-        # Well-formed files that are not the signed ones are not a valid capsule.
-        seal = await asyncio.to_thread(broken_seal, cdir)
-        if seal.broken:
-            errors.append(f"seal: the capsule's seal does not verify (reason: {seal.reason})")
+            # Optional lineage.jsonl — validate if present
+            lineage_path = cdir / "lineage.jsonl"
+            if lineage_path.exists():
+                lineage_schema = _load_schema("lineage-edge.schema.json")
+                try:
+                    lineage_text = read_capsule_text(
+                        cdir,
+                        "lineage.jsonl",
+                        operation="nova serve",
+                        max_bytes=MAX_VALIDATE_LINEAGE_BYTES,
+                    )
+                except CapsuleFileTooLargeError as exc:
+                    raise HTTPException(
+                        status_code=413,
+                        detail="Not validated: lineage.jsonl is over "
+                        f"{MAX_VALIDATE_LINEAGE_BYTES:,} bytes, the API limit. "
+                        "`nova validate <capsule_dir>` has no such limit.",
+                    ) from exc
+                for i, line in enumerate(lineage_text.splitlines(), 1):
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        record = _json.loads(line)
+                        jsonschema.validate(record, lineage_schema,
+                                           format_checker=jsonschema.FormatChecker())
+                    except _json.JSONDecodeError as exc:
+                        errors.append(f"lineage.jsonl line {i}: invalid JSON: {exc}")
+                    except jsonschema.ValidationError as exc:
+                        errors.append(f"lineage.jsonl line {i}: {exc.message}")
 
-        return {"valid": len(errors) == 0, "errors": errors, "run_id": run_id, **seal.fields()}
+            # Required subdirectories
+            for dname in ("inputs", "outputs"):
+                if not (cdir / dname).is_dir():
+                    errors.append(f"missing directory: {dname}")
+
+            # Well-formed files that are not the signed ones are not a valid capsule.
+            seal = broken_seal(cdir)
+            if seal.broken:
+                errors.append(f"seal: the capsule's seal does not verify (reason: {seal.reason})")
+
+            return {"valid": len(errors) == 0, "errors": errors, "run_id": run_id, **seal.fields()}
+
+        return await asyncio.get_running_loop().run_in_executor(validations, _validate)
 
     # ---------- Layer B: External score submission (ADR-0119, experimental) ----------
 
