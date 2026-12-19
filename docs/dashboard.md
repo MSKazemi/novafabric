@@ -442,6 +442,22 @@ example with the disk full) leaves a `capsule.yaml` that still carries
   incomplete runs, and capsules with no `capsule.yaml` at all (the run list lists only
   directories that hold a `capsule.yaml`).
 
+### Broken seals in the run lists *(experimental)*
+
+`GET /api/runs`, `GET /api/runs/search` (every `scope`) and `GET /api/filter/runs` check the
+seal of each sealed run they return. A run whose seal does not verify has no `sealed` field and
+carries `seal_invalid: true`; the run list badges it **seal invalid** and keeps redaction off.
+The check is the one the exports apply, with the signer rules of this host's `novaseal.yaml`,
+so a `novaseal.yaml` that cannot be used marks every sealed run. Files added after sealing do
+not make a seal invalid. Run `nova verify <capsule_dir>` for the details.
+
+Checking a seal reads every evidence file, so a result is kept in memory and reused while the
+capsule's files, the signing profile and the local Merkle log are unchanged (by inode, size,
+modification and change time), for at most five minutes. Nothing is kept for a file written in
+the last two seconds, or when the profile sets `ca_bundle`, `crl_dir` or `tsa_ca_certs` or
+logs to Postgres: those runs are checked on every request. The run detail, reports and counts
+do not carry this field.
+
 ### Replay workspace *(experimental)*
 
 The inspector's **Replay modes** view explains, for the selected run, what each
