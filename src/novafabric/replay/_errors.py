@@ -151,6 +151,13 @@ class CapsuleSealError(Exception):
         return {"type": self.error_type, "message": str(self)}
 
 
+class UnknownReplayModeError(ValueError):
+    """The flags name a mode the engine does not have. Raised before the capsule is read."""
+
+    def __init__(self, mode: object) -> None:
+        super().__init__(f"unknown replay mode: {mode!r}")
+
+
 class CapsuleNotReplayableError(Exception):
     """The capsule records no command a replay could re-run.
 
