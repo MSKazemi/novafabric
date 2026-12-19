@@ -92,6 +92,7 @@ from pathlib import Path
 from typing import Any, Union
 
 from novafabric._sqlite_util import connect_sqlite, ensure_wal
+from novafabric.trust.novaseal._log_snapshot import open_snapshot
 
 #: Legacy root (through v0.105): odd levels padded by duplicating the last node.
 #: Does not commit to the tree size; verified only with ``tree_size`` (ADR-0313).
@@ -742,16 +743,21 @@ def _resolve_log_root_version(
     return version
 
 
-def _read_only_uri(db_path: Path) -> str:
-    """The SQLite URI a read-only open uses: ``immutable=1`` when no side file exists.
+def _open_without_writing(db_path: Path) -> sqlite3.Connection:
+    """A connection to *db_path* that creates and writes no file.
 
-    See :meth:`MerkleLog._open_read_only` for why the side files decide it.
+    See :meth:`MerkleLog._open_read_only` for why the side files decide how.
     """
     resolved = db_path.resolve()
     side_files = (Path(f"{resolved}-wal"), Path(f"{resolved}-shm"))
-    if any(p.exists() or p.is_symlink() for p in side_files):
-        return f"{resolved.as_uri()}?mode=ro"
-    return f"{resolved.as_uri()}?mode=ro&immutable=1"
+    if not any(p.exists() or p.is_symlink() for p in side_files):
+        return sqlite3.connect(
+            f"{resolved.as_uri()}?mode=ro&immutable=1", uri=True, check_same_thread=False
+        )
+    try:
+        return open_snapshot(resolved)
+    except OSError as exc:
+        raise MerkleError(f"the Merkle log at {db_path} cannot be read: {exc}") from exc
 
 
 class MerkleLog:
@@ -797,22 +803,21 @@ class MerkleLog:
     def _open_read_only(self, db_path: Path, requested: int | None) -> None:
         """Open an existing log for verification: no file, schema or migration is written.
 
-        ``mode=ro`` makes SQLite refuse every write, so a legacy log is read as it
+        SQLite refuses every write on the connection, so a legacy log is read as it
         is — never migrated — and a missing file raises instead of being created
         (ADR-0297 S2).
 
-        Side files (review r8): the log is in WAL mode, and a plain ``mode=ro``
-        connection to a cleanly closed log makes SQLite create ``-wal`` and ``-shm``
-        beside it, which a read-only connection cannot remove. So:
+        Side files (review r8): the log is in WAL mode, and even a ``mode=ro``
+        connection creates or writes ``-wal``/``-shm`` beside it. So:
 
         * neither side file exists — no writer is connected and every transaction
           is checkpointed into the main file — the log is opened ``immutable=1``:
           no locks, no side files, nothing created;
         * a side file exists — a writer is connected or one exited without
-          checkpointing — the open stays ``mode=ro`` with normal locking.
-          ``immutable=1`` would ignore leaves committed only to the WAL and could
-          read pages a concurrent checkpoint is rewriting. SQLite may create the
-          missing one of the pair; nothing is created when both exist.
+          checkpointing. ``immutable=1`` would ignore leaves committed only to the
+          WAL and could read pages a concurrent checkpoint is rewriting, so the
+          database and WAL are copied to a private directory and read from memory
+          (:mod:`novafabric.trust.novaseal._log_snapshot`).
 
         Residual: a writer that connects *after* the check and checkpoints during
         the read can make an ``immutable`` read see a torn page, reported as an
@@ -823,12 +828,13 @@ class MerkleLog:
             FileNotFoundError: *db_path* is not an existing regular file.
             MerkleError: the file is a database but not a NovaSeal Merkle log.
             sqlite3.DatabaseError: the file is not a SQLite database.
+
+        A side file that cannot be read, or a log checkpointed faster than it can
+        be copied, raises :class:`MerkleError`.
         """
         if not db_path.is_file():
             raise FileNotFoundError(f"no NovaSeal Merkle log at {db_path}")
-        self._conn = sqlite3.connect(
-            _read_only_uri(db_path), uri=True, check_same_thread=False
-        )
+        self._conn = _open_without_writing(db_path)
         self._conn.execute("PRAGMA busy_timeout=5000")
         try:
             tables = {

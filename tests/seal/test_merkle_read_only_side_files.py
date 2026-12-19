@@ -9,9 +9,9 @@ Now, when neither side file exists — no writer is connected and every transact
 checkpointed into the main file — the log is opened ``immutable=1``, which takes no
 locks and creates nothing. When a side file exists (a writer is connected, or one
 exited without checkpointing), ``immutable=1`` would ignore the WAL's committed
-leaves and could read pages a concurrent checkpoint is rewriting, so the open stays
-``mode=ro`` with normal locking: it reads every committed leaf and adds no file that
-was not already there.
+leaves and could read pages a concurrent checkpoint is rewriting, so the log is read
+from a private copy: every committed leaf, and nothing beside the log is written
+(``test_merkle_read_only_pending_wal.py``).
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def test_a_cleanly_closed_log_is_verified_without_creating_side_files(tmp_path: 
     assert hashlib.sha256(db.read_bytes()).hexdigest() == digest
 
 
-def test_a_log_with_a_live_writer_is_read_with_locking_and_sees_wal_only_leaves(
+def test_a_log_with_a_live_writer_is_read_and_sees_wal_only_leaves(
     tmp_path: Path,
 ) -> None:
     db = tmp_path / "log.db"
