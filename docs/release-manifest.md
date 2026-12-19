@@ -257,7 +257,7 @@ published and has not changed since. Steps 1 and 2 check those attestations for 
 
 > **Status: experimental.** From v0.116.0, `publish-chart.yml` signs the chart's OCI digest keyless
 > with cosign and attests its build provenance, as `release-image.yml` does for the image, and
-> `verify-release.yml` checks both. **No release tag has run these steps yet.** It is not yet
+> `verify-release.yml` checks both. **v0.116.0 is the first tag to run these steps, and no check of its chart signature is recorded yet.** It is not yet
 > shown that cosign and GitHub accept an OCI Helm chart as they accept an image, or that the
 > identity below is the exact string a release carries. Until a tag run has shown both, treat the
 > commands below as the intended check, not as a recorded result. The check in `verify-release.yml`
