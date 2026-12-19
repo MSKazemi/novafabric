@@ -58,6 +58,8 @@ export default defineConfig({
     'live-status.spec.ts',
     // #261: tenant A never sees tenant B's run, by list or by deep link.
     'tenant-isolation.spec.ts',
+    // #283: capability states (not served, stale) and the frontend build digest.
+    'dashboard-capability-states.spec.ts',
     // #270: the Diff tab's run A and run B live in the URL; Back and Forward restore them.
     'dashboard-diff-url-state.spec.ts',
     // #274: the Lineage tab at 10,000 nodes stays bounded in every view and states
