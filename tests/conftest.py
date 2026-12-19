@@ -246,6 +246,34 @@ def _docker_run_follows_a_faked_subprocess_run(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(_docker, "_run_bounded", route)
 
 
+_EVIDENCE_TESTS = Path(__file__).parent / "evidence"
+
+
+@pytest.fixture(autouse=True)
+def _capsule_seals_verify(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence tests treat both capsules of a measured pair as sealed and verifying.
+
+    Sealing a fixture capsule is the same for every test that needs a pair, so it is
+    stubbed here; a test about the seal opts out with ``@pytest.mark.real_seal`` and
+    seals its capsules with ``_seal_capsule.seal_in_place``.
+
+    Here, not in ``tests/evidence/conftest.py``: pytest binds a conftest's fixtures to
+    the first node it builds for that directory. Naming a file of ``tests/`` between two
+    evidence files builds a second node, whose tests would get none of them.
+    The ``real_seal`` marker is registered there.
+    """
+    if not request.path.is_relative_to(_EVIDENCE_TESTS):
+        return
+    if request.node.get_closest_marker("real_seal"):
+        return
+    from novafabric.replay._capsule_seal import CapsuleSeal
+
+    monkeypatch.setattr(
+        "novafabric.evidence.measured_outcome.read_capsule_seal",
+        lambda _capsule_dir: CapsuleSeal("verified"),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Hermetic ``NOVAFABRIC_*`` environment for every test (suite-health 2026-07-15).
