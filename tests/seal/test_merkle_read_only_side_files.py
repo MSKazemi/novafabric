@@ -5,13 +5,10 @@ verification "creates, migrates and writes nothing". The log is in WAL mode, so 
 ``mode=ro`` connection to a cleanly closed log made SQLite create ``-wal`` and
 ``-shm`` beside it, and a read-only connection cannot remove them on close.
 
-Now, when neither side file exists — no writer is connected and every transaction is
-checkpointed into the main file — the log is opened ``immutable=1``, which takes no
-locks and creates nothing. When a side file exists (a writer is connected, or one
-exited without checkpointing), ``immutable=1`` would ignore the WAL's committed
-leaves and could read pages a concurrent checkpoint is rewriting, so the log is read
-from a private copy: every committed leaf, and nothing beside the log is written
-(``test_merkle_read_only_pending_wal.py``).
+A connection to such a file cannot read it without creating or writing them, so the
+log is read from a private in-memory copy: every committed leaf, and nothing beside the
+log is written (``test_merkle_read_only_pending_wal.py``; under a concurrent writer,
+``test_merkle_read_only_concurrent_writer.py``).
 """
 
 from __future__ import annotations
@@ -81,7 +78,7 @@ def test_a_log_with_a_live_writer_is_read_and_sees_wal_only_leaves(
         writer.close()
 
 
-def test_a_read_only_open_never_writes_even_when_immutable(tmp_path: Path) -> None:
+def test_a_read_only_open_refuses_writes(tmp_path: Path) -> None:
     db = tmp_path / "log.db"
     _log(db)
     ro = MerkleLog(db, read_only=True)

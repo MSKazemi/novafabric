@@ -790,30 +790,19 @@ class MerkleLog:
         is — never migrated — and a missing file raises instead of being created
         (ADR-0297 S2).
 
-        Side files (review r8): the log is in WAL mode, and even a ``mode=ro``
-        connection creates or writes ``-wal``/``-shm`` beside it. So:
-
-        * neither side file exists — no writer is connected and every transaction
-          is checkpointed into the main file — the log is opened ``immutable=1``:
-          no locks, no side files, nothing created;
-        * a side file exists — a writer is connected or one exited without
-          checkpointing. ``immutable=1`` would ignore leaves committed only to the
-          WAL and could read pages a concurrent checkpoint is rewriting, so the
-          database and WAL are copied to a private directory and read from memory
-          (:mod:`novafabric._sqlite_snapshot`).
-
-        Residual: a writer that connects *after* the check and checkpoints during
-        the read can make an ``immutable`` read see a torn page, reported as an
-        inconsistent log or a database error — a false alarm, never a hidden leaf
-        that was committed before the read began.
+        Side files (review r8): the log is in WAL mode, and any connection to such a
+        file, ``mode=ro`` included, creates or writes ``-wal``/``-shm`` beside it. So
+        the log is read from a private in-memory copy of one committed state, which a
+        concurrent writer can neither tear nor change afterwards
+        (:mod:`novafabric._sqlite_snapshot`).
 
         Raises:
             FileNotFoundError: *db_path* is not an existing regular file.
             MerkleError: the file is a database but not a NovaSeal Merkle log.
             sqlite3.DatabaseError: the file is not a SQLite database.
 
-        A side file that cannot be read, or a log checkpointed faster than it can
-        be copied, raises :class:`MerkleError`.
+        A file that cannot be read, or a log that keeps changing until the copy
+        deadline, raises :class:`MerkleError`.
         """
         if not db_path.is_file():
             raise FileNotFoundError(f"no NovaSeal Merkle log at {db_path}")
