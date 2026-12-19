@@ -80,10 +80,14 @@ class VerifyResponse(BaseModel):
 
 
 def _data_dir() -> Path:
-    """Return the NovaSeal data directory (base for PromoteBundleStore)."""
-    from novafabric._paths import nova_home
+    """Return the NovaSeal data directory (base for PromoteBundleStore).
 
-    return nova_home()
+    The directory ``nova seal`` uses: ``seal_data_dir()``. Warns once when bundles are
+    left under the old ``~/.novafabric``.
+    """
+    from novafabric.promote.service_data_dir import service_seal_data_dir
+
+    return service_seal_data_dir()
 
 
 def _merkle_db_path() -> Path:
