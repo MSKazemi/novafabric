@@ -639,7 +639,7 @@ def _end_sessions() -> None:
         raise typer.Exit(code=1) from None
     console.print(
         f"Ended every dashboard session and unused link of {safe(directory.parent)} "
-        f"and revoked {revoked} dashboard-link token(s). "
+        f"and revoked {safe(revoked)} dashboard-link token(s). "
         "Other tokens stay valid; revoke one to end its access.",
         soft_wrap=True,
     )
