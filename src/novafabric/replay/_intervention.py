@@ -27,6 +27,7 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from novafabric import _bounded_yaml
+from novafabric.capture.hooks._reply_blocks import CONTENT_BLOCKS_EXT
 from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
 
 logger = logging.getLogger(__name__)
@@ -205,6 +206,10 @@ def apply_intervention(
     record = events[idx]
     if spec.replace_model_response is not None:
         record["gen_ai.response.choices"] = _served_choices(spec.replace_model_response)
+        # The recorded thinking and other blocks belong to the reply being replaced.
+        extensions = record.get("extensions")
+        if isinstance(extensions, dict):
+            extensions.pop(CONTENT_BLOCKS_EXT, None)
     elif spec.replace_tool_result is not None:
         record["result"] = spec.replace_tool_result
     else:

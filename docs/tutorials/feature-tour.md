@@ -704,8 +704,8 @@ to export, and saves nothing.
 |---|---|---|
 | `minimal` | Same behaviour as `standard` | metadata-only capture (no model IDs, tool names) |
 | `standard` | adapter, tool-hook and record-façade paths keep digests, not payloads. Model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level | redacted model-call content |
-| `forensic` | those paths also keep payloads (tool arguments and results, state, documents) | — |
-| `air_gapped` | same as `forensic` | blocking external network calls |
+| `forensic` | those paths also keep payloads (tool arguments and results, state, documents); Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks | — |
+| `air_gapped` | same as `forensic`, without those reply blocks | blocking external network calls |
 
 ```bash
 nova policy capture-level get

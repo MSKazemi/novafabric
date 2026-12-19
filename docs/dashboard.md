@@ -65,7 +65,7 @@ You choose:
 |---|---|
 | **Workload** (Python script, Python module, uv-managed project, pytest suite, other) | Fills **Command to capture** with a starting command you can edit. |
 | **Command to capture** | Your command, after `--`, with each argument shell-quoted. |
-| **Capture level** (experimental) | `NOVA_CAPTURE_LEVEL=<level>` before `nova capture` for any level other than `standard`. The capture level comes only from that variable (`nova policy capture-level get --help`). Today only `forensic` and `air_gapped` change capture (they keep tool payloads instead of digests); `minimal` behaves like `standard`, and `air_gapped` blocks no network call. The Policy tab's **Capture Level Policy** panel shows the restart command for the level it was made for, and only while that level is selected. |
+| **Capture level** (experimental) | `NOVA_CAPTURE_LEVEL=<level>` before `nova capture` for any level other than `standard`. The capture level comes only from that variable (`nova policy capture-level get --help`). Today only `forensic` and `air_gapped` change capture (they keep tool payloads instead of digests; only `forensic` also stores Anthropic `thinking` and other reply blocks); `minimal` behaves like `standard`, and `air_gapped` blocks no network call. The Policy tab's **Capture Level Policy** panel shows the restart command for the level it was made for, and only while that level is selected. |
 | **Write the capsule where this server reads** | `--output-dir <dir>`, where `<dir>` is the capsule directory the server reports. Shown only when the server reports one; on by default. |
 | **More options** | `--timeout <seconds>` and `--environment <tag>` (development, test, staging, production). |
 

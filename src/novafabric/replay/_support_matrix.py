@@ -242,15 +242,17 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture="SDK hook: the stream is folded into one record when it ends",
         replay="served",
         replay_note=(
-            "raw stream events; a plain text stream is compared byte for byte and "
-            "`thinking`, `redacted_thinking` and citation blocks are reported as not compared"
+            "raw stream events; a plain text stream is compared byte for byte, a citation, "
+            "a block the capsule does not hold (by default every `thinking` and "
+            "`redacted_thinking` block), a withheld block or a block that arrived in more "
+            "pieces than replay serves is reported as not compared"
         ),
         streaming="served",
         asynchronous="not tested against the real SDK (stand-in only; see the row above)",
         status="works today (real SDK in CI: sync text stream)",
         evidence=(
             "tests/replay/test_stream_blocks_anthropic_sdk.py::"
-            "test_a_block_replay_does_not_serve_is_not_compared",
+            "test_the_verdict_says_whether_each_block_was_served_as_it_arrived",
         ),
     ),
     SurfaceRow(
@@ -259,17 +261,34 @@ ROWS: tuple[SurfaceRow, ...] = (
             "(for example `thinking`)"
         ),
         capture=(
-            "the block is not kept; its type and count are, in "
-            '`extensions["io.novafabric.content_blocks_not_recorded"]` (experimental)'
+            "by default only the type and count of such a block are kept, in "
+            '`extensions["io.novafabric.content_blocks_not_recorded"]`; with '
+            "`NOVA_CAPTURE_LEVEL=forensic` the block is stored as delivered, under "
+            '`extensions["io.novafabric.content_blocks"]`, redacted and withheld like other '
+            "response text (experimental)"
         ),
         replay="served",
-        replay_note="without those blocks, with a warning that the reply is incomplete",
+        replay_note=(
+            "by default without those blocks, with a warning that the reply is incomplete. "
+            "A stored block is served only while it is what was delivered: one that redaction or "
+            "masking rewrote, or that a redaction rule matches, is left out with a warning "
+            "that says why. The `signature` of a `thinking` block is not read by the rules "
+            "for keys without a prefix, which its random text matches by chance; "
+            "`redacted_thinking` data often matches one, and such a block is left out. "
+            "A block between two text blocks "
+            "is served after the joined text; text citations are not kept"
+        ),
         streaming="served",
         asynchronous="served",
-        status="partial",
+        status="experimental (tested against a stand-in `anthropic` package)",
         evidence=(
             "tests/capture/test_content_blocks_not_recorded.py::"
-            "test_replay_says_that_the_served_reply_is_missing_blocks",
+            "test_blocks_that_are_not_kept_are_counted_by_type_without_their_content",
+            "tests/capture/test_reply_blocks.py::test_every_block_is_served_back_in_its_place",
+            "tests/capture/test_reply_blocks.py::"
+            "test_a_streamed_reply_is_served_back_with_its_blocks",
+            "tests/capture/test_reply_blocks.py::"
+            "test_a_secret_in_a_thinking_block_is_redacted_and_the_block_withheld",
         ),
     ),
     SurfaceRow(

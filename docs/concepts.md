@@ -508,8 +508,8 @@ there is no policy store.
 |---|---|---|
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
 | `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads | redacted model-call content |
-| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools; also `aiohttp` model-call response bodies (experimental) | — |
-| `air_gapped` | Same as `forensic`, except `aiohttp` response bodies | blocking external network calls |
+| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools. Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks; also `aiohttp` model-call response bodies (experimental) | — |
+| `air_gapped` | Same as `forensic`, without the Anthropic reply blocks and `aiohttp` response bodies | blocking external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full
 request messages and the response text to `model-calls.jsonl` at every level (the one
@@ -610,7 +610,9 @@ Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and
 yet released) the password in a `user:password@` URL (19 rules in pack 0.8.1). Detected values are redacted in-place as
 `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (PEM keys,
 JWTs, passwords outside a URL, …) are listed in
-[the Run Capsule reference](architecture/run-capsule.md).
+[the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
+Anthropic `thinking` block, the rules for keys without a known prefix (Cohere, Together,
+Mistral) are not applied, so such a key placed there is not detected (**experimental**).
 
 After scanning, `redaction-proof.json` is written. It records:
 
@@ -1481,7 +1483,8 @@ You now have the vocabulary NovaFabric is built on:
   the dedicated signing service and seal-layer WORM retention remain
   **future design**.
 - **Capture levels** — `NOVA_CAPTURE_LEVEL` changes what tool, adapter and `record`
-  paths keep; model prompts and responses are stored at every level.
+  paths keep; model prompts and response text are stored at every level, Anthropic
+  `thinking` blocks only at `forensic`.
 - **Local and server mode** — local mode needs nothing but the CLI; `nova serve`
   and `nova server start` are experimental and additive.
 

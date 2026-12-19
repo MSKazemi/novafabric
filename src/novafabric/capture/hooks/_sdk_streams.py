@@ -273,6 +273,10 @@ class AnthropicStreamAccumulator:
                 "name": _get(block, "name"),
                 "input": _get(block, "input"),
                 "partial_json": [],
+                # Any other block is kept whole, its delta strings appended.
+                "block": None if _get(block, "type") in ("text", "tool_use") else block,
+                "thinking": [],
+                "signature": [],
             }
         elif kind == "content_block_delta":
             slot = self._blocks.setdefault(
@@ -284,6 +288,10 @@ class AnthropicStreamAccumulator:
             if _get(delta, "type") == "text_delta":
                 slot["text"].append(_get(delta, "text") or "")
                 self._fragments.add([(0, None, _get(delta, "text") or "")])
+            elif _get(delta, "type") == "thinking_delta":
+                slot.setdefault("thinking", []).append(_get(delta, "thinking") or "")
+            elif _get(delta, "type") == "signature_delta":
+                slot.setdefault("signature", []).append(_get(delta, "signature") or "")
             elif _get(delta, "type") == "input_json_delta":
                 slot["partial_json"].append(_get(delta, "partial_json") or "")
                 self._fragments.add(
@@ -314,8 +322,25 @@ class AnthropicStreamAccumulator:
                 return {"_unparsed": raw}
         return slot["input"] if isinstance(slot["input"], dict) else {}
 
+    def _kept_block(self, slot: dict[str, Any]) -> Any:
+        """A block the record keeps whole, with what its deltas carried."""
+        start = slot["block"]
+        try:
+            fields = dict(start) if isinstance(start, dict) else (
+                start.model_dump(mode="json", exclude_unset=True)
+                if callable(getattr(start, "model_dump", None)) else dict(vars(start))
+            )
+        except Exception:  # noqa: BLE001 -- unreadable: named as not recorded
+            return types.SimpleNamespace(type=slot["type"])
+        for name in ("thinking", "signature"):
+            if slot[name]:
+                fields[name] = (fields.get(name) or "") + "".join(slot[name])
+        if slot["partial_json"]:
+            fields["input"] = self._tool_input(slot)
+        return fields
+
     def response(self) -> Any:
-        content = []
+        content: list[Any] = []
         for index in sorted(self._blocks):
             slot = self._blocks[index]
             if slot["type"] == "tool_use":
@@ -325,6 +350,8 @@ class AnthropicStreamAccumulator:
                 ))
             elif slot["type"] == "text":
                 content.append(types.SimpleNamespace(type="text", text="".join(slot["text"])))
+            elif slot.get("block") is not None:
+                content.append(self._kept_block(slot))
             else:
                 # Type only: the record names it as not recorded.
                 content.append(types.SimpleNamespace(type=slot["type"]))

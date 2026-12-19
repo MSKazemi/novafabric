@@ -1749,7 +1749,8 @@ check; stderr does not count). A zero count of live calls is never enough by its
 **A streamed call's content and tool-call argument strings are compared, piece by
 piece** (experimental, `stream_bytes` check; OpenAI Chat Completions, Responses API and
 Anthropic Messages): a difference makes the verdict `diverged`. A chunk or block that
-replay does not serve as it arrived (Anthropic `thinking`, signature and citation blocks,
+replay does not serve as it arrived (Anthropic citation blocks, `thinking` blocks unless
+the capture ran at `NOVA_CAPTURE_LEVEL=forensic`,
 an extra delta field) makes it `not_compared`. Not checked: the values of other fields
 of a chunk (ids, timestamps, usage counts). Ollama and Bedrock streams are compared as
 bytes, apart from the random padding field of Bedrock events: one replay cannot rebuild is
@@ -12612,13 +12613,14 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 |---|---|---|
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
 | `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
-| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. `aiohttp` model-call response bodies are stored, so mocked replay can serve them (**experimental**). | — |
-| `air_gapped` | Same as `forensic`, except that `aiohttp` response bodies are not stored. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
+| `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. Anthropic SDK capture also stores reply blocks other than `text` and `tool_use`, including `thinking` text and signatures (**experimental**; read when the run starts). `aiohttp` model-call response bodies are stored, so mocked replay can serve them (**experimental**). | — |
+| `air_gapped` | Same as `forensic`, except that Anthropic `thinking` and other reply blocks are not stored (type and count only), nor are `aiohttp` response bodies. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default
 capture stores the full request messages and response text in `model-calls.jsonl` (over `aiohttp`, the request
-messages only: its response bodies need `forensic`). Do not rely on a lower
-capture level to keep prompts out of a capsule.
+messages only: its response bodies need `forensic`). Do not rely on a lower capture level to keep prompts out of
+a capsule. Anthropic `thinking` and other non-text, non-tool reply blocks are stored only at `forensic`; a block
+your code sends back in a later request is recorded with that request at every level.
 
 The dashboard API says the same: `GET /api/policy/capture-level` returns the designed per-tier field
 allowlist under `tiers` together with `allowlist_enforced: false` and an `enforcement` map —
