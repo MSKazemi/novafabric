@@ -77,12 +77,14 @@ def test_a_mutated_output_fails_the_outcome_check(corpus: Corpus, sid: str) -> N
     assert score.verdict == "diverged"
 
 
-def test_s23_the_stream_delivered_what_the_doc_promises_and_the_capture_saw_three_events(
+def test_s23_the_stream_delivered_three_events_and_replay_served_the_same(
     corpus: Corpus,
 ) -> None:
-    """The delivered sequence is registered here; its replay is the documented limitation."""
+    """The delivered sequence is registered here, and replay serves it."""
     base = corpus.captured("S23").base
-    shape = (base / "shape-log.capture").read_text().splitlines()
-    assert [json.loads(line) for line in shape] == [
-        ["response.created", "response.output_text.delta", "error"]
-    ]
+    corpus.score("S23")
+    for phase in ("capture", "replay"):
+        shape = (base / f"shape-log.{phase}").read_text().splitlines()
+        assert [json.loads(line) for line in shape] == [
+            ["response.created", "response.output_text.delta", "error"]
+        ], phase
