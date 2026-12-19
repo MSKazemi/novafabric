@@ -724,8 +724,8 @@ ROWS: tuple[SurfaceRow, ...] = (
             "served (no network)]` when replay is sure to answer it without the "
             "network); `--permissive` runs the replay, where a call replay does not "
             "intercept goes **live**, and reports `model_calls_not_servable` per "
-            "`gen_ai.system` (ADR-0319); gRPC is not recorded at all, and a `urllib.request` call is only "
-            "counted (`model_call_not_recorded`)"
+            "`gen_ai.system` (ADR-0319); gRPC is not recorded at all, and a "
+            "`urllib.request` call is only counted (`model_call_not_recorded`)"
         ),
         streaming="—",
         asynchronous="—",
