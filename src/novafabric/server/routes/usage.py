@@ -37,7 +37,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from novafabric.server import usage
-from novafabric.server.auth import AuthContext, verify_token
+from novafabric.server.auth import AuthContext, registry_check, verify_token
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import get_capsule_dir, get_config, get_db_path
 from novafabric.server.errors import BadRequestError, error_response
@@ -118,10 +118,14 @@ def _member_workspace_slugs(subject: str, db_path: Path | None) -> set[str]:
 
     Workspace-scoped memberships map directly; org-scoped memberships expand
     to every workspace of that org. Read strictly read-only (a GET never
-    creates or modifies the registry). Store errors yield the empty set (fail
-    closed — the caller then filters everything out).
+    creates or modifies the registry). A missing registry or table means no
+    memberships.
+
+    Raises:
+        RegistryUnavailableError: the lookup failed. An empty set would read as
+            "no usage", so the request is refused instead (503).
     """
-    try:
+    with registry_check("Usage membership lookup"):
         ws_rows, memberships = _membership_rows_read_only(subject, db_path)
         by_id = {w["id"]: w for w in ws_rows}
         slugs: set[str] = set()
@@ -132,9 +136,7 @@ def _member_workspace_slugs(subject: str, db_path: Path | None) -> set[str]:
                     slugs.add(w["slug"])
             else:  # org scope — every workspace of the org
                 slugs.update(w["slug"] for w in ws_rows if w["org_id"] == m["scope_id"])
-        return slugs
-    except Exception:  # noqa: BLE001 — visibility filter must fail closed
-        return set()
+    return slugs
 
 
 def _export_filename(start: str, end: str, fmt: ExportFormat) -> str:
