@@ -24,7 +24,9 @@ _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
 _CENTRAL_SIZE: Final = 46
 _END: Final = struct.Struct("<4sHHHHIIH")
 _END64: Final = struct.Struct("<4sQHHIIQQQQ")
-_LOCATOR_SIZE: Final = 20
+_LOCATOR: Final = struct.Struct("<4sIQI")
+# what each field of the end record states when the ZIP64 record holds the value
+_DEFERRED: Final = (0xFFFF, 0xFFFF, 0xFFFF, 0xFFFF, 0xFFFFFFFF, 0xFFFFFFFF)
 _CHUNK: Final = 64 * 1024
 
 
@@ -125,15 +127,21 @@ def _check_directory(
     if end < 0 or tail[:4] != b"PK\x05\x06" or tail[-2:] != b"\0\0":
         found.append(COMMENT if _has_comment(handle, total) else OUTSIDE)
         return
-    _, disk, start_disk, here, count, size, offset, _ = _END.unpack(tail)
-    if count == 0xFFFF or size == 0xFFFFFFFF or offset == 0xFFFFFFFF:  # ZIP64
-        end -= _LOCATOR_SIZE + _END64.size
+    stated = _END.unpack(tail)[1:-1]
+    values = stated
+    handle.seek(max(end - _LOCATOR.size, 0))
+    locator = handle.read(_LOCATOR.size)
+    if end >= _LOCATOR.size and locator[:4] == b"PK\x06\x07":  # ZIP64
+        end -= _LOCATOR.size + _END64.size
         handle.seek(max(end, 0))
         record = handle.read(_END64.size)
-        if end < 0 or record[:4] != b"PK\x06\x06":
+        if end < 0 or record[:4] != b"PK\x06\x06" or _LOCATOR.unpack(locator)[2] != end:
             found.append(OUTSIDE)
             return
-        _, _, _, _, disk, start_disk, here, count, size, offset = _END64.unpack(record)
+        values = _END64.unpack(record)[4:]
+        if any(s not in (d, v) for s, d, v in zip(stated, _DEFERRED, values, strict=True)):
+            found.append(DISAGREE)
+    disk, start_disk, here, count, size, offset = values
     if disk or start_disk or here != len(infos) or count != len(infos):
         found.append(DISAGREE)
     if offset != directory or directory + size != end:
