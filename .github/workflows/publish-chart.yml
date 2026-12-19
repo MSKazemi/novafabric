@@ -64,6 +64,11 @@ jobs:
       contents: read
       # Required to push the OCI chart to GHCR with the built-in GITHUB_TOKEN.
       packages: write
+      # Keyless cosign signing + SLSA provenance attestation use the OIDC token, as in
+      # release-image.yml. Held by this job only; the Kind gate above gets neither.
+      id-token: write
+      # actions/attest-build-provenance writes an attestation for the chart.
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -162,3 +167,61 @@ jobs:
         run: |
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
           helm push "${{ steps.package.outputs.path }}" "oci://ghcr.io/$owner/charts"
+
+      - name: Resolve the published chart digest (and that it is the package just built)
+        # Runs whether the chart was pushed above or was already published with the same
+        # files, so a re-run after a failed signing step can finish the job. The digest is
+        # read from what the registry serves now, and the files behind it must equal the
+        # package built here: the signature never covers anything but this chart.
+        id: published
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          OWNER: ${{ github.repository_owner }}
+          CHART_PATH: ${{ steps.package.outputs.path }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          ref="ghcr.io/${OWNER,,}/charts/novafabric"
+          work="$RUNNER_TEMP/published-chart"
+          rm -rf "$work" && mkdir -p "$work/tgz" "$work/pulled" "$work/built"
+          if ! helm pull "oci://$ref" --version "$version" -d "$work/tgz" > "$work/pull.log" 2>&1; then
+            cat "$work/pull.log"
+            echo "::error::cannot pull $ref:$version to sign it"
+            exit 1
+          fi
+          tar -xzf "$work/tgz/novafabric-$version.tgz" -C "$work/pulled"
+          tar -xzf "$CHART_PATH" -C "$work/built"
+          diff -r "$work/pulled" "$work/built"
+          digest=$(python3 scripts/release_chart_check.py digest "$work/pull.log")
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - name: Install cosign
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # The version release-image.yml signs the image with; a test keeps the two equal.
+          cosign-release: 'v3.0.6'
+
+      - name: Sign the chart (keyless, Sigstore/Fulcio + Rekor)
+        # Signs the immutable digest, not the mutable tag, with this workflow's OIDC
+        # identity (publish-chart.yml at the tag). cosign reads the Docker credential
+        # file, which `helm registry login` does not write, so it logs in itself.
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          COSIGN_YES: "true"
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ steps.published.outputs.ref }}
+          DIGEST: ${{ steps.published.outputs.digest }}
+        run: |
+          set -euo pipefail
+          echo "$REGISTRY_TOKEN" | cosign login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cosign sign "$REF@$DIGEST"
+
+      - name: Attest build provenance of the chart (SLSA, GitHub-native)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.published.outputs.ref }}
+          subject-digest: ${{ steps.published.outputs.digest }}
+          push-to-registry: true
