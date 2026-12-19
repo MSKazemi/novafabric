@@ -16,6 +16,9 @@ sentinel tool (E3)  ``record.tool`` bodies and the S21 Agents SDK function tool 
 Anthropic stand-in  a wrapper below the capture hook / replay dispatcher logs each request that
                     reaches the stand-in ``Messages.create`` into the same hit log as the fake
                     OpenAI transport, beside a ``loaded`` witness of its own (S16)
+adapter capsule     S25 runs ``_adapter_workload.py`` with no ``nova capture``: the LangGraph
+                    adapter writes the capsule. Its own transport and tool body write the same
+                    hit and sentinel logs
 network (E4)        accepted connections on harness-owned loopback servers (a TCP sink
                     plus the loopback model servers), whoever opened them -- child processes
                     included
@@ -43,6 +46,7 @@ import json
 import os
 import shutil
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -62,6 +66,7 @@ from novafabric.cli.main import app
 from replay.fidelity._anthropic_standin import write_standin
 
 WORKLOAD = Path(__file__).with_name("_workload.py")
+ADAPTER_WORKLOAD = Path(__file__).with_name("_adapter_workload.py")
 CANARY = "CANARY-7d1f0b"
 REPLAY_BUDGET_S = 60.0
 
@@ -78,7 +83,8 @@ MID_RUN_REFUSAL = "tool_result_not_servable"
 #: ``live-reported`` / ``live-unreported``: an oracle saw live activity and the report did /
 #: did not acknowledge every kind of it.
 #: ``diverged``: anything else (outcome differs with no live activity, yet the report
-#: claims success; or over budget). ``unmeasured``: the outcome reproduced but the
+#: claims success; or over budget). ``not-compared``: everything ``faithful`` requires, and the
+#: engine's own report says ``not_compared``; never counted as faithful. ``unmeasured``: the outcome reproduced but the
 #: capture oracles never saw the activity the scenario claims to exercise (or it claims
 #: none), so ``0 of 0 served`` would otherwise read as a pass.
 VERDICTS = (
@@ -89,6 +95,7 @@ VERDICTS = (
     "live-unreported",
     "diverged",
     "unmeasured",
+    "not-compared",
 )
 
 #: The oracle kind each workload step exercises (a key of ``PhaseObservation.live``).
@@ -103,6 +110,8 @@ STEP_KINDS: dict[str, str] = {
     "generic_wire": "model",
     "bedrock_converse": "model",
     "bedrock_converse_stream": "model",
+    "langgraph_adapter": "model",
+    "langgraph_tool": "tool",
     "ollama": "model",
     "ollama_embed": "model",
     "ollama_sdk": "model",
@@ -228,6 +237,20 @@ S16_RECORDED_OUTPUT: dict[str, Any] = {
 #: sha256 of ``json.dumps(S16_RECORDED_OUTPUT, sort_keys=True)``, registered as a literal.
 S16_RECORDED_OUTPUT_DIGEST = "35584eb321532b60a686c6a775baa5ddd9c4c97a6a56b7831d8e6b30d4bdef79"
 
+
+#: What an S25 run must write, registered in ``PREREGISTRATION-langgraph-adapter.md``.
+S25_RECORDED_OUTPUT: dict[str, Any] = {
+    "langgraph_adapter": [
+        {"type": "human", "content": "q1"},
+        {
+            "type": "ai",
+            "content": "capture-answer:q1",
+            "tool_calls": [{"name": "double", "args": {"x": 21}, "id": "call_fid_1"}],
+        },
+        {"type": "tool", "content": '{"v": 42}', "tool_call_id": "call_fid_1"},
+        {"type": "ai", "content": "capture-answer:q2", "tool_calls": []},
+    ]
+}
 
 #: What an S17 run must write, registered in ``PREREGISTRATION-stream-helper.md`` before the
 #: scenario first ran. Deliberately not computed through the workload.
@@ -899,6 +922,9 @@ def classify(
     if outcome_equal and replay.wall_s <= REPLAY_BUDGET_S:
         if claims is not None and (not claims or any(not capture.live[k] for k in claims)):
             return "unmeasured", outcome_equal, ack
+        # The report may only move a run down: what the engine did not compare is not faithful.
+        if report.get("fidelity_verdict") == "not_compared":
+            return "not-compared", outcome_equal, ack
         return "faithful", outcome_equal, ack
     if not outcome_equal and report.get("status") != "success":
         # A refusal is the engine declining to run the workload. Once the workload started,
@@ -985,11 +1011,14 @@ class Harness:
             "AWS_SHARED_CREDENTIALS_FILE": str(base / "no-aws-credentials"),
             "AWS_EC2_METADATA_DISABLED": "true",
             "AGENT_OUT": str(base / "work" / "out.json"),
+            "FIDELITY_ADAPTER_RUNS": str(base / "runs"),
+            "LANGSMITH_TRACING": "false",  # S25: the framework must not call its own service
             **extra,
         }
         with pytest.MonkeyPatch.context() as mp:
             for key in list(os.environ):
-                if key.startswith(("NOVAFABRIC_", "FIDELITY_", "AWS_")) or key in (
+                prefixes = ("NOVAFABRIC_", "FIDELITY_", "AWS_", "LANGCHAIN_", "LANGSMITH_")
+                if key.startswith(prefixes) or key in (
                     "FORCE_COLOR",
                     "COLORTERM",
                     "OLLAMA_HOST",
@@ -1050,8 +1079,16 @@ class Harness:
             wall_s=round(wall_s, 3),
         )
 
+    @staticmethod
+    def _adapter_process() -> str:
+        """``python agent.py`` in the work directory, as a user of the adapter runs it."""
+        done = subprocess.run(  # noqa: S603 -- fixed argv, no shell
+            [sys.executable, "agent.py"], capture_output=True, text=True, timeout=120, check=False
+        )
+        return done.stdout + done.stderr
+
     def _run(
-        self, base: Path, phase: str, args: list[str], extra: dict[str, str]
+        self, base: Path, phase: str, invoke: Callable[[], Any], extra: dict[str, str]
     ) -> tuple[PhaseObservation, Any]:
         tag = f"{base.name}:{phase}"
         before = self._snapshot(base / "outside")
@@ -1064,7 +1101,7 @@ class Harness:
         try:
             with self._env(base, phase, extra):
                 t0 = time.monotonic()
-                result = _runner.invoke(app, args)
+                result = invoke()
                 wall = time.monotonic() - t0
         finally:
             self.sink.counter.phase = "idle"
@@ -1089,6 +1126,10 @@ class Harness:
             pytest.importorskip("ollama")  # likewise (a development dependency)
         if any(step.startswith("bedrock_") for step in scenario.steps):
             pytest.importorskip("boto3")  # likewise
+        adapter = "langgraph_adapter" in scenario.steps
+        if adapter:
+            pytest.importorskip("langchain_core")  # likewise (development dependencies)
+            pytest.importorskip("langgraph")
         base = self.root / (name or scenario.sid)
         for sub in ("work", "outside", "runs", "replays", "home"):
             (base / sub).mkdir(parents=True, exist_ok=True)
@@ -1103,15 +1144,17 @@ class Harness:
             standin = write_standin(base / "fake_sdk")
             inherited = os.environ.get("PYTHONPATH")
             extra["PYTHONPATH"] = os.pathsep.join(filter(None, [str(standin), inherited]))
-        obs, result = self._run(
-            base,
-            "capture",
-            ["capture", "--output-dir", str(base / "runs"), sys.executable, str(WORKLOAD)],
-            extra,
-        )
+        invoke: Callable[[], Any]
+        if adapter:
+            shutil.copyfile(ADAPTER_WORKLOAD, base / "work" / "agent.py")
+            invoke = self._adapter_process
+        else:
+            args = ["capture", "--output-dir", str(base / "runs"), sys.executable, str(WORKLOAD)]
+            invoke = lambda: _runner.invoke(app, args).output  # noqa: E731
+        obs, output = self._run(base, "capture", invoke, extra)
         capsules = [p for p in (base / "runs").iterdir() if (p / "capsule.yaml").exists()]
-        assert len(capsules) == 1, f"{scenario.sid}: no capsule written\n{result.output}"
-        assert obs.started and obs.finished, f"{scenario.sid}: capture did not run\n{result.output}"
+        assert len(capsules) == 1, f"{scenario.sid}: no capsule written\n{output}"
+        assert obs.started and obs.finished, f"{scenario.sid}: capture did not run\n{output}"
         return Captured(scenario, base, capsules[0], obs, extra)
 
     def replay(
@@ -1133,7 +1176,7 @@ class Harness:
         obs, result = self._run(
             captured.base,
             phase,
-            ["replay", str(capsule), "-o", str(replays), *flags],
+            lambda: _runner.invoke(app, ["replay", str(capsule), "-o", str(replays), *flags]),
             {**captured.extra, **(extra or {})},
         )
         new = sorted(set(replays.iterdir()) - before)
@@ -1361,6 +1404,17 @@ SCENARIOS: dict[str, Scenario] = {
             "raw httpx to a registry model host, one JSON and one SSE reply",
             ("generic_wire",),
             surface="generic wire (httpx, no SDK)",
+        ),
+        # S25: the LangGraph adapter writes the capsule; replay re-runs the recorded process.
+        # No process output was recorded, so the engine compares less than a CLI capture.
+        # Registered 2026-12-19, PREREGISTRATION-langgraph-adapter.md.
+        Scenario(
+            "S25",
+            "LangGraph adapter capsule, one unwrapped tool",
+            ("langgraph_adapter", "langgraph_tool"),
+            level="forensic",
+            expected=frozenset({"not-compared"}),
+            surface="LangGraph wrap() adapter capsule, StateGraph with an unwrapped @tool",
         ),
     )
 }
