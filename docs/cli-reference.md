@@ -7879,8 +7879,9 @@ a directory, no permission) is named on stderr and exits `1`, whatever the verdi
 example a sealed file was edited after sealing), the run is a FAIL whatever the metrics say:
 the command names the reason, exits `1`, and the `--output` file has `passed: false` with the
 same message in `notes`. An unsealed capsule is evaluated as before. The check is the one
-`nova verify` applies from the capsule alone, so it does not establish who signed, and it does
-not fail a capsule for files the seal does not name (`nova verify --strict` does).
+`nova verify` applies with your `novaseal.yaml` profile, so a pinned signer CA applies; without
+one it does not establish who signed. It does not fail a capsule for files the seal does not
+name (`nova verify --strict` does).
 `POST /api/eval/run` applies the same rule and lists the reason in `findings`.
 
 ### nova eval cost \<document\>

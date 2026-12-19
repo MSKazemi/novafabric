@@ -11,8 +11,8 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from novafabric.compliance.export._seal_guard import broken_seal
 from novafabric.evals.result import EvalResult
-from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 
 
 class SealFinding(BaseModel):
@@ -23,14 +23,18 @@ class SealFinding(BaseModel):
 
 
 def broken_seal_finding(capsule_dir: Path) -> SealFinding | None:
-    """The finding for a seal that does not verify, else ``None``. Never raises."""
-    verdict = capsule_seal_verdict(capsule_dir)
-    if verdict.coverage != "invalid":
+    """The finding for a seal that does not verify, else ``None``.
+
+    Verified against the ``novaseal.yaml`` profile, so a pinned signer CA applies.
+    """
+    seal = broken_seal(capsule_dir)
+    if not seal.broken:
         return None
+    reason = seal.reason or "seal_failed"
     return SealFinding(
-        reason=verdict.reason,
+        reason=reason,
         message=(
-            f"The capsule's seal does not verify (reason: {verdict.reason}), so this run "
+            f"The capsule's seal does not verify (reason: {reason}), so this run "
             "is not a pass. Run `nova verify` on the capsule to see the failed checks."
         ),
     )
