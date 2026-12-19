@@ -11794,15 +11794,24 @@ def create_app(
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
         await _hold_to_run_limits(cap, request)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        seal = await asyncio.to_thread(broken_seal, cap)
         try:
             from novafabric.diagnose import attribute_failure
 
-            attribution = attribute_failure(cap)
-            return {"ok": True, "run_id": run_id, "attribution": _dump(attribution)}
+            attribution = _dump(attribute_failure(cap))
+            if seal.broken:
+                attribution["note"] = (
+                    "The capsule's seal does not verify, so what this diagnosis read "
+                    f"cannot be trusted. {attribution.get('note') or ''}"
+                )
+            return {"ok": True, "run_id": run_id, "attribution": attribution, **seal.fields()}
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "run_id": run_id,
                 "error": client_error_text(exc, where="failure attribution"),
+                **seal.fields(),
             }
 
     # ---------- Evidence assertions (nova evidence, ADR-0087) ----------
@@ -11816,15 +11825,19 @@ def create_app(
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
         await _hold_to_run_limits(cap, request)
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        seal = await asyncio.to_thread(broken_seal, cap)
         try:
             from novafabric.evidence.completeness import compute_completeness
 
             assertion = await asyncio.to_thread(compute_completeness, cap, run_id)
-            return {"ok": True, "run_id": run_id, "assertion": _dump(assertion)}
+            return {"ok": True, "run_id": run_id, "assertion": _dump(assertion), **seal.fields()}
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "run_id": run_id,
                 "error": client_error_text(exc, where="evidence completeness"),
+                **seal.fields(),
             }
 
     @app.post("/api/evidence/{run_id}/bind", dependencies=[Depends(verify_token)])
