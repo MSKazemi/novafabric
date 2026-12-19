@@ -32,7 +32,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -60,6 +60,7 @@ from novafabric.eval.scores import (
     iter_scores,
     read_scores,
 )
+from novafabric.evidence.signing import LocalSigner, generate_keypair
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX O_APPEND semantics")
 
@@ -174,6 +175,12 @@ def test_append_comment_leaves_whole_lines(
     assert [c.comment_id for c in read_comments(path)] == [first.comment_id]
 
 
+def _signer(directory: Path) -> Any:
+    """A real key: the attestation record is signed before it is appended."""
+    private, _public = generate_keypair(directory / "anchor-keys")
+    return LocalSigner(private)
+
+
 def test_attestation_digest_append_leaves_whole_lines(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -183,10 +190,11 @@ def test_attestation_digest_append_leaves_whole_lines(
     stream.write_bytes(b'{"kind":"reperformance-attestation","n":1}\n')
     attestation = tmp_path / "attestation.json"
     attestation.write_text("{}")
+    signer = _signer(tmp_path)
     state = _disk_fills_on(monkeypatch, b"reperformance-attestation")
-    # The append fails before the ledger is reached, so no signer is used.
+    # The append fails before the ledger is reached.
     with pytest.raises(OSError):
-        _anchor_attestation(tmp_path, attestation, cast(Any, None))
+        _anchor_attestation(tmp_path, attestation, signer)
     assert state["cut"] == 1 and state["failed"] == 1
     assert stream.read_bytes() == b'{"kind":"reperformance-attestation","n":1}\n'
 
@@ -412,7 +420,7 @@ def test_attestation_append_after_an_interrupted_record_is_refused(tmp_path: Pat
     attestation = tmp_path / "attestation.json"
     attestation.write_text("{}")
     with pytest.raises(StreamEndsInPartialRecordError, match="attestations.jsonl"):
-        _anchor_attestation(tmp_path, attestation, cast(Any, None))
+        _anchor_attestation(tmp_path, attestation, _signer(tmp_path))
     assert stream.read_bytes() == _TORN
 
 
