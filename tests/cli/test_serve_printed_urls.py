@@ -19,6 +19,7 @@ from rich.console import Console
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
+from novafabric.serve import token_store
 from novafabric.serve.browser_session import BrowserSessions
 
 runner = CliRunner()
@@ -241,6 +242,60 @@ def test_new_link_in_a_home_no_server_has_used_fails(
     assert result.exit_code == 1, result.output
     assert "NOVAFABRIC_HOME" in result.output
     assert "ticket=" not in result.output
+
+
+@pytest.mark.parametrize("scope", ["read", "operate"])
+def test_new_link_with_a_scope_prints_a_link_of_that_scope(
+    tmp_path: Path, running: int, scope: str
+) -> None:
+    result = runner.invoke(
+        app, ["serve", "--new-link", "--scope", scope, "--port", str(running)]
+    )
+    assert result.exit_code == 0, result.output
+    (ticket,) = re.findall(r"\?ticket=([\w-]+)", result.output)
+    assert f"{scope} scope" in result.output
+    assert "tok-abc" not in result.output
+    (record,) = token_store.load()
+    assert record["scope"] == scope
+    assert record["fingerprint"] in result.output
+    server = BrowserSessions("tok-abc", link_dir=tmp_path / "home" / "serve-links")
+    token = server.redeem_link_ticket(ticket)
+    assert token != "tok-abc" and token not in result.output
+    assert token_store.find_active(token) is not None
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--new-link", "--scope", "admin"],
+        ["--new-link", "--scope", "audit"],
+        ["--experimental", "--scope", "read"],
+        ["--new-link", "--end-sessions"],
+    ],
+)
+def test_options_that_do_not_go_together_are_refused(running: int, args: list[str]) -> None:
+    result = runner.invoke(app, ["serve", *args, "--port", str(running)])
+    assert result.exit_code == 2, result.output
+    assert "ticket=" not in result.output
+    assert token_store.load() == []
+
+
+def test_end_sessions_ends_them_without_a_restart(tmp_path: Path, running: int) -> None:
+    server = BrowserSessions("tok-abc", link_dir=tmp_path / "home" / "serve-links")
+    session_id, page_key = server.open("tok-abc")
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+    assert result.exit_code == 0, result.output
+    assert "tok-abc" not in result.output
+    assert server.token_for(session_id, page_key) is None
+
+
+def test_end_sessions_in_a_home_no_server_has_used_fails(
+    tmp_path: Path, running: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "other"))
+    result = runner.invoke(app, ["serve", "--end-sessions"])
+    assert result.exit_code == 1, result.output
+    assert "NOVAFABRIC_HOME" in result.output
 
 
 @pytest.mark.parametrize("width", [60, 80, 200])

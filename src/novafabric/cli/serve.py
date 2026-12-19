@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import webbrowser
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -43,6 +44,13 @@ every dashboard view surfaces the equivalent `nova` command.
 #: Hosts ``nova serve`` binds without ``--insecure``. Anything else exposes the
 #: shared admin-scope token beyond this machine (ADR-0230), so it is refused.
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+class LinkScope(str, Enum):
+    """What ``--new-link --scope`` can limit a link to (``link_files.LINK_SCOPES``)."""
+
+    read = "read"
+    operate = "operate"
 
 
 def _url_host(host: str) -> str:
@@ -239,6 +247,23 @@ def serve_cmd(
             "link. Use the server's NOVAFABRIC_HOME.",
         ),
     ] = False,
+    scope: Annotated[
+        LinkScope | None,
+        typer.Option(
+            "--scope",
+            help="With --new-link: the link's session holds only this scope, through a "
+            "token issued for it (revoke that token to end it). Without --scope a "
+            "link holds admin.",
+        ),
+    ] = None,
+    end_sessions: Annotated[
+        bool,
+        typer.Option(
+            "--end-sessions",
+            help="End every dashboard session and unused link of the server that uses "
+            "this NOVAFABRIC_HOME, without restarting it, then exit. Tokens stay valid.",
+        ),
+    ] = False,
 ) -> None:
     """Start the local dashboard.
 
@@ -288,13 +313,31 @@ def serve_cmd(
 
       # Get another link for the running server (a link works once)
       nova serve --new-link
+
+      # A link for someone who may only look
+      nova serve --new-link --scope read
+
+      # Sign every browser out, without restarting
+      nova serve --end-sessions
     """
+    if scope is not None and not new_link:
+        console.print("[red]error:[/red] --scope applies to --new-link only.", soft_wrap=True)
+        raise typer.Exit(code=2)
+    if end_sessions:
+        if new_link:
+            console.print(
+                "[red]error:[/red] give --end-sessions or --new-link, not both.", soft_wrap=True
+            )
+            raise typer.Exit(code=2)
+        _end_sessions()
+        return
     if new_link:
         _print_new_link(
             host,
             port,
             https=bool(tls_cert or os.environ.get("NOVA_TLS_CERT_PATH")),
             topology=topology or tv5,
+            scope=scope.value if scope else None,
         )
         return
 
@@ -568,15 +611,10 @@ def serve_cmd(
         console.print("\n[dim]nova serve stopped.[/dim]")
 
 
-def _print_new_link(host: str, port: int, *, https: bool, topology: bool) -> None:
-    """Print a new link for the server on *host*:*port*, sending it nothing.
+def _used_link_dir() -> Path:
+    """The link directory of this ``NOVAFABRIC_HOME``; exit 1 if no server has used it."""
+    from novafabric.serve.link_files import link_dir
 
-    Printed also when stdout is not a terminal: the link was asked for, works
-    once and expires, and `docker exec` without a terminal must get it.
-    """
-    from novafabric.serve.link_files import LINK_TICKET_TTL_S, create_link, link_dir
-
-    base_url = f"{'https' if https else 'http'}://{_url_host(host)}:{port}"
     directory = link_dir()
     if not (directory.parent / ".serve-token").is_file():
         console.print(
@@ -585,6 +623,57 @@ def _print_new_link(host: str, port: int, *, https: bool, topology: bool) -> Non
             soft_wrap=True,
         )
         raise typer.Exit(code=1)
+    return directory
+
+
+def _end_sessions() -> None:
+    """Tell the server of this ``NOVAFABRIC_HOME`` to drop every session and link."""
+    from novafabric.serve.link_files import end_all_sessions
+
+    directory = _used_link_dir()
+    try:
+        end_all_sessions(directory)
+    except OSError as exc:
+        console.print(f"[red]error:[/red] could not end the sessions: {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from None
+    console.print(
+        f"Ended every dashboard session and unused link of {safe(directory.parent)}. "
+        "Tokens stay valid; revoke one to end its access.",
+        soft_wrap=True,
+    )
+
+
+def _issued_link(directory: Path, scope: str) -> tuple[str, str]:
+    """A scoped ticket, and the fingerprint of the token issued for it (audited)."""
+    from novafabric.serve import audit, token_store
+    from novafabric.serve.auth import token_fingerprint
+    from novafabric.serve.link_files import SCOPED_LINK_LABEL, create_scoped_link, scoped_token
+
+    server_token = (directory.parent / ".serve-token").read_text(encoding="utf-8").strip()
+    ticket = create_scoped_link(directory, server_token, scope)
+    fingerprint = token_store.fingerprint(scoped_token(server_token, ticket))
+    audit.append(
+        action="issue_token",
+        args={"label": SCOPED_LINK_LABEL, "scope": scope},
+        cli_equivalent=f"nova serve --new-link --scope {scope}",
+        actor_token_fp=token_fingerprint(server_token),
+        extra={"fingerprint": fingerprint},
+    )
+    return ticket, fingerprint
+
+
+def _print_new_link(
+    host: str, port: int, *, https: bool, topology: bool, scope: str | None = None
+) -> None:
+    """Print a new link for the server on *host*:*port*, sending it nothing.
+
+    Printed also when stdout is not a terminal: the link was asked for, works
+    once and expires, and `docker exec` without a terminal must get it.
+    """
+    from novafabric.serve.link_files import LINK_TICKET_TTL_S, create_link
+
+    base_url = f"{'https' if https else 'http'}://{_url_host(host)}:{port}"
+    directory = _used_link_dir()
     try:
         with socket.create_connection(("127.0.0.1" if host == "0.0.0.0" else host, port), 2):
             pass
@@ -598,7 +687,12 @@ def _print_new_link(host: str, port: int, *, https: bool, topology: bool) -> Non
     pages = [("Dashboard", "/dashboard")] + ([("Topology", "/topology/")] if topology else [])
     try:
         for label, page in pages:
-            typer.echo(f"{label}: {base_url}{page}?ticket={create_link(directory)}")
+            if scope is None:
+                typer.echo(f"{label}: {base_url}{page}?ticket={create_link(directory)}")
+                continue
+            ticket, fingerprint = _issued_link(directory, scope)
+            typer.echo(f"{label}: {base_url}{page}?ticket={ticket}")
+            typer.echo(f"  {scope} scope, token fingerprint {fingerprint} (revoke it to end this)")
     except OSError as exc:
         console.print(f"[red]error:[/red] cannot write a link: {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from None

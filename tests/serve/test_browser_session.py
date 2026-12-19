@@ -25,6 +25,7 @@ from novafabric.serve import link_files, token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.browser_session import (  # noqa: E402
     LINK_TICKET_TTL_S,
+    SESSION_IDLE_TTL_S,
     SESSION_TTL_S,
     BrowserSessions,
 )
@@ -445,3 +446,165 @@ def test_the_public_sign_in_body_is_bounded(built: Built) -> None:
     )
 
     assert res.status_code == 413
+
+
+# ---------- scoped links ----------
+
+#: One route of each tier, as `(method, path)`; none of them needs to succeed.
+OPERATE_ROUTE = ("POST", "/api/assets")
+ADMIN_ROUTES = [
+    ("POST", "/api/admin/tokens"),
+    ("GET", "/api/admin/tokens"),
+    ("DELETE", "/api/runs/some-run"),
+]
+AUDIT_ROUTE = ("GET", "/api/audit")
+
+
+def _scoped(built: Built, tmp_path: Path, scope: str) -> tuple[TestClient, dict[str, str], str]:
+    """Signed in through `nova serve --new-link --scope`: client, headers, ticket."""
+    ticket = link_files.create_scoped_link(tmp_path / "links", TOKEN, scope)
+    client = built.client()
+    res = client.post("/api/session", json={"ticket": ticket}, headers=OPENING)
+    assert res.status_code == 200, res.text
+    return client, page_headers(res), ticket
+
+
+def _status(client: TestClient, route: tuple[str, str], headers: dict[str, str]) -> int:
+    method, path = route
+    body = {"json": {}} if method == "POST" else {}
+    return int(client.request(method, path, headers=headers, **body).status_code)
+
+
+def test_a_read_link_reads_and_nothing_else(built: Built, tmp_path: Path) -> None:
+    client, page, _ = _scoped(built, tmp_path, "read")
+    assert client.get("/api/stats", headers=page).status_code == 200
+    for route in [OPERATE_ROUTE, AUDIT_ROUTE, *ADMIN_ROUTES]:
+        assert _status(client, route, page) == 403, route
+
+
+def test_an_operate_link_is_refused_admin_and_audit(built: Built, tmp_path: Path) -> None:
+    client, page, _ = _scoped(built, tmp_path, "operate")
+    assert client.get("/api/stats", headers=page).status_code == 200
+    assert _status(client, OPERATE_ROUTE, page) not in (401, 403)
+    for route in [AUDIT_ROUTE, *ADMIN_ROUTES]:
+        assert _status(client, route, page) == 403, route
+
+
+def test_a_default_link_still_holds_admin(built: Built, tmp_path: Path) -> None:
+    ticket = link_files.create_link(tmp_path / "links")
+    client = built.client()
+    res = client.post("/api/session", json={"ticket": ticket}, headers=OPENING)
+    assert res.status_code == 200, res.text
+    assert _issue(client, page_headers(res)) == 200
+
+
+@pytest.mark.parametrize("scope", ["admin", "audit", "public", "Read", ""])
+def test_a_link_is_scoped_to_read_or_operate_only(tmp_path: Path, scope: str) -> None:
+    with pytest.raises(ValueError, match="read, operate"):
+        link_files.create_scoped_link(tmp_path / "links", TOKEN, scope)
+    assert token_store.load() == []
+
+
+def test_a_scoped_link_is_bound_to_an_issued_token(built: Built, tmp_path: Path) -> None:
+    client, page, ticket = _scoped(built, tmp_path, "read")
+    (record,) = token_store.load()
+    assert record["scope"] == "read"
+    assert record["label"] == link_files.SCOPED_LINK_LABEL
+    assert token_store.revoke(record["fingerprint"])
+    assert client.get("/api/stats", headers=page).status_code == 401
+    again = client.post("/api/session", json={"ticket": ticket}, headers=OPENING)
+    assert again.status_code == 401
+
+
+def test_a_scoped_link_revoked_before_use_opens_nothing(built: Built, tmp_path: Path) -> None:
+    """In particular not a session with the server's own token."""
+    ticket = link_files.create_scoped_link(tmp_path / "links", TOKEN, "read")
+    assert token_store.revoke(token_store.load()[0]["fingerprint"])
+    res = built.client().post("/api/session", json={"ticket": ticket}, headers=OPENING)
+    assert res.status_code == 401, res.text
+    assert "set-cookie" not in res.headers
+
+
+def test_a_scoped_link_leaves_no_secret_and_is_not_a_default_link(tmp_path: Path) -> None:
+    """A server that knows only default links must not take it for one."""
+    ticket = link_files.create_scoped_link(tmp_path / "links", TOKEN, "read")
+    (entry,) = (tmp_path / "links").iterdir()
+    assert entry.read_bytes() == b""
+    assert not link_files.take_link(tmp_path / "links", ticket)
+    assert entry.exists()
+
+
+# ---------- idle timeout ----------
+
+
+def test_an_idle_session_ends(built: Built) -> None:
+    client, page = built.signed_in()
+    built.now += SESSION_IDLE_TTL_S - 1
+    assert client.get("/api/stats", headers=page).status_code == 200
+    built.now += SESSION_IDLE_TTL_S - 1  # use renewed it
+    assert client.get("/api/stats", headers=page).status_code == 200
+    built.now += SESSION_IDLE_TTL_S
+    assert client.get("/api/stats", headers=page).status_code == 401
+
+
+def test_use_does_not_outlast_the_absolute_life(built: Built) -> None:
+    client, page = built.signed_in()
+    end = built.now + SESSION_TTL_S
+    while built.now + SESSION_IDLE_TTL_S / 2 < end:
+        built.now += SESSION_IDLE_TTL_S / 2
+        assert client.get("/api/stats", headers=page).status_code == 200
+    built.now = end
+    assert client.get("/api/stats", headers=page).status_code == 401
+
+
+def test_a_request_without_the_page_key_does_not_renew(built: Built) -> None:
+    client, page = built.signed_in()
+    built.now += SESSION_IDLE_TTL_S - 1
+    wrong = {**page, "x-nova-session": "not-the-key"}
+    assert client.get("/api/stats", headers=wrong).status_code == 401
+    built.now += 1
+    assert client.get("/api/stats", headers=page).status_code == 401
+
+
+# ---------- ending every session ----------
+
+
+def test_ending_all_sessions_needs_no_restart(built: Built, tmp_path: Path) -> None:
+    first, first_page = built.signed_in()
+    second, second_page, _ = _scoped(built, tmp_path, "read")
+    printed = built.sessions.mint_link_ticket()
+    command = link_files.create_link(tmp_path / "links")
+
+    link_files.end_all_sessions(tmp_path / "links")
+
+    assert first.get("/api/stats", headers=first_page).status_code == 401
+    assert second.get("/api/stats", headers=second_page).status_code == 401
+    for unused in (printed, command):
+        res = built.client().post("/api/session", json={"ticket": unused}, headers=OPENING)
+        assert res.status_code == 401, "an unused link must not outlive the sessions"
+    client, page = built.signed_in()  # and a new link works
+    assert client.get("/api/stats", headers=page).status_code == 200
+
+
+def test_every_end_counts(built: Built, tmp_path: Path) -> None:
+    for _ in range(3):
+        client, page = built.signed_in()
+        assert client.get("/api/stats", headers=page).status_code == 200
+        link_files.end_all_sessions(tmp_path / "links")
+        assert client.get("/api/stats", headers=page).status_code == 401
+
+
+def test_an_earlier_end_does_not_touch_a_new_server(tmp_path: Path) -> None:
+    link_files.end_all_sessions(tmp_path / "links")
+    sessions = BrowserSessions(TOKEN, link_dir=tmp_path / "links")
+    session_id, page_key = sessions.open(TOKEN)
+    assert sessions.token_for(session_id, page_key) == TOKEN
+
+
+def test_sessions_are_refused_while_the_end_mark_cannot_be_read(
+    built: Built, tmp_path: Path
+) -> None:
+    client, page = built.signed_in()
+    link_files.end_mark_path(tmp_path / "links").mkdir()  # reading it now fails
+    assert client.get("/api/stats", headers=page).status_code == 401
+    assert built.exchange(built.client()).status_code == 401
