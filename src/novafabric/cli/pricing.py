@@ -17,6 +17,7 @@ from typing import Any, NoReturn, Optional
 import typer
 import yaml
 
+from novafabric.cli._sealed_output import refuse_sealed_output
 from novafabric.cost.pricing_catalog import (
     SCHEMA_VERSION,
     MergedCatalog,
@@ -291,6 +292,7 @@ def pricing_add_cmd(
         target = user_catalog_dir() / "pricing.yaml"
     else:
         target = project_catalog_dir() / "pricing.yaml"
+    refuse_sealed_output(target, flag="--catalog")
 
     if target.exists():
         try:
