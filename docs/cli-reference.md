@@ -6946,7 +6946,7 @@ same id (for example an edited copy of a capsule directory in the scan root) ref
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
 listed twice with identical bytes is imported and counted once.
 
-**experimental** — implemented; API may change.
+`--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute\npath, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a\nrelative path is refused (exit 1). The manifest records the decoded path.\n\n**experimental** — implemented; API may change.
 
 ```bash
 # Local directory (always works, fully offline)

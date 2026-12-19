@@ -728,7 +728,10 @@ def verify_export_manifest(
             problems.append(f"member unreadable: {member.capsule_id} ({type(exc).__name__})")
             continue
         if data is None:
-            problems.append(f"member missing at dest: {member.capsule_id} ({member.content_hash})")
+            problems.append(
+                f"member missing at dest: {member.capsule_id} ({member.content_hash}), "
+                f"looked in {dest.uri}"
+            )
             continue
         actual_hash = "sha256:" + compute_sha256(data)
         if actual_hash != member.content_hash:
@@ -777,6 +780,7 @@ def _resolve_verify_destination(
     if manifest.dest.startswith(("s3://", "azure://", "gcs://")):
         return resolve_destination(manifest.dest, s3_client=s3_client)
     recorded = Path(manifest.dest)
-    if (recorded / "objects").is_dir():
+    # A recorded ``..`` is not followed: the manifest's own directory is read instead.
+    if ".." not in recorded.parts and (recorded / "objects").is_dir():
         return LocalDirDestination(recorded, uri=manifest.dest)
     return LocalDirDestination(manifest_path.parent, uri=str(manifest_path.parent))
