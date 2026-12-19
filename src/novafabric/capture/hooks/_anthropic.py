@@ -49,8 +49,9 @@ from novafabric.capture.hooks._tool_call_refs import (
 )
 from novafabric.capture.hooks._wire_body import unserved_sdk_call
 from novafabric.capture.record_roles import sdk_call_scope, stamp_logical_record
+from novafabric.capture.run_settings import run_settings
 from novafabric.cost.usage_types import usage_from_anthropic
-from novafabric.policies.capture_level import CaptureLevel, CaptureLevelPolicy
+from novafabric.policies.capture_level import CaptureLevel
 
 if TYPE_CHECKING:
     from novafabric.capture.capsule import CapsuleWriter
@@ -135,10 +136,6 @@ class AnthropicHook:
     def __init__(self, writer: "CapsuleWriter", parent_span_id: str) -> None:
         self._writer = writer
         self._parent_span_id = parent_span_id
-        #: Read once, as the run starts: only ``forensic`` stores thinking and other blocks.
-        self._keep_reply_content = (
-            CaptureLevelPolicy.from_env().level is CaptureLevel.FORENSIC
-        )
         #: The sync ``Messages.create`` original (kept for callers).
         self._original: Any = None
         self._patched: list[tuple[Any, str, Any]] = []
@@ -404,7 +401,9 @@ class AnthropicHook:
         if helper:
             record["extensions"][SDK_HELPER_EXT] = helper
         note_dropped_tool_calls(record, dropped)
-        keep_reply_blocks(record, parts, keep_content=self._keep_reply_content)
+        # Only a run that started at ``forensic`` stores thinking and other blocks.
+        level = run_settings(get_current_writer(self._writer)).level
+        keep_reply_blocks(record, parts, keep_content=level is CaptureLevel.FORENSIC)
         attach_stream_info(record, stream_info)
         note_not_streamed(record, kwargs)
         attach_stream_fragments(record, accumulator)

@@ -504,6 +504,12 @@ process that captures; it defaults to `standard`, and an unknown value falls bac
 `nova policy capture-level set` only validates a level and prints the `export` line —
 there is no policy store.
 
+A run reads the level, and `NOVAFABRIC_CAPTURE_WIRE_RESPONSES`, once, when it starts:
+workload code that changes either one afterwards changes nothing in that run. A new
+Python process that the workload starts reads them again as it starts, from the
+environment it is given, and so does a capture the workload opens itself (an adapter or
+SDK run). Code that records outside any run reads them when it records.
+
 | Level | What it changes today | Not implemented |
 |---|---|---|
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
