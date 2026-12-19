@@ -3,7 +3,8 @@
 
 A candidate and the release cut from it share a version, so a release build must say
 which commit it came from. These commands are the release workflows' gate: each exits 1
-when an artifact reports ``unknown``, no commit, or a commit other than ``--sha``.
+when an artifact reports ``unknown``, no commit, or a commit other than ``--sha``,
+which every command requires.
 
 * ``wheel PATH``           the wheel carries ``novafabric/_build_info.py`` with a commit.
 * ``version-output``       ``nova --version`` text (stdin or ``--text``) names a stamped build
@@ -11,8 +12,7 @@ when an artifact reports ``unknown``, no commit, or a commit other than ``--sha`
 * ``stamp-chart CHART``    write the commit into ``Chart.yaml`` before ``helm package``.
 * ``chart PATH.tgz``       the packaged chart carries a commit.
 
-``--sha`` additionally requires that exact commit. Stdlib only, no network, and the
-wheel is read as data: nothing in it is imported or run.
+Stdlib only, no network, and the wheel is read as data: nothing in it is imported or run.
 """
 
 from __future__ import annotations
@@ -118,10 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("wheel", "chart"):
         p = sub.add_parser(name)
         p.add_argument("path", type=Path)
-        p.add_argument("--sha")
+        p.add_argument("--sha", required=True)
     p = sub.add_parser("version-output")
     p.add_argument("--text", help="the output to check; read from stdin when omitted")
-    p.add_argument("--sha")
+    p.add_argument("--sha", required=True)
     p.add_argument("--version")
     p = sub.add_parser("stamp-chart")
     p.add_argument("path", type=Path)

@@ -74,7 +74,9 @@ jobs:
         run: uv build
 
       - name: Check the wheel carries this commit (fails on "unknown")
-        run: python3 -I scripts/check_build_stamp.py wheel dist/novafabric-*.whl --sha "${{ github.sha }}"
+        env:
+          GIT_SHA: ${{ github.sha }}
+        run: python3 -I scripts/check_build_stamp.py wheel dist/novafabric-*.whl --sha "$GIT_SHA"
 
       - name: Check distribution metadata
         # An exact version, like every other tool run here (tests/docs/test_build_inputs_are_pinned.py).
