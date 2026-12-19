@@ -40,9 +40,9 @@ class _FakeSigner:
         return {"fake": True, "payload": data.decode("utf-8", "replace")}
 
     def verify_bundle(
-        self, bundle: dict[str, Any], data: bytes, *, offline: bool = False
+        self, bundle: dict[str, Any], data: bytes, *, cached_only: bool = False
     ) -> SigstoreVerificationResult:
-        assert offline is True  # the server fetches nothing
+        assert cached_only is True  # the server fetches the root separately
         return SigstoreVerificationResult(
             valid=bundle.get("payload") == data.decode("utf-8", "replace"),
             identity="ci@example.com", rekor_log_index=1, error=None,
@@ -53,6 +53,8 @@ class _FakeSigner:
 def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Path]:
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(sigstore_signer, "SigstoreSigner", _FakeSigner)
+    # A trust root is there, so the route has nothing to fetch.
+    monkeypatch.setattr(sigstore_signer, "has_cached_trust_root", lambda: True)
     _FakeSigner.signed = []
     store = tmp_path / "runs"
     store.mkdir()

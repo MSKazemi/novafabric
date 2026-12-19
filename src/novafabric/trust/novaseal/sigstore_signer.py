@@ -21,11 +21,13 @@ Requires: ``pip install novafabric[sigstore]``  (sigstore>=4.2.0, Apache-2.0)
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -72,12 +74,14 @@ class SigstoreVerificationResult:
                          Fulcio certificate, or None if unavailable.
         rekor_log_index: Rekor v2 log index of the inclusion proof, or None.
         error:           Human-readable error message when ``valid=False``.
+        trust_root_cached: True if the cached trust root was used, not a fresh one.
     """
 
     valid: bool
     identity: str | None
     rekor_log_index: int | None
     error: str | None
+    trust_root_cached: bool = False
 
     def __str__(self) -> str:
         parts = [f"valid={self.valid}"]
@@ -95,7 +99,85 @@ class NoAmbientCredentialError(RuntimeError):
 
 
 class TrustRootUnavailableError(RuntimeError):
-    """The Sigstore trust root could not be fetched or loaded, so nothing was judged."""
+    """No Sigstore trust root could be fetched or read, so nothing was judged."""
+
+
+def _tuf_cache() -> tuple[str, Path, Path]:
+    """The trust repository URL and its metadata and targets cache directories.
+
+    Asked of the SDK, so the two cannot disagree. There is no public call for it.
+
+    Raises:
+        TrustRootUnavailableError: the SDK no longer provides it.
+    """
+    try:
+        from sigstore._internal.tuf import DEFAULT_TUF_URL, _get_dirs  # noqa: PLC0415
+
+        metadata_dir, targets_dir = _get_dirs(DEFAULT_TUF_URL)
+    except Exception as exc:
+        raise TrustRootUnavailableError(
+            f"the sigstore package does not say where its cache is: {exc}"
+        ) from exc
+    return DEFAULT_TUF_URL, metadata_dir, targets_dir
+
+
+def has_cached_trust_root() -> bool:
+    """Whether this user holds a trust root that Sigstore once fetched.
+
+    The cached file must be the one the fetched metadata names. Sigstore also ships
+    a copy and puts it into an empty cache, before a fetch too; it may be old.
+
+    Raises:
+        TrustRootUnavailableError: the cache cannot be located.
+    """
+    _, metadata_dir, targets_dir = _tuf_cache()
+    try:
+        listed = json.loads((metadata_dir / "targets.json").read_bytes())
+        named = listed["signed"]["targets"]["trusted_root.json"]["hashes"]["sha256"]
+        held = hashlib.sha256((targets_dir / "trusted_root.json").read_bytes()).hexdigest()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return bool(held == named)
+
+
+def fetch_trust_root() -> None:
+    """Fetch the current trust root from Sigstore into the cache.
+
+    Raises:
+        TrustRootUnavailableError: it could not be fetched.
+    """
+    url = _tuf_cache()[0]
+    log.info("fetching the Sigstore trust root from %s", urlsplit(url).hostname)
+    try:
+        from sigstore.verify import Verifier  # noqa: PLC0415
+
+        Verifier.production()
+    except Exception as exc:
+        raise TrustRootUnavailableError(f"fetching the trust root: {exc}") from exc
+
+
+def _load_verifier(cached_only: bool) -> tuple[Any, bool]:
+    """A Sigstore verifier, and whether it uses the cached trust root.
+
+    Without *cached_only* a fresh root is tried first.
+
+    Raises:
+        TrustRootUnavailableError: there is none to be had.
+    """
+    from sigstore.verify import Verifier  # noqa: PLC0415
+
+    failure = "there is no cached trust root"
+    if not cached_only:
+        try:
+            return Verifier.production(), False
+        except Exception as exc:
+            failure = f"fetching the trust root: {exc}"
+    try:
+        if has_cached_trust_root():
+            return Verifier.production(offline=True), True
+    except Exception as exc:
+        failure = f"{failure}; the cached trust root: {exc}"
+    raise TrustRootUnavailableError(failure)
 
 
 # ---------------------------------------------------------------------------
@@ -214,7 +296,7 @@ class SigstoreSigner:
         bundle_dict: dict[str, Any],
         artifact_bytes: bytes,
         *,
-        offline: bool = False,
+        cached_only: bool = False,
     ) -> SigstoreVerificationResult:
         """Verify a Sigstore bundle against *artifact_bytes*.
 
@@ -222,14 +304,13 @@ class SigstoreSigner:
             bundle_dict:    Sigstore bundle as returned by ``sign_artifact``.
             artifact_bytes: The original artifact bytes (used to recompute the
                             digest for verification).
-            offline:        Sigstore's offline mode: the cached trust root, or
-                            the one the package ships with if the cache is empty.
-                            Nothing is fetched, so it may predate a key rotation.
-                            By default a fresh root is fetched.
+            cached_only:    Use the cached trust root and fetch nothing. By
+                            default the root is fetched, and the cached one is
+                            used if that fails.
 
         Raises:
-            TrustRootUnavailableError: the trust root could not be fetched or
-                            loaded; the signature was neither accepted nor rejected.
+            TrustRootUnavailableError: there is no trust root to judge with; the
+                            signature was neither accepted nor rejected.
 
         Returns:
             ``SigstoreVerificationResult`` with ``valid``, ``identity``,
@@ -237,7 +318,7 @@ class SigstoreSigner:
         """
         try:
             from sigstore.models import Bundle
-            from sigstore.verify import Verifier
+            from sigstore.verify import Verifier  # noqa: F401
         except ImportError:
             return SigstoreVerificationResult(
                 valid=False,
@@ -251,10 +332,7 @@ class SigstoreSigner:
 
         # Outside the block below: without a trust root nothing is judged, which
         # must not read as an invalid signature.
-        try:
-            verifier = Verifier.production(offline=True) if offline else Verifier.production()
-        except Exception as exc:
-            raise TrustRootUnavailableError(str(exc)) from exc
+        verifier, cached = _load_verifier(cached_only)
 
         try:
             bundle_json = json.dumps(bundle_dict)
@@ -276,6 +354,7 @@ class SigstoreSigner:
                 identity=identity,
                 rekor_log_index=rekor_log_index,
                 error=None,
+                trust_root_cached=cached,
             )
 
         except Exception as exc:
@@ -284,6 +363,7 @@ class SigstoreSigner:
                 identity=None,
                 rekor_log_index=None,
                 error=str(exc),
+                trust_root_cached=cached,
             )
 
 

@@ -4,10 +4,10 @@ A server has nobody at its browser: without an ambient OIDC credential the route
 refuses at once, and it signs off the event loop with a time limit. ``nova seal
 sign`` keeps the interactive flow. A capsule is not signed twice while a signing of it
 is in flight, so a retry cannot add a second public log entry.
-``POST /api/seal/sigstore/verify`` uses Sigstore's offline mode, which never fetches, and
-runs off the event loop with a time limit. When the trust root cannot be fetched or
-loaded the signature is not judged: a 503, and exit 3 from ``nova verify``, never
-"invalid".
+``POST /api/seal/sigstore/verify`` uses the cached trust root when there is one and runs
+off the event loop with a time limit. With none it fetches one, once for all who wait,
+and not at all on an air-gapped server. Without a trust root a signature is not judged:
+that is a 503, and exit 2 from ``nova verify``, never "invalid".
 
 Every Sigstore entry point and ``webbrowser.open`` is a fake here, and outbound
 connections are blocked: nothing contacts Sigstore or creates a Rekor entry.
@@ -16,6 +16,9 @@ connections are blocked: nothing contacts Sigstore or creates a Rekor entry.
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import logging
 import socket
 import threading
 import webbrowser
@@ -29,6 +32,7 @@ import pytest
 pytest.importorskip("fastapi")
 pytest.importorskip("sigstore")
 
+import sigstore._internal.tuf as sdk_tuf  # noqa: E402  # private: an upgrade must fail here
 import sigstore.models  # noqa: E402
 import sigstore.oidc  # noqa: E402
 import sigstore.sign  # noqa: E402
@@ -38,6 +42,7 @@ from typer.testing import CliRunner  # noqa: E402
 
 from novafabric.cli.main import app as cli  # noqa: E402
 from novafabric.serve import app as serve_app  # noqa: E402
+from novafabric.trust.novaseal import sigstore_signer  # noqa: E402
 from novafabric.trust.novaseal.sigstore_signer import SigstoreSigner  # noqa: E402
 
 TOKEN = "sigstore-noninteractive-token"
@@ -92,13 +97,21 @@ class _Sigstore:
         self.fetch_error: Exception | None = None  # no network
         self.cache_error: Exception | None = None  # an unreadable cached root
         self.signature_error: Exception | None = None  # a bad signature
+        self.fetch_started = threading.Event()
+        self.fetch_release = threading.Event()
+        self.fetch_release.set()
 
     def verifier(self, *, offline: bool = False) -> Any:
         fake = self
         fake.offline.append(offline)
+        if not offline:  # the SDK refreshes its cache here
+            fake.fetch_started.set()
+            fake.fetch_release.wait(timeout=5)
         error = self.cache_error if offline else self.fetch_error
         if error is not None:
             raise error
+        if not offline:
+            _cache_a_trust_root()
 
         class _Verifier:
             def verify_artifact(self, data: bytes, _bundle: Any, _policy: Any) -> None:
@@ -187,6 +200,8 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path / "userhome"))
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)
     for name in (RUN, "run-b"):
         cap = tmp_path / "runs" / name
         cap.mkdir(parents=True)
@@ -343,12 +358,30 @@ def signed(home: Path) -> Path:
     return bundle
 
 
+def _cache_a_trust_root(named: str | None = None) -> None:
+    """What a successful fetch leaves: the root, and fetched metadata naming its digest."""
+    metadata, targets = sdk_tuf._get_dirs(sdk_tuf.DEFAULT_TUF_URL)
+    digest = named or hashlib.sha256(b"{}").hexdigest()
+    listed = {"signed": {"targets": {"trusted_root.json": {"hashes": {"sha256": digest}}}}}
+    for path, text in (
+        (metadata / "targets.json", json.dumps(listed)),
+        (targets / "trusted_root.json", "{}"),
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+@pytest.fixture()
+def cached_root(signed: Path) -> None:
+    _cache_a_trust_root()
+
+
 def _verify(client: TestClient) -> Any:
     return client.post(VERIFY_URL, headers=HEADERS, json={"capsule_id": RUN})
 
 
 def test_verification_runs_off_the_event_loop(
-    client: TestClient, fake: _Sigstore, signed: Path
+    client: TestClient, fake: _Sigstore, cached_root: Path
 ) -> None:
     response = _verify(client)
     assert response.status_code == 200, response.text
@@ -357,7 +390,7 @@ def test_verification_runs_off_the_event_loop(
 
 
 def test_the_server_answers_others_while_it_verifies(
-    client: TestClient, fake: _Sigstore, signed: Path
+    client: TestClient, fake: _Sigstore, cached_root: Path
 ) -> None:
     fake.release.clear()
     answers: list[Any] = []
@@ -372,7 +405,7 @@ def test_the_server_answers_others_while_it_verifies(
 
 
 def test_a_slow_verification_times_out_and_blocks_a_second_one_until_it_ends(
-    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, fake: _Sigstore, cached_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(serve_app, "SIGSTORE_VERIFY_TIMEOUT_S", 0.2)
     fake.release.clear()
@@ -399,28 +432,43 @@ def _assert_not_verified(response: Any) -> None:
     assert response.status_code == 503, response.text
     body = response.json()
     assert "valid" not in body  # not judged, so never "invalid"
-    assert "Not verified: trust root unavailable" in body["detail"]
+    assert "Not verified" in body["detail"]
+    assert "cached Sigstore trust root" in body["detail"]
     assert f"nova verify --backend sigstore --capsule-id {RUN} <capsule_dir>" in body["detail"]
 
 
-def test_the_route_verifies_offline_and_never_fetches(
-    client: TestClient, fake: _Sigstore, signed: Path
+def test_a_cached_trust_root_is_used_offline(
+    client: TestClient, fake: _Sigstore, cached_root: None
 ) -> None:
-    fake.fetch_error = OSError("network is unreachable")
     assert _verify(client).json()["valid"] is True
     assert fake.offline == [True]
 
 
-def test_a_trust_root_that_cannot_be_loaded_is_503_not_invalid(
+def test_without_a_cached_trust_root_it_is_fetched(
     client: TestClient, fake: _Sigstore, signed: Path
+) -> None:
+    assert _verify(client).json()["valid"] is True
+    assert fake.offline == [False, True]  # one fetch, then verified from the cache
+
+
+def test_no_cached_trust_root_and_no_network_is_503_not_invalid(
+    client: TestClient, fake: _Sigstore, signed: Path
+) -> None:
+    fake.fetch_error = OSError("network is unreachable")
+    _assert_not_verified(_verify(client))
+    assert fake.offline == [False]
+
+
+def test_an_unreadable_cached_root_and_no_network_is_503_not_invalid(
+    client: TestClient, fake: _Sigstore, cached_root: None
 ) -> None:
     fake.cache_error = ValueError("broken trusted_root.json")
     _assert_not_verified(_verify(client))
-    assert fake.offline == [True]  # no fetch to make up for it
+    assert fake.offline == [True]
 
 
 def test_a_bad_signature_is_still_200_invalid(
-    client: TestClient, fake: _Sigstore, signed: Path
+    client: TestClient, fake: _Sigstore, cached_root: None
 ) -> None:
     fake.signature_error = ValueError("signature does not match")
     response = _verify(client)
@@ -428,18 +476,94 @@ def test_a_bad_signature_is_still_200_invalid(
     assert response.json()["valid"] is False
 
 
-def test_sigstore_offline_mode_needs_no_cache_and_no_network(home: Path) -> None:
-    """The real SDK, empty cache: it loads the root it ships with. An upgrade that
-    takes this away fails here (the outbound guard sees any fetch)."""
-    pytest.importorskip("sigstore")
-    result = SigstoreSigner().verify_bundle({}, b"manifest", offline=True)
-    assert result.valid is False  # an empty bundle; no raise, so the root loaded
+def test_the_copy_shipped_with_sigstore_is_not_a_cached_root(home: Path) -> None:
+    """Sigstore's real offline loader writes it into the cache; nothing is fetched."""
+    updater = sdk_tuf.TrustUpdater(sdk_tuf.DEFAULT_TUF_URL, offline=True)
+    assert Path(updater.get_trusted_root_path()).is_file()
+    assert sigstore_signer.has_cached_trust_root() is False
+    _cache_a_trust_root(named="0" * 64)  # a fetch that got the metadata, not the root
+    assert sigstore_signer.has_cached_trust_root() is False
+    _cache_a_trust_root()
+    assert sigstore_signer.has_cached_trust_root() is True
 
 
-def test_the_command_line_verifier_refreshes_the_trust_root(
+def test_concurrent_verifications_share_one_fetch(
+    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    looked: list[bool] = []
+    real = sigstore_signer.has_cached_trust_root
+
+    def look() -> bool:
+        looked.append(real())
+        return looked[-1]
+
+    monkeypatch.setattr(sigstore_signer, "has_cached_trust_root", look)
+    fake.fetch_release.clear()
+    answers: list[Any] = []
+    requests = [threading.Thread(target=lambda: answers.append(_verify(client))) for _ in "abc"]
+    for request in requests:
+        request.start()
+    for _ in range(250):  # until all three found the cache empty
+        if len(looked) == 3:
+            break
+        threading.Event().wait(0.02)
+    fake.fetch_release.set()
+    for request in requests:
+        request.join(timeout=10)
+    assert looked[:3] == [False, False, False]
+    assert [answer.status_code for answer in answers] == [200, 200, 200]
+    assert fake.offline.count(False) == 1
+
+
+def test_a_hung_fetch_times_out_and_no_second_one_is_started(
+    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(serve_app, "SIGSTORE_VERIFY_TIMEOUT_S", 0.2)
+    fake.fetch_release.clear()
+    first, second = _verify(client), _verify(client)
+    assert (first.status_code, second.status_code) == (504, 504), second.text
+    assert "valid" not in second.json()
+    assert fake.offline == [False]
+
+
+def test_an_air_gapped_server_fetches_nothing(
+    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "air_gapped")
+    response = _verify(client)
+    assert response.status_code == 503, response.text
+    detail = response.json()["detail"]
+    assert "not judged" in detail and "NOVA_CAPTURE_LEVEL=air_gapped" in detail
+    assert fake.offline == []
+    _cache_a_trust_root()  # a root brought in by other means is still used
+    assert _verify(client).json()["valid"] is True
+    assert fake.offline == [True]
+
+
+def test_the_fetch_is_logged_once_with_the_host(
+    client: TestClient, fake: _Sigstore, signed: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger=sigstore_signer.__name__):
+        assert _verify(client).status_code == 200
+        assert _verify(client).status_code == 200
+    lines = [r for r in caplog.records if "tuf-repo-cdn.sigstore.dev" in r.getMessage()]
+    assert [r.levelno for r in lines] == [logging.INFO]
+
+
+def test_without_the_sdk_cache_helper_nothing_is_judged_or_fetched(
+    client: TestClient, fake: _Sigstore, signed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(sdk_tuf, "_get_dirs")
+    _assert_not_verified(_verify(client))
+    assert fake.offline == []
+
+
+def test_the_command_line_verifier_refreshes_the_trust_root_first(
     fake: _Sigstore, home: Path
 ) -> None:
-    assert SigstoreSigner().verify_bundle({}, b"manifest").valid is True
+    _cache_a_trust_root()
+    result = SigstoreSigner().verify_bundle({}, b"manifest")
+    assert (result.valid, result.trust_root_cached) == (True, False)
     assert fake.offline == [False]
 
 
@@ -449,15 +573,25 @@ def _nova_verify(tmp_path: Path) -> Any:
     )
 
 
-def test_nova_verify_without_a_trust_root_is_not_verified_and_exits_3(
+def test_nova_verify_without_a_trust_root_is_not_checked_and_exits_2(
     fake: _Sigstore, signed: Path, tmp_path: Path
 ) -> None:
     fake.fetch_error = OSError("network is unreachable")
     result = _nova_verify(tmp_path)
-    assert result.exit_code == 3, result.output
-    assert "not verified: trust root unavailable" in result.output
+    assert result.exit_code == 2, result.output
+    assert "NOT CHECKED" in result.output
+    assert "not judged" in result.output
     assert "valid=False" not in result.output
-    assert fake.offline == [False]
+
+
+def test_nova_verify_without_network_uses_the_cached_root_and_says_so(
+    fake: _Sigstore, cached_root: None, tmp_path: Path
+) -> None:
+    fake.fetch_error = OSError("network is unreachable")
+    result = _nova_verify(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "cached trust root" in result.output
+    assert fake.offline == [False, True]
 
 
 def test_nova_verify_reports_a_bad_signature_as_exit_1(
@@ -466,4 +600,4 @@ def test_nova_verify_reports_a_bad_signature_as_exit_1(
     fake.signature_error = ValueError("signature does not match")
     result = _nova_verify(tmp_path)
     assert result.exit_code == 1, result.output
-    assert "trust root unavailable" not in result.output
+    assert "NOT CHECKED" not in result.output

@@ -247,6 +247,7 @@ class TestVerifyBranches:
             identity = "alice@example.com"
             rekor_log_index = 42
             error = None
+            trust_root_cached = False
 
             def __str__(self) -> str:
                 return "valid=True"

@@ -87,7 +87,8 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
         "stores message content."
     ),
     CaptureLevel.AIR_GAPPED: (
-        "Same as forensic. External network calls are not blocked (planned)."
+        "Same as forensic. External network calls are not blocked (planned), except "
+        "that the dashboard's Sigstore verify fetches no trust root."
     ),
 }
 

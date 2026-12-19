@@ -1244,13 +1244,15 @@ def create_app(
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
     # One Sigstore signing at a time, off the event loop; further ones are refused.
-    # Held in this process only: other server processes and the CLI are not seen.
     sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
     sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
     sigstore_signing_capsule: Path | None = None  # of the signing above
     # Likewise for verification, apart, so a signing that hangs does not stop it.
     sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
     sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
+    # One trust root fetch at a time; whoever needs it meanwhile waits for that one.
+    sigstore_fetchers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-f")
+    sigstore_fetching: asyncio.Future[None] | None = None
     diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
     diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
@@ -6403,10 +6405,10 @@ def create_app(
         """Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
         Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
-        against the stored inclusion proof in Sigstore's offline mode (the cached
-        trust root, else the one the package ships with); nothing is fetched. If
-        the root cannot be loaded it answers 503 and does not judge the signature.
-        It runs off the event loop with a time limit.
+        against the stored inclusion proof with the cached Sigstore trust root,
+        fetching one only if there is none, never with NOVA_CAPTURE_LEVEL=air_gapped;
+        with neither it answers 503 and does not judge the signature. Fetch and
+        verification run off the event loop, each with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
         capsule_id = str(body.get("capsule_id", "")).strip()
@@ -6430,6 +6432,8 @@ def create_app(
 
         from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
             TrustRootUnavailableError,
+            fetch_trust_root,
+            has_cached_trust_root,
         )
 
         home = _nf_paths.nova_home()
@@ -6458,20 +6462,53 @@ def create_app(
         _, artifact_bytes = payload
 
         signer = SigstoreSigner()
-        nonlocal sigstore_verifying
-        if sigstore_verifying is not None and not sigstore_verifying.done():
-            raise HTTPException(
-                status_code=503,
-                detail="Not verified: another Sigstore verification is still running on "
-                "this server. Try again when it has ended.",
-            )
-        sigstore_verifying = asyncio.get_running_loop().run_in_executor(
-            sigstore_verifiers,
-            functools.partial(signer.verify_bundle, bundle, artifact_bytes, offline=True),
+        nonlocal sigstore_fetching, sigstore_verifying
+        loop = asyncio.get_running_loop()
+        unavailable = HTTPException(
+            status_code=503,
+            detail="Not verified: this server has no usable cached Sigstore trust root "
+            "and could not fetch one, so the signature was not judged. Give it network "
+            "access, or run "
+            f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
+            "once as the server's user while it is online.",
         )
-        sigstore_verifying.add_done_callback(_log_sigstore_failure)
+        fetched = False
         try:
-            # Shielded: the thread cannot be stopped, and stays the one in progress.
+            if not has_cached_trust_root():
+                from novafabric.policies.capture_level import (  # noqa: PLC0415
+                    CaptureLevel,
+                    CaptureLevelPolicy,
+                )
+
+                if CaptureLevelPolicy.from_env().level is CaptureLevel.AIR_GAPPED:
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Not verified: trust root unavailable, so the signature was "
+                        "not judged. There is no cached one, and this server fetches none "
+                        "(NOVA_CAPTURE_LEVEL=air_gapped).",
+                    )
+                if sigstore_fetching is None or sigstore_fetching.done():
+                    sigstore_fetching = loop.run_in_executor(sigstore_fetchers, fetch_trust_root)
+                    sigstore_fetching.add_done_callback(_log_sigstore_failure)
+                await asyncio.wait_for(
+                    asyncio.shield(sigstore_fetching), timeout=SIGSTORE_VERIFY_TIMEOUT_S
+                )
+                fetched = True
+            # Those who waited for one fetch queue here; others are not queued.
+            if not fetched and sigstore_verifying is not None and not sigstore_verifying.done():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Not verified: another Sigstore verification is still running on "
+                    "this server. Try again when it has ended.",
+                )
+            sigstore_verifying = loop.run_in_executor(
+                sigstore_verifiers,
+                functools.partial(
+                    signer.verify_bundle, bundle, artifact_bytes, cached_only=True
+                ),
+            )
+            sigstore_verifying.add_done_callback(_log_sigstore_failure)
+            # Shielded: a thread cannot be stopped, and stays the one in progress.
             result = await asyncio.wait_for(
                 asyncio.shield(sigstore_verifying), timeout=SIGSTORE_VERIFY_TIMEOUT_S
             )
@@ -6484,13 +6521,7 @@ def create_app(
                 f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
             ) from exc
         except TrustRootUnavailableError as exc:
-            raise HTTPException(
-                status_code=503,
-                detail="Not verified: trust root unavailable, so the signature was not "
-                "judged. Run "
-                f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
-                "as the server's user, which fetches a fresh one.",
-            ) from exc
+            raise unavailable from exc
 
         return {
             "ok": True,

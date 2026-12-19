@@ -196,8 +196,8 @@ def verify_cmd(
       • Merkle log inclusion (proof carried in the capsule, and/or the local log)
 
     With ``--backend sigstore``, verifies the Sigstore bundle stored under
-    ``<home>/sigstore/<capsule_id>.bundle.json``. If the Sigstore trust root cannot
-    be fetched or loaded, it prints "not verified: trust root unavailable" and exits 3.
+    ``<home>/sigstore/<capsule_id>.bundle.json``. If no Sigstore trust root can be
+    fetched or read from the cache, it prints NOT CHECKED and exits 2.
 
     Also reports the signer's trust level (ADR-0301): SELF-ASSERTED (the holder of
     the key signed; no anchor you trust vouches for it), LOCAL CA PINNED (chains to a
@@ -1170,15 +1170,18 @@ def _verify_sigstore(
         result = signer.verify_bundle(bundle_dict, artifact_bytes)
     except TrustRootUnavailableError as exc:
         err_console.print(
-            f"not verified: trust root unavailable ({exc}). The signature of {dir_name} "
-            "was not judged.",
+            f"NOT CHECKED: no Sigstore trust root for {dir_name}, so the signature was "
+            f"not judged. Run this again with network access. ({exc})",
             style="yellow",
             markup=False,
-            soft_wrap=True,
         )
-        raise typer.Exit(code=3) from exc
+        raise typer.Exit(code=2) from exc
 
     console.print(f"\n[bold]Sigstore verification:[/bold] {dir_name}")
+    if result.trust_root_cached:
+        console.print(
+            "[yellow]Used the cached trust root: a fresh one could not be fetched.[/yellow]"
+        )
     _print_check("Sigstore bundle signature + Rekor inclusion", result.valid)
     if result.identity:
         console.print(f"    Identity: {result.identity}")
