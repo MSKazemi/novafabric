@@ -30,7 +30,12 @@ from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
-from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
+from novafabric.server.errors import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+)
 from novafabric.server.rbac import Role, require_role
 from novafabric.server.schemas import (
     BundleSummary,
@@ -122,6 +127,8 @@ async def export_evidence(
             UnsafeSkipsError,
         )
         from novafabric.evidence.signing import LocalSigner, ensure_signing_key
+        from novafabric.policy import PolicyDeniedError
+        from novafabric.policy._denial import public_denial
 
         key_pem = ensure_signing_key(_nf_paths.local_key_path())
         out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -144,6 +151,17 @@ async def export_evidence(
     # A failed export answers with an error and never hands out its bundle_id,
     # so its registry entry could never be read again: drop it rather than keep
     # one unreachable entry per refused request for the life of the process.
+    except PolicyDeniedError as exc:
+        _discard_bundle(bundle_id)
+        # The reason is free text (paths, `opa` output): logged, never returned.
+        raise ForbiddenError(
+            client_error_text(
+                exc,
+                where="evidence export",
+                run_id=run_id,
+                message=f"policy denied export {public_denial(exc.reason)}; not exported",
+            )
+        )
     except CapsuleSealInvalidError as exc:
         _discard_bundle(bundle_id)
         raise ConflictError(

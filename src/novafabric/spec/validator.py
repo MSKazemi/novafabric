@@ -133,7 +133,9 @@ def validate_spec(yaml_path: Path) -> BaseAssetSpec:
     # RecursionError (very deep nesting) through unwrapped.
     except (yaml.YAMLError, ValueError, RecursionError) as exc:
         raise SpecValidationError(
-            f"YAML parse error in {yaml_path.name}: {exc}",
+            # PyYAML quotes the stream's whole path; a server answers with this text.
+            f"YAML parse error in {yaml_path.name}: "
+            + str(exc).replace(str(yaml_path), yaml_path.name),
             hint="Check for repeated keys, unbalanced quotes, bad indentation, or invalid "
             "characters.",
         ) from exc

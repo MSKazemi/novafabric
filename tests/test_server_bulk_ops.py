@@ -608,7 +608,8 @@ class TestBulkDelete:
         by_id = {r["run_id"]: r for r in resp.json()["results"]}
         assert by_id[a]["outcome"] == "error"
         assert by_id[a]["code"] == "delete_failed"
-        assert "disk says no" in by_id[a]["message"]
+        assert "failed (details in the server log" in by_id[a]["message"]
+        assert "disk says no" not in resp.text
         assert by_id[b]["outcome"] == "deleted"
         assert resp.json()["summary"]["errors"] == 1
         assert not (capsule_dir / b).exists()

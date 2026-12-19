@@ -432,6 +432,75 @@ def test_bulk_partial_failure_reports_item_error_and_restores_it(
     assert _store_rows(store) == 1  # b's row and capsule both survive
 
 
+def _index_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(self: Any, run_id: UUID, tenant_id: UUID) -> int:
+        raise RuntimeError("/srv/secret/meta.db is locked")
+
+    monkeypatch.setattr(SQLiteMetadataStore, "delete_run", fail)
+
+
+def test_a_failed_delete_answers_its_code_without_any_path(
+    client: TestClient,
+    store: SQLiteMetadataStore,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _index_fails(monkeypatch)
+
+    resp = client.delete(f"/v0/capsules/{rid}")
+
+    assert resp.status_code == 500
+    assert resp.json()["error"]["code"] == "delete_failed", resp.text
+    assert "/srv/secret" not in resp.text and str(tmp_path) not in resp.text
+    assert "/srv/secret/meta.db is locked" in caplog.text
+
+
+def test_a_bulk_item_failure_quotes_no_error_text(
+    client: TestClient,
+    store: SQLiteMetadataStore,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    rid = _seed(client, store, capsule_dir)
+    _index_fails(monkeypatch)
+
+    resp = client.post("/v0/capsules/bulk-delete", json={"run_ids": [rid]})
+
+    item = resp.json()["results"][0]
+    assert (item["outcome"], item["code"]) == ("error", "delete_failed")
+    assert "/srv/secret" not in resp.text and str(tmp_path) not in resp.text
+    assert "/srv/secret/meta.db is locked" in caplog.text
+
+
+def test_a_stranded_copy_is_named_without_its_directory(
+    client: TestClient,
+    capsule_dir: Path,
+    db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _write_capsule(capsule_dir, "r1")
+    _make_inconsistent(capsule_dir, db_path, monkeypatch)
+    monkeypatch.undo()
+    tomb = capsule_delete.inconsistent_tombstones(capsule_dir, "r1")[0]
+
+    single = client.delete("/v0/capsules/r1")
+    bulk = client.post("/v0/capsules/bulk-delete", json={"run_ids": ["r1"]})
+
+    assert single.status_code == 409, single.text
+    assert single.json()["error"]["details"] == {"tombstone": tomb.name}
+    assert tomb.name in bulk.json()["results"][0]["message"]
+    for resp in (single, bulk):
+        assert str(tmp_path) not in resp.text
+    assert str(tomb) in caplog.text
+
+
 # ------------------------------------------------------------ core ordering/recovery
 
 
@@ -575,7 +644,7 @@ def test_inconsistent_http_audit_names_final_path_and_retry_is_not_404(
     # retry: not a bare 404 that hides the stranded bytes
     again = client.delete(f"/v0/capsules/{rid}")
     assert again.status_code == 409
-    assert str(tomb) in again.text
+    assert tomb.name in again.text and str(tomb) not in again.text
 
 
 def test_tombstone_rename_failure_changes_nothing(
@@ -862,7 +931,8 @@ def test_serve_retry_with_inconsistent_tombstone_is_409_not_404(
         tomb = capsule_delete.inconsistent_tombstones(capsule_dir, "srvi")[0]
         again = tc.delete("/api/runs/srvi", headers=AUTH_HEADERS)
         assert again.status_code == 409, again.text
-        assert "delete_inconsistent_pending" in again.text and str(tomb) in again.text
+        assert "delete_inconsistent_pending" in again.text and tomb.name in again.text
+        assert str(tmp_path) not in again.text
         missing = tc.delete("/api/runs/nope", headers=AUTH_HEADERS)
         assert missing.status_code == 404
 

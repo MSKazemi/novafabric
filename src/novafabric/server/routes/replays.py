@@ -37,6 +37,7 @@ from fastapi.responses import StreamingResponse
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
 from novafabric.serve.refusal_text import path_refusal
+from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
@@ -316,7 +317,7 @@ def _run_replay_job(
         _push_event(replay_id, "completed", {"replay_id": replay_id, "result": report})
 
     except Exception as exc:  # noqa: BLE001  # pragma: no cover
-        err_msg = str(exc)
+        err_msg = client_error_text(exc, where="replay")
         _push_event(replay_id, "error", {"message": err_msg})
         try:
             _jobs().fail(replay_id, worker_id, err_msg)
