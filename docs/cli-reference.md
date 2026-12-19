@@ -1574,12 +1574,20 @@ none of them serves — one whose response was not recorded, for example
 binary or non-UTF-8 body, a body over the size cap, or a client the wire layer does not read,
 such as `aiohttp` — is refused before anything is
 spawned: `status: aborted`, `error.type: ModelSurfaceNotServable` (count and endpoint
-host per `gen_ai.system`), exit 1, also under `--dry-run`. `--permissive` runs it — the
-call goes live — and reports `model_calls_not_servable` and
-`replay_contract.model_calls_not_servable_by_system`; the summary line then reads
-`model calls: 0 of 1 recorded served from the capsule, 0 unmatched; 1 NOT servable
-(ollama: 1 (127.0.0.1:11434)) …`. Up to v0.108.0 such a call was ignored and the replay
-reported `0 of 0 served` and success.
+host per `gen_ai.system`), exit 1, also under `--dry-run`. `--permissive` runs it and
+reports `model_calls_not_servable` and
+`replay_contract.model_calls_not_servable_by_system`; the call is **not served from the
+capsule**. What happens next depends on the surface: a call on an SDK method replay
+intercepts (OpenAI Chat Completions, Anthropic Messages) whose reply was not recorded gets no
+recorded response and never reaches the network (`model_queue_exhausted`; the workload sees
+no reply and the verdict is not faithful), while a call replay does not intercept (an Ollama
+`/api/embed`, say) reaches its server. Only calls that went to the network are counted in
+`replay_contract.model_calls_live`, and the `model_surface_not_servable` divergence and the
+summary line state that count: `model calls: 0 of 1 recorded served from the capsule, 0
+unmatched; 1 NOT servable (ollama: 1 (127.0.0.1:11434)) — not served from the capsule; 1
+model call counted live`. Up to v0.108.0 such a call was ignored and the replay reported
+`0 of 0 served` and success; up to v0.114.0 the divergence and the summary line said it
+"ran live", which was wrong for an intercepted call.
 
 **LangChain tools and OpenAI Agents function tools not passed through `wrap_tools`**
 (experimental, new in v0.109.0; ADR-0306 r3 amendment; the Agents SDK observer is checked against

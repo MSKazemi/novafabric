@@ -218,7 +218,9 @@ class ModelSurfaceNotServableError(Exception):
             f"the capsule records {total} model call{'s' if total != 1 else ''} "
             f"mocked replay cannot serve -- {describe_by_system(by_system)} -- "
             f"({'; or '.join(causes)}); replayed, "
-            f"{'they' if total != 1 else 'it'} would run live. A strict replay "
+            f"{'they' if total != 1 else 'it'} would not be served from the capsule "
+            "(a call replay intercepts gets no reply from it; one it does not "
+            "intercept reaches its server). A strict replay "
             "refuses to start; pass --permissive to run it anyway and report "
             f"{'them' if total != 1 else 'it'} (ADR-0319)"
         )
