@@ -204,8 +204,9 @@ length is not read for it. Role and scope checks (**403**) apply as usual within
 
 `nova server` answers **503** `registry_unavailable`, with `Retry-After: 5`, when its registry
 cannot be read while it checks a credential or a role (API keys, SCIM de-provisioning, workspace
-bindings, offline-token revocation, service accounts, role bindings). Access is never granted on
-such a failure; the server log has the detail.
+bindings, offline-token revocation, service accounts, role bindings), or the caller's memberships
+for the usage listing and export. Access is never granted on such a failure; the server log has the
+detail.
 
 `nova server` answers **413** `payload_too_large` (`details.limit_bytes`) for a request body over
 `server.max_body_bytes` (env `NOVAFABRIC_SERVER_MAX_BODY_BYTES`, default 16 MiB); the message names

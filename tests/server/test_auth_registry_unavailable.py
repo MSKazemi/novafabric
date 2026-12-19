@@ -33,10 +33,11 @@ from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.auth import JwksCache  # noqa: E402
 from novafabric.server.config import ApiKeysConfig, OidcConfig, ServerConfig  # noqa: E402
 from novafabric.server.offline_tokens import generate_keypair, issue_token  # noqa: E402
+from novafabric.server.routes import usage as usage_routes  # noqa: E402
 
 LOCKED = "database is locked"
 MESSAGE = (
-    "The server registry could not be read, so the request was not authenticated. "
+    "The server registry could not be read, so access could not be checked. "
     "Retry shortly."
 )
 
@@ -248,3 +249,19 @@ def test_a_write_is_refused_before_it_happens(
     _assert_unavailable(response)
     monkeypatch.undo()
     assert client.get("/v0/assets", headers=headers).json()["items"] == []
+
+
+@pytest.mark.parametrize(
+    "url", ["/v0/usage", "/v0/usage/export?from=2026-08"], ids=["listing", "export"]
+)
+def test_an_unreadable_membership_list_is_503_not_an_empty_usage_report(
+    url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _offline_key(tmp_path)
+    key = _api_key(tmp_path)  # not an admin or auditor: the view is filtered
+    client = _client(tmp_path)
+    headers = {"Authorization": f"Bearer {key}"}
+    assert client.get(url, headers=headers).status_code == 200
+    _break(monkeypatch, usage_routes, "_membership_rows_read_only")
+
+    _assert_unavailable(client.get(url, headers=headers))

@@ -39,13 +39,13 @@ logger = logging.getLogger(__name__)
 #: ``Retry-After`` on the 503 a request gets while the registry cannot be read.
 REGISTRY_RETRY_AFTER_SECONDS = 5
 REGISTRY_UNAVAILABLE_MESSAGE = (
-    "The server registry could not be read, so the request was not authenticated. "
+    "The server registry could not be read, so access could not be checked. "
     "Retry shortly."
 )
 
 
 class RegistryUnavailableError(Exception):
-    """A store the credential check has to ask could not answer (503).
+    """A store an access check has to ask could not answer (503).
 
     Not an ``_Unauthenticated``: nothing is known about the credential, and the
     ``insecure_no_auth`` fallbacks that swallow a refusal do not apply.

@@ -321,8 +321,8 @@ class TestRbac:
         resp = _client(db_path).get(
             _URL, params={"from": "2026-08", "format": "ndjson"}, headers=_bearer(key)
         )
-        assert resp.status_code == 200
-        assert resp.text == ""
+        assert resp.status_code == 503  # never an empty file for an unknown view
+        assert resp.json()["error"]["code"] == "registry_unavailable"
 
     def test_unauthenticated_matches_get_usage(self, db_path: Path) -> None:
         _seed(db_path)
@@ -536,6 +536,7 @@ class TestReadOnly:
     def test_member_lookup_fails_closed_on_locked_registry(
         self, db_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from novafabric.server.auth import RegistryUnavailableError
         from novafabric.server.routes import usage as usage_routes
 
         class _Locked:
@@ -546,7 +547,8 @@ class TestReadOnly:
                 return None
 
         monkeypatch.setattr(usage_routes, "open_usage_db_read_only", lambda _db=None: _Locked())
-        assert usage_routes._member_workspace_slugs("bob@x", db_path) == set()
+        with pytest.raises(RegistryUnavailableError):
+            usage_routes._member_workspace_slugs("bob@x", db_path)
 
     def test_member_export_never_creates_workspace_tables(self, db_path: Path) -> None:
         """A non-privileged export must not run workspace_store's DDL."""
