@@ -129,7 +129,7 @@ class NovaObjectStore:
         """
         client = self._get_client()
         try:
-            resp = client.get_bucket_object_lock_configuration(Bucket=self.bucket)
+            resp = client.get_object_lock_configuration(Bucket=self.bucket)
         except Exception as exc:
             # Surface the S3 "no Object Lock configuration" error as our domain error.
             # botocore raises a plain ``ClientError`` for it (S3's service model has no

@@ -30,7 +30,7 @@ from novafabric.storage.nova_object_store import (
 
 def _store(config: dict[str, Any]) -> NovaObjectStore:
     client = MagicMock()
-    client.get_bucket_object_lock_configuration.return_value = {
+    client.get_object_lock_configuration.return_value = {
         "ObjectLockConfiguration": config
     }
     store = NovaObjectStore(bucket="b")
