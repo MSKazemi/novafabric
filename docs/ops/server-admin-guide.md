@@ -511,7 +511,9 @@ Operating notes:
   name given on its own, for every path segment after the first (for a lone
   segment too), for every query value and for the fragment
   (`https://hooks.example.com/services/***?token=***`). Scheme, host, port, the
-  first of two or more path segments and query names stay; a token placed in the host name stays visible.
+  first of two or more path segments (only when it looks like a name: up to 24
+  letters, digits, `-` or `_`, with no run of 12 or more mixing letters and
+  digits) and query names stay; a token placed in the host name stays visible.
   Sending the masked URL back unchanged keeps the stored one. To change it, send
   the whole new URL: one that still holds `***` is refused. Deliveries use the
   full URL.

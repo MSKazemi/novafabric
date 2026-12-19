@@ -30,6 +30,7 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -495,9 +496,9 @@ def mask_url(url: str) -> str:
 
     Scheme, host, port and query parameter names stay, and so does a user name
     that comes with a password; a user name on its own is taken for a token.
-    The first path segment stays when more follow (``/services/***/***``); a
-    lone segment is often the token itself. The rest are masked whatever they
-    look like, because a token cannot be told from a route name.
+    The first path segment stays when more follow and it looks like a name
+    (``/services/***/***``); a lone segment is often the token itself. The rest
+    are masked whatever they look like, because a token cannot be told from a route name.
     """
     parts = urlsplit(url)
     try:
@@ -520,11 +521,22 @@ def mask_url(url: str) -> str:
     )
 
 
+def _looks_like_name(segment: str) -> bool:
+    """A short route name: no run of 12 or more that mixes letters and digits."""
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,24}", segment) is None:
+        return False
+    return all(
+        len(run) < 12 or run.isalpha() or run.isdigit()
+        for run in re.split(r"[_-]", segment)
+    )
+
+
 def _mask_path(path: str) -> str:
-    """Every segment as ``***``, except the first of two or more."""
+    """Every segment as ``***``, except a name that is the first of two or more."""
     segments = path.split("/")
     named = [i for i, segment in enumerate(segments) if segment]
-    for i in named[1:] if len(named) > 1 else named:
+    keep_first = len(named) > 1 and _looks_like_name(segments[named[0]])
+    for i in named[1:] if keep_first else named:
         segments[i] = _MASK
     return "/".join(segments)
 

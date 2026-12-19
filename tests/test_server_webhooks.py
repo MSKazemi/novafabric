@@ -692,6 +692,12 @@ class TestDeliveryLogPrimitives:
         ("https://h.example.com/s3cret", "https://h.example.com/***"),
         ("https://h.example.com/s3cret/", "https://h.example.com/***/"),
         ("https://h.example.com/api/s3cret", "https://h.example.com/api/***"),
+        ("https://h.example.com/services/x/y", "https://h.example.com/services/***/***"),
+        # A first segment that does not look like a name is masked with the rest.
+        ("https://h.example.com/xoxb12345abcde/notify", "https://h.example.com/***/***"),
+        ("https://h.example.com/abcdefghijklmnopqrstuvwxy/n", "https://h.example.com/***/***"),
+        ("https://h.example.com/to%20ken/n", "https://h.example.com/***/***"),
+        ("https://h.example.com/web-hooks_v2/n", "https://h.example.com/web-hooks_v2/***"),
         (
             "https://h.example.com?key=s3cret&flag&empty=&s3cret=",
             "https://h.example.com?key=***&***&***&***",
