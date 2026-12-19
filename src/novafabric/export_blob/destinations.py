@@ -247,7 +247,8 @@ def _file_uri_path(uri: str) -> str:
     Parsed by hand: ``urlsplit`` silently drops tabs and newlines from a path.
 
     Raises:
-        DestinationError: another host, a relative form, a query, fragment or NUL.
+        DestinationError: another host, a relative form, a query, fragment, NUL,
+            ``..`` segment or ``%2F``.
     """
     rest = uri[len("file:") :]
     if rest.startswith("//"):
@@ -267,7 +268,11 @@ def _file_uri_path(uri: str) -> str:
             "a file: destination has no query or fragment: percent-encode "
             "'?' as %3F and '#' as %23"
         )
+    if "%2f" in path.lower():
+        raise DestinationError("a file: destination cannot hide a '/' as %2F")
     decoded = os.fsdecode(unquote_to_bytes(path))
+    if ".." in decoded.split("/"):
+        raise DestinationError("a file: destination cannot hold a '..' segment")
     if "\0" in decoded:
         raise DestinationError("a file: destination path cannot hold a NUL byte")
     return decoded
