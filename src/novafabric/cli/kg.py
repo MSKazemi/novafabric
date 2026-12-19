@@ -141,7 +141,7 @@ def kg_status_cmd(
         raise typer.Exit(1)
 
     try:
-        store = KGStore(path)
+        store = KGStore(path, read_only=True)
         status = store.get_status()
         health = status.get("store_health", "unknown")
         color = "green" if health == "ok" else "red"
@@ -487,7 +487,7 @@ def kg_query_cmd(
         raise typer.Exit(1)
 
     try:
-        store = KGStore(path)
+        store = KGStore(path, read_only=True)
         models = store.query_agent_models(agent_id)
         tools = store.query_agent_tools(agent_id)
         mcp_servers = store.query_agent_mcp_servers(agent_id)
@@ -559,7 +559,7 @@ def kg_audit_cmd(
         raise typer.Exit(1)
 
     try:
-        store = KGStore(path)
+        store = KGStore(path, read_only=True)
         audit = store.get_audit()
     except Exception as exc:
         console.print(f"[red]Error:[/red] {exc}", highlight=False)
