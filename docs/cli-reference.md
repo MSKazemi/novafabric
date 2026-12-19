@@ -12544,10 +12544,13 @@ Exits 0 only when the bucket's **default retention** mode
 prints `object_lock: COMPLIANCE` with the retention period. Exits 1 — naming the
 mode it found — if Object Lock is absent or disabled, if the default retention is
 `GOVERNANCE` (bypassable with `s3:BypassGovernanceRetention`), or if Object Lock
-is enabled with no default retention rule (`object_lock: none`). Before this fix
-any bucket with Object Lock enabled was reported as `COMPLIANCE`. A bucket that has
+is enabled with no default retention rule (`object_lock: none`). A bucket that has
 never had Object Lock configured is reported as `has no Object Lock configuration`
 (the API's `error_class` is `ObjectLockNotSupportedError`), not as a connection error.
+
+In 0.118.0 and earlier this check could not complete with boto3: it called an operation
+that boto3 does not provide, so the command printed `Error connecting to S3` and exited 1
+(the API's `error_class` was `AttributeError`) whatever the bucket's configuration.
 
 ### nova erasure request — NOT IMPLEMENTED
 
