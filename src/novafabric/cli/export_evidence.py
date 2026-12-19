@@ -499,10 +499,9 @@ def export_evidence_cmd(
                 f"[yellow]⚠[/yellow] could not extract DSSE envelope for Rekor: {_exc}"
             )
         else:
-            from novafabric.promote.rekor_client import maybe_publish  # noqa: PLC0415
-            from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
-                AIR_GAPPED_REASON,
-                air_gapped,
+            from novafabric.promote.rekor_client import (  # noqa: PLC0415
+                maybe_publish,
+                publish_refusal,
             )
 
             _log_uuid = maybe_publish(_envelope_bytes)
@@ -510,8 +509,8 @@ def export_evidence_cmd(
                 console.print(
                     f"[green]✓[/green] Rekor transparency log entry: {_log_uuid}"
                 )
-            elif air_gapped():
-                console.print(f"[yellow]⚠[/yellow] Rekor publish refused: {AIR_GAPPED_REASON}")
+            elif refusal := publish_refusal():
+                console.print(f"[yellow]⚠[/yellow] Rekor publish refused: {refusal}")
             else:
                 console.print(
                     "[yellow]⚠[/yellow] Rekor publish skipped "

@@ -102,6 +102,7 @@ class _Sigstore:
         self.fetch_started = threading.Event()
         self.fetch_release = threading.Event()
         self.fetch_release.set()
+        self.fetch_done = threading.Event()
 
     def verifier(self, *, offline: bool = False) -> Any:
         fake = self
@@ -114,6 +115,7 @@ class _Sigstore:
             raise error
         if not offline:
             _cache_a_trust_root()
+            fake.fetch_done.set()
 
         class _Verifier:
             def verify_artifact(self, data: bytes, _bundle: Any, _policy: Any) -> None:
@@ -194,6 +196,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Sigstore]:
     monkeypatch.setattr(sigstore.models.Bundle, "from_json", lambda raw: raw)
     yield state
     state.release.set()
+    state.fetch_release.set()
     assert opened == []
 
 
@@ -526,6 +529,8 @@ def test_a_hung_fetch_times_out_and_no_second_one_is_started(
     assert (first.status_code, second.status_code) == (504, 504), second.text
     assert "valid" not in second.json()
     assert fake.offline == [False]
+    fake.fetch_release.set()
+    assert fake.fetch_done.wait(timeout=5)  # its write must land in this test's home
 
 
 def test_an_air_gapped_server_fetches_nothing(
@@ -685,14 +690,86 @@ def test_air_gapped_nova_verify_uses_the_cached_root(
     assert fake.offline == [True]
 
 
-def test_an_air_gapped_rekor_publish_is_not_sent(
-    air_gapped: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def _publish(monkeypatch: pytest.MonkeyPatch, url: str | None) -> list[dict[str, Any]]:
+    """Publish once with NOVA_REKOR_URL=*url*; what would have been sent."""
+    posted: list[dict[str, Any]] = []
+    monkeypatch.setattr(httpx, "post", lambda to, **kw: posted.append({"to": to, **kw}))
+    if url is None:
+        monkeypatch.delenv("NOVA_REKOR_URL", raising=False)
+    else:
+        monkeypatch.setenv("NOVA_REKOR_URL", url)
+    rekor_client.maybe_publish(b'{"payload": "", "signatures": []}')
+    return posted
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://rekor.internal",
+        "https://REKOR.Corp.Example.:8443/base/",
+        "http://10.0.0.5:3000",
+        "http://[::1]:3000",
+        "http://localhost:3000",
+        "https://rekor.sigstore.dev@rekor.internal",  # userinfo: the host is internal
+        "https://notsigstore.dev",
+        "https://sigstore.dev.internal",
+    ],
+)
+def test_air_gapped_publishes_to_a_named_private_rekor(
+    air_gapped: None, monkeypatch: pytest.MonkeyPatch, url: str
 ) -> None:
-    """``nova seal approve``, ``nova seal bypass`` and ``export-evidence`` publish here."""
-    posted: list[object] = []
-    monkeypatch.setattr(httpx, "post", lambda *a, **k: posted.append(a))
-    monkeypatch.setenv("NOVA_REKOR_URL", "https://rekor.invalid")
+    posted = _publish(monkeypatch, url)
+    assert len(posted) == 1, url
+    assert posted[0]["to"].endswith("/api/v1/log/entries")
+    assert not posted[0].get("follow_redirects")  # a redirect could leave the network
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://rekor.sigstore.dev",
+        "HTTPS://Rekor.SigStore.DEV",
+        "https://rekor.sigstore.dev.",
+        "https://rekor.sigstore.dev..",
+        "https://rekor.sigstore.dev:443/",
+        "https://user:secret@rekor.sigstore.dev",
+        "https://rekor.internal@rekor.sigstore.dev",
+        "https://sigstore.dev",
+        "https://log2025-1.rekor.sigstore.dev",
+        "https://rekor.sigstage.dev",
+        "https://rekor\u3002sigstore\u3002dev",  # an ideographic full stop is a dot
+        "https://\uff52ekor.sigstore.dev",  # a full-width r
+        "https://rekor%2esigstore.dev",
+        "https://rekor.internal\\@rekor.sigstore.dev",
+        "https://rekor.sigstore.dev\\@rekor.internal",
+        "https://rekor.internal:99999",
+        "https://rekor.internal:port",
+        "https://rek or.internal",
+        "https://",
+        "https:///rekor.internal",
+        "rekor.internal",
+        "ftp://rekor.internal",
+    ],
+)
+def test_air_gapped_refuses_a_public_or_unclear_rekor_url(
+    air_gapped: None,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    url: str,
+) -> None:
     with caplog.at_level(logging.WARNING, logger=rekor_client.__name__):
-        assert rekor_client.maybe_publish(b'{"payload": "", "signatures": []}') is None
-    assert posted == []
+        assert _publish(monkeypatch, url) == [], url
     assert AIR in caplog.text
+    assert "secret" not in caplog.text
+
+
+def test_air_gapped_with_no_rekor_url_sends_nothing(
+    air_gapped: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert _publish(monkeypatch, None) == []
+
+
+def test_the_public_rekor_stays_usable_when_not_air_gapped(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert len(_publish(monkeypatch, "https://rekor.sigstore.dev")) == 1

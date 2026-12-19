@@ -294,7 +294,7 @@ def test_sigstore_flag_says_why_an_air_gapped_publish_is_refused(
     posted: list[object] = []
     monkeypatch.setattr(httpx, "post", lambda *a, **k: posted.append(a))
     capsule_dir = _make_capsule(tmp_path)
-    monkeypatch.setenv("NOVA_REKOR_URL", "https://rekor.invalid")
+    monkeypatch.setenv("NOVA_REKOR_URL", "https://rekor.sigstore.dev")
     monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "air_gapped")
     result = runner.invoke(
         app,

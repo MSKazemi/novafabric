@@ -88,7 +88,7 @@ LEVEL_EFFECTS: dict[CaptureLevel, str] = {
     ),
     CaptureLevel.AIR_GAPPED: (
         "Same as forensic. External network calls are not blocked (planned), except "
-        "those to Sigstore and Rekor, which are refused."
+        "those to the public Sigstore services, which are refused."
     ),
 }
 

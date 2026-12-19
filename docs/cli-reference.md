@@ -4198,9 +4198,12 @@ Options:
 - `--sigstore` — after building the bundle, publish the DSSE envelope to the Rekor
   transparency log. Requires `NOVA_REKOR_URL` env var; without it, prints a skip
   warning and exits 0. Network errors are warnings only (fail-open). With
-  `NOVA_CAPTURE_LEVEL=air_gapped` nothing is published, even to a Rekor inside your
-  network; the command says so and exits 0. The same holds for the Rekor publish of
-  `nova seal approve` and `nova seal bypass`.
+  `NOVA_CAPTURE_LEVEL=air_gapped` it publishes only to a `NOVA_REKOR_URL` that plainly
+  names an `http(s)` host outside the public Sigstore services. `sigstore.dev`,
+  `sigstage.dev`, their subdomains and anything that cannot be parsed are refused; the
+  command says so and exits 0. Only the name is checked, not where an address or a DNS
+  alias leads. The same holds for the Rekor publish of `nova seal approve` and
+  `nova seal bypass`.
 - `--timestamp / --no-timestamp` — request an RFC 3161 trusted timestamp from a TSA
   after assembling the DSSE envelope ([ADR-0030](./decisions.md)); the TimeStampResp is
   stored as `manifest.dsse.tsr` inside the bundle. **Opt-in** (default `--no-timestamp`);
@@ -4504,7 +4507,14 @@ A bundle exported before the statement existed passes only as
 members (`README.md`, `schemas/`, `manifest.json`): treat them as unverified. `--public-key`
 does not change that; it pins who signed, not what nobody signed.
 
-Exit codes: `0` (all checks pass), `1` (any check fails or .seal/ missing), `2` (usage error — e.g. `--json`/`--strict` on a ZIP, a file, `--check-redaction` or the sigstore backend), `3` (`--backend sigstore` only: `NOT CHECKED`, no Sigstore trust root).
+**Exit codes**, for every form of `nova verify`:
+
+| Exit | Meaning |
+|---|---|
+| `0` | Every check that ran passed. A check printed `NOT CHECKED` or `NOT PRESENT` does not fail (with `--strict` an unanchored claim does). |
+| `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend` names no backend; a `--ca-bundle` cannot be read. |
+| `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--json`/`--strict` on a ZIP, a file, `--check-redaction` or the sigstore backend; `--crl-dir` without a CA bundle; `--check-redaction` given a directory or a missing file; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
+| `3` | `--backend sigstore` only: `NOT CHECKED`. No Sigstore trust root could be fetched or read, so the signature was neither accepted nor rejected. |
 
 **A capsule whose capture stopped part way** (**works today**) — the `nova capture` process
 was killed, or a write failed with the disk full — has no `.seal/`, and no `capsule.yaml` or one
@@ -12303,7 +12313,7 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
 | `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
 | `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. | — |
-| `air_gapped` | Same as `forensic`. No connection to Sigstore or Rekor: Sigstore signing is refused, verification uses only a cached trust root, and nothing is published to Rekor. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
+| `air_gapped` | Same as `forensic`. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default
 capture stores the full request messages and response text in `model-calls.jsonl`. Do not rely on a lower

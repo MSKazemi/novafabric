@@ -95,7 +95,9 @@ class SigstoreVerificationResult:
 
 
 #: Why nothing is sent to Sigstore on an air-gapped host.
-AIR_GAPPED_REASON = "NOVA_CAPTURE_LEVEL=air_gapped makes no connection to Sigstore or Rekor"
+AIR_GAPPED_REASON = (
+    "NOVA_CAPTURE_LEVEL=air_gapped makes no connection to the public Sigstore services"
+)
 
 
 class AirGappedError(RuntimeError):
