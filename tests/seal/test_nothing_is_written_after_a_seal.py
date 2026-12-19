@@ -128,7 +128,7 @@ def test_a_sealed_capsule_is_not_written_again(
 
 
 @pytest.mark.usefixtures("sealing")
-def test_an_experiment_only_adds_its_facet_and_scores(
+def test_an_experiment_only_adds_its_scores(
     tmp_path: Path, at_seal: dict[Path, _Files]
 ) -> None:
     dataset = tmp_path / "items.jsonl"
@@ -143,7 +143,5 @@ def test_an_experiment_only_adds_its_facet_and_scores(
     ((capsule, sealed_files),) = at_seal.items()
     now = _files(capsule)
     assert {name: now.get(name) for name in sealed_files} == sealed_files
-    assert sorted(set(now) - set(sealed_files)) == [
-        "extensions/dev.novafabric.dataset-provenance/items.json",
-        "scores.jsonl",
-    ]
+    assert "extensions/dev.novafabric.dataset-provenance/items.json" in sealed_files
+    assert sorted(set(now) - set(sealed_files)) == ["scores.jsonl"]

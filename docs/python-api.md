@@ -207,6 +207,7 @@ other parameter is optional and maps onto a `nova capture` flag.
 | `experiment`, `variant`, `variant_label`, `variant_source`, `variant_assigned_at` | `str \| None` | `None` | `--experiment`, `--variant`, `--variant-label`, `--variant-source`, `--variant-assigned-at` |
 | `session_id` | `str \| None` | `None` | `--session-id` |
 | `session_sequence` | `int \| None` | `None` | `--session-sequence` |
+| `before_seal` | `Callable[[Path], None] \| None` | `None`; called with the capsule directory so a file it adds is scanned and covered by the seal | — |
 
 Pre-flight checks raise **before anything is written to disk**:
 `AssetStatusCheckError` (`novafabric.capture.orchestrator`) when `asset_ref` is set
