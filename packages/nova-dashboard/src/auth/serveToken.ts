@@ -1,12 +1,16 @@
 /**
  * Serve-token handling for the topology viewer (#278).
  *
- * Where the token comes from, first match wins:
+ * A link `nova serve` prints carries a single-use `?ticket=`, not the token:
+ * {@link signInFromLink} exchanges it for an HttpOnly cookie and a page key, and the
+ * viewer then holds {@link cookieSession} of that key in the token's place. A token in
+ * the URL (`?token=` / `?access_token=`) is not used; it is only removed from the
+ * address bar.
  *
- * 1. **The URL** (`?token=` / `?access_token=`): the link `nova serve` prints. The token
- *    is read once and removed from the address bar with `history.replaceState`, so it
- *    does not stay in the browser history or travel with a copied link; it is then kept
- *    in this tab's `sessionStorage`, so a reload keeps working.
+ * Otherwise, where the token comes from, first match wins:
+ *
+ * 1. **This tab's `sessionStorage`**: the session a link opened, so a reload keeps
+ *    working.
  * 2. **The window that opened this one** ({@link acquireServeToken}): a dashboard served
  *    on another origin (it is connected to another server than the one serving it)
  *    cannot put the token in a new tab's headers, and does not put it in the URL. This
@@ -15,15 +19,14 @@
  *    ({@link DASHBOARD_ORIGINS}, or this page's own), so another page that opens this
  *    one cannot plant a token. It is kept in memory only: a reload asks again, and the
  *    link to the opener is kept for that.
- * 3. **This tab's `sessionStorage`** copy of a token from the URL.
- * 4. **The dashboard's stored connection**: when the viewer is served on the same
+ * 3. **The dashboard's stored connection**: when the viewer is served on the same
  *    origin as the dashboard (the bundled case: `nova serve` serves `/topology/`), it
  *    reads the dashboard's own `localStorage` entry. The entry is used only when the
  *    server it was saved for is this page's origin, so a token for another server is
  *    never sent here.
  *
  * Every HTTP request then goes through {@link authFetch}, which sends the token as
- * `Authorization: Bearer …` (the serve routes read that header before `?token=`).
+ * `Authorization: Bearer …`, or the page key with the cookie.
  * A `401` answer rejects the token for the rest of the page load (see
  * {@link rejectServeToken}): the tab's `sessionStorage` copy is removed, the viewer
  * stops, and the token is not offered again.
@@ -39,11 +42,20 @@ export const DASHBOARD_TOKEN_KEY = "novafabric.serve-token";
 export const DASHBOARD_BASE_KEY = "novafabric.serve-base";
 /** The server the dashboard talks to when it stored no base (its own default). */
 export const DASHBOARD_DEFAULT_BASE = "http://127.0.0.1:4321";
-/** This tab's copy of a token handed over in the URL, so a reload keeps it. */
+/** This tab's copy of the session a link opened, so a reload keeps it. */
 export const SESSION_TOKEN_KEY = "novafabric.topology-token";
 
-/** Query parameters that may carry the token on the way in; all are stripped. */
-const TOKEN_PARAMS = ["token", "access_token"] as const;
+/** Starts a "token" that means "signed in by cookie"; the dashboard declares the same (`lib/bearer.ts`). */
+export const COOKIE_SESSION = "@cookie:";
+/** Carries the page key; the server counts the cookie only together with it. */
+export const SESSION_HEADER = "X-Nova-Session";
+
+export function cookieSession(pageKey: string): string {
+  return `${COOKIE_SESSION}${pageKey}`;
+}
+
+/** Query parameters that may carry a credential on the way in; all are stripped. */
+const CREDENTIAL_PARAMS = ["ticket", "token", "access_token"] as const;
 
 export interface LocationLike {
   search: string;
@@ -56,29 +68,21 @@ export interface HistoryLike {
 }
 
 /**
- * Read the token from `loc` and remove every token parameter from the address bar.
+ * Remove every credential parameter from the address bar.
  *
- * `token` wins over `access_token` when both are present. The address bar is cleaned
- * even when the parameter is empty, and other query parameters and the fragment are
- * kept. Returns `""` when the URL carries no token.
+ * The address bar is cleaned even when a parameter is empty, and other query
+ * parameters and the fragment are kept.
  */
-export function consumeTokenFromUrl(loc: LocationLike, hist: HistoryLike): string {
+export function stripCredentialsFromUrl(loc: LocationLike, hist: HistoryLike): void {
   const params = new URLSearchParams(loc.search);
-  let found = "";
-  for (const name of TOKEN_PARAMS) {
-    const value = params.get(name);
-    if (!found && value) found = value;
+  if (!CREDENTIAL_PARAMS.some((name) => params.has(name))) return;
+  for (const name of CREDENTIAL_PARAMS) params.delete(name);
+  const qs = params.toString();
+  try {
+    hist.replaceState({}, "", `${loc.pathname}${qs ? `?${qs}` : ""}${loc.hash}`);
+  } catch {
+    // A history API that refuses the call must not stop the viewer from starting.
   }
-  if (TOKEN_PARAMS.some((name) => params.has(name))) {
-    for (const name of TOKEN_PARAMS) params.delete(name);
-    const qs = params.toString();
-    try {
-      hist.replaceState({}, "", `${loc.pathname}${qs ? `?${qs}` : ""}${loc.hash}`);
-    } catch {
-      // A history API that refuses the call must not stop the viewer from starting.
-    }
-  }
-  return found;
 }
 
 export interface StorageLike {
@@ -125,20 +129,12 @@ export interface TokenSources {
 }
 
 /**
- * Resolve the serve token: the URL hand-off (stripped, then kept in `sessionStorage`),
- * else this tab's `sessionStorage` copy, else the dashboard's same-origin entry.
+ * Resolve the serve token: this tab's `sessionStorage` copy, else the dashboard's
+ * same-origin entry. Credentials in the URL are removed and not used.
  * Returns `""` when there is none. Storage that throws is treated as empty.
  */
 export function resolveServeToken(src: TokenSources): string {
-  const fromUrl = consumeTokenFromUrl(src.location, src.history);
-  if (fromUrl) {
-    try {
-      src.session?.setItem(SESSION_TOKEN_KEY, fromUrl);
-    } catch {
-      // Blocked storage: the token still works for this page load.
-    }
-    return fromUrl;
-  }
+  stripCredentialsFromUrl(src.location, src.history);
   let fromSession = "";
   try {
     fromSession = src.session?.getItem(SESSION_TOKEN_KEY) ?? "";
@@ -233,17 +229,15 @@ function askOpener(win: ViewerWindow, opener: Window, waitMs: number): Promise<s
 }
 
 /**
- * Resolve the token before the first render: ask the opener when there is one and the
- * URL carries no token, then fall back to {@link getServeToken}. A token from the
- * opener is held in memory only.
+ * Resolve the token before the first render: ask the opener when there is one, then
+ * fall back to {@link getServeToken}. A token from the opener is held in memory only.
  */
 export async function acquireServeToken(
   win: ViewerWindow = window,
   waitMs: number = OPENER_WAIT_MS,
 ): Promise<string> {
-  const params = new URLSearchParams(win.location.search);
   const opener = win.opener as Window | null;
-  if (opener && !TOKEN_PARAMS.some((name) => params.get(name))) {
+  if (opener) {
     const token = await askOpener(win, opener, waitMs);
     if (token) {
       cachedToken = token;
@@ -303,9 +297,59 @@ export function resetServeTokenForTests(): void {
   rejectListeners.clear();
 }
 
-/** `init` with `Authorization: Bearer <token>` added; other headers are kept. */
+/** What {@link signInFromLink} needs from the page. */
+export interface LinkPage {
+  location: LocationLike;
+  history: HistoryLike;
+  session: StorageLike | null;
+}
+
+/**
+ * Exchange the ticket of a `nova serve` link for the session cookie.
+ *
+ * The ticket (and any token parameter, which is not used) leaves the address bar
+ * before the request is made. Returns what the viewer holds from now on, or `""`
+ * (no ticket in the URL, or one that was used or has expired).
+ */
+export async function signInFromLink(
+  page: LinkPage = { location: window.location, history: window.history, session: storage("sessionStorage") },
+): Promise<string> {
+  const ticket = new URLSearchParams(page.location.search).get("ticket");
+  stripCredentialsFromUrl(page.location, page.history);
+  if (!ticket) return "";
+
+  let pageKey: unknown;
+  try {
+    const res = await fetch("/api/session", withBearer(cookieSession("new"), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ticket }),
+    }));
+    pageKey = res.ok ? ((await res.json()) as { page_key?: unknown }).page_key : undefined;
+  } catch {
+    // No server answer: go on with what is stored.
+  }
+  if (typeof pageKey !== "string" || !pageKey) return "";
+  const held = cookieSession(pageKey);
+  cachedToken = held;
+  try {
+    page.session?.setItem(SESSION_TOKEN_KEY, held);
+  } catch {
+    // Blocked storage: it still works for this page load.
+  }
+  return held;
+}
+
+/**
+ * `init` with `Authorization: Bearer <token>` added, or the page key's header for a
+ * {@link cookieSession}; other headers are kept.
+ */
 export function withBearer(token: string, init: RequestInit = {}): RequestInit {
   const headers = new Headers(init.headers);
+  if (token.startsWith(COOKIE_SESSION)) {
+    headers.set(SESSION_HEADER, token.slice(COOKIE_SESSION.length));
+    return { ...init, headers, credentials: "same-origin" };
+  }
   if (token) headers.set("Authorization", `Bearer ${token}`);
   return { ...init, headers };
 }

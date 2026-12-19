@@ -52,7 +52,7 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
           <p className="mt-2 text-sm text-[var(--color-text-muted)] leading-relaxed">
             Run{' '}
             <code className="font-mono text-xs bg-[var(--color-bg-sunken)] px-1.5 py-0.5 rounded">nova serve --experimental</code>{' '}
-            in your terminal, then paste the URL and token it prints.
+            in your terminal and open the link it prints, or paste the server URL and token here.
           </p>
         </div>
 

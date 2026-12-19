@@ -119,7 +119,8 @@ shows only its fingerprint, not the token. Print it with:
 docker compose exec -T nova cat /data/nova/.serve-token
 ```
 
-Then open `http://127.0.0.1:4321/dashboard?token=<token>`, or send it as
+Then open `http://127.0.0.1:4321/dashboard` and paste it into the connect form
+(not into the address bar), or send it as
 `Authorization: Bearer <token>` from scripts. Treat the token as a password:
 it carries the `admin` scope, which can delete runs. From another machine,
 tunnel the port (`ssh -L 4321:localhost:4321 <user>@<host>`) instead of

@@ -1,5 +1,7 @@
 import { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } from 'react';
 import { api, getConnection, clearConnection, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
+import { isCookieSession } from '../../lib/bearer';
+import { endBrowserSession, signInFromUrl, type LinkSignIn } from '../../lib/browserSession';
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
 import { TabCapabilityGate } from '../ui/CapabilityGate';
@@ -91,21 +93,16 @@ function tabFromUrl(): Tab {
   return 'home';
 }
 
-function consumeTokenFromUrl(): boolean {
-  if (typeof window === 'undefined') return false;
-  const params = new URLSearchParams(window.location.search);
-  const t = params.get('token');
-  if (!t) return false;
-  try {
-    setConnection(t, window.location.origin);
-  } finally {
-    // Strip the token from the address bar even when storing it threw (blocked
-    // storage), so it never stays in history or in a copied link (#278).
-    params.delete('token');
-    const cleaned = window.location.pathname + (params.toString() ? `?${params.toString()}` : '') + window.location.hash;
-    window.history.replaceState({}, '', cleaned);
+/** Why the link in the address bar did not sign in, or `null` when there is nothing to say. */
+function linkRefusal(link: LinkSignIn): string | null {
+  const paste = 'paste the token: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"';
+  if (link.kind === 'refused') {
+    return `This link has already been used or has expired. Restart \`nova serve\` for a new link, or ${paste}`;
   }
-  return true;
+  if (link.kind === 'token-link') {
+    return `A link that carries the token is no longer accepted. Open the link \`nova serve\` printed, or ${paste}`;
+  }
+  return null;
 }
 
 export default function DashboardApp() {
@@ -184,9 +181,21 @@ function DashboardInner() {
   // Initial connect / token-from-URL
   useEffect(() => {
     (async () => {
-      consumeTokenFromUrl();
+      let link: LinkSignIn = { kind: 'none' };
+      try {
+        link = await signInFromUrl(window.location.origin);
+        if (link.kind === 'connected') setConnection(link.token, window.location.origin);
+      } catch {
+        // Blocked storage or history: go on with what is stored.
+      }
       const { token, base } = getConnection();
-      if (!token) return;
+      if (!token) {
+        const refusal = linkRefusal(link);
+        if (refusal && !connectedByHand.current) {
+          setBootError({ message: refusal, kind: 'unauthorized' });
+        }
+        return;
+      }
       try {
         const h = await ping(base);
         await validateToken(base, token);
@@ -202,7 +211,9 @@ function DashboardInner() {
         let message = `Could not reach the server at ${base} (${reason}). Your token was kept — check that \`nova serve\` is running, then reload.`;
         if (e instanceof ServeApiError && e.status === 401) {
           clearConnection();
-          message = 'Token rejected — get the current token from the terminal: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"';
+          message = linkRefusal(link) ?? (isCookieSession(token)
+            ? 'Your dashboard session ended — open a new link from `nova serve`, or paste the token: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"'
+            : 'Token rejected — get the current token from the terminal: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"');
         } else if (kind === 'forbidden') {
           message = `The server at ${base} refused the request (HTTP 403). Your token was kept.`;
         } else if (kind === 'timeout') {
@@ -331,6 +342,8 @@ function DashboardInner() {
   }, [toast]);
 
   const handleDisconnect = useCallback(() => {
+    const { token, base } = getConnection();
+    if (token && isCookieSession(token)) void endBrowserSession(base, token);
     clearConnection();
     setConnected(false);
     setServerInfo(null);

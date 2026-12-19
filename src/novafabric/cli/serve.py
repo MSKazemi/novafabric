@@ -371,9 +371,12 @@ def serve_cmd(
     from novafabric.registry.store import get_db_path as _registry_db_path
     from novafabric.serve.app import create_app
     from novafabric.serve.auth import generate_token, write_token_file
+    from novafabric.serve.browser_session import LINK_TICKET_TTL_S, BrowserSessions
 
     token = generate_token()
     token_path = write_token_file(token)
+    # The links below carry a single-use ticket from here, never the token.
+    sessions = BrowserSessions(token)
 
     # Static dashboard (optional — ships in the wheel; absent during dev). Since
     # ADR-0299 it holds the dashboard only: `/` forwards to /dashboard/ and the
@@ -417,6 +420,7 @@ def serve_cmd(
             max_diff_depth=max_diff_depth,
             max_diff_manifest_bytes=max_diff_manifest_bytes,
             allowed_hosts=allowed_hosts,
+            browser_sessions=sessions,
         )
     except WatcherConfigError as exc:
         # A typo in NOVA_WATCHER_BACKEND/_INTERVAL used to become `auto`
@@ -439,32 +443,39 @@ def serve_cmd(
     # and `/api/tv5/live` are DATA endpoints (Arrow stream / JSON) — printing
     # them as "Topology" made a working feature look broken, because following
     # the link renders binary. Point at the pages; keep the data URLs out.
-    url = f"{base_url}/dashboard?token={token}"
-    # The admin token is printed only to a terminal a human is watching. Under
-    # nohup, systemd, Docker/Kubernetes and CI, stdout is a durable, collected
-    # log, so a non-interactive start prints the bare URLs, a non-reversible
-    # fingerprint and the token file instead (as `nova server start` does).
-    shown = token if _stdout_is_terminal() else None
-    query = f"?token={shown}" if shown is not None else ""
-    printed_url = f"{base_url}/dashboard{query}"
+    # A link ticket is a credential until it is used or expires, so like the token
+    # it is printed only to a terminal a human is watching. Under nohup, systemd,
+    # Docker/Kubernetes and CI, stdout is a durable, collected log, so a
+    # non-interactive start prints the bare URLs, a non-reversible fingerprint and
+    # the token file instead (as `nova server start` does).
+    interactive = _stdout_is_terminal()
+
+    def _link(page: str) -> str:
+        """*page* with its own single-use ticket, or bare when nothing may be shown."""
+        if not interactive:
+            return f"{base_url}{page}"
+        return f"{base_url}{page}?ticket={sessions.mint_link_ticket()}"
+
+    printed_url = _link("/dashboard")
     # /api/docs and /api/openapi.json are public pages and Swagger UI never reads a
     # token from its URL, so the docs link carries none.
     api_docs = f"{base_url}/api/docs"
-    topo_url = f"{base_url}/topology/{query}"
-
-    topo_line = f"[bold]Topology:[/bold]  {safe(topo_url)}\n" if topology else ""
-    tv5_url = f"{base_url}/topology/{query}#tv5"
-    tv5_line = f"[bold]TV-5 3D:[/bold]   {safe(tv5_url)}\n" if tv5 else ""
-    if shown is not None:
-        token_note = f"\n[dim]Token also written to {safe(token_path)} (mode 0600).[/dim]\n"
+    topo_line = f"[bold]Topology:[/bold]  {safe(_link('/topology/'))}\n" if topology else ""
+    tv5_line = f"[bold]TV-5 3D:[/bold]   {safe(_link('/topology/') + '#tv5')}\n" if tv5 else ""
+    if interactive:
+        token_note = (
+            f"\n[dim]Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes. "
+            f"Later, open {escape(base_url)}/dashboard and paste the token from "
+            f"{safe(token_path)} (mode 0600).[/dim]\n"
+        )
     else:
         from novafabric.serve.auth import token_fingerprint
 
         token_note = (
             f"\n[bold]Token:[/bold]     fingerprint {token_fingerprint(token)}, not shown "
             "because stdout is not a terminal.\n"
-            f"[dim]Read it from {safe(token_path)} (mode 0600) and open "
-            f"{escape(base_url)}/dashboard?token=<token>.[/dim]\n"
+            f"[dim]Read it from {safe(token_path)} (mode 0600), open "
+            f"{escape(base_url)}/dashboard and paste it there.[/dim]\n"
         )
     console.print(Panel(
         _EXPERIMENTAL_BANNER + "\n"
@@ -487,6 +498,8 @@ def serve_cmd(
     ))
 
     if not no_browser and static_arg is not None:
+        # Its own ticket: the printed one stays usable.
+        url = f"{base_url}/dashboard?ticket={sessions.mint_link_ticket()}"
         # Open the browser after a short delay so the server has time to bind.
         def _open() -> None:
             time.sleep(0.6)
@@ -520,7 +533,7 @@ def serve_cmd(
     finally:
         # Token file intentionally NOT cleared here: generate_token() reuses it on
         # the next start so process restarts (e.g. docker restart) keep the same
-        # token and don't break open browser sessions.
+        # token. (Cookie sessions opened from a link live in memory and end here.)
         console.print("\n[dim]nova serve stopped.[/dim]")
 
 

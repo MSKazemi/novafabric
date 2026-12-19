@@ -7,15 +7,15 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **228 HTTP routes** and **2 WebSocket routes**: 210 in
+The `nova serve` dashboard server exposes **230 HTTP routes** and **2 WebSocket routes**: 210 in
 the generated tables, 15 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
-and the 3 TV-5 HTTP routes plus both WebSockets in
+2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), and the 3 TV-5 HTTP routes plus both WebSockets in
 [Conditional routes](#conditional-routes-tv-5-and-websockets-experimental). That is every route
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 229 HTTP routes. All require a valid auth token except the seven `public` routes: the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 231 HTTP routes. All require a valid auth token except the nine `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the interactive docs `GET /api/docs`, `GET /api/openapi.json` and `GET /docs/oauth2-redirect`, and `GET /` (the placeholder served when no dashboard is mounted). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -65,13 +65,46 @@ header does not. Each refusal is counted in `nova_query_token_requests_total{app
 on `/metrics` (without `prometheus-client`, one warning is logged at most every ten minutes). A
 request with a `Bearer` header is unaffected; a stray `?token=` next to it is ignored.
 
-Page links such as `/dashboard?token=…` and `/topology/?token=…` keep working: the page is
-public and the browser app reads the token from the address bar, removes it, and sends it as a
-header. The live streams are covered [below](#live-streams-tickets-and-token-re-checks).
+Page links such as `/dashboard?token=…` and `/topology/?token=…` no longer sign in: the browser app
+only removes the token from the address bar. Use a link `nova serve` printed
+([Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie)) or paste the token into the
+connect form. The live streams are covered [below](#live-streams-tickets-and-token-re-checks).
 
 Send `Authorization: Bearer <token>` from scripts and `curl`. For a browser download, which cannot
 send a header, mint a single-use ticket with `POST /api/evidence/{bundle_id}/download-ticket` and
 follow its `download_url` (`?ticket=`, valid once for 60 s, for that bundle only).
+
+### Browser sessions: the dashboard link and its cookie
+
+**Works today (experimental).** The links `nova serve` prints and opens carry `?ticket=`, a
+**link ticket**, instead of the token. It works once, within 10 minutes, on the server process that
+printed it. The page removes it from the address bar and exchanges it:
+
+| Method | Path | What it does |
+|---|---|---|
+| `POST` | `/api/session` | Takes `{"ticket": "…"}`, or an `Authorization: Bearer` token, and sets the session cookie. Answers `{"expires_in": 28800, "page_key": "…"}`; **401** for a used, expired or unknown ticket or token. |
+| `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect). **403** without the session's page key. |
+
+The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict`, `Path=/`, lasts 8 hours and is not
+extended by use. It is `Secure` over HTTPS, including behind a proxy whose `X-Forwarded-Proto` the
+server trusts (uvicorn's `FORWARDED_ALLOW_IPS`, by default `127.0.0.1`); over plain HTTP on loopback
+a browser would not keep a `Secure` cookie, so it is not set. A session stands for the token it was opened with: same scope, same audit
+fingerprint, and it stops working when an issued token is revoked. Sessions are held in memory, so
+a server restart ends them.
+
+**The cookie alone opens nothing.** Cookies are not separated by port, so another service on the
+same host receives it. The request must also carry, as `X-Nova-Session`, the session's **page key**:
+the `page_key` the exchange answered with, which the dashboard keeps in its own origin's storage.
+It must also come from a page of this server: `Sec-Fetch-Site: same-origin` or, where a browser
+sends no fetch metadata, an `Origin` that matches `Host` (a reverse proxy must then pass `Host`
+through). `/api/session` needs the header (any value while opening a session) and the same origin
+check, or answers **403**. Signing in again in the same browser with the same token keeps the page
+key, so other tabs stay signed in. A request with an `Authorization` header ignores the cookie, so
+scripts, `curl` and the CLI are unchanged. The live streams do not read the cookie; they
+use stream tickets.
+
+After a session ends, open `/dashboard` and paste the token into the connect form, or restart
+`nova serve` for a new link.
 
 ### Live streams: tickets and token re-checks
 
@@ -962,7 +995,7 @@ API. It is not a lifecycle promise: the deprecation windows above still apply on
 `nova server` API.
 
 `API_CONTRACT_VERSION` in `src/novafabric/serve/routers/version_contract.py` is a
-`MAJOR.MINOR` string (`1.0` today). `GET /api/version` reports it as `api_contract`, and the
+`MAJOR.MINOR` string (`1.2` today). `GET /api/version` reports it as `api_contract`, and the
 generator writes it into `api/openapi-dashboard.yaml` as `info.x-nova-api-contract`, next to
 the capability-to-route map (`info.x-nova-capabilities`). The dashboard compares it with the
 contract it was built for (`DASHBOARD_API_CONTRACT` in

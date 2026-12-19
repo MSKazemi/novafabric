@@ -241,7 +241,7 @@ checked against the scripts and the `Makefile`, not run against a live Docker ho
 | 3. Create the data directories | `DATA="${NOVA_DATA_DIR:-$HOME/novafabric-data}"; mkdir -p "$DATA/capsules" "$DATA/nova"` | both exist. Use the `NOVA_DATA_DIR` Compose will see: if you set it only in `deploy/docker/.env`, export the same value in this shell first |
 | 3b. Hand them to the container user, when `id -u` is not `1000` | `sudo chown -R 1000:1000 "$DATA/capsules" "$DATA/nova"` | `ls -ln "$DATA"` shows owner `1000` on both. The container runs as uid 1000 (`deploy/docker/Dockerfile`); without this it cannot write its token and step 5 times out |
 | 4. Preflight, read-only | `python3 scripts/compose_preflight.py` (or `make compose-preflight`; add `--profile prod` for `make prod-up`) | one PASS / WARN / FAIL / SKIP line per check; exit 0 when nothing FAILs. Each FAIL carries a `fix:` line |
-| 5. Start | `make dev-up` | builds the image from the checkout, starts `postgres` and `nova`, waits for the dashboard token, then prints `Dashboard : http://localhost:4321/dashboard?token=…`. Treat that line as a secret |
+| 5. Start | `make dev-up` | builds the image from the checkout, starts `postgres` and `nova`, waits for the dashboard token, then prints the dashboard URL and, separately, the session token. Paste the token into the connect form and treat it as a secret |
 | 6. Check it | `docker compose -f deploy/docker/docker-compose.yml ps` | `postgres` and `nova` both report `healthy` |
 | 7. Probe liveness | `curl -fsS http://127.0.0.1:4321/livez` | `{"status":"ok"}`. The port is bound to `127.0.0.1` only |
 

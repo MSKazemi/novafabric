@@ -1,8 +1,8 @@
 /**
  * Share and deep links never carry the dashboard token (issue #278).
  *
- * `nova serve` prints a `/dashboard?token=…` URL and the dashboard removes the
- * token from the address bar at start-up. That removal is one step that can be
+ * `nova serve` prints a `/dashboard?ticket=…` URL and the dashboard removes the
+ * ticket (or a hand-built `?token=`) from the address bar at start-up. That removal is one step that can be
  * skipped (blocked storage, an error before it ran, a URL typed by hand), so
  * every URL the dashboard hands to a person or writes into an artifact — the
  * run summary's "Copy link", the evidence cart's `added_from` — goes through
@@ -10,7 +10,7 @@
  */
 
 /** Query/fragment parameter names that carry a credential (compared case-insensitively). */
-export const CREDENTIAL_PARAMS: readonly string[] = ['token', 'access_token'];
+export const CREDENTIAL_PARAMS: readonly string[] = ['token', 'access_token', 'ticket'];
 
 function isCredentialParam(name: string): boolean {
   return CREDENTIAL_PARAMS.includes(name.toLowerCase());

@@ -558,7 +558,8 @@ docker-token:
 		exit 1; \
 	fi; \
 	echo ""; \
-	echo "  Dashboard : http://localhost:4321/dashboard?token=$$TOKEN"; \
+	echo "  Dashboard : http://localhost:4321/dashboard"; \
+	echo "  Token     : $$TOKEN  (paste it into the connect form, not into a URL)"; \
 	echo "  API docs  : http://localhost:4321/api/docs"; \
 	echo ""
 

@@ -8,6 +8,7 @@ material was detected only after the token was minted and the panel printed.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +79,16 @@ def _self_signed(tmp_path: Path) -> tuple[Path, Path]:
     return cert_path, key_path
 
 
+class _InlineThread:
+    """Runs the browser-opening thread at once, so the test sees its URL."""
+
+    def __init__(self, target: Any, **kwargs: Any) -> None:
+        self._target = target
+
+    def start(self) -> None:
+        self._target()
+
+
 def _serve(tmp_path: Path, *extra: str) -> Any:
     return runner.invoke(
         app,
@@ -122,8 +133,7 @@ def test_the_api_docs_link_never_carries_the_token(
 ) -> None:
     # /api/docs and /api/openapi.json are public pages (Scope.public) and the
     # Swagger UI never reads a token from its own URL, so a token there could
-    # only end up in shell scrollback and browser history. The dashboard link
-    # keeps it: the browser app reads it from the URL.
+    # only end up in shell scrollback and browser history.
     monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
     monkeypatch.setenv("COLUMNS", "200")
     result = _serve(tmp_path)
@@ -133,4 +143,38 @@ def test_the_api_docs_link_never_carries_the_token(
     assert "/api/docs" in docs_lines[0]
     assert "tok-abc" not in docs_lines[0]
     assert "token=" not in docs_lines[0]
-    assert "/dashboard?token=tok-abc" in result.output
+    assert "/dashboard?ticket=" in result.output
+
+
+def test_a_printed_link_carries_a_single_use_ticket_not_the_token(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
+    monkeypatch.setattr("webbrowser.open", lambda url: opened.append(url))
+    monkeypatch.setattr("threading.Thread", _InlineThread)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    monkeypatch.setenv("COLUMNS", "200")
+    result = runner.invoke(
+        app,
+        ["serve", "--experimental", "--topology", "--capsule-dir", str(tmp_path / "caps")],
+    )
+    assert result.exit_code == 0, result.output
+    assert "tok-abc" not in result.output
+    printed = re.findall(r"\?ticket=([A-Za-z0-9_-]+)", result.output)
+    assert len(printed) == 2, result.output  # dashboard and topology
+    assert len(opened) == 1 and "tok-abc" not in opened[0]
+    # Every link has its own ticket: using the opened one leaves the printed ones.
+    assert len({*printed, opened[0].split("?ticket=")[1]}) == 3
+
+
+def test_a_start_that_is_not_interactive_prints_no_ticket_and_no_token(
+    tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: False)
+    monkeypatch.setenv("COLUMNS", "200")
+    result = _serve(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "ticket=" not in result.output
+    assert "token=" not in result.output
+    assert "tok-abc" not in result.output

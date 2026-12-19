@@ -1,7 +1,7 @@
 """Session-token generation + verification for `nova serve`.
 
 The token is *persistent*, not one-shot: an existing ``.serve-token`` is
-reused so a restart does not invalidate open browser sessions, and it
+reused so a restart does not invalidate a token a browser or script holds, and it
 survives on disk after the process exits.
 """
 

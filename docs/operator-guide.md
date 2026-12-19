@@ -1713,12 +1713,12 @@ make compose-bootstrap
 
 # 4. Start the full stack (builds image, starts postgres + nova-serve)
 make dev-up
-# prints: Dashboard: http://localhost:4321/dashboard?token=<token>
+# prints: the dashboard URL and, separately, the session token
 
 # 5. (Optional) SSH tunnel if running on a remote server
 #    Run on your laptop:
 ssh -N -L 4321:localhost:4321 <user>@<server> &
-open http://localhost:4321/dashboard?token=<token>
+open http://localhost:4321/dashboard     # paste the token into the connect form
 ```
 
 If the dashboard opens but tabs are empty, check:
@@ -1759,8 +1759,8 @@ docker compose -f deploy/docker/docker-compose.yml exec nova \
   sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'
 ```
 
-Then open `http://localhost:4321/dashboard?token=<token>` on your laptop. The
-token is a secret: do not share the URL.
+Then open `http://localhost:4321/dashboard` on your laptop and paste the token into
+the connect form (not into the address bar). The token is a secret: do not share it.
 
 ### 7.6 Deployment mode: dashboard or server (`NOVA_MODE`)
 
@@ -1769,7 +1769,7 @@ selected by `NOVA_MODE`:
 
 | `NOVA_MODE` | Runs | Auth |
 |---|---|---|
-| `dashboard` *(default)* | `nova serve --experimental --insecure --topology --tv5` — the experimental dashboard over HTTP; the token is in `$NOVAFABRIC_HOME/.serve-token` (`make dev-up` prints the link) | Session token only; **put TLS in front of it** and never expose it directly |
+| `dashboard` *(default)* | `nova serve --experimental --insecure --topology --tv5` — the experimental dashboard over HTTP; the token is in `$NOVAFABRIC_HOME/.serve-token` (`make dev-up` prints it) | Session token only; **put TLS in front of it** and never expose it directly |
 | `server` | `nova server start --backend postgres` — the multi-user REST API | On by default (OIDC via `NOVAFABRIC_SERVER_*`, else a generated local bearer token). The entrypoint never passes `--insecure-no-auth` |
 
 Both modes run an Alembic migration first and both expose `/livez`, which is

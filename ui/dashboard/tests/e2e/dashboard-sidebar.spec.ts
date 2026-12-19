@@ -15,13 +15,12 @@
  * badge (`data-shortcut-hint`), invisible until hover.
  */
 import { test, expect } from '@playwright/test';
-import { TOKEN, mockApi, nav } from './fixtures/dashboard';
+import { gotoDashboard, mockApi, nav } from './fixtures/dashboard';
 
 test.describe('sidebar layout', () => {
   test('the expanded sidebar is wide enough for its content', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     const width = await aside.evaluate((el) => el.getBoundingClientRect().width);
@@ -33,8 +32,7 @@ test.describe('sidebar layout', () => {
 
   test('no sidebar text is truncated at the default width', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     // Expand every group so all labels are laid out.
@@ -56,8 +54,7 @@ test.describe('sidebar layout', () => {
 
   test('the hover shortcut hint never overlaps visible row content', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     const headers = aside.locator('nav > div > button:first-child');
@@ -123,8 +120,7 @@ test.describe('sidebar layout', () => {
   // contract: showing the hint must not hide, insert or reflow row content.
   test('showing the hover hint does not reflow the row', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     // Seal carries a badge (SoD); `g s` opens its group and selects it.
@@ -149,8 +145,7 @@ test.describe('sidebar layout', () => {
 
   test('a keyboard-focused row shows its shortcut hint', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     await page.keyboard.press('g');
@@ -173,8 +168,7 @@ test.describe('sidebar layout', () => {
     // property dashboard-shell.spec.ts used to assert before `revealTab`'s
     // header-clicking made that test's Overview user-owned.
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     await expect(aside.getByRole('button', { name: 'Home' })).toBeVisible();
@@ -190,8 +184,7 @@ test.describe('sidebar layout', () => {
 
   test('every group, including the one holding the active tab, can be collapsed', async ({ page }) => {
     await mockApi(page);
-    await page.goto(`/dashboard?token=${TOKEN}`);
-    await expect(nav(page)).toBeVisible();
+    await gotoDashboard(page);
 
     const aside = page.locator('aside[aria-label="Dashboard navigation"]');
     // 'Home' is active on boot and lives in Overview, which starts expanded.

@@ -566,7 +566,7 @@ make bundle
 `src/novafabric/serve/static/` (ADR-0299): the `dashboard/` shell, the `_astro/`
 files that shell reaches (a transitive closure, not the whole directory),
 `favicon.svg`, and the product-local `index.html` (forwards `/` to `/dashboard/`,
-keeping `?token=`) and `404.html` from `ui/dashboard/serve-shell/`. Marketing routes
+keeping the query string) and `404.html` from `ui/dashboard/serve-shell/`. Marketing routes
 (`/concepts`, `/install`, `/why`, `/spec`, `/showcase/*`, `/docs/*`) and
 `robots.txt` are not packaged; they live on `https://novafabric.ai`, and the
 dashboard links there as plain external links. Other targets' output

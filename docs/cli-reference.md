@@ -11142,8 +11142,8 @@ NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org,10.0.0.7 nova serve --experiment
   [comparison limits](api-reference.md#long-runs-paging-and-the-comparison-limits) are on by default.
   It changes no other check: the token is still required, no cross-origin access is added, and a
   non-loopback `--host` still needs `--insecure`.
-- The connect screen suggests `http://127.0.0.1:4321`; open `/dashboard/?token=<token>` on the
-  public name, or enter that URL as the server there.
+- The connect screen suggests `http://127.0.0.1:4321`; open `/dashboard/` on the public name,
+  enter that URL as the server there, and paste the token.
 
 **Authentication.** The server binds `127.0.0.1`, validates the `Host` header, and requires a
 session token on every `/api/*` request (the probes `GET /api/health`, `/livez`, and
@@ -11162,10 +11162,11 @@ curl "http://127.0.0.1:4321/api/stats?token=<token>"   # 401 since v0.111.0: use
 Pin a stable token with `NOVAFABRIC_SERVE_TOKEN` for Docker/CI; otherwise it persists in
 `$NOVAFABRIC_HOME/.serve-token` across restarts.
 
-The startup panel prints the token in the dashboard and API links only when stdout is a
-terminal. Under systemd, `nohup`, Docker without `-t`, or CI, stdout is a collected log, so
-the panel prints the links without the token, the token's fingerprint (a truncated SHA-256,
-not the secret) and the token file; read the token from that file.
+The dashboard and topology links carry a single-use `?ticket=` (valid 10 minutes), never the
+token, and only when stdout is a terminal. Under systemd, `nohup`, Docker without `-t`, or CI,
+stdout is a collected log, so the panel prints bare links, the token's fingerprint (a truncated
+SHA-256, not the secret) and the token file; read the token from that file and paste it into
+the dashboard's connect form.
 
 The CLI is the canonical interface. Every dashboard action surfaces the equivalent `nova` command and writes to `~/.novafabric/dashboard-audit.jsonl`.
 
