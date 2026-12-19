@@ -488,8 +488,9 @@ def serve_cmd(
     if interactive:
         token_note = (
             f"\n[dim]Each link works once, within {int(LINK_TICKET_TTL_S // 60)} minutes. "
-            "For another, run `nova serve --new-link`, or open "
-            f"{escape(base_url)}/dashboard and paste the token from "
+            "For another, run:[/dim]\n"
+            "    nova serve --new-link\n"
+            f"[dim]or open {escape(base_url)}/dashboard and paste the token from "
             f"{safe(token_path)} (mode 0600).[/dim]\n"
         )
     else:
