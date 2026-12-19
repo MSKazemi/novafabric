@@ -90,6 +90,38 @@ def is_sealed(capsule_dir: Path) -> bool:
     return os.path.lexists(capsule_dir / SEAL_DIR_NAME)
 
 
+def seal_protects(capsule_dir: Path, rel: str) -> bool:
+    """True when writing capsule file *rel* would change what the seal covers.
+
+    The one refusal condition for writers that may add to a capsule after
+    sealing. An unsealed capsule protects nothing. A sealed one protects its
+    manifest and every file its signed payload lists in ``evidence_digests``; a
+    file it does not list is reported as not covered and left out of exports.
+    A seal with no such list (made before per-file digests), or one that cannot
+    be read, protects everything: fail closed. The signature is not checked
+    here; ``nova verify`` does that.
+    """
+    if not is_sealed(capsule_dir):
+        return False
+    from novafabric._capsule_fs import read_capsule_file  # noqa: PLC0415
+    from novafabric._capsule_manifest import (  # noqa: PLC0415
+        MANIFEST_NAMES,
+        SEALED_ENVELOPE,
+        signed_payload,
+    )
+
+    if rel in MANIFEST_NAMES:
+        return True
+    try:
+        envelope = read_capsule_file(
+            capsule_dir, SEALED_ENVELOPE, operation="seal check", max_bytes=64 * 1024 * 1024
+        )
+        digests = signed_payload(envelope).get("evidence_digests")
+    except Exception:  # noqa: BLE001 - whatever is wrong with the seal, refuse
+        return True
+    return not isinstance(digests, dict) or rel in digests
+
+
 def _check_paths(capsule_dir: Path, target: Path) -> int:
     """Refuse symlinked/non-regular paths; return the mode to give the new file."""
     try:

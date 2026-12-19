@@ -199,6 +199,13 @@ class InvalidFacet(BaseModel):
     reason: str
 
 
+def facet_relpath(name: str) -> PurePosixPath:
+    """The capsule-relative file :func:`write_facet` writes for dataset *name*."""
+    # deterministic filename from the dataset name (slugified).
+    slug = "".join(c if c.isalnum() else "-" for c in name.lower()).strip("-") or "dataset"
+    return PurePosixPath(*FACET_DIRNAME.parts, f"{slug}.json")
+
+
 def write_facet(capsule_dir: str | Path, facet: DatasetProvenanceFacet) -> Path:
     """Write a facet into the capsule's dataset-provenance extension namespace (additive).
 
@@ -213,15 +220,14 @@ def write_facet(capsule_dir: str | Path, facet: DatasetProvenanceFacet) -> Path:
     parts = FACET_DIRNAME.parts
     for depth in range(1, len(parts) + 1):
         make_capsule_dir(capsule_dir, PurePosixPath(*parts[:depth]), operation="write_facet")
-    # deterministic filename from the dataset name (slugified).
-    slug = "".join(c if c.isalnum() else "-" for c in facet.name.lower()).strip("-") or "dataset"
+    rel = facet_relpath(facet.name)
     replace_capsule_file(
         capsule_dir,
-        PurePosixPath(*parts, f"{slug}.json"),
+        rel,
         facet.model_dump_json(indent=2).encode("utf-8"),
         operation="write_facet",
     )
-    return capsule_dir / FACET_DIRNAME / f"{slug}.json"
+    return capsule_dir / rel
 
 
 def _load_facet(capsule_dir: Path, name: str) -> DatasetProvenanceFacet | InvalidFacet:

@@ -45,6 +45,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.cli._output import emit_json
 from novafabric.cli.score_config import config_app
 from novafabric.eval.card import (
@@ -449,7 +450,10 @@ def score_add(
             except ScoreConfigViolation as exc:
                 console.print(f"[red]Score config violation:[/red] {exc} — not appended")
                 raise typer.Exit(code=1) from exc
-    append_score(target, score)
+    try:
+        append_score(target, score)
+    except SealedCapsuleError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     console.print(
         f"[green]Recorded[/green] {score.score_id}  {name}={score.value}  → {target}"
     )

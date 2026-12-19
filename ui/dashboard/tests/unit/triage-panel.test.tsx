@@ -153,6 +153,25 @@ describe('triage model', () => {
     expect(m.commands.map((c) => renderCommand(c, null))).toContain('nova diff run-a run-b --json');
   });
 
+  it('says the AIM export moves an open incident to reported, with no way back', () => {
+    // `nova incident export <id> --format aim` transitions an open incident (cli/incident.py).
+    for (const status of ['open', 'reported'] as const) {
+      const exp = incidentTriage({ ...incident, status }).commands.find((c) => c.name === 'nova incident export')!;
+      expect(exp.template).toMatch(/--format aim$/);
+      expect(exp.purpose).not.toMatch(/changes no(thing| record)|read-?only|does not change/i);
+      expect(exp.purpose).toMatch(/If the incident is open, this also moves it to reported, which cannot be undone\./);
+    }
+  });
+
+  it('claims read-only only for commands checked to write no record', () => {
+    const models = [alertTriage(sealAlert), alertTriage(quotaAlert), incidentTriage({ ...incident, status: 'open' })];
+    const claimed = models
+      .flatMap((m) => m.commands)
+      .filter((c) => /read-?only|changes no record/i.test(c.purpose))
+      .map((c) => c.name);
+    expect([...new Set(claimed)].sort()).toEqual(['nova audit-log export', 'nova diff', 'nova incident status']);
+  });
+
   it('says plainly when an incident links no run', () => {
     const m = incidentTriage({ ...incident, run_ids: [] });
     expect(m.noRunReason).toBe('No run linked — the incident was opened without run ids.');

@@ -54,6 +54,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._paths import promote_signers_path
+from novafabric.capsule._manifest_write import seal_protects
 from novafabric.eval.annotation_queue import (
     AnnotationError,
     AnnotationQueue,
@@ -727,6 +728,11 @@ def submit_item(
             raise ItemStateError(
                 f"capsule directory not found: {capsule_dir} — the item stays "
                 "assigned and the submit is retryable"
+            )
+        if seal_protects(capsule_dir, SCORES_FILENAME):
+            raise ItemStateError(
+                f"capsule {capsule_dir} is sealed and the seal covers {SCORES_FILENAME}; "
+                "writing it would break the seal — the item stays assigned"
             )
 
         submitted_at = _now_iso()
