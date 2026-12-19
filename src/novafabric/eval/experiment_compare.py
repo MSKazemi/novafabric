@@ -250,8 +250,9 @@ def _run_value(run: ItemRun, metric: str) -> tuple[float | None, ScoreValueType 
         raise ScoreEvidenceMissingError(
             f"item {run.item_id!r}: the experiment records score(s) {', '.join(missing)}, "
             f"but {scores_path}, with the score store, does not hold them (the capsule was "
-            "moved or deleted, its score log replaced, or NOVAFABRIC_HOME is not the one "
-            "the run used); the comparison cannot be judged without them"
+            "moved or deleted, its score log replaced, the score was refused because the "
+            "seal did not verify, or NOVAFABRIC_HOME is not the one the run used); the "
+            "comparison cannot be judged without them"
         )
     wanted = _with_corrections(set(run.score_ids), scores)
     for score in effective_scores(scores):

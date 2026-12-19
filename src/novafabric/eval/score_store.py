@@ -10,8 +10,9 @@ The one store today is :class:`FileScoreStore`, local files under
 ``$NOVAFABRIC_HOME/scores/<run_id>/<seal id>.jsonl``. A server-mode store is planned.
 
 Readers use :func:`capsule_scores` (or :func:`scores_at` for a path a caller typed), writers
-:func:`score_target` or :func:`append_capsule_score`. The signature of a seal is not checked
-here; ``nova verify`` does that.
+:func:`score_target` or :func:`append_capsule_score`. A writer verifies the seal first and
+adds nothing under a broken one. A reader returns what there is
+and attaches :func:`seal_findings`.
 """
 
 from __future__ import annotations
@@ -55,6 +56,36 @@ logger = logging.getLogger(__name__)
 
 class ScoreStoreError(ValueError):
     """The store cannot take this capsule's scores; nothing is written."""
+
+
+class ScoreSealBrokenError(ScoreStoreError):
+    """The capsule carries a ``.seal`` that does not verify, so it takes no score.
+
+    The message names the capsule directory and the reason code only, so it can go to a
+    caller of the API as it is.
+    """
+
+
+def broken_seal_message(capsule_dir: Path) -> str | None:
+    """What to say about a seal that does not verify, or None for a valid or absent one.
+
+    The verdict is the one ``nova verify`` would give; the text names the capsule directory
+    and the reason code only.
+    """
+    from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
+    from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
+
+    verdict = capsule_seal_verdict(capsule_dir, profile_loader=load_signing_profile)
+    if verdict.coverage != "invalid":
+        return None
+    name = Path(capsule_dir).resolve().name
+    return f"capsule {name}: seal verification failed (reason: {verdict.reason})"
+
+
+def seal_findings(capsule_dir: Path) -> list[dict[str, str]]:
+    """The ``seal_invalid`` finding a reader attaches to what it returns; empty when none."""
+    message = broken_seal_message(capsule_dir)
+    return [] if message is None else [{"code": "seal_invalid", "message": message}]
 
 
 @dataclass(frozen=True)
@@ -290,14 +321,22 @@ class ScoreTarget:
 def score_target(capsule_dir: str | Path, data_dir: Path | None = None) -> ScoreTarget:
     """Where the next score of a capsule is written.
 
+    A sealed capsule's seal is verified first: a broken one takes no score.
+
     Raises:
-        ScoreStoreError: the capsule is sealed and its seal cannot be read, or the store
-            already holds its scores in a place that cannot be used.
+        ScoreSealBrokenError: the capsule's seal does not verify.
+        ScoreStoreError: the seal names no run, or the store already holds the capsule's
+            scores in a place that cannot be used.
     """
     capsule_dir = Path(capsule_dir)
     store = score_store(data_dir)
     if not is_sealed(capsule_dir):
         return ScoreTarget(capsule_dir / SCORES_FILENAME, store, None)
+    broken = broken_seal_message(capsule_dir)
+    if broken is not None:
+        raise ScoreSealBrokenError(
+            f"{broken}; nothing was written. Run `nova verify` on the capsule to list the problem."
+        )
     key = _key_for(capsule_dir, SEALED_ENVELOPE)
     if key is None:
         raise ScoreStoreError(

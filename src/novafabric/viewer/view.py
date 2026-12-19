@@ -28,7 +28,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.eval.score_store import score_store, stored_score_keys
+from novafabric.eval.score_store import broken_seal_message, score_store, stored_score_keys
 from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.lineage._types import node_ref_from_edge_dict
 
@@ -293,5 +293,9 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
     notes = _VERIFY_NOTE
     if warnings:
         notes += " Skipped sections: " + "; ".join(warnings)
+    broken = broken_seal_message(capsule_dir)
+    if broken is not None:  # what was read is shown, and never as sound evidence
+        warnings.append(f"seal_invalid: {broken}")
+        notes += f" seal_invalid: {broken}."
     view["notes"] = notes
     return CapsuleViewResult(view=view, warnings=warnings, skipped=skipped)

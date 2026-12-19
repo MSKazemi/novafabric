@@ -37,7 +37,7 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.capsule._manifest_write import SealedCapsuleError
@@ -55,7 +55,11 @@ from novafabric.eval.experiment import (
 from novafabric.eval.experiment_dataset import DatasetItem, LoadedDataset
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_pin import pinned_ref, resolve_score_config_pin
-from novafabric.eval.score_store import ScoreStoreError, append_capsule_score
+from novafabric.eval.score_store import (
+    ScoreSealBrokenError,
+    ScoreStoreError,
+    append_capsule_score,
+)
 from novafabric.eval.scores import (
     Score,
     ScoreSource,
@@ -212,6 +216,7 @@ def run_experiment(
     baseline_experiment_id: str | None = None,
     timeout_s: float | None = None,
     score_config_db_path: Path | None = None,
+    on_score_refused: Callable[[str, str], None] | None = None,
 ) -> Experiment:
     """Run *command* across every dataset item; return a finalized record (D2).
 
@@ -228,6 +233,9 @@ def run_experiment(
     ``name@version`` plus its ``score_config_digest``. An unresolvable or
     mismatched ref raises :class:`~novafabric.eval.score_config_pin.ScoreConfigPinError`
     (never silently dropped). ``None`` ⇒ no pin, exactly the pre-P4 behavior.
+
+    A capsule whose seal does not verify takes no score: the item keeps its result and its
+    ``score_id``, nothing is stored, and *on_score_refused* is told the item id and why.
     """
     from novafabric.capture.orchestrator import CaptureOrchestrator
 
@@ -312,6 +320,12 @@ def run_experiment(
                 validate_score_against_config(score, pin)
             try:
                 append_capsule_score(result.capsule_dir, score)
+            except ScoreSealBrokenError as exc:
+                # The run's result stands; only the store entry is not written. The
+                # score_id stays recorded, so a comparison fails on the missing record.
+                _log.warning("experiment item %s: score not stored: %s", item.item_id, exc)
+                if on_score_refused is not None:
+                    on_score_refused(item.item_id, str(exc))
             except (ScoreStoreError, SealedCapsuleError) as exc:
                 # The score has nowhere to go without changing sealed bytes: an
                 # error item, as for a link left in the capsule.

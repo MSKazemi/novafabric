@@ -4217,7 +4217,8 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable capsule, or a sealed one whose seal cannot be read — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable capsule — `capsule_unusable` — a seal that does not verify — `seal_invalid`, naming the
+capsule directory and reason code (the HTTP routes answer 409) — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
 
@@ -4237,7 +4238,13 @@ server-mode store is planned.
 
 - **Writers:** `nova experiment run`, `nova eval score add --capsule`, `nova eval offline
   --emit-score`, `nova score submit` (with the SDK and the server endpoints), `nova annotate
-  submit` and `nova eval import-inspect`. A seal that cannot be read refuses the write.
+  submit` and `nova eval import-inspect`. Each verifies the seal first: a seal that does not
+  verify refuses the write. `nova experiment run` still finalizes and prints its result, then
+  says which scores were not stored and exits 2; comparing such a record fails on them.
+- **Reading under a broken seal:** what exists is returned with a `seal_invalid` finding: on
+  stderr for `nova eval score list`, in `findings` for `GET /api/runs/{run_id}` and
+  `GET /v0/capsules/{run_id}`, and in the notes of the HTML capsule view. The dashboard does
+  not show the finding yet.
 - **Readers** see both the capsule's `scores.jsonl` and the store: `nova query`, `nova
   experiment compare`, `nova diff --significance`, `nova eval score list`, the inter-rater,
   suite-chain and Inspect export commands, the promotion gate and the capsule HTML view.
