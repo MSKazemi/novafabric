@@ -4160,7 +4160,7 @@ On success the appended (or replayed) record is echoed to stdout as JSON
 (`--json` wraps it in the full `{score, idempotent_replay, config_bound}` envelope).
 On rejection a structured `{"error": <code>, "message": …}` line goes to stderr.
 Exit codes: `0` (ok, including an idempotent replay), `1` (rejection), `2` (usage, an
-unusable capsule — `capsule_unusable` — or `io_error`: the capsule or the score-config
+unusable or sealed capsule — `capsule_unusable` — or `io_error`: the capsule or the score-config
 registry could not be read or written, e.g. an unreadable `scores.jsonl`, a full disk, a
 locked registry database; nothing is appended).
 
@@ -7880,10 +7880,17 @@ it never falls back to a keyring key. An unreadable key file, or one that does n
 Ed25519 public key, exits `2`. Use `--trusted-key … --require-signature` in CI gates. `nova eval score
 add` refuses a `--card` ref that does not resolve to a registered eval card. Judge models
 are referenced by identity + a configurable endpoint (`env:NOVA_JUDGE_ENDPOINT`); no
-external URL is hardcoded. **Writing a score into a `--capsule` directory seals it:** the
-score log (`scores.jsonl`) is covered by the capsule Merkle root, so any Evidence Bundle
-built from that capsule (`nova export-evidence`) detects score tampering — no separate
-re-seal step is required.
+external URL is hardcoded. **A score in an unsealed capsule is part of its evidence:** the
+score log (`scores.jsonl`) is covered by the capsule Merkle root, so an Evidence Bundle
+built from that capsule (`nova export-evidence`) detects score tampering.
+
+**A sealed capsule takes no new score** (works today). A score added after sealing would sit
+outside the seal, so `eval score add`, `eval offline --emit-score`, `annotate submit`,
+`score submit` (also the SDK and the server endpoints) and the Inspect importers refuse a
+capsule with a `.seal/` directory and write nothing. With NovaSeal configured, `nova capture`
+seals each capsule as it finishes, so those capsules can no longer be scored by hand. The one
+exception is `nova experiment run`, which scores the capsule it has just captured; that
+`scores.jsonl` is not covered by the seal.
 
 ### nova eval score config (experimental)
 
@@ -8047,8 +8054,9 @@ nova eval offline --capsule ./my-capsule --check metamorphic --spec check-spec.y
 `contract` validates `--field` (default `output`) of each record in `--records-file` (a JSONL file
 inside the capsule, default `tool-calls.jsonl`).
 
-`--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is sealed by the capsule
-Merkle root (see `nova eval score`). Because the capsule is already on disk, these checks spend **zero
+`--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is covered by the capsule
+Merkle root (see `nova eval score`); a sealed capsule is refused (exit 2), and the check without
+`--emit-score` still runs on it. Because the capsule is already on disk, these checks spend **zero
 tokens** — they are pure arithmetic/validation over recorded events.
 
 The `contract` schema is validated **offline**: a `$ref` resolves only inside the `--schema` file

@@ -51,6 +51,7 @@ from novafabric._capsule_fs import (
     replace_capsule_file,
 )
 from novafabric._capsule_incomplete import is_partial_record
+from novafabric.capsule._manifest_write import SealedCapsuleError, is_sealed
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
@@ -288,7 +289,7 @@ def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:
     return outcomes
 
 
-def append_score(path: str | Path, score: Score) -> None:
+def append_score(path: str | Path, score: Score, *, allow_sealed: bool = False) -> None:
     """Append one ``Score`` as a JSONL line, creating the file if needed.
 
     *path* is usually ``<capsule>/scores.jsonl``. The file itself is opened
@@ -297,8 +298,20 @@ def append_score(path: str | Path, score: Score) -> None:
     :class:`~novafabric._capsule_fs.CapsuleSpecialFileError`), never written
     through, and a hard-linked file gets a private copy before the append. The
     parent directory may be a link the caller named.
+
+    A score added after sealing sits outside the seal, so a sealed capsule is
+    refused. *allow_sealed* is only for a caller scoring the capsule its own
+    capture has just sealed (the experiment runner).
+
+    Raises:
+        SealedCapsuleError: the capsule is sealed; nothing is written.
     """
     p = Path(path)
+    if not allow_sealed and is_sealed(p.parent):
+        raise SealedCapsuleError(
+            f"capsule {p.parent} is sealed (.seal/ present); a score cannot be added "
+            "after sealing. Score before sealing."
+        )
     p.parent.mkdir(parents=True, exist_ok=True)
     line = (score.model_dump_json(exclude_none=True) + "\n").encode("utf-8")
     with open_capsule_member_for_write(p, mode="a", operation="append_score") as fh:

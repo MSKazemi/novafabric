@@ -298,7 +298,9 @@ def run_experiment(
                 continue
             if pin is not None:
                 validate_score_against_config(score, pin)
-            append_score(result.capsule_dir / SCORES_FILENAME, score)
+            # This run's own capture may already have sealed it (NovaSeal configured);
+            # the score is then listed as not covered by the seal, never refused.
+            append_score(result.capsule_dir / SCORES_FILENAME, score, allow_sealed=True)
             collected.append(score)
             score_ids.append(score.score_id)
         runs.append(

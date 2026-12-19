@@ -63,6 +63,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._capsule_incomplete import strict_append_refused
+from novafabric.capsule._manifest_write import SealedCapsuleError, is_sealed
 from novafabric.capture._line_append import (
     LOCK_WAIT_S,
     StreamLockBusyError,
@@ -82,6 +83,7 @@ from novafabric.eval.scores import (
 
 __all__ = [
     "CapsuleNotFoundError",
+    "CapsuleSealedError",
     "CapsuleUnusableError",
     "IdempotencyConflictError",
     "ScoreSubmissionError",
@@ -132,6 +134,14 @@ class ScoresStreamBusyError(CapsuleUnusableError):
     Nothing was written; the same submission can be retried
     (:data:`RETRY_AFTER_S`). The HTTP routes answer 503 with ``Retry-After``; as
     a :class:`CapsuleUnusableError` it keeps that error's CLI exit code (2).
+    """
+
+
+class CapsuleSealedError(CapsuleUnusableError):
+    """The capsule is sealed; a score added now would sit outside the seal.
+
+    As a :class:`CapsuleUnusableError` it keeps that error's CLI exit code and
+    HTTP status.
     """
 
 
@@ -304,6 +314,13 @@ def submit_request(
                 "mint a new score_id for a genuinely different score"
             )
 
+    # After the replay check: re-submitting a stored record writes nothing.
+    if is_sealed(root):
+        raise CapsuleSealedError(
+            f"capsule {root.name} is sealed (.seal/ present); a score cannot be added "
+            "after sealing. Nothing was written."
+        )
+
     # Rule 5 — a correction must point at a record present in the same log, and
     # correct that record: same metric name, same subject. Every reader drops the
     # record a correction supersedes, so one under another name or subject would
@@ -348,6 +365,8 @@ def submit_request(
         append_score(scores_path, score)
     except StreamLockBusyError as exc:  # temporary: another writer holds the lock
         raise ScoresStreamBusyError(str(exc)) from exc
+    except SealedCapsuleError as exc:  # sealed since the check above
+        raise CapsuleSealedError(str(exc)) from exc
     except StrictAppendRefusedError as exc:  # cut short since the check above
         raise CapsuleUnusableError(str(exc)) from exc
     except OSError as exc:  # ENOSPC, EACCES, EIO; append_line leaves no partial line

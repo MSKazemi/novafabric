@@ -21,8 +21,9 @@ seals) a ``code`` ``Score``:
     nova eval offline --capsule <dir> --check contract --schema schema.json [--field output]
     nova eval offline --capsule <dir> --check metamorphic --spec check-spec.yaml [--emit-score]
 
-``--emit-score`` appends the Score to ``<capsule>/scores.jsonl`` so it is sealed by the
-capsule Merkle root. The ``metamorphic`` check is driven by a declarative check-spec
+``--emit-score`` appends the Score to ``<capsule>/scores.jsonl`` so it is covered by the
+capsule Merkle root; a sealed capsule is refused. The ``metamorphic`` check is driven by
+a declarative check-spec
 (``schemas/features/metamorphic-check-v0.schema.json``) passed via ``--spec``.
 """
 
@@ -40,6 +41,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _bounded_yaml
+from novafabric.capsule._manifest_write import is_sealed
 from novafabric.cli._output import emit_json
 from novafabric.eval.offline import (
     CapsuleRecordError,
@@ -115,6 +117,10 @@ def offline_cmd(
     """Run a zero-token structural check over a stored capsule (NF-009)."""
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
+    if emit_score and is_sealed(capsule):
+        raise typer.BadParameter(
+            f"{capsule} is sealed; --emit-score cannot add a score after sealing"
+        )
 
     try:
         if check is OfflineCheck.coverage:
