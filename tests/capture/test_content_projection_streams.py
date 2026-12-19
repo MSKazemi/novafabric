@@ -38,7 +38,9 @@ ARGUMENTS = json.dumps({"q": "canary-streamed-argument-T6ZP1"})
 def _sse(pieces: list[str], arguments: list[str]) -> bytes:
     def chunk(delta: dict[str, Any], finish: str | None = None) -> str:
         body = {
-            "id": "chatcmpl-stream", "object": "chat.completion.chunk", "created": 1,
+            "id": "chatcmpl-stream",
+            "object": "chat.completion.chunk",
+            "created": 1,
             "model": "gpt-4o",
             "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
         }
@@ -57,7 +59,7 @@ def _sse(pieces: list[str], arguments: list[str]) -> bytes:
 
 
 def _cut(text: str, size: int) -> list[str]:
-    return [text[i:i + size] for i in range(0, len(text), size)]
+    return [text[i : i + size] for i in range(0, len(text), size)]
 
 
 @pytest.fixture(autouse=True)
@@ -75,10 +77,18 @@ def key_dir(tmp_path: Path) -> Path:
 
 
 def _run(
-    tmp_path: Path, name: str, level: str | None, key_dir: Path, size: int, reply: str = REPLY
+    tmp_path: Path,
+    name: str,
+    level: str | None,
+    key_dir: Path,
+    size: int,
+    reply: str = REPLY,
+    stop: str | None = None,
 ) -> Path:
-    policy = None if level is None else resolve_run_content_policy(
-        preview=True, level=level, key_dir=key_dir
+    policy = (
+        None
+        if level is None
+        else resolve_run_content_policy(preview=True, level=level, key_dir=key_dir)
     )
     body = _sse(_cut(reply, size), _cut(ARGUMENTS, size))
 
@@ -90,11 +100,15 @@ def _run(
     token = install_all(writer, SPAN)
     try:
         client = openai.OpenAI(
-            api_key="sk-test", max_retries=0,
+            api_key="sk-test",
+            max_retries=0,
             http_client=httpx.Client(transport=httpx.MockTransport(server)),
         )
         stream = client.chat.completions.create(
-            model="gpt-4o", messages=[{"role": "user", "content": "q"}], stream=True
+            model="gpt-4o",
+            messages=[{"role": "user", "content": "q"}],
+            stream=True,
+            **({} if stop is None else {"stop": [stop]}),
         )
         text = "".join(c.choices[0].delta.content or "" for c in stream if c.choices)
         assert text == reply, "the workload got the whole reply"
@@ -105,9 +119,7 @@ def _run(
 
 def _logical(capsule: Path) -> dict[str, Any]:
     lines = (capsule / "model-calls.jsonl").read_text().splitlines()
-    (record,) = [
-        r for r in map(json.loads, lines) if r["extensions"][RECORD_ROLE_EXT] == "logical"
-    ]
+    (record,) = [r for r in map(json.loads, lines) if r["extensions"][RECORD_ROLE_EXT] == "logical"]
     return record
 
 
@@ -117,7 +129,8 @@ def test_a_run_that_keeps_content_records_the_cuts(tmp_path: Path, key_dir: Path
         fragments = record["extensions"][STREAM_FRAGMENTS_EXT]["fragments"]
         # The role chunk delivers an empty content string first: a fragment of length 0.
         assert [n for _, tool, n in fragments if tool is None] == [
-            0, *(len(p) for p in _cut(REPLY, 5))
+            0,
+            *(len(p) for p in _cut(REPLY, 5)),
         ]
         assert isinstance(record["nova.streaming"], dict)
 
@@ -136,8 +149,9 @@ def test_minimized_runs_cut_differently_do_not_diff_as_changed(
 ) -> None:
     first = _run(tmp_path, "a", "standard", key_dir, size=3)
     other = _run(tmp_path, "b", "standard", key_dir, size=7)
-    assert _logical(first)["extensions"][CONTENT_EXT]["withheld_digest"] == (
-        _logical(other)["extensions"][CONTENT_EXT]["withheld_digest"]
+    assert (
+        _logical(first)["extensions"][CONTENT_EXT]["withheld_digest"]
+        == (_logical(other)["extensions"][CONTENT_EXT]["withheld_digest"])
     )
     (pair,) = DiffEngine().compare(first, other).model_call_pairs
     assert pair["changed"] is False and pair["content_changed"] is False
@@ -149,6 +163,24 @@ def test_minimized_runs_with_another_reply_still_diff_as_changed(
 ) -> None:
     first = _run(tmp_path, "a", "standard", key_dir, size=3)
     other = _run(tmp_path, "b", "standard", key_dir, size=3, reply=REPLY[::-1])
+    # The streamed reply is committed per choice; withheld_digest covers the other
+    # withheld fields, which are equal here.
+    block_a, block_b = (_logical(c)["extensions"][CONTENT_EXT] for c in (first, other))
+    assert block_a["choices"][0]["digest"] != block_b["choices"][0]["digest"]
+    assert block_a["withheld_digest"] == block_b["withheld_digest"]
+    (pair,) = DiffEngine().compare(first, other).model_call_pairs
+    assert pair["changed"] is True and pair["content_changed"] is True
+
+
+def test_minimized_streamed_runs_with_other_withheld_content_get_another_digest(
+    tmp_path: Path, key_dir: Path
+) -> None:
+    """Content outside the reply (here a stop sequence) is in withheld_digest."""
+    first = _run(tmp_path, "a", "standard", key_dir, size=3, stop="canary-stop-one")
+    other = _run(tmp_path, "b", "standard", key_dir, size=7, stop="canary-stop-two")
+    block_a, block_b = (_logical(c)["extensions"][CONTENT_EXT] for c in (first, other))
+    assert block_a["choices"][0]["digest"] == block_b["choices"][0]["digest"]
+    assert block_a["withheld_digest"] != block_b["withheld_digest"]
     (pair,) = DiffEngine().compare(first, other).model_call_pairs
     assert pair["changed"] is True and pair["content_changed"] is True
 
@@ -156,13 +188,17 @@ def test_minimized_runs_with_another_reply_still_diff_as_changed(
 def test_a_record_carrying_the_cuts_is_minimized_without_them(key_dir: Path) -> None:
     policy = resolve_run_content_policy(preview=True, level="standard", key_dir=key_dir)
     record = {
-        "model_call_id": "01M8Z7DN91GXQWBEYJTPBEJ794", "status": "success",
+        "model_call_id": "01M8Z7DN91GXQWBEYJTPBEJ794",
+        "status": "success",
         "gen_ai.request.messages": [{"role": "user", "content": "q"}],
         "gen_ai.response.choices": [{"index": 0, "message": {"content": REPLY}}],
         "nova.streaming": {"streamed": True, "chunk_count": 9, "first_token_ms": 12},
-        "extensions": {STREAM_FRAGMENTS_EXT: {
-            "fragments": [[0, None, 3], [0, None, 24]], "argument_styles": [],
-        }},
+        "extensions": {
+            STREAM_FRAGMENTS_EXT: {
+                "fragments": [[0, None, 3], [0, None, 24]],
+                "argument_styles": [],
+            }
+        },
     }
     out, omitted = apply_content_policy(record, policy)
     assert omitted is None
