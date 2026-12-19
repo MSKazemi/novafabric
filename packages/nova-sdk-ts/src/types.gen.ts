@@ -1385,6 +1385,8 @@ export interface components {
             created_at: string;
             /** Run Id */
             run_id: string;
+            /** Seal Notes */
+            seal_notes?: string[] | null;
             /** Size Bytes */
             size_bytes: number;
         };

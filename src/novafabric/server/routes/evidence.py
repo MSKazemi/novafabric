@@ -146,6 +146,7 @@ async def export_evidence(
         with _BUNDLES_LOCK:
             _BUNDLES[bundle_id]["bundle_path"] = str(out)
             _BUNDLES[bundle_id]["size_bytes"] = size
+            _BUNDLES[bundle_id]["seal_notes"] = builder.seal_notes
             _BUNDLES[bundle_id]["status"] = "completed"
 
     # A failed export answers with an error and never hands out its bundle_id,
@@ -321,4 +322,5 @@ def _bundle_summary(meta: dict[str, Any]) -> dict[str, Any]:
         "created_at": meta["created_at"],
         "size_bytes": meta.get("size_bytes", 0),
         "bundle_path": meta.get("bundle_path"),
+        "seal_notes": meta.get("seal_notes", []),
     }

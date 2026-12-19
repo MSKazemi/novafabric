@@ -291,6 +291,8 @@ class BundleSummary(BaseModel):
     created_at: str
     size_bytes: int
     bundle_path: str | None = None
+    #: What the bundle records the capsule's seal not to cover, one line each.
+    seal_notes: list[str] | None = None
 
 
 __all__ = [
