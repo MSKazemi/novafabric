@@ -5,6 +5,7 @@ None of them takes its target from an ``--output`` option, so each is checked he
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import sys
 from pathlib import Path
@@ -153,19 +154,67 @@ def test_a_command_does_not_add_its_files_to_a_sealed_capsule(
     )
 
 
+def _assert_export_refused(args: list[str]) -> None:
+    result = CliRunner().invoke(app, args)
+
+    assert result.exit_code == 2, f"{result.output}{result.exception!r}"
+    assert isinstance(result.exception, SystemExit), repr(result.exception)
+    assert "Export refused:" in result.output
+    assert "Nothing was written" in result.output
+
+
 @pytest.mark.usefixtures("sealing")
-@pytest.mark.parametrize("uri", ["file://{dir}", "FILE://{dir}", "file:{dir}"])
+@pytest.mark.parametrize("worm", [[], ["--worm"]], ids=["plain", "worm"])
+@pytest.mark.parametrize(
+    "uri", ["file://{dir}", "FILE://{dir}", "file:{dir}", "file://localhost{dir}"]
+)
 def test_a_blob_export_to_a_file_uri_writes_nothing_into_a_sealed_capsule(
-    uri: str, tmp_path: Path
+    uri: str, worm: list[str], tmp_path: Path
 ) -> None:
-    """The option check reads no URI; the destination refuses before its first write."""
+    """The option check reads no URI, so the command refuses the destination."""
     source = _capture(tmp_path)
     capsule = _capture(tmp_path)
     before = _state(capsule)
     dest = uri.format(dir=capsule / "exports")
 
-    result = CliRunner().invoke(app, ["export-blob", "-c", str(source), "--dest", dest])
+    _assert_export_refused(["export-blob", "-c", str(source), "--dest", dest, *worm])
 
-    assert result.exit_code != 0, result.output
-    assert "Nothing was written" in f"{result.output}{result.exception}"
+    assert _state(capsule) == before and _verify(capsule) == 0
+
+
+@pytest.mark.usefixtures("sealing")
+def test_a_refused_worm_export_does_not_lock_blobs_already_in_the_capsule(
+    tmp_path: Path,
+) -> None:
+    source = _capture(tmp_path)
+    capsule = _capture(tmp_path)
+    outside = tmp_path / "out"
+    first = CliRunner().invoke(app, ["export-blob", "-c", str(source), "--dest", str(outside)])
+    assert first.exit_code == 0, first.output
+    shutil.copytree(outside, capsule / "exports")
+    blobs = sorted((capsule / "exports" / "objects").iterdir())
+    modes = [blob.stat().st_mode for blob in blobs]
+    before = _state(capsule)
+
+    dest = (capsule / "exports").as_uri()
+    _assert_export_refused(["export-blob", "-c", str(source), "--dest", dest, "--worm"])
+
+    assert blobs and [blob.stat().st_mode for blob in blobs] == modes
+    assert _state(capsule) == before and _verify(capsule) == 0
+
+
+@pytest.mark.usefixtures("sealing")
+def test_a_blob_export_refuses_a_link_from_the_destination_into_a_sealed_capsule(
+    tmp_path: Path,
+) -> None:
+    """The destination itself is outside; its blob directory is not."""
+    source = _capture(tmp_path)
+    capsule = _capture(tmp_path)
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "objects").symlink_to(capsule, target_is_directory=True)
+    before = _state(capsule)
+
+    _assert_export_refused(["export-blob", "-c", str(source), "--dest", out.as_uri()])
+
     assert _state(capsule) == before and _verify(capsule) == 0

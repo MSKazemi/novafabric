@@ -185,6 +185,10 @@ def export_blob_cmd(
       # Explicit signing key + save the public key for the recipient
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
+    from novafabric.capsule._manifest_write import (
+        SealedCapsuleError,
+        check_export_directory,
+    )
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
         StrictCoverageError,
@@ -192,6 +196,7 @@ def export_blob_cmd(
     from novafabric.evidence.signing import LocalSigner
     from novafabric.export_blob.destinations import (
         DestinationError,
+        LocalDirDestination,
         resolve_destination,
         worm_retain_until,
     )
@@ -241,6 +246,10 @@ def export_blob_cmd(
     )
 
     try:
+        # Before any blob: --worm also changes blobs already at the destination,
+        # and the --dest option check does not read a file: URI.
+        if isinstance(destination, LocalDirDestination):
+            check_export_directory(destination.root)
         result = export_batch(
             selection,
             destination,
@@ -258,6 +267,9 @@ def export_blob_cmd(
         # A capsule holding a symlink is refused like an unsafe-skips one:
         # nothing is written, and re-running will not change the answer.
         err_console.print(f"[red]Export refused:[/red] {exc}")
+        raise typer.Exit(code=2)
+    except SealedCapsuleError as exc:
+        err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2)
     except StrictCoverageError as exc:
         err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
