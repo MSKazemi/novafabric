@@ -51,7 +51,7 @@ distributions CI has actually applied it to:
 | Debian 13 (`jrei/systemd-debian:13`) | experimental: checked by the idempotence script on 2026-12-18; not a support promise beyond that |
 | Anything else (other Ubuntu or Debian releases, RHEL-family) | not tested; override `novafabric_os_packages` and `novafabric_python` at your own risk |
 
-The 2026-12-18 runs installed 0.111.0. The script now installs 0.117.0 by default, and that
+The 2026-12-18 runs installed 0.111.0. The script now installs 0.118.0 by default, and that
 default has not been run yet.
 
 The container is a systemd container, not a full VM: it shares the host kernel and cgroups

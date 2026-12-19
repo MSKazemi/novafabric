@@ -498,7 +498,21 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.118.0 — sealed capsules stay sealed
+
+Read the [release note](../releases/v0.118.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading. 0.117.0 was never published, so from 0.116.0 read the v0.117.0 entry below as well.
+
+- **Exports and database options** aimed into a sealed capsule exit 2 and write nothing.
+- **`NOVAFABRIC_HOME` unset:** the server and dashboard read seal proposals, approvals and bypasses where
+  `nova seal` writes them, not under `~/.novafabric`.
+- **Replay requests:** `dry_run` only plans; unknown modes answer 400.
+- **Webhook credentials:** rotate any that were put in a webhook URL, and restrict access to old logs and audit
+  files.
+
 ### v0.117.0 — replay says when the request changed
+
+Tagged but never published; these changes arrive with 0.118.0.
 
 Read the [release note](../releases/v0.117.0.md#behaviour-changes-and-upgrade-notes)
 before upgrading. It adds no database migration.
