@@ -27,7 +27,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("HOME", str(user))
     monkeypatch.delenv("NOVAFABRIC_HOME", raising=False)
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
-    monkeypatch.setattr(service_data_dir, "_warned", False)
     return user
 
 
@@ -150,3 +149,29 @@ def test_a_store_that_cannot_be_listed_is_not_a_store(tmp_path: Path) -> None:
     assert store_holds_bundles(tmp_path / "missing") is False
     (tmp_path / "file").write_text("x")
     assert store_holds_bundles(tmp_path / "file") is False
+
+
+# The latch is module state: a test that leaves it set must not decide the next test's result.
+# ``tests/conftest.py`` resets it around every test. These two share a worker (``xdist_group``)
+# and run in file order, so the second fails if the latch leaked from the first.
+
+
+@pytest.mark.xdist_group("service-data-dir-latch")
+def test_a_test_may_leave_the_latch_set(home: Path, caplog: pytest.LogCaptureFixture) -> None:
+    _put_proposal(_old(home))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        service_seal_data_dir()
+    assert len(_warnings(caplog)) == 1
+    assert service_data_dir._warned is True  # left set on purpose
+
+
+@pytest.mark.xdist_group("service-data-dir-latch")
+def test_the_next_test_still_sees_its_one_warning(
+    home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    assert service_data_dir._warned is False
+    _put_proposal(_old(home))
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        service_seal_data_dir()
+        service_seal_data_dir()
+    assert len(_warnings(caplog)) == 1

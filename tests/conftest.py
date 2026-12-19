@@ -279,6 +279,19 @@ def _hermetic_novafabric_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     reset_schema_memo()
 
 
+@pytest.fixture(autouse=True)
+def _service_data_dir_warns_afresh() -> Iterator[None]:
+    """The once-per-process warning latch of the seal bundle store directory starts and ends
+    every test unset, so test order (and the order xdist gives a worker) never hides or fakes
+    the "logged once" result. ``novafabric.promote.service_data_dir._warned`` is module state.
+    """
+    from novafabric.promote import service_data_dir
+
+    service_data_dir._warned = False
+    yield
+    service_data_dir._warned = False
+
+
 _REAL_STATE_DIRS = real_state_dirs()
 _REAL_STATE_BEFORE = state_files(_REAL_STATE_DIRS)
 
