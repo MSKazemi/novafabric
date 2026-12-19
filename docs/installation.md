@@ -790,7 +790,7 @@ HPC/SLURM, Kubernetes and collector components.
 | **Apache AGE** | Alternative graph backend inside PostgreSQL (**experimental**) | Optional, not an additional default DB |
 | **JanusGraph** | Distributed lineage graph backend | Optional external service + `[janusgraph]` client extra |
 | **Filesystem** | **Authoritative Run Capsules** | Required for current local and server paths |
-| **S3-compatible / cloud object storage** | Backups, retention and experimental capsule object store | Optional; not yet wired into live server capsule routes |
+| **S3-compatible / cloud object storage** | Backups, retention and experimental capsule object store | Optional; the API server can keep capsules in S3 by opt-in (experimental) |
 | **NATS JetStream** | Async delivery from cluster spools | Optional broker for cluster experiments, **not a database** |
 | **Kafka / PgBouncer** | Kafka: only a service in the compose `prod` example, with no Kafka integration in `src`; PgBouncer: PostgreSQL connection pooling | Optional advanced services; **not default dependencies** |
 
@@ -822,9 +822,9 @@ do not fork the capsule format for an enterprise or cloud variant.
   a guarantee that every secret or personal datum was removed**. Treat
   capsules as sensitive and review [architecture invariants](architecture.md#design-invariants)
   before capturing production workloads.
-- **The shared server currently serves capsule bytes from a filesystem.**
-  Its separate object capsule store is experimental and used for other
-  operations, but **server capsule routes are not object-store-backed**.
+- **The shared server serves capsule bytes from a filesystem by default.**
+  An opt-in [S3 capsule store](ops/server-deployment.md#s3-capsule-store-experimental)
+  (experimental) covers upload, get and list only.
   Do not claim stateless replicas or automatic failover.
 - **Compose's `prod` profile is an advanced integration/example stack**, with
   optional ClickHouse, NATS, Kafka, PgBouncer and JanusGraph. It is **not

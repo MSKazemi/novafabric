@@ -15,13 +15,15 @@ import types
 import typing
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, Field, TypeAdapter, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from novafabric import _bounded_yaml
+from novafabric._safe_path import require_path_segment
 from novafabric.server.saml import SamlConfig
 
 logger = logging.getLogger(__name__)
@@ -361,6 +363,76 @@ class ObservabilityConfig(BaseModel):
     self_tracing_endpoint: str | None = None
 
 
+class CapsuleStoreConfig(BaseModel):
+    """``server.capsule_store`` block: where accepted capsules are kept.
+
+    ``filesystem`` (default) is the server's capsule directory. ``s3``
+    (experimental) is an S3-compatible bucket, and is selected only here or by
+    ``NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND``, never because S3 variables are
+    set. Credentials are not part of the config: they come from the usual AWS
+    environment variables, files or instance role.
+    """
+
+    backend: Literal["filesystem", "s3"] = "filesystem"
+    bucket: str = ""
+    prefix: str = "nova"
+    #: None = AWS S3. Plain ``http`` is accepted for loopback only, unless
+    #: ``allow_insecure_endpoint`` is set (a private network you trust).
+    endpoint_url: str | None = None
+    allow_insecure_endpoint: bool = False
+
+    @field_validator("prefix")
+    @classmethod
+    def _safe_prefix(cls, value: str) -> str:
+        value = value.removesuffix("/")
+        for segment in value.split("/") if value else []:
+            require_path_segment(segment, "capsule_store.prefix")
+        return value
+
+    @model_validator(mode="after")
+    def _complete(self) -> "CapsuleStoreConfig":
+        if self.backend != "s3":
+            return self
+        if not self.bucket:
+            raise ValueError("capsule_store.bucket is required with backend: s3")
+        if self.endpoint_url is not None:
+            url = urlsplit(self.endpoint_url)
+            if url.scheme not in ("http", "https") or not url.hostname:
+                raise ValueError("capsule_store.endpoint_url must be an http(s) URL")
+            if url.username or url.password:
+                raise ValueError("capsule_store.endpoint_url must not carry credentials")
+            if url.scheme == "http" and not (
+                self.allow_insecure_endpoint or _is_loopback_name(url.hostname)
+            ):
+                raise ValueError(
+                    "capsule_store.endpoint_url is plain http to a host that is not "
+                    "loopback; use https or set allow_insecure_endpoint"
+                )
+        return self
+
+
+def _is_loopback_name(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def check_capsule_store_compatibility(config: "ServerConfig") -> None:
+    """Refuse features that measure the local capsule directory with another store."""
+    rl = config.rate_limits
+    if config.capsule_store.backend == "filesystem" or not rl.enabled:
+        return
+    if rl.quota is not None or config.usage.metering_enabled:
+        raise ValueError(
+            "storage quotas and usage metering read the local capsule directory and "
+            "are not supported with the s3 capsule store; remove rate_limits.quota "
+            "and usage.metering_enabled"
+        )
+
+
 class UnpartitionedStoreError(ValueError):
     """More than one organization exists while the capsule store is shared.
 
@@ -392,6 +464,11 @@ def check_multi_org_shared_store(
     Single-organization deployments — the default, and the only shape the
     bootstrap creates — are unaffected.
     """
+    if org_count > 1 and config.capsule_store.backend != "filesystem":
+        raise UnpartitionedStoreError(
+            f"Refusing to start: {org_count} organizations exist, and the s3 capsule "
+            "store is for a single organization only."
+        )
     if org_count > 1 and not config.i_accept_shared_capsule_store:
         raise UnpartitionedStoreError(
             f"Refusing to start: {org_count} organizations exist, but the "
@@ -523,6 +600,9 @@ class ServerConfig(BaseModel):
     # enabled (env NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT) so no production
     # deployment exposes an unauthenticated role-approval surface.
     demo_device_grant: bool = False
+
+    # Where accepted capsules are kept (s3 is experimental, opt-in).
+    capsule_store: CapsuleStoreConfig = Field(default_factory=CapsuleStoreConfig)
 
     # ADR-0178 (2026-07-18): the capsule store is NOT tenant-partitioned — it
     # is one directory shared by every org, and `GET /capsules` lists all of
@@ -656,6 +736,13 @@ class ServerConfig(BaseModel):
             self.webhooks.allow_insecure_url = val.lower() in ("1", "true", "yes", "on")
         if val := os.environ.get("NOVAFABRIC_SCIM_TOKEN"):
             self.scim_token = val
+        for field in ("backend", "bucket", "prefix", "endpoint_url"):
+            if val := os.environ.get(f"NOVAFABRIC_SERVER_CAPSULE_STORE_{field.upper()}"):
+                setattr(self.capsule_store, field, val)
+        if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT"):
+            self.capsule_store.allow_insecure_endpoint = val.lower() in (
+                "1", "true", "yes", "on",
+            )
         if val := os.environ.get("NOVAFABRIC_SERVER_INSECURE_NO_AUTH"):
             self.insecure_no_auth = val.lower() in ("1", "true", "yes", "on")
         if val := os.environ.get("NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC"):

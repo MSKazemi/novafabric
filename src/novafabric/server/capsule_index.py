@@ -87,15 +87,9 @@ def sync_index(conn: sqlite3.Connection, capsule_dir: Path) -> None:
         conn.commit()
 
 
-def upsert_capsule(
-    conn: sqlite3.Connection,
-    capsule_dir: Path,
-    run_id: str,
-    manifest: dict[str, Any],
-) -> None:
-    """Index one freshly-uploaded capsule (row upsert + content index)."""
-    dest = capsule_dir / run_id
-    summary = {
+def summary_row(run_id: str, manifest: dict[str, Any], capsule_path: str) -> dict[str, Any]:
+    """The runs-cache row of one capsule manifest."""
+    return {
         "run_id": run_id,
         "status": manifest.get("status"),
         "created_at": manifest.get("created_at"),
@@ -107,9 +101,19 @@ def upsert_capsule(
         "mutating_tool_count": manifest.get("mutating_tool_count", 0),
         "command": manifest.get("command"),
         "novafabric_version": manifest.get("novafabric_version"),
-        "capsule_path": str(dest.resolve()),
+        "capsule_path": capsule_path,
     }
-    upsert_run(conn, summary)
+
+
+def upsert_capsule(
+    conn: sqlite3.Connection,
+    capsule_dir: Path,
+    run_id: str,
+    manifest: dict[str, Any],
+) -> None:
+    """Index one freshly-uploaded capsule (row upsert + content index)."""
+    dest = capsule_dir / run_id
+    upsert_run(conn, summary_row(run_id, manifest, str(dest.resolve())))
     maybe_index_capsule(conn, dest, run_id)  # fail-open by contract
     conn.commit()
 
