@@ -116,13 +116,14 @@ def test_a_broken_seal_still_fails_the_gate_beside_an_unbound_one(
 
 
 @pytest.mark.parametrize("make", [_sealed_capsule, _unsealed_capsule])
-def test_bound_and_unsealed_capsules_leave_the_response_as_it_was(
+def test_bound_and_unsealed_capsules_leave_the_gate_as_it_was(
     stack: tuple[TestClient, Path], tmp_path: Path, make: object
 ) -> None:
     client, store = stack
     _place(store, tmp_path / "b", make)
     body = _coverage(client)
-    assert body["findings"] == []
+    notices = [] if make is _sealed_capsule else ["integrity_not_established"]
+    assert [f["code"] for f in body["findings"]] == notices
     assert body["gate_passed"] is True
 
 

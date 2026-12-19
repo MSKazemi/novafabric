@@ -1070,7 +1070,8 @@ must be required (the default): a control with no requirements, or whose require
 none of its evidence is found.) `weight` must be a finite number greater than 0. `tool_calls` needs a non-empty `tool-calls.jsonl`: every capture creates
 that file, empty, so its existence alone is not evidence. Note that `tool_permissions` and
 `policy_events` read `tool-permission-events.jsonl`, which `nova capture` does not write
-today. When no scanned capsule carries that file, those requirements are listed under
+today. Which files count also depends on the capsule's seal (see
+[`nova audit map`](cli-reference.md#nova-audit-map)). When no scanned capsule carries that file, those requirements are listed under
 `evidence_not_captured` instead of `evidence_missing`: a control made only of them is reported
 `not_applicable` and excluded from the score, and a control that also has captured evidence is at
 most `partial`.

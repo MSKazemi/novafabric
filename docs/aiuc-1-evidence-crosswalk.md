@@ -103,7 +103,8 @@ nova audit map --profile my-aiuc-1.yaml --capsule <capsule-id>
 For a run that recorded model calls and tool calls but was neither sealed nor captured with
 `--pii-subject`, E015.1, E015.2 and D003.3 come back **covered** and E015.4 and A006.1
 **missing**. The command exits 1, so it can gate a CI job. Add `--json` for machine-readable
-output. To close the two gaps, configure sealing (see
+output. Once sealing is configured, or with `--require-seal`, files that no verifying seal covers
+are not counted, so all five come back **missing** for this run. To close the two gaps, configure sealing (see
 [Prove a run to an auditor](tutorials/prove-a-run-to-an-auditor.md)) and capture with
 `--pii-subject`. Read a covered result for what its check tests: E015.2 passes on one
 recorded model call, as E015.1 does; E015.4 passes on any seal that verifies, including one

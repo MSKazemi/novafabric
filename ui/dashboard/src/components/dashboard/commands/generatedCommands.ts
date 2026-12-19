@@ -1108,6 +1108,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output ZIP path",
         "flag": "--output"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1141,6 +1148,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Minimum required coverage score (0.0–1.0). Exit 1 if below.",
         "flag": "--threshold",
         "defaultValue": "0.8"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1180,6 +1194,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Emit machine-readable JSON instead of a table",
         "flag": "--json"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1220,6 +1241,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Output format: json-ld (default) or text",
         "flag": "--format",
         "defaultValue": "json-ld"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",

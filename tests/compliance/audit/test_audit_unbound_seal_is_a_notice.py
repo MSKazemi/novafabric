@@ -146,9 +146,9 @@ def test_a_fully_bound_seal_has_no_finding(tmp_path: Path) -> None:
     assert report.evidence_seal_verified is True
 
 
-def test_an_unsealed_capsule_has_no_finding(tmp_path: Path) -> None:
+def test_an_unsealed_capsule_is_not_reported_as_unbound(tmp_path: Path) -> None:
     report = _scan(_data(tmp_path, c1=lambda root, name: _unsealed_capsule(root, name)))
-    assert report.findings == []
+    assert [f.code for f in report.findings] == ["integrity_not_established"]
     assert report.evidence_seal_verified is False
 
 
@@ -171,6 +171,7 @@ def test_each_capsule_gets_its_own_finding(tmp_path: Path) -> None:
         ("b_legacy", "seal_unbound"),
         ("c_late", "seal_unbound"),
         ("d_broken", "seal_invalid"),
+        ("e_unsealed", "integrity_not_established"),
     ]
     assert [f.capsule_id for f in report.blocking_findings] == ["d_broken"]
 

@@ -11759,17 +11759,30 @@ The `pii_scan` evidence type is the PII redaction manifest `redaction_manifest.j
 `nova capture --pii-subject` writes (it must parse); every capture's `redaction-proof.json` is
 the *secret* scanner's proof and no longer makes GDPR Art.17 / Art.5 / Art.25 "covered".
 
-**A tampered seal is a finding, not just missing evidence.** A capsule with no `.seal` is only
-missing seal evidence. A capsule whose `.seal` exists but fails verification (for example a
+**Unsealed capsules, and when seals are required (works today).** A capsule with no `.seal` cannot
+be told from one whose seal was removed. **Seals are required** when sealing is configured on the
+host (`novaseal.yaml`, or `NOVAFABRIC_SEAL_CONFIG`; a configuration that does not load counts), or
+when `--require-seal` is given. Then only files that a verifying seal covers are scored, so deleting
+a `.seal` never raises a score; a requirement only an unsealed file would meet is listed in
+`evidence_missing` with `integrity not established (no seal that verifies covers the file)`.
+Otherwise the files of an unsealed capsule are scored as before. In both cases such a capsule gets a
+non-blocking `integrity_not_established` finding (the summary prints one line with their number),
+and each control lists in `evidence_integrity_not_established` the requirements no sealed file
+meets and in `integrity_not_established_capsule_ids` the capsules whose files no verifying seal
+covers. `seal_required` says which rule the report used. All four are additive. Where seals are not
+required, deleting a `.seal` can still raise a score: use `--require-seal` to judge capsules that
+should be sealed, for example on a machine that did not record them.
+
+**A tampered seal is a finding, not just missing evidence.** A capsule whose `.seal` exists but fails verification (for example a
 member or the manifest edited after sealing, a damaged or substituted seal, or a `.seal` that is
 a link or not a directory) is reported as a `seal_invalid` finding naming the capsule: in the
 summary (above the `Seals` count), in `--json` as `findings[]` (additive and
 optional; `[]` when there is none), and in `nova audit report` (text and JSON-LD).
 `nova audit map` and `nova audit coverage` also exit 1 on such a finding, even when every
-control is covered or the threshold is met. The finding is
-reported beside the scores and fails the gate; it is not subtracted from them, so the edited
-capsule's other evidence still counts toward coverage. A file the seal does not cover (added or
-edited after sealing) is not counted as evidence (works today). `evidence_seal_verified` keeps its meaning
+control is covered or the threshold is met. None of
+that capsule's files is scored, in either mode. A file a verifying seal does not cover (added
+after sealing) is not counted as evidence (works today). Deleting the broken `.seal` removes the
+finding, so keep a copy of a capsule under investigation. `evidence_seal_verified` keeps its meaning
 (at least one capsule's seal verified). A valid seal means the bytes it names are unchanged
 since sealing; it does not say who signed them.
 
@@ -11798,18 +11811,17 @@ seal cannot verify is not evidence (below), so `nova audit coverage` can fall un
 threshold. The summary prints it as a `Notice` instead of an
 error line and does not count it in the `Seals` line, `--json` lists it in `findings[]`, and
 `nova audit report --format text` prints `NOTICE seal_unbound`. It does not say the capsule was
-edited: `nova verify <capsule>` shows what the seal covers. A capsule with no `.seal` and one
-whose seal names every evidence stream are not findings; with no finding of either kind,
-`findings` is `[]` as before. Making `seal_unbound` blocking would fail every capsule sealed
+edited: `nova verify <capsule>` shows what the seal covers. A capsule whose seal names every
+evidence stream is not a finding. Making `seal_unbound` blocking would fail every capsule sealed
 before ADR-0251, which is a separate owner decision. An added file, a stream or
 `redaction_manifest.json`, is not counted toward coverage. A seal made before ADR-0251 names no
 file, so its capsule's streams and `redaction_manifest.json` are unverifiable and are not counted
 either; a required one that only such a capsule holds is listed as missing with "files not
 individually covered by the seal (seal predates per-file digests)". The seal itself still counts
-as seal evidence. A never-sealed capsule's files are counted as before.
+as seal evidence. A never-sealed capsule's files are counted unless seals are required.
 
 `GET /api/compliance/audit/coverage` returns the same decision additively: `findings` (the
-list above, `seal_invalid` and `seal_unbound`) and `gate_passed` (score at or above the
+list above: `seal_invalid`, `seal_unbound` and `integrity_not_established`) and `gate_passed` (score at or above the
 threshold **and** no blocking finding, the CLI's exit decision; a `seal_unbound` finding does
 not change it). `threshold_met` keeps its meaning (score at or above the threshold only), so
 read `gate_passed` to gate on it. `POST /api/compliance/audit/report` returns the whole report,
@@ -11832,7 +11844,9 @@ nova audit map --profile gdpr --json
 control's status describe it alone, a control it has no evidence for is `missing` and exits 1,
 and an ID that names no capsule directory (or is not a single path segment) exits 2. Releases up
 to v0.108.0 scanned every capsule and then hid the controls the named capsule had no evidence
-for, so they never failed the gate; `--json` — machine-readable output instead of a table.
+for, so they never failed the gate; `--require-seal` — score only files a verifying seal covers
+(also on `nova audit report`, `bundle` and `coverage`); `--json` — machine-readable output instead
+of a table.
 `--profile PATH` loads your own catalog — see
 [Map evidence to your own control framework](tutorials/map-evidence-to-your-control-framework.md).
 
@@ -11877,6 +11891,9 @@ nova audit bundle --profile eu-ai-act-high-risk --output audit.zip
 
 **Options:** `--output PATH` / `-o` — output ZIP (default: `audit-bundle.zip`).
 
+The bundle also holds the files of capsules that are not scored because seals are required; the
+report inside names them in `integrity_not_established_capsule_ids`.
+
 A contributing capsule that holds a symbolic link refuses the bundle (exit 1, nothing
 written); the bundle never follows a link.
 
@@ -11891,10 +11908,12 @@ nova audit coverage --profile eu-ai-act-high-risk --threshold 0.9
 ```
 
 **Options:** `--threshold FLOAT` — minimum required coverage score, 0.0–1.0 (default: `0.8`).
+`--require-seal` — score only files a verifying seal covers (always so where sealing is
+configured).
 
 Also exits 1, even at or above the threshold, when a scanned capsule carries a `.seal` that
-fails verification (a `seal_invalid` finding, see [`nova audit map`](#nova-audit-map)); a capsule
-with no `.seal` is unchanged. A `seal_unbound` finding (a valid seal that does not bind the
+fails verification (a `seal_invalid` finding, see [`nova audit map`](#nova-audit-map)). A capsule
+with no `.seal` adds nothing to the coverage where seals are required. A `seal_unbound` finding (a valid seal that does not bind the
 evidence streams) is printed as a notice and never changes the exit code.
 
 **Reference:** `src/novafabric/compliance/audit/`, `src/novafabric/cli/audit.py`.

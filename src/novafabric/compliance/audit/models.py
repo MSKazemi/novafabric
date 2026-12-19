@@ -86,6 +86,21 @@ class ControlCoverage(BaseModel):
             "made only of such evidence is 'not_applicable'."
         ),
     )
+    evidence_integrity_not_established: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Requirements that no sealed file meets although a capsule holds the file "
+            "(never sealed, seal removed or broken, or made without that file). Scored "
+            "only for an unsealed capsule where seals are not required."
+        ),
+    )
+    integrity_not_established_capsule_ids: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Capsule IDs that hold a file for this control which no verifying seal "
+            "covers."
+        ),
+    )
     capsule_ids: list[str] = Field(
         default_factory=list,
         description="Capsule IDs contributing evidence for this control",
@@ -110,10 +125,13 @@ class AuditFinding(BaseModel):
       only, or a stream was added after sealing), so the seal could not show an edit to
       them. It does not say the capsule was edited.
 
-    A capsule with no ``.seal`` at all is not a finding.
+    * ``integrity_not_established`` (not blocking): a capsule with no ``.seal`` holds
+      evidence for the profile. It does not say the capsule was edited.
     """
 
-    code: Literal["seal_invalid", "seal_unbound"] = Field(..., description="Finding code")
+    code: Literal["seal_invalid", "seal_unbound", "integrity_not_established"] = Field(
+        ..., description="Finding code"
+    )
     capsule_id: str = Field(..., description="Name of the capsule directory the finding is about")
     message: str = Field(..., description="Human-readable explanation")
     reason: str | None = Field(
@@ -172,8 +190,7 @@ class AuditReport(BaseModel):
         description=(
             "How many of the capsule_count capsules carried a NovaSeal seal that verified "
             "and names their evidence streams (signer self-asserted). None on reports "
-            "written before it existed. An unsealed capsule is not a finding, so this is "
-            "the only place it shows."
+            "written before it existed."
         ),
     )
     findings: list[AuditFinding] = Field(
@@ -184,6 +201,14 @@ class AuditReport(BaseModel):
             "from a capsule that was never sealed (which is only missing seal evidence). "
             "A seal that verifies but does not bind the evidence streams is reported as "
             "seal_unbound (not blocking)."
+        ),
+    )
+    seal_required: bool | None = Field(
+        default=None,
+        description=(
+            "True when only files that a verifying seal covers were scored (sealing "
+            "configured on the host, or --require-seal). None on reports written before "
+            "it existed."
         ),
     )
     bundle_path: str | None = Field(
