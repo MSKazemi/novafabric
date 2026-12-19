@@ -18,6 +18,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Callable
 
@@ -31,6 +32,17 @@ pytestmark = pytest.mark.skipif(shutil.which("flock") is None, reason="needs flo
 
 #: Set when this suite itself runs under `make`; every test starts without them.
 _WORKER_VARS = ("PYTEST_XDIST_AUTO_NUM_WORKERS", "NOVA_TEST_WORKERS", "NOVA_TEST_WORKERS_AUTO")
+
+
+def _default_signals() -> None:
+    """Start a child with the dispositions a user's terminal gives it, whatever started pytest.
+
+    `nohup` (and a harness that backgrounds a run) leaves SIGHUP ignored, and an ignored signal
+    is inherited through `exec`: a "default" grandchild then ignored HUP, and the HUP case of
+    the forwarded-signal test timed out. TERM is reset for the same reason.
+    """
+    for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_DFL)
 
 
 def _env(lock: pathlib.Path, **extra: str) -> dict[str, str]:
@@ -51,6 +63,7 @@ def _pool(lock: pathlib.Path, *cmd: str, **extra: str) -> subprocess.CompletedPr
         text=True,
         check=False,
         env=_env(lock, **extra),
+        preexec_fn=_default_signals,
         timeout=60,
     )
 
@@ -73,6 +86,7 @@ def test_a_second_pool_waits_and_gives_up_with_75(tmp_path: pathlib.Path) -> Non
         env=_env(lock),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        preexec_fn=_default_signals,
     )
     try:
         for _ in range(100):  # wait until the holder has written who it is
@@ -158,6 +172,7 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
         env=_env(lock),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        preexec_fn=_default_signals,
     )
     err_path = lock.with_name("second.err")
     try:
@@ -173,6 +188,7 @@ def _after_waiting(lock: pathlib.Path, **extra: str) -> subprocess.CompletedProc
                 stdout=subprocess.PIPE,
                 stderr=err,
                 text=True,
+                preexec_fn=_default_signals,
             )
             for _ in range(400):
                 if (
@@ -337,17 +353,6 @@ def _lock_free(lock: pathlib.Path) -> bool:
     return (
         subprocess.run(["flock", "-n", str(lock), "true"], check=False, timeout=10).returncode == 0
     )
-
-
-def _default_signals() -> None:
-    """Start a child with the dispositions a user's terminal gives it, whatever started pytest.
-
-    `nohup` (and a harness that backgrounds a run) leaves SIGHUP ignored, and an ignored signal
-    is inherited through `exec`: a "default" grandchild then ignored HUP, and the HUP case of
-    the forwarded-signal test timed out. TERM is reset for the same reason.
-    """
-    for sig in (signal.SIGINT, signal.SIGQUIT, signal.SIGHUP, signal.SIGTERM):
-        signal.signal(sig, signal.SIG_DFL)
 
 
 def _start(
@@ -564,12 +569,54 @@ def test_the_command_keeps_stdin_and_does_not_ignore_ctrl_c(tmp_path: pathlib.Pa
         text=True,
         check=False,
         env=_env(tmp_path / "lock"),
+        preexec_fn=_default_signals,
         timeout=30,
     )
     assert piped.returncode == 0 and piped.stdout == "from-stdin"
     out = _pool(tmp_path / "lock", "grep", "SigIgn", "/proc/self/status")
     ignored = int(out.stdout.split()[1], 16)
     assert not ignored & 0b10, "SIGINT is ignored in the command (pytest would not see Ctrl-C)"
+
+
+def _ignoring_signals() -> None:
+    """Start pytest the way a background job of a non-interactive shell, or `nohup`, does."""
+    for sig in (signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+
+
+def test_the_signal_tests_do_not_depend_on_how_pytest_was_started() -> None:
+    """Run them in a pytest that was started with INT and HUP ignored.
+
+    An ignored signal is inherited through `exec` and bash cannot reset it, so a wrapper started
+    from such a pytest handed its command SIGINT ignored: the Ctrl-C test failed every time.
+    """
+    me = f"{pathlib.Path(__file__).relative_to(REPO)}::"
+    wanted = (
+        "test_the_command_keeps_stdin_and_does_not_ignore_ctrl_c",
+        "test_every_forwarded_signal_stops_the_group",
+        "test_the_grandchild_helper_publishes_its_pid_only_once_its_signals_are_set",
+    )
+    out = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "no:cacheprovider",
+            "-o",
+            "addopts=",
+            "-q",
+            "--tb=short",
+            *(me + name for name in wanted),
+        ],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+        preexec_fn=_ignoring_signals,
+        timeout=180,
+    )
+    assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-1000:]
 
 
 def test_the_command_is_its_own_session_leader(tmp_path: pathlib.Path) -> None:
