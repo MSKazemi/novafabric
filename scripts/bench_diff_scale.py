@@ -8,6 +8,12 @@ the size of their content. Run one size per process: peak memory is the process'
 
     python scripts/bench_diff_scale.py --calls 100000 --shape sparse
 
+``--aligner-only`` times the call aligner alone on two runs whose sequences differ by
+one dropped call (three repeated tool names, three repeated model requests), and
+reports its peak memory; ``--exact`` lifts the alignment's work limit, which is what
+the aligner cost before it was bounded; ``--trace-memory`` adds the alignment's own
+peak allocation (``tracemalloc``, several times slower).
+
 Shapes (1 pair in 100 differs in its response or result):
 
 - ``sparse``: every call is distinct, the easy case for alignment;
@@ -24,11 +30,15 @@ directory, which is removed at the end.
 from __future__ import annotations
 
 import argparse
+import gc
 import json
+import math
 import resource
 import sys
 import tempfile
 import time
+import tracemalloc
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -140,14 +150,121 @@ def measure(root: Path, calls: int, shape: str, *, api: bool = True) -> dict[str
     return out
 
 
+def _aligner_inputs(calls: int) -> tuple[list[Any], list[Any], list[Any], list[Any]]:
+    """Two tool streams and two model streams; run B lacks the call in the middle.
+
+    No tool call has equal arguments on both sides, so the exact pass pairs none and
+    the whole stream goes to the sequence pass; three names and three requests repeat.
+    """
+    def tools(side: str) -> list[Any]:
+        return [
+            {
+                "tool_name": TOOL_NAMES[i % len(TOOL_NAMES)],
+                "arguments": {"path": f"/tmp/{side}/{i}"},
+            }
+            for i in range(calls)
+            if not (side == "b" and i == calls // 2)
+        ]
+
+    def models(side: str) -> list[Any]:
+        return [
+            {
+                "parent_span_id": "root",
+                "gen_ai.system": "openai",
+                "gen_ai.request.model": "model-x",
+                "gen_ai.request.messages": [{"role": "user", "content": f"request {i % 3}"}],
+            }
+            for i in range(calls)
+            if not (side == "b" and i == calls // 2)
+        ]
+
+    return tools("a"), tools("b"), models("a"), models("b")
+
+
+def _unpaired(pairs: list[Any]) -> tuple[int, int]:
+    return (
+        sum(1 for a, b in pairs if b is None and a is not None),
+        sum(1 for a, b in pairs if a is None and b is not None),
+    )
+
+
+def measure_aligner(
+    calls: int, *, exact: bool = False, trace_memory: bool = False
+) -> dict[str, Any]:
+    """Time the two aligners on streams that differ by one call, and report memory.
+
+    ``exact`` lifts the work limit for the measurement (and restores it). Memory is
+    ``align_rss_growth_mb``, how far the process's peak resident size grew while both
+    aligners ran, and with ``trace_memory`` ``traced_peak_mb``, the largest allocation
+    peak of either aligner (``tracemalloc`` slows the run several times over).
+    """
+    from novafabric.diff import _align  # noqa: PLC0415
+
+    tool_a, tool_b, model_a, model_b = _aligner_inputs(calls)
+    runs: tuple[tuple[str, Callable[[Callable[[], None] | None], list[Any]]], ...] = (
+        ("tool", lambda cb: _align.align_tool_calls(tool_a, tool_b, on_approximate=cb)),
+        ("model", lambda cb: _align.align_model_calls(model_a, model_b, on_approximate=cb)),
+    )
+    out: dict[str, Any] = {
+        "calls_per_stream": calls, "mode": "exact" if exact else "bounded",
+    }
+    limit = _align.MAX_MATCH_WORK
+    if exact:
+        _align.MAX_MATCH_WORK = math.inf
+    try:
+        gc.collect()
+        before = _peak_rss_mb()
+        for name, align in runs:
+            approximate: list[bool] = []
+            started = time.perf_counter()
+            pairs = align(lambda: approximate.append(True))
+            out[f"{name}_seconds"] = round(time.perf_counter() - started, 3)
+            out[f"{name}_pairs"] = len(pairs)
+            out[f"{name}_approximate"] = bool(approximate)
+            out[f"{name}_unpaired_a"], out[f"{name}_unpaired_b"] = _unpaired(pairs)
+            del pairs
+        out["align_rss_growth_mb"] = round(max(_peak_rss_mb() - before, 0.0), 1)
+        if trace_memory:
+            peaks = []
+            for name, align in runs:
+                gc.collect()
+                tracemalloc.start()
+                align(None)
+                peaks.append(round(tracemalloc.get_traced_memory()[1] / 1_048_576, 1))
+                tracemalloc.stop()
+                out[f"{name}_traced_peak_mb"] = peaks[-1]
+            out["traced_peak_mb"] = max(peaks)
+    finally:
+        _align.MAX_MATCH_WORK = limit
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure the run diff on long synthetic runs.")
     parser.add_argument("--calls", type=int, default=1000, help="calls per stream per run")
     parser.add_argument("--shape", choices=SHAPES, default="sparse")
     parser.add_argument("--engine-only", action="store_true", help="skip the two API requests")
+    parser.add_argument(
+        "--aligner-only", action="store_true",
+        help="time the call aligner alone on streams that differ by one call",
+    )
+    parser.add_argument(
+        "--exact", action="store_true",
+        help="with --aligner-only: lift the alignment's work limit (the cost before it)",
+    )
+    parser.add_argument(
+        "--trace-memory", action="store_true",
+        help="with --aligner-only: also report the alignment's own peak allocation",
+    )
     args = parser.parse_args(argv)
     if args.calls < 1:
         parser.error("--calls must be at least 1")
+    if (args.exact or args.trace_memory) and not args.aligner_only:
+        parser.error("--exact and --trace-memory need --aligner-only")
+    if args.aligner_only:
+        print(json.dumps(measure_aligner(
+            args.calls, exact=args.exact, trace_memory=args.trace_memory)))
+        return 0
     with tempfile.TemporaryDirectory(prefix="nova-diff-bench-") as tmp:
         result = measure(Path(tmp), args.calls, args.shape, api=not args.engine_only)
     print(json.dumps(result))
