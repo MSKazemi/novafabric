@@ -11487,9 +11487,15 @@ paths:
       description: 'Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
 
-        Loads the bundle written by ``/api/seal/sigstore/sign`` and runs
+        Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
 
-        Sigstore''s offline verification against the stored inclusion proof.
+        against the stored inclusion proof with the cached Sigstore trust root,
+
+        fetching one only if there is none, never with NOVA_CAPTURE_LEVEL=air_gapped;
+
+        with neither it answers 503 and does not judge the signature. Fetch and
+
+        verification run off the event loop, each with a time limit.
 
         Requires novafabric[sigstore] to be installed.'
       parameters:
