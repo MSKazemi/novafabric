@@ -263,7 +263,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         capture=(
             "by default only the type and count of such a block are kept, in "
             '`extensions["io.novafabric.content_blocks_not_recorded"]`; with '
-            "`NOVAFABRIC_CAPTURE_REPLY_BLOCKS=1` the block is stored as delivered, under "
+            "`NOVA_CAPTURE_LEVEL=forensic` the block is stored as delivered, under "
             '`extensions["io.novafabric.content_blocks"]`, redacted and withheld like other '
             "response text (experimental)"
         ),

@@ -274,10 +274,11 @@ issue.
 
 No. Model-call capture stores the full request messages and response text in
 `model-calls.jsonl` at every capture level, including `minimal` and the default
-`standard` — mocked replay needs them. `NOVA_CAPTURE_LEVEL` changes only what the
+`standard` — mocked replay needs them. `NOVA_CAPTURE_LEVEL` changes what the
 adapter, tool-hook and `record` paths keep (digests at `standard`, payloads at
-`forensic` and `air_gapped`); `minimal` behaves like `standard`, and `air_gapped`
-does not block the network. `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing the
+`forensic` and `air_gapped`) and what OTLP ingest keeps; only `forensic` also stores
+Anthropic `thinking` and other non-text, non-tool reply blocks. `minimal` behaves like
+`standard`, and `air_gapped` does not block the network. `NOVAFABRIC_CAPTURE_WIRE_RESPONSES=off` stops storing the
 HTTP-layer response bodies of generic model hosts (not the OpenAI, Anthropic, Ollama
 and Bedrock surfaces), and request messages are stored either way. There is no
 setting today that leaves model-call content out of a capsule, so treat a capsule as

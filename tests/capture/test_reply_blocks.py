@@ -1,4 +1,4 @@
-"""With ``NOVAFABRIC_CAPTURE_REPLY_BLOCKS=1``, reply blocks other than ``text`` / ``tool_use``
+"""At ``NOVA_CAPTURE_LEVEL=forensic``, reply blocks other than ``text`` / ``tool_use``
 are kept and served back by replay. The default is in ``test_content_blocks_not_recorded.py``.
 
 Seen live on 2026-12-10: a Claude reply of ``thinking``, ``text``, ``tool_use`` was stored as
@@ -68,7 +68,7 @@ def make_writer(tmp_path: Path, **kwargs: Any) -> CapsuleWriter:
 
 @pytest.fixture(autouse=True)
 def opted_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", "forensic")
 
 
 @pytest.fixture
@@ -250,6 +250,23 @@ def test_an_intact_signature_survives_the_capsule_scan(writer: CapsuleWriter) ->
     scan(writer)
 
     assert served(record_of(writer)) == [THINKING, REDACTED, TEXT]
+
+
+@pytest.mark.parametrize(("at_start", "later", "kept"), [
+    ("forensic", "standard", True), ("standard", "forensic", False),
+])
+def test_the_level_is_read_once_when_the_run_starts(
+    writer: CapsuleWriter, monkeypatch: pytest.MonkeyPatch,
+    at_start: str, later: str, kept: bool,
+) -> None:
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", at_start)
+    hook = AnthropicHook(writer=writer, parent_span_id="0" * 16)
+    monkeypatch.setenv("NOVA_CAPTURE_LEVEL", later)
+
+    hook._intercept(lambda **kw: reply(THINKING, TEXT), model="claude-x", messages=[],
+                    max_tokens=5)
+
+    assert (EXT in record_of(writer)["extensions"]) is kept
 
 
 def test_a_policy_that_withholds_response_text_withholds_the_blocks(tmp_path: Path) -> None:

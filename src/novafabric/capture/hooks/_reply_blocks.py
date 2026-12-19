@@ -2,7 +2,7 @@
 
 A model-call record holds the text and tool calls of a reply. By default every other block
 is only named, by type and count, under :data:`CONTENT_BLOCKS_NOT_RECORDED_EXT`: nothing of
-its content is stored. With :data:`REPLY_BLOCKS_ENV` set to ``1`` it is kept under
+its content is stored. A run that starts at ``NOVA_CAPTURE_LEVEL=forensic`` keeps it under
 :data:`CONTENT_BLOCKS_EXT`, in reply order, as ``{"at", "block", "sha256"}``:
 
 * ``at``: how many blocks of the served reply (the joined text, then each tool call)
@@ -15,18 +15,15 @@ its content is stored. With :data:`REPLY_BLOCKS_ENV` set to ``1`` it is kept und
   redaction rule matches -- it would commit to the secret -- and such a block is never
   served.
 
-With the opt-in, a block that cannot be kept is still named by type and count only.
+A block such a run cannot keep is still named by type and count only.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 from typing import Any
 
-#: Opt-in: ``1`` stores the content of the blocks. Read at call time.
-REPLY_BLOCKS_ENV = "NOVAFABRIC_CAPTURE_REPLY_BLOCKS"
 #: Reverse-DNS extension key: the kept blocks.
 CONTENT_BLOCKS_EXT = "io.novafabric.content_blocks"
 #: ``{block type: count}`` of reply blocks the record does not keep.
@@ -80,14 +77,14 @@ def _rule_matches(block: dict[str, Any]) -> bool:
     return redact_json_strings(block) != block or redact_secrets_in_text(line) != line
 
 
-def keep_reply_blocks(record: dict[str, Any], content: Any) -> None:
+def keep_reply_blocks(record: dict[str, Any], content: Any, *, keep_content: bool) -> None:
     """Note on *record* the blocks of *content* its text and tool calls do not hold.
 
-    They are kept only with the :data:`REPLY_BLOCKS_ENV` opt-in, else counted.
+    With *keep_content* (the run started at the ``forensic`` level) they are kept, else
+    only counted.
     """
     if not isinstance(content, (list, tuple)):
         return
-    opted_in = os.environ.get(REPLY_BLOCKS_ENV) == "1"
     kept: list[dict[str, Any]] = []
     lost: dict[str, int] = {}
     has_text = False
@@ -101,7 +98,7 @@ def keep_reply_blocks(record: dict[str, Any], content: Any) -> None:
             tool_calls += int(isinstance(name, str) and bool(name))
         if not isinstance(kind, str) or kind in _RECORDED_TYPES:
             continue
-        value = _as_json(block) if opted_in and len(kept) < MAX_KEPT_BLOCKS else None
+        value = _as_json(block) if keep_content and len(kept) < MAX_KEPT_BLOCKS else None
         if value is None:
             if kind not in lost and len(lost) >= _MAX_BLOCK_TYPES:
                 kind = "other"

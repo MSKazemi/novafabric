@@ -505,8 +505,8 @@ there is no policy store.
 |---|---|---|
 | `minimal` | Nothing: same behaviour as `standard` | a metadata-only capture |
 | `standard` (default) | Adapter, tool-hook and `record` façade paths keep digests, not payloads | redacted model-call content |
-| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools | — |
-| `air_gapped` | Same as `forensic` | blocking external network calls |
+| `forensic` | Those paths also keep payloads (tool arguments and results, state, documents) — which mocked replay needs to serve `record.tool` and framework tools. Anthropic SDK capture also stores `thinking` and other non-text, non-tool reply blocks | — |
+| `air_gapped` | Same as `forensic`, without the Anthropic reply blocks | blocking external network calls |
 
 **No level keeps prompts out of a capsule.** Model-call capture writes the full
 request messages and the response text to `model-calls.jsonl` at every level,
@@ -1477,7 +1477,8 @@ You now have the vocabulary NovaFabric is built on:
   the dedicated signing service and seal-layer WORM retention remain
   **future design**.
 - **Capture levels** — `NOVA_CAPTURE_LEVEL` changes what tool, adapter and `record`
-  paths keep; model prompts and responses are stored at every level.
+  paths keep; model prompts and response text are stored at every level, Anthropic
+  `thinking` blocks only at `forensic`.
 - **Local and server mode** — local mode needs nothing but the CLI; `nova serve`
   and `nova server start` are experimental and additive.
 

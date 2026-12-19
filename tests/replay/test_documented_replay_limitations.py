@@ -191,7 +191,9 @@ class Outcome:
     ran_live: list[str]
 
 
-def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome:
+def _run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str, level: str | None = None
+) -> Outcome:
     agent = tmp_path / "agent.py"
     agent.write_text(_AGENT)
     registry = tmp_path / "url_registry.yaml"
@@ -217,6 +219,8 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome
             "id": "msg_1", "model": "claude-x", "stop_reason": "end_turn",
             "content": [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "ok"}],
         }])
+    if level is not None:
+        env["NOVA_CAPTURE_LEVEL"] = level
     for name, value in env.items():
         monkeypatch.setenv(name, value)
 
@@ -233,6 +237,7 @@ def _run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> Outcome
 
     monkeypatch.setenv("PHASE", "replay")
     monkeypatch.delenv("FAKE_ANTHROPIC_CANNED", raising=False)
+    monkeypatch.delenv("NOVA_CAPTURE_LEVEL", raising=False)  # the level is a capture setting
     result = _runner.invoke(app, ["replay", str(capsule), "-o", str(replays)])
     made = list(replays.iterdir()) if replays.exists() else []
     if len(made) != 1:
@@ -294,15 +299,13 @@ def test_a_replayed_responses_stream_has_the_delivered_event_sequence(
 
 @_limitation(699, "only the type and count of such a block are kept")
 def test_an_anthropic_thinking_block_is_served_back(tmp_path, monkeypatch) -> None:
-    monkeypatch.delenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", raising=False)
     outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
     assert outcome.replayed == outcome.captured
 
 
-def test_an_anthropic_thinking_block_is_served_back_when_opted_in(tmp_path, monkeypatch) -> None:
-    """The limitation above is the default; this is the opt-in that removes it."""
-    monkeypatch.setenv("NOVAFABRIC_CAPTURE_REPLY_BLOCKS", "1")
-    outcome = _run(tmp_path, monkeypatch, "anthropic_thinking")
+def test_an_anthropic_thinking_block_is_served_back_at_forensic(tmp_path, monkeypatch) -> None:
+    """The limitation above is the default; a capture at this level does not have it."""
+    outcome = _run(tmp_path, monkeypatch, "anthropic_thinking", level="forensic")
     assert outcome.replayed == outcome.captured
 
 
