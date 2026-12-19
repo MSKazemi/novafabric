@@ -195,8 +195,10 @@ status:error asset:"my agent"     # terms are ANDed; quote values with spaces
   capsule tree containing a match; `tree` lists every capsule in those trees, siblings
   included.
 - **Honest results** (ADR-0234 D2): at most 200 runs are listed; the header says
-  "N of M" and *truncated* when there are more, and a tree that is still filling or a
-  capsule that could not be read is listed as a reason the result may be incomplete.
+  "N of M" and *truncated* when there are more, and a tree that is still filling is listed
+  as a reason the result may be incomplete. A capsule that cannot be indexed is left out
+  and named in a note, here and on dashboard widgets and the query panel; with `root` or
+  `tree` scope the tree is also reported as incomplete.
 - While a filter is applied it owns the list: free-text search and the status chips are
   disabled (use `status:` in the bar). The date window still applies.
 - **Saved views are `nova view` files** (ADR-0232 D4, experimental). "Save current as" writes

@@ -22,7 +22,7 @@ import typer
 import yaml
 
 from novafabric._paths import default_capsule_dir
-from novafabric.cli.query import _format_table
+from novafabric.cli.query import _format_table, _unusable_note
 from novafabric.query import (
     QueryError,
     QueryParseError,
@@ -101,9 +101,10 @@ def _render_csv(columns: list[str], rows: list[dict[str, Any]]) -> str:
 def _partial_result_notes(result: dict[str, Any]) -> list[str]:
     """Why a rendered table or CSV is not the whole answer.
 
-    The JSON result carries ``truncated`` and ``tree_scope`` itself; a table or
-    CSV drops them, so a cut-off result or a capsule tree still filling would
-    otherwise read as complete.
+    The JSON result carries ``truncated``, ``tree_scope`` and
+    ``unusable_capsules`` itself; a table or CSV drops them, so a cut-off result,
+    a capsule tree still filling or a skipped capsule would otherwise read as
+    complete.
     """
     notes: list[str] = []
     if result.get("truncated"):
@@ -119,6 +120,9 @@ def _partial_result_notes(result: dict[str, Any]) -> list[str]:
         notes.append(
             "tree scope is incomplete: " + ("; ".join(reasons) or "no reason recorded")
         )
+    skipped = _unusable_note(result)
+    if skipped is not None:
+        notes.append(skipped)
     return notes
 
 

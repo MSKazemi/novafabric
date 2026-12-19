@@ -13,9 +13,10 @@ as the CLI: nothing here adds a new parsing surface.
 Errors: a document that is not valid JSON/YAML, does not decode to an
 object, or fails the allow-list (unknown clause/field/operator/function,
 unknown engine) is a 422 with the parser's own message. An index-build
-failure (:class:`~novafabric.query.errors.QueryIndexError` — a malformed
-on-disk capsule) is a 500: it is an environment/data problem, not a bad
-request.
+failure (:class:`~novafabric.query.errors.QueryIndexError` — no readable
+capsule directory) is a 500: it is an environment/data problem, not a bad
+request. A single capsule that cannot be indexed is not a failure: it is left
+out and named in ``unusable_capsules``.
 
 Read-only end to end (no writes, no subprocess); not audit-logged — running
 a bounded local aggregate query is not a mutating or boundary-crossing

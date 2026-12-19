@@ -9,6 +9,7 @@ import ChartCard from '../../ui/ChartCard';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
 import SealCountNotice from '../../ui/SealCountNotice';
+import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -391,6 +392,7 @@ function QueryPanelBody() {
             {result.row_count} row(s){result.truncated ? ' (truncated)' : ''} —{' '}
             {result.index.capsule_count} capsule(s) scanned, engine {result.index.engine}
           </p>
+          <UnusableCapsulesNotice block={result.unusable_capsules} />
           <DataTable
             columns={columns}
             rows={result.rows}

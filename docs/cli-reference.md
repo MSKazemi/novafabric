@@ -2292,6 +2292,15 @@ null semantics); a dimension a capsule never recorded matches no filter. Empty
 result is `rows: []`, exit 0 — not an error. Parse errors exit 2; execution
 errors exit 1.
 
+A capsule that cannot be indexed (no parsable `created_at`, or an unreadable manifest,
+model-call or score record) does not fail the query. It is left out of every figure and named:
+the table output warns on stderr, and the JSON result gains
+`unusable_capsules: {total, capsule_ids}` (directory names, the first 100; absent when nothing
+was skipped). With `--scope root|tree` the tree is then reported as incomplete. `nova view run`
+and the dashboard's query panel, filter bar and widgets report the same.
+[`nova drift collect`](#nova-drift-collect-experimental-adr-0147) still refuses such a store
+for its window-based outputs, because a sample with a run left out would read as evidence.
+
 Aggregation runs on an in-process index, built fresh on each query. **The
 default engine is stdlib SQLite**, even when DuckDB is installed. Measured
 (ADR-0222 OQ-3, maintainers' benchmark, not published), DuckDB reaches only
@@ -2429,9 +2438,10 @@ Subcommands:
   The JSON result is the `nova query` result plus a
   `view {view_id, name, view_hash}` provenance block. A stale view whose query
   no longer parses fails loudly (exit 2), never silently. Table and CSV output
-  cannot carry the JSON's `truncated` and `tree_scope` flags, so a result cut at
-  the view's `limit`, or a scoped view whose capsule tree is incomplete, prints a
-  `Warning:` line on stderr for each (stdout stays clean CSV).
+  cannot carry the JSON's `truncated`, `tree_scope` and `unusable_capsules`
+  fields, so a result cut at the view's `limit`, a scoped view whose capsule tree
+  is incomplete, or a skipped capsule prints a `Warning:` line on stderr for each
+  (stdout stays clean CSV).
 - `nova view list` — list saved views (`view_id`, name, description, tags);
   `--json` adds `view_hash` per view. An empty or missing views directory
   prints `(no views)`, exit 0. Corrupt view files are skipped with a warning —
@@ -2969,6 +2979,10 @@ existed, every `nova drift` subcommand took a hand-written document.
 It reads through the same ADR-0129 scanner `nova query` uses — one definition of
 what a capsule is, one meaning for a window (`since` inclusive, `until`
 exclusive) — with the ADR-0225 row cache in front of it.
+
+Unlike `nova query`, the window-based outputs (`--emit runs`, `detect`, `silent-failure`) do not
+skip a capsule that cannot be indexed: they exit `2` and give the reason. `--emit fingerprint`
+reads only the runs you name, so an unreadable manifest elsewhere in the store does not stop it.
 
 ```bash
 nova drift collect --capsules ./capsules --window 7d.. --json
@@ -7001,6 +7015,10 @@ The store that imports a batch keeps one capsule per id, so two **different** ca
 same id (for example an edited copy of a capsule directory in the scan root) refuse the batch
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
 listed twice with identical bytes is imported and counted once.
+
+With `--query`, `--since` or `--until`, a capsule the filter cannot be applied to (no parsable
+`created_at`, or with `--query` an unreadable manifest or record) is left out of the batch, and
+`export-blob` names it on stderr. The signed manifest does not record it.
 
 `--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute
 path, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a

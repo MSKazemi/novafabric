@@ -28,13 +28,20 @@ Row semantics (documented, deterministic):
 
 Reading is strictly read-only: this module never writes to the capsule
 directory (ADR-0129 D3).
+
+A capsule that cannot be indexed (no ``created_at``, an unreadable manifest or
+record) does not fail the scan of the others. It is left out, logged, and named
+in :attr:`IndexRows.unusable` so every consumer can report it
+(:func:`unusable_field`).
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -55,6 +62,17 @@ from novafabric.eval.scores import (
 )
 from novafabric.query.errors import QueryIndexError
 from novafabric.query.model import LOG_LEVEL_ALIASES, LOG_LEVEL_RANKS
+
+logger = logging.getLogger(__name__)
+
+#: What one damaged capsule can raise while it is scanned.
+UNUSABLE_CAPSULE_ERRORS = (QueryIndexError, OSError, ValueError, TypeError, RecursionError)
+
+#: Most ids a result lists for skipped capsules; its ``total`` is never cut.
+MAX_LISTED_UNUSABLE = 100
+
+#: Most ids a one-line warning names; a store can hold thousands of damaged ones.
+MAX_WARNED_UNUSABLE = 5
 
 _MANIFEST_NAMES = MANIFEST_NAMES
 
@@ -133,12 +151,59 @@ class ScoreRow:
 
 
 @dataclass(frozen=True)
+class UnusableCapsule:
+    """A capsule left out of a scan because it cannot be indexed."""
+
+    #: Its directory name: the one thing known even when the manifest is not.
+    capsule_id: str
+    #: Names local paths, so it is for logs and CLI errors, never an API response.
+    reason: str
+
+
+@dataclass(frozen=True)
 class IndexRows:
     """Everything the engine needs to build the derived in-memory index."""
 
     calls: list[CallRow]
     scores: list[ScoreRow]
     capsule_count: int
+    #: Capsules left out, in directory order. ``capsule_count`` excludes them.
+    unusable: list[UnusableCapsule] = field(default_factory=list)
+
+
+def note_unusable(capsule_dir: Path, exc: Exception) -> UnusableCapsule:
+    """Record a capsule a scan leaves out; :func:`warn_unusable` says how many."""
+    logger.debug("skipped unusable capsule %s: %s", capsule_dir.name, exc)
+    return UnusableCapsule(capsule_dir.name, str(exc))
+
+
+def first_ids(capsule_ids: Sequence[str]) -> str:
+    """The first few ids, and how many more there are, for a message."""
+    more = len(capsule_ids) - MAX_WARNED_UNUSABLE
+    named = ", ".join(capsule_ids[:MAX_WARNED_UNUSABLE])
+    return f"{named} and {more} more" if more > 0 else named
+
+
+def warn_unusable(unusable: Sequence[UnusableCapsule]) -> None:
+    """One warning for all the capsules a scan left out."""
+    if unusable:
+        logger.warning(
+            "skipped %d unusable capsule(s): %s (debug logging gives each reason)",
+            len(unusable),
+            first_ids([u.capsule_id for u in unusable]),
+        )
+
+
+def unusable_field(capsule_ids: Sequence[str]) -> dict[str, Any]:
+    """The optional ``unusable_capsules`` result field; nothing when none were skipped."""
+    if not capsule_ids:
+        return {}
+    return {
+        "unusable_capsules": {
+            "total": len(capsule_ids),
+            "capsule_ids": list(capsule_ids[:MAX_LISTED_UNUSABLE]),
+        }
+    }
 
 
 def _to_epoch(value: Any, *, source: Path) -> float:
@@ -363,18 +428,37 @@ def find_capsule(capsule_dir: str | Path, run_id: str) -> Path | None:
 
     The manifest's ``run_id`` wins over the directory name, which is only the fallback the
     scanner already uses.
+
+    Another capsule with an unreadable manifest does not stop the search.
+
+    Raises:
+        QueryIndexError: *capsule_dir* is not a directory, the capsule named *run_id* has
+            an unreadable manifest, or no capsule matched and some could not be read.
     """
     base = Path(capsule_dir)
     if not base.is_dir():
         raise QueryIndexError(f"capsule directory not found: {base}")
+    unread: list[str] = []
     for child in sorted(base.iterdir()):
         if child.is_symlink() or not child.is_dir():
             continue  # a scan never lists a linked entry (novafabric._capsule_fs)
-        manifest = _load_manifest(child)
+        try:
+            manifest = _load_manifest(child)
+        except QueryIndexError:
+            if child.name == run_id:
+                raise
+            unread.append(child.name)
+            continue
         if manifest is None:
             continue
         if (_opt_str(manifest.get("run_id")) or child.name) == run_id:
             return child
+    if unread:
+        raise QueryIndexError(
+            f"no readable capsule for run {run_id!r} under {base}; "
+            f"{len(unread)} capsule(s) could not be read and may be it: "
+            f"{', '.join(unread[:MAX_LISTED_UNUSABLE])}"
+        )
     return None
 
 
@@ -383,10 +467,11 @@ def scan_capsule_dir(capsule_dir: str | Path) -> IndexRows:
 
     Every immediate subdirectory containing a manifest — the signed payload of
     ``.seal/manifest.dsse`` for a sealed capsule, else ``capsule.yaml`` /
-    ``capsule.json`` — is one capsule; anything else is ignored. An
-    unreadable manifest or record fails with a clear :class:`QueryIndexError`
-    — never a silent wrong answer (ADR-0129 D3). An empty or capsule-free
-    directory yields zero rows (not an error).
+    ``capsule.json`` — is one capsule; anything else is ignored. A capsule with an
+    unreadable manifest or record is left out and named in ``unusable`` — never
+    a silent wrong answer (ADR-0129 D3), and never a failure for the whole
+    directory. An empty or capsule-free directory yields zero rows (not an
+    error).
     """
     base = Path(capsule_dir)
     if not base.is_dir():
@@ -394,14 +479,22 @@ def scan_capsule_dir(capsule_dir: str | Path) -> IndexRows:
     calls: list[CallRow] = []
     score_rows: list[ScoreRow] = []
     capsule_count = 0
+    unusable: list[UnusableCapsule] = []
     for child in sorted(base.iterdir()):
         if child.is_symlink() or not child.is_dir():
             continue  # a scan never lists a linked entry (novafabric._capsule_fs)
-        scanned = scan_capsule(child)
+        try:
+            scanned = scan_capsule(child)
+        except UNUSABLE_CAPSULE_ERRORS as exc:
+            unusable.append(note_unusable(child, exc))
+            continue
         if scanned is None:
             continue
         capsule_count += 1
         capsule_calls, capsule_scores = scanned
         calls.extend(capsule_calls)
         score_rows.extend(capsule_scores)
-    return IndexRows(calls=calls, scores=score_rows, capsule_count=capsule_count)
+    warn_unusable(unusable)
+    return IndexRows(
+        calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
+    )

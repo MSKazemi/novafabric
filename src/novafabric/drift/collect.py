@@ -147,15 +147,24 @@ def _iso_or_raw(epoch: float) -> str:
 def _scan(capsule_dir: str | Path, *, use_cache: bool) -> IndexRows:
     """The shared scanner's rows, with an unreadable capsule reported as a :class:`CollectError`.
 
-    The scanner raises ``QueryIndexError`` — a ``QueryError``, not a ``ValueError`` — for a
-    capsule whose manifest or records it cannot read (ADR-0129 D3). Every caller of this module
-    handles ``CollectError``, so letting that through ended ``nova drift collect`` in a
-    traceback on one bad capsule.
+    The scanner lists a capsule whose manifest or records it cannot read in
+    ``IndexRows.unusable`` (ADR-0129 D3) and raises ``QueryIndexError`` — a ``QueryError``,
+    not a ``ValueError`` — when the directory itself cannot be scanned. Every caller of this
+    module handles ``CollectError``, so both become one.
     """
     try:
-        return scan_capsule_dir_cached(capsule_dir, use_cache=use_cache)
+        rows = scan_capsule_dir_cached(capsule_dir, use_cache=use_cache)
     except QueryError as exc:
         raise CollectError(f"could not read the capsules under {capsule_dir}: {exc}") from exc
+    # A query skips such a capsule and says so. A drift sample is evidence with no place to
+    # say it, so a run is never left out of one.
+    if rows.unusable:
+        more = len(rows.unusable) - 1
+        raise CollectError(
+            f"could not read the capsules under {capsule_dir}: {rows.unusable[0].reason}"
+            + (f" (and {more} more capsule(s))" if more else "")
+        )
+    return rows
 
 
 def _sum_optional(values: Sequence[float | None]) -> tuple[float | None, int]:

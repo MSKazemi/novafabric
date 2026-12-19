@@ -239,6 +239,14 @@ describe('DashboardsView', () => {
     expect(within(table).getAllByTestId('ratio-operands')).toHaveLength(3);
   });
 
+  it('names the capsules a widget result left out', async () => {
+    mocks.getWidgetData.mockResolvedValue(
+      widgetData({ unusable_capsules: { total: 1, capsule_ids: ['bad-bare'] } }),
+    );
+    renderView();
+    expect(await screen.findByText(/1 unusable capsule was skipped/)).toHaveTextContent('bad-bare');
+  });
+
   it('draws a missing bar as a gap marker and says so', async () => {
     mocks.getWidgetData.mockResolvedValue(
       widgetData({ widget: { ...widgetData().widget, chart: 'bar', presentation: { chart: 'bar' } } }),

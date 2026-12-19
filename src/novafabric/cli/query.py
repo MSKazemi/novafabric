@@ -65,6 +65,18 @@ def _incomplete_tree_note(result: dict[str, Any]) -> str | None:
     return "tree scope is incomplete: " + ("; ".join(reasons) or "no reason recorded")
 
 
+def _unusable_note(result: dict[str, Any]) -> str | None:
+    """Which capsules the answer left out, or ``None`` when it read them all."""
+    block = result.get("unusable_capsules")
+    if not block:
+        return None
+    ids = ", ".join(block["capsule_ids"])
+    more = block["total"] - len(block["capsule_ids"])
+    if more:
+        ids += f" and {more} more"
+    return f"{block['total']} unusable capsule(s) were skipped: {ids}"
+
+
 def query_cmd(
     select: Annotated[
         Optional[str],
@@ -224,6 +236,6 @@ def query_cmd(
     )
     typer.echo(summary)
     # On stderr, so the table on stdout is unchanged.
-    note = _incomplete_tree_note(result)
-    if note is not None:
-        typer.echo(f"Warning: {note}", err=True)
+    for note in (_incomplete_tree_note(result), _unusable_note(result)):
+        if note is not None:
+            typer.echo(f"Warning: {note}", err=True)

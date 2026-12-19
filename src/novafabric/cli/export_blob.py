@@ -167,7 +167,9 @@ def export_blob_cmd(
     (exit 2, nothing written): packing never follows a link. So does a member
     whose capsule.yaml or redaction-proof.json is present but unusable (a FIFO,
     directory); in a --since/--until/--query scan such a capsule refuses the
-    selection (exit 1) instead of silently dropping out of the batch.
+    selection (exit 1) instead of silently dropping out of the batch. A
+    capsule the filter cannot be applied to (no parsable created_at, or with
+    --query an unreadable manifest or record) is left out and named on stderr.
 
     Scope: batch (N capsules).
 
@@ -214,6 +216,7 @@ def export_blob_cmd(
         seal_coverage_notes,
         select_capsules,
     )
+    from novafabric.query.indexer import first_ids
 
     try:
         selection = select_capsules(
@@ -222,6 +225,12 @@ def export_blob_cmd(
     except ExportSelectionError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1)
+    if selection.unusable:
+        err_console.print(
+            f"[yellow]![/yellow] {len(selection.unusable)} unusable capsule(s) were left "
+            f"out of the batch: {escape(first_ids(selection.unusable))}",
+            soft_wrap=True,
+        )
 
     try:
         destination = resolve_destination(dest, worm_retention_days=worm_retention_days)
