@@ -6,13 +6,18 @@ vouched for by the attestation's signature: the command refuses and writes nothi
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 pytest.importorskip("fastapi")
 
 from novafabric.cli.main import app
+from novafabric.evidence.admissibility import reverify_admissibility
+from novafabric.evidence.merkle import capsule_merkle_root
 
 from .test_uncovered_evidence import PROOF, _captured, _isolated, _key, _seal, runner
 
@@ -113,20 +118,103 @@ def test_an_unsigned_assessment_still_reports(argv: list[str], tmp_path: Path) -
     assert out.is_file()
 
 
-def test_anchoring_adds_files_the_next_signed_attestation_refuses(tmp_path: Path) -> None:
-    capsule = _sealed_then(tmp_path, "covered")
-    key = _key(tmp_path)
-    replay = runner.invoke(
+# ── the files ``--anchor`` itself writes ─────────────────────────────────────
+
+MARK = "planted-marker"
+ANCHOR_NAMES = ("attestations.jsonl", ".ledger/checkpoint.json", ".ledger/trace.chain.json")
+
+
+def _anchor_replay(capsule: Path, tmp_path: Path, *extra: str) -> Any:
+    return runner.invoke(
         app,
         [
-            "evidence", "attest-replay", str(capsule), "--key", str(key), "--anchor", "--certify",
+            "evidence", "attest-replay", str(capsule), "--key", str(_key(tmp_path)), *extra,
             "--output-dir", str(tmp_path / "replays"), "-o", str(tmp_path / "replay.json"),
         ],
     )
-    assert replay.exit_code == 0, replay.output
+
+
+def _plant_anchor_names(capsule: Path) -> None:
+    (capsule / ".ledger").mkdir()
+    for name in ANCHOR_NAMES:
+        record = {"checkpoint_id": MARK, "capsule_id": MARK, "timestamp": "1999-01-01T00:00:00Z"}
+        (capsule / name).write_text(json.dumps(record) + "\n")
+
+
+def _statement(envelope: Path) -> str:
+    return base64.b64decode(json.loads(envelope.read_text())["payload"]).decode()
+
+
+@pytest.mark.parametrize("command", SIGNING)
+def test_an_anchored_sealed_capsule_is_still_attested(command: str, tmp_path: Path) -> None:
+    capsule = _sealed_then(tmp_path, "covered")
+    first = _anchor_replay(capsule, tmp_path, "--anchor", "--certify")
+    assert first.exit_code == 0, first.output
+    assert (capsule / ".ledger" / "checkpoint.json").is_file()
+
+    code, output, out = _run(command, capsule, tmp_path)
+
+    assert code == 0, output
+    assert out.is_file()
+
+
+@pytest.mark.parametrize(
+    "name", [".ledger/notes.json", ".ledger/absent-stream.chain.json", "ledger.jsonl"]
+)
+def test_a_foreign_file_beside_the_anchor_is_refused(name: str, tmp_path: Path) -> None:
+    capsule = _sealed_then(tmp_path, "covered")
+    assert _anchor_replay(capsule, tmp_path, "--anchor").exit_code == 0
+    (capsule / name).write_text("{}\n")
 
     code, output, out = _run("completeness", capsule, tmp_path)
 
     assert code == 1, output
-    assert ".ledger/" in output
+    assert f"(1): {name}" in output
     assert not out.exists()
+
+
+def test_a_planted_file_with_an_anchor_name_is_evidence_nowhere(tmp_path: Path) -> None:
+    capsule = _sealed_then(tmp_path, "covered")
+    root_before = capsule_merkle_root(capsule)
+    _plant_anchor_names(capsule)
+
+    for command in ("completeness", "bind", "bind-custody"):
+        code, output, out = _run(command, capsule, tmp_path)
+        assert code == 0, output
+        if command == "bind-custody":
+            block = json.loads(out.read_text())
+            acquisition = block["chain_of_custody"]["acquisition"]
+            assert acquisition["hash_at_acquisition"] == root_before
+            witnessed = reverify_admissibility(
+                block,
+                capsule_dir=capsule,
+                trusted_public_pem=None,
+                audit_log_path=tmp_path / "audit.jsonl",
+                timestamp_ok=False,
+            )
+            assert witnessed.points["hash"], witnessed.reasons
+        else:
+            signed = _statement(out)
+            assert MARK not in signed
+            assert "attestations.jsonl" not in signed and ".ledger" not in signed
+        out.unlink()
+
+    result = _anchor_replay(capsule, tmp_path, "--certify")
+
+    assert result.exit_code == 0, result.output
+    certificate = next(tmp_path.glob("replay-attestation-*.intoto.json"))
+    assert MARK not in _statement(certificate)
+    assert MARK not in _statement(tmp_path / "replay.json")
+
+
+def test_a_ledger_sealed_with_the_capsule_is_still_referenced(tmp_path: Path) -> None:
+    capsule = _captured(tmp_path)
+    assert _anchor_replay(capsule, tmp_path, "--anchor").exit_code == 0
+    _seal(capsule, tmp_path)
+    checkpoint = json.loads((capsule / ".ledger" / "checkpoint.json").read_text())
+
+    result = _anchor_replay(capsule, tmp_path, "--certify")
+
+    assert result.exit_code == 0, result.output
+    certificate = next(tmp_path.glob("replay-attestation-*.intoto.json"))
+    assert checkpoint["checkpoint_id"] in _statement(certificate)

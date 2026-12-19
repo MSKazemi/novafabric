@@ -22,7 +22,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from novafabric.audit._log import AuditLog
-from novafabric.evidence.merkle import capsule_merkle_root
+from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
+from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 
 AdmissibilityStatus = Literal["self-authenticating", "requires-foundation", "incomplete"]
 
@@ -36,6 +37,15 @@ _UNSEALED_PROCESS = (
     "hash_at_acquisition is the capsule content hash when this block was bound, not "
     "evidence of the content as acquired."
 )
+
+
+def _acquisition_root(capsule_dir: Path) -> str:
+    """The capsule's Merkle root without the files an anchor added after sealing."""
+    skipped = anchor_outputs_outside_seal(capsule_dir)
+    return capsule_root(
+        capsule_dir,
+        exclude=lambda path: path.relative_to(capsule_dir).as_posix() in skipped,
+    )
 
 
 def _sealed_as_acquired(capsule_dir: Path) -> bool:
@@ -157,7 +167,7 @@ def build_chain_of_custody(
     integrity_continuous = bool(events) and log.verify() == []
 
     acquired_at = events[0].at if events else None
-    capsule_hash = capsule_merkle_root(capsule_dir)
+    capsule_hash = _acquisition_root(capsule_dir)
     acquisition = Acquisition(
         method=acquisition_method,
         acquired_at=acquired_at,
@@ -361,7 +371,11 @@ def reverify_admissibility(
         reasons.append("hash: no capsule given (--capsule) to recompute it from")
         reasons.append("custody: no capsule given (--capsule) to look its run up")
     else:
-        root_ok = capsule_merkle_root(capsule_dir) == hash_at_acquisition
+        # The full root too: a block bound before anchor files were left out.
+        root_ok = hash_at_acquisition in (
+            _acquisition_root(capsule_dir),
+            capsule_merkle_root(capsule_dir),
+        )
         sealed = _sealed_as_acquired(capsule_dir)
         hash_ok = root_ok and sealed
         if not root_ok:

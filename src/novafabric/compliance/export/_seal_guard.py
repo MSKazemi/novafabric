@@ -61,6 +61,7 @@ from pathlib import Path
 from typing import Any, Literal, TypeVar
 
 from novafabric._capsule_fs import CapsuleEntryError, copy_capsule_tree, read_capsule_file
+from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
 from novafabric.trust.novaseal.capsule_verify import (
     FILES_NOT_COVERED,
     PRE_DIGEST_SEAL_NOTE,
@@ -137,8 +138,8 @@ def refuse_uncovered(capsule_dir: Path, *, attesting: bool = False) -> None:
     """The ``--strict`` rule: refuse any file the seal does not cover.
 
     A broken or edited seal is refused first, as without ``--strict``. Signed evidence
-    attestations follow the same rule with no flag to relax it (*attesting* only words
-    the refusal for them).
+    attestations follow the same rule with no flag to relax it; *attesting* words the
+    refusal for them and passes over the files an anchor writes, which they never read.
     """
     seal_is_valid_or_refuse(capsule_dir)
     binding = capsule_digest_binding(capsule_dir)
@@ -146,7 +147,8 @@ def refuse_uncovered(capsule_dir: Path, *, attesting: bool = False) -> None:
         return
     if not binding.digests_present:
         raise StrictCoverageError(capsule_dir, f"— {PRE_DIGEST_SEAL_NOTE}", attesting=attesting)
-    gap = sorted(files_not_covered(binding))
+    exempt = anchor_outputs_outside_seal(capsule_dir) if attesting else frozenset()
+    gap = sorted(files_not_covered(binding) - exempt)
     if gap:
         raise StrictCoverageError(capsule_dir, named_files(gap), attesting=attesting)
 
