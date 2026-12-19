@@ -27,6 +27,7 @@ from typing import Annotated, Any
 import anyio
 import yaml
 from fastapi import APIRouter, Depends, Query, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, FailFast, Field
 from starlette.concurrency import run_in_threadpool
 
@@ -51,7 +52,7 @@ from novafabric.eval.score_submission import (
     ScoreSubmissionRequest as _ScoreSubmissionRequest,
 )
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
-from novafabric.serve.safe_errors import client_error_text
+from novafabric.serve.safe_errors import client_error_text, withheld_text
 from novafabric.server import capsule_delete, capsule_index, ingest
 from novafabric.server.auth import AuthContext
 from novafabric.server.config import ServerConfig
@@ -629,7 +630,7 @@ async def delete_capsule(
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))] = None,  # type: ignore[assignment]
-) -> dict[str, Any]:
+) -> dict[str, Any] | JSONResponse:
     """Delete one capsule — admin-only, hold-refusing, audited (ADR-0206 D2).
 
     Legal holds always win: any unreleased hold in any registry refuses with
@@ -647,11 +648,13 @@ async def delete_capsule(
     if not capsule_delete.capsule_exists(capsule_dir, run_id):
         stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
         if stranded:
+            logger.error("capsule %r: the only copy is stranded at %s", run_id, stranded[0])
             raise ConflictError(
                 f"Capsule '{run_id}' is absent from the store but a failed delete left "
-                f"its only copy at {stranded[0]}; restore it by hand.",
+                f"its only copy as {stranded[0].name} in the store's .deleting directory; "
+                "restore it by hand.",
                 code="delete_inconsistent_pending",
-                details={"tombstone": str(stranded[0])},
+                details={"tombstone": stranded[0].name},
             )
         raise NotFoundError(f"Capsule '{run_id}' not found.")
     try:
@@ -692,7 +695,11 @@ async def delete_capsule(
             result="error",
             error=str(exc),
         )
-        raise
+        # The message carries server paths and the wrapped OS / index error: the
+        # stable code is answered, the prose goes to the log.
+        return error_response(
+            500, exc.code, withheld_text(str(exc), where=f"deleting capsule {run_id!r}")
+        )
     finally:
         conn.close()
     # ADR-0208 D3 (experimental): negative usage-ledger rows so workspace
@@ -770,10 +777,13 @@ async def bulk_delete_capsules(
             if not capsule_delete.capsule_exists(capsule_dir, run_id):
                 stranded = capsule_delete.inconsistent_tombstones(capsule_dir, run_id)
                 if stranded:
+                    logger.error(
+                        "capsule %r: the only copy is stranded at %s", run_id, stranded[0]
+                    )
                     results.append({
                         "run_id": run_id, "outcome": "error",
                         "code": "delete_inconsistent_pending",
-                        "message": f"only copy stranded at {stranded[0]}",
+                        "message": f"only copy stranded as {stranded[0].name}",
                     })
                     counts["errors"] += 1
                     continue
@@ -805,8 +815,8 @@ async def bulk_delete_capsules(
             except Exception as exc:  # noqa: BLE001 — per-item report; item itself is rolled back
                 code = getattr(exc, "code", "delete_failed")
                 results.append({
-                    "run_id": run_id, "outcome": "error",
-                    "code": code, "message": str(exc),
+                    "run_id": run_id, "outcome": "error", "code": code,
+                    "message": client_error_text(exc, where=f"deleting capsule {run_id!r}"),
                 })
                 counts["errors"] += 1
                 continue
@@ -902,7 +912,6 @@ async def submit_score(
     """
     from datetime import datetime, timezone
 
-    from fastapi.responses import JSONResponse
     from pydantic import ValidationError as _PydanticValidationError
 
     from novafabric.eval.score_config import ScoreConfigViolation

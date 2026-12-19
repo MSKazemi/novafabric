@@ -307,7 +307,8 @@ registry schema change with no ROADMAP target).
   **If the rollback also fails** the response is 500 `delete_inconsistent`: the
   tombstone then holds the capsule's *only* copy. It is renamed to
   `<data>/.deleting/<run_id>.<epoch>.<hex>.inconsistent` (the exact path is in
-  the error text, the `details.tombstone` field and the audit entry) and is
+  the server log and the audit entry; an API answer names only the tombstone, in
+  `details.tombstone` and the error text) and is
   **never reaped, whatever its age**. Restore it with
   `mv <data>/.deleting/<run_id>.<epoch>.<hex>.inconsistent <data>/capsules/<run_id>`,
   then the next list request re-syncs the runs-cache; or remove the

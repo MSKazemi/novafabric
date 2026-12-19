@@ -280,3 +280,32 @@ def test_a_non_string_field_is_a_client_error(
 
     assert resp.status_code == 400, resp.text
     assert JobStore(tmp_path / "jobs.db").list_jobs() == []
+
+
+def test_a_failed_replay_records_no_error_text(
+    client: TestClient,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from novafabric.replay._engine import ReplayEngine
+
+    def fail(self: ReplayEngine) -> None:
+        raise OSError("/srv/secret/model-calls.jsonl is unreadable")
+
+    monkeypatch.setattr(ReplayEngine, "run", fail)
+    _make_capsule(tmp_path / "capsules", "run-1")
+    replay_id = client.post(
+        "/v0/replays", json={"run_id": "run-1", "mode": "dry_run"}
+    ).json()["replay_id"]
+
+    deadline = time.monotonic() + 30
+    body = client.get(f"/v0/replays/{replay_id}").json()
+    while body["status"] != "failed" and time.monotonic() < deadline:
+        time.sleep(0.05)
+        body = client.get(f"/v0/replays/{replay_id}").json()
+
+    assert body["status"] == "failed"
+    assert "replay failed" in body["error"]
+    assert "/srv/secret" not in body["error"]
+    assert "/srv/secret/model-calls.jsonl is unreadable" in caplog.text

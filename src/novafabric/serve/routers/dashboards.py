@@ -233,6 +233,15 @@ def _dashboard_summary(
     }
 
 
+def _file_error(exc: DashboardError, path: FsPath) -> str:
+    """*exc* naming the file and not its directory; an OS error is logged, not quoted."""
+    if isinstance(exc.__cause__, OSError):
+        return client_error_text(
+            exc, where=f"reading {path.name}", message=f"cannot read {path.name}"
+        )
+    return str(exc).replace(str(path), path.name)
+
+
 def _widget_status(
     store: DashboardStore, widget_id: str
 ) -> tuple[str, str | None, Widget | None]:
@@ -243,7 +252,7 @@ def _widget_status(
     try:
         return "ok", None, load_widget(_read_json(path))
     except DashboardError as exc:
-        return "invalid", str(exc), None
+        return "invalid", _file_error(exc, path), None
 
 
 def _export_response(payload: str, filename: str) -> Response:
@@ -479,7 +488,7 @@ def build_dashboards_router(
         try:
             return load_dashboard(_read_json(path))
         except DashboardError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_file_error(exc, path)) from exc
 
     def _get_widget(store: DashboardStore, widget_id: str) -> Widget:
         status, error, widget = _widget_status(store, widget_id)
@@ -506,7 +515,8 @@ def build_dashboards_router(
                     try:
                         widget = load_widget(_read_json(path))
                     except DashboardError as exc:
-                        invalid.append({"file": path.name, "kind": "widget", "error": str(exc)})
+                        error = _file_error(exc, path)
+                        invalid.append({"file": path.name, "kind": "widget", "error": error})
                         continue
                     definition = _widget_definition(widget)
                     widgets.append({k: definition[k] for k in WidgetSummary.model_fields})
@@ -514,9 +524,8 @@ def build_dashboards_router(
                     try:
                         dash = load_dashboard(_read_json(path))
                     except DashboardError as exc:
-                        invalid.append(
-                            {"file": path.name, "kind": "dashboard", "error": str(exc)}
-                        )
+                        error = _file_error(exc, path)
+                        invalid.append({"file": path.name, "kind": "dashboard", "error": error})
                         continue
                     statuses = {
                         w: _widget_status(store, w)[:2] for w in dash.widget_ids

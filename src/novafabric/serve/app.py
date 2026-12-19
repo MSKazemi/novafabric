@@ -4426,7 +4426,18 @@ def create_app(
                 "metrics": [m.model_dump() for m in report.metrics],
             }
         except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "regression_detected": False, "summary": str(exc), "metrics": []}
+            from pydantic import ValidationError as _InvalidResult  # noqa: PLC0415
+
+            summary = client_error_text(
+                exc,
+                where="eval comparison",
+                message=(
+                    "baseline_json or candidate_json is not a valid EvalResult"
+                    if isinstance(exc, _InvalidResult)
+                    else None
+                ),
+            )
+            return {"ok": False, "regression_detected": False, "summary": summary, "metrics": []}
 
     @app.post("/api/evidence/{run_id}")
     async def export_evidence_endpoint(
@@ -4461,6 +4472,8 @@ def create_app(
                 UnsafeSkipsError,
             )
             from novafabric.evidence.signing import LocalSigner
+            from novafabric.policy import PolicyDeniedError
+            from novafabric.policy._denial import public_denial
         except ImportError as e:
             raise HTTPException(
                 status_code=501,
@@ -4518,6 +4531,23 @@ def create_app(
                 require_seal=body.require_seal,
             )
             out = builder.build()
+        except PolicyDeniedError as e:
+            # The reason is free text (paths, `opa` output): logged, never returned.
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message=f"policy denied export {public_denial(e.reason)}; not exported",
+            )
+            audit.append(
+                action="export_evidence",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova export-evidence {cdir} --output {output_path}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=str(e),
+            )
+            raise HTTPException(status_code=403, detail=detail) from e
         except CapsuleSealInvalidError as e:
             detail = client_error_text(
                 e,
@@ -5245,6 +5275,7 @@ def create_app(
         import json as _json
 
         import jsonschema  # type: ignore[import-untyped]
+        import yaml
 
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
@@ -5280,8 +5311,16 @@ def create_app(
                 jsonschema.validate(data, schema, format_checker=jsonschema.FormatChecker())
             except jsonschema.ValidationError as exc:
                 errors.append(f"{filename}: {exc.message}")
-            except Exception as exc:  # noqa: BLE001
+            except (ValueError, yaml.YAMLError, YamlLimitError) as exc:
+                # What is wrong inside the caller's own file.
                 errors.append(f"{filename}: {exc}")
+            except Exception as exc:  # noqa: BLE001 — an OS error names server paths
+                errors.append(
+                    f"{filename}: "
+                    + client_error_text(
+                        exc, where=f"reading {filename}", message="cannot be read"
+                    )
+                )
 
         # Required JSONL files
         for fname in ("trace.jsonl", "model-calls.jsonl", "tool-calls.jsonl", "assets.jsonl"):
@@ -6388,7 +6427,8 @@ def create_app(
         try:
             location = resolve_merkle_db_uri()
         except SealConfigError as exc:
-            return {"name": "novaseal_db", "ok": False, "detail": str(exc)}
+            detail = client_error_text(exc, where="reading the seal configuration")
+            return {"name": "novaseal_db", "ok": False, "detail": detail}
         if is_postgres_dsn(location):
             return {
                 "name": "novaseal_db",
@@ -8859,13 +8899,17 @@ def create_app(
             if stranded:
                 # Same signal as DELETE /v0/capsules: a failed delete's rollback
                 # failed, so the only copy is a never-reaped tombstone -- not 404.
+                logger.error(
+                    "capsule %r: the only copy is stranded at %s; rename it back to %s",
+                    run_id, stranded[0], cap_dir,
+                )
                 raise HTTPException(
                     status_code=409,
                     detail=(
                         f"delete_inconsistent_pending: capsule '{run_id}' is absent from "
-                        f"the store but a failed delete left its only copy at "
-                        f"{stranded[0]}; restore it by renaming it back to "
-                        f"'{capsule_dir / run_id}'."
+                        f"the store but a failed delete left its only copy as "
+                        f"{stranded[0].name} in the store's .deleting directory; rename "
+                        f"it back to '{run_id}' beside the other capsules."
                     ),
                 )
             raise HTTPException(status_code=404, detail=f"Capsule not found: {run_id}")
@@ -8987,7 +9031,8 @@ def create_app(
                 "db_path": str(db_path or _nf_paths.registry_db_path()),
             })
         except Exception as exc:  # noqa: BLE001
-            checks.append({"name": "registry_db", "ok": False, "detail": str(exc)})
+            detail = client_error_text(exc, where="the registry check")
+            checks.append({"name": "registry_db", "ok": False, "detail": detail})
 
         try:
             from novafabric.lineage._store import LineageStore
@@ -8995,7 +9040,8 @@ def create_app(
             edge_count = ls._conn.execute("SELECT COUNT(*) FROM lineage_edges").fetchone()[0]
             checks.append({"name": "lineage_store", "ok": True, "detail": f"{edge_count} edges"})
         except Exception as exc:  # noqa: BLE001
-            checks.append({"name": "lineage_store", "ok": False, "detail": str(exc)})
+            detail = client_error_text(exc, where="the lineage store check")
+            checks.append({"name": "lineage_store", "ok": False, "detail": detail})
 
         opa_bin = shutil.which("opa")
         checks.append({
@@ -9008,7 +9054,7 @@ def create_app(
         if not kg_path.exists():
             checks.append({
                 "name": "kg_store", "ok": False,
-                "detail": f"not initialised — run `nova kg init` (expected at {kg_path})",
+                "detail": "not initialised — run `nova kg init`",
             })
         else:
             try:
@@ -9021,7 +9067,8 @@ def create_app(
                     "detail": f"{store_health} · {edge_count_kg} edges",
                 })
             except Exception as exc:  # noqa: BLE001
-                checks.append({"name": "kg_store", "ok": False, "detail": str(exc)})
+                detail = client_error_text(exc, where="the knowledge graph check")
+                checks.append({"name": "kg_store", "ok": False, "detail": detail})
 
         checks.append({
             "name": "python_version",
@@ -10967,7 +11014,7 @@ def create_app(
                     )
                     tv5_window_id = window_id
                 except Exception as _e:  # noqa: BLE001
-                    errors.append(f"tv5_snapshot failed: {_e}")
+                    errors.append(client_error_text(_e, where="tv5 snapshot"))
 
             result: dict[str, Any] = {
                 "ok": True,
