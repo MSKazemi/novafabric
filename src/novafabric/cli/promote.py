@@ -77,17 +77,18 @@ def _parse_ref(asset_ref: str) -> tuple[str, str]:
 
 def _require_score_records(scores_file: Path, metric: str) -> None:
     """Exit 1 unless *scores_file* holds at least one boolean record for *metric*."""
-    from novafabric.eval.scores import boolean_metric_outcomes, read_scores  # noqa: PLC0415
+    from novafabric.eval.score_store import names_capsule_log, scores_at  # noqa: PLC0415
+    from novafabric.eval.scores import boolean_metric_outcomes  # noqa: PLC0415
 
     # The gate reads the file again, so a pipe would be empty the second time.
-    if not scores_file.is_file():
+    if not scores_file.is_file() and not names_capsule_log(scores_file):
         console.print(
             f"[red]--scores-file must be a regular file: {escape(str(scores_file))}[/red]",
             soft_wrap=True,
         )
         raise typer.Exit(code=1)
     try:
-        outcomes = boolean_metric_outcomes(read_scores(scores_file), metric)
+        outcomes = boolean_metric_outcomes(scores_at(scores_file), metric)
     except ValueError as exc:
         console.print(str(exc), style="red", markup=False, soft_wrap=True)
         raise typer.Exit(code=1) from None

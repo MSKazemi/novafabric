@@ -512,6 +512,9 @@ def validate_cmd(
     warning (exit 0) in any other capsule-root JSONL stream. The check is for
     JSON only: a valid JSON line that is not a valid record still passes.
 
+    Scores written after a capsule was sealed are in the score store
+    ($NOVAFABRIC_HOME/scores), not in the capsule, and are not checked here.
+
     Scope: single spec file.
 
     \b

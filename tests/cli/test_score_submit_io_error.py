@@ -35,6 +35,7 @@ from typer.testing import CliRunner
 import novafabric.cli.score as score_cli
 import novafabric.eval.score_submission as score_submission
 from novafabric.cli.main import app
+from novafabric.eval import score_store
 from novafabric.eval.scores import SCORES_FILENAME
 
 runner = CliRunner()
@@ -127,7 +128,7 @@ def test_full_disk_on_append_is_a_structured_error(
     def _full(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(score_submission, "append_score", _full)
+    monkeypatch.setattr(score_store, "append_score", _full)
     # The submission core may report it as an unusable capsule; both exit 2.
     _assert_io_error(_invoke(capsule), _CAPSULE_IO_CODES)
     assert not (capsule / SCORES_FILENAME).exists()

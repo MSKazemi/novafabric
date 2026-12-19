@@ -16,7 +16,7 @@
 
 Human annotation queues: route capsules/spans to reviewers, track each item
 through its lifecycle, and land completed annotations as ``HUMAN``-source
-``Score`` records in the subject capsule's ``scores.jsonl``.
+``Score`` records in the subject capsule's ``scores.jsonl`` (sealed capsule: score store).
 
     nova annotate queue create --name q1 --criteria factuality [--require-checker]
     nova annotate queue add q1 --capsule <capsule-dir>
@@ -433,8 +433,8 @@ def annotate_submit(
 ) -> None:
     """Submit typed scores for an assigned item (validated against ADR-0117 configs).
 
-    Writes one HUMAN-source Score per criterion to the capsule's scores.jsonl via
-    the existing append path, Ed25519-signed by the maker's keyring key. On a
+    Writes one HUMAN-source Score per criterion to the capsule's scores.jsonl, or the
+    score store when the capsule is sealed, Ed25519-signed by the maker's keyring key. On a
     maker-checker queue the item awaits 'nova annotate confirm' by a distinct
     reviewer; otherwise it completes immediately.
     """

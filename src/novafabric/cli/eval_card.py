@@ -67,13 +67,19 @@ from novafabric.eval.registry import (
 )
 from novafabric.eval.score_config import ScoreConfigViolation, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
+from novafabric.eval.score_store import (
+    ScoreStoreError,
+    capsule_scores,
+    names_capsule_log,
+    score_target,
+    scores_at,
+)
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
     ScoreSource,
     ScoreValueType,
     append_score,
-    read_scores,
 )
 from novafabric.trust.keyring import KeyNotFoundError, ensure_keypair, fingerprint_of
 
@@ -394,7 +400,7 @@ def score_add(
         Path | None, typer.Option("--scores-file", help="Path to scores.jsonl.")
     ] = None,
     capsule: Annotated[
-        Path | None, typer.Option(help="Capsule dir; writes <capsule>/scores.jsonl (sealed).")
+        Path | None, typer.Option(help="Capsule dir (sealed: score store).")
     ] = None,
     value_type: Annotated[
         ScoreValueType, typer.Option(help="boolean|categorical|numeric.")
@@ -416,12 +422,20 @@ def score_add(
 ) -> None:
     """Append an evidence-grade Score to a scores.jsonl file.
 
-    Writing into a ``--capsule`` dir seals the score into any Evidence Bundle built from
-    that capsule (it is covered by the capsule Merkle root). Refuses if the card ref does
+    With ``--capsule``, an unsealed capsule gets the line in its ``scores.jsonl``; a
+    sealed one is not changed and the line goes to the score store under
+    ``$NOVAFABRIC_HOME/scores``, where every score reader finds it. Refuses if the card ref does
     not resolve to a registered eval card (req 2), or — with ``--validate-scores`` — if
     the value violates the score config governing ``--name`` (ADR-0117 D2).
     """
-    target = _resolve_scores_path(scores_file, capsule)
+    # A capsule's own scores.jsonl names the capsule.
+    if capsule is None and scores_file is not None and names_capsule_log(scores_file):
+        capsule = scores_file.parent
+    try:
+        target = score_target(capsule) if capsule is not None else None
+    except ScoreStoreError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    path = None if target is not None else _resolve_scores_path(scores_file, None)
     card_id, version = _parse_ref(card)
     try:
         eval_card = get_card(card_id, version)
@@ -456,11 +470,16 @@ def score_add(
                 console.print(f"[red]Score config violation:[/red] {exc} — not appended")
                 raise typer.Exit(code=1) from exc
     try:
-        append_score(target, score)
-    except SealedCapsuleError as exc:
+        if target is not None:
+            target.append(score)
+        else:
+            assert path is not None
+            append_score(path, score)
+    except (SealedCapsuleError, ScoreStoreError) as exc:
         raise typer.BadParameter(str(exc)) from exc
+    where = path if target is None else target.location
     console.print(
-        f"[green]Recorded[/green] {score.score_id}  {name}={score.value}  → {target}"
+        f"[green]Recorded[/green] {score.score_id}  {name}={score.value}  → {where}"
     )
 
 
@@ -476,11 +495,12 @@ def score_list(
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON instead of a table.")] = False,
 ) -> None:
     """List Scores in a scores.jsonl file (or a capsule's score log)."""
-    # --capsule names a capsule: its scores.jsonl is read as a capsule member
-    # (never through a link, never a FIFO). --scores-file is a file you named.
     try:
-        scores = read_scores(
-            _resolve_scores_path(scores_file, capsule), capsule_member=capsule is not None
+        # --capsule names a capsule; a typed file may be a capsule's own log.
+        scores = (
+            capsule_scores(capsule)
+            if capsule is not None
+            else scores_at(_resolve_scores_path(scores_file, None))
         )
     except ValueError as exc:  # unreadable (a link, FIFO) or invalid score log
         raise typer.BadParameter(str(exc)) from exc

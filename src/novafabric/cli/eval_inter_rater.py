@@ -53,13 +53,14 @@ def eval_inter_rater_cmd(
       nova eval inter-rater --capsule runs/01HX.../ --name helpfulness --json
     """
     from novafabric.eval.integrity.inter_rater import build_inter_rater_report
-    from novafabric.eval.scores import SCORES_FILENAME, read_scores
+    from novafabric.eval.score_store import capsule_scores
+    from novafabric.eval.scores import SCORES_FILENAME
 
     if not capsule.is_dir():
         typer.echo(f"Error: capsule directory not found: {capsule}", err=True)
         raise typer.Exit(2)
     try:
-        scores = read_scores(capsule / SCORES_FILENAME, capsule_member=True)
+        scores = capsule_scores(capsule)
     except (ValueError, OSError) as exc:
         typer.echo(f"Error: could not read {SCORES_FILENAME}: {exc}", err=True)
         raise typer.Exit(2) from exc

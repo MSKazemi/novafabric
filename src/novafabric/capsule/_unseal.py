@@ -151,10 +151,10 @@ class UnsealState:
 
 def has_kept_seal(capsule_dir: Path) -> bool:
     """True when the capsule holds a seal that was renamed away. Never raises."""
-    return bool(_kept_seal_names(capsule_dir))
+    return bool(kept_seal_names(capsule_dir))
 
 
-def _kept_seal_names(capsule_dir: Path) -> list[str]:
+def kept_seal_names(capsule_dir: Path) -> list[str]:
     try:
         names = os.listdir(capsule_dir)
     except OSError:
@@ -172,7 +172,7 @@ def unseal_state(capsule_dir: Path) -> UnsealState | None:
         UnsealError: something is at ``unseal-record.json`` and cannot be used.
     """
     record = read_unseal_record(capsule_dir)
-    kept = _kept_seal_names(capsule_dir)
+    kept = kept_seal_names(capsule_dir)
     if record is None and not kept:
         return None
     events = record.events if record else []

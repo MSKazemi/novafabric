@@ -51,7 +51,8 @@ def import_inspect_cmd(
     """Import an Inspect-AI JSON eval log's scores into a capsule (NF-024).
 
     Maps each sample scorer result to an evidence-grade Score in the capsule's
-    scores.jsonl (source stamped inspect-ai). Fields with no Score target are
+    scores.jsonl, or the score store when the capsule is sealed (source stamped
+    inspect-ai). Fields with no Score target are
     preserved in extensions/org.inspect/import.json, or named there in
     "omitted" and not copied when they can hold prompts, outputs or other free
     text. None is silently dropped. A conformance summary is printed.
@@ -70,7 +71,7 @@ def import_inspect_cmd(
         refuse_capsule_links,
         replace_capsule_file,
     )
-    from novafabric.capsule._manifest_write import seal_protects
+    from novafabric.capsule._manifest_write import is_sealed, seal_protects
     from novafabric.eval.dataset_provenance import (
         DatasetProvenanceFacet,
         facet_relpath,
@@ -81,7 +82,12 @@ def import_inspect_cmd(
         InspectLogError,
         import_inspect_log,
     )
-    from novafabric.eval.scores import SCORES_FILENAME, append_score
+    from novafabric.eval.score_store import (
+        ScoreStoreError,
+        append_capsule_score,
+        score_target,
+    )
+    from novafabric.eval.scores import SCORES_FILENAME
 
     # Refuse a planted link before the first write, not at whichever write meets it.
     if capsule.is_symlink():
@@ -100,7 +106,12 @@ def import_inspect_cmd(
     record_rel = PurePosixPath(IMPORT_RECORD_PATH)
     targets = [record_rel.as_posix()]
     if result.scores:
-        targets.append(SCORES_FILENAME)
+        try:
+            score_target(capsule)  # a sealed capsule's scores go to the store
+        except ScoreStoreError as exc:
+            raise typer.BadParameter(str(exc)) from exc
+        if not is_sealed(capsule):
+            targets.append(SCORES_FILENAME)
     if facet:
         targets.append(facet_relpath(facet.name).as_posix())
     covered = [rel for rel in targets if seal_protects(capsule, rel)]
@@ -113,8 +124,9 @@ def import_inspect_cmd(
     capsule.mkdir(parents=True, exist_ok=True)
     for parent in reversed(record_rel.parents[:-1]):
         make_capsule_dir(capsule, parent, operation="import-inspect")
+    log_path = str(capsule / SCORES_FILENAME)
     for score in result.scores:
-        append_score(capsule / SCORES_FILENAME, score)
+        log_path = append_capsule_score(capsule, score)
 
     # Preserve the honesty ledger under the org.inspect extension namespace.
     record_path = capsule / IMPORT_RECORD_PATH
@@ -128,7 +140,7 @@ def import_inspect_cmd(
     console.print(
         f"Imported [bold]{len(result.scores)}[/bold] score(s) from Inspect log "
         f"[bold]{safe(prov.task or log.name)}[/bold] (model: {safe(prov.model or '-')}) "
-        f"into {safe(capsule / SCORES_FILENAME)}"
+        f"into {safe(log_path)}"
     )
     console.print(
         f"Conformance: mapping v{safe(prov.mapping_version)}, "
