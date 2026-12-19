@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
+from novafabric.adapters._capsule import begin_capture
 from novafabric.cli.main import app
 from novafabric.evidence.bundle import (
     CapsuleSetBundleBuilder,
@@ -129,6 +130,26 @@ def test_a_capsule_set_names_the_member_with_the_unusable_proof(
 
 def test_the_smallest_usable_proof_still_exports(tmp_path: Path, key: Path) -> None:
     cdir = _capsule(tmp_path, json.dumps(_good()))
+    out = tmp_path / "bundle.zip"
+
+    EvidenceBundleBuilder(capsule_dir=cdir, signer=LocalSigner(key), output_path=out).build()
+
+    assert out.exists()
+
+
+@pytest.mark.parametrize("rescanned", [False, True], ids=["as-captured", "after-nova-redact"])
+def test_a_real_proof_with_nothing_redacted_still_exports(
+    tmp_path: Path, key: Path, monkeypatch: pytest.MonkeyPatch, rescanned: bool
+) -> None:
+    """Zero redactions is not an empty proof: the shape the product itself writes."""
+    monkeypatch.delenv("NOVAFABRIC_SEAL_CONFIG", raising=False)
+    capture = begin_capture(framework="testfw", run_name="clean", data_dir=tmp_path / "runs")
+    capture.finish()
+    cdir = capture.cap_dir
+    if rescanned:
+        result = CliRunner().invoke(app, ["redact", str(cdir)])
+        assert result.exit_code == 0, result.output
+    assert json.loads((cdir / "redaction-proof.json").read_text())["findings_count"]["total"] == 0
     out = tmp_path / "bundle.zip"
 
     EvidenceBundleBuilder(capsule_dir=cdir, signer=LocalSigner(key), output_path=out).build()
