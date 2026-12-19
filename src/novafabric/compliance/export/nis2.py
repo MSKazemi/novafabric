@@ -35,6 +35,7 @@ from novafabric.compliance.capture_coverage import (
     TOOL_PERMISSION_EVENTS_FILE,
     TOOL_PERMISSION_EVENTS_LEGACY_FILE,
 )
+from novafabric.trust.novaseal.capsule_verify import seal_predates_file_digests
 
 from ._seal_guard import ReportSeal, report_view, unverifiable_before_file_digests
 from .models import (
@@ -179,6 +180,7 @@ def _build_completeness(
     capsule_ref: EvidenceSourceRef | None,
     unreadable_events: int = 0,
     legacy_events: int = 0,
+    unverified: frozenset[str] = frozenset(),
 ) -> list[CompletenessSummaryEntry]:
     """Build the provenance-marked completeness summary for the report.
 
@@ -186,9 +188,13 @@ def _build_completeness(
     the capsule's event stream was read but not all of it could be, so a denied
     action may be missing from the list (ADR-0197 I-2). *legacy_events* > 0 makes a
     capsule-derived ``actions_taken`` ``unverifiable``: the legacy file is outside
-    the capsule reference's digest.
+    the capsule reference's digest. A present field named in *unverified* was read
+    from bytes the seal does not vouch for, and its wording says so.
     """
     entries: list[CompletenessSummaryEntry] = []
+
+    def _present(name: str) -> str:
+        return "present but not verified" if name in unverified else "present"
 
     # Phase 1 fields (always required)
     p1_fields = [
@@ -201,7 +207,7 @@ def _build_completeness(
     for f in p1_fields:
         val = report.get(f)
         status = COMPLETENESS_COMPLETE if val is not None else COMPLETENESS_MISSING
-        present_str = "present" if status == COMPLETENESS_COMPLETE else "missing"
+        present_str = _present(f) if status == COMPLETENESS_COMPLETE else "missing"
         entries.append(_entry(
             field_name=f,
             status=status,
@@ -259,7 +265,7 @@ def _build_completeness(
                 entries.append(_entry(
                     field_name=f,
                     status=COMPLETENESS_COMPLETE,
-                    reason="Phase 2 field present",
+                    reason=f"Phase 2 field {_present(f)}",
                     capsule_derived=capsule_derived,
                     capsule_ref=capsule_ref,
                 ))
@@ -418,6 +424,14 @@ class NIS2Exporter:
             "lessons_learned": lessons_learned,
         }
 
+        # Which capsule-read values the seal does not vouch for: all of them over a
+        # broken seal; under a seal older than per-file digests, the event files'.
+        unverified: set[str] = set()
+        if seal.broken:
+            unverified = capsule_derived
+        elif seal_predates_file_digests(capsule_dir):
+            unverified = capsule_derived & {"actions_taken"}
+
         completeness = _build_completeness(
             phase,
             report_dict,
@@ -426,6 +440,7 @@ class NIS2Exporter:
             capsule_ref,
             unreadable_events,
             legacy_events,
+            frozenset(unverified),
         )
         completeness = _demote_on_broken_seal(completeness, seal)
         # actions_taken comes from the event files, not from capsule.yaml.

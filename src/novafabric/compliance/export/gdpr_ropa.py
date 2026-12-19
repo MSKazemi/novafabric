@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
 
-from ._seal_guard import seal_is_valid_or_refuse
+from ._seal_guard import seal_is_valid_or_refuse, sealed_export
 
 # ---------------------------------------------------------------------------
 # Models
@@ -105,6 +105,7 @@ class GDPRRoPAExporter:
     def __init__(self, operator_config: dict[str, Any] | None = None) -> None:
         self._cfg = operator_config or {}
 
+    @sealed_export()
     def build_ropa_entry(self, capsule_dir: Path) -> RoPAEntry:
         """Build a single RoPA entry from *capsule_dir*.
 
