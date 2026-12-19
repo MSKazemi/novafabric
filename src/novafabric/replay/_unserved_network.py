@@ -27,7 +27,9 @@ The rule sees only what the observers see: ``socket.socket.connect`` /
 ``connect_ex`` attempts on AF_INET / AF_INET6. AF_UNIX sockets are not counted at
 all, so they are neither live nor unserved. Nor are connections native code opens
 itself (``grpcio``, ``uvloop`` TCP), UDP sent without ``connect``, direct ``_socket``
-use or DNS lookups. A process that did not report in
+use or DNS lookups. A process that loads ``grpcio`` or ``uvloop`` is named in
+``network_observation_gaps`` and makes the coverage ``partial`` (reported only: no
+divergence). A process that did not report in
 (``child_processes_unobserved``, ``network_observation_coverage: partial``) is not
 seen either; the divergence message then says its count is a lower bound. A command
 that is not Python is not observed itself. ``--hermetic`` blocks the network

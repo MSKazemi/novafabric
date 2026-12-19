@@ -78,6 +78,7 @@ from novafabric.replay._bedrock_serve import request_json as bedrock_request_jso
 from novafabric.replay._bedrock_serve import request_queue as bedrock_request_queue
 from novafabric.replay._child_observer import (
     ConnectCounter,
+    NativeTransportObserver,
     observe_connect,
     start_tree_observation,
 )
@@ -2733,6 +2734,9 @@ def install_from_env() -> None:
             surfaces.extend(tool_dispatcher.installed_surfaces)
         if NetworkObserver(events).install():
             events.emit("network_observer_installed")
+        # grpcio / uvloop connect in native code, which the observer above cannot see:
+        # say when this process loads one (report only).
+        NativeTransportObserver(events).install()
         # ADR-0319: the network observer sees this process only; say which
         # child processes it started, whose activity it cannot see.
         if ProcessObserver(events).install():

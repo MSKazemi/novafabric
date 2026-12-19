@@ -175,7 +175,9 @@ def replay_cmd(
                 "observed (a file a served tool wrote, a capsule with no file record) "
                 "is `not_compared`, exit 4 "
                 "-- and exit 0 when it is, even for a faithful replay of a run "
-                "that failed. A replay refused before it ran keeps its refusal code."
+                "that failed -- unless network observation coverage is partial (for "
+                "example grpc or uvloop was loaded), which also exits 4. A replay "
+                "refused before it ran keeps its refusal code."
             ),
         ),
     ] = False,
@@ -323,7 +325,8 @@ def replay_cmd(
          `allow: false` override names a tool recorded on a transport replay
          cannot intercept (error.type ToolOverrideUnenforceable); --permissive
          starts anyway and reports override_unenforceable
-      4  --require-faithful: the fidelity verdict is not `faithful` (it
+      4  --require-faithful: the fidelity verdict is not `faithful`, or
+         network observation coverage is partial (it
          replaces the code the replay would otherwise exit with)
       5  --hermetic: the sandbox cannot be set up here (error.type
          HermeticUnavailable, also under --dry-run); nothing ran
@@ -571,6 +574,7 @@ def replay_cmd(
 
     if result.fidelity is not None:
         _print_fidelity(result.fidelity)
+        _print_native_gaps(result.replay_contract)
 
     if result.intervention is not None and not result.intervention.get(
         "substitution_delivered_to_workload", True
@@ -589,6 +593,25 @@ def replay_cmd(
             console.print(
                 f"  --require-faithful: fidelity verdict is {verdict or 'absent'} (exit "
                 f"{EXIT_NOT_FAITHFUL})",
+                style="red",
+                markup=False,
+            )
+            raise typer.Exit(code=EXIT_NOT_FAITHFUL)
+        # A faithful verdict resting on an incomplete network observation is not something a
+        # strict gate can accept: the live-call count is a lower bound. Whatever made the
+        # coverage partial (a native transport, a child that could not report in) is refused.
+        contract = result.replay_contract or {}
+        if contract.get("network_observation_coverage") == "partial":
+            gaps = contract.get("network_observation_gaps") or []
+            why = (
+                f"native transport {', '.join(str(g) for g in gaps)} was loaded and its "
+                "connections are not observed"
+                if gaps
+                else "live calls cannot be ruled out"
+            )
+            console.print(
+                f"  --require-faithful: network observation coverage is partial, {why} "
+                f"(exit {EXIT_NOT_FAITHFUL})",
                 style="red",
                 markup=False,
             )
@@ -667,6 +690,7 @@ def _print_network(contract: dict[str, Any]) -> None:
         )
         if (
             unobserved
+            or contract.get("network_observation_gaps")
             or contract.get("child_processes_capped")
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
         ):
@@ -696,6 +720,20 @@ def _print_network(contract: dict[str, Any]) -> None:
             "file activity is not observed",
             markup=False, highlight=False,
         )
+
+
+def _print_native_gaps(contract: dict[str, Any] | None) -> None:
+    """Next to the verdict: a native transport was loaded, so zero counted live calls is not
+    evidence that none were made. Reported only; the verdict is not changed by it."""
+    gaps = (contract or {}).get("network_observation_gaps") or []
+    if not gaps:
+        return
+    console.print(
+        f"    ⚠ native transport {', '.join(str(g) for g in gaps)} loaded in an observed process: "
+        "its connections are not seen by the network observer, so the live-call count is a "
+        "lower bound (network_observation_coverage: partial)",
+        style="yellow", markup=False, highlight=False,
+    )
 
 
 def _print_unserved_network(contract: dict[str, Any]) -> None:

@@ -304,7 +304,19 @@
             "partial",
             "none"
           ],
-          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, so network_connections_live is a lower bound; none -- no network observer was installed."
+          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, or an observed process loaded a native transport (network_observation_gaps), so network_connections_live is a lower bound; none -- no network observer was installed."
+        },
+        "network_observation_gaps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "grpc",
+              "uvloop"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop). They open their connections in native code, which the socket observer does not see, so network_connections_live is a lower bound and network_observation_coverage is partial. Loaded, not necessarily used. Absent when none was loaded. Reported only: it does not change the fidelity verdict or model_calls_live."
         },
         "network_connections_live_children": {
           "type": "integer",

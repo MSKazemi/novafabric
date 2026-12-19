@@ -51,6 +51,10 @@ from novafabric.capture.record_roles import (
     classify_model_calls,
     is_transport_record,
 )
+from novafabric.replay._child_observer import (
+    NATIVE_TRANSPORT_EVENT,
+    NATIVE_TRANSPORTS,
+)
 from novafabric.replay._child_observer import EventLog as _ChildEventLog
 from novafabric.replay._event_log_integrity import (
     SEQ_KEY,
@@ -1201,6 +1205,9 @@ class ReplayContractReport:
     #: ADR-0319: child processes the observed processes started (audit hook);
     #: their file activity is not observed, their network only when they report in.
     child_processes_observed: bool = False
+    #: Native transports (``grpc``, ``uvloop``) an observed process loaded: their
+    #: connections are invisible to the socket observer, so the live count is a lower bound.
+    network_observation_gaps: set[str] = field(default_factory=set)
     child_processes_spawned: int = 0
     child_processes_capped: bool = False
     child_processes_argv0: list[str] = field(default_factory=list)
@@ -1262,6 +1269,7 @@ class ReplayContractReport:
             or self.child_processes_unobserved
             or self.child_processes_capped
             or not self.child_processes_observed
+            or self.network_observation_gaps
         ):
             return COVERAGE_PARTIAL
         return COVERAGE_COMPLETE
@@ -1364,6 +1372,8 @@ class ReplayContractReport:
             out["network_connect_outcomes"] = self.connect_outcomes_listed()
         if self.network_connections_capped:
             out["network_connections_capped"] = True
+        if self.network_observation_gaps:
+            out["network_observation_gaps"] = sorted(self.network_observation_gaps)
         if self.child_processes_capped:
             out["child_processes_capped"] = True
         if self.child_processes_read_only_probes:
@@ -1586,6 +1596,10 @@ def summarize(
                 report.echo_not_checked[why] = report.echo_not_checked.get(why, 0) + 1
         elif kind == "network_observer_installed":
             report.network_observed = True
+        elif kind == NATIVE_TRANSPORT_EVENT:
+            transport = ev.get("transport")
+            if isinstance(transport, str) and transport in NATIVE_TRANSPORTS:
+                report.network_observation_gaps.add(transport)
         elif kind == "network_live":
             report.network_connections_live += 1
             child = root_pid is not None and ev.get("pid") != root_pid
