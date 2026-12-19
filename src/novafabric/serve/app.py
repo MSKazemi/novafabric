@@ -75,7 +75,11 @@ from novafabric.serve import reports as _reports
 from novafabric.serve.admission import install_serve_admission
 from novafabric.serve.aggregates import AggregateCondition, computable, refuse
 from novafabric.serve.aibom_check import coverage_state
-from novafabric.serve.allowed_hosts import is_allowed_host, resolve_allowed_hosts
+from novafabric.serve.allowed_hosts import (
+    is_allowed_host,
+    is_own_origin,
+    resolve_allowed_hosts,
+)
 from novafabric.serve.anonymous import OpenAPIGuard, may_read
 from novafabric.serve.auth import (
     extract_bearer,
@@ -169,6 +173,7 @@ from novafabric.serve.stream_auth import (
     StreamAuth,
     StreamCredential,
     StreamRefusedError,
+    TooManyStreamsError,
     recheck_seconds,
 )
 from novafabric.serve.validation_errors import install_bounded_validation_errors
@@ -2514,6 +2519,7 @@ def create_app(
                 media_type="text/event-stream",
             )
 
+        release = _reserve_stream(credential)
         q = _run_bus.subscribe()
 
         async def event_generator() -> AsyncGenerator[str, None]:
@@ -2534,9 +2540,10 @@ def create_app(
             finally:
                 _run_bus.unsubscribe(q)
 
-        return StreamingResponse(
-            _stream_auth.guard(event_generator(), credential),
-            media_type="text/event-stream",
+        return _stream_auth.event_stream(
+            event_generator(),
+            credential,
+            release,
             headers={
                 "Cache-Control": "no-cache",
                 "X-Accel-Buffering": "no",
@@ -3250,6 +3257,12 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
             ) from None
+
+    def _reserve_stream(credential: StreamCredential) -> Callable[[], None]:
+        try:
+            return _stream_auth.reserve(credential)
+        except TooManyStreamsError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from None
 
     def _metrics_credential(
         ticket: str | None = Query(default=None),
@@ -11206,20 +11219,33 @@ def create_app(
             # WebSocket scope bypasses the HTTP host-guard middleware and the
             # verify_token HTTP dependency, so enforce both inline before accept:
             # token auth + the DNS-rebinding localhost host check.
-            if not is_allowed_host(websocket.headers.getlist("host"), app.state.allowed_hosts):
+            # A browser also lets another site open the socket: refuse its Origin.
+            if not is_allowed_host(
+                websocket.headers.getlist("host"), app.state.allowed_hosts
+            ) or not is_own_origin(
+                websocket.headers.getlist("origin"), websocket.headers.get("host", "")
+            ):
                 await websocket.close(code=4403)
                 return
             try:
-                _stream_auth.open(
+                credential = _stream_auth.open(
                     "/topology/stream",
                     token=extract_bearer(websocket.headers.get("authorization")),
                     ticket=websocket.query_params.get("ticket"),
                 )
+                release = _stream_auth.reserve(credential)
+            except TooManyStreamsError:
+                await websocket.close(code=4429)
+                return
             except StreamRefusedError:
                 await websocket.close(code=4401)
                 return
 
-            await websocket.accept(subprotocol="nova-tdp-v1")
+            try:
+                await websocket.accept(subprotocol="nova-tdp-v1")
+            except BaseException:
+                release()
+                raise
 
             # Per-connection asyncio Queue for outbound binary frames.
             # Each item is a bytes object (Arrow IPC frame).
@@ -11302,6 +11328,7 @@ def create_app(
             except Exception:
                 pass
             finally:
+                release()
                 heartbeat_task.cancel()
                 sender_task.cancel()
                 _topo_delta.unsubscribe(sub_id)
@@ -11349,12 +11376,10 @@ def create_app(
                         if await request.is_disconnected():
                             return
 
-            return StreamingResponse(
-                content=_stream_auth.guard(
-                    _generate(),  # type: ignore[no-untyped-call]
-                    credential,
-                ),
-                media_type="text/event-stream",
+            return _stream_auth.event_stream(
+                _generate(),  # type: ignore[no-untyped-call]
+                credential,
+                _reserve_stream(credential),
                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
             )
 

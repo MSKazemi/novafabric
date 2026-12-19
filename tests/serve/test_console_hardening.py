@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import MutableMapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from starlette.websockets import WebSocketDisconnect  # noqa: E402
 
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
@@ -115,3 +119,119 @@ def test_hsts_only_over_tls_to_a_name_that_is_not_loopback(
         assert response.status_code in (200, 404)
         expected = "max-age=31536000" if sent else None
         assert response.headers.get("strict-transport-security") == expected
+
+
+# ---------- live streams: the page's Origin, and how many at once ----------
+
+OWN = "http://127.0.0.1:4321"
+SOCKETS = ["/topology/stream", "/api/tv5/ws"]
+
+
+def _stream_client(tmp_path: Path) -> TestClient:
+    from novafabric.cli.serve import _build_tv5_router
+
+    tv5_router, _pipe = _build_tv5_router(TOKEN)
+    return _client(tmp_path, topology_enabled=True, extra_routers=[tv5_router])
+
+
+def _open(client: TestClient, path: str, headers: dict[str, str]) -> object:
+    return client.websocket_connect(path, headers=headers, subprotocols=["nova-tdp-v1"])
+
+
+def _close_code(client: TestClient, path: str, headers: dict[str, str]) -> int:
+    with pytest.raises(WebSocketDisconnect) as refused:
+        with _open(client, path, headers):  # type: ignore[attr-defined]
+            pass
+    return refused.value.code
+
+
+@pytest.mark.parametrize("path", SOCKETS)
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "https://evil.example.org",
+        "http://127.0.0.1:9999",  # another service on this host
+        "http://localhost:4321",  # not the name that was asked
+        "null",
+        "http://[",
+        "",
+    ],
+)
+def test_socket_refuses_another_origin(tmp_path: Path, path: str, origin: str) -> None:
+    client = _stream_client(tmp_path)
+    assert _close_code(client, path, {**AUTH, "origin": origin}) == 4403
+
+
+@pytest.mark.parametrize("path", SOCKETS)
+@pytest.mark.parametrize(
+    "headers",
+    [
+        AUTH,  # not a browser: no Origin
+        {**AUTH, "origin": OWN},
+        {**AUTH, "host": "localhost", "origin": "http://LOCALHOST:80"},
+    ],
+)
+def test_socket_opens_for_its_own_origin_or_none(
+    tmp_path: Path, path: str, headers: dict[str, str]
+) -> None:
+    with _open(_stream_client(tmp_path), path, headers):  # type: ignore[attr-defined]
+        pass
+
+
+def _events_status(client: TestClient, path: str, headers: dict[str, str]) -> int:
+    """The status of an event stream whose client leaves after the first chunk."""
+
+    async def run() -> int:
+        status: list[int] = []
+        answered = asyncio.Event()
+        requests = [{"type": "http.request", "body": b"", "more_body": False}]
+
+        async def receive() -> dict[str, object]:
+            if requests:
+                return requests.pop()
+            await answered.wait()
+            return {"type": "http.disconnect"}
+
+        async def send(message: MutableMapping[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                status.append(message["status"])
+            else:
+                answered.set()
+
+        scope = {
+            "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+            "http_version": "1.1", "method": "GET", "scheme": "http", "path": path,
+            "raw_path": path.encode(), "query_string": b"", "root_path": "",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+            "client": ("127.0.0.1", 50000), "server": ("127.0.0.1", 4321),
+        }
+        await asyncio.wait_for(client.app(scope, receive, send), timeout=10)
+        return status[0]
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", SOCKETS)
+def test_one_credential_holds_only_so_many_sockets(
+    tmp_path: Path, path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL", "2")
+    client = _stream_client(tmp_path)
+    with _open(client, path, AUTH), _open(client, SOCKETS[0], AUTH):  # type: ignore[attr-defined]
+        assert _close_code(client, path, AUTH) == 4429
+        for events in ("/api/runs/stream", "/metrics/stream"):
+            assert _events_status(client, events, AUTH) == 429
+        # Another credential has its own count.
+        assert _events_status(client, "/api/runs/stream", _issued("read")) == 200
+    with _open(client, path, AUTH):  # type: ignore[attr-defined]
+        pass
+
+
+@pytest.mark.parametrize("events", ["/api/runs/stream", "/metrics/stream"])
+def test_an_event_stream_gives_its_place_back_when_the_client_leaves(
+    tmp_path: Path, events: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL", "1")
+    client = _stream_client(tmp_path)
+    for _ in range(3):
+        assert _events_status(client, events, AUTH) == 200

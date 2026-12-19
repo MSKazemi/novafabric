@@ -108,11 +108,11 @@ ATTACHED_BY_THE_BROWSER = {
 def test_no_websocket_route_is_opened_by_what_a_browser_attaches_itself(
     app: FastAPI, header: str
 ) -> None:
-    """Neither socket checks ``Origin``: that holds only while this does (ADR-0340)."""
+    """What the browser attaches opens nothing, even from a page of this server."""
     client = TestClient(app)
     headers = {
         **HOST,
-        "origin": "https://evil.example.org",
+        "origin": "http://127.0.0.1:4321",
         header: ATTACHED_BY_THE_BROWSER[header],
     }
     for path in _ws_paths(app):

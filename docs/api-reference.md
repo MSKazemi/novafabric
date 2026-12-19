@@ -165,6 +165,15 @@ stream when the token is no longer active. A revocation through
 `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0, at most 30). The server token has no record in
 the token store and lasts as long as the server does.
 
+**WebSocket `Origin`.** A browser says which page opens a socket. Both WebSockets refuse one whose
+`Origin` does not name the same host and port as `Host` (close code `4403`). A client that sends no
+`Origin` is not affected. A reverse proxy must therefore pass the public `Host` on (and the name
+must be a [listed host](cli-reference.md#allowed-hosts)).
+
+**Open streams.** One token holds at most 32 event streams and WebSockets together; one more is
+refused with **429** (WebSocket close `4429`). `NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL` sets
+another number.
+
 A dashboard connected to a server without `POST /api/stream-ticket` (older than 0.114.0) shows
 "Live updates need server >= 0.114.0" on the Runs list; the list then changes only when reloaded.
 
@@ -449,7 +458,7 @@ or an issued token, like every other route, and need `read`.
 
 WebSocket routes are outside the scope table (the app-level authorization dependency does not run
 for WebSocket connections). Each checks, before it accepts the connection, that the `Host` header is
-localhost (close code **4403**) and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
+localhost or listed and that any `Origin` matches it (close code **4403**), and that it carries a [stream ticket](#live-streams-tickets-and-token-re-checks)
 in `?ticket=`, or the server token (`.serve-token`) as `Authorization: Bearer` (close code **4401**).
 Browsers cannot set headers on a WebSocket connect, so they use a ticket. A WebSocket to any other
 path is closed with code

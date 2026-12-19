@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from fastapi import (
@@ -19,10 +20,10 @@ from fastapi import (
 )
 from fastapi.responses import Response
 
-from novafabric.serve.allowed_hosts import is_allowed_host
+from novafabric.serve.allowed_hosts import is_allowed_host, is_own_origin
 from novafabric.serve.auth import extract_bearer, token_matches
 from novafabric.serve.authz import Scope, resolve_scope, satisfies
-from novafabric.serve.stream_auth import StreamAuth, StreamRefusedError
+from novafabric.serve.stream_auth import StreamAuth, StreamRefusedError, TooManyStreamsError
 
 if TYPE_CHECKING:
     from novafabric.serve.topology.layout_pipeline_3d import LayoutPipeline3D
@@ -30,6 +31,10 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 WINDOW_ID_RE = re.compile(r"^[a-z0-9_-]+\Z")
+
+
+def _nothing_to_release() -> None:
+    """A socket on a router without a StreamAuth is not counted."""
 
 
 def make_tv5_router(
@@ -138,27 +143,39 @@ def make_tv5_router(
         # on WS connects, so they send a stream ticket in the query. A client that
         # can set headers may send the token as Authorization: Bearer instead.
         allowed: frozenset[str] = getattr(websocket.app.state, "allowed_hosts", frozenset())
-        if not is_allowed_host(websocket.headers.getlist("host"), allowed):
+        if not is_allowed_host(websocket.headers.getlist("host"), allowed) or not is_own_origin(
+            websocket.headers.getlist("origin"), websocket.headers.get("host", "")
+        ):
             await websocket.close(code=4403)
             return
         # The app's StreamAuth also takes a single-use ticket; a router mounted
         # on an app without one accepts the token header only.
         stream_auth: StreamAuth | None = getattr(websocket.app.state, "stream_auth", None)
         ws_token = extract_bearer(websocket.headers.get("authorization"))
+        release: Callable[[], None] = _nothing_to_release
         if stream_auth is not None:
             try:
-                stream_auth.open(
-                    "/api/tv5/ws",
-                    token=ws_token,
-                    ticket=websocket.query_params.get("ticket"),
+                release = stream_auth.reserve(
+                    stream_auth.open(
+                        "/api/tv5/ws",
+                        token=ws_token,
+                        ticket=websocket.query_params.get("ticket"),
+                    )
                 )
+            except TooManyStreamsError:
+                await websocket.close(code=4429)
+                return
             except StreamRefusedError:
                 await websocket.close(code=4401)
                 return
         elif not ws_token or not token_matches(ws_token, token):
             await websocket.close(code=4401)
             return
-        await websocket.accept()
+        try:
+            await websocket.accept()
+        except BaseException:
+            release()
+            raise
         _ws_clients.append(websocket)
         try:
             while True:
@@ -175,6 +192,7 @@ def make_tv5_router(
         except WebSocketDisconnect:
             pass
         finally:
+            release()
             if websocket in _ws_clients:
                 _ws_clients.remove(websocket)
 
