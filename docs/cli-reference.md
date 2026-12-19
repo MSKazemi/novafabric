@@ -4201,8 +4201,8 @@ Options:
   `NOVA_CAPTURE_LEVEL=air_gapped` it publishes only to a `NOVA_REKOR_URL` that plainly
   names an `http(s)` host outside the public Sigstore services. `sigstore.dev`,
   `sigstage.dev`, their subdomains and anything that cannot be parsed are refused; the
-  command says so and exits 0. Only the name is checked, not where an address or a DNS
-  alias leads. The same holds for the Rekor publish of `nova seal approve` and
+  command says so and exits 0. The air-gap check matches host names; an alias or IP
+  pointing at public Sigstore is the operator's responsibility. The same holds for the Rekor publish of `nova seal approve` and
   `nova seal bypass`.
 - `--timestamp / --no-timestamp` — request an RFC 3161 trusted timestamp from a TSA
   after assembling the DSSE envelope ([ADR-0030](./decisions.md)); the TimeStampResp is
