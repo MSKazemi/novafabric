@@ -174,9 +174,10 @@ The hub stores the stream in `/var/lib/nova-hub` and flushes it to disk before a
 
 **The stream must use `--retention limits`**, with no per-subject limit. With interest retention
 and no consumer, the server acknowledges every event and stores none, and the forwarder deletes
-each one from its spool; a per-subject limit drops a run's older events. Neither the forwarder
-nor the hub config checks this, so confirm it with `nats stream info NOVA_EVIDENCE` (`Retention:
-Limits`), also after a restore (§2f).
+each one from its spool; a per-subject limit drops a run's older events. A leaf node cannot read
+the stream's settings, so here neither the forwarder nor the hub config checks this: confirm it
+with `nats stream info NOVA_EVIDENCE` (`Retention: Limits`, `Storage: File`), also after a
+restore (§2f).
 
 `--max-bytes` bounds the disk the stream can take; size it for the time your evidence may wait
 before you archive or remove it. With `--discard new` a full stream answers new publishes with

@@ -129,6 +129,54 @@ resource "aws_volume_attachment" "data" {
   stop_instance_before_detaching = true
 }
 
+# Opt-in identity for Session Manager: the five actions AWS documents for a
+# minimal Session Manager instance role, and nothing else. No KMS, S3 or log
+# permission; add those yourself if you turn on session logging. These actions
+# are granted on "*", as in the AWS documentation.
+resource "aws_iam_role" "session_manager" {
+  count = var.enable_session_manager ? 1 : 0
+
+  name_prefix = "${var.name}-ssm-"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "ec2.amazonaws.com" }
+    }]
+  })
+  tags = local.tags
+}
+
+resource "aws_iam_role_policy" "session_manager" {
+  count = var.enable_session_manager ? 1 : 0
+
+  name = "session-manager"
+  role = aws_iam_role.session_manager[0].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "ssm:UpdateInstanceInformation",
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
+resource "aws_iam_instance_profile" "session_manager" {
+  count = var.enable_session_manager ? 1 : 0
+
+  name_prefix = "${var.name}-ssm-"
+  role        = aws_iam_role.session_manager[0].name
+  tags        = local.tags
+}
+
 resource "aws_instance" "server" {
   ami                         = var.ami_id
   instance_type               = coalesce(var.instance_type, local.instance_types[module.server.sizing.tier])
@@ -136,7 +184,7 @@ resource "aws_instance" "server" {
   vpc_security_group_ids      = [aws_security_group.server.id]
   associate_public_ip_address = var.associate_public_ip_address
   key_name                    = var.key_name
-  iam_instance_profile        = var.iam_instance_profile
+  iam_instance_profile        = var.enable_session_manager ? aws_iam_instance_profile.session_manager[0].name : var.iam_instance_profile
 
   # Rendered by the neutral module; it carries secret NAMES only. cloud-init
   # reads it on first boot only, so a later change (a new version, hostname or
@@ -167,5 +215,10 @@ resource "aws_instance" "server" {
 
   lifecycle {
     ignore_changes = [user_data]
+
+    precondition {
+      condition     = var.iam_instance_profile == null || !var.enable_session_manager
+      error_message = "set iam_instance_profile or enable_session_manager, not both: an instance has one profile."
+    }
   }
 }

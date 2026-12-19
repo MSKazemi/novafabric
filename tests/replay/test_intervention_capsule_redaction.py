@@ -24,6 +24,20 @@ _SUBSTITUTIONS = {
     "model-response": ("model-calls", {"replace_model_response": f"use {_TOKEN}"}),
     "tool-result": ("tool-calls", {"replace_tool_result": {_NAMED_KEY: _NAMED, "t": _TOKEN}}),
     "payload": ("tool-calls", {"mutate_payload": {"arguments": {_NAMED_KEY: _NAMED}}}),
+    "arguments-in-a-string": (
+        "model-calls",
+        {
+            "replace_model_response": {
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "f", "arguments": json.dumps({_NAMED_KEY: _NAMED})},
+                    }
+                ]
+            }
+        },
+    ),
     "request": (
         "model-calls",
         {"mutate_payload": {"gen_ai.request.messages": [{"role": "user", "content": _TOKEN}]}},

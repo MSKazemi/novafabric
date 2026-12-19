@@ -500,6 +500,7 @@ docs for its own risk surface would have missed them.
 | `NOVAFABRIC_SERVER_WEBHOOKS_ALLOW_INSECURE_URL` | webhook URL validation | permits insecure webhook destinations for the server webhook registry, an outbound path that leaves the trust boundary (the other outbound paths are listed under [Scope](#scope)) |
 | `NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT` | the device-grant guard | enables local/testing scaffolding whose `/approve` endpoint is **unauthenticated**. The code's own comment says it is off by default "so no production deployment exposes an unauthenticated role-approval surface" |
 | `NOVAFABRIC_ALLOW_SEALED_DELETE` | the sealed-capsule delete refusal | `DELETE /v0/capsules`, `bulk-delete` and `nova serve`'s `DELETE /api/runs` may delete a NovaSeal-sealed capsule (`.seal/` present), destroying sealed evidence. It never overrides a legal hold or WORM lock; deletions stay audited (experimental, ADR-0206) |
+| `NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT` | the loopback-only rule for a plain `http` S3 endpoint (experimental capsule store) | capsules, and the S3 requests that carry them, may cross the network without TLS |
 
 Each accepts `1`/`true`/`yes`/`on`.
 

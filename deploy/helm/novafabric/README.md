@@ -128,6 +128,62 @@ What it does **not** provide, and you must:
 - **Upgrades.** `helm upgrade` refuses until `upgradeAcknowledged: true` is set
   (ADR-0230 D5; the refusal message lists the values); that is unchanged by this file.
 
+## Google Kubernetes Engine values (experimental, not run on GKE)
+
+[`values-gke.yaml`](values-gke.yaml) is an optional overlay on top of the
+[production values](#production-values). This project has not installed the chart on GKE, on
+Autopilot or Standard: the overlay is checked by rendering it, and CI's cluster tests run on
+Kind only. It sets three things:
+
+| Setting | Why |
+|---|---|
+| `persistence.storageClass: standard-rwo` | GKE's balanced persistent disk class, named so the volume type does not depend on the cluster's default. Its reclaim policy is `Delete` ([GKE: persistent volumes](https://cloud.google.com/kubernetes-engine/docs/concepts/persistent-volumes), retrieved 2026-12-19) |
+| `service.type: ClusterIP` | No external load balancer |
+| `ingress.enabled: false` | No public exposure |
+
+You supply an existing cluster, a PostgreSQL the cluster can reach (no Cloud SQL instance has
+been used with it) and the password Secret:
+
+```bash
+kubectl create namespace nova-gke
+kubectl create secret generic nova-db -n nova-gke --from-literal=password='<db password>'
+helm install -n nova-gke \
+  -f deploy/helm/novafabric/values-production.yaml \
+  -f deploy/helm/novafabric/values-gke.yaml \
+  --set externalDatabase.host=<postgres host> \
+  --set externalDatabase.existingSecret=nova-db \
+  nova deploy/helm/novafabric
+kubectl rollout status deploy/nova-novafabric -n nova-gke
+kubectl port-forward svc/nova-novafabric 4321:4321 -n nova-gke   # then, in another shell:
+curl -fsS http://127.0.0.1:4321/readyz
+```
+
+Before you rely on it:
+
+- Nodes must be able to pull from `ghcr.io`; private nodes need outbound access such as Cloud NAT.
+- The NetworkPolicy from the production values does nothing unless the cluster enforces network
+  policies (GKE Dataplane V2 or the Calico add-on;
+  [GKE: network policies](https://cloud.google.com/kubernetes-engine/docs/how-to/network-policy)).
+- The chart configures no Google Cloud identity and no Cloud KMS key.
+- To expose it with GKE Ingress you need the `kubernetes.io/ingress.class` annotation (`gce` or
+  `gce-internal`): GKE Ingress ignores `ingress.className`, and an Ingress with neither creates an
+  external load balancer ([GKE: Ingress](https://cloud.google.com/kubernetes-engine/docs/concepts/ingress)).
+  TLS and load balancer health checks are yours and are not covered here.
+
+A run on a real cluster creates billed resources and needs the
+[real-provider test gate](../../../docs/ops/infrastructure-as-code.md#real-provider-test-gate)
+first. Cleanup after a throwaway test with no evidence to keep:
+
+```bash
+helm uninstall -n nova-gke nova                      # the data PVC is kept
+kubectl delete pvc nova-novafabric-data -n nova-gke      # deletes the disk and its capsules
+gcloud compute disks list --project <project> --filter="name~^pvc-"
+```
+
+No disk of the test may remain in the list. Capsules are evidence: take and verify a
+[backup](../../../docs/ops/backup-restore.md) before deleting a PVC that holds any. The cluster,
+database and network you created for the test are yours to delete.
+
 ## Production: external Postgres (with `--set`)
 
 The bundled Postgres is for evaluation only. For production, disable it and point

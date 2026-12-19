@@ -87,7 +87,9 @@ ORACLE_SCOPE = (
     "Model oracle: requests reaching a fake OpenAI transport (httpx.MockTransport) or a "
     f"loopback model server ({_MODEL_SERVER_LIST}), plus a canary string in the workload "
     "output. Other providers and "
-    "frameworks (LangGraph, ADK) are not scored here. The OpenAI Agents SDK is scored only for "
+    "frameworks (ADK) are not scored here. LangGraph is scored only for one native wrap() "
+    "adapter capsule with one unwrapped @tool at forensic level; the engine compares no process "
+    "output for it, so it is never counted as faithful. The OpenAI Agents SDK is scored only for "
     "one wrap_tools function tool under Runner.run_sync on the Responses API, not streamed, and "
     "the model request sent at replay is not compared with the recorded one. "
     "Anthropic is scored only "
@@ -124,7 +126,8 @@ ORACLE_SCOPE = (
 #: ``test_fidelity_bedrock_converse.py`` (S18) and
 #: ``test_fidelity_bedrock_conversestream.py`` (S19) and
 #: ``test_fidelity_ollama_sdk.py`` (S20) and
-#: ``test_fidelity_openai_agents.py`` (S21) and ``test_fidelity_errors_and_wire.py`` (S22-S24).
+#: ``test_fidelity_openai_agents.py`` (S21), ``test_fidelity_errors_and_wire.py`` (S22-S24)
+#: and ``test_fidelity_langgraph_adapter.py`` (S25).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -160,6 +163,12 @@ CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
 for _control in ("drop-response", "force-live", "mutated-output"):
     for _sid in ("S17", "S18", "S19", "S20", "S21", "S22", "S23", "S24"):
         REQUIRED_CONTROLS[f"{_control}:{_sid}"] = REQUIRED_CONTROLS[_control]
+for _control in ("drop-response", "force-live", "mutated-output"):
+    REQUIRED_CONTROLS[f"{_control}:S25"] = REQUIRED_CONTROLS[_control]
+REQUIRED_CONTROLS["tool-live:S25"] = _NOT_FAITHFUL_LIVE
+REQUIRED_CONTROLS["facet-removed:S25"] = frozenset({"refused"})
+REQUIRED_CONTROLS["entry-changed:S25"] = frozenset({"refused"})
+REQUIRED_CONTROLS["second-run:S25"] = frozenset({"diverged"})
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})
     CONTROL_REPLAY_DIGESTS[f"changed-source:{_source}"] = app_sources_output_digest(
@@ -188,7 +197,7 @@ _CHUNK = 64 * 1024
 
 #: Files whose hashes a session's provenance must carry: the ones that observe and score.
 MEASURING_FILES = frozenset(
-    {"_anthropic_standin.py", "_harness.py", "_mcp_server.py", "_workload.py", "conftest.py"}
+    {"_adapter_workload.py", "_anthropic_standin.py", "_harness.py", "_mcp_server.py", "_workload.py", "conftest.py"}
 )
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -340,11 +349,11 @@ def effective_verdict(sid: str, summary: dict[str, Any]) -> str:
     the baseline (an older harness, a hand edit).
     """
     verdict = str(summary["verdict"])
-    if verdict != "faithful":
+    if verdict not in ("faithful", "not-compared"):
         return verdict
     claims = SCENARIOS[sid].claims
     exercised = _live(summary["capture"])
-    return "faithful" if claims and all(exercised[k] for k in claims) else "unmeasured"
+    return verdict if claims and all(exercised[k] for k in claims) else "unmeasured"
 
 
 def _surface_status(row: dict[str, Any]) -> str:
@@ -429,6 +438,7 @@ def build(
                 "refused_mid_run": 0,
                 "live_reported": 0,
                 "diverged": 0,
+                "not_compared": 0,
                 "unexpected": 0,
                 "met_preregistration": 0,
                 "verdicts": Counter(),
@@ -459,6 +469,7 @@ def build(
             row["correctly_refused"] += verdict == "refused"
             row["refused_mid_run"] += verdict == "refused-mid-run"
             row["live_reported"] += verdict == "live-reported"
+            row["not_compared"] += verdict == "not-compared"
         row["diverged"] += sum(r["verdict"] == "diverged" for r in scenario_runs)
 
     for row in surfaces.values():
@@ -540,6 +551,8 @@ def _headline(surfaces: dict[str, dict[str, Any]]) -> dict[str, int]:
             classes["live_reported"] += 1
         elif seen == {"diverged"}:
             classes["diverged"] += 1
+        elif seen == {"not-compared"}:
+            classes["not_compared"] += 1
         else:
             classes["mixed"] += 1
     keys = (
@@ -548,6 +561,7 @@ def _headline(surfaces: dict[str, dict[str, Any]]) -> dict[str, int]:
         "refused_mid_run",
         "live_reported",
         "diverged",
+        "not_compared",
         "mixed",
         "unexpected",
         "unmeasured",
@@ -1101,7 +1115,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"as correctly refused (the workload never started), {h['refused_mid_run']} as "
         f"refused mid-run (the workload started, then the engine refused), "
         f"{h['live_reported']} as live-reported (activity the engine "
-        f"disclosed), {h['diverged']} as diverged (the outcome was not reproduced). That is "
+        f"disclosed), {h['diverged']} as diverged (the outcome was not reproduced), "
+        f"{h['not_compared']} as not compared (the outcome reproduced, the engine compared "
+        f"only part of it). That is "
         f"not {h['surfaces']}/{h['surfaces']} faithful replays, and not "
         "production validation.",
         "",
@@ -1122,9 +1138,10 @@ def render_markdown(report: dict[str, Any]) -> str:
         "the interval is Wilson 95% on `met pre-registration / measured`.",
         "",
         "| Surface | Pre-registered | Attempted | Executed | Measured | Faithful | Refused | "
-        "Refused mid-run | Live-reported | Diverged | Unmeasured | Met pre-reg. | Wilson 95% | "
+        "Refused mid-run | Live-reported | Diverged | Not compared | Unmeasured | Met pre-reg. | "
+        "Wilson 95% | "
         "Replay wall s (mean / max) | Status |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for name, row in report["surfaces"].items():
         if row["wilson95"] is None:
@@ -1136,7 +1153,7 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"| {name} | {', '.join(row['preregistered'])} | {row['attempted']} | "
             f"{row['executed']} | {row['measured']} | {row['faithful']} | "
             f"{row['correctly_refused']} | {row['refused_mid_run']} | {row['live_reported']} | "
-            f"{row['diverged']} | "
+            f"{row['diverged']} | {row['not_compared']} | "
             f"{row['unmeasured']} | {row['met_preregistration']} | {stat} | "
             f"{_wall(row['replay_wall_s'])} | **{row['status']}** |"
         )

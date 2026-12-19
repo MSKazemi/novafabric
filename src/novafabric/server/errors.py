@@ -114,7 +114,38 @@ class BadRequestError(Exception):
         self.code = code
 
 
+class UnsupportedWithObjectStoreError(Exception):
+    """The operation needs capsules in the server's capsule directory (501)."""
+
+    code = "unsupported_with_object_store"
+
+
 # ---------- FastAPI exception handlers ----------
+
+
+async def unsupported_with_object_store_handler(
+    request: Request, exc: UnsupportedWithObjectStoreError
+) -> JSONResponse:
+    return error_response(501, exc.code, str(exc))
+
+
+async def capsule_store_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    # A fixed text: the cause can name hosts and buckets, and is logged where it is raised.
+    answer = error_response(
+        503,
+        "capsule_store_unavailable",
+        "The capsule store did not answer or did not confirm the operation; retry.",
+    )
+    answer.headers["Retry-After"] = "5"
+    return answer
+
+
+async def capsule_integrity_handler(request: Request, exc: Exception) -> JSONResponse:
+    return error_response(
+        500,
+        "capsule_integrity_failed",
+        "The stored capsule failed its integrity check and is not served.",
+    )
 
 
 async def not_found_handler(request: Request, exc: NotFoundError) -> JSONResponse:
