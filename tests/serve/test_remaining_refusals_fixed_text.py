@@ -322,7 +322,7 @@ def _break_scores(
     if site == "supersedes":  # its own message names the scores file in full
         return {**_SCORE, "supersedes": "01ARZ3NDEKTSV4RRFFQ69G5FAV"}
     if site == "record":
-        monkeypatch.setattr(score_submission, "read_scores", _raiser(ValueError(detail)))
+        monkeypatch.setattr(score_submission, "capsule_scores", _raiser(ValueError(detail)))
         return _SCORE
     if site == "entry":
         monkeypatch.setattr(

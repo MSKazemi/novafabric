@@ -67,7 +67,13 @@ from novafabric.eval.registry import (
 )
 from novafabric.eval.score_config import ScoreConfigViolation, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
-from novafabric.eval.score_store import capsule_scores, scores_at
+from novafabric.eval.score_store import (
+    ScoreStoreError,
+    capsule_scores,
+    names_capsule_log,
+    score_log_for_write,
+    scores_at,
+)
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -389,7 +395,7 @@ def score_add(
         Path | None, typer.Option("--scores-file", help="Path to scores.jsonl.")
     ] = None,
     capsule: Annotated[
-        Path | None, typer.Option(help="Capsule dir; writes <capsule>/scores.jsonl (sealed).")
+        Path | None, typer.Option(help="Capsule dir (sealed: score store).")
     ] = None,
     value_type: Annotated[
         ScoreValueType, typer.Option(help="boolean|categorical|numeric.")
@@ -411,12 +417,23 @@ def score_add(
 ) -> None:
     """Append an evidence-grade Score to a scores.jsonl file.
 
-    Writing into a ``--capsule`` dir seals the score into any Evidence Bundle built from
-    that capsule (it is covered by the capsule Merkle root). Refuses if the card ref does
+    With ``--capsule``, an unsealed capsule gets the line in its ``scores.jsonl``; a
+    sealed one is not changed and the line goes to the score store under
+    ``$NOVAFABRIC_HOME/scores``, where every score reader finds it. Refuses if the card ref does
     not resolve to a registered eval card (req 2), or — with ``--validate-scores`` — if
     the value violates the score config governing ``--name`` (ADR-0117 D2).
     """
-    target = _resolve_scores_path(scores_file, capsule)
+    # A capsule's own scores.jsonl names the capsule.
+    if capsule is None and scores_file is not None and names_capsule_log(scores_file):
+        capsule = scores_file.parent
+    try:
+        target = (
+            score_log_for_write(capsule)
+            if capsule is not None
+            else _resolve_scores_path(scores_file, None)
+        )
+    except ScoreStoreError as exc:
+        raise typer.BadParameter(str(exc)) from exc
     card_id, version = _parse_ref(card)
     try:
         eval_card = get_card(card_id, version)

@@ -91,7 +91,7 @@ def test_unreadable_scores_log_is_unusable(
     def _read(*_args: object, **_kwargs: object) -> object:
         raise _denied(capsule / SCORES_FILENAME)
 
-    monkeypatch.setattr(score_submission, "read_scores", _read)
+    monkeypatch.setattr(score_submission, "capsule_scores", _read)
     with pytest.raises(CapsuleUnusableError) as info:
         _submit(capsule, tmp_path)
     message = str(info.value)

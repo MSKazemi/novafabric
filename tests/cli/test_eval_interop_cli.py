@@ -26,6 +26,7 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.eval.inspect_interop import IMPORT_RECORD_PATH
+from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.scores import SCORES_FILENAME, read_scores
 
 runner = CliRunner()
@@ -77,7 +78,7 @@ def _import(capsule: Path) -> Result:
     )
 
 
-@pytest.mark.parametrize("covered", [SCORES_FILENAME, IMPORT_RECORD_PATH, _FACET])
+@pytest.mark.parametrize("covered", [IMPORT_RECORD_PATH, _FACET])
 def test_import_inspect_refuses_to_change_a_sealed_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covered: str
 ) -> None:
@@ -99,8 +100,21 @@ def test_import_inspect_adds_files_a_seal_does_not_cover(
     cap = sealed_capsule(tmp_path / "capsule")
     result = _import(cap)
     assert result.exit_code == 0, result.output
-    assert len(read_scores(cap / SCORES_FILENAME)) == 7
+    assert not (cap / SCORES_FILENAME).exists()  # a sealed capsule's scores are stored
+    assert len(capsule_scores(cap)) == 7
     assert verifies(cap)  # the new files are listed as not covered, nothing changed
+
+
+def test_import_inspect_leaves_a_sealed_score_log_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seal_home(tmp_path / "nfhome", monkeypatch)
+    cap = sealed_capsule(tmp_path / "capsule", {SCORES_FILENAME: ""})
+    result = _import(cap)
+    assert result.exit_code == 0, result.output
+    assert (cap / SCORES_FILENAME).read_bytes() == b""
+    assert len(capsule_scores(cap)) == 7
+    assert verifies(cap)
 
 
 @pytest.mark.parametrize("seal", ["no-digest-list", "no-envelope"])

@@ -54,7 +54,6 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._paths import promote_signers_path
-from novafabric.capsule._manifest_write import seal_protects
 from novafabric.eval.annotation_queue import (
     AnnotationError,
     AnnotationQueue,
@@ -74,6 +73,7 @@ from novafabric.eval.annotation_queue import (
 )
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
+from novafabric.eval.score_store import ScoreStoreError, score_log_for_write
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -729,11 +729,10 @@ def submit_item(
                 f"capsule directory not found: {capsule_dir} — the item stays "
                 "assigned and the submit is retryable"
             )
-        if seal_protects(capsule_dir, SCORES_FILENAME):
-            raise ItemStateError(
-                f"capsule {capsule_dir} is sealed and the seal covers {SCORES_FILENAME}; "
-                "writing it would break the seal — the item stays assigned"
-            )
+        try:
+            scores_path = score_log_for_write(capsule_dir)
+        except ScoreStoreError as exc:
+            raise ItemStateError(f"{exc} The item stays assigned.") from exc
 
         submitted_at = _now_iso()
         scores: list[Score] = []
@@ -752,7 +751,6 @@ def submit_item(
             validate_score_against_config(score, config)  # no partial write
             scores.append(score)
 
-        scores_path = capsule_dir / SCORES_FILENAME
         for score in scores:
             append_score(scores_path, score)
 

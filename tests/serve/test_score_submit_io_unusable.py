@@ -116,7 +116,7 @@ def test_unreadable_scores_log_is_422_and_audited(
             errno.EACCES, "Permission denied", str(capsule_dir / RUN_ID / SCORES_FILENAME)
         )
 
-    monkeypatch.setattr(score_submission, "read_scores", _read)
+    monkeypatch.setattr(score_submission, "capsule_scores", _read)
     resp = _post(client)
     assert resp.status_code == 422, resp.text
     assert "Permission denied" in resp.text

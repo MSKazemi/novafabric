@@ -63,7 +63,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
 )
 from novafabric._capsule_incomplete import strict_append_refused
-from novafabric.capsule._manifest_write import SealedCapsuleError, seal_protects
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capture._line_append import (
     LOCK_WAIT_S,
     StreamLockBusyError,
@@ -71,6 +71,12 @@ from novafabric.capture._line_append import (
 )
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
+from novafabric.eval.score_store import (
+    ScoreStoreError,
+    capsule_scores,
+    score_log_for_write,
+    stored_score_logs,
+)
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -79,7 +85,6 @@ from novafabric.eval.scores import (
     SignificanceBlock,
     append_score,
     cut_echo,
-    read_scores,
 )
 
 __all__ = [
@@ -254,6 +259,11 @@ def capsule_known_digests(capsule_dir: str | Path) -> set[str]:
             if text is None:
                 continue
             digests.update(_SHA256_HEX_RE.findall(text))
+    for log in stored_score_logs(root):  # subjects of scores written after the seal
+        text = read_capsule_text_or_none(
+            log.parent, log.name, operation="score submission", errors="ignore"
+        )
+        digests.update(_SHA256_HEX_RE.findall(text or ""))
     return digests
 
 
@@ -295,9 +305,15 @@ def submit_request(
     except (ValidationError, ValueError) as exc:
         raise SubmissionInvalidError(f"invalid score: {exc}") from exc
 
-    scores_path = root / SCORES_FILENAME
+    # A sealed capsule's score goes to the score store; unknown when its seal
+    # cannot be read, which refuses below, after the replay check.
     try:
-        existing = read_scores(scores_path, capsule_member=True)
+        scores_path: Path | None = score_log_for_write(root)
+        no_place = ""
+    except ScoreStoreError as exc:
+        scores_path, no_place = None, str(exc)
+    try:
+        existing = capsule_scores(root)
     except ValueError as exc:  # a record no reader accepts (e.g. a pre-fix NaN, eval-02)
         raise CapsuleUnusableError(
             f"{SCORES_FILENAME} holds an unreadable record; nothing was written: {exc}",
@@ -307,7 +323,7 @@ def submit_request(
         raise _io_unusable(exc, SCORES_FILENAME, "cannot be read") from exc
     # read_scores skips a partial final record (an append cut short); the strict
     # append refuses to follow one, so refuse up front (the same rule).
-    if strict_append_refused(root, SCORES_FILENAME):
+    if scores_path is not None and strict_append_refused(scores_path.parent, scores_path.name):
         raise CapsuleUnusableError(
             f"{SCORES_FILENAME}: the last line is a partial record (an earlier append "
             "was cut short) or cannot be checked; nothing was written"
@@ -327,11 +343,8 @@ def submit_request(
             )
 
     # After the replay check: re-submitting a stored record writes nothing.
-    if seal_protects(root, SCORES_FILENAME):
-        raise CapsuleSealedError(
-            f"capsule {root.name} is sealed and the seal covers {SCORES_FILENAME}; "
-            "writing it would break the seal. Nothing was written."
-        )
+    if scores_path is None:
+        raise CapsuleSealedError(no_place)
 
     # Rule 5 — a correction must point at a record present in the same log, and
     # correct that record: same metric name, same subject. Every reader drops the
@@ -342,7 +355,7 @@ def submit_request(
         if target is None:
             raise SupersedesNotFoundError(
                 f"supersedes references score_id {cut_echo(score.supersedes)!r}, "
-                f"which is not present in {scores_path}",
+                f"which is not present among the scores of capsule {root}",
                 public_message=(
                     f"supersedes references score_id {cut_echo(score.supersedes)!r}, "
                     f"which is not present in this capsule's {SCORES_FILENAME}"
@@ -391,8 +404,8 @@ def submit_request(
         raise CapsuleSealedError(
             str(exc),
             public_message=(
-                f"capsule {root.name} is sealed and the seal covers {SCORES_FILENAME}; "
-                "writing it would break the seal. Nothing was written."
+                f"capsule {root.name} was sealed while the score was being written. "
+                "Nothing was written; submit it again."
             ),
         ) from exc
     except StrictAppendRefusedError as exc:  # cut short since the check above
