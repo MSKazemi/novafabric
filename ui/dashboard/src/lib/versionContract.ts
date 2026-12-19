@@ -147,7 +147,11 @@ export function diagnoseContract(
     ...base,
     serverVersion: typeof info.version === 'string' ? info.version : null,
     serverContract: info.api_contract ?? null,
-    buildSha: typeof info.build_sha === 'string' && info.build_sha !== 'unknown' ? info.build_sha : null,
+    // A source checkout's git commit is not a build stamp: do not present it as one.
+    buildSha:
+      typeof info.build_sha === 'string' && info.build_sha !== 'unknown' && info.build_sha_source !== 'git'
+        ? info.build_sha
+        : null,
     served,
     missing: known.filter((c) => !served.includes(c) && !flagDependent.includes(c)),
     notEnabled: known.filter((c) => !served.includes(c) && flagDependent.includes(c)),

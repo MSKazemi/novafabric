@@ -610,6 +610,9 @@ export interface ServerVersionInfo {
   service: string;
   version: string;
   build_sha: string;
+  /** Where `build_sha` came from; absent on servers that predate it. `git` is a source
+   *  checkout's commit, not a release build. */
+  build_sha_source?: 'stamp' | 'git' | 'unknown';
   api_contract: string;
   capabilities: string[];
   flag_dependent: string[];
