@@ -1,9 +1,9 @@
 # Release verdict — design proposal for issue #219
 
 > **Status: the check evidence rules are the release gate (experimental: no tag run has executed
-> them yet); the full verdict is report-only.** The gate requires every mandatory check that
-> exists ([release-process.md](release-process.md), step 7). It does not yet block on the four
-> unbuilt checks, on owner authorization or on promotion state: `decide_release` does, and only
+> them yet); the full verdict is report-only.** The gate requires every mandatory check
+> ([release-process.md](release-process.md), step 7). It does not yet block on owner
+> authorization or on promotion state: `decide_release` does, and only
 > the [dry run](#dry-run-works-today) calls it. So the requirement of #219 to fail on missing or
 > stale checks is met in part; [what the gate does not check, and
 > why](release-process.md#what-the-gate-does-not-check). Tests: `tests/test_release_gate.py`,
@@ -60,7 +60,7 @@ evidence has to be produced on `main` before the tag (rule 2 below).
 | Who supplies the policy | The candidate's own checkout | The evaluated manifest must equal a trusted digest the candidate cannot set |
 | Owner authorization | Implicit in pushing a tag | Explicit record bound to tag, SHA and policy digest, else `BLOCK` (not in the gate yet) |
 | Duplicate / partial promotion | Not modelled | `BLOCK`, with a reconciliation instruction (not in the gate yet) |
-| Unimplemented check | n/a | Never passes (`BLOCK`); the gate and `--pre-tag` list it as `not implemented: skipped` |
+| Unimplemented check | n/a | Never passes (`BLOCK`), in the gate and in `--pre-tag` too |
 
 ## The verdict
 
@@ -144,31 +144,28 @@ verdict a failed or absent check produces.
 | `npm-audit` | `npm-audit.yml` | four package trees | push, schedule, dispatch | 24 h | FAIL | implemented |
 | `license-policy` | `license-policy.yml` | license policy | push, schedule, dispatch | 24 h | FAIL | implemented |
 | `metadata-store-security-gate` | `metadata_store_security_gate.yml` | MetadataStore Security Gate | push, dispatch | 24 h | FAIL | implemented |
-| `golden-capsule` | `ci.yml` (job) | golden-capsule | push, dispatch | 24 h | BLOCK | **not implemented** — #225 |
-| `oci-candidate-scan` | candidate scan | candidate-scan | push, dispatch | 24 h | BLOCK | **not implemented** — #218 |
-| `helm-candidate-smoke` | Helm smoke | helm-smoke | push, dispatch | 24 h | BLOCK | **not implemented** — #224 |
-| `build-integrity` | build integrity | build-integrity | push, dispatch | 24 h | BLOCK | **not implemented** — #220 |
+| `golden-capsule` | `ci.yml` (job) | golden-capsule | push, dispatch | 24 h | BLOCK | implemented (the job; not its artifact) |
+| `oci-candidate-scan` | `release-image.yml` | Build candidate, scan, promote by digest | dispatch | 24 h | BLOCK | implemented (scan-only run on `main`) |
+| `helm-candidate-smoke` | `helm-kind.yml` | helm-smoke | schedule, dispatch | 24 h | BLOCK | implemented |
 | `scorecard`, `release-toolchain`, `docs`, `capture-action` | as named | — | — | — | — | informational |
 
-The workflow and job names of the four not-yet-implemented checks are placeholders: their
-owning issues set the real names. While any mandatory check is unimplemented the manifest
-cannot return `PASS` — by design. `tests/test_release_verdict.py` also pins every
-implemented check's required job names to the real workflow files, so a renamed job fails a
-test instead of failing a release.
+A build-integrity check (#220) was listed here and removed: no workflow or job produces
+separate evidence for it, and the pinned-input tests already run inside `ci`. A check is added
+to the manifest together with the job that produces its evidence; `tests/test_release_gate.py`
+fails when a mandatory entry has none, and `tests/test_release_verdict.py` pins every check's
+required job names to the real workflow files, so a renamed job fails a test instead of failing
+a release.
 
 Every mandatory check expires after 24 hours. Which informational workflows should become
 mandatory is an open decision.
 
-**Open design question for #218.** The manifest models the OCI scan as a standalone,
-completed run (`candidate-scan`) on the release SHA that exists *before* promotion. A scan
-that runs *inside* the publishing job, which is how #218 may well be built, can never be
-prior-run evidence for a verdict that has to be computed before that job starts. Either #218
-emits a standalone candidate-scan run ahead of promotion, or the verdict must accept "scan
-inside the publishing job" as a separate class of check with its own rules. This change does
-not decide between them.
+**The image scan (#218).** A scan inside the publishing job cannot be prior evidence for a
+verdict computed before that job starts. The evidence is therefore a scan-only run of
+`release-image.yml` on `main`. The publishing run still builds and scans the image it promotes.
 
 **What it takes to satisfy the gate.** A push to `main` starts `ci`, `pip-audit` and
-`license-policy`; the three path-filtered checks usually need a manual run on `main`. All of it
+`license-policy`; the three path-filtered checks usually need a manual run on `main`, and the
+image scan and Helm smoke are started there by hand (the nightly Helm run also counts). All of it
 happens before the tag, and `require_green_ci.py --pre-tag vX.Y.Z --sha <commit>` asks the gate's
 question while there is no tag yet ([release process](release-process.md), step 7). Evidence
 cannot be added after the tag, so a tag pushed without it needs a new version.
@@ -182,7 +179,7 @@ flowchart TD
     B -- yes --> C{Exact-SHA evidence for every<br/>mandatory source check<br/>run bound to SHA, fresh, all jobs success}
     C -- failed or unusable --> F[FAIL]
     C -- running or absent --> P[PENDING, then FAIL or BLOCK at the timeout]
-    C -- all passed --> D{Candidate artifacts built once<br/>and gated: image scan, chart smoke,<br/>golden capsule, build integrity}
+    C -- all passed --> D{Candidate artifacts built once<br/>and gated: image scan, chart smoke,<br/>golden capsule}
     D -- missing, failed or not implemented --> BL[BLOCK]
     D -- passed --> E{Explicit owner authorization<br/>for this tag, SHA and policy digest}
     E -- no --> BL
@@ -281,7 +278,7 @@ For v0.110.0, run on 2026-12-06, the dry run reported:
 | `ci`, `collector-ci`, `license-policy`, `metadata-store-security-gate` | pass on the tag's commit |
 | `pip-audit` | pending: its only run on that commit was more than 24 hours old, so a release would fail it at the timeout (decision 3) |
 | `npm-audit` | pending: no run on that commit, so a release would fail it at the timeout (decision 3) |
-| `golden-capsule`, `oci-candidate-scan`, `helm-candidate-smoke`, `build-integrity` | block: still marked not implemented in the manifest |
+| `golden-capsule`, `oci-candidate-scan`, `helm-candidate-smoke`, `build-integrity` | block: marked not implemented in the manifest of that date |
 | Authorization | block: none recorded |
 
 The verdict was `BLOCK`. All five informational checks passed.
@@ -293,8 +290,8 @@ The verdict was `BLOCK`. All five informational checks passed.
 commit? It takes the release facts, the `ci.yml` runs and jobs on the commit, the run's
 artifact listing, the downloaded zip and a clock value. It does no I/O.
 
-**It is not part of the verdict.** Nothing calls it: no workflow, no dry run. `golden-capsule`
-stays *not implemented* in `RELEASE_POLICY_V1`, so the gate does not require it.
+**It is not part of the verdict.** Nothing calls it: no workflow, no dry run. The
+`golden-capsule` entry of `RELEASE_POLICY_V1` requires the CI job only, not this artifact check.
 
 | It requires | Otherwise |
 |---|---|
@@ -343,7 +340,7 @@ What a `PASS` does **not** show:
 
 | Option | Meaning | Cost and residual |
 |---|---|---|
-| **A. The source commit** (what this check proves) | Make `golden-capsule` implemented with this check; the gate downloads the artifact (`actions: read`) | Smallest. Changes the policy digest. The published wheel itself is not exercised |
+| **A. The source commit** (what this check proves) | Add this check to the `golden-capsule` entry; the gate downloads the artifact (`actions: read`) | Smallest. Changes the policy digest. The published wheel itself is not exercised |
 | **B. The published wheel** | Build once: the golden job runs against the wheel `publish-pypi.yml` then publishes | Strongest. Changes a publishing workflow |
 | **C. Matching rebuilds** | Record the wheel's sha256 in the receipt and compare it with the published build | Needs a rebuild-reproducibility proof that does not exist yet (#220) |
 
@@ -354,7 +351,7 @@ be activated while #225's privacy criterion is open.
 
 | # | Decision or prerequisite | Related issue |
 |---|---|---|
-| 1 | Partly done: the gate requires every mandatory check that exists. Still open: the unbuilt checks, authorization and promotion state | #219 |
+| 1 | Partly done: the gate requires every mandatory check. Still open: authorization and promotion state | #219 |
 | 2 | Where the trusted policy digest and the promotion state are stored, outside the candidate | #219 |
 | 3 | Decided: evidence comes from runs on `main` before the tag; path-filtered checks are dispatched there | #217, #219 |
 | 4 | Which informational workflows become mandatory (the age bound is decided: 24 h) | #219 |

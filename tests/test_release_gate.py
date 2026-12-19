@@ -57,8 +57,12 @@ ENFORCED = (
     "npm-audit",
     "license-policy",
     "metadata-store-security-gate",
+    "golden-capsule",
+    "oci-candidate-scan",
+    "helm-candidate-smoke",
 )
-UNIMPLEMENTED = ("golden-capsule", "oci-candidate-scan", "helm-candidate-smoke", "build-integrity")
+#: Checks with a workflow run of their own; ``golden-capsule`` is a job of the ``ci`` run.
+OWN_RUN = tuple(k for k in ENFORCED if k != "golden-capsule")
 
 
 def spec_of(key: str) -> Any:
@@ -77,7 +81,7 @@ def run(
     status: str = "completed",
     conclusion: str | None = "success",
     branch: str = "main",
-    event: str = "push",
+    event: str | None = None,
     sha: str = SHA,
 ) -> dict[str, Any]:
     return {
@@ -87,7 +91,8 @@ def run(
         "created_at": iso(created),
         "head_sha": sha,
         "head_branch": branch,
-        "event": event,
+        # A push where the check accepts one; a manual run where it does not.
+        "event": event or ("push" if "push" in spec_of(key).events else "workflow_dispatch"),
         "path": spec_of(key).workflow_path,
         "head_repository": {"full_name": CANON},
         "html_url": "https://example.invalid/run",
@@ -98,9 +103,9 @@ class Api:
     """A fake GitHub API for one tagged commit; ``runs`` and ``jobs`` are edited by tests."""
 
     def __init__(self) -> None:
-        self.runs: dict[str, list[dict[str, Any]]] = {k: [run(k)] for k in ENFORCED}
+        self.runs: dict[str, list[dict[str, Any]]] = {k: [run(k)] for k in OWN_RUN}
         self.jobs: dict[int, list[dict[str, Any]]] = {}
-        for key in ENFORCED:
+        for key in OWN_RUN:
             self.jobs[100 + ENFORCED.index(key)] = self.green_jobs(key)
         self.tag_runs: list[dict[str, Any]] = [
             run("ci", rid=900, created=TAGGED, branch=TAG, status="in_progress", conclusion=None)
@@ -132,7 +137,7 @@ class Api:
             workflow = path.split("/actions/workflows/")[1].split("/")[0]
             items = [
                 r
-                for key in ENFORCED
+                for key in OWN_RUN
                 if spec_of(key).workflow_path.endswith(f"/{workflow}")
                 for r in self.runs[key]
             ]
@@ -182,21 +187,78 @@ def test_every_mandatory_check_fresh_and_green_before_the_tag_passes() -> None:
         assert f"{key}: run" in result.message
 
 
-@pytest.mark.parametrize("missing", [None, "npm-audit"], ids=["passing", "blocked"])
-def test_the_gate_names_every_mandatory_check_it_skips(missing: str | None) -> None:
+def test_the_enforced_set_is_every_mandatory_check() -> None:
+    mandatory = tuple(s.key for s in gate.RELEASE_POLICY_V1 if s.level == "mandatory")
+    assert tuple(s.key for s in gate.enforced_checks(gate.RELEASE_POLICY_V1)) == mandatory
+    assert mandatory == ENFORCED
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [s for s in gate.RELEASE_POLICY_V1 if s.level == "mandatory"],
+    ids=lambda s: s.key,
+)
+def test_no_mandatory_check_names_something_nothing_implements(spec: Any) -> None:
+    """A listed check needs a workflow that reports its jobs and can run on main before a tag."""
+    assert spec.implemented, f"{spec.key}: implement it or take it out of the manifest"
+    name = spec.workflow_path.rsplit("/", 1)[-1]
+    assert (WORKFLOWS / name).is_file(), spec.workflow_path
+    jobs = _workflow(name)["jobs"]
+    names = {str(job.get("name", job_id)) for job_id, job in jobs.items()}
+    # Matrix jobs report one name per leg; the unit shards are matched by their stem.
+    stems = {n.split(" (", 1)[0].split(" ${{", 1)[0] for n in names}
+    for job in spec.required_jobs:
+        assert job in names or job.split(" (", 1)[0] in stems, f"{spec.key}: no job {job!r}"
+    assert spec.required_jobs, f"{spec.key}: names no job"
+    accepted = set(spec.events) & set(_triggers(name))
+    assert accepted & {"push", "workflow_dispatch"}, f"{spec.key}: cannot run on main on demand"
+
+
+def test_an_unimplemented_mandatory_check_blocks_and_is_never_skipped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ghost = gate.CheckSpec(
+        "ghost", ".github/workflows/ghost.yml", implemented=False, on_failure="BLOCK"
+    )
+    monkeypatch.setattr(gate, "RELEASE_POLICY_V1", (*gate.RELEASE_POLICY_V1, ghost))
+    result = gate_on(Api())
+    assert result.state == "fail"
+    assert "ghost: mandatory check is not implemented" in result.message
+    monkeypatch.setattr(gate, "_utcnow", lambda: NOW)
+    ready, lines = gate.pre_tag_report(Api(), CANON, TAG, SHA)
+    assert not ready and any("BLOCK" in x and "ghost" in x for x in lines)
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "skipped", None])
+def test_a_ci_run_without_a_successful_golden_capsule_job_fails_that_check(
+    conclusion: str | None,
+) -> None:
     api = Api()
-    if missing:
-        api.runs[missing] = []
+    api.jobs[100] = [j for j in api.jobs[100] if j["name"] != "golden-capsule"]
+    if conclusion:
+        api.jobs[100].append(
+            {"name": "golden-capsule", "status": "completed", "conclusion": conclusion}
+        )
     result = gate_on(api)
-    assert result.state == ("fail" if missing else "pass"), result.message
-    lines = result.message.splitlines()
-    for key in UNIMPLEMENTED:
-        (line,) = [x for x in lines if x.startswith(f"{key}:")]
-        assert line.startswith(f"{key}: not implemented: skipped"), line
+    assert result.state == "fail"
+    assert "golden-capsule: run 100:" in result.message
 
 
-def test_the_enforced_set_is_every_mandatory_check_that_exists() -> None:
-    assert tuple(s.key for s in gate.enforced_checks(gate.RELEASE_POLICY_V1)) == ENFORCED
+@pytest.mark.parametrize("key", ["oci-candidate-scan", "helm-candidate-smoke"])
+def test_the_tag_push_run_of_a_publisher_is_not_candidate_evidence(key: str) -> None:
+    """release-image.yml runs on the tag push itself; only an earlier run on main counts."""
+    api = Api()
+    api.runs[key] = [run(key, event="push", created=TAGGED, branch=TAG)]
+    result = gate_on(api)
+    assert result.state == "fail" and f"{key}: no eligible run" in result.message
+
+
+def test_the_nightly_helm_smoke_on_main_is_evidence_but_a_nightly_image_scan_is_not() -> None:
+    api = Api()
+    api.runs["helm-candidate-smoke"] = [run("helm-candidate-smoke", event="schedule")]
+    assert gate_on(api).state == "pass"
+    api.runs["oci-candidate-scan"] = [run("oci-candidate-scan", event="schedule")]
+    assert gate_on(api).state == "fail"
 
 
 def test_every_mandatory_check_expires_after_24_hours() -> None:
@@ -207,7 +269,7 @@ def test_every_mandatory_check_expires_after_24_hours() -> None:
 # ============================ missing and stale ======================================
 
 
-@pytest.mark.parametrize("key", ENFORCED)
+@pytest.mark.parametrize("key", OWN_RUN)
 def test_a_missing_mandatory_check_fails_after_the_grace_not_the_timeout(key: str) -> None:
     api, clock = Api(), Clock()
     api.runs[key] = []
@@ -217,7 +279,7 @@ def test_a_missing_mandatory_check_fails_after_the_grace_not_the_timeout(key: st
     assert 60 <= clock.now < 600
 
 
-@pytest.mark.parametrize("key", ENFORCED)
+@pytest.mark.parametrize("key", OWN_RUN)
 def test_a_stale_mandatory_check_fails(key: str) -> None:
     api = Api()
     api.runs[key] = [run(key, created=NOW - timedelta(hours=25))]
@@ -383,8 +445,8 @@ def test_a_run_started_before_the_tag_is_waited_for() -> None:
     assert clock.sleeps == 3
     # A check that has passed is not asked about again while another is waited for.
     assert sum("npm-audit.yml" in p for p in api.seen) == 1
-    # Jobs are read only once the run has finished.
-    assert sum("/actions/runs/100/jobs" in p for p in api.seen) == 1
+    # Jobs are read only once the run has finished: once for ci, once for golden-capsule.
+    assert sum("/actions/runs/100/jobs" in p for p in api.seen) == 2
 
 
 def test_a_run_that_never_finishes_fails_at_the_timeout() -> None:
@@ -499,16 +561,14 @@ def test_the_pre_tag_check_refuses_until_every_check_is_in(
         assert "gh workflow run collector-ci.yml --ref main" in out
 
 
-@pytest.mark.parametrize("missing", [None, "npm-audit"], ids=["ready", "refused"])
-def test_the_pre_tag_check_names_every_mandatory_check_it_skips(
-    cli: Api, missing: str | None, capsys: pytest.CaptureFixture[str]
+def test_the_pre_tag_check_lists_every_mandatory_check_and_skips_none(
+    cli: Api, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    if missing:
-        cli.runs[missing] = []
-    assert gate.main(["--repo", CANON, "--sha", SHA, "--pre-tag", TAG]) == (1 if missing else 0)
+    assert gate.main(["--repo", CANON, "--sha", SHA, "--pre-tag", TAG]) == 0
     out = capsys.readouterr().out
-    for key in UNIMPLEMENTED:
-        assert f"{key}: not implemented: skipped" in out
+    for key in ENFORCED:
+        assert f"{key}: run" in out
+    assert "skipped" not in out.lower()
 
 
 @pytest.mark.parametrize("args", [["--pre-tag", "0.110.0"], ["--pre-tag", ""]])

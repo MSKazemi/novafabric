@@ -229,7 +229,8 @@ scan. What it does after the scan depends on the ref it is started on:
   the full release, identical to the tag push, including the immutable `X.Y.Z` and the `release`
   environment. It passes the same release gate, so evidence older than 24 hours is refused (step 7). A tag up to and including v0.109.0 has no `release-image.yml`; its old
   `publish-image.yml` is retired (see "Maintainer settings").
-- **From any other ref** (a branch): **scan-only**. The image is built from that commit into the
+- **From any other ref** (a branch): **scan-only**. A scan-only run from `main` is the
+  release gate's `oci-candidate-scan` evidence. The image is built from that commit into the
   job's throw-away registry, scanned on both platforms, and the reports are checked (steps 1 to 3).
   The run never logs in to GHCR or Docker Hub, and never promotes, signs, attests or tags anything;
   every step that could is skipped on a ref that is not a `v*` tag. The run uses no environment, so
@@ -295,9 +296,9 @@ from the job, and `TRIVY_PLATFORM` reaches trivy through `aquasecurity/trivy-act
 arm64-only vulnerable fixture fails on `linux/arm64` and passes on `linux/amd64`, and each report
 names its own architecture).
 
-The release-verdict policy ([release verdict design](release-verdict-design.md), #316) must accept a
-scan that runs inside `release-image.yml` itself, as a separate class of check or via a standalone
-candidate-scan run; that open design question is recorded there and is not decided by this change.
+The release gate takes its image scan from a scan-only run of `release-image.yml` on `main`
+before the tag (step 7). The scan inside the publishing run cannot be that evidence, since it
+starts after the gate.
 
 `publish-chart.yml` is a separate workflow: a failed image gate does not stop the Helm chart for the
 same tag from publishing.
@@ -471,12 +472,15 @@ passes only when each of these checks has evidence on the tagged commit:
 | `collector-ci` | `collector-ci.yml` | only when its paths change |
 | `npm-audit` | `npm-audit.yml` | only when its paths change |
 | `metadata-store-security-gate` | `metadata_store_security_gate.yml` | only when its paths change |
+| `golden-capsule` | the `golden-capsule` job of `ci.yml` | every push |
+| `oci-candidate-scan` | `release-image.yml`, run by hand from `main` (scan-only) | never: start it by hand |
+| `helm-candidate-smoke` | `helm-kind.yml` | never: nightly, or start it by hand |
 
 Evidence is a run that:
 
 - is about the tagged commit, in `MSKazemi/novafabric`, from the workflow above;
-- ran on `main` (a push, a manual run, or a scheduled audit) and **was started before the tag
-  was pushed**;
+- ran on `main` (a push, a manual run, or a scheduled audit or Helm smoke) and **was started
+  before the tag was pushed**;
 - is **at most 24 hours old** when the gate decides, counted from when the run was created
   (re-running it does not make it younger);
 - completed with every required job `success`.
@@ -495,15 +499,14 @@ create `v*` tags.
 
 #### What the gate does not check
 
-The release verdict is enforced in part only. The first four rows are mandatory checks of the
-policy that the gate skips and names in its log; requiring them now would block every release.
+The release verdict is enforced in part only. No mandatory check is skipped: one that the gate
+cannot evaluate blocks the release.
 
 | Not checked | What happens instead | Why it is not checked |
 |---|---|---|
-| Golden-capsule receipt (`golden-capsule`, #225) | The `golden-capsule` job of `ci.yml` must pass, as part of `ci`. The artifact it uploads is not verified. | The offline receipt check is not connected to the gate, and what the artifact must be evidence about (the source commit or the published wheel) is not decided. |
-| Candidate image scan (`oci-candidate-scan`, #218) | `release-image.yml` scans the image in its own publishing job, after the gate and before any release tag. | No workflow produces a scan of the release commit before the tag. |
-| Helm install smoke (`helm-candidate-smoke`, #224) | `publish-chart.yml` runs the Kind lifecycle after the gate and before it pushes the chart. | No workflow produces that run before the tag. |
-| Build integrity (`build-integrity`, #220) | The tests that require pinned build inputs run in `ci`. | No workflow produces build evidence for a release commit. |
+| Golden-capsule artifact (#225) | The gate requires the `golden-capsule` job to succeed. The artifact it uploads is not downloaded or read. | The offline receipt check is not connected to the gate, and what the artifact must be evidence about (the source commit or the published wheel) is not decided. |
+| The published image and chart themselves | The gate's scan and Helm smoke are of the release commit, built before the tag. The publishing runs build again, then scan the image (`release-image.yml`) and install the chart (`publish-chart.yml`) before pushing. | Candidate artifacts are not built once and promoted. |
+| Build integrity (#220) | The tests that require pinned build inputs run in the `unit` jobs, so `ci` covers them. It was removed from the mandatory list. | No workflow or job produces separate build-integrity evidence for a commit, so a mandatory entry could never be met. |
 | Owner authorization | Only repository admins can create a `v*` tag. The publishing environments have no required reviewer (see "Maintainer settings"), and `release.yml` uses no environment. | No record ties an authorization to a tag, commit and policy version, and who may authorize and where that is stored is not decided. |
 | Promotion state (in progress, published, partial) | Each channel refuses or skips an existing version in its own way (see "When a channel is missing or wrong"). | Nothing records the state across channels. |
 
@@ -516,7 +519,7 @@ Also outside the gate:
 - The gate script is checked out from the tag itself, so it guards against mistakes, not against a
   commit that edits it.
 
-The wider decision that would block on the first six rows is report-only
+The wider decision that would also block on authorization and promotion state is report-only
 ([release verdict design](release-verdict-design.md)).
 
 ### Steps
@@ -531,6 +534,8 @@ git push origin main                  # the commit only, no tag yet
 gh workflow run collector-ci.yml --ref main
 gh workflow run npm-audit.yml --ref main
 gh workflow run metadata_store_security_gate.yml --ref main
+gh workflow run helm-kind.yml --ref main
+gh workflow run release-image.yml --ref main    # scan-only; it first waits for ci.yml
 
 # when every run is green, ask the gate's question before there is a tag:
 GITHUB_TOKEN=$(gh auth token) python3 scripts/require_green_ci.py \
