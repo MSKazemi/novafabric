@@ -142,7 +142,8 @@ lowered to 30, and a value that is not a positive number means 15), the same var
 `nova serve` uses. The re-check reads the registry database, so it runs off the event loop
 that serves other requests, and it has a time limit of 5 seconds: a re-check that does not
 answer in time is treated as a failed one, and the stream ends (the server logs "re-check
-timed out").
+timed out"). At most 4 re-check threads exist at once, including ones whose read has not
+returned; a re-check that finds them all busy does not wait and is treated the same way.
 
 ## 4. Tenancy and isolation
 

@@ -1108,21 +1108,7 @@ takes the answer only from the window that opened it and only from a dashboard o
 cross-origin dashboard from), or its own. Another page that opens `/topology/` cannot
 give it a token. A page you serve on one of those two ports is trusted as a dashboard.
 The token received this way is held in memory only, never in browser storage, so a
-reload asks the dashboard again: keep the dashboard tab open.
-
-*The `noopener` trade-off (works today).* The Topology window is opened without
-`noopener` when the dashboard is connected to a server on another origin, and with
-`noopener,noreferrer` when it is on this origin. That is deliberate: the hand-off above
-needs the viewer to have a link to the dashboard tab (`window.opener`) to ask it for the
-token. The cost is that the page the other-origin server serves into that window keeps
-that link too, so it could navigate the dashboard tab to another address or send it
-messages (it cannot read the dashboard's page or storage across origins), and the browser
-may send the dashboard's origin as the referrer. The dashboard answers a token request
-only from the window it opened, only while that window shows the origin it was opened at,
-and only to that origin, so the link gives the viewer no token it was not entitled to. Only
-connect the dashboard to a server you trust to serve the topology view; when you cannot
-tell, open `/topology/` from that server's own dashboard instead, where the same-origin
-window is opened with `noopener`. If it is closed, reloaded
+reload asks the dashboard again: keep the dashboard tab open. If it is closed, reloaded
 or connected to another server, the viewer says to open Topology from the dashboard
 again. A viewer served by a server older than this does not ask; the dashboard says so
 after 15 seconds, and Topology is opened from that server's own dashboard instead. A
@@ -1143,6 +1129,8 @@ with no token in the URL. A browser cannot set a header on the WebSocket
 `/metrics/stream`, so the viewer asks for a single-use
 [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) before each
 connection and puts that in the URL.
+
+Connect the dashboard only to a server you trust to serve the topology view.
 
 ---
 

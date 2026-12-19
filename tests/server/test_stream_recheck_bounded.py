@@ -126,6 +126,57 @@ def test_the_whole_check_runs_off_the_loop_thread(monkeypatch: pytest.MonkeyPatc
     assert seen["role"] != loop_thread
 
 
+def test_stalled_rechecks_are_bounded_and_leave_the_sync_endpoints_alone(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """More stalled re-checks than the limit: no more threads than it, the rest end at once."""
+    import anyio.to_thread
+
+    limit = 2
+    monkeypatch.setattr(stream_recheck, "_RECHECK_THREADS", limit)
+    monkeypatch.setattr(stream_recheck, "_slots", threading.BoundedSemaphore(limit))
+    monkeypatch.setattr(stream_recheck, "_RECHECK_TIMEOUT_S", 0.3)
+    lock = threading.Lock()
+    running = {"now": 0, "peak": 0}
+
+    async def stalls(_request: object) -> object:
+        with lock:
+            running["now"] += 1
+            running["peak"] = max(running["peak"], running["now"])
+        time.sleep(1.0)  # blocking, and not interruptible
+        with lock:
+            running["now"] -= 1
+        return SimpleNamespace(roles=["admin"])
+
+    monkeypatch.setattr(stream_recheck, "verify_token", stalls)
+    monkeypatch.setattr(stream_recheck, "check_role", lambda *_a: None)
+
+    async def scenario() -> tuple[list[bool], str, bool]:
+        # What a sync endpoint does while the re-checks are stalled: it runs in the thread pool.
+        checks = [asyncio.ensure_future(_still_allowed(_request())) for _ in range(5)]
+        await asyncio.sleep(0.1)
+        answered = await asyncio.wait_for(anyio.to_thread.run_sync(lambda: "ok"), timeout=0.5)
+        results = list(await asyncio.gather(*checks))
+        await asyncio.sleep(1.3)  # the abandoned threads finish and give their slots back
+
+        async def fine(_request: object) -> object:
+            return SimpleNamespace(roles=["admin"])
+
+        monkeypatch.setattr(stream_recheck, "verify_token", fine)
+        again = await _still_allowed(_request())
+        return results, answered, again
+
+    with caplog.at_level(logging.WARNING, logger=stream_recheck.logger.name):
+        results, answered, again = asyncio.run(scenario())
+    assert results == [False] * 5
+    assert running["peak"] == limit, running
+    assert answered == "ok"
+    assert again is True  # the slots were given back by the threads, not lost
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("threads are busy" in m for m in messages) == 5 - limit
+    assert sum("timed out after" in m for m in messages) == limit
+
+
 @pytest.mark.parametrize("error", [PermissionError("forbidden"), RuntimeError("store error")])
 def test_a_refusal_or_an_error_is_still_a_failed_check(
     monkeypatch: pytest.MonkeyPatch, error: Exception
