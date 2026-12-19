@@ -12,7 +12,10 @@ _OUTSIDE = "bundle has bytes outside its listed members"
 _COMMENT = "bundle has a ZIP comment"
 _DISAGREE = "bundle ZIP headers disagree"
 # offset in the header in front of the data: what is stated there
-_LOCAL_FIELDS = {"flags": 6, "method": 8, "crc": 14, "compressed-size": 18, "size": 22}
+_LOCAL_FIELDS = {
+    "version": 4, "flags": 6, "method": 8, "time": 10, "date": 12, "crc": 14,
+    "compressed-size": 18, "size": 22,
+}
 
 
 def _end(data: bytes) -> int:
