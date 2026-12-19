@@ -100,7 +100,7 @@ def test_a_rocrate_refusal_over_an_unusable_manifest_names_no_path(
         )
 
     assert resp.status_code == 422, resp.text
-    assert "capsule.yaml" in resp.json()["detail"]
+    assert "capsule cap:" in resp.json()["detail"]
     assert str(store.parent) not in resp.text
     assert str(cap) in caplog.text
 

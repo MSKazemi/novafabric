@@ -150,6 +150,24 @@ Values a route joins onto a server directory as one name (`node_id` on `/api/sea
 shared with `nova server`'s `/v0` routes and `nova import`); an evidence-cart `cart_id` must match `[A-Za-z0-9_-]+`
 (**422** otherwise). Ratchet responses never include the chain key.
 
+### Error text of the export and evidence routes
+
+A refusal or failure of the compliance export, evidence export, evidence cart and evidence bundle
+routes answers with a short fixed message, `capsule <run id>:` where there is one, and an error
+reference. It does not repeat the underlying exception or name a server directory; search the server
+log for the reference to get the detail.
+
+A policy denial of an evidence cart export (403) also carries a rule id and a sentence from this
+fixed set; the decision's own reason is in the audit log, not in the answer:
+
+| Rule id | Meaning |
+|---|---|
+| `policy.denied` | the export policy refused this export |
+| `policy.engine_missing` | a policy is required and `opa` is not installed |
+| `policy.engine_error` | the policy engine could not evaluate the export policy |
+| `policy.timeout` | the policy engine did not answer in time |
+| `policy.not_boolean` | the export policy did not answer true or false |
+
 ### Capsule files and symbolic links
 
 No route returns the target of a symbolic link planted in a capsule.

@@ -280,12 +280,48 @@ def _number_field[N: (int, float)](
         raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
 
 
-def _seal_refusal_text(exc: CapsuleSealInvalidError, what: str) -> str:
-    """The 409 text for a broken seal: the run id to the client, the path to the log."""
-    logger.warning("nova serve: %s refused: %s", what, exc)
-    return (
-        f"capsule {exc.capsule_dir.name}: failed seal verification (reason: {exc.reason}); "
-        "not exported. Run `nova verify` on this capsule for the details."
+def _seal_refusal_text(exc: CapsuleSealInvalidError, where: str) -> str:
+    """The client text of a broken-seal 409 on an export route."""
+    return client_error_text(
+        exc,
+        where=where,
+        run_id=exc.capsule_dir.name,
+        message=(
+            f"failed seal verification (reason: {exc.reason}); not exported. "
+            "Run `nova verify` on this capsule"
+        ),
+    )
+
+
+def _path_refusal_text(exc: _serve_paths.PathConfinementError) -> str:
+    """The client text of a refused request path: no server directory, no file name."""
+    if isinstance(exc, _serve_paths.PathDeniedError):
+        message = "path refused: it reaches server secrets or key material"
+    elif isinstance(exc, _serve_paths.InvalidRequestPathError):
+        message = "path must be a non-empty, usable string without a NUL byte"
+    else:
+        message = (
+            "path has '..' segments or resolves outside the directories this server "
+            f"may use; an operator can add one with {_serve_paths.PATH_ROOTS_ENV}"
+        )
+    return client_error_text(exc, where="request path check", message=message)
+
+
+def _too_large_text(exc: Exception) -> str:
+    """The client text of a 413 for an evidence bundle over a read bound."""
+    return client_error_text(
+        exc,
+        where="evidence bundle read",
+        message="the bundle is too large to read here; run `nova verify` on it instead",
+    )
+
+
+def _profile_refusal_text(exc: ValueError) -> str:
+    """The client text of a 422 for a control profile that cannot be loaded."""
+    return client_error_text(
+        exc,
+        where="control profile",
+        message="unknown or unusable control profile; name a packaged one or a valid file",
     )
 
 
@@ -338,7 +374,7 @@ def _confine_path(
     try:
         return confiner(candidate)
     except _serve_paths.PathConfinementError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=_path_refusal_text(exc)) from exc
 
 
 # ---------- Cursor pagination helpers (B-1) ----------
@@ -3161,7 +3197,7 @@ def create_app(
             )
             raise HTTPException(
                 status_code=422,
-                detail=f"Evidence bundle '{bundle_id}' cannot be read safely: {exc}",
+                detail=client_error_text(exc, where=f"Reading evidence bundle '{bundle_id}'"),
             ) from exc
 
     @app.get("/api/evidence/{bundle_id}", dependencies=[Depends(verify_token)])
@@ -3191,7 +3227,8 @@ def create_app(
         except TrustedKeysError as exc:
             logger.error("evidence_trust_list_unusable", extra={"reason": str(exc)[:300]})
             raise HTTPException(
-                status_code=500, detail=f"Evidence signer trust list is unusable: {exc}"
+                status_code=500,
+                detail=client_error_text(exc, where="Reading the evidence signer trust list"),
             ) from exc
         handle = _open_evidence_bundle(bundle_id)
         # Off the event loop: reads, hashes and verifies ZIP members.
@@ -3232,7 +3269,7 @@ def create_app(
                     tsa_chain_check=_bundle_tsa_chain_ok,
                 )
             except BundleTooLargeError as exc:
-                raise HTTPException(status_code=413, detail=str(exc)) from exc
+                raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         size_bytes = os.fstat(snapshot.fileno()).st_size
         fingerprints = list(verdict.signer_fingerprints)
         signing_key_fingerprint = fingerprints[0] if len(fingerprints) == 1 else None
@@ -3251,7 +3288,7 @@ def create_app(
                     try:
                         manifest = read_bundle_manifest(zf)
                     except BundleTooLargeError as exc:
-                        raise HTTPException(status_code=413, detail=str(exc)) from exc
+                        raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
                     except BundleArchiveError:
                         manifest = {}
 
@@ -3354,7 +3391,8 @@ def create_app(
             # A configured anchor that cannot be read must never degrade to "no anchor".
             logger.error("evidence_trust_list_unusable", extra={"reason": str(exc)[:300]})
             raise HTTPException(
-                status_code=500, detail=f"Evidence signer trust list is unusable: {exc}"
+                status_code=500,
+                detail=client_error_text(exc, where="Reading the evidence signer trust list"),
             ) from exc
         try:
             check = await asyncio.to_thread(
@@ -3369,11 +3407,7 @@ def create_app(
                 status_code=404, detail=f"Evidence bundle '{bundle_id}' not found."
             ) from exc
         except BundleTooLargeError as exc:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Bundle '{bundle_id}' is too large to verify here ({exc}); "
-                "run `nova verify` on the bundle instead.",
-            ) from exc
+            raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         except (
             zipfile.BadZipFile,
             NotImplementedError,  # a newer ZIP format version
@@ -3381,7 +3415,13 @@ def create_app(
             BundleArchiveError,
             CapsuleEntryError,
         ) as exc:
-            raise _BundleNotReadable(f"Bundle '{bundle_id}' is not a valid ZIP: {exc}") from exc
+            raise _BundleNotReadable(
+                client_error_text(
+                    exc,
+                    where="evidence bundle verify",
+                    message=f"Bundle '{bundle_id}' is not a valid ZIP",
+                )
+            ) from exc
 
         errors = check.outcome.problems() + check.timestamp_errors
         # Only runs a verified run statement signs are reported or looked up
@@ -4323,7 +4363,10 @@ def create_app(
             )
             from novafabric.evidence.signing import LocalSigner
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"evidence bundle module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/evidence/{run_id}"),
+            )
 
         key_was_autogenerated = False
         if not key_path.exists():
@@ -4339,10 +4382,7 @@ def create_app(
                 )
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Signing key not found at {key_path}."
-                        " Generate it or correct `key_path`."
-                    ),
+                    detail="Signing key not found. Generate it or correct `key_path`.",
                 )
             # Default path is missing — auto-generate a fresh demo keypair.
             try:
@@ -4380,11 +4420,15 @@ def create_app(
             )
             out = builder.build()
         except CapsuleSealInvalidError as e:
-            detail = (
-                e.client_text(tail="not exported")
-                if isinstance(e, CapsuleSealRequiredError)
-                else f"capsule {e.capsule_dir.name}: seal verification failed "
-                f"(reason: {e.reason}); not exported"
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=e.capsule_dir.name,
+                message=(
+                    "no .seal and a seal was required; not exported"
+                    if isinstance(e, CapsuleSealRequiredError)
+                    else f"seal verification failed (reason: {e.reason}); not exported"
+                ),
             )
             audit.append(
                 action="export_evidence",
@@ -4404,7 +4448,13 @@ def create_app(
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=409, detail=str(e))
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message="the capsule records unsafe_skips; set allow_unsafe_skips to export it",
+            )
+            raise HTTPException(status_code=409, detail=detail) from e
         except CapsuleValidationError as e:
             audit.append(
                 action="export_evidence",
@@ -4414,7 +4464,17 @@ def create_app(
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=422, detail=str(e))
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message=(
+                    "the capsule holds a symbolic link, which an export never follows"
+                    if isinstance(e, CapsuleLinkError)
+                    else "the capsule is incomplete or malformed; not exported"
+                ),
+            )
+            raise HTTPException(status_code=422, detail=detail) from e
 
         size = out.stat().st_size if out.exists() else 0
         extra: dict[str, Any] = {"size_bytes": size}
@@ -4705,7 +4765,10 @@ def create_app(
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/forensic"),
+            )
 
         flags = ReplayFlags(mode="forensic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4755,7 +4818,10 @@ def create_app(
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/dry-run"),
+            )
 
         flags = ReplayFlags(mode="forensic", dry_run=True)
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4816,7 +4882,10 @@ def create_app(
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/semantic"),
+            )
 
         flags = ReplayFlags(mode="semantic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4869,7 +4938,10 @@ def create_app(
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/exact"),
+            )
 
         flags = ReplayFlags(mode="exact")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4958,7 +5030,10 @@ def create_app(
                 _write_proof,
             )
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/redact"),
+            )
 
         # A rescan replaces redaction-proof.json (and any file it redacts), which
         # the seal binds. No override here: unsealing is a deliberate CLI step.
@@ -5738,7 +5813,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/annex-iv"),
             ) from exc
 
         capsule_path = _resolve_capsule(run_id, capsule_dir)
@@ -5774,7 +5849,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/nis2"),
             ) from exc
 
         if phase not in (1, 2, 3):
@@ -5814,7 +5889,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/subject-proof"),
             ) from exc
 
         pepper_raw = os.environ.get("NOVA_PII_PEPPER", "")
@@ -5886,7 +5961,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"governance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/governance/classify"),
             ) from exc
 
         valid_vocabs = {"eu-ai-act/2024.1.0", "nist-ai-rmf/1.0.0", "omb-m-24-10/1.0.0"}
@@ -5955,13 +6030,13 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/audit/map"),
             ) from exc
 
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
 
         checkers: list[dict[str, Any]] = []
         for ctrl in ctrl_profile.controls:
@@ -5991,7 +6066,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/audit/report"),
             ) from exc
 
         run_id = body.get("run_id", "")
@@ -6004,7 +6079,7 @@ def create_app(
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
 
         # Exactly the requested capsule (review serve-05: data_dir=capsule.parent
         # made the engine look in <store>/capsules and report 0 capsules).
@@ -6050,7 +6125,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"examiner module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/examiner/{format}"),
             ) from exc
 
         run_id = body.get("run_id", "")
@@ -6147,7 +6222,11 @@ def create_app(
                 ) from exc
             raise HTTPException(
                 status_code=404,
-                detail="no capsule manifest (capsule.yaml) for the run or its baseline",
+                detail=client_error_text(
+                    exc,
+                    where="examiner export",
+                    message="no capsule manifest (capsule.yaml) for the run or its baseline",
+                ),
             ) from exc
         except Exception as exc:
             raise HTTPException(
@@ -7157,8 +7236,9 @@ def create_app(
             raise HTTPException(
                 status_code=501,
                 detail=(
-                    "Capsule KG not available: install with `pip install "
-                    f"'novafabric[scale-kg]'` ({exc})"
+                    "Capsule KG not available: install with "
+                    "`pip install 'novafabric[scale-kg]'`. "
+                    + client_error_text(exc, where="GET /api/kg/status")
                 ),
             ) from exc
 
@@ -7170,7 +7250,10 @@ def create_app(
         try:
             edges = await _kg_call("agent_edges", {"agent_id": agent_id})
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="GET /api/kg/agents/{agent_id}/edges"),
+            ) from exc
         return {"agent_id": agent_id, **edges}
 
     # ---------- DB-CAP-1: Capture-level policy routes (v0.18.0) ----------
@@ -7194,7 +7277,10 @@ def create_app(
                 level_enforcement,
             )
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="GET /api/policy/capture-level"),
+            ) from exc
         policy = CaptureLevelPolicy.from_env()
         tiers = {
             level.value: sorted(CAPTURE_LEVEL_ALLOWLIST[level]) or ["(all fields)"]
@@ -7223,7 +7309,10 @@ def create_app(
         try:
             from novafabric.policies.capture_level import CaptureLevel
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="POST /api/policy/capture-level"),
+            ) from exc
         level = body.get("level")
         if not isinstance(level, str):
             raise HTTPException(status_code=422, detail="body must include {level: str}")
@@ -7497,7 +7586,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"S3 abstraction not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/storage/validate"),
             ) from exc
         configured = os.environ.get("NOVA_S3_ENDPOINT_URL")
         if endpoint is not None and endpoint != configured:
@@ -7842,7 +7931,10 @@ def create_app(
                 RunEnvelope,
             )
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="GET /api/schema/list"),
+            ) from exc
 
         # Categorise event types by phase for the UI
         categories: dict[str, list[str]] = {
@@ -8612,7 +8704,10 @@ def create_app(
         try:
             from novafabric.capsule.validator import DistributedCapsuleValidator
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="POST /api/runs/{run_id}/validate-distributed"),
+            ) from exc
         try:
             validator = DistributedCapsuleValidator(parent_dir)
             result = validator.validate_distributed(run_id)
@@ -9107,12 +9202,12 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/audit/coverage"),
             ) from exc
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
             engine = AuditEngine(
@@ -9156,13 +9251,13 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
             ) from exc
         profile = body.get("profile", "nist-ai-rmf")
         try:
             ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
             engine = AuditEngine(
@@ -9214,7 +9309,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/audit/verify"),
             ) from exc
         report_data = body.get("report")
         if not report_data:
@@ -9223,9 +9318,10 @@ def create_app(
             try:
                 report_data = _json.loads(report_data)
             except (ValueError, RecursionError) as exc:  # the caller's own JSON
-                raise HTTPException(
-                    status_code=422, detail=f"report is not valid JSON: {exc}"
-                ) from exc
+                detail = client_error_text(
+                    exc, where="audit report check", message="report is not valid JSON"
+                )
+                raise HTTPException(status_code=422, detail=detail) from exc
         note = (
             "Schema check only — the report is not signed. overall_score and "
             "claimed_evidence_seal_verified are claimed by the report, not re-checked "
@@ -9521,7 +9617,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"euaiact module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/euaiact/status"),
             ) from exc
         try:
             cfg = EuAiActConfig()
@@ -9554,14 +9650,19 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"euaiact module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/euaiact/export"),
             ) from exc
         cfg = EuAiActConfig()
         try:
             from_dt = _utc_bound(body.get("from_date"))
             to_dt = _utc_bound(body.get("to_date"), end_of_day=True)
         except (ValueError, OverflowError) as exc:
-            raise HTTPException(status_code=422, detail=f"invalid date format: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="EU AI Act export",
+                message="invalid date format; use ISO 8601 (YYYY-MM-DD)",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         try:
             exporter = EuAiActExporter(capsule_dir)
             records = exporter.export(from_dt=from_dt, to_dt=to_dt)
@@ -9599,7 +9700,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"ro_crate module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/rocrate"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cap_dir, request)
@@ -9609,11 +9710,16 @@ def create_app(
                 try:
                     export_ro_crate(cap_dir, zip_path)
                 except CapsuleEntryError as exc:
-                    logger.warning("nova serve: RO-Crate export refused: %s", exc)
-                    # Some of these name the capsule directory in full.
-                    detail = str(exc)
-                    for where in (str(cap_dir.resolve()), str(cap_dir)):
-                        detail = detail.replace(where, cap_dir.name)
+                    detail = client_error_text(
+                        exc,
+                        where="RO-Crate export",
+                        run_id=run_id,
+                        message=(
+                            "the capsule holds a symbolic link, which an export never follows"
+                            if isinstance(exc, CapsuleLinkError)
+                            else "a capsule file cannot be used; not exported"
+                        ),
+                    )
                     raise HTTPException(status_code=422, detail=detail) from exc
                 zip_bytes = zip_path.read_bytes()
             return {
@@ -9653,7 +9759,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"prov_json module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/lineage/export-prov"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cap_dir, request)
@@ -9691,7 +9797,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"c2pa_exporter module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/c2pa"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cap_dir, request)
@@ -9738,7 +9844,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"gdpr_ropa module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/ropa"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         cfg: dict[str, str] = {}
@@ -9783,7 +9889,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"aibom module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/aibom"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cap_dir, request)
@@ -9831,7 +9937,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"nist_rmf module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/nist-rmf"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         try:
@@ -9886,7 +9992,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"pii.dek.store module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/pii/erase"),
             ) from exc
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
@@ -9973,7 +10079,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"hipaa_safe_harbor module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/hipaa-proof"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         try:
