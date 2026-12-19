@@ -40,9 +40,9 @@ class _FakeSigner:
         return {"fake": True, "payload": data.decode("utf-8", "replace")}
 
     def verify_bundle(
-        self, bundle: dict[str, Any], data: bytes, *, prefer_cached: bool = False
+        self, bundle: dict[str, Any], data: bytes, *, offline: bool = False
     ) -> SigstoreVerificationResult:
-        assert prefer_cached is True  # the server fetches only when it has no root
+        assert offline is True  # the server fetches nothing
         return SigstoreVerificationResult(
             valid=bundle.get("payload") == data.decode("utf-8", "replace"),
             identity="ci@example.com", rekor_log_index=1, error=None,

@@ -1244,6 +1244,7 @@ def create_app(
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
     # One Sigstore signing at a time, off the event loop; further ones are refused.
+    # Held in this process only: other server processes and the CLI are not seen.
     sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
     sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
     sigstore_signing_capsule: Path | None = None  # of the signing above
@@ -6402,9 +6403,10 @@ def create_app(
         """Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
         Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
-        against the stored inclusion proof with the cached Sigstore trust root,
-        fetching one only if there is none; with neither it answers 503 and does
-        not judge the signature. It runs off the event loop with a time limit.
+        against the stored inclusion proof in Sigstore's offline mode (the cached
+        trust root, else the one the package ships with); nothing is fetched. If
+        the root cannot be loaded it answers 503 and does not judge the signature.
+        It runs off the event loop with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
         capsule_id = str(body.get("capsule_id", "")).strip()
@@ -6465,7 +6467,7 @@ def create_app(
             )
         sigstore_verifying = asyncio.get_running_loop().run_in_executor(
             sigstore_verifiers,
-            functools.partial(signer.verify_bundle, bundle, artifact_bytes, prefer_cached=True),
+            functools.partial(signer.verify_bundle, bundle, artifact_bytes, offline=True),
         )
         sigstore_verifying.add_done_callback(_log_sigstore_failure)
         try:
@@ -6484,11 +6486,10 @@ def create_app(
         except TrustRootUnavailableError as exc:
             raise HTTPException(
                 status_code=503,
-                detail="Not verified: this server has no usable cached Sigstore trust root "
-                "and could not fetch one, so the signature was not judged. Give it network "
-                "access, or run "
+                detail="Not verified: trust root unavailable, so the signature was not "
+                "judged. Run "
                 f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
-                "once as the server's user while it is online.",
+                "as the server's user, which fetches a fresh one.",
             ) from exc
 
         return {
