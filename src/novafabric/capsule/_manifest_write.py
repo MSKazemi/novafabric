@@ -170,6 +170,12 @@ def _log_uncovered(path: str, capsule_dir: str) -> None:
     )
 
 
+@lru_cache(maxsize=256)  # one line for each refusal, however often it is met
+def say_skipped(reason: str) -> None:
+    """Log that a writer nobody asked for, on a hook path, wrote nothing."""
+    _log.warning("not written: %s", reason)
+
+
 def say_uncovered(path: str | os.PathLike[str]) -> None:
     """Log that writing *path* adds to a sealed capsule what its seal does not cover.
 

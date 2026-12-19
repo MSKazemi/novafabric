@@ -114,14 +114,13 @@ def test_a_file_writer_does_not_write_over_a_covered_file(name: str, tmp_path: P
 
 
 @pytest.mark.usefixtures("sealing")
-def test_an_event_sink_does_not_append_to_a_covered_file(tmp_path: Path) -> None:
+def test_an_event_sink_skips_a_covered_file(tmp_path: Path) -> None:
     from novafabric.events.sinks import FileSink
 
     capsule = _capture(tmp_path)
     before = _state(capsule)
 
-    with pytest.raises(SealedCapsuleError):
-        FileSink(capsule / "capsule.yaml").send({"a": 1})
+    FileSink(capsule / "capsule.yaml").send({"a": 1})
 
     assert _state(capsule) == before and _verify(capsule) == 0
 
