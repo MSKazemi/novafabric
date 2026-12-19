@@ -460,10 +460,13 @@ def _certify_attestation(
 def _existing_ledger_ref(capsule_dir: Path) -> "LedgerRef | None":
     """LedgerRef for a pre-existing checkpoint, or None when not anchored."""
     from novafabric.evidence.replay_attestation import LedgerRef
+    from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
     from novafabric.trust.ledger._checkpoint import checkpoint_path
 
     path = checkpoint_path(capsule_dir)
-    if not path.exists():
+    checkpoint_name = path.relative_to(capsule_dir).as_posix()
+    if not path.exists() or checkpoint_name in anchor_outputs_outside_seal(capsule_dir):
+        # Written after sealing: nothing shows what is in it, so it is not cited.
         return None
     try:
         data = json.loads(path.read_text())

@@ -48,6 +48,7 @@ from novafabric.capsule._manifest_write import (
     write_capsule_manifest,
 )
 from novafabric.cli.hitl import CapsuleLoadError, Manifest, read_manifest
+from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.hitl._records import AccountabilityRecordError
 from novafabric.hitl.consent import (
     CONSENT_NOTICE,
@@ -394,6 +395,8 @@ def consent_attest(
     never modified (a sealed capsule stays sealed). The statement commits to every
     receipt_digest, every recorded withdrawal, and the capsule's RFC 6962 Merkle root
     at this moment. Re-run after `nova consent withdraw` to bind the withdrawal.
+    A sealed capsule is attested only if its seal covers every file (a broken seal
+    exits 2, also after `--force-unseal`).
     Exits 1 when nothing can be attested (no receipts, malformed or digest-failing receipt)
     or the key is unusable.
 
@@ -404,6 +407,11 @@ def consent_attest(
     from novafabric.evidence.signing import LocalSigner  # noqa: PLC0415
 
     manifest = _load(capsule)
+    try:
+        # The statement commits to the capsule root; a broken seal exits 2 (CLI).
+        refuse_uncovered(manifest.capsule_dir, attesting=True)
+    except StrictCoverageError as exc:
+        raise _fail(str(exc)) from exc
     try:
         signer = LocalSigner(key)
     except (OSError, ValueError) as exc:
