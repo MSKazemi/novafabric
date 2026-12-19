@@ -82,12 +82,15 @@ def is_allowed_host(host_headers: Sequence[str], allowed: frozenset[str]) -> boo
     return match is not None and value.isascii() and match["name"].lower() in allowed
 
 
-def is_own_origin(origins: Sequence[str], host: str) -> bool:
+def is_own_origin(
+    origins: Sequence[str], host: str, allowed: frozenset[str] = frozenset()
+) -> bool:
     """True when the ``Origin`` headers allow a WebSocket asked of *host*.
 
     A browser lets any site open a socket to any server and says who is asking in
-    ``Origin``: it must name the same host and port as *host*. A client that is
-    not a browser sends none.
+    ``Origin``: it must name the same host and port as *host*, or a host the
+    operator listed (*allowed*; a proxy that rewrites ``Host`` needs that). A client
+    that is not a browser sends none.
     """
     if not origins:
         return True
@@ -97,6 +100,9 @@ def is_own_origin(origins: Sequence[str], host: str) -> bool:
         origin = urlsplit(origins[0])
         asked = urlsplit("//" + host)
         default = {"http": 80, "https": 443}[origin.scheme]
+        listed = _HOST_HEADER.fullmatch(origin.netloc)
+        if listed is not None and listed["name"].lower() in allowed:
+            return True
         return (origin.hostname, origin.port or default) == (
             asked.hostname,
             asked.port or default,

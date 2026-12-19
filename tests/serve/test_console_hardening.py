@@ -275,3 +275,26 @@ def test_validate_runs_off_the_event_loop(
     assert response.status_code == 200
     assert any("lineage.jsonl line 2" in e for e in response.json()["errors"])
     assert on_loop and not any(on_loop)
+
+
+@pytest.mark.parametrize("path", SOCKETS)
+def test_socket_accepts_the_origin_of_a_listed_host(tmp_path: Path, path: str) -> None:
+    """A proxy that rewrites ``Host`` is served once the public name is listed."""
+    from novafabric.cli.serve import _build_tv5_router
+
+    tv5_router, _pipe = _build_tv5_router(TOKEN)
+    client = _client(
+        tmp_path,
+        topology_enabled=True,
+        extra_routers=[tv5_router],
+        allowed_hosts=["nova.example.org"],
+    )
+    with _open(client, path, {**AUTH, "origin": "https://Nova.Example.org"}):  # type: ignore[attr-defined]
+        pass
+    for origin in ("https://evil.example.org", "null", "ftp://nova.example.org"):
+        assert _close_code(client, path, {**AUTH, "origin": origin}) == 4403
+
+
+def test_the_docs_page_says_how_to_fetch_the_document_with_a_token(tmp_path: Path) -> None:
+    page = _client(tmp_path, loopback_bind=True).get("/api/docs", headers=HOST).text
+    assert "Authorization: Bearer" in page

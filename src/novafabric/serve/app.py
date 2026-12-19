@@ -11247,7 +11247,9 @@ def create_app(
             if not is_allowed_host(
                 websocket.headers.getlist("host"), app.state.allowed_hosts
             ) or not is_own_origin(
-                websocket.headers.getlist("origin"), websocket.headers.get("host", "")
+                websocket.headers.getlist("origin"),
+                websocket.headers.get("host", ""),
+                app.state.allowed_hosts,
             ):
                 await websocket.close(code=4403)
                 return

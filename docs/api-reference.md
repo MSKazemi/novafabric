@@ -166,9 +166,10 @@ stream when the token is no longer active. A revocation through
 the token store and lasts as long as the server does.
 
 **WebSocket `Origin`.** A browser says which page opens a socket. Both WebSockets refuse one whose
-`Origin` does not name the same host and port as `Host` (close code `4403`). A client that sends no
-`Origin` is not affected. A reverse proxy must therefore pass the public `Host` on (and the name
-must be a [listed host](cli-reference.md#allowed-hosts)).
+`Origin` names neither the same host and port as `Host` nor a
+[listed host](cli-reference.md#allowed-hosts) (close code `4403`). A client that sends no `Origin`
+is not affected. A reverse proxy passes the public `Host` on, or, if it rewrites `Host`, the public
+name is listed with `--allowed-host`.
 
 **Open streams.** One token holds at most 32 event streams and WebSockets together; one more is
 refused with **429** (WebSocket close `4429`). `NOVA_SERVE_MAX_STREAMS_PER_CREDENTIAL` sets

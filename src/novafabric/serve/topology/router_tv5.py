@@ -144,7 +144,7 @@ def make_tv5_router(
         # can set headers may send the token as Authorization: Bearer instead.
         allowed: frozenset[str] = getattr(websocket.app.state, "allowed_hosts", frozenset())
         if not is_allowed_host(websocket.headers.getlist("host"), allowed) or not is_own_origin(
-            websocket.headers.getlist("origin"), websocket.headers.get("host", "")
+            websocket.headers.getlist("origin"), websocket.headers.get("host", ""), allowed
         ):
             await websocket.close(code=4403)
             return
