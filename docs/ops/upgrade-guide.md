@@ -498,6 +498,16 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.116.0 — seal coverage is enforced
+
+Read the [release note](../releases/v0.116.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading. It adds no database migration.
+
+- **Exports and attestations** refuse a broken seal; attestations also refuse files added after sealing.
+- **CI gates:** `nova assure` and `nova verify --strict` can now exit 1 where they passed.
+- **Pinned signer or TSA** in `novaseal.yaml` now applies to exports.
+- **`NOVAFABRIC_HOME` users:** move `seal` proposals and approvals, or pass `--data-dir`.
+
 ### v0.115.0 — run detail limits and replay verdicts
 
 Read the [release note](../releases/v0.115.0.md#behaviour-changes-and-upgrade-notes)
