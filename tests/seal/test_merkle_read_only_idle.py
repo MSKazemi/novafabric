@@ -8,6 +8,7 @@ file as it was opened.
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -149,7 +150,10 @@ def _rewrite(db: Path, offset: int, data: bytes) -> None:
 
 
 def test_a_page_rewritten_with_the_same_size_and_mtime_is_read_again(idle: Path) -> None:
-    offset = idle.read_bytes().index(b'"note":"xxx') + len('"note":"')
+    # Every match, not the first: a page split can leave a dead copy of an entry in a
+    # page's unused space (it does with SQLite 3.53), and rewriting that changes nothing.
+    offsets = [m.end() for m in re.finditer(rb'"note":"', idle.read_bytes())]
+    assert len(offsets) >= 20
     reader = _sqlite_snapshot.NoWriteReader(idle)
     notes: list[str] = []
 
@@ -157,13 +161,15 @@ def test_a_page_rewritten_with_the_same_size_and_mtime_is_read_again(idle: Path)
         rows = connection.execute("SELECT entry_json FROM leaves ORDER BY leaf_index")
         notes.append("".join(entry for (entry,) in rows))
         if len(notes) == 1:  # SQLite now holds the old page in its cache
-            _rewrite(idle, offset, b"y")
+            for offset in offsets:
+                _rewrite(idle, offset, b"y")
 
     reader.read(query)
     reader.close()
 
     assert len(notes) == 2, "the rewrite was not noticed"
-    assert notes[0] != notes[1], "the second read was answered from the old pages"
+    assert notes[0].count('"note":"y') == 0
+    assert notes[1].count('"note":"y') == 20, "the second read was answered from the old pages"
 
 
 def test_the_change_counter_is_part_of_what_is_compared(idle: Path) -> None:
