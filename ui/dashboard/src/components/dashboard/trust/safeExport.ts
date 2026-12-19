@@ -63,6 +63,9 @@ export interface ExportedCheck {
   name: string;
   status: TrustStatus;
   status_words: string;
+  /** Fixed text written by checks.ts. */
+  method: string;
+  limitation: string;
   nova_verify_json_fields: readonly string[];
   /** The offline command that re-checks it, or `null` with `no_cli_equivalent` saying why. */
   offline_command: string | null;
@@ -102,6 +105,7 @@ export interface VerificationExport {
     log_inclusion: string | null;
     sealer_log: string | null;
     unanchored_claims: string[];
+    redaction_proof_sha256: string | null;
   };
   /** `validate` only for a capture that stopped part way: it re-checks completeness. */
   offline_commands: { verify: string; strict: string; validate?: string };
@@ -150,6 +154,8 @@ export function verificationExport(
       name: FIXED_NAMES[c.id] ?? c.name,
       status: c.status,
       status_words: STATUS_WORDS[c.status],
+      method: c.method,
+      limitation: c.limitation,
       nova_verify_json_fields: c.jsonFields,
       // buildTrustChecks(r) without a path: commands carry <capsule_dir>.
       offline_command: c.command,
@@ -171,6 +177,7 @@ export function verificationExport(
         .map(c => allow(TOKEN_RE, c))
         .filter((c): c is string => c !== null)
         .slice(0, MAX_TOKENS),
+      redaction_proof_sha256: allow(DIGEST_RE, r.redaction_proof?.sha256),
     },
     offline_commands: {
       verify: commands.json,

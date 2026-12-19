@@ -206,8 +206,10 @@ def seal_sign_cmd(
     elif backend == "sigstore":
         try:
             from novafabric.trust.novaseal.sigstore_signer import (
+                AirGappedError,
                 SigstoreBundleStore,
                 SigstoreSigner,
+                air_gapped,
             )
         except ImportError:  # pragma: no cover — should never happen (same package)
             err_console.print(
@@ -226,11 +228,15 @@ def seal_sign_cmd(
             raise typer.Exit(code=1)
 
         signer = SigstoreSigner()
-        console.print(
-            "[bold]Sigstore keyless signing[/bold] — obtaining OIDC token..."
-        )
+        if not air_gapped():
+            console.print(
+                "[bold]Sigstore keyless signing[/bold] — obtaining OIDC token..."
+            )
         try:
             bundle_dict = signer.sign_artifact(manifest_bytes)
+        except AirGappedError as exc:
+            err_console.print(str(exc), style="red", markup=False, soft_wrap=True)
+            raise typer.Exit(code=1)
         except RuntimeError as exc:
             err_console.print(f"[red]Sigstore signing failed:[/red] {exc}")
             raise typer.Exit(code=1)
@@ -628,7 +634,7 @@ def seal_verify_cmd(
     """
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
-    policy_store = PolicyStore(_policy_db(db_path))
+    policy_store = PolicyStore(_policy_db(db_path), read_only=True)
     bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)

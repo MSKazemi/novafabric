@@ -105,6 +105,21 @@ describe('AuditCoveragePanel gate verdict', () => {
     expect(screen.queryByLabelText('Audit findings')).toBeNull();
   });
 
+  it('lists an unsealed capsule as a notice and keeps the verdict green', async () => {
+    auditCoverage.mockResolvedValue({
+      ...base,
+      threshold_met: true,
+      gate_passed: true,
+      findings: [
+        { code: 'integrity_not_established', capsule_id: 'cap-7', message: 'the capsule has no .seal' },
+      ],
+    });
+    const score = await runPanel();
+    expect(score.className).toContain('status-success');
+    expect(screen.getByText(/integrity_not_established/).closest('ul')?.getAttribute('aria-label')).toBe('Audit notices');
+    expect(screen.queryByLabelText('Audit findings')).toBeNull();
+  });
+
   it('keeps a seal_invalid finding red beside a seal_unbound notice', async () => {
     auditCoverage.mockResolvedValue({
       ...base,

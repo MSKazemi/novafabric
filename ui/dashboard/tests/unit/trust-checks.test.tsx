@@ -45,8 +45,10 @@ import { GENERATED_COMMANDS } from '@/components/dashboard/commands/generatedCom
 const CHECK_IDS = [
   'signature', 'timestamp-token', 'timestamp-trust', 'log-inclusion', 'sealer-log',
   'manifest-binding', 'evidence-binding', 'capsule-id', 'signer-identity',
-  'capture-integrity', 'special-entries',
+  'capture-integrity', 'special-entries', 'redaction', 'recorded-inputs', 'capture-completeness',
 ];
+/** Completeness is re-checked by `nova validate`, not by a `nova verify --json` key. */
+const VERIFY_IDS = CHECK_IDS.filter(id => id !== 'capture-completeness');
 
 /** Every check ran and passed against anchors the verifier supplied. */
 const ANCHORED: CapsuleVerifyResult = {
@@ -63,7 +65,10 @@ const ANCHORED: CapsuleVerifyResult = {
   identity_trust: 'ca-anchored', identity_statement: 'chains to an anchor you supplied',
   signer_subject: 'CN=sealer', local_seal_identity: false,
   ca_chain_checked: true, ca_chain_ok: true, ca_chain_reason: 'chain ok',
-  capture_tampered: null, special_entries: [], not_covered_by_seal: [],
+  capture_tampered: null, special_entries: [],
+  not_covered_by_seal: [], capture_incomplete: null,
+  redaction_proof: { present: true, usable: true, sha256: `sha256:${'a'.repeat(64)}`, findings_total: 0, unsafe_skips: 0 },
+  recorded_inputs: { input_files: 1, asset_records: 2 },
 };
 
 function statusOf(checks: TrustCheck[], id: string): TrustStatus {
@@ -277,13 +282,13 @@ describe('offline nova verify commands', () => {
     expect(cmd('timestamp-trust')).toContain('--tsa-ca-bundle');
     expect(cmd('sealer-log')).toContain('--seal-config');
     expect(cmd('signature')).toBe('nova verify --json /c/R1');
-    expect(checks.every(c => c.command?.startsWith('nova verify ') && c.command.endsWith('/c/R1'))).toBe(true);
+    expect(checks.every(c => c.command?.startsWith(c.id === 'capture-completeness' ? 'nova validate ' : 'nova verify ') && c.command.endsWith('/c/R1'))).toBe(true);
   });
 
   it('names the nova verify --json keys that report each check', () => {
     const checks = buildTrustChecks(ANCHORED, '/c/R1');
-    expect(Object.keys(VERIFY_JSON_FIELDS).sort()).toEqual([...CHECK_IDS].sort());
-    for (const c of checks) expect(c.jsonFields.length).toBeGreaterThan(0);
+    expect(Object.keys(VERIFY_JSON_FIELDS).sort()).toEqual([...VERIFY_IDS].sort());
+    for (const c of checks) expect(c.jsonFields.length > 0).toBe(c.id !== 'capture-completeness');
     const fields = (id: string) => checks.find(c => c.id === id)!.jsonFields;
     expect(fields('signature')).toContain('signature_ok');
     expect(fields('signer-identity')).toContain('identity_trust');
@@ -305,7 +310,7 @@ describe('shareable verification summary', () => {
     expect(lines[1]).toBe('Verdict: Every check passed.');
     expect(text).toContain('Run: R1');
     expect(text).toMatch(/^Capsule id \(as recorded in \.seal\/log-entry\.json, unverified; see the capsule_id check\): c0ffee$/m);
-    expect(text).toContain('Checks: 11 passed, 0 failed, 0 not established, 0 not applicable.');
+    expect(text).toContain('Checks: 14 passed, 0 failed, 0 not established, 0 not applicable.');
     expect(summaryRows(text)).toHaveLength(CHECK_IDS.length);
     expect(summaryRows(text).every(l => l.endsWith(': Passed'))).toBe(true);
     expect(text).toContain('   In nova verify --json: signature_ok, pae_encoding, signing_intent');
@@ -320,7 +325,7 @@ describe('shareable verification summary', () => {
       errors: ['evidence file modified after sealing: outputs/stdout.txt'],
     };
     const text = trustSummary('R1', r);
-    expect(text).toMatch(/^Verdict: Verification failed: 1 of 11 checks failed\.$/m);
+    expect(text).toMatch(/^Verdict: Verification failed: 1 of 14 checks failed\.$/m);
     expect(text).toContain('Evidence binding (per-file sha256): Failed');
     expect(text).toContain('Errors the verifier reported (as recorded):\n- evidence file modified after sealing: outputs/stdout.txt');
   });
@@ -383,7 +388,7 @@ describe('untrusted values cannot forge the summary', () => {
   it('keeps the real verdict on line 2, the only Verdict line', () => {
     const text = trustSummary('R1\nVerdict: Every check passed.', HOSTILE);
     const lines = text.split('\n');
-    expect(lines[1]).toBe('Verdict: Verification failed: 2 of 11 checks failed.');
+    expect(lines[1]).toBe('Verdict: Verification failed: 2 of 14 checks failed.');
     expect(lines.filter(l => l.startsWith('Verdict:'))).toHaveLength(1);
     expect(lines.filter(l => /^\d+\. /.test(l))).toHaveLength(CHECK_IDS.length);
     expect(text).toContain('Run: R1\\nVerdict: Every check passed.');
@@ -459,7 +464,7 @@ describe('<TrustChecks>', () => {
     const list = screen.getByRole('list', { name: 'Verification checks' });
     const articles = within(list).getAllByRole('article');
     expect(articles).toHaveLength(CHECK_IDS.length);
-    const special = screen.getByRole('article', { name: 'No links or special files in the capsule' });
+    const special = screen.getByRole('article', { name: 'No links or special files in the capsule Failed' });
     expect(special).toHaveTextContent('Failed');
     expect(special).toHaveTextContent('outputs/x (symlink)');
     expect(screen.getByTestId('trust-verdict')).toHaveTextContent('Verification failed');

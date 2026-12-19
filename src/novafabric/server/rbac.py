@@ -23,7 +23,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 from fastapi.responses import JSONResponse
 
-from novafabric.server.auth import AuthContext, verify_token
+from novafabric.server.auth import AuthContext, registry_check, verify_token
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +161,8 @@ def _scoped_satisfies(
     the global-only path above short-circuits identically to pre-ADR-0178
     behavior. Deployments that never create scoped memberships or service
     accounts return False here (``feature_in_use`` is empty), so their 403
-    path is byte-identical too. Any store error fails closed (403).
+    path is byte-identical too. A store error fails closed: the caller's role is
+    unknown, so ``RegistryUnavailableError`` (503).
 
     Applicable bindings (ADR-0178 §3): the subject's global ``role_assignments``;
     on a route that names *workspace_id*, every membership on that workspace and
@@ -171,7 +172,7 @@ def _scoped_satisfies(
     """
     if not auth.inherits_subject_roles:
         return False
-    try:
+    with registry_check("Role-binding lookup"):
         from novafabric.server import rbac_store, workspace_store
 
         if not workspace_store.feature_in_use(db_path=db_path):
@@ -186,15 +187,13 @@ def _scoped_satisfies(
             scoped = _cap_unscoped(workspace_store.effective_roles(auth.subject, db_path=db_path))
         effective = set(auth.roles) | global_roles | scoped
         return _satisfies(list(effective), minimum)
-    except Exception:  # noqa: BLE001 — authorization fallback must fail closed
-        logger.exception("workspace-scoped role resolution failed; failing closed")
-        return False
 
 
 def require_role(minimum: Role) -> Callable[..., AuthContext]:
     """Return a FastAPI dependency that enforces *minimum* role.
 
-    Raises HTTP 401 if not authenticated, HTTP 403 if insufficient privilege.
+    Raises HTTP 401 if not authenticated, HTTP 403 if insufficient privilege. HTTP 503
+    when a registry read the check needs fails.
 
     Role sources, in order (ADR-0178): the token's own roles first (unchanged
     fast path); if those are insufficient and the credential carries no explicit

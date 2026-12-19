@@ -304,7 +304,19 @@
             "partial",
             "none"
           ],
-          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, so network_connections_live is a lower bound; none -- no network observer was installed."
+          "description": "ADR-0319: Process coverage, not connection coverage: it says which processes reported in, never that every connection was seen (see network_connections_live). complete -- every child process started through the audited calls reported its own connections (within network_observation_scope); partial -- at least one did not (child_processes_unobserved), the child count was capped, or children were not counted, or an observed process loaded a native transport (network_observation_gaps), so network_connections_live is a lower bound; none -- no network observer was installed."
+        },
+        "network_observation_gaps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "grpc",
+              "uvloop"
+            ]
+          },
+          "uniqueItems": true,
+          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop). They open their connections in native code, which the socket observer does not see, so network_connections_live is a lower bound and network_observation_coverage is partial. Loaded, not necessarily used. Absent when none was loaded. Reported only: it does not change the fidelity verdict or model_calls_live."
         },
         "network_connections_live_children": {
           "type": "integer",
@@ -348,7 +360,7 @@
               }
             }
           },
-          "description": "ADR-0319: recorded model calls mocked replay cannot serve, by gen_ai.system: their count and up to 10 endpoint host[:port]. Non-empty only under --permissive (a strict replay refuses to start); they ran live if the workload made them."
+          "description": "ADR-0319: recorded model calls mocked replay cannot serve, by gen_ai.system: their count and up to 10 endpoint host[:port]. Non-empty only under --permissive (a strict replay refuses to start); they are not served from the capsule: a call replay intercepts gets no recorded response, a call it does not intercept reaches its server (counted in model_calls_live)."
         },
         "child_processes_observed": {
           "type": "boolean",
@@ -652,6 +664,10 @@
         "reason": {
           "type": "string",
           "description": "Why the verdict is failed, or, when not_compared, why a served stream could not be compared and what to do."
+        },
+        "recorded_call_substitution_exercised": {
+          "type": "boolean",
+          "description": "Experimental, additive and optional (new in v0.117.0). Coverage metadata, not a safety claim, and never part of the verdict or the exit code. true: at least one recorded model call was served or one recorded tool call was mocked in this replay (not: every call was, or that no live call happened). false: the launched process was observed and no recorded call was served -- a workload that recorded no call, or whose recorded calls were not served; not a statement that the replay was unsafe. Absent: unknown (the launched process was not observed, the replay was refused or did not complete, or the mode is not mocked); absent is never false."
         },
         "unchecked": {
           "type": "array",

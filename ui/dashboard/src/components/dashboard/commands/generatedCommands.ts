@@ -1108,6 +1108,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "text",
         "hint": "Output ZIP path",
         "flag": "--output"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1141,6 +1148,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Minimum required coverage score (0.0–1.0). Exit 1 if below.",
         "flag": "--threshold",
         "defaultValue": "0.8"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1180,6 +1194,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "toggle",
         "hint": "Emit machine-readable JSON instead of a table",
         "flag": "--json"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -1220,6 +1241,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "hint": "Output format: json-ld (default) or text",
         "flag": "--format",
         "defaultValue": "json-ld"
+      },
+      {
+        "key": "require-seal",
+        "label": "--require-seal",
+        "type": "toggle",
+        "hint": "Score only files a verifying seal covers, also where sealing is not configured (it is always so where it is)",
+        "flag": "--require-seal"
       }
     ],
     "docsPath": "/docs/cli-reference/",
@@ -11820,10 +11848,17 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "flag": "--permissive"
       },
       {
+        "key": "allow-request-changes",
+        "label": "--allow-request-changes",
+        "type": "toggle",
+        "hint": "mocked mode only: a replayed model request whose model or messages differ from the recorded one is only reported (advisory model_request_content check), instead of failing the replay. Use it when you changed a prompt or model on purpose.",
+        "flag": "--allow-request-changes"
+      },
+      {
         "key": "require-faithful",
         "label": "--require-faithful",
         "type": "toggle",
-        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. A replay refused before it ran keeps its refusal code.",
+        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed -- unless network observation coverage is partial (for example grpc or uvloop was loaded), which also exits 4. A replay refused before it ran keeps its refusal code.",
         "flag": "--require-faithful"
       },
       {
@@ -13604,6 +13639,13 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "type": "number",
         "hint": "Most GET /api/diff requests answered at once; a further one is refused with 503 and Retry-After. Default (or NOVA_SERVE_MAX_DIFF_CONCURRENCY): none on a loopback bind, 2 on a shared server. `nova diff` has no limit.",
         "flag": "--max-diff-concurrency"
+      },
+      {
+        "key": "new-link",
+        "label": "--new-link",
+        "type": "toggle",
+        "hint": "Print a new single-use dashboard link for the server already running on --port, then exit; nothing is started. With --topology, also a topology link. Use the server's NOVAFABRIC_HOME.",
+        "flag": "--new-link"
       }
     ],
     "docsPath": "/docs/cli-reference/",

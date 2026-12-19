@@ -81,6 +81,46 @@ def load_profile(profile_id_or_path: str) -> ControlProfile:
     return _parse_profile_yaml(path)
 
 
+def load_profile_confined(
+    profile_id_or_path: str, *, capsule_dir: Path | None = None
+) -> ControlProfile:
+    """:func:`load_profile` for a value taken from a request.
+
+    A path is read only if :func:`novafabric.serve.paths.confine_read` accepts
+    it (the server's read roots, minus its secrets). ``nova serve`` routes call
+    this one; :func:`load_profile` reads any file the process can.
+
+    Args:
+        profile_id_or_path: A built-in profile ID or the path of a YAML profile.
+        capsule_dir: The server's capsule directory, added to the read roots.
+
+    Raises:
+        ValueError: If the path is refused, or the profile ID is unknown and the
+            path does not exist.
+        ProfileValidationError: If the file is not a valid control profile.
+    """
+    if profile_id_or_path in _PROFILE_FILENAMES:
+        return load_profile(profile_id_or_path)
+    from novafabric.serve import paths as serve_paths  # noqa: PLC0415
+
+    try:
+        path = serve_paths.confine_read_checked(profile_id_or_path, capsule_dir)
+    except serve_paths.PathConfinementError as exc:
+        raise ValueError(f"Profile path refused: {exc}") from exc
+    if not path.exists():
+        raise _unknown_profile(profile_id_or_path)
+    return _parse_profile_yaml(path)
+
+
+def _unknown_profile(profile_id_or_path: str) -> ValueError:
+    known = ", ".join(sorted(_PROFILE_FILENAMES))
+    return ValueError(
+        f"Unknown profile {profile_id_or_path!r}. "
+        f"Built-in profiles: {known}. "
+        f"Or provide a path to a YAML file."
+    )
+
+
 def _resolve_path(profile_id_or_path: str) -> Path:
     filename = _PROFILE_FILENAMES.get(profile_id_or_path)
     if filename is not None:
@@ -88,12 +128,7 @@ def _resolve_path(profile_id_or_path: str) -> Path:
     # Treat as file path
     p = Path(profile_id_or_path)
     if not p.exists():
-        known = ", ".join(sorted(_PROFILE_FILENAMES))
-        raise ValueError(
-            f"Unknown profile {profile_id_or_path!r}. "
-            f"Built-in profiles: {known}. "
-            f"Or provide a path to a YAML file."
-        )
+        raise _unknown_profile(profile_id_or_path)
     return p
 
 

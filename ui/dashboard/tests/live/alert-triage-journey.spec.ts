@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { appendFileSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, type Locator, type Page } from '@playwright/test';
-import { pythonBin, skipReason, startServer, type LiveServer } from './serve-fixture';
+import { pythonBin, skipReason, startServer, type LiveServer, seedConnection } from './serve-fixture';
 
 let server: LiveServer;
 let runId: string;
@@ -85,7 +85,8 @@ test.describe('live alert → evidence journey', () => {
         if (path.startsWith('/api/') && !['GET', 'HEAD'].includes(r.method())) writes.push(`${r.method()} ${path}`);
       });
 
-      await page.goto(`${server.base}/dashboard?token=${server.token}&tab=alerts`);
+      await seedConnection(page, server);
+      await page.goto(`${server.base}/dashboard?tab=alerts`);
       const triage = page.getByRole('button', { name: /^Triage alert ops\.seal\.verify_failed about capsule:/ });
       const panel = page.getByRole('dialog', { name: /Triage — ops\.seal\.verify_failed/ });
 

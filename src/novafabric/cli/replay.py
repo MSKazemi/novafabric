@@ -19,6 +19,7 @@ from novafabric.replay._fidelity import VERDICT_FAITHFUL as FIDELITY_FAITHFUL
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import HermeticUnavailableError
 from novafabric.replay._intervention import InterventionError
+from novafabric.replay._request_compare import TIME_ONLY_NOTE
 from novafabric.replay._servability import describe_by_system, served_surface_help_items
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
@@ -160,6 +161,18 @@ def replay_cmd(
             ),
         ),
     ] = False,
+    allow_request_changes: Annotated[
+        bool,
+        typer.Option(
+            "--allow-request-changes",
+            help=(
+                "mocked mode only: a replayed model request whose model or messages "
+                "differ from the recorded one is only reported (advisory "
+                "model_request_content check), instead of failing the replay. Use it "
+                "when you changed a prompt or model on purpose."
+            ),
+        ),
+    ] = False,
     require_faithful: Annotated[
         bool,
         typer.Option(
@@ -175,7 +188,9 @@ def replay_cmd(
                 "observed (a file a served tool wrote, a capsule with no file record) "
                 "is `not_compared`, exit 4 "
                 "-- and exit 0 when it is, even for a faithful replay of a run "
-                "that failed. A replay refused before it ran keeps its refusal code."
+                "that failed -- unless network observation coverage is partial (for "
+                "example grpc or uvloop was loaded), which also exits 4. A replay "
+                "refused before it ran keeps its refusal code."
             ),
         ),
     ] = False,
@@ -224,15 +239,17 @@ def replay_cmd(
                      run with the NovaFabric tool plugin, for OpenAI
                      Agents function tools and for LangChain tools passed
                      through their wrap_tools (experimental).
-                     Fail-closed: an extra, unmatched or unsupported call, or an
-                     unconsumed recording, fails the replay (--permissive to
-                     only report). replay.yaml tool_overrides are enforced
-                     on every tool surface: `allow: false` is never run live,
-                     `allow: true` re-executes only with the --allow-* flag
-                     for its class (experimental). Other tools (HTTP,
-                     shell, files, other framework-native tools, undeclared
-                     functions) are NOT intercepted: they run live; the
-                     connections replay can observe are reported, not blocked
+                     Fail-closed: an extra, unmatched or unsupported call, an
+                     unconsumed recording, or a changed model request
+                     (--allow-request-changes to only report that one) fails
+                     the replay (--permissive to only report). replay.yaml
+                     tool_overrides are enforced on every tool surface:
+                     `allow: false` is never run live, `allow: true`
+                     re-executes only with the --allow-* flag for its class
+                     (experimental). Other tools (HTTP, shell, files, other
+                     framework-native tools, undeclared functions) are NOT
+                     intercepted: they run live; the connections replay can
+                     observe are reported, not blocked
       forensic     — read-only: inspects the capsule, runs nothing
       semantic     — does not re-run: scores how similar the recorded LLM
                      responses are to each other (0.0-1.0)
@@ -303,8 +320,13 @@ def replay_cmd(
     is listed.
     It also requires no live call that replay can observe, which is not proof of
     none. An MCP tools/call sent with send_request is refused, not served.
-    Responses are served by position: changed prompts do not change the verdict,
-    they are reported as a warning. The replay directory holds a replay capsule:
+    Responses are served by position, so each served request is compared with
+    the recorded one (model and messages): a changed one is the divergence
+    model_request_mismatch (the response is still served; the replay ends
+    failed), and one that cannot be compared gives not_compared. Messages that
+    differ only in dates or times of day are noted, not failed (a heuristic).
+    --allow-request-changes reports changes without failing or changing the
+    verdict. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.
 
     \b
@@ -323,7 +345,8 @@ def replay_cmd(
          `allow: false` override names a tool recorded on a transport replay
          cannot intercept (error.type ToolOverrideUnenforceable); --permissive
          starts anyway and reports override_unenforceable
-      4  --require-faithful: the fidelity verdict is not `faithful` (it
+      4  --require-faithful: the fidelity verdict is not `faithful`, or
+         network observation coverage is partial (it
          replaces the code the replay would otherwise exit with)
       5  --hermetic: the sandbox cannot be set up here (error.type
          HermeticUnavailable, also under --dry-run); nothing ran
@@ -391,6 +414,9 @@ def replay_cmd(
     if permissive and mode is not ReplayMode.mocked:
         console.print("[red]--permissive only applies to --mode mocked[/red]")
         raise typer.Exit(code=1)
+    if allow_request_changes and mode is not ReplayMode.mocked:
+        console.print("[red]--allow-request-changes only applies to --mode mocked[/red]")
+        raise typer.Exit(code=1)
     if require_faithful and mode is not ReplayMode.mocked:
         console.print("[red]--require-faithful only applies to --mode mocked[/red]")
         raise typer.Exit(code=1)
@@ -412,6 +438,7 @@ def replay_cmd(
         intervention_file=intervention_file,
         required_environment=environment,
         permissive=permissive,
+        allow_request_changes=allow_request_changes,
         hermetic=hermetic,
         hermetic_backend=(hermetic_backend or HermeticBackend.auto).value,
     )
@@ -485,14 +512,16 @@ def replay_cmd(
                 "model_calls_not_servable_by_system"
             ) or {}
             recorded = int(result.model_calls_available or 0) + unserved
+            live_calls = int((result.replay_contract or {}).get("model_calls_live") or 0)
             served_line = (
                 f"  model calls: {result.model_calls_mocked} of {recorded} recorded "
                 "served from the capsule"
                 + (f" ({errors} raised as the recorded error{'s' if errors != 1 else ''})"
                    if errors else "")
                 + f", {result.model_calls_unmatched or 0} unmatched; {unserved} NOT "
-                f"servable ({describe_by_system(by_system)}) — not intercepted, live "
-                "if the workload made it"
+                f"servable ({describe_by_system(by_system)}) — not served from the "
+                f"capsule; {live_calls} model call{'s' if live_calls != 1 else ''} "
+                "counted live"
             )
             console.print(served_line, style="yellow", markup=False, highlight=False)
         else:
@@ -569,6 +598,7 @@ def replay_cmd(
 
     if result.fidelity is not None:
         _print_fidelity(result.fidelity)
+        _print_native_gaps(result.replay_contract)
 
     if result.intervention is not None and not result.intervention.get(
         "substitution_delivered_to_workload", True
@@ -587,6 +617,25 @@ def replay_cmd(
             console.print(
                 f"  --require-faithful: fidelity verdict is {verdict or 'absent'} (exit "
                 f"{EXIT_NOT_FAITHFUL})",
+                style="red",
+                markup=False,
+            )
+            raise typer.Exit(code=EXIT_NOT_FAITHFUL)
+        # A faithful verdict resting on an incomplete network observation is not something a
+        # strict gate can accept: the live-call count is a lower bound. Whatever made the
+        # coverage partial (a native transport, a child that could not report in) is refused.
+        contract = result.replay_contract or {}
+        if contract.get("network_observation_coverage") == "partial":
+            gaps = contract.get("network_observation_gaps") or []
+            why = (
+                f"native transport {', '.join(str(g) for g in gaps)} was loaded and its "
+                "connections are not observed"
+                if gaps
+                else "live calls cannot be ruled out"
+            )
+            console.print(
+                f"  --require-faithful: network observation coverage is partial, {why} "
+                f"(exit {EXIT_NOT_FAITHFUL})",
                 style="red",
                 markup=False,
             )
@@ -665,6 +714,7 @@ def _print_network(contract: dict[str, Any]) -> None:
         )
         if (
             unobserved
+            or contract.get("network_observation_gaps")
             or contract.get("child_processes_capped")
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
         ):
@@ -694,6 +744,20 @@ def _print_network(contract: dict[str, Any]) -> None:
             "file activity is not observed",
             markup=False, highlight=False,
         )
+
+
+def _print_native_gaps(contract: dict[str, Any] | None) -> None:
+    """Next to the verdict: a native transport was loaded, so zero counted live calls is not
+    evidence that none were made. Reported only; the verdict is not changed by it."""
+    gaps = (contract or {}).get("network_observation_gaps") or []
+    if not gaps:
+        return
+    console.print(
+        f"    ⚠ native transport {', '.join(str(g) for g in gaps)} loaded in an observed process: "
+        "its connections are not seen by the network observer, so the live-call count is a "
+        "lower bound (network_observation_coverage: partial)",
+        style="yellow", markup=False, highlight=False,
+    )
 
 
 def _print_unserved_network(contract: dict[str, Any]) -> None:
@@ -777,7 +841,10 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     uncompared = [
         str(c.get("name")) for c in checks
         if c.get("equal") is None
-        and c.get("name") in REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
+        and (
+            c.get("name") in REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
+            or (c.get("name") == "model_request_content" and not c.get("advisory"))
+        )
     ]
     line = f"  fidelity: {verdict}"
     if differs:
@@ -792,17 +859,32 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
     console.print(line, style=colour, markup=False, highlight=False)
     if verdict == FIDELITY_FAITHFUL:  # a verdict never without its scope
         console.print(f"    scope: {FIDELITY_SCOPE}", markup=False, highlight=False)
+    if fidelity.get("recorded_call_substitution_exercised") is False:  # absent: unknown
+        console.print(
+            "    recorded calls: none were served, so no recorded model or tool call was "
+            "checked (coverage note, not a safety claim)",
+            markup=False, highlight=False,
+        )
     for check in checks:  # why a required check could not be computed
         if check.get("name") in uncompared and check.get("note"):
             console.print(
                 f"    {check.get('name')}: {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
-    for check in checks:  # "faithful" does not mean the same prompts
+    for check in checks:  # told apart from a change, and said
+        note = str(check.get("note") or "")
+        if check.get("equal") is True and TIME_ONLY_NOTE in note:
+            console.print(f"    note: {note}", markup=False, highlight=False)
+    for check in checks:  # which calls sent something else
         if check.get("name") == "model_request_content" and check.get("equal") is False:
+            how = (
+                "allowed by --allow-request-changes, not in the verdict"
+                if check.get("advisory")
+                else "--allow-request-changes if the change is intended"
+            )
             console.print(
-                "    warning: model requests differ from the recording (the verdict does "
-                f"not cover prompts): {check.get('note')}",
+                "    warning: model requests differ from the recording "
+                f"({how}): {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
     files = next((c for c in checks if c.get("name") == "file_effects"), {})

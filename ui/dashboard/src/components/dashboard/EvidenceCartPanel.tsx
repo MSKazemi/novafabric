@@ -153,6 +153,11 @@ export default function EvidenceCartPanel({ onFlash }: {
             The bundle states it is an <strong>operator-curated subset</strong>, discloses any legal holds,
             and the export is recorded in the hash-chained audit log. Requires an <code>admin</code> credential.
           </p>
+          <ul className="list-disc pl-4 text-[var(--color-text-muted)]">
+            <li>The server writes a new .zip in the server’s evidence directory.</li>
+            <li>It signs with its local signing key; if it has no signing key yet, one is created now and kept.</li>
+            <li>It adds an entry to the audit log, also when the export is refused after signing starts.</li>
+          </ul>
           <div className="flex gap-2">
             <button type="button" onClick={() => runExport(false)} className="px-2 py-0.5 rounded border border-[var(--color-accent)] text-[var(--color-accent)]">Export</button>
             <button type="button" onClick={() => setPhase({ kind: 'idle' })} className="px-2 py-0.5 rounded border border-[var(--color-border)]">Cancel</button>

@@ -75,7 +75,7 @@ write order above; a file written after the digest step is not in
 | Path | Written by |
 |---|---|
 | `energy-receipts.jsonl` | `nova energy attest` (`energy/_attribution.py:write_receipts`) and the SLURM runner's sacct receipt (`runners/_slurm_energy.py`); experimental |
-| `attestations.jsonl` | `nova evidence attest-replay` appends one record per re-performance attestation (`cli/evidence.py`); experimental |
+| `attestations.jsonl` | `nova evidence attest-replay --anchor` appends one signed record per re-performance attestation (`cli/evidence.py`); experimental |
 | `scores.jsonl` | evaluation scores appended to the capsule (`eval/scores.py:SCORES_FILENAME`) |
 | `comments.jsonl` | the per-capsule comment log (`capsule/comments.py:COMMENTS_FILENAME`) |
 

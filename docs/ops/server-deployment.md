@@ -969,6 +969,7 @@ an absent block means the defaults below):
 ```yaml
 ingest:
   max_upload_bytes: 268435456          # 256 MiB body cap → 413 payload_too_large
+  max_inflight_upload_bytes: 1073741824  # 1 GiB of uploads in hand → 503 server_busy
   spool_chunk_bytes: 1048576           # 1 MiB read/decompress chunk (min 65536)
   zip_max_entries: 10000               # archive member cap → 422 zip_guard_violation
   zip_max_uncompressed_bytes: 2147483648  # 2 GiB decompressed-total cap
@@ -977,6 +978,7 @@ ingest:
 ```
 
 Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
+`NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES`,
 `NOVAFABRIC_SERVER_INGEST_SPOOL_CHUNK_BYTES`,
 `NOVAFABRIC_SERVER_INGEST_ZIP_MAX_ENTRIES`,
 `NOVAFABRIC_SERVER_INGEST_ZIP_MAX_UNCOMPRESSED_BYTES`,
@@ -1016,7 +1018,9 @@ Env overrides: `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES`,
   (escape hatch, discouraged).
 - Transient disk: up to `max_upload_bytes` (spool) plus the decompressed size
   (temp extract dir) per in-flight upload, under
-  `<capsule_dir>/.ingest-tmp/`; both are removed on every exit path. Since
+  `<capsule_dir>/.ingest-tmp/`; both are removed on every exit path. The uploads
+  in hand together are bounded by `max_inflight_upload_bytes`
+  ([request bodies in hand](../operator-guide.md#request-bodies-in-hand-nova-server)). Since
   ADR-0262 a worker can have up to `max_concurrent_unpack` extractions in flight,
   so size the volume for that multiple.
 

@@ -550,7 +550,13 @@ After **Verify seal** in a run's **Integrity** view, the panel lists **every che
 them: signature (DSSE ECDSA P-256), timestamp token (RFC 3161), trusted time (TSA trust
 anchor), Merkle log inclusion, the sealer's Merkle log, manifest binding, evidence binding
 (per-file sha256), log-entry `capsule_id`, signer identity (CA trust anchor), capture
-integrity (no workload tampering recorded) and no links or special files. Each row shows:
+integrity (no workload tampering recorded) and no links or special files. Three more rows follow:
+the redaction proof, the recorded inputs (input provenance) and capture completeness. The redaction
+row is *Not established* when there is no `redaction-proof.json`, when it was added after sealing,
+or when findings were left unredacted, and *Failed* when a sealed proof was modified or removed; it
+shows the proof's sha256, the same digest an exported Evidence Bundle of the run carries. A passed
+redaction row does not show that no secret remains, and a passed inputs row does not show where an
+input came from. A row's accessible name includes its status. Each row shows:
 
 - its **status in words** — the icon beside it is decorative:
 
@@ -573,6 +579,7 @@ integrity (no workload tampering recorded) and no links or special files. Each r
   | *Partial* | no row is partial: the verdict above the list reads **Partially established** |
   | *Not supported* | no such status. A field an older server does not send reads **Not established**. **Not applicable** is different: there is nothing to judge |
 
+- **how it was checked** and **what it does not show**,
 - the **reason**, **what it looked at** (capsule files such as `.seal/manifest.dsse`,
   `.seal/manifest.dsse.tsr`, `.seal/log-entry.json`, the signed `evidence_digests`, the
   anchors on the verifying host), and
@@ -589,7 +596,8 @@ integrity (no workload tampering recorded) and no links or special files. Each r
 The verdict above the list is never stronger than its weakest row: **Every check passed**
 only when all rows passed; a capsule that `nova verify` accepts while some rows are not
 established reads **Partially established** (and names what `nova verify --strict` would fail
-on), and the Integrity headline adds "not every check is established". A passed check states
+on). So does a capsule holding a file the seal does not cover, which `nova verify` accepts. When
+the signature verifies but the signer is not established, the verdict says so in those words, and the Integrity headline adds "not every check is established". A passed check states
 what the cryptography established about these files — not that their content is correct,
 compliant or certified.
 
@@ -622,7 +630,7 @@ successful copy through a status message.
 
 Each row's command comes from one table of checks that `nova verify` re-checks; a check the
 CLI does not re-check would read *No CLI equivalent* rather than borrow a generic command
-(today every listed check has one). When the capture stopped part way, the list also offers
+(today every listed check has one; capture completeness uses `nova validate`). When the capture stopped part way, the list also offers
 `nova validate <capsule_dir>`, the command that re-checks completeness, with a copy button;
 the summary and the JSON export carry it too.
 
@@ -635,7 +643,8 @@ on a real sealed capsule and on the bundle exported from it.
 **Download JSON** (a `nova-verification-<run>.json` file, built in the browser) is a
 machine-readable **copy of what the dashboard server reported — not an independent proof**,
 and its `notice` field says so; the proof is running the offline commands it lists on your own
-copy of the capsule. It carries only check ids, fixed check names and statuses, their `nova verify --json`
+copy of the capsule. It carries only check ids, fixed check names, statuses, method and limitation
+texts, the redaction proof's digest, their `nova verify --json`
 keys, the verdict and counts, the server's `sealed`/`valid`/`configured` booleans, the
 `capsule_id` digest *as recorded* (with the status of the check that compares it), the trust
 levels and versions (`pae_encoding`, `identity_trust`, `timestamp_trust`, `log_inclusion`,
@@ -663,7 +672,9 @@ Collect runs while you investigate, then export them as **one** signed Evidence 
   **once, at export**, so the bundle reflects one point in time. The cart lives in this
   browser session (`sessionStorage`) and is never stored on the server; closing the session
   clears it.
-- **Export cart** needs an **`admin`** credential and asks for confirmation. The server
+- **Export cart** needs an **`admin`** credential and asks for confirmation. The confirmation
+  lists what the server will write before anything is sent: a `.zip` in its evidence directory,
+  a signing key if it has none yet (kept for later), and an audit-log entry. The server
   resolves every reference, writes the bundle to `~/.novafabric/evidence/cart-<id>-<time>.zip`
   (or `$NOVAFABRIC_EVIDENCE_DIR`), and shows its path, SHA-256 and the command that checks
   it: `nova verify <bundle>`. The bundle carries a `curation.json` (covered by the manifest
@@ -1021,8 +1032,8 @@ pip install 'novafabric[serve]'
 # 2. Start the server (--experimental is mandatory)
 nova serve --experimental
 
-# 3. Open the URL the panel prints (it embeds the session token).
-# Or paste the token manually if you prefer to type the URL.
+# 3. Open the link the panel prints (it carries a single-use ticket, not the token).
+# Or open /dashboard and paste the token into the connect form.
 ```
 
 Notable flags:
@@ -1041,8 +1052,8 @@ Notable flags:
 | `--tls-cert` / `--tls-key` | off (or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`) | Serve HTTPS directly (ADR-0241, first-party TLS). Both are required together; the key file must be mode 600. |
 
 Stop with `Ctrl+C`. The session token is **not** rotated per start: it persists in
-`$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so a restart
-keeps open browser sessions. Delete the file to rotate it (`serve/auth.py`).
+`$NOVAFABRIC_HOME/.serve-token` (or is pinned with `NOVAFABRIC_SERVE_TOKEN`) so a token
+pasted into the connect form survives a restart (a cookie session from a link does not). Delete the file to rotate it (`serve/auth.py`).
 
 ### Topology view modes
 
@@ -1083,11 +1094,12 @@ reload asks the dashboard again: keep the dashboard tab open. If it is closed, r
 or connected to another server, the viewer says to open Topology from the dashboard
 again. A viewer served by a server older than this does not ask; the dashboard says so
 after 15 seconds, and Topology is opened from that server's own dashboard instead. A
-`/topology/?token=…` link (the one `nova serve` prints) still works: on start-up the
-viewer reads that token once, removes `token` and `access_token` from the address bar
-with `history.replaceState`, and keeps that token in the tab's `sessionStorage`. The
-order is: a token in the URL, then the answer of an opening dashboard, then the tab's
-`sessionStorage` copy of a URL token, then the dashboard's same-origin connection. When the
+`/topology/?ticket=…` link (the one `nova serve` prints) is exchanged for the
+[session cookie](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie), and the
+viewer holds no token. A `/topology/?token=…` link does not sign in: `token` and `access_token`
+are only removed from the address bar. The
+order is: a ticket in the URL, then the answer of an opening dashboard, then the tab's
+`sessionStorage` copy of its cookie session, then the dashboard's same-origin connection. When the
 server answers `401` (for example after `nova serve` restarted with a new token), the
 viewer removes the tab's copy, stops its streams, says the token was refused, and does
 not offer that token again on the page: connect the dashboard again and reopen the view.
@@ -1208,8 +1220,8 @@ Unknown is never shown as "missing".
 
 | Where | Needs | Unavailable state | CLI equivalent |
 |---|---|---|---|
-| Seal tab → Sigstore keyless sign | `sigstore` extra | Banner; **Sign with Sigstore** disabled | `nova seal sign <capsule_dir>/capsule.yaml --backend sigstore --capsule-id <id>` (the file `nova capture` writes; the server route signs the first of `manifest.json`, `capsule.json`, `capsule.yaml` it finds, and `nova verify --backend sigstore` checks that file) |
-| Seal tab → Sigstore bundle verify | `sigstore` extra | Banner; **Verify Sigstore Bundle** disabled | `nova verify --backend sigstore --capsule-id <id> <capsule_dir>` |
+| Seal tab → Sigstore keyless sign | `sigstore` extra | Banner; **Sign with Sigstore** disabled | `nova seal sign <capsule_dir>/capsule.yaml --backend sigstore --capsule-id <id>` (the file `nova capture` writes; the server route signs the first of `manifest.json`, `capsule.json`, `capsule.yaml` it finds, and `nova verify --backend sigstore` checks that file). Signing from the dashboard also needs an ambient OIDC credential on the server; without one it is refused and this command is the way to sign |
+| Seal tab → Sigstore bundle verify | `sigstore` extra | Banner; **Verify Sigstore Bundle** disabled | `nova verify --backend sigstore --capsule-id <id> <capsule_dir>` (the dashboard uses the cached Sigstore trust root and fetches one only if there is none; running this as the server's user refreshes it) |
 | KG tab: store panels (status, topology, agent query, init, ingest, query, audit) | `kuzu` from the `scale-kg` extra | One banner replaces those panels, which would each fail. A missing `cachetools` alone does not trigger it. **KG Alias Management** and the **entity review queue** are SQLite and stay visible | `nova kg status` |
 | Capture tab → Framework Adapters | the framework each adapter wraps | Each row says **framework installed** / **framework not installed** / **install state not reported**, plus the server-supplied install command | — |
 
@@ -1351,12 +1363,13 @@ A short list, for completeness — the dashboard is not strictly a subset:
 ## Security model
 
 - **Localhost only** by default. `--host 0.0.0.0` is rejected without `--insecure`. With `--insecure`, serve over TLS: either first-party (`--tls-cert` / `--tls-key`, or `NOVA_TLS_CERT_PATH` / `NOVA_TLS_KEY_PATH`; ADR-0241) or behind a TLS-terminating reverse proxy. If the proxy runs on the same host and does not add a forwarding header, set the [diff caps](api-reference.md#long-runs-paging-and-the-comparison-limits) explicitly (`--max-diff-calls` / `--max-diff-bytes`, or `NOVA_SERVE_MAX_DIFF_CALLS` / `NOVA_SERVE_MAX_DIFF_BYTES`), because the server then treats requests as local.
-- **Token authentication.** A cryptographically random URL-safe token (`secrets.token_urlsafe(32)`) is generated at start-up and written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600); the start-up panel prints the resolved path. It is **not** rotated on every restart — an existing token file is reused so a restart does not invalidate open browser sessions, and the token therefore survives on disk after the server exits until something deletes it. The token must be passed on every protected `/api/*` request. On plain HTTP routes it goes in an `Authorization: Bearer …` header; since v0.111.0, `?token=…` is refused there. The event streams `/api/runs/stream` and `/metrics/stream` also accept `?token=` (the header wins when both are present), and the WebSockets `/topology/stream` and `/api/tv5/ws` accept only `?token=` ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). (Bearer support was added in v0.97.0; this paragraph previously stated that Bearer headers were rejected, which has not been accurate since.)
-- **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last because the token may travel in `?token=` and must not leak to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup.
+- **Token authentication.** A cryptographically random URL-safe token (`secrets.token_urlsafe(32)`) is generated at start-up and written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600); the start-up panel prints the resolved path. It is **not** rotated on every restart — an existing token file is reused so a restart does not invalidate a token pasted into the connect form, and the token therefore survives on disk after the server exits until something deletes it. The token must be passed on every protected `/api/*` request. On plain HTTP routes it goes in an `Authorization: Bearer …` header; since v0.111.0, `?token=…` is refused there. The event streams `/api/runs/stream` and `/metrics/stream` also accept `?token=` (the header wins when both are present), and the WebSockets `/topology/stream` and `/api/tv5/ws` accept only `?token=` ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). (Bearer support was added in v0.97.0; this paragraph previously stated that Bearer headers were rejected, which has not been accurate since.)
+- **Browser security headers** *(works today)*. Every response carries `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer` — the last so that nothing in a page URL (a link ticket, or a `?token=` someone types) leaks to a linked site through the `Referer` header. Every response also carries a `Content-Security-Policy` with `object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`. Capsule-derived text (run labels, commands) is rendered as text, never as markup.
 - **Script and connection policy** *(works today, issue #278)*. Every response except the Swagger UI page also carries `default-src 'self'`, `script-src 'self' 'unsafe-eval' 'sha256-…'`, `worker-src 'self'`, `connect-src`, `style-src 'self' 'unsafe-inline'`, `img-src 'self' data: blob:` and `font-src 'self' data:`. The `sha256-…` entries are the hashes of the inline scripts in the dashboard HTML being served (Astro's island loader, the theme bootstrap, the `/` redirect). `nova serve` computes them from those files when it starts, so a rebuilt bundle takes effect on the next restart. There is no `'unsafe-inline'` for scripts: an injected `<script>`, an inline event handler (`onclick=…`), a `javascript:` URL or a script from another origin does not run. `'unsafe-eval'` is there because the run inspector validates a capsule in the browser with Ajv, which compiles schemas with `Function(…)`; nothing else in the bundle needs it, and the topology viewer's pages (`/topology/…`) are served without it. Workers load only from the serving origin: the topology view's layout worker comes from `/topology/assets/`, and its 3D text renderer typesets on the main thread. `connect-src` allows the page's own origin and any port on `127.0.0.1` and `localhost` over `http`, `https`, `ws` and `wss`: the connect screen accepts a server URL other than the page's own, and every `nova serve` answers only a loopback `Host`, so that is the whole set the dashboard can reach; the browser refuses a connection to any other host. Styles may be inline (Astro inlines small stylesheets; styles cannot run script), images may be `data:`/`blob:` (the chart PNG export), and fonts are the bundled ones. `/api/docs` (Swagger UI, which loads its script from a CDN) keeps the base policy only.
-- **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` from the address bar when it starts. It now does that even if saving the token fails. The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
-- **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). The **Topology** button sends none either, on any origin: the viewer reads the dashboard's stored connection, or asks the dashboard tab for the token and keeps it in memory only (since v0.115.0; see the topology viewer's token handling above). The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes other than the two event streams, where it is now deprecated ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if dashboard code puts a token into a URL.
-- **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. The start-up panel still prints the dashboard URL with its token, because that is how you open the dashboard. If `nova serve` runs where stdout is collected (a container or a systemd journal), that log holds the token. Read it from `$NOVAFABRIC_HOME/.serve-token` instead, and treat the collected log as a secret.
+- **The dashboard link holds no token** *(experimental)*. `nova serve` prints and opens links with a single-use `?ticket=` that expires after 10 minutes. The dashboard removes it from the address bar and exchanges it for an HttpOnly, SameSite=Strict session cookie whose session the server ends after 8 hours, and stores no token in the browser, only the page key that the cookie needs beside it. A link that carries the token itself (`?token=`) no longer signs in. Reloads and further tabs use the session; **Disconnect** ends it; revoking an issued token or restarting the server ends it too. A link works once: `nova serve --new-link` prints another for the running server, or paste the token into the connect form. A token you paste into the connect form is kept in the browser's `localStorage`, as before. Details: [Browser sessions](api-reference.md#browser-sessions-the-dashboard-link-and-its-cookie).
+- **Share links carry no token** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. The dashboard already removes `?token=` and `?ticket=` from the address bar when it starts. It now does that even if saving the token fails. The run summary's **Copy link** and the evidence cart's `added_from` (which is written into the exported bundle) also remove `token` and `access_token` from the query and the fragment themselves.
+- **Token in a header, not in request URLs** *(in the bundled `nova serve` dashboard since v0.110.0, issue #278)*. Every API request the dashboard makes with `fetch()` sends the token as `Authorization: Bearer …`, or relies on the session cookie, so the token is not part of those request URLs. The `/api/runs/stream` event stream (`EventSource`) cannot set a header, so each connection carries a single-use [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks). The **Topology** button sends none either, on any origin: the viewer reads the dashboard's stored connection, or asks the dashboard tab for the token and keeps it in memory only (since v0.115.0; see the topology viewer's token handling above). The evidence bundle **Download** buttons send neither: each click mints a single-use ticket with the header (`POST /api/evidence/{bundle_id}/download-ticket`) and then navigates to the download with `?ticket=` (see [Evidence bundles](#download-button)). Since v0.111.0 the server refuses `?token=` on plain HTTP routes other than the two event streams, where it is now deprecated ([API reference](api-reference.md#token-is-refused-on-plain-http-routes)). `ui/dashboard/tests/unit/token-never-in-fetch-url.test.ts` fails if dashboard code puts a token into a URL.
+- **No token in server logs** *(works today, issue #278)*. `nova serve` runs uvicorn with the access log off and at `warning` level, so no request line is logged. As a second layer, a filter on uvicorn's loggers replaces the value of any `…token=` parameter, and of the evidence-download `ticket=`, with `[REDACTED]`, in case those loggers are ever turned up. The start-up panel prints links with a single-use ticket only when stdout is a terminal; where stdout is collected (a container or a systemd journal) it prints neither a ticket nor the token. Read the token from `$NOVAFABRIC_HOME/.serve-token`.
 - **Scope-based authorization** *(experimental, v0.102.0, ADR-0228).* Authentication alone used to grant every endpoint: one token, and `DELETE /api/runs/{run_id}`, `POST /api/compliance/pii/erase` and `POST /api/admin/roles` were all reachable with it. Each route now carries one of four scopes and a credential is checked against it:
 
   | Scope | Covers | ADR-0027 layer |
@@ -1669,7 +1682,7 @@ report is shown as not available, never as `0`. The count from the metrics endpo
 ## UX conveniences (v0.7)
 
 - **Theme toggle** in the header — light / dark / system. Persisted in `localStorage`. An inline `<script>` runs before hydration to prevent flash.
-- **Token-in-URL flow.** Click the URL `nova serve` prints (it embeds the token); the SPA consumes it, saves to `localStorage`, and strips it from the visible URL so it doesn't sit in browser history.
+- **Link sign-in.** Click the link `nova serve` prints; the SPA strips its single-use ticket from the visible URL and exchanges it for a session cookie. No token is stored in the browser.
 - **Auto-bounce on 401.** Any in-flight request that returns 401 (e.g. server restart, token rotation) clears the cached token and shows the connect screen again.
 - **Confirm dialogs for every mutation.** Each shows a one-line description, the action's arguments where editable (e.g. promote target dropdown), the equivalent CLI command, and the audit-log notice.
 - **Toast notifications** for success and failure of mutations — visible bottom-right for ~4.5 seconds; hovering or focusing a toast keeps it on screen, and clicking it dismisses it.

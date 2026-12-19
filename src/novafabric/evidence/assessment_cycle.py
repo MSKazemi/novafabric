@@ -24,12 +24,13 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from cryptography.exceptions import UnsupportedAlgorithm
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from novafabric.evidence.bundle_verify import (
+    ARCHIVE_OPEN_ERRORS,
     DEFAULT_MAX_MEMBERS,
     DEFAULT_MAX_UNCOMPRESSED_BYTES,
     BundleArchiveError,
@@ -222,6 +223,13 @@ def _open_envelope(
     return manifest
 
 
+#: A listed bundle that raises one of these cannot be verified at all.
+_CANNOT_VERIFY: Final[tuple[type[BaseException], ...]] = (
+    *ARCHIVE_OPEN_ERRORS,
+    BundleArchiveError,
+)
+
+
 def _verify_cycle(
     envelope: Mapping[str, Any],
     bundle_paths: Sequence[Path],
@@ -249,7 +257,7 @@ def _verify_cycle(
                         max_uncompressed_bytes=DEFAULT_MAX_UNCOMPRESSED_BYTES,
                         max_members=DEFAULT_MAX_MEMBERS,
                     )
-        except (OSError, zipfile.BadZipFile, BundleArchiveError) as exc:
+        except _CANNOT_VERIFY as exc:
             raise AssessmentCycleError(
                 f"{label} cycle: cannot verify {path.name} ({type(exc).__name__})"
             ) from exc

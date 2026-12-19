@@ -25,9 +25,11 @@ comparing the replay with what the capsule recorded:
   Temporaries (written, then observed removed or renamed) are listed as excluded;
 * ``file_writes_not_recorded`` -- files only the replay wrote or removed, listed
   by path; advisory (such names are often volatile);
-* ``model_request_content`` -- advisory: the model and messages of
-  each served request against the recorded ones (``_request_compare.py``).
-  Responses are served by position, so a changed prompt does not change them;
+* ``model_request_content`` -- the model and messages of each served request
+  against the recorded ones (``_request_compare.py``). Responses are served by
+  position, so a changed prompt does not change them: a changed request is also
+  the divergence ``model_request_mismatch``, and one that could not be compared
+  is ``null``, never ``faithful``. Advisory under ``--allow-request-changes``;
 * ``model_call_sequence`` / ``tool_call_sequence`` -- the calls the replay
   served, in the order it served them, against the recorded order. Model calls
   are compared in strict order; tool calls in strict order *across* model turns
@@ -106,6 +108,11 @@ from novafabric.replay._contract import (
     tool_surface,
 )
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
+from novafabric.replay._request_compare import (
+    REQUEST_CHECK_REWRITTEN,
+    TIME_ONLY_NOTE,
+    TIME_ONLY_OUTCOME,
+)
 from novafabric.replay._stream_bytes import (
     BYTES_DIFFER,
     BYTES_EXACT,
@@ -115,6 +122,10 @@ from novafabric.replay._stream_bytes import (
     BYTES_UNRECORDED,
 )
 from novafabric.replay._tool_call_outcomes import collapse_tool_divergences
+
+#: Replay events that show a recorded call was substituted: a model call served from the
+#: capsule, or a tool call mocked from its record.
+SERVED_EVENTS: tuple[str, ...] = ("model_served", "tool_mocked")
 
 VERDICT_FAITHFUL = "faithful"
 VERDICT_DIVERGED = "diverged"
@@ -226,6 +237,13 @@ class FidelityCheck:
     #: How a sequence check compared (``tool_call_sequence`` only):
     #: :data:`COMPARISON_PER_TURN` or :data:`COMPARISON_STRICT`.
     comparison: str | None = None
+    #: Not serialised: an otherwise advisory check decides the verdict in this
+    #: replay (``model_request_content`` without ``--allow-request-changes``).
+    enforced: bool = False
+
+    @property
+    def advisory(self) -> bool:
+        return self.name in ADVISORY_CHECKS and not self.enforced
 
     def as_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -248,7 +266,7 @@ class FidelityCheck:
             out["uncompared_files"] = self.uncompared_files
         if self.comparison:
             out["comparison"] = self.comparison
-        if self.name in ADVISORY_CHECKS:
+        if self.advisory:
             out["advisory"] = True
         return out
 
@@ -260,21 +278,26 @@ class Fidelity:
     verdict: str
     checks: list[FidelityCheck] = field(default_factory=list)
     reason: str | None = None
+    #: Coverage metadata, never part of the verdict (experimental): whether a recorded
+    #: model or tool call was served in this replay. ``None``: unknown (the launched
+    #: process was not observed, or the replay did not run), and then it is not written.
+    recorded_call_substitution_exercised: bool | None = None
 
     @property
     def failing_checks(self) -> list[str]:
-        return [
-            c.name for c in self.checks if c.equal is False and c.name not in ADVISORY_CHECKS
-        ]
+        return [c.name for c in self.checks if c.equal is False and not c.advisory]
 
     @property
     def advisory_differences(self) -> list[str]:
-        return [c.name for c in self.checks if c.equal is False and c.name in ADVISORY_CHECKS]
+        return [c.name for c in self.checks if c.equal is False and c.advisory]
 
     @property
     def uncompared_checks(self) -> list[str]:
         required = REQUIRED_CHECKS + REQUIRED_WHEN_PRESENT
-        return [c.name for c in self.checks if c.equal is None and c.name in required]
+        return [
+            c.name for c in self.checks
+            if c.equal is None and (c.name in required or c.enforced)
+        ]
 
     def as_dict(self) -> dict[str, Any]:
         normalizers = sorted({c.normalizer for c in self.checks if c.normalizer})
@@ -285,6 +308,8 @@ class Fidelity:
         }
         if self.reason:
             out["reason"] = self.reason
+        if self.recorded_call_substitution_exercised is not None:
+            out["recorded_call_substitution_exercised"] = self.recorded_call_substitution_exercised
         return out
 
 
@@ -1118,6 +1143,11 @@ def _observation_check(report: ReplayContractReport) -> FidelityCheck:
     )
 
 
+def served_recorded_call(events: list[dict[str, Any]]) -> bool:
+    """Was at least one recorded model or tool call served from the capsule?"""
+    return any(ev.get("event") in SERVED_EVENTS for ev in events)
+
+
 def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -> FidelityCheck:
     """Was anything beyond the exit code actually compared?"""
     by_name = {c.name: c for c in checks}
@@ -1128,7 +1158,7 @@ def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -
     files = by_name.get("file_effects")
     if files is not None and files.equal is not None and files.content_compared:
         compared.append("recorded file(s) written again")
-    if any(ev.get("event") in ("model_served", "tool_mocked") for ev in events):
+    if served_recorded_call(events):
         compared.append("served model or tool call(s)")
     if compared:
         return FidelityCheck("outcome_evidence", True, note="compared: " + ", ".join(compared))
@@ -1139,35 +1169,59 @@ def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -
     )
 
 
-def model_request_check(events: list[dict[str, Any]]) -> FidelityCheck:
-    """Advisory: did the replay send the recorded model requests?
+def _listed_requests(events: list[dict[str, Any]]) -> str:
+    listed = ", ".join(
+        f"{ev.get('surface')}#{int(ev.get('call_index') or 0) + 1}:"
+        f"{ev.get('model_call_id')} ({', '.join(ev.get('fields') or [])})"
+        for ev in events[:5]
+    )
+    return listed + (f" (+{len(events) - 5} more)" if len(events) > 5 else "")
+
+
+def model_request_check(
+    events: list[dict[str, Any]], *, enforced: bool = False
+) -> FidelityCheck:
+    """Did the replay send the recorded model requests?
     ``recorded`` counts the requests compared, ``replayed`` those that matched.
-    ``null`` when any could not be compared and none differs."""
+    ``null`` when any could not be compared and none differs. A request that
+    differs only in dates or times counts as matched and is named in the note
+    (a heuristic). *enforced*: the
+    check decides the verdict once a served request exists (else advisory)."""
     name = "model_request_content"
     outcomes = [ev for ev in events if ev.get("event") == "model_request"]
     differing = [ev for ev in outcomes if ev.get("outcome") == "mismatched"]
-    compared = len(differing) + sum(1 for ev in outcomes if ev.get("outcome") == "matched")
+    time_only = [ev for ev in outcomes if ev.get("outcome") == TIME_ONLY_OUTCOME]
+    matched = sum(1 for ev in outcomes if ev.get("outcome") == "matched")
+    compared = len(differing) + len(time_only) + matched
     skipped = len(outcomes) - compared
     notes = []
     if differing:
-        listed = ", ".join(
-            f"{ev.get('surface')}#{int(ev.get('call_index') or 0) + 1}:"
-            f"{ev.get('model_call_id')} ({', '.join(ev.get('fields') or [])})"
-            for ev in differing[:5]
-        )
-        more = f" (+{len(differing) - 5} more)" if len(differing) > 5 else ""
         notes.append(
             f"{len(differing)} of {compared} compared model requests differ from the "
-            f"recording; the recorded responses were served anyway: {listed}{more}"
+            "recording; the recorded responses were served anyway: "
+            f"{_listed_requests(differing)}"
+        )
+    if time_only:
+        notes.append(
+            f"{TIME_ONLY_NOTE} in {len(time_only)} of {compared} compared requests, "
+            f"counted as matched (heuristic): {_listed_requests(time_only)}"
         )
     if skipped:
-        notes.append(f"{skipped} served request(s) could not be compared")
+        note = f"{skipped} served request(s) could not be compared"
+        rewritten = sum(1 for ev in outcomes if ev.get("reason") == REQUEST_CHECK_REWRITTEN)
+        if rewritten:
+            note += (
+                f"; {rewritten} of them hold values a masker or a PII token rewrote at "
+                "capture, or follow a reply that does"
+            )
+        notes.append(note)
     if not outcomes:
         notes.append("no served model request to compare")
     equal = False if differing else True if compared and not skipped else None
     return FidelityCheck(
         name, equal, compared if outcomes else None,
         compared - len(differing) if outcomes else None, "; ".join(notes) or None,
+        enforced=enforced and bool(outcomes),
     )
 
 
@@ -1266,6 +1320,7 @@ def compute_fidelity(
     cwd: Path | None = None,
     home: Path | None = None,
     files_before: Mapping[str, tuple[int, int, int, int]] | None = None,
+    enforce_requests: bool = False,
 ) -> Fidelity:
     """The fidelity verdict of one mocked replay (ADR-0321).
 
@@ -1339,7 +1394,8 @@ def compute_fidelity(
 
     checks.append(_sequence_check("model_call_sequence", *model_sequences(model_calls, events)))
     checks.append(tool_sequence_check(model_calls, tool_calls, events))
-    checks.append(model_request_check(events))
+    requests = model_request_check(events, enforced=enforce_requests)
+    checks.append(requests)
     stream_bytes = stream_bytes_check(events)
     if stream_bytes is not None:
         checks.append(stream_bytes)
@@ -1360,10 +1416,15 @@ def compute_fidelity(
         )
         return Fidelity(verdict=VERDICT_FAILED, checks=checks, reason=reason)
     fidelity = Fidelity(verdict=VERDICT_FAITHFUL, checks=checks)
+    # Known only when the launched process was observed; otherwise absent, never false.
+    if any(c.name == "observation" and c.equal is True for c in checks):
+        fidelity.recorded_call_substitution_exercised = served_recorded_call(events)
     if fidelity.failing_checks:
         fidelity.verdict = VERDICT_DIVERGED
     elif fidelity.uncompared_checks:
         fidelity.verdict = VERDICT_NOT_COMPARED
         if stream_bytes is not None and stream_bytes.equal is None:
             fidelity.reason = stream_bytes.note
+        elif requests.enforced and requests.equal is None:
+            fidelity.reason = requests.note
     return fidelity

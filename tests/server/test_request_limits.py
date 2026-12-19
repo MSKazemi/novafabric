@@ -55,6 +55,9 @@ PUBLIC_WRITES = {
     "/v0/auth/token",
     "/v0/auth/approve",
     "/v0/auth/saml/acs",
+    # The dashboard's sign-in exchange: its credential is the body, which is held to
+    # ``SESSION_BODY_LIMIT`` (tests/serve/test_browser_session.py).
+    "/api/session",
 }
 
 

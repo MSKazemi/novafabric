@@ -29,6 +29,7 @@ from novafabric.client._errors import (
     NovaFabricTransportError,
     PreconditionFailedError,
     RateLimitedError,
+    ServerBusyError,
     ServerError,
     ValidationFailedError,
 )
@@ -69,6 +70,7 @@ __all__ = [
     "RetryConfig",
     "ScoreSubmission",
     "ScoreSubmissionResult",
+    "ServerBusyError",
     "ServerError",
     "ServerHealth",
     "TokenProvider",

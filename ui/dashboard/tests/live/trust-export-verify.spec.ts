@@ -29,7 +29,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { crc32, deflateRawSync, inflateRawSync } from 'node:zlib';
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
-import { offlineCliEnv, pythonBin, skipReason, startServer, type LiveServer } from './serve-fixture';
+import { offlineCliEnv, pythonBin, skipReason, startServer, type LiveServer, seedConnection } from './serve-fixture';
 
 const reason = skipReason();
 if (reason !== null && process.env.NOVA_E2E_REQUIRED === '1') {
@@ -178,7 +178,10 @@ test.describe('live Trust Center: exported Evidence Bundle verifies offline (#27
   });
 
   const auth = () => ({ Authorization: `Bearer ${server.token}` });
-  const open = (page: Page, query: string) => page.goto(`${server.base}/dashboard?token=${server.token}&${query}`);
+  const open = async (page: Page, query: string) => {
+    await seedConnection(page, server);
+    await page.goto(`${server.base}/dashboard?${query}`);
+  };
 
   /** `nova <args>` run by an auditor: separate process, clean env, empty cwd. */
   const auditorNova = (args: string[]) => {

@@ -20,6 +20,7 @@ from novafabric.policy import (
     PolicySubject,
     get_policy_engine,
 )
+from novafabric.policy._denial import public_denial
 from novafabric.registry.signers import (
     SIGNOFF_SCHEME,
     SignerTrustList,
@@ -96,7 +97,15 @@ class AssetNotFoundError(Exception):
 
 
 class PromotionBlockedError(Exception):
-    """A promotion gate (policy, eval, significance) refused and was not forced."""
+    """A promotion gate (policy, eval, significance) refused and was not forced.
+
+    ``public_message`` is what an HTTP route answers with: the message itself, unless it
+    quotes free text (a policy's reason), which only the CLI and the logs show.
+    """
+
+    def __init__(self, message: str, *, public_message: str | None = None) -> None:
+        super().__init__(message)
+        self.public_message = public_message or message
 
 
 class InvalidLifecycleTransitionError(Exception):
@@ -895,7 +904,13 @@ def _check_promote_gates(
         raise PromotionBlockedError(
             f"Policy denied promotion of '{name}@{version}': "
             f"{decision.reason} (decision_id={decision.decision_id})"
-            + (f"; unsafe_skips unknown: {unknown_why}" if unsafe_skips is None else "")
+            + (f"; unsafe_skips unknown: {unknown_why}" if unsafe_skips is None else ""),
+            public_message=(
+                f"Policy denied promotion of '{name}@{version}' "
+                f"{public_denial(decision.reason, what='promotion')} "
+                f"(decision_id={decision.decision_id})"
+                + ("; unsafe_skips unknown" if unsafe_skips is None else "")
+            ),
         )
 
     if (
@@ -1074,18 +1089,25 @@ def _require_direct_allow(
         details=details,
     )
     if not explicit_allow:
-        why = (
-            "no policy engine is configured (opa not on PATH), so there is no "
-            "explicit allow"
-            if isinstance(engine, NoopEngine)
-            else f"policy denied: {decision.reason} (decision_id={decision.decision_id})"
-        )
-        raise DirectPromotionDeniedError(
+        if isinstance(engine, NoopEngine):
+            why = public_why = (
+                "no policy engine is configured (opa not on PATH), so there is no "
+                "explicit allow"
+            )
+        else:
+            ref = f"(decision_id={decision.decision_id})"
+            why = f"policy denied: {decision.reason} {ref}"
+            public_why = f"policy denied {public_denial(decision.reason, what='promotion')} {ref}"
+        head = (
             f"Direct (single-actor) promotion of '{name}@{version}' into protected "
-            f"stage '{to_status.value}' refused: {why}. Use `nova promote propose` + "
+            f"stage '{to_status.value}' refused: "
+        )
+        tail = (
+            ". Use `nova promote propose` + "
             "`nova promote approve` (maker-checker), or load a policy that allows "
             "action 'promote_direct' (ADR-0312). --force does not bypass this gate."
         )
+        raise DirectPromotionDeniedError(head + why + tail, public_message=head + public_why + tail)
 
 
 def approve_asset(

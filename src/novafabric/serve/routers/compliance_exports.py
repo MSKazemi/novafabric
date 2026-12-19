@@ -40,8 +40,9 @@ message, missing optional dependency → 501 with an install hint.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +54,7 @@ from novafabric.serve.capsule_loader import (
     discover_capsule_dirs,
     load_capsule_manifest,
 )
+from novafabric.serve.safe_errors import client_error_text
 
 # ---------- field + kind specs ----------
 
@@ -525,6 +527,39 @@ EXPORT_KINDS: dict[str, ExportKindSpec] = {
 
 # ---------- validation ----------
 
+#: Bounds of a 400 that quotes what the caller sent.
+_ECHO_CHARS = 64
+_ECHO_ITEMS = 10
+_REFUSAL_CHARS = 1000
+_SUBMITTED_SCANNED = 200
+
+
+def _submitted_strings(value: Any) -> Iterator[str]:
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item)
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _cut(text: str) -> str:
+    return text if len(text) <= _ECHO_CHARS else text[:_ECHO_CHARS] + "..."
+
+
+def _bounded_refusal(message: str, submitted: Any) -> str:
+    """*message* with long submitted strings cut short, printable and capped."""
+    for text in islice(_submitted_strings(submitted), _SUBMITTED_SCANNED):
+        if len(text) > _ECHO_CHARS:
+            message = message.replace(repr(text), repr(_cut(text)))
+            message = message.replace(text, _cut(text))
+    message = "".join(c if c.isprintable() else repr(c)[1:-1] for c in message[:_REFUSAL_CHARS])
+    return message[:_REFUSAL_CHARS]
+
 
 def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, Any]:
     """Validate the JSON body against ``spec.fields``; raise HTTP 422 on failure.
@@ -535,12 +570,15 @@ def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, An
     """
     known = tuple(f_spec.key for f_spec in spec.fields)
     if not spec.forward_unknown:
-        unknown = sorted(repr(key) for key in body if key != "run_id" and key not in known)
+        unknown = sorted(key for key in body if key != "run_id" and key not in known)
         if unknown:
+            named = ", ".join(repr(_cut(key)) for key in unknown[:_ECHO_ITEMS])
+            if len(unknown) > _ECHO_ITEMS:
+                named += f" (and {len(unknown) - _ECHO_ITEMS} more)"
             raise HTTPException(
                 status_code=400,
                 detail=(
-                    f"body has unknown key(s) {', '.join(unknown)}; "
+                    f"body has unknown key(s) {named}; "
                     f"allowed: {', '.join(('run_id', *known))}"
                 ),
             )
@@ -568,7 +606,11 @@ def _validate_fields(spec: ExportKindSpec, body: dict[str, Any]) -> dict[str, An
                 except json.JSONDecodeError as exc:
                     raise HTTPException(
                         status_code=422,
-                        detail=f"field '{f_spec.key}' is not valid JSON: {exc}",
+                        detail=client_error_text(
+                            exc,
+                            where="export field",
+                            message=f"field '{f_spec.key}' is not valid JSON",
+                        ),
                     ) from exc
             if not isinstance(raw, list | dict):
                 raise HTTPException(
@@ -677,15 +719,14 @@ def build_compliance_exports_router(
             _audit("error", error=str(exc))
             raise HTTPException(
                 status_code=501,
-                detail=(
-                    f"exporter module for '{kind}' not available: {exc} — "
-                    "install the matching optional extra "
-                    "(pip install 'novafabric[compliance]')"
-                ),
+                detail=client_error_text(exc, where=f"exporter module for '{kind}'")
+                + " Install the matching optional extra "
+                "(pip install 'novafabric[compliance]').",
             ) from exc
         except (ValueError, TypeError, KeyError) as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = _bounded_refusal(str(exc), values)
+            raise HTTPException(status_code=400, detail=detail) from exc
 
         _audit("ok")
         return {

@@ -31,7 +31,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium } from '@playwright/test';
+import { chromium, type Page } from '@playwright/test';
 
 export interface LiveServer {
   base: string;
@@ -71,9 +71,10 @@ export interface StartOptions {
 const LOG_LIMIT_BYTES = 2 * 1024 * 1024;
 
 /**
- * The server output with credentials removed. `nova serve` prints
- * `.../dashboard?token=<token>` in its startup panel; COLUMNS (set on the child)
- * keeps that on one line, and any token left after the regex is replaced too.
+ * The server output with credentials removed. `nova serve` prints `?ticket=`
+ * links on a terminal and no token; the output is redacted all the same: COLUMNS
+ * (set on the child) keeps a line whole, and any token left after the regex is
+ * replaced too.
  * If the token could still be reassembled from the text (a wrapped line), the
  * log is withheld rather than written.
  */
@@ -85,6 +86,23 @@ export function redactServeLog(text: string, token: string): string {
     return '[nova serve log withheld: the session token could not be redacted from it]\n';
   }
   return out;
+}
+
+/**
+ * Before the page's scripts run, store the connection a Connect to this server
+ * would leave (once per tab). A dashboard link carries no token.
+ */
+export async function seedConnection(page: Page, server: LiveServer): Promise<void> {
+  await page.addInitScript(([token, base]) => {
+    try {
+      if (window.location.origin !== base || sessionStorage.getItem('e2e-seeded')) return;
+      sessionStorage.setItem('e2e-seeded', '1');
+      localStorage.setItem('novafabric.serve-token', token);
+      localStorage.setItem('novafabric.serve-base', base);
+    } catch {
+      // A frame without storage (about:blank) needs no connection.
+    }
+  }, [server.token, server.base] as const);
 }
 
 /** Why the suite cannot run here, or null when it can. */

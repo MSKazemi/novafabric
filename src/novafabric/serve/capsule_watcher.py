@@ -30,6 +30,12 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from novafabric._capsule_fs import is_capsule_regular_file
+from novafabric._safe_path import (
+    PathEscapeError,
+    UnsafePathSegmentError,
+    require_path_segment,
+    resolve_inside,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -421,18 +427,15 @@ class CapsuleWatcher:
             conn.close()
 
     def ingest_one(self, run_id_or_path: str | Path) -> tuple[bool, bool]:
-        """Ingest a single capsule.
+        """Ingest a single capsule. A path may lead anywhere the process can read.
+
+        For a value taken from a request use :meth:`ingest_confined`.
 
         Returns ``(found, is_new)``:
         - ``(False, False)`` — capsule directory or capsule.yaml not found
         - ``(True, True)``  — found and newly inserted
         - ``(True, False)`` — found and existing row updated
         """
-        import yaml  # noqa: PLC0415
-
-        from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
-        from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
-
         p = Path(run_id_or_path)
         if not p.is_absolute():
             p = self._capsule_dir / str(run_id_or_path)
@@ -440,6 +443,49 @@ class CapsuleWatcher:
                 # A bare name is looked up like a scan: a linked entry in the
                 # capsule dir is never indexed (an explicit path may be a link).
                 return False, False
+        return self._index_capsule(p)
+
+    def ingest_confined(self, run_id_or_path: str | Path) -> tuple[bool, bool]:
+        """:meth:`ingest_one` for a value taken from a request.
+
+        A bare name is looked up in the capsule directory. A path is followed
+        only if :func:`novafabric.serve.paths.confine_read` accepts it (the
+        server's read roots, minus its secrets). A refused one is ``(False,
+        False)``.
+        """
+        confined = self._confined_capsule(run_id_or_path)
+        if confined is None:
+            return False, False
+        return self._index_capsule(confined)
+
+    def _confined_capsule(self, run_id_or_path: str | Path) -> Path | None:
+        """The directory *run_id_or_path* names, or ``None`` if it may not be read."""
+        from novafabric.serve import paths as serve_paths  # noqa: PLC0415
+
+        text = str(run_id_or_path)
+        try:
+            if "/" in text or "\\" in text:
+                # Relative to the capsule directory, as a bare name is.
+                target = self._capsule_dir.resolve() / text
+                return serve_paths.confine_read_checked(target, self._capsule_dir)
+            child = self._capsule_dir / require_path_segment(text, "run_id")
+            if child.is_symlink():
+                return None
+            return resolve_inside(self._capsule_dir, child)
+        except (
+            serve_paths.PathConfinementError,
+            UnsafePathSegmentError,
+            PathEscapeError,
+        ) as exc:
+            logger.warning("capsule watcher: ingest refused: %s", exc)
+            return None
+
+    def _index_capsule(self, p: Path) -> tuple[bool, bool]:
+        import yaml  # noqa: PLC0415
+
+        from novafabric.registry.runs_cache import upsert_run  # noqa: PLC0415
+        from novafabric.serve.capsule_loader import load_manifest_for_index  # noqa: PLC0415
+
         if not p.exists() or not (p / "capsule.yaml").exists():
             return False, False
         try:

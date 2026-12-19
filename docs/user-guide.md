@@ -2207,24 +2207,28 @@ nova serve --experimental
 The `--experimental` flag is mandatory and acknowledges that the dashboard
 API may change.
 
-The terminal prints a URL with an embedded session token:
+The terminal prints a link with a single-use ticket:
 
 ```
-Dashboard: http://127.0.0.1:4321/dashboard?token=<token>
+Dashboard: http://127.0.0.1:4321/dashboard?ticket=<ticket>
 API docs:  http://127.0.0.1:4321/api/docs
 ```
 
 The API docs link carries no token: the Swagger UI and `/api/openapi.json` are public
 pages, while the routes they describe still need one.
 
-Click the URL to open the dashboard in your browser. The token is also
+Click the link to open the dashboard in your browser. It works once, within 10
+minutes; the dashboard exchanges it for a session cookie, good for up to 8 hours
+or until the browser closes (a reload or a second tab keeps working). For another link, run `nova serve --new-link` (add
+`--topology` for the topology view) with the same `NOVAFABRIC_HOME`; or, later or in another
+browser, open `/dashboard` and paste the session token into the connect form. The token is
 written to `$NOVAFABRIC_HOME/.serve-token` (mode 0600) — the start-up panel
 prints the resolved path, which is `~/.novafabric/.serve-token` only when
 `NOVAFABRIC_HOME` is unset.
 
 The token is **not** rotated on every restart. `nova serve` reuses an existing
-`.serve-token` file so that a restart does not break open browser sessions, so
-a URL you were given earlier keeps working after a restart — and the token
+`.serve-token` file, so a token you pasted earlier keeps working after a
+restart (a link and its cookie session do not) — and the token
 stays readable on disk (mode 0600) after the server exits. Delete the file if
 you want the next start to mint a fresh token.
 
@@ -2311,8 +2315,8 @@ unchanged.)
 **Security model:**
 - Localhost only by default (binds `127.0.0.1`)
 - Session token required on every `/api/*` request as an `Authorization: Bearer <token>`
-  header (since v0.111.0 `?token=` is refused outside the live-stream routes; the
-  dashboard link below is a page, which reads the token in the browser)
+  header (`?token=` is refused; live streams take a ticket), or the
+  session cookie and page key the dashboard link is exchanged for
 - DNS-rebinding defence (`Host` header validated)
 - CORS restricted to `localhost` and `127.0.0.1` origins
 - Every write action is confirm-gated and audit-logged

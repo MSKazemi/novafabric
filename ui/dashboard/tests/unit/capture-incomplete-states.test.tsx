@@ -62,7 +62,10 @@ const ANCHORED: CapsuleVerifyResult = {
   identity_trust: 'ca-anchored', identity_statement: 'chains to an anchor you supplied',
   signer_subject: 'CN=sealer', local_seal_identity: false,
   ca_chain_checked: true, ca_chain_ok: true, ca_chain_reason: 'chain ok',
-  capture_tampered: null, special_entries: [], not_covered_by_seal: [],
+  capture_tampered: null, special_entries: [],
+  not_covered_by_seal: [], capture_incomplete: null,
+  redaction_proof: { present: true, usable: true, sha256: `sha256:${'a'.repeat(64)}`, findings_total: 0, unsafe_skips: 0 },
+  recorded_inputs: { input_files: 1, asset_records: 2 },
 };
 
 describe('isCaptureIncomplete', () => {

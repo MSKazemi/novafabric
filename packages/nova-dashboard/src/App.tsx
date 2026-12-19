@@ -19,7 +19,12 @@ import { TV5Panel } from "./components/topology/TV5Panel.js";
 import { TreemapView } from "./components/topology/TreemapView.js";
 import { TableView } from "./components/topology/TableView.js";
 import type { TdpDeltaEvent, MetricSummaryEvent } from "./tdp/types.js";
-import { authFetch, getServeToken, onServeTokenRejected } from "./auth/serveToken.js";
+import {
+  authFetch,
+  getServeToken,
+  missingTokenMessage,
+  onServeTokenRejected,
+} from "./auth/serveToken.js";
 import {
   clusterEdgesUrl,
   clustersUrl,
@@ -55,11 +60,7 @@ export default function App(): React.ReactElement {
 
   useEffect(() => {
     if (!token) {
-      setError(
-        "Missing serve token. Open Topology from the dashboard again (its Topology button, " +
-          "while it is connected to this server), or use the /topology/ link that " +
-          "nova serve --experimental --topology prints.",
-      );
+      setError(missingTokenMessage());
       return;
     }
 

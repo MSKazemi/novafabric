@@ -1023,6 +1023,17 @@ export interface CapsuleVerifyResult {
   special_entries?: string[];
   /** Files the seal does not cover; null when that was not checked. */
   not_covered_by_seal?: string[] | null;
+  // Counts and one digest, never content (issue #271).
+  redaction_proof?: {
+    present: boolean;
+    usable: boolean;
+    sha256: string | null;
+    findings_total: number | null;
+    unsafe_skips: number | null;
+  };
+  recorded_inputs?: { input_files: number; asset_records: number | null };
+  /** Why the capture did not finish; null when it did. */
+  capture_incomplete?: string | null;
 }
 
 // ---------- OpenLineage export result (v0.26.5) ----------
@@ -2312,9 +2323,9 @@ export const api = {
       profile: string; overall_score: number; threshold: number; threshold_met: boolean;
       // gate_passed = score >= threshold AND no blocking finding; optional (absent on an older server).
       // seal_invalid blocks; seal_unbound (a valid seal that does not bind the evidence streams)
-      // is listed but never gates.
+      // and integrity_not_established (no seal) are listed but never gate.
       gate_passed?: boolean;
-      findings?: Array<{ code: 'seal_invalid' | 'seal_unbound' | (string & {}); capsule_id: string; message: string }>;
+      findings?: Array<{ code: 'seal_invalid' | 'seal_unbound' | 'integrity_not_established' | (string & {}); capsule_id: string; message: string }>;
       capsule_count: number; total_controls: number; covered_controls: number;
       partial_controls: number; missing_controls: number;
       coverages: Array<Record<string, unknown>>;

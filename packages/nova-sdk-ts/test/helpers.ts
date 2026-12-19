@@ -15,6 +15,7 @@ export interface RecordedRequest {
   url: string;
   method: string;
   headers: Headers;
+  body: unknown;
 }
 
 /**
@@ -42,6 +43,7 @@ export function recordingFetch(
       url,
       method: init?.method ?? "GET",
       headers: new Headers(init?.headers),
+      body: init?.body,
     };
     requests.push(recorded);
     if (queue === undefined) {

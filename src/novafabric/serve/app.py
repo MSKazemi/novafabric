@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as _dt
+import functools
 import importlib.metadata as importlib_metadata
 import importlib.util
 import json
@@ -81,6 +82,7 @@ from novafabric.serve.auth import (
 )
 from novafabric.serve.authz import build_authz_dependency, record_scope
 from novafabric.serve.body_limits import BodyLimitMiddleware, max_body_bytes
+from novafabric.serve.browser_session import BrowserSessions, SessionCookieMiddleware
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
@@ -100,6 +102,7 @@ from novafabric.serve.diff_limits import (
     is_shared_server,
     read_bounds,
     too_large_detail,
+    whole_run_detail,
 )
 from novafabric.serve.diff_limits import max_diff_bytes as resolve_max_diff_bytes
 from novafabric.serve.diff_limits import max_diff_calls as resolve_max_diff_calls
@@ -127,10 +130,12 @@ from novafabric.serve.pagination import (
     encode_keyset,
     page_items,
 )
+from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
 from novafabric.serve.routers.backup_status import build_backup_status_router
+from novafabric.serve.routers.browser_session import build_browser_session_router
 from novafabric.serve.routers.compliance_exports import build_compliance_exports_router
 from novafabric.serve.routers.cost_trio import build_cost_trio_router
 from novafabric.serve.routers.dashboards import build_dashboards_router
@@ -159,6 +164,7 @@ from novafabric.serve.validation_errors import install_bounded_validation_errors
 if TYPE_CHECKING:
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.serve.evidence_verify import BundleVerdictCache
+    from novafabric.trust.novaseal.sigstore_signer import SigstoreVerificationResult
 
 logger = logging.getLogger(__name__)
 
@@ -176,8 +182,9 @@ _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 
 #: Browser security headers on every ``nova serve`` response (review frontend-dashboard-01,
 #: defence in depth). No plugins, no ``<base>`` hijack, no framing (click-jacking), no
-#: MIME sniffing, and no Referer: the dashboard token can travel in ``?token=``, so a
-#: Referer would hand it to any site the dashboard links to. The ``Content-Security-Policy``
+#: MIME sniffing, and no Referer: a link ticket is in the URL until the page removes it
+#: (and someone may still type a ``?token=`` link), and a Referer would hand it to any
+#: site the dashboard links to. The ``Content-Security-Policy``
 #: here is the base policy, sent as-is only with the Swagger UI page (``/api/docs``,
 #: which loads its script from a CDN); every other response gets the stricter policy
 #: from :mod:`novafabric.serve.csp`, which adds ``script-src`` with per-build hashes of
@@ -189,16 +196,11 @@ SECURITY_HEADERS: dict[str, str] = {
     "Referrer-Policy": "no-referrer",
 }
 
-#: Routes whose clients cannot send a header (``EventSource``), so ``?token=`` stays
-#: accepted there. Every other plain HTTP route refuses it (ADR-0228 phase 2, after the
-#: v0.110.0 ``Deprecation`` header): query tokens leak through history, logs and Referer
-#: (RFC 6750 §2.3, §5.3). WebSockets never reach the HTTP middleware that enforces this.
-QUERY_TOKEN_STREAM_ROUTES: frozenset[str] = frozenset({"/api/runs/stream", "/metrics/stream"})
 
 #: Body of the 401 a request gets when ``?token=`` was its only credential.
 QUERY_TOKEN_REFUSED = (
-    "?token= is not accepted on this route (since v0.111.0); send the token as "
-    "Authorization: Bearer <token>"
+    "?token= is not accepted; send the token as Authorization: Bearer <token>, or open "
+    "a live stream with a ticket from POST /api/stream-ticket"
 )
 
 
@@ -277,12 +279,51 @@ def _number_field[N: (int, float)](
         raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
 
 
-def _seal_refusal_text(exc: CapsuleSealInvalidError, what: str) -> str:
-    """The 409 text for a broken seal: the run id to the client, the path to the log."""
-    logger.warning("nova serve: %s refused: %s", what, exc)
-    return (
-        f"capsule {exc.capsule_dir.name}: failed seal verification (reason: {exc.reason}); "
-        "not exported. Run `nova verify` on this capsule for the details."
+def _seal_refusal_text(exc: CapsuleSealInvalidError, where: str) -> str:
+    """The client text of a broken-seal 409 on an export route."""
+    return client_error_text(
+        exc,
+        where=where,
+        run_id=exc.capsule_dir.name,
+        message=(
+            f"failed seal verification (reason: {exc.reason}); not exported. "
+            "Run `nova verify` on this capsule"
+        ),
+    )
+
+
+def _path_refusal_text(exc: _serve_paths.PathConfinementError) -> str:
+    """The client text of a refused request path: no server directory, no file name."""
+    if isinstance(exc, _serve_paths.PathDeniedError):
+        message = "path refused: it reaches server secrets or key material"
+    elif isinstance(exc, _serve_paths.InvalidRequestPathError):
+        message = "path must be a non-empty, usable string without a NUL byte"
+    else:
+        message = (
+            "path has '..' segments or resolves outside the directories this server "
+            f"may use; an operator can add one with {_serve_paths.PATH_ROOTS_ENV}"
+        )
+    # A policy refusal: logged, and answered without a reference, so that two refusals
+    # of the same rule are identical whatever is behind the path.
+    client_error_text(exc, where="request path check", message=message)
+    return message
+
+
+def _too_large_text(exc: Exception) -> str:
+    """The client text of a 413 for an evidence bundle over a read bound."""
+    return client_error_text(
+        exc,
+        where="evidence bundle read",
+        message="the bundle is too large to read here; run `nova verify` on it instead",
+    )
+
+
+def _profile_refusal_text(exc: ValueError) -> str:
+    """The client text of a 422 for a control profile that cannot be loaded."""
+    return client_error_text(
+        exc,
+        where="control profile",
+        message="unknown or unusable control profile; name a packaged one or a valid file",
     )
 
 
@@ -335,7 +376,7 @@ def _confine_path(
     try:
         return confiner(candidate)
     except _serve_paths.PathConfinementError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=_path_refusal_text(exc)) from exc
 
 
 # ---------- Cursor pagination helpers (B-1) ----------
@@ -716,6 +757,17 @@ _POLICY_SCAN_CAP = 10_000
 #: bound protects the thread pool, not the event loop.
 _POLICY_OPA_TIMEOUT_S = 10.0
 
+#: How long ``POST /api/seal/sigstore/sign`` waits for Sigstore.
+SIGSTORE_SIGN_TIMEOUT_S = 60.0
+#: How long ``POST /api/seal/sigstore/verify`` waits.
+SIGSTORE_VERIFY_TIMEOUT_S = 30.0
+
+
+def _log_sigstore_failure(call: asyncio.Future[Any]) -> None:
+    """Retrieve and log the error of a Sigstore call, one nobody waits for included."""
+    if not call.cancelled() and (error := call.exception()) is not None:
+        logger.warning("a Sigstore call ended with an error: %s", error)
+
 #: A decision id or audit id as written by NovaFabric (UUID / ULID / ``aud-…``).
 #: /api/policy/explain matches it exactly; a pattern keeps wildcards and empty
 #: strings out of the query entirely.
@@ -969,6 +1021,7 @@ def create_app(
     max_diff_depth: int | None = None,
     max_diff_manifest_bytes: int | None = None,
     allowed_hosts: Sequence[str] | None = None,
+    browser_sessions: BrowserSessions | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. Pure factory; no side effects beyond app creation.
 
@@ -990,6 +1043,9 @@ def create_app(
     ``allowed_hosts`` are the ``Host`` names answered beside the loopback ones
     (ADR-0340); ``None`` reads ``NOVAFABRIC_SERVE_ALLOWED_HOSTS``. A value that is
     not one host name or IP address raises ``AllowedHostError``.
+
+    ``browser_sessions`` holds the link tickets and cookie sessions; ``nova
+    serve`` passes its own so it can put a ticket in the links it prints.
 
     ``csp_static_dir`` is the directory whose inline-script hashes the
     Content-Security-Policy allows (issue #278). It defaults to ``static_dir``; a
@@ -1159,6 +1215,12 @@ def create_app(
     app.add_middleware(BodyLimitMiddleware, limit=max_body_bytes())
     install_bounded_validation_errors(app)
 
+    # A dashboard page signs in with a cookie instead of a token in its link; inside
+    # the host guard, so a refused Host never reaches the session store.
+    sessions = browser_sessions or BrowserSessions(token)
+    app.state.browser_sessions = sessions
+    app.add_middleware(SessionCookieMiddleware, sessions=sessions)
+
     # CORS: only same-origin and localhost dev servers (Astro at :4321 by default)
     app.add_middleware(
         CORSMiddleware,
@@ -1263,6 +1325,16 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    # One Sigstore signing at a time, off the event loop; further ones are refused.
+    sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
+    sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
+    sigstore_signing_capsule: Path | None = None  # of the signing above
+    # Likewise for verification, apart, so a signing that hangs does not stop it.
+    sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
+    sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
+    # One trust root fetch at a time; whoever needs it meanwhile waits for that one.
+    sigstore_fetchers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-f")
+    sigstore_fetching: asyncio.Future[None] | None = None
     diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
     diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
@@ -1280,6 +1352,28 @@ def create_app(
     # Bounded and paged reads of a run's detail: off the event loop, and one at a
     # time, so that their memory does not add up.
     run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
+
+    async def _hold_to_run_limits(cdir: Path, request: Request) -> None:
+        """413 for a run too large for a route that loads it whole (ADR-0339).
+
+        The limits and defaults of the run detail; none on a local server unless set.
+        """
+        bounds = read_bounds(diff_configured, shared=diff_shared, headers=request.headers)
+        if bounds is None:
+            return
+        from novafabric.diff._engine import (  # noqa: PLC0415
+            ComparisonTooLargeError,
+            ReadLimits,
+        )
+        from novafabric.serve.run_detail_read import check_run  # noqa: PLC0415
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                run_reads, check_run, cdir, ReadLimits(*bounds)
+            )
+        except ComparisonTooLargeError as exc:
+            message = whole_run_detail(exc.measure, exc.limit, exc.found, exc.file)
+            raise HTTPException(status_code=413, detail=message) from exc
 
     # ---------- request-supplied filesystem paths (serve.paths allowlist) ----------
 
@@ -1346,8 +1440,8 @@ def create_app(
         authorization: str | None = Header(default=None),
     ) -> str:
         # Bearer-first: when an Authorization header is present it is authoritative.
-        # ``t`` only ever arrives on QUERY_TOKEN_STREAM_ROUTES: refuse_query_token
-        # strips ?token= from every other plain HTTP request before routing.
+        # ``t`` never arrives over HTTP: refuse_query_token strips ?token= from every
+        # request before routing.
         candidate = extract_bearer(authorization) or t
         if not candidate:
             raise HTTPException(
@@ -1457,24 +1551,22 @@ def create_app(
         install_http_metrics_middleware(app, _http_metrics)
 
     # Phase 2 of retiring ``?token=`` on plain HTTP routes (ADR-0228; phase 1, the
-    # ``Deprecation`` header, shipped in v0.110.0): outside the SSE stream routes the
-    # ``token`` parameter is removed before routing, so no dependency can authenticate
-    # with it. A request refused only for that reason gets a 401 that says so (RFC 6750
+    # ``Deprecation`` header, shipped in v0.110.0): the ``token`` parameter is removed
+    # before routing, the event-stream routes included, so no dependency can
+    # authenticate with it. A request refused only for that reason gets a 401 that says so (RFC 6750
     # §3 ``invalid_request``) and is counted (``nova_query_token_requests_total``), or
     # logged at most once per interval without prometheus-client. Page loads such as
-    # ``/dashboard?token=`` are unaffected: the SPA reads the token in the browser.
+    # ``/dashboard?token=`` are unaffected: the SPA only removes the token there.
     # -inf, not 0.0: time.monotonic() counts from boot, so a host up for less than
     # the interval (a fresh CI runner or node) would otherwise never log the first use.
     _query_token_last_log = [float("-inf")]
 
     @app.middleware("http")
     async def refuse_query_token(request: Request, call_next):  # type: ignore[no-untyped-def]
-        if request.scope.get("path") in QUERY_TOKEN_STREAM_ROUTES:
-            return await call_next(request)
         stripped, found = strip_query_token(request.scope.get("query_string", b""))
         if not found or _routes_to_a_mount(request):
             # A static page (``/dashboard?token=``) never authenticates, and its
-            # trailing-slash redirect must keep the token for the browser app to read.
+            # trailing-slash redirect keeps the query for the browser app to clean up.
             return await call_next(request)
         request.scope["query_string"] = stripped
         response = await call_next(request)
@@ -2104,7 +2196,10 @@ def create_app(
                     }},
                 )
             except ContentSearchError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                failed = client_error_text(
+                    exc, where="content search", message="content query failed"
+                )
+                raise HTTPException(status_code=400, detail=failed) from exc
 
             items: list[dict[str, Any]] = [
                 {
@@ -2266,7 +2361,6 @@ def create_app(
 
     @app.get("/api/runs/stream")
     async def stream_runs(
-        t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
         ticket: str | None = Query(default=None),
     ) -> StreamingResponse:
@@ -2278,13 +2372,13 @@ def create_app(
         The token is validated inline (SSE cannot use streaming + Depends easily).
 
         ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
-        in the URL; ``?token=`` is deprecated. The stream ends when the issued
+        in the URL; ``?token=`` is refused. The stream ends when the issued
         token behind it is revoked.
         """
         # The same check as every other route, issued (ADR-0252) tokens included:
         # comparing against the session token alone 401'd them (review serve-14).
         try:
-            credential = _open_stream("/api/runs/stream", ticket, t, authorization)
+            credential = _open_stream("/api/runs/stream", ticket, authorization)
         except HTTPException:
             return StreamingResponse(
                 iter([]),
@@ -2507,10 +2601,19 @@ def create_app(
         try:
             case = SafetyCaseCompiler().build(cdir, template)
         except TemplateError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="safety case", message="unknown or unusable safety-case template"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         except NotACapsuleError as exc:
             # A capsule.yaml without a valid run_id: the case would name no run.
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc,
+                where="safety case",
+                message="not a Run Capsule with a usable capsule.yaml",
+                run_id=run_id,
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         return case.model_dump(mode="json")
 
     @app.post("/api/runs/{run_id}/verify", dependencies=[Depends(verify_token)])
@@ -2546,10 +2649,14 @@ def create_app(
             try:
                 state = unseal_state(cdir)
             except UnsealError as exc:
+                logger.warning("nova serve: capsule %r: %s", cdir.name, exc)
                 return {
                     "sealed": False,
                     "configured": None,
-                    "message": str(exc),
+                    "message": (
+                        "unseal-record.json cannot be used; this capsule is not verified. "
+                        "Run `nova verify` on this capsule for the details."
+                    ),
                     "not_covered_by_seal": None,
                 }
             if state is None:
@@ -2677,6 +2784,8 @@ def create_app(
             # where that output has one, so a check that did not run reads as
             # "not established" instead of being folded into a pass.
             **_per_check_fields(report),
+            # Off the event loop: it hashes the proof and lists inputs/.
+            **await asyncio.to_thread(_evidence_facts, cdir),
         }
 
     @app.get("/api/assets", dependencies=[Depends(verify_token)])
@@ -2969,36 +3078,33 @@ def create_app(
     _stream_auth = StreamAuth(token, recheck_s=recheck_seconds())
     app.state.stream_auth = _stream_auth
     app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
+    app.include_router(build_browser_session_router(sessions))
 
     def _open_stream(
-        path: str, ticket: str | None, t: str | None, authorization: str | None
+        path: str, ticket: str | None, authorization: str | None
     ) -> StreamCredential:
-        """A stream's credential: the token (header or query), or else a ticket."""
+        """A stream's credential: the token in the header, or else a ticket."""
         bearer = extract_bearer(authorization)
-        if bearer is None and not t and isinstance(ticket, str):
+        if bearer is None and isinstance(ticket, str):
             try:
                 return _stream_auth.redeem_ticket(ticket, path)
             except StreamRefusedError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
                 ) from None
-        verify_token(t, authorization)
+        verify_token(None, authorization)
         try:
-            credential = _stream_auth.credential_for(bearer or t or "")
+            return _stream_auth.credential_for(bearer or "")
         except StreamRefusedError as exc:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)
             ) from None
-        if bearer is None:
-            _stream_auth.warn_query_token(path)
-        return credential
 
     def _metrics_credential(
         ticket: str | None = Query(default=None),
-        t: str | None = Query(default=None, alias="token"),
         authorization: str | None = Header(default=None),
     ) -> StreamCredential:
-        return _open_stream("/metrics/stream", ticket, t, authorization)
+        return _open_stream("/metrics/stream", ticket, authorization)
 
     # Single-use download tickets: a browser download is a navigation and cannot
     # send a header, so the dashboard mints a ticket (header-authenticated) and
@@ -3109,7 +3215,7 @@ def create_app(
             )
             raise HTTPException(
                 status_code=422,
-                detail=f"Evidence bundle '{bundle_id}' cannot be read safely: {exc}",
+                detail=client_error_text(exc, where=f"Reading evidence bundle '{bundle_id}'"),
             ) from exc
 
     @app.get("/api/evidence/{bundle_id}", dependencies=[Depends(verify_token)])
@@ -3139,7 +3245,8 @@ def create_app(
         except TrustedKeysError as exc:
             logger.error("evidence_trust_list_unusable", extra={"reason": str(exc)[:300]})
             raise HTTPException(
-                status_code=500, detail=f"Evidence signer trust list is unusable: {exc}"
+                status_code=500,
+                detail=client_error_text(exc, where="Reading the evidence signer trust list"),
             ) from exc
         handle = _open_evidence_bundle(bundle_id)
         # Off the event loop: reads, hashes and verifies ZIP members.
@@ -3180,7 +3287,7 @@ def create_app(
                     tsa_chain_check=_bundle_tsa_chain_ok,
                 )
             except BundleTooLargeError as exc:
-                raise HTTPException(status_code=413, detail=str(exc)) from exc
+                raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         size_bytes = os.fstat(snapshot.fileno()).st_size
         fingerprints = list(verdict.signer_fingerprints)
         signing_key_fingerprint = fingerprints[0] if len(fingerprints) == 1 else None
@@ -3199,7 +3306,7 @@ def create_app(
                     try:
                         manifest = read_bundle_manifest(zf)
                     except BundleTooLargeError as exc:
-                        raise HTTPException(status_code=413, detail=str(exc)) from exc
+                        raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
                     except BundleArchiveError:
                         manifest = {}
 
@@ -3302,7 +3409,8 @@ def create_app(
             # A configured anchor that cannot be read must never degrade to "no anchor".
             logger.error("evidence_trust_list_unusable", extra={"reason": str(exc)[:300]})
             raise HTTPException(
-                status_code=500, detail=f"Evidence signer trust list is unusable: {exc}"
+                status_code=500,
+                detail=client_error_text(exc, where="Reading the evidence signer trust list"),
             ) from exc
         try:
             check = await asyncio.to_thread(
@@ -3317,11 +3425,7 @@ def create_app(
                 status_code=404, detail=f"Evidence bundle '{bundle_id}' not found."
             ) from exc
         except BundleTooLargeError as exc:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Bundle '{bundle_id}' is too large to verify here ({exc}); "
-                "run `nova verify` on the bundle instead.",
-            ) from exc
+            raise HTTPException(status_code=413, detail=_too_large_text(exc)) from exc
         except (
             zipfile.BadZipFile,
             NotImplementedError,  # a newer ZIP format version
@@ -3329,7 +3433,13 @@ def create_app(
             BundleArchiveError,
             CapsuleEntryError,
         ) as exc:
-            raise _BundleNotReadable(f"Bundle '{bundle_id}' is not a valid ZIP: {exc}") from exc
+            raise _BundleNotReadable(
+                client_error_text(
+                    exc,
+                    where="evidence bundle verify",
+                    message=f"Bundle '{bundle_id}' is not a valid ZIP",
+                )
+            ) from exc
 
         errors = check.outcome.problems() + check.timestamp_errors
         # Only runs a verified run statement signs are reported or looked up
@@ -3688,7 +3798,10 @@ def create_app(
         except OTLPIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (ValueError, RecursionError) as exc:  # bad JSON, encoding or depth
-            raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
+            detail = client_error_text(
+                exc, where="OTLP trace ingest", message="invalid JSON body"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
 
         if result.genai_spans == 0:
             return {
@@ -3774,7 +3887,15 @@ def create_app(
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
             # fault but input that cannot be compared (ADR-0303 Am. 2).
-            raise HTTPException(status_code=422, detail=f"cannot compare: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="run comparison",
+                message=(
+                    f"cannot compare {run_a} and {run_b}: "
+                    f"{Path(exc.path).name}: {exc.public_reason}"
+                ),
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if hasattr(report, "model_dump"):
             return report.model_dump(mode="json")  # type: ignore[no-any-return]
         # DiffEngine returns the DiffReport dataclass. Its counts and has_changes are
@@ -4239,6 +4360,7 @@ def create_app(
 
     @app.post("/api/evidence/{run_id}")
     async def export_evidence_endpoint(
+        request: Request,
         run_id: str,
         body: ExportEvidenceRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4257,6 +4379,7 @@ def create_app(
         output_path = _confine_write(body.output_path) if body.output_path else out_default
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.compliance.export._seal_guard import (
                 CapsuleSealInvalidError,
@@ -4269,7 +4392,10 @@ def create_app(
             )
             from novafabric.evidence.signing import LocalSigner
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"evidence bundle module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/evidence/{run_id}"),
+            )
 
         key_was_autogenerated = False
         if not key_path.exists():
@@ -4285,10 +4411,7 @@ def create_app(
                 )
                 raise HTTPException(
                     status_code=400,
-                    detail=(
-                        f"Signing key not found at {key_path}."
-                        " Generate it or correct `key_path`."
-                    ),
+                    detail="Signing key not found. Generate it or correct `key_path`.",
                 )
             # Default path is missing — auto-generate a fresh demo keypair.
             try:
@@ -4326,11 +4449,15 @@ def create_app(
             )
             out = builder.build()
         except CapsuleSealInvalidError as e:
-            detail = (
-                e.client_text(tail="not exported")
-                if isinstance(e, CapsuleSealRequiredError)
-                else f"capsule {e.capsule_dir.name}: seal verification failed "
-                f"(reason: {e.reason}); not exported"
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=e.capsule_dir.name,
+                message=(
+                    "no .seal and a seal was required; not exported"
+                    if isinstance(e, CapsuleSealRequiredError)
+                    else f"seal verification failed (reason: {e.reason}); not exported"
+                ),
             )
             audit.append(
                 action="export_evidence",
@@ -4350,7 +4477,13 @@ def create_app(
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=409, detail=str(e))
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message="the capsule records unsafe_skips; set allow_unsafe_skips to export it",
+            )
+            raise HTTPException(status_code=409, detail=detail) from e
         except CapsuleValidationError as e:
             audit.append(
                 action="export_evidence",
@@ -4360,7 +4493,17 @@ def create_app(
                 result="error",
                 error=str(e),
             )
-            raise HTTPException(status_code=422, detail=str(e))
+            detail = client_error_text(
+                e,
+                where="evidence export",
+                run_id=run_id,
+                message=(
+                    "the capsule holds a symbolic link, which an export never follows"
+                    if isinstance(e, CapsuleLinkError)
+                    else "the capsule is incomplete or malformed; not exported"
+                ),
+            )
+            raise HTTPException(status_code=422, detail=detail) from e
 
         size = out.stat().st_size if out.exists() else 0
         extra: dict[str, Any] = {"size_bytes": size}
@@ -4477,7 +4620,8 @@ def create_app(
                 code = 403  # policy refusal, not an unmet precondition
             else:
                 code = 412
-            raise HTTPException(status_code=code, detail=str(e)) from e
+            refusal = getattr(e, "public_message", str(e))
+            raise HTTPException(status_code=code, detail=refusal) from e
 
         audit.append(
             action="promote_asset",
@@ -4541,7 +4685,8 @@ def create_app(
                 code = 409
             else:
                 code = 412
-            raise HTTPException(status_code=code, detail=str(e)) from e
+            refusal = getattr(e, "public_message", str(e))
+            raise HTTPException(status_code=code, detail=refusal) from e
         except AssetNotFoundError as e:
             audit.append(
                 action="rollback_asset",
@@ -4635,6 +4780,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/forensic")
     async def forensic_replay_endpoint(
+        request: Request,
         run_id: str,
         body: ForensicReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4645,11 +4791,15 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/forensic"),
+            )
 
         flags = ReplayFlags(mode="forensic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4683,6 +4833,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/dry-run")
     async def dry_run_replay_endpoint(
+        request: Request,
         run_id: str,
         body: DryRunReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4693,11 +4844,15 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/dry-run"),
+            )
 
         flags = ReplayFlags(mode="forensic", dry_run=True)
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4742,6 +4897,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/semantic")
     async def semantic_replay_endpoint(
+        request: Request,
         run_id: str,
         body: SemanticReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4752,11 +4908,15 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/semantic"),
+            )
 
         flags = ReplayFlags(mode="semantic")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4793,6 +4953,7 @@ def create_app(
 
     @app.post("/api/runs/{run_id}/replay/exact")
     async def exact_replay_endpoint(
+        request: Request,
         run_id: str,
         body: ExactReplayRequest = Body(...),
         actor_fp: str = Depends(verify_token),
@@ -4803,11 +4964,15 @@ def create_app(
                 detail="confirmation required (set confirmed=true)",
             )
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             from novafabric.replay._engine import ReplayEngine
             from novafabric.replay._flags import ReplayFlags
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"replay module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/replay/exact"),
+            )
 
         flags = ReplayFlags(mode="exact")
         engine = ReplayEngine(capsule_dir=cdir, flags=flags, base_dir=cdir.parent)
@@ -4896,7 +5061,10 @@ def create_app(
                 _write_proof,
             )
         except ImportError as e:
-            raise HTTPException(status_code=501, detail=f"redact module unavailable: {e}")
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(e, where="POST /api/runs/{run_id}/redact"),
+            )
 
         # A rescan replaces redaction-proof.json (and any file it redacts), which
         # the seal binds. No override here: unsealing is a deliberate CLI step.
@@ -4997,7 +5165,7 @@ def create_app(
     # ---------- Layer B: Validate capsule ----------
 
     @app.post("/api/runs/{run_id}/validate", dependencies=[Depends(verify_token)])
-    async def validate_capsule_endpoint(run_id: str) -> dict[str, Any]:
+    async def validate_capsule_endpoint(request: Request, run_id: str) -> dict[str, Any]:
         """Validate a capsule's schema and required files.
 
         Replicates the logic of `nova validate <capsule_dir>` without
@@ -5011,6 +5179,7 @@ def create_app(
         from novafabric import _bounded_yaml  # noqa: PLC0415
 
         cdir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cdir, request)
 
         _CAPSULE_SCHEMAS = {
             "capsule.yaml": "run-capsule.schema.json",
@@ -5134,21 +5303,23 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc))
         except (CapsuleNotFoundError, SubjectNotFoundError) as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=404, detail=str(exc))
+            raise HTTPException(status_code=404, detail=score_refusal(exc, run_id=run_id))
         except IdempotencyConflictError as exc:
             _audit("error", error=str(exc))
             raise HTTPException(status_code=409, detail=str(exc))
         except (SupersedesNotFoundError, ScoreConfigViolation) as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=score_refusal(exc, run_id=run_id))
         except ScoresStreamBusyError as exc:  # temporary: retry
             _audit("error", error=str(exc))
             raise HTTPException(
-                status_code=503, detail=str(exc), headers={"Retry-After": str(RETRY_AFTER_S)}
+                status_code=503,
+                detail=score_refusal(exc, run_id=run_id),
+                headers={"Retry-After": str(RETRY_AFTER_S)},
             )
         except CapsuleUnusableError as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=score_refusal(exc, run_id=run_id))
 
         _audit("ok", score_id=result.score.score_id,
                idempotent_replay=result.idempotent_replay)
@@ -5207,7 +5378,10 @@ def create_app(
         try:
             policy_input = PolicyInput.model_validate(body)
         except ValueError as exc:  # pydantic.ValidationError: the caller's input
-            raise HTTPException(status_code=422, detail=f"invalid policy input: {exc}")
+            detail = client_error_text(
+                exc, where="policy check", message="invalid policy input"
+            )
+            raise HTTPException(status_code=422, detail=detail)
 
         resource = policy_input.resource
         if (
@@ -5675,7 +5849,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/annex-iv"),
             ) from exc
 
         capsule_path = _resolve_capsule(run_id, capsule_dir)
@@ -5711,7 +5885,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/nis2"),
             ) from exc
 
         if phase not in (1, 2, 3):
@@ -5751,7 +5925,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/subject-proof"),
             ) from exc
 
         pepper_raw = os.environ.get("NOVA_PII_PEPPER", "")
@@ -5823,7 +5997,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"governance module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/governance/classify"),
             ) from exc
 
         valid_vocabs = {"eu-ai-act/2024.1.0", "nist-ai-rmf/1.0.0", "omb-m-24-10/1.0.0"}
@@ -5888,17 +6062,17 @@ def create_app(
     ) -> dict[str, Any]:
         """List evidence checkers for a compliance profile."""
         try:
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/audit/map"),
             ) from exc
 
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
 
         checkers: list[dict[str, Any]] = []
         for ctrl in ctrl_profile.controls:
@@ -5924,11 +6098,11 @@ def create_app(
         """Run compliance audit against a capsule and return a coverage report."""
         try:
             from novafabric.compliance.audit.engine import AuditEngine
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/audit/report"),
             ) from exc
 
         run_id = body.get("run_id", "")
@@ -5939,9 +6113,9 @@ def create_app(
         capsule_path = _resolve_capsule(run_id, capsule_dir)
 
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
 
         # Exactly the requested capsule (review serve-05: data_dir=capsule.parent
         # made the engine look in <store>/capsules and report 0 capsules).
@@ -5987,7 +6161,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"examiner module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/examiner/{format}"),
             ) from exc
 
         run_id = body.get("run_id", "")
@@ -6084,7 +6258,11 @@ def create_app(
                 ) from exc
             raise HTTPException(
                 status_code=404,
-                detail="no capsule manifest (capsule.yaml) for the run or its baseline",
+                detail=client_error_text(
+                    exc,
+                    where="examiner export",
+                    message="no capsule manifest (capsule.yaml) for the run or its baseline",
+                ),
             ) from exc
         except Exception as exc:
             raise HTTPException(
@@ -6311,6 +6489,8 @@ def create_app(
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
         try:
             from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+                AirGappedError,
+                NoAmbientCredentialError,
                 SigstoreBundleStore,
                 SigstoreSigner,
             )
@@ -6336,22 +6516,76 @@ def create_app(
             sigstore_signing_payload,
         )
 
-        payload = sigstore_signing_payload(_resolve_capsule(capsule_id, capsule_dir))
+        cdir = _resolve_capsule(capsule_id, capsule_dir)
+        payload = sigstore_signing_payload(cdir)
         if payload is None:
             raise HTTPException(status_code=422, detail="the capsule has no manifest to sign")
         signed_file, artifact_bytes = payload
 
         home = _nf_paths.nova_home()
         signer = SigstoreSigner()
+
+        def sign_and_store() -> tuple[dict[str, Any], Path]:
+            # One piece of work: a signature that arrives after the time limit is
+            # already in Rekor, so its bundle is still kept.
+            signed = signer.sign_artifact(artifact_bytes, interactive=False)
+            return signed, SigstoreBundleStore.store_bundle(capsule_id, signed, home)
+
+        nonlocal sigstore_signing, sigstore_signing_capsule
+        # In progress until the thread ends, a request that got a 504 included.
+        if sigstore_signing is not None and not sigstore_signing.done():
+            if sigstore_signing_capsule == cdir.resolve():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Not signed: a signing of this capsule is still in progress on "
+                    "this server, and another would add a second public Rekor entry. "
+                    "Check the capsule's seal status when it has ended.",
+                )
+            raise HTTPException(
+                status_code=503,
+                detail="Not signed: another Sigstore signing is still running on this "
+                "server. Try again when it has ended.",
+            )
+        sigstore_signing = asyncio.get_running_loop().run_in_executor(
+            sigstore_signers, sign_and_store
+        )
+        sigstore_signing_capsule = cdir.resolve()
+        sigstore_signing.add_done_callback(_log_sigstore_failure)
         try:
-            bundle = signer.sign_artifact(artifact_bytes)
+            # Shielded: the thread cannot be stopped, and stays the one in progress.
+            bundle, bundle_path = await asyncio.wait_for(
+                asyncio.shield(sigstore_signing), timeout=SIGSTORE_SIGN_TIMEOUT_S
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Signing did not finish within {SIGSTORE_SIGN_TIMEOUT_S:g} seconds. "
+                "Signing may still complete: the bundle is then stored and Rekor holds a "
+                "public entry. Check the capsule's seal status before retrying: `nova verify "
+                f"--backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+            ) from exc
+        except AirGappedError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except NoAmbientCredentialError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="This server has no ambient OIDC credential (a CI or workload identity), "
+                "so nothing was signed. It never starts a browser sign-in. Sign from the "
+                f"command line, which does: `nova seal sign <capsule_dir>/{signed_file} "
+                f"--backend sigstore --capsule-id {capsule_id}`",
+            ) from exc
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=501,
+                detail="novafabric[sigstore] not installed; "
+                "run: pip install novafabric[sigstore]",
+            ) from exc
         except RuntimeError as exc:
             # Sigstore client text can carry identity-provider URLs and token errors.
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="Sigstore signing")
             ) from exc
 
-        bundle_path = SigstoreBundleStore.store_bundle(capsule_id, bundle, home)
         log_index: int | None = None
         try:
             tlog_entries = bundle.get("verificationMaterial", {}).get("tlogEntries", [])
@@ -6400,8 +6634,11 @@ def create_app(
     async def seal_sigstore_verify_endpoint(body: dict[str, Any]) -> dict[str, Any]:
         """Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
-        Loads the bundle written by ``/api/seal/sigstore/sign`` and runs
-        Sigstore's offline verification against the stored inclusion proof.
+        Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
+        against the stored inclusion proof with the cached Sigstore trust root,
+        fetching one only if there is none, never with NOVA_CAPTURE_LEVEL=air_gapped;
+        with neither it answers 503 and does not judge the signature. Fetch and
+        verification run off the event loop, each with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
         capsule_id = str(body.get("capsule_id", "")).strip()
@@ -6422,6 +6659,13 @@ def create_app(
                     "run: pip install novafabric[sigstore]"
                 ),
             )
+
+        from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+            TrustRootUnavailableError,
+            air_gapped,
+            fetch_trust_root,
+            has_cached_trust_root,
+        )
 
         home = _nf_paths.nova_home()
         bundle = SigstoreBundleStore.load_bundle(capsule_id, home)
@@ -6449,7 +6693,61 @@ def create_app(
         _, artifact_bytes = payload
 
         signer = SigstoreSigner()
-        result = signer.verify_bundle(bundle, artifact_bytes)
+        nonlocal sigstore_fetching, sigstore_verifying
+        loop = asyncio.get_running_loop()
+        unavailable = HTTPException(
+            status_code=503,
+            detail="Not verified: this server has no usable cached Sigstore trust root "
+            "and could not fetch one, so the signature was not judged. Give it network "
+            "access, or run "
+            f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
+            "once as the server's user while it is online.",
+        )
+        fetched = False
+        try:
+            if not has_cached_trust_root():
+                if air_gapped():
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Not verified: trust root unavailable, so the signature was "
+                        "not judged. There is no cached one, and this server fetches none "
+                        "(NOVA_CAPTURE_LEVEL=air_gapped).",
+                    )
+                if sigstore_fetching is None or sigstore_fetching.done():
+                    sigstore_fetching = loop.run_in_executor(sigstore_fetchers, fetch_trust_root)
+                    sigstore_fetching.add_done_callback(_log_sigstore_failure)
+                await asyncio.wait_for(
+                    asyncio.shield(sigstore_fetching), timeout=SIGSTORE_VERIFY_TIMEOUT_S
+                )
+                fetched = True
+            # Those who waited for one fetch queue here; others are not queued.
+            if not fetched and sigstore_verifying is not None and not sigstore_verifying.done():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Not verified: another Sigstore verification is still running on "
+                    "this server. Try again when it has ended.",
+                )
+            sigstore_verifying = loop.run_in_executor(
+                sigstore_verifiers,
+                functools.partial(
+                    signer.verify_bundle, bundle, artifact_bytes, cached_only=True
+                ),
+            )
+            sigstore_verifying.add_done_callback(_log_sigstore_failure)
+            # Shielded: a thread cannot be stopped, and stays the one in progress.
+            result = await asyncio.wait_for(
+                asyncio.shield(sigstore_verifying), timeout=SIGSTORE_VERIFY_TIMEOUT_S
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail="Not verified: Sigstore verification did not finish within "
+                f"{SIGSTORE_VERIFY_TIMEOUT_S:g} seconds, so the signature was not judged. "
+                "Try again, or run "
+                f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+            ) from exc
+        except TrustRootUnavailableError as exc:
+            raise unavailable from exc
 
         return {
             "ok": True,
@@ -6470,7 +6768,7 @@ def create_app(
 
         nova_data = _nf_paths.nova_home()
         bundle_store = PromoteBundleStore(nova_data)
-        policy_store = PolicyStore(_seal_db_path())
+        policy_store = PolicyStore(_seal_db_path(), read_only=True)
         try:
             result = verify_sod(
                 capsule_id, policy_store, bundle_store,
@@ -6594,9 +6892,10 @@ def create_app(
                 str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
             )
         except ValueError as exc:  # the caller's PEM did not parse
-            raise HTTPException(
-                status_code=422, detail=f"Failed to parse certificate: {exc}"
-            ) from exc
+            detail = client_error_text(
+                exc, where="seal bypass", message="Failed to parse certificate"
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         now = datetime.now(UTC)
         valid_until = now + timedelta(hours=duration_hours)
@@ -6610,7 +6909,13 @@ def create_app(
         try:
             capsule_digest_hex = capsule_content_digest(_resolve_capsule(capsule_id, capsule_dir))
         except CapsuleDigestError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc,
+                where="seal bypass",
+                message="the capsule has no usable capsule.yaml to digest",
+                run_id=capsule_id,
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         # Sign the channels put_bypass will deliver to (pending / not_configured);
         # the delivery outcome is audited afterwards (review r6).
@@ -6632,9 +6937,10 @@ def create_app(
         try:
             validate_predicate("promote_bypass_v1.json", predicate)
         except PredicateValidationError as exc:
-            raise HTTPException(
-                status_code=422, detail=f"Schema validation error: {exc}"
-            ) from exc
+            detail = client_error_text(
+                exc, where="seal bypass", message="Schema validation error"
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         with tempfile.NamedTemporaryFile(suffix=".pem", delete=False) as kf:
             kf.write(key_pem.strip().encode())
@@ -6764,7 +7070,12 @@ def create_app(
         try:
             location = resolve_merkle_db_uri()
         except (SealConfigError, MerkleLocationError) as exc:
-            raise HTTPException(status_code=422, detail=f"NovaSeal log location: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="seal log check",
+                message="NovaSeal log location is not usable; check the seal configuration",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if is_postgres_dsn(location):
             raise HTTPException(
                 status_code=501,
@@ -6974,8 +7285,9 @@ def create_app(
             raise HTTPException(
                 status_code=501,
                 detail=(
-                    "Capsule KG not available: install with `pip install "
-                    f"'novafabric[scale-kg]'` ({exc})"
+                    "Capsule KG not available: install with "
+                    "`pip install 'novafabric[scale-kg]'`. "
+                    + client_error_text(exc, where="GET /api/kg/status")
                 ),
             ) from exc
 
@@ -6987,7 +7299,10 @@ def create_app(
         try:
             edges = await _kg_call("agent_edges", {"agent_id": agent_id})
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="GET /api/kg/agents/{agent_id}/edges"),
+            ) from exc
         return {"agent_id": agent_id, **edges}
 
     # ---------- DB-CAP-1: Capture-level policy routes (v0.18.0) ----------
@@ -7011,7 +7326,10 @@ def create_app(
                 level_enforcement,
             )
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="GET /api/policy/capture-level"),
+            ) from exc
         policy = CaptureLevelPolicy.from_env()
         tiers = {
             level.value: sorted(CAPTURE_LEVEL_ALLOWLIST[level]) or ["(all fields)"]
@@ -7040,7 +7358,10 @@ def create_app(
         try:
             from novafabric.policies.capture_level import CaptureLevel
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="POST /api/policy/capture-level"),
+            ) from exc
         level = body.get("level")
         if not isinstance(level, str):
             raise HTTPException(status_code=422, detail="body must include {level: str}")
@@ -7314,7 +7635,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"S3 abstraction not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/storage/validate"),
             ) from exc
         configured = os.environ.get("NOVA_S3_ENDPOINT_URL")
         if endpoint is not None and endpoint != configured:
@@ -7659,7 +7980,10 @@ def create_app(
                 RunEnvelope,
             )
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="GET /api/schema/list"),
+            ) from exc
 
         # Categorise event types by phase for the UI
         categories: dict[str, list[str]] = {
@@ -8368,7 +8692,10 @@ def create_app(
         try:
             parent_manifest = read_capsule_manifest(parent_dir, operation="nova serve")
         except CapsuleManifestError as exc:
-            raise HTTPException(status_code=422, detail=f"Cannot parse manifest: {exc}") from exc
+            detail = client_error_text(
+                exc, where="run children", message="Cannot parse manifest", run_id=run_id
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if parent_manifest is None:
             raise HTTPException(
                 status_code=422, detail=f"Cannot parse manifest: no manifest in {run_id}"
@@ -8429,7 +8756,10 @@ def create_app(
         try:
             from novafabric.capsule.validator import DistributedCapsuleValidator
         except ImportError as exc:
-            raise HTTPException(status_code=501, detail=str(exc)) from exc
+            raise HTTPException(
+                status_code=501,
+                detail=client_error_text(exc, where="POST /api/runs/{run_id}/validate-distributed"),
+            ) from exc
         try:
             validator = DistributedCapsuleValidator(parent_dir)
             result = validator.validate_distributed(run_id)
@@ -8506,7 +8836,10 @@ def create_app(
             # Lead with the stable refusal code, like delete_inconsistent_pending
             # above, so a client can branch on it without parsing the prose.
             hold_ids = exc.details.get("hold_ids")
-            detail = f"{exc.code}: {exc}" if not hold_ids else f"{exc.code}: {exc} {hold_ids}"
+            message, _ = delete_refusal(exc, run_id=run_id)
+            detail = f"{exc.code}: {message}"
+            if hold_ids:
+                detail = f"{detail} {hold_ids}"
             raise HTTPException(status_code=409, detail=detail) from exc
 
         conn = capsule_index.open_index(_db_path)
@@ -8920,16 +9253,16 @@ def create_app(
         """Per-control coverage analysis for the local capsule store (nova audit coverage)."""
         try:
             from novafabric.compliance.audit.engine import AuditEngine
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/audit/coverage"),
             ) from exc
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
             engine = AuditEngine(
@@ -8969,17 +9302,17 @@ def create_app(
 
         try:
             from novafabric.compliance.audit.engine import AuditEngine
-            from novafabric.compliance.audit.loader import load_profile
+            from novafabric.compliance.audit.loader import load_profile_confined
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/audit/bundle"),
             ) from exc
         profile = body.get("profile", "nist-ai-rmf")
         try:
-            ctrl_profile = load_profile(_profile_arg(profile))
+            ctrl_profile = load_profile_confined(_profile_arg(profile), capsule_dir=capsule_dir)
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=_profile_refusal_text(exc)) from exc
         try:
             # The server's own capsule store, not <its parent>/capsules (serve-05).
             engine = AuditEngine(
@@ -9031,7 +9364,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"compliance audit module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/audit/verify"),
             ) from exc
         report_data = body.get("report")
         if not report_data:
@@ -9040,9 +9373,10 @@ def create_app(
             try:
                 report_data = _json.loads(report_data)
             except (ValueError, RecursionError) as exc:  # the caller's own JSON
-                raise HTTPException(
-                    status_code=422, detail=f"report is not valid JSON: {exc}"
-                ) from exc
+                detail = client_error_text(
+                    exc, where="audit report check", message="report is not valid JSON"
+                )
+                raise HTTPException(status_code=422, detail=detail) from exc
         note = (
             "Schema check only — the report is not signed. overall_score and "
             "claimed_evidence_seal_verified are claimed by the report, not re-checked "
@@ -9069,7 +9403,9 @@ def create_app(
     # ---------- Assurance — OWASP LLM evidence report (E-10 / nova assure) ----------
 
     @app.get("/api/assure/{run_id}", dependencies=[Depends(verify_token)])
-    async def api_assure(run_id: str, capsule_path: str | None = None) -> dict[str, Any]:
+    async def api_assure(
+        request: Request, run_id: str, capsule_path: str | None = None
+    ) -> dict[str, Any]:
         """Run OWASP Top 10 for LLM evidence checks against a capsule.
 
         ``capsule_path`` is a bare run id or a directory path. A path must lie
@@ -9094,6 +9430,7 @@ def create_app(
             raise
         if not (cap / "capsule.yaml").is_file():
             return not_found
+        await _hold_to_run_limits(cap, request)
 
         try:
             from novafabric.assure.checker import AssuranceChecker
@@ -9335,7 +9672,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"euaiact module not available: {exc}",
+                detail=client_error_text(exc, where="GET /api/compliance/euaiact/status"),
             ) from exc
         try:
             cfg = EuAiActConfig()
@@ -9368,14 +9705,19 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"euaiact module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/euaiact/export"),
             ) from exc
         cfg = EuAiActConfig()
         try:
             from_dt = _utc_bound(body.get("from_date"))
             to_dt = _utc_bound(body.get("to_date"), end_of_day=True)
         except (ValueError, OverflowError) as exc:
-            raise HTTPException(status_code=422, detail=f"invalid date format: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="EU AI Act export",
+                message="invalid date format; use ISO 8601 (YYYY-MM-DD)",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         try:
             exporter = EuAiActExporter(capsule_dir)
             records = exporter.export(from_dt=from_dt, to_dt=to_dt)
@@ -9396,6 +9738,7 @@ def create_app(
 
     @app.post("/api/compliance/export/rocrate", dependencies=[Depends(verify_token)])
     async def compliance_export_rocrate_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export a capsule as W3C RO-Crate v1.1 ZIP (base64-encoded)."""
@@ -9412,20 +9755,26 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"ro_crate module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/rocrate"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = Path(tmp) / f"{cap_dir.name}.rocrate.zip"
                 try:
                     export_ro_crate(cap_dir, zip_path)
                 except CapsuleEntryError as exc:
-                    logger.warning("nova serve: RO-Crate export refused: %s", exc)
-                    # Some of these name the capsule directory in full.
-                    detail = str(exc)
-                    for where in (str(cap_dir.resolve()), str(cap_dir)):
-                        detail = detail.replace(where, cap_dir.name)
+                    detail = client_error_text(
+                        exc,
+                        where="RO-Crate export",
+                        run_id=run_id,
+                        message=(
+                            "the capsule holds a symbolic link, which an export never follows"
+                            if isinstance(exc, CapsuleLinkError)
+                            else "a capsule file cannot be used; not exported"
+                        ),
+                    )
                     raise HTTPException(status_code=422, detail=detail) from exc
                 zip_bytes = zip_path.read_bytes()
             return {
@@ -9453,6 +9802,7 @@ def create_app(
 
     @app.post("/api/lineage/export-prov", dependencies=[Depends(verify_token)])
     async def lineage_export_prov_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export W3C PROV-JSON lineage document for a capsule."""
@@ -9464,9 +9814,10 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"prov_json module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/lineage/export-prov"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             doc = export_prov_json(cap_dir)
             return {
@@ -9483,6 +9834,7 @@ def create_app(
 
     @app.post("/api/compliance/export/c2pa", dependencies=[Depends(verify_token)])
     async def compliance_export_c2pa_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export C2PA v2.3 manifest for a capsule (ADR-0074 / EU AI Act Art.50)."""
@@ -9500,9 +9852,10 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"c2pa_exporter module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/c2pa"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 out_path = Path(tmp) / "c2pa-manifest.json"
@@ -9546,7 +9899,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"gdpr_ropa module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/ropa"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         cfg: dict[str, str] = {}
@@ -9579,6 +9932,7 @@ def create_app(
 
     @app.post("/api/compliance/export/aibom", dependencies=[Depends(verify_token)])
     async def compliance_export_aibom_endpoint(
+        request: Request,
         body: dict[str, Any] = Body(...),
     ) -> dict[str, Any]:
         """Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom."""
@@ -9590,9 +9944,10 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"aibom module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/aibom"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
+        await _hold_to_run_limits(cap_dir, request)
         try:
             exporter = AIBOMExporter()
             doc = exporter.build_aibom(cap_dir)
@@ -9637,7 +9992,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"nist_rmf module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/nist-rmf"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         try:
@@ -9692,7 +10047,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"pii.dek.store module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/pii/erase"),
             ) from exc
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
@@ -9779,7 +10134,7 @@ def create_app(
         except ImportError as exc:
             raise HTTPException(
                 status_code=501,
-                detail=f"hipaa_safe_harbor module not available: {exc}",
+                detail=client_error_text(exc, where="POST /api/compliance/export/hipaa-proof"),
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         try:
@@ -9904,11 +10259,17 @@ def create_app(
         try:
             adapter = load_eval_suite(suite)
         except EvalSuiteError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="eval run", message="no usable eval suite adapter for this suite"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         try:
             result = adapter.run(cdir, config)
         except EvalSuiteError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="eval run", message="the eval suite could not run"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/eval/run")
@@ -10002,15 +10363,18 @@ def create_app(
                 detail=f"bypass_valid_hours must be between 1 and 168 (got {bypass_valid_hours})",
             )
         if not key_path.exists():
-            raise HTTPException(status_code=400, detail=f"key file not found: {key_path}")
+            raise HTTPException(status_code=400, detail="key_path does not name a file")
         if not cert_path.exists():
-            raise HTTPException(status_code=400, detail=f"cert file not found: {cert_path}")
+            raise HTTPException(status_code=400, detail="cert_path does not name a file")
 
         predicate = build_policy_predicate(proposers, approvers, bypass_valid_hours)
         try:
             validate_predicate("promote_policy_v1.json", predicate)
         except PredicateValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="policy sign", message="Schema validation error"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         payload = json.dumps(predicate).encode()
         try:
             envelope = sign_promote_envelope(
@@ -10096,7 +10460,9 @@ def create_app(
         return {"ok": True, "classification": result.model_dump(mode="json")}
 
     @app.post("/api/aibom/generate", dependencies=[Depends(verify_token)])
-    async def aibom_generate_endpoint(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    async def aibom_generate_endpoint(
+        request: Request, body: dict[str, Any] = Body(...)
+    ) -> dict[str, Any]:
         """Generate CycloneDX AI-BOM(s) for one or all capsules — nova aibom generate."""
         from novafabric.compliance.export.aibom import AIBOMExporter  # noqa: PLC0415
 
@@ -10126,10 +10492,14 @@ def create_app(
                 # outside the capsule dir.
                 for entry in iter_capsule_dirs(capsule_dir):
                     try:
+                        await _hold_to_run_limits(entry, request)
                         if _generate_one(entry):
                             written += 1
                         else:
                             skipped += 1
+                    except HTTPException as exc:
+                        failed += 1
+                        errors.append(f"{entry.name}: {exc.detail}")
                     except Exception as exc:  # noqa: BLE001
                         failed += 1
                         errors.append(
@@ -10145,6 +10515,7 @@ def create_app(
             }
 
         cdir = _resolve_capsule(str(run_id), capsule_dir)
+        await _hold_to_run_limits(cdir, request)
         try:
             wrote = _generate_one(cdir)
         except Exception as exc:  # noqa: BLE001
@@ -10192,7 +10563,7 @@ def create_app(
         try:
             if all_capsules:
                 return {"ok": True, "indexed": watcher.ingest_all()}
-            found, is_new = watcher.ingest_one(target)
+            found, is_new = watcher.ingest_confined(target)
         finally:
             watcher.close()
         if not found:
@@ -10356,14 +10727,19 @@ def create_app(
             )
         except (json.JSONDecodeError, CapsuleEntryError) as exc:
             raise HTTPException(status_code=500, detail=f"corrupt proof: {exc}") from exc
-        from novafabric.capture.seal_scan import scan_outside_seal  # noqa: PLC0415
+        from novafabric.capture.seal_scan import (  # noqa: PLC0415
+            scan_outside_seal,
+            scan_replay_result,
+        )
 
         outside = await asyncio.to_thread(scan_outside_seal, cdir)
-        findings = [*proof.get("findings", []), *outside.findings]
+        replay_findings, replay_unread = await asyncio.to_thread(scan_replay_result, cdir)
+        unproven = [*outside.findings, *replay_findings]
+        findings = [*proof.get("findings", []), *unproven]
         counts = proof.get("findings_count", {})
-        if outside.findings:
+        if unproven:
             by_severity = dict(counts.get("by_severity", {}))
-            for finding in outside.findings:
+            for finding in unproven:
                 by_severity[finding["severity"]] = by_severity.get(finding["severity"], 0) + 1
             counts = counts | {"total": len(findings), "by_severity": by_severity}
         triggered_count = 0
@@ -10387,7 +10763,10 @@ def create_app(
         from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
 
         failed = await asyncio.to_thread(broken_seal, cdir)
-        unsound = bool(failed.status or uncovered or outside.tampered or outside.not_scanned)
+        unsound = bool(
+            failed.status or uncovered or outside.tampered or outside.not_scanned
+            or replay_unread
+        )
         return {
             "ok": True,
             "run_id": run_id,
@@ -10397,7 +10776,9 @@ def create_app(
             "proof_not_covered_by_seal": uncovered,
             "outside_seal_files": list(outside.added),
             "tampered_files": list(outside.tampered),
-            "not_scanned": list(outside.not_scanned),
+            "not_scanned": [
+                *outside.not_scanned, *(["replay_result.yaml"] if replay_unread else [])
+            ],
             "findings_count": counts,
             "findings": findings,
             "fail_on": fail_on,
@@ -10633,7 +11014,7 @@ def create_app(
             try:
                 _stream_auth.open(
                     "/topology/stream",
-                    token=websocket.query_params.get("token"),
+                    token=extract_bearer(websocket.headers.get("authorization")),
                     ticket=websocket.query_params.get("ticket"),
                 )
             except StreamRefusedError:
@@ -11235,13 +11616,14 @@ def create_app(
     # ---------- Diagnose — failure attribution (nova diagnose, ADR-0084) ----------
 
     @app.get("/api/runs/{run_id}/diagnose", dependencies=[Depends(verify_token)])
-    async def api_diagnose(run_id: str) -> dict[str, Any]:
+    async def api_diagnose(request: Request, run_id: str) -> dict[str, Any]:
         """Attribute a failed run to its most likely responsible step."""
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        await _hold_to_run_limits(cap, request)
         try:
             from novafabric.diagnose import attribute_failure
 
@@ -11256,13 +11638,14 @@ def create_app(
     # ---------- Evidence assertions (nova evidence, ADR-0087) ----------
 
     @app.get("/api/evidence/completeness/{run_id}", dependencies=[Depends(verify_token)])
-    async def api_evidence_completeness(run_id: str) -> dict[str, Any]:
+    async def api_evidence_completeness(request: Request, run_id: str) -> dict[str, Any]:
         """Compute the completeness assertion for a capsule."""
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        await _hold_to_run_limits(cap, request)
         try:
             from novafabric.evidence.completeness import compute_completeness
 
@@ -11286,10 +11669,12 @@ def create_app(
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
         try:
+            from novafabric.compliance.audit.loader import load_profile_confined
             from novafabric.evidence.binding import build_bindings
 
+            ctrl_profile = load_profile_confined(profile, capsule_dir=capsule_dir)
             # Blocking capsule IO stays off the event loop (review trust-evidence-05).
-            bindings = await asyncio.to_thread(build_bindings, cap, profile)
+            bindings = await asyncio.to_thread(build_bindings, cap, ctrl_profile)
             return {"ok": True, "run_id": run_id, "profile": profile,
                     "count": len(bindings), "bindings": [_dump(b) for b in bindings]}
         except Exception as exc:  # noqa: BLE001
@@ -11400,13 +11785,14 @@ def create_app(
     # ---------- System card (nova export-system-card, ADR-0085) ----------
 
     @app.post("/api/runs/{run_id}/export-system-card", dependencies=[Depends(verify_token)])
-    async def api_export_system_card(run_id: str) -> dict[str, Any]:
+    async def api_export_system_card(request: Request, run_id: str) -> dict[str, Any]:
         """Generate and SEAL an auto-generated system/audit card."""
         try:
             cap = _resolve_capsule(run_id, capsule_dir)
         except HTTPException as exc:
             # Our own refusal (unknown run, invalid id, a linked capsule).
             return {"ok": False, "run_id": run_id, "error": str(exc.detail)}
+        await _hold_to_run_limits(cap, request)
         try:
             from novafabric._paths import nova_home
             from novafabric.compliance.system_card import SystemCardGenerator
@@ -12158,6 +12544,62 @@ def _per_check_fields(report: Any) -> dict[str, Any]:
         "special_entries": list(report.special_entries),
         # As `nova verify --json`: null, not [], when the per-file check did not run.
         "not_covered_by_seal": list(binding.unlisted) if binding.digests_present else None,
+    }
+
+
+def _evidence_facts(cdir: Path) -> dict[str, Any]:
+    """Redaction proof, recorded inputs and completeness of one capsule (#271).
+
+    Counts and one digest only, never content. No link is followed, and a file
+    that cannot be read is said to be unusable rather than empty.
+    """
+    import hashlib  # noqa: PLC0415
+
+    from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file  # noqa: PLC0415
+    from novafabric._capsule_incomplete import (  # noqa: PLC0415
+        incomplete_capsule_kind,
+        incomplete_capsule_message,
+    )
+
+    def _bytes(name: str) -> bytes | None:
+        try:
+            return read_capsule_file(cdir, name, operation="nova serve")
+        except (CapsuleEntryError, OSError):
+            return None
+
+    proof_path = cdir / "redaction-proof.json"
+    present = os.path.lexists(proof_path)
+    raw = _bytes(proof_path.name) if present else None
+    findings: Any = None
+    skips: Any = []
+    if raw is not None:
+        try:
+            proof = json.loads(raw)
+            findings = proof.get("findings")
+            skips = proof.get("unsafe_skips", [])
+        except (ValueError, AttributeError):
+            findings = None
+    usable = isinstance(findings, list) and isinstance(skips, list)
+
+    assets: int | None = 0
+    if os.path.lexists(cdir / "assets.jsonl"):
+        lines = _bytes("assets.jsonl")
+        assets = None if lines is None else sum(1 for line in lines.splitlines() if line.strip())
+    inputs = 0
+    for root, _dirs, files in os.walk(cdir / "inputs", followlinks=False):
+        inputs += sum(1 for name in files if not os.path.islink(os.path.join(root, name)))
+
+    kind = incomplete_capsule_kind(cdir)
+    return {
+        "redaction_proof": {
+            "present": present,
+            "usable": usable,
+            "sha256": None if raw is None else f"sha256:{hashlib.sha256(raw).hexdigest()}",
+            "findings_total": len(findings) if usable else None,
+            "unsafe_skips": len(skips) if usable else None,
+        },
+        "recorded_inputs": {"input_files": inputs, "asset_records": assets},
+        "capture_incomplete": None if kind is None else incomplete_capsule_message(kind),
     }
 
 

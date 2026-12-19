@@ -10,7 +10,7 @@
  */
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
-import { redactServeLog, skipReason, startServer, type LiveServer } from './serve-fixture';
+import { redactServeLog, skipReason, startServer, type LiveServer, seedConnection } from './serve-fixture';
 
 let server: LiveServer;
 const reason = skipReason();
@@ -32,8 +32,10 @@ test.describe('live nova serve', () => {
     await server?.stop();
   });
 
-  const open = (page: Page, tab = '') =>
-    page.goto(`${server.base}/dashboard?token=${server.token}${tab ? `&tab=${tab}` : ''}`);
+  const open = async (page: Page, tab = '') => {
+    await seedConnection(page, server);
+    await page.goto(`${server.base}/dashboard${tab ? `?tab=${tab}` : ''}`);
+  };
 
   test('home: connects and lists the seeded runs', async ({ page }) => {
     await open(page);

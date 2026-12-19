@@ -1,0 +1,20 @@
+{
+  "classifier_version": "0.117.0",
+  "model_calls": {
+    "covered": 0,
+    "live": 0,
+    "not_servable": 0,
+    "recorded": 0,
+    "servable": 0
+  },
+  "nothing_recorded": false,
+  "reasons": [],
+  "reexecution": {},
+  "refusal": null,
+  "replayable": "full",
+  "schema": "novafabric.replayability/1",
+  "strict_mocked": "start",
+  "tool_calls": {
+    "recorded": 0
+  }
+}

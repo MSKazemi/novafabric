@@ -135,7 +135,9 @@ follows one. They all share one module (`novafabric._capsule_fs`):
   links under `spool/` and `seal/ratchet/`), `nova audit bundle`,
   `nova export-examiner bagit`, and the SDK's `upload_capsule`. Any link counts:
   one to a file or a directory outside the capsule, a dangling one, and one that
-  stays inside the capsule. The error names each link and where it points.
+  stays inside the capsule. The error names each link and where it points; the
+  HTTP 422 of the RO-Crate and evidence export routes says only that there is a
+  link, and the names are in the server log.
 - **Never followed, even when planted mid-export:** files are opened one path
   component at a time with `O_NOFOLLOW`, so a link swapped in after the check
   is refused at open time instead of copied.
@@ -736,7 +738,9 @@ Inside the re-spawned process:
   fact, so the side effect has happened; `--hermetic` (experimental, Linux) blocks instead. *Since v0.106.0 (slice 4, experimental):*
   the result an undeclared function sends back to the model is compared with the
   recorded one and a difference is reported in `replay_contract.tool_result_echo`
-  — report-only, never a failure.
+  — report-only. The same difference also makes the request a changed one, which
+  fails a strict replay (experimental,
+  [changed model requests](architecture/replay-modes.md#changed-model-requests-experimental)).
 
 The replay **fails closed**: an extra model call, a call on an unsupported
 surface, an unmatched MCP, `record.tool`, ADK or Agents SDK tool call, or a recorded response that is never requested

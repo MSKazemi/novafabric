@@ -37,7 +37,7 @@ class ReplayResult:
     model_calls_available: int | None = None  # servable recorded responses
     model_calls_unmatched: int | None = None  # calls with no recorded answer
     # ADR-0319, additive and optional, `mocked` mode only: recorded model calls
-    # on a surface mocked replay cannot serve (they would run live).
+    # on a surface mocked replay cannot serve (not served from the capsule).
     model_calls_not_servable: int | None = None
     tool_calls_live: int | None = None  # intercepted-surface calls run live
     tool_calls_unmatched: int | None = None  # intercepted-surface calls refused

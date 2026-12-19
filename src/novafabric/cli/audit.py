@@ -27,6 +27,7 @@ from rich.table import Table
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
+from novafabric.cli._markup import safe
 from novafabric.compliance.audit import (
     BUILT_IN_PROFILES,
     AuditEngine,
@@ -65,6 +66,16 @@ _ProfileArg = Annotated[
     str,
     typer.Option("--profile", "-p", help=_PROFILE_HELP),
 ]
+_RequireSealArg = Annotated[
+    bool,
+    typer.Option(
+        "--require-seal",
+        help=(
+            "Score only files a verifying seal covers, also where sealing is not "
+            "configured (it is always so where it is)"
+        ),
+    ),
+]
 
 
 def _resolve_dirs(data_dir: Optional[Path]) -> tuple[Path, Path]:  # noqa: UP045
@@ -83,6 +94,8 @@ def _load_engine(
     data_dir: Optional[Path],  # noqa: UP045
     profile: str,
     capsule_id: str | None = None,
+    *,
+    require_seal: bool = False,
 ) -> AuditEngine:
     """Resolve profile and return an :class:`AuditEngine`.
 
@@ -100,7 +113,10 @@ def _load_engine(
         raise typer.Exit(code=1) from exc
     root, capsules_dir = _resolve_dirs(data_dir)
     if capsule_id is None:
-        return AuditEngine(data_dir=root, profile=ctrl_profile, capsules_dir=capsules_dir)
+        return AuditEngine(
+            data_dir=root, profile=ctrl_profile, capsules_dir=capsules_dir,
+            require_seal=require_seal,
+        )
     try:
         capsule = safe_child(capsules_dir, capsule_id, field="capsule id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
@@ -113,7 +129,8 @@ def _load_engine(
         )
         raise typer.Exit(code=2)
     return AuditEngine(
-        data_dir=root, profile=ctrl_profile, capsules_dir=capsules_dir, capsule_paths=[capsule]
+        data_dir=root, profile=ctrl_profile, capsules_dir=capsules_dir, capsule_paths=[capsule],
+        require_seal=require_seal,
     )
 
 
@@ -132,11 +149,25 @@ def _print_findings(report: AuditReport) -> None:
     A blocking finding is an error line; a non-blocking one (``seal_unbound``: the seal
     verifies but cannot show edits to the evidence streams) is a notice.
     """
+    unsealed = 0
     for finding in report.findings:
+        if finding.code == "integrity_not_established":
+            unsealed += 1  # one line for all: every capsule of an unsealed host has one
+            continue
         label = "[red]Finding[/red]  " if finding.blocking else "[yellow]Notice[/yellow]   "
         console.print(
             f"  {label}: {finding.code} — capsule "
             f"{escape(finding.capsule_id)}: {escape(finding.message)}"
+        )
+    if unsealed:
+        scored = (
+            "not scored (seals are required)"
+            if report.seal_required
+            else "scored; --require-seal leaves them out"
+        )
+        console.print(
+            f"  [yellow]Notice[/yellow]   : integrity_not_established — "
+            f"{safe(unsealed)} capsule(s) without a seal; their files are {safe(scored)}"
         )
 
 
@@ -221,6 +252,7 @@ def audit_map(
         bool,
         typer.Option("--json", help="Emit machine-readable JSON instead of a table"),
     ] = False,
+    require_seal: _RequireSealArg = False,
 ) -> None:
     """Map capsule evidence to regulatory controls and report coverage gaps.
 
@@ -228,7 +260,9 @@ def audit_map(
     scientific-reproducibility.
     Exits 1 if any required control has no evidence, or if a scanned capsule
     carries a .seal that fails verification (a ``seal_invalid`` finding: edited
-    after sealing or a damaged seal; a capsule with no .seal is not a finding). A seal
+    after sealing or a damaged seal). A capsule with no .seal is an
+    ``integrity_not_established`` notice; its files are scored unless sealing is
+    configured or --require-seal is given. A seal
     that verifies but does not name the capsule's evidence streams is a ``seal_unbound``
     notice and does not change the exit code.
 
@@ -246,7 +280,7 @@ def audit_map(
       # Export the audit report as JSON
       nova audit map --profile gdpr --json
     """
-    engine = _load_engine(data_dir, profile, capsule_id)
+    engine = _load_engine(data_dir, profile, capsule_id, require_seal=require_seal)
     report = engine.scan()
 
     if output_json:
@@ -278,6 +312,7 @@ def audit_report(
             help="Output format: json-ld (default) or text",
         ),
     ] = "json-ld",
+    require_seal: _RequireSealArg = False,
 ) -> None:
     """Generate a full compliance audit report (JSON-LD or text).
 
@@ -294,7 +329,7 @@ def audit_report(
       # Plain text output
       nova audit report --format text
     """
-    engine = _load_engine(data_dir, profile)
+    engine = _load_engine(data_dir, profile, require_seal=require_seal)
     report = engine.scan()
 
     if format == "text":
@@ -326,6 +361,8 @@ def audit_report(
                     lines.append(f"  MISSING: {m}")
             for m in cov.evidence_not_captured:
                 lines.append(f"  NOT CAPTURED: {m}")
+            for m in cov.evidence_integrity_not_established:
+                lines.append(f"  INTEGRITY NOT ESTABLISHED: {m}")
         content = "\n".join(lines)
     else:
         content = report.model_dump_json(indent=2, by_alias=True, exclude_none=True)
@@ -403,6 +440,7 @@ def audit_bundle(
         Path,
         typer.Option("--output", "-o", help="Output ZIP path"),
     ] = Path("audit-bundle.zip"),
+    require_seal: _RequireSealArg = False,
 ) -> None:
     """Export audit evidence as a ZIP archive for a compliance profile.
 
@@ -418,7 +456,7 @@ def audit_bundle(
       nova audit bundle --profile eu-ai-act-high-risk
       nova audit bundle --profile nist-ai-rmf --output nist-evidence.zip
     """
-    engine = _load_engine(data_dir, profile)
+    engine = _load_engine(data_dir, profile, require_seal=require_seal)
     report = engine.scan()
 
     # Collect capsule directories contributing evidence
@@ -426,6 +464,8 @@ def audit_bundle(
     contributing_ids: set[str] = set()
     for cov in report.coverages:
         contributing_ids.update(cov.capsule_ids)
+        # Not scored, but still handed to the auditor; the report says which they are.
+        contributing_ids.update(cov.integrity_not_established_capsule_ids)
 
     # Read every evidence file before the archive is opened: a capsule holding a
     # symlink refuses the whole bundle and nothing is written. rglob + zf.write
@@ -489,8 +529,13 @@ def audit_coverage(
             max=1.0,
         ),
     ] = 0.8,
+    require_seal: _RequireSealArg = False,
 ) -> None:
     """Show regulatory control coverage for a data directory (CI gate).
+
+    With sealing configured, or with --require-seal, only files that a capsule's
+    verifying seal covers are scored. Files of an unsealed capsule are reported as
+    integrity not established. A file under a broken seal is never scored.
 
     Exits 1 if the coverage score is below the threshold, or if a scanned capsule
     carries a .seal that fails verification (a ``seal_invalid`` finding). A
@@ -506,7 +551,7 @@ def audit_coverage(
       nova audit coverage
       nova audit coverage --profile eu-ai-act-high-risk --threshold 0.9
     """
-    engine = _load_engine(data_dir, profile)
+    engine = _load_engine(data_dir, profile, require_seal=require_seal)
     report = engine.scan()
 
     score_pct = report.overall_score * 100

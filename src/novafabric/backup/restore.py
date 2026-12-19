@@ -1939,10 +1939,14 @@ def _verify_seal_log(home: Path) -> RestoreStepResult:
             ok=True,
             detail="no Merkle log under home — seal log verify skipped",
         )
-    from novafabric.trust.novaseal.merkle import open_merkle_log
+    from novafabric.trust.novaseal.merkle import MerkleLog
 
     try:
-        result = open_merkle_log(merkle_db).verify_consistency()
+        log = MerkleLog(merkle_db, read_only=True)
+        try:
+            result = log.verify_consistency()
+        finally:
+            log.close()
     except Exception as exc:  # noqa: BLE001 — any failure is a failed restore
         return RestoreStepResult(
             name="verify-seal-log", ok=False, detail=f"seal log verify failed: {exc}"

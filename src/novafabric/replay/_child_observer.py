@@ -500,6 +500,110 @@ class SocketObserver:
         return self._counter.seen(sock, address)
 
 
+#: Transports that open their connections in native code, which the socket observer
+#: cannot see (``grpcio``, ``uvloop``). A closed set: a process that loads one is reported.
+NATIVE_TRANSPORTS: tuple[str, ...] = ("grpc", "uvloop")
+#: The event naming one native transport a process loaded, once per process and transport.
+NATIVE_TRANSPORT_EVENT = "native_transport_loaded"
+
+
+class NativeTransportObserver:
+    """Report -- never block, never import -- that this process loaded a native transport.
+
+    Three layers, so a long-lived child killed with SIGTERM is still seen: a transport
+    already in ``sys.modules`` when the observer installs; a ``sys.meta_path`` finder that
+    lets the normal import run and reports once the import of ``grpc`` / ``uvloop`` has
+    succeeded (a probe such as ``importlib.util.find_spec`` or a failing import reports
+    nothing); and a sweep of ``sys.modules`` at interpreter exit. It reads names only: it
+    never imports the transport and never raises into the workload. A process that leaves
+    through ``os._exit``, before it has loaded the transport, is not seen. Stdlib only: this
+    module is copied into replayed children.
+    """
+
+    def __init__(self, events: Any) -> None:
+        self._events = events
+        self._reported: set[tuple[int, str]] = set()
+        self._lock = threading.Lock()
+        self._guard = threading.local()
+        self._finder: Any = None
+        self._atexit = False
+
+    def install(self) -> bool:
+        try:
+            observer = self
+
+            class _Finder:
+                """Delegates to the other finders; wraps the loader to see the import finish."""
+
+                @staticmethod
+                def find_spec(fullname: str, path: Any = None, target: Any = None) -> Any:
+                    if fullname not in NATIVE_TRANSPORTS or getattr(observer._guard, "busy", False):
+                        return None
+                    observer._guard.busy = True
+                    try:
+                        for finder in list(sys.meta_path):
+                            if finder is observer._finder:
+                                continue
+                            spec = finder.find_spec(fullname, path, target)
+                            if spec is not None:
+                                observer._after_exec(spec, fullname)
+                                return spec
+                    except Exception:  # noqa: BLE001 -- never break the import
+                        return None
+                    finally:
+                        observer._guard.busy = False
+                    return None
+
+            self._finder = _Finder()
+            sys.meta_path.insert(0, self._finder)
+            atexit.register(self.sweep)
+            self._atexit = True
+        except Exception:  # noqa: BLE001 -- observation must never break the workload
+            self._finder = None
+            return False
+        self.sweep()
+        return True
+
+    def uninstall(self) -> None:
+        try:
+            if self._finder is not None and self._finder in sys.meta_path:
+                sys.meta_path.remove(self._finder)
+            self._finder = None
+            if self._atexit:
+                atexit.unregister(self.sweep)
+                self._atexit = False
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _after_exec(self, spec: Any, name: str) -> None:
+        """Report *name* when *spec*'s loader finishes executing the module."""
+        loader = spec.loader
+        original = loader.exec_module
+
+        def exec_module(module: Any) -> None:
+            original(module)
+            self._note(name)
+
+        loader.exec_module = exec_module
+
+    def _note(self, name: str) -> None:
+        try:
+            key = (os.getpid(), name)
+            with self._lock:
+                if key in self._reported:
+                    return
+                self._reported.add(key)
+            self._events.emit(NATIVE_TRANSPORT_EVENT, transport=name)
+        except Exception:  # noqa: BLE001 -- observation must never break the workload
+            pass
+
+    def sweep(self) -> None:
+        """Report every native transport in ``sys.modules`` not reported yet."""
+        for name in NATIVE_TRANSPORTS:
+            if sys.modules.get(name) is not None:
+                self._note(name)
+
+
 def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
@@ -1403,6 +1507,7 @@ def bootstrap_child(site_file: str) -> None:
     install_write_observer(events, events_path)
     if SocketObserver(events).install():
         events.emit("network_observer_installed")
+    NativeTransportObserver(events).install()
     if ProcessObserver(events).install():
         events.emit("process_observer_installed")
     start_tree_observation(events, observer="child-bootstrap")

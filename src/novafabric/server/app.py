@@ -22,7 +22,12 @@ from novafabric.serve.stream_auth import recheck_seconds
 from novafabric.serve.stream_guard import StreamGuard
 from novafabric.serve.validation_errors import install_bounded_validation_errors
 from novafabric.server.admission import install_server_admission
-from novafabric.server.auth import _Unauthenticated, unauthenticated_handler
+from novafabric.server.auth import (
+    RegistryUnavailableError,
+    _Unauthenticated,
+    registry_unavailable_handler,
+    unauthenticated_handler,
+)
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import register_handlers
 from novafabric.server.observability import install_server_observability
@@ -331,6 +336,10 @@ def create_app(config: ServerConfig) -> FastAPI:
     # Auth exception handlers
     app.add_exception_handler(_Unauthenticated, unauthenticated_handler)  # type: ignore[arg-type]
     app.add_exception_handler(_Forbidden, forbidden_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(
+        RegistryUnavailableError,
+        registry_unavailable_handler,  # type: ignore[arg-type]
+    )
     from novafabric.server.key_binding import (
         WorkspaceBindingError,
         workspace_binding_handler,

@@ -484,7 +484,8 @@ NOVAFABRIC_SERVE_ALLOWED_HOSTS=nova.example.org
 ```
 
 For a `nova serve` you start yourself, pass `--allowed-host nova.example.org`.
-Then open `https://nova.example.org/dashboard/?token=<token>`.
+Then open `https://nova.example.org/dashboard/` and paste the token into the connect form (not into
+the URL).
 
 The dashboard still requires its session token on every `/api/*` request; the
 proxy adds encryption, not identity. To restrict who can reach it at all, add

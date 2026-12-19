@@ -70,19 +70,18 @@ def test_panel_names_the_resolved_registry_path(
     assert "~/.novafabric/registry.db" not in text
 
 
-def test_the_advertised_token_file_contains_the_advertised_token(
+def test_the_panel_names_the_file_that_holds_the_token(
     nova_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The recovery path must actually work: file contents == URL token."""
-    # The token is printed only to a terminal; CliRunner's stdout is not one.
+    """The recovery path must actually work: the named file holds the server's token."""
+    from novafabric.serve.auth import generate_token
+
     monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
     text = _panel(nova_home, monkeypatch)
     on_disk = (nova_home / ".serve-token").read_text().strip()
-    assert on_disk, "token file is empty"
-    assert f"token={on_disk}" in text, (
-        "the token in the printed URL is not the token on disk — following the "
-        f"panel's own recovery instruction would not work:\n{text}"
-    )
+    assert on_disk and generate_token() == on_disk
+    assert str(nova_home / ".serve-token") in text
+    assert "?ticket=" in text and on_disk not in text, "a link carries a ticket, not the token"
 
 
 def test_app_is_built_with_the_resolved_registry_path(
@@ -118,7 +117,8 @@ def test_a_non_terminal_start_prints_the_fingerprint_not_the_token(
     text = _panel(nova_home, monkeypatch)
     on_disk = (nova_home / ".serve-token").read_text().strip()
     assert on_disk and on_disk not in text, "the admin token reached a non-terminal stdout"
-    assert "token=<token>" in text
+    assert "token=" not in text and "ticket=" not in text
+    assert "novaserve--new-link" in text  # _panel drops the wrapping and spaces
     assert token_fingerprint(on_disk) in text
     assert str(nova_home / ".serve-token") in text
 

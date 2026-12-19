@@ -16,6 +16,8 @@ from rich.markup import escape
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.cli._markup import safe
+from novafabric.cli._sealed_output import refuse_sealed_output
 from novafabric.evidence.bundle import (
     CapsuleValidationError,
     EvidenceBundleBuilder,
@@ -519,13 +521,18 @@ def export_evidence_cmd(
                 f"[yellow]⚠[/yellow] could not extract DSSE envelope for Rekor: {_exc}"
             )
         else:
-            from novafabric.promote.rekor_client import maybe_publish  # noqa: PLC0415
+            from novafabric.promote.rekor_client import (  # noqa: PLC0415
+                maybe_publish,
+                publish_refusal,
+            )
 
             _log_uuid = maybe_publish(_envelope_bytes)
             if _log_uuid:
                 console.print(
                     f"[green]✓[/green] Rekor transparency log entry: {_log_uuid}"
                 )
+            elif refusal := publish_refusal():
+                console.print(f"[yellow]⚠[/yellow] Rekor publish refused: {safe(refusal)}")
             else:
                 console.print(
                     "[yellow]⚠[/yellow] Rekor publish skipped "
@@ -831,6 +838,8 @@ def export_aibom_cmd(
     from novafabric.compliance.export.aibom import AIBOMExporter
 
     out_path = output if output is not None else capsule_dir / "aibom.json"
+    if output is None:  # a named --output is checked for every command
+        refuse_sealed_output(out_path)
 
     exporter = AIBOMExporter()
     try:
@@ -895,6 +904,8 @@ def export_hipaa_proof_cmd(
     from novafabric.compliance.export.hipaa_safe_harbor import HIPAASafeHarborExporter
 
     out_path = output if output is not None else capsule_dir / "hipaa-proof.json"
+    if output is None:  # a named --output is checked for every command
+        refuse_sealed_output(out_path)
 
     exporter = HIPAASafeHarborExporter()
     try:

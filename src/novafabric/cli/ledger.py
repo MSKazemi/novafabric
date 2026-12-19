@@ -17,6 +17,7 @@ module exposes ``ledger_app``; it is wired into the top-level CLI elsewhere.
 from __future__ import annotations
 
 import json
+import sqlite3
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -24,8 +25,14 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
-from novafabric.trust.ledger._anchor import anchor_capsule, discover_jsonl_streams
+from novafabric.trust.ledger._anchor import (
+    SealedLedgerError,
+    UnsignedAttestationLineError,
+    anchor_capsule,
+    discover_jsonl_streams,
+)
 from novafabric.trust.ledger._chain import (
     jsonl_path_for,
     verify_chain,
@@ -96,6 +103,12 @@ def ledger_anchor_cmd(
       nova ledger anchor ./run --key k.pem --agent-id a --principal alice@x
     """
     capsule_dir = _resolve_capsule(capsule)
+    try:
+        # A checkpoint is a signature over the capsule's streams; a broken seal exits 2.
+        refuse_uncovered(capsule_dir, attesting=True)
+    except StrictCoverageError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     streams = _discover_jsonl_streams(capsule_dir)
     if not streams:
         console.print("[red]No .jsonl evidence streams to anchor.[/red]")
@@ -107,14 +120,18 @@ def ledger_anchor_cmd(
         console.print(f"[red]Failed to load signing key:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    record = anchor_capsule(
-        capsule_dir,
-        signer,
-        node_id=node_id,
-        epoch=epoch,
-        agent_id=agent_id,
-        principal=principal,
-    )
+    try:
+        record = anchor_capsule(
+            capsule_dir,
+            signer,
+            node_id=node_id,
+            epoch=epoch,
+            agent_id=agent_id,
+            principal=principal,
+        )
+    except (SealedLedgerError, UnsignedAttestationLineError) as exc:
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     path = checkpoint_path(capsule_dir)
 
     console.print(
@@ -176,9 +193,20 @@ def ledger_verify_cmd(
     capsule_dir = _resolve_capsule(capsule)
     merkle_log = None
     if merkle_db is not None:
-        from novafabric.trust.novaseal.merkle import open_existing_merkle_log  # noqa: PLC0415
+        from novafabric.trust.novaseal.log_location import is_postgres_dsn  # noqa: PLC0415
+        from novafabric.trust.novaseal.merkle import (  # noqa: PLC0415
+            MerkleError,
+            open_existing_merkle_log,
+        )
 
-        merkle_log = open_existing_merkle_log(merkle_db)
+        try:
+            # Verification never writes the log: no migration, no side file (ADR-0297 S2).
+            merkle_log = open_existing_merkle_log(
+                merkle_db, read_only=not is_postgres_dsn(str(merkle_db))
+            )
+        except (MerkleError, sqlite3.DatabaseError) as exc:
+            console.print(f"[red]Merkle log cannot be read:[/red] {safe(exc)}")
+            raise typer.Exit(code=2) from exc
         if merkle_log is None:
             console.print(f"[red]Merkle log not found:[/red] {safe(merkle_db)}")
             raise typer.Exit(code=2)

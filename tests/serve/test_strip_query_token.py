@@ -31,8 +31,7 @@ def test_strip_query_token(raw: bytes, expected: bytes, found: bool) -> None:
 def test_a_page_link_keeps_its_token_through_the_static_redirect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``/dashboard?token=`` is served by the static mount: its trailing-slash redirect
-    must keep the token, which the browser app reads (and then sends as a header)."""
+    """``/dashboard?token=`` is served by the static mount, which authenticates nothing."""
     from fastapi.testclient import TestClient
 
     from novafabric.serve.app import create_app

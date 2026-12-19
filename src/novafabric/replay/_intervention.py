@@ -23,6 +23,7 @@ import yaml
 from pydantic import BaseModel, Field, model_validator
 
 from novafabric import _bounded_yaml
+from novafabric.capture.secrets import redact_json_strings, redact_secrets_in_text
 
 
 class InterventionError(Exception):
@@ -271,6 +272,23 @@ def _resolve_field(record: dict[str, Any], dotted: str) -> Any:
     return current
 
 
+def _detail(check: CheckFunction, record: dict[str, Any], value: Any) -> str:
+    """What the check compared, secret-redacted. It is written to disk; the check
+    itself is decided on the raw values."""
+    # The whole record, so a rule that needs a key name sees it.
+    shown = _resolve_field(redact_json_strings(record), check.field)
+    if shown is None and value is not None:  # the redacted record lost the path
+        shown = redact_json_strings(value)
+    name = check.field.rsplit(".", 1)[-1]
+    wanted = check.equals if check.equals is not None else check.contains
+    wanted = next(iter(redact_json_strings({name: wanted}).values()))
+    if check.equals is not None:
+        detail = f"{check.field} == {wanted!r}: got {shown!r}"
+    else:
+        detail = f"{wanted!r} in {check.field}: got {shown!r}"
+    return redact_secrets_in_text(detail)
+
+
 def run_checks(
     checks: list[CheckFunction],
     model_calls: list[dict[str, Any]],
@@ -295,13 +313,14 @@ def run_checks(
         value = _resolve_field(events[check.event_index], check.field)
         if check.equals is not None:
             passed = value == check.equals
-            detail = f"{check.field} == {check.equals!r}: got {value!r}"
         else:
             passed = check.contains is not None and isinstance(value, str) and (
                 check.contains in value
             )
-            detail = f"{check.contains!r} in {check.field}: got {value!r}"
-        outcomes.append(CheckOutcome(name=check.name, passed=passed, detail=detail))
+        outcomes.append(CheckOutcome(
+            name=check.name, passed=passed,
+            detail=_detail(check, events[check.event_index], value),
+        ))
     return outcomes
 
 

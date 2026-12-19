@@ -27,11 +27,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from novafabric.serve import download_tickets as dt  # noqa: E402
 from novafabric.serve.app import (  # noqa: E402
     QUERY_TOKEN_REFUSED,
-    QUERY_TOKEN_STREAM_ROUTES,
     create_app,
 )
 from novafabric.serve.authz import ROUTE_SCOPES, Scope  # noqa: E402
-from novafabric.serve.introspect import iter_routes  # noqa: E402
 
 TOKEN = "download-ticket-test-token-0123456789"
 LOCAL = {"host": "127.0.0.1:4321"}
@@ -460,13 +458,6 @@ def test_the_first_query_token_use_is_logged_on_a_freshly_booted_host(
     assert len(lines) == 1
 
 
-def test_the_exempt_stream_routes_are_real_routes(tmp_path: Path) -> None:
-    """A renamed stream route must not silently fall out of the exemption."""
-    app = create_app(token=TOKEN, capsule_dir=tmp_path, topology_enabled=True)
-    paths = {route.path for route in iter_routes(app)}
-    assert QUERY_TOKEN_STREAM_ROUTES <= paths
-
-
 async def _response_start_headers(app: Any, path: str, query: str) -> dict[str, str]:
     """Headers of the first response message, without consuming an endless SSE body."""
     started = asyncio.Event()
@@ -506,26 +497,25 @@ async def _response_start_headers(app: Any, path: str, query: str) -> dict[str, 
     return headers
 
 
-def test_the_sse_run_stream_still_accepts_query_tokens(app: Any) -> None:
+def test_the_sse_run_stream_refuses_query_tokens(app: Any) -> None:
     headers = asyncio.run(_response_start_headers(app, "/api/runs/stream", f"token={TOKEN}"))
-    assert headers[":status"] == "200"
-    assert "deprecation" not in headers
-    assert "www-authenticate" not in headers
+    assert headers[":status"] == "401"
+    assert headers["www-authenticate"].startswith(INVALID_REQUEST)
 
 
-def test_the_sse_metrics_stream_still_accepts_query_tokens(
+def test_the_sse_metrics_stream_refuses_query_tokens(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("NOVAFABRIC_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NOVAFABRIC_AUDIT_LOG_PATH", str(tmp_path / "audit.jsonl"))
     app = create_app(token=TOKEN, capsule_dir=tmp_path, topology_enabled=True)
     headers = asyncio.run(_response_start_headers(app, "/metrics/stream", f"token={TOKEN}"))
-    assert headers[":status"] == "200"
-    assert "www-authenticate" not in headers
+    assert headers[":status"] == "401"
+    assert headers["www-authenticate"].startswith(INVALID_REQUEST)
 
 
 def test_the_asgi_helper_sees_the_refusal_on_a_plain_route(app: Any) -> None:
-    """The stream test above is only meaningful if this probe can see the refusal."""
+    """The stream tests above rely on this probe seeing the refusal."""
     headers = asyncio.run(_response_start_headers(app, "/api/evidence", f"token={TOKEN}"))
     assert headers[":status"] == "401"
     assert headers["www-authenticate"].startswith(INVALID_REQUEST)

@@ -52,7 +52,9 @@ def test_the_guard_runs_after_login_and_gates_the_push() -> None:
     guard, push = _index("Refuse to overwrite"), _index("Push chart")
     assert _index("Log in to GHCR") < guard < push
     assert steps[guard]["id"] == "existing"
-    assert steps[push]["if"] == "steps.existing.outputs.push == 'true'"
+    assert steps[push]["if"] == (
+        "steps.existing.outputs.push == 'true' && startsWith(github.ref, 'refs/tags/v')"
+    ), "nothing is pushed from a run that is not for a release tag"
     pushes = [s for s in steps if "helm push" in str(s.get("run", ""))]
     assert pushes == [steps[push]], "every helm push must sit behind the guard"
 

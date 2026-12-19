@@ -302,9 +302,9 @@ async def promote_asset(
     except InvalidLifecycleTransitionError as exc:
         raise ConflictError(str(exc))
     except DirectPromotionDeniedError as exc:
-        raise ForbiddenError(str(exc), code="promote_direct_denied")
+        raise ForbiddenError(exc.public_message, code="promote_direct_denied")
     except PromotionBlockedError as exc:
-        raise PreconditionFailedError(str(exc))
+        raise PreconditionFailedError(exc.public_message)
 
     return _to_detail(result)
 

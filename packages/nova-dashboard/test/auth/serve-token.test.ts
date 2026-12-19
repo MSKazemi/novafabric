@@ -1,8 +1,8 @@
 /**
- * #278 — the topology viewer reads the serve token from its URL once, removes it from
- * the address bar, and sends it as `Authorization: Bearer` on every HTTP request.
- * Without a URL token it uses this tab's sessionStorage copy, then the dashboard's
- * same-origin connection, so a reload keeps working. A 401 rejects the token.
+ * #278 — the topology viewer removes a token from its URL without using it, and sends
+ * its token as `Authorization: Bearer` on every HTTP request. The token is this tab's
+ * sessionStorage copy, else the dashboard's same-origin connection, so a reload keeps
+ * working. A 401 rejects the token.
  */
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -20,7 +20,6 @@ import {
   TOPOLOGY_TOKEN,
   acquireServeToken,
   authFetch,
-  consumeTokenFromUrl,
   dashboardTokenFor,
   getServeToken,
   isServeTokenRejected,
@@ -28,6 +27,7 @@ import {
   rejectServeToken,
   resetServeTokenForTests,
   resolveServeToken,
+  stripCredentialsFromUrl,
   withBearer,
 } from "../../src/auth/serveToken.js";
 import {
@@ -50,72 +50,57 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("consumeTokenFromUrl", () => {
-  it("returns the token and strips it from the address bar, keeping other params and the hash", () => {
+describe("stripCredentialsFromUrl", () => {
+  it("removes every credential parameter, keeping other params and the hash", () => {
     const hist = fakeHistory();
-    const token = consumeTokenFromUrl(
-      { pathname: "/topology/", search: "?view=table&token=s3cr3t", hash: "#c=4" },
+    stripCredentialsFromUrl(
+      { pathname: "/topology/", search: "?view=table&token=s3cr3t&access_token=a&ticket=t", hash: "#c=4" },
       hist,
     );
-    expect(token).toBe("s3cr3t");
     expect(hist.replaceState).toHaveBeenCalledTimes(1);
-    const url = hist.replaceState.mock.calls[0]![2] as string;
-    expect(url).toBe("/topology/?view=table#c=4");
-    expect(url).not.toContain("s3cr3t");
+    expect(hist.replaceState.mock.calls[0]![2]).toBe("/topology/?view=table#c=4");
   });
 
-  it("accepts access_token and strips both spellings", () => {
+  it("removes an empty parameter too", () => {
     const hist = fakeHistory();
-    const token = consumeTokenFromUrl(
-      { pathname: "/topology/", search: "?access_token=abc&token=", hash: "" },
-      hist,
-    );
-    expect(token).toBe("abc");
+    stripCredentialsFromUrl({ pathname: "/topology/", search: "?token=", hash: "" }, hist);
     expect(hist.replaceState.mock.calls[0]![2]).toBe("/topology/");
   });
 
-  it("prefers token over access_token", () => {
-    const token = consumeTokenFromUrl(
-      { pathname: "/topology/", search: "?access_token=b&token=a", hash: "" },
-      fakeHistory(),
-    );
-    expect(token).toBe("a");
-  });
-
-  it("leaves the address bar alone when the URL carries no token", () => {
+  it("leaves a URL without one alone", () => {
     const hist = fakeHistory();
-    expect(consumeTokenFromUrl({ pathname: "/topology/", search: "?view=table", hash: "" }, hist)).toBe(
-      "",
-    );
+    stripCredentialsFromUrl({ pathname: "/topology/", search: "?view=table", hash: "" }, hist);
     expect(hist.replaceState).not.toHaveBeenCalled();
   });
 
-  it("still returns the token when history.replaceState throws", () => {
+  it("survives a history API that refuses", () => {
     const hist = {
       replaceState: vi.fn(() => {
         throw new Error("blocked");
       }),
     };
-    expect(consumeTokenFromUrl({ pathname: "/topology/", search: "?token=t", hash: "" }, hist)).toBe(
-      "t",
-    );
+    expect(() =>
+      stripCredentialsFromUrl({ pathname: "/topology/", search: "?token=t", hash: "" }, hist),
+    ).not.toThrow();
   });
 });
 
 describe("getServeToken", () => {
-  it("reads the URL once and serves later calls from memory", () => {
+  it("removes a URL token without using it, and serves later calls from memory", () => {
     const location = { pathname: "/topology/", search: "?token=s3cr3t", hash: "" };
     const history = {
       replaceState: vi.fn((_d: unknown, _u: string, url: string) => {
         location.search = url.includes("?") ? url.slice(url.indexOf("?")) : "";
       }),
     };
-    vi.stubGlobal("window", { location, history });
+    const session = memStore({ [SESSION_TOKEN_KEY]: "held" });
+    vi.stubGlobal("window", { location, history, sessionStorage: session, localStorage: memStore() });
 
-    expect(getServeToken()).toBe("s3cr3t");
+    expect(getServeToken()).toBe("held");
     expect(location.search).toBe("");
+    session.data.clear();
     // StrictMode renders twice; the second read must not lose the token.
-    expect(getServeToken()).toBe("s3cr3t");
+    expect(getServeToken()).toBe("held");
     expect(history.replaceState).toHaveBeenCalledTimes(1);
   });
 });
@@ -191,24 +176,15 @@ describe("dashboardTokenFor (same-origin dashboard connection)", () => {
   });
 });
 
-describe("resolveServeToken: URL, then sessionStorage, then the dashboard's entry", () => {
-  it("a URL hand-off wins, is stripped, and is kept in sessionStorage for a reload", () => {
+describe("resolveServeToken: sessionStorage, then the dashboard's entry", () => {
+  it("a token in the URL is removed and not used", () => {
     const hist = fakeHistory();
-    const local = memStore({ [DASHBOARD_TOKEN_KEY]: "dash", [DASHBOARD_BASE_KEY]: ORIGIN });
-    const session = memStore({ [SESSION_TOKEN_KEY]: "old" });
-    expect(resolveServeToken({ location: page("?token=handoff"), history: hist, local, session })).toBe(
-      "handoff",
-    );
-    expect(hist.replaceState).toHaveBeenCalledTimes(1);
-    expect(session.data.get(SESSION_TOKEN_KEY)).toBe("handoff");
-  });
-
-  it("a reload after a hand-off reads sessionStorage, with nothing in the URL", () => {
     const session = memStore();
-    resolveServeToken({ location: page("?token=handoff"), history: fakeHistory(), local: null, session });
-    const hist = fakeHistory();
-    expect(resolveServeToken({ location: page(), history: hist, local: memStore(), session })).toBe("handoff");
-    expect(hist.replaceState).not.toHaveBeenCalled();
+    expect(
+      resolveServeToken({ location: page("?token=handoff"), history: hist, local: memStore(), session }),
+    ).toBe("");
+    expect(hist.replaceState).toHaveBeenCalledTimes(1);
+    expect(session.setItem).not.toHaveBeenCalled();
   });
 
   it("same origin: the dashboard's entry, and nothing is copied to sessionStorage", () => {
@@ -218,11 +194,9 @@ describe("resolveServeToken: URL, then sessionStorage, then the dashboard's entr
     expect(session.setItem).not.toHaveBeenCalled();
   });
 
-  it("this tab's handed-over token beats an older same-origin dashboard entry after a reload", () => {
+  it("this tab's session beats a same-origin dashboard entry after a reload", () => {
     const local = memStore({ [DASHBOARD_TOKEN_KEY]: "stale", [DASHBOARD_BASE_KEY]: ORIGIN });
-    const session = memStore();
-    resolveServeToken({ location: page("?token=fresh"), history: fakeHistory(), local, session });
-    // The reload: nothing in the URL, the dashboard's entry is still the old one.
+    const session = memStore({ [SESSION_TOKEN_KEY]: "fresh" });
     expect(resolveServeToken({ location: page(), history: fakeHistory(), local, session })).toBe("fresh");
   });
 
@@ -242,14 +216,6 @@ describe("resolveServeToken: URL, then sessionStorage, then the dashboard's entr
         session: throwingStore(),
       }),
     ).toBe("");
-    expect(
-      resolveServeToken({
-        location: page("?token=t"),
-        history: fakeHistory(),
-        local: throwingStore(),
-        session: throwingStore(),
-      }),
-    ).toBe("t");
   });
 
   it("getServeToken reads the browser's storages", () => {
@@ -267,10 +233,10 @@ describe("resolveServeToken: URL, then sessionStorage, then the dashboard's entr
 describe("a 401 rejects the token", () => {
   it("authFetch on a 401 drops the tab's copy, stops offering the token and tells the listeners", async () => {
     const session = memStore();
-    const location = page("?token=t1");
+    session.data.set(SESSION_TOKEN_KEY, "t1");
     vi.stubGlobal("window", {
-      location,
-      history: { replaceState: vi.fn((_d: unknown, _u: string, url: string) => { location.search = url.includes("?") ? url.slice(url.indexOf("?")) : ""; }) },
+      location: page(),
+      history: fakeHistory(),
       localStorage: memStore(),
       sessionStorage: session,
     });
@@ -604,11 +570,7 @@ describe("acquireServeToken: the hand-off from the opening dashboard", () => {
     expect(win.listening()).toBe(0);
   });
 
-  it("does not ask when the URL carries a token, or there is no opener", async () => {
-    const opener = { postMessage: vi.fn() };
-    await acquireServeToken(viewer(opener, "?token=printed-link"), 1000);
-    expect(opener.postMessage).not.toHaveBeenCalled();
-    resetServeTokenForTests();
+  it("does not ask when there is no opener", async () => {
     const alone = viewer(null);
     await acquireServeToken(alone, 1000);
     expect(alone.listening()).toBe(0);

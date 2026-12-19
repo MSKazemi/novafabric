@@ -105,8 +105,8 @@ def test_standalone_router_also_honours_issued_tokens(tmp_path: Path, home: Path
     app.include_router(_router(tmp_path))
     c = TestClient(app)
     secret = _mint("read")
-    assert c.get(f"/api/tv5/live?token={secret}").status_code == 200
-    assert c.get("/api/tv5/live?token=wrong").status_code == 401
+    assert c.get("/api/tv5/live", headers={"authorization": f"Bearer {secret}"}).status_code == 200
+    assert c.get(f"/api/tv5/live?token={secret}").status_code == 401
 
 
 def test_standalone_router_refuses_a_scopeless_record(tmp_path: Path, home: Path) -> None:
@@ -121,4 +121,4 @@ def test_standalone_router_refuses_a_scopeless_record(tmp_path: Path, home: Path
         if rec.get("label") == "weird":
             rec["scope"] = "nonsense"
     token_store.__dict__["_write_all"](token_store.tokens_path(), records)
-    assert c.get(f"/api/tv5/live?token={secret}").status_code == 403
+    assert c.get("/api/tv5/live", headers={"authorization": f"Bearer {secret}"}).status_code == 403

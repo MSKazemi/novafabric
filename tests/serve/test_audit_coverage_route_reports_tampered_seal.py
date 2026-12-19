@@ -132,18 +132,19 @@ def test_valid_and_absent_seals_leave_the_gate_as_it_was(
     client, store = stack
     _make(store, kind, tmp_path / "w")
     body = _coverage(client)
-    assert body["findings"] == []
+    notices = [] if kind == "valid" else ["integrity_not_established"]
+    assert [f["code"] for f in body["findings"]] == notices
     assert body["gate_passed"] is True and body["threshold_met"] is True
 
 
-def test_the_gate_still_fails_below_the_threshold_without_a_finding(
+def test_the_gate_still_fails_below_the_threshold_without_a_blocking_finding(
     stack: tuple[TestClient, Path], tmp_path: Path
 ) -> None:
     client, store = stack
     _make(store, "absent", tmp_path / "w")
     body = _coverage(client, threshold=1.0)
     assert body["threshold_met"] is False and body["gate_passed"] is False
-    assert body["findings"] == []
+    assert [f["code"] for f in body["findings"]] == ["integrity_not_established"]
 
 
 def test_the_report_route_carries_the_finding(

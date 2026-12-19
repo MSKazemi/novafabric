@@ -146,11 +146,13 @@ You should see:
 
 ```
 ✓ Capsule written: ~/.novafabric/capsules/01HXAY7M5JZ8R7K4P9DPBYK2WX  (run_id=01HXAY7M5JZ8R7K4P9DPBYK2WX)
-✓ replay: strict mocked replay would serve every recorded call (0 model, 0 tool)
+✓ replay: nothing was recorded (0 model, 0 tool), so a strict mocked replay has no recorded call to serve and does not check that the workload made none (see nova replay --dry-run)
 ```
 
 The path is printed in full (your home directory, not `~`). The second line says what a
-strict mocked replay of this capsule would do. You may also see a dimmed
+strict mocked replay of this capsule would do. This one made no model or tool call, so it says
+nothing was recorded; for a run with recorded calls it reads `would serve every recorded call
+(2 model, 1 tool)`, with your counts. You may also see a dimmed
 `Unregistered assets detected: …` hint pointing at `nova suggest-register`; it is
 optional (silence it with `NOVAFABRIC_SUGGEST=0`).
 

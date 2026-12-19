@@ -14,7 +14,8 @@ A real agent runs under ``nova capture`` (the real ``openai`` SDK over an
 
 D10 (report-only, owner Q10): the tool message the replay sends back is compared
 with the recorded one; a difference is reported under
-``replay_contract.tool_result_echo`` and never fails the replay. Nested
+``replay_contract.tool_result_echo``. The check itself fails nothing; the request
+carrying the other result is a changed model request, which does. Nested
 coverage: ``research`` is served without running its body, and the model call it
 made at capture is consumed as *covered* -- so step 5 still receives its own
 recorded answer and the queues are fully consumed.
@@ -146,9 +147,11 @@ class Env:
         self.side.unlink()
         return capsule, captured
 
-    def replay(self, capsule: Path) -> tuple[dict[str, Any], dict[str, Any], Path]:
+    def replay(
+        self, capsule: Path, *args: str
+    ) -> tuple[dict[str, Any], dict[str, Any], Path]:
         before = set(self.replays.iterdir()) if self.replays.exists() else set()
-        result = runner.invoke(app, ["replay", str(capsule), "-o", str(self.replays)])
+        result = runner.invoke(app, ["replay", str(capsule), "-o", str(self.replays), *args])
         (replay_dir,) = set(self.replays.iterdir()) - before
         replay = yaml.safe_load((replay_dir / "replay_result.yaml").read_text())
         jsonschema.validate(replay, _RESULT_SCHEMA)
@@ -191,13 +194,19 @@ def test_an_unchanged_tool_result_echo_is_reported_matched(env: Env) -> None:
     assert "tool-result echoes" in replay["_cli_output"]
 
 
-def test_a_changed_tool_result_is_reported_but_never_fails_the_replay(
+def test_the_echo_check_of_a_changed_tool_result_is_report_only(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     capsule, _ = env.capture()
     monkeypatch.setenv("WEATHER", "hail-SENTINEL-41c7")
-    replay, _, replay_dir = env.replay(capsule)
-    # Report-only (owner Q10): the replay still succeeds and lists no divergence.
+    strict, _, _ = env.replay(capsule)
+    # The request that carries the other result is a changed model request.
+    assert strict["status"] == "failure"
+    assert [d["kind"] for d in strict["replay_contract"]["divergences"]] == [
+        "model_request_mismatch"
+    ]
+    replay, _, replay_dir = env.replay(capsule, "--allow-request-changes")
+    # The echo check itself is report-only (owner Q10): no divergence of its own.
     assert replay["status"] == "success"
     assert replay["replay_contract"]["divergences"] == []
     echo = _echo(replay)
@@ -217,7 +226,7 @@ def test_a_tool_result_the_replay_no_longer_sends_is_reported(
 ) -> None:
     capsule, _ = env.capture()
     monkeypatch.setenv("SEND_TOOL_RESULT", "0")
-    replay, _, _ = env.replay(capsule)
+    replay, _, _ = env.replay(capsule, "--allow-request-changes")
     assert replay["status"] == "success"
     (mismatch,) = _echo(replay)["mismatches"]
     assert "sent no result" in mismatch["reason"]

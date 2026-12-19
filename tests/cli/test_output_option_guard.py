@@ -1,0 +1,386 @@
+"""The sealed-output guard changes nothing else, and no command slips past it.
+
+Three properties of :mod:`novafabric.cli._sealed_output`:
+
+* help text, signatures and exit behaviour are the same with and without it;
+* it looks only at an existing file, never at ``-``, and writes nothing;
+* every parameter that looks like an output is either guarded or listed here with
+  the reason it is not, so a new one has to be decided.
+"""
+
+from __future__ import annotations
+
+import inspect
+import re
+import socket
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+import typer
+from typer.testing import CliRunner
+
+from novafabric.cli import _sealed_output
+from novafabric.cli import main as cli_main
+from novafabric.cli._sealed_output import GUARDED, OUTPUT_FLAGS, refuse_sealed_output
+
+runner = CliRunner()
+
+
+def _walk(command: Any, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], Any]]:
+    """Every command in the tree, groups included."""
+    yield path, command
+    for name, child in getattr(command, "commands", {}).items():
+        yield from _walk(child, (*path, name))
+
+
+def _tree() -> dict[tuple[str, ...], Any]:
+    return dict(_walk(typer.main.get_command(cli_main.app)))
+
+
+def _flag(param: Any) -> str:
+    return max(param.opts, key=len) if param.param_type_name == "option" else str(param.name)
+
+
+def _unguarded(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli_main, "guard_output_options", lambda command: None)
+
+
+# ── 1. nothing else changes ──────────────────────────────────────────────────
+
+
+def test_help_is_the_same_with_and_without_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _helps() -> dict[tuple[str, ...], tuple[int, bytes]]:
+        out = {}
+        for path in _tree():
+            result = runner.invoke(cli_main.app, [*path, "--help"], terminal_width=100)
+            out[path] = (result.exit_code, result.stdout_bytes)
+        return out
+
+    guarded = _helps()
+    _unguarded(monkeypatch)
+    plain = _helps()
+
+    assert len(guarded) > 400
+    assert guarded.keys() == plain.keys()
+    assert [path for path in guarded if guarded[path] != plain[path]] == []
+    assert {code for code, _ in guarded.values()} == {0}
+
+
+def test_signatures_are_the_same_with_and_without_the_guard(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guarded = _tree()
+    _unguarded(monkeypatch)
+    plain = _tree()
+
+    changed = [
+        path
+        for path, command in guarded.items()
+        if command.callback is not None
+        and inspect.signature(command.callback) != inspect.signature(plain[path].callback)
+    ]
+    assert changed == []
+    assert sum(getattr(c.callback, GUARDED, False) for c in guarded.values()) > 50
+    assert not any(getattr(c.callback, GUARDED, False) for c in plain.values())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["export-aibom", "no-such-capsule"],
+        ["export-rocrate", "no-such-capsule", "--output", "out.zip"],
+        ["lineage", "export-prov", "no-such-capsule", "-o", "-"],
+        ["pricing", "add", "m", "--input", "1", "--output", "2", "--unit", "per_bad"],
+        ["export-aibom"],
+    ],
+    ids=" ".join,
+)
+def test_exit_code_and_output_are_the_same_with_and_without_the_guard(
+    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    guarded = runner.invoke(cli_main.app, args, terminal_width=200)
+    _unguarded(monkeypatch)
+    plain = runner.invoke(cli_main.app, args, terminal_width=200)
+
+    assert (guarded.exit_code, guarded.output) == (plain.exit_code, plain.output)
+
+
+# ── 2. it acts only on an existing covered file ──────────────────────────────
+
+
+def _sealed_capsule(tmp_path: Path) -> Path:
+    """A capsule whose seal cannot be read: every file in it counts as covered."""
+    capsule = tmp_path / "capsule"
+    (capsule / ".seal").mkdir(parents=True)
+    (capsule / ".seal" / "manifest.dsse").write_text("not an envelope")
+    (capsule / "capsule.yaml").write_text("run_id: x\n")
+    (capsule / "-").write_text("a file named like stdout")
+    return capsule
+
+
+def _snapshot(root: Path) -> dict[str, bytes | None]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None
+        for p in sorted(root.rglob("*"))
+    }
+
+
+def test_it_looks_only_at_an_existing_file_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _sealed_capsule(tmp_path)
+    monkeypatch.chdir(capsule)
+
+    def _no_network(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("the guard opened a socket")
+
+    monkeypatch.setattr(socket, "socket", _no_network)
+    before = _snapshot(tmp_path)
+
+    for value in (
+        None, "", "-", 1.5, True, "new.json", capsule / "new.json", capsule,
+        tmp_path / "gone" / "x", "x" * 5000, ["new.json", "-"],
+    ):
+        refuse_sealed_output(value)
+    with pytest.raises(typer.BadParameter, match="Nothing was written"):
+        refuse_sealed_output("capsule.yaml")
+    with pytest.raises(typer.BadParameter):
+        refuse_sealed_output(["new.json", capsule / "capsule.yaml"])
+
+    assert _snapshot(tmp_path) == before
+
+
+def test_a_link_to_a_covered_file_is_refused(tmp_path: Path) -> None:
+    """A plain write follows the link, so the guard does too."""
+    capsule = _sealed_capsule(tmp_path)
+    (tmp_path / "out.json").symlink_to(capsule / "capsule.yaml")
+
+    with pytest.raises(typer.BadParameter):
+        refuse_sealed_output(tmp_path / "out.json")
+
+
+@pytest.mark.parametrize(
+    ("args", "checks"),
+    [
+        (["export-aibom", "{capsule}", "--output", "{outside}"], 1),
+        (["export-aibom", "{capsule}", "--output", "{missing}"], 0),
+        (["export-aibom", "{capsule}", "--output", "-"], 0),
+        (["export-aibom", "{capsule}"], 0),  # the default file does not exist yet
+    ],
+    ids=["existing", "missing", "stdout-name", "default"],
+)
+def test_one_check_per_call(
+    args: list[str], checks: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: x\n")
+    (tmp_path / "outside.json").write_text("{}")
+    values = {
+        "capsule": capsule,
+        "outside": tmp_path / "outside.json",
+        "missing": tmp_path / "missing.json",
+    }
+    seen: list[Path] = []
+    real = _sealed_output.sealed_capsule_protecting
+
+    def _count(path: Path) -> Path | None:
+        seen.append(path)
+        return real(path)
+
+    monkeypatch.setattr(_sealed_output, "sealed_capsule_protecting", _count)
+
+    runner.invoke(cli_main.app, [a.format(**values) for a in args])
+
+    assert len(seen) == checks, seen
+
+
+def test_the_default_output_is_checked_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = tmp_path / "capsule"
+    capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: x\n")
+    (capsule / "aibom.json").write_text("{}")
+    seen: list[Path] = []
+    monkeypatch.setattr(_sealed_output, "sealed_capsule_protecting", lambda p: seen.append(p))
+
+    runner.invoke(cli_main.app, ["export-aibom", str(capsule)])
+
+    assert [p.name for p in seen] == ["aibom.json"]
+
+
+# ── 3. every output-like parameter is decided ────────────────────────────────
+
+_OUTPUT_NAME = re.compile(
+    r"(^|[-_])(out|output|outputs|dest|destination|save|export|emit|write|report|html|"
+    r"sarif|junit|badge|snapshot|to|catalog)($|[-_])"
+)
+_OUTPUT_HELP = re.compile(
+    r"\b(write|writes|written|writing|output(?! format)|destination|save|saved|append(?:s|ed)? to)\b",
+    re.IGNORECASE,
+)
+
+#: Output-like by name or help text, not guarded by option name, and why.
+_EXCLUDED: dict[str, tuple[str, ...]] = {
+    "names something the command reads": (
+        "restore --signer-key",
+        "export-model-independence --policy-db",
+        "trend --views-dir",
+        "replay capsule",
+        "verify --dest",
+        "doctor --advisory-snapshot",
+        "toolschema track --to-schema",
+        "export-compliance iso42001 --catalog",
+        "view save --query-file",
+        "consent verify-attestation --attestation",
+        "retention plan --capsule-dir",
+        "retention status --capsule-dir",
+        "retention explain --capsule-dir",
+        "audit map --data-dir",
+        "audit report --data-dir",
+        "audit verify report_path",
+        "audit bundle --data-dir",
+        "audit coverage --data-dir",
+        "classify from-capsule --data-dir",
+        "ledger verify --merkle-db",
+        "cost estimate --pricing-catalog",
+        "pricing list --pricing-catalog",
+        "pricing show --pricing-catalog",
+        "pii status --capsule-dir",
+        "drift detect document",
+        "evidence completeness --key",
+        "evidence bind --key",
+        "evidence bind-custody --key",
+    ),
+    "a value, not a path (a name, version, date, id, format or hash)": (
+        "rollback --to",
+        "diff --output-format",
+        "trend --view",
+        "migrate-format --to",
+        "drift collect --emit",
+        "provenance bind --output-hash",
+        "promote direct --to",
+        "promote propose --to",
+        "prompt diff --output-format",
+        "prompt promote --to",
+        "label propose-move --to",
+        "session add session_id",
+        "session replay --to",
+        "export-examiner bagit --contact-email",
+        "euaiact export --to",
+        "comment add --reply-to",
+        "asset diff --output-format",
+        "server usage export --to",
+        "preservation reseal record --to-alg",
+        "kg attack-path --to",
+        "diff --group-by",
+        "assure-baseline pin --criterion",
+        "prompt diff --unified",
+        "asset diff --unified",
+    ),
+    "a directory: the command names the files it creates there": (
+        "import --capsule-dir",
+        "export-blob --dest",
+        "serve --capsule-dir",
+        "a2a-card capture --outputs",
+        "evidence attest-replay --output-dir",
+        "lineage consume --kuzu-path",
+        "diagnose --replay-dir",
+    ),
+    "works on capsules in place under its own seal rule, not an output": (
+        "migrate-schema --capsule-dir",
+        "retention apply --capsule-dir",
+        "pii erase --capsule-dir",
+    ),
+    "the command itself refuses a covered file": (
+        "eval score add --capsule",
+        "pricing add --catalog",
+    ),
+}
+
+#: Other path parameters: what the command reads, or a store or directory it
+#: manages. A new name here has to be decided: an output file the user names
+#: belongs in ``OUTPUT_FLAGS`` instead.
+_OTHER_PATHS = frozenset(
+    """
+    --also-capsule --attestation --audit-log --baseline --bundle --ca-bundle --candidate
+    --capsule --capsule-dir --capsule-root --capsules --capsules-dir --card --cert --chain
+    --check-redaction --config --corpus --cost-db --crl-dir --data-dir --dataset --db
+    --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
+    --file --findings --from-capsule --from-schema --home --input --intervention-file --key
+    --key-path --lineage-db --log --manifest --map --masking-config --migrated-artifact
+    --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --pubkey
+    --public-key --query-file --randomization --registry --replay --replay-dir
+    --replay-pubkey --root --run --runs-dir --schema --scores-file --seal-config
+    --server-config --session-dir --signals --sla --source --spec --spool-dir --target
+    --tls-cert --tls-key --trusted-key --tsa-ca-bundle --views-dir --wal-db --window
+    --worm-db --worm-receipts
+    baseline_path block_file bom_file bundle candidate_path capsule capsule_dir capsule_path
+    card_file case_file chain delegation document envelope evidence log manifest parquet
+    path set_path source spec_file target totals vectors_dir verification
+    """.split()
+)
+
+
+def _params() -> Iterator[tuple[str, Any, str, str]]:
+    """``(command, param, annotation, help)`` for every value-taking parameter."""
+    for path, command in _tree().items():
+        if command.callback is None:
+            continue
+        signature = inspect.signature(command.callback).parameters
+        for param in command.params:
+            if getattr(param, "is_flag", False):
+                continue
+            annotation = signature.get(param.name)
+            yield (
+                " ".join(path),
+                param,
+                str(annotation.annotation) if annotation else "",
+                " ".join((getattr(param, "help", "") or "").split()),
+            )
+
+
+def _output_like(param: Any, help_text: str) -> bool:
+    return bool(_OUTPUT_NAME.search(_flag(param).lstrip("-")) or _OUTPUT_HELP.search(help_text))
+
+
+def _covered(param: Any) -> bool:
+    return param.param_type_name == "option" and bool(OUTPUT_FLAGS.intersection(param.opts))
+
+
+def test_every_output_like_parameter_is_guarded_or_excluded_with_a_reason() -> None:
+    excluded = {entry for entries in _EXCLUDED.values() for entry in entries}
+    found = {
+        f"{command} {_flag(param)}"
+        for command, param, _, help_text in _params()
+        if not _covered(param) and _output_like(param, help_text)
+    }
+
+    assert sorted(found - excluded) == [], "guard it, or list it in _EXCLUDED with a reason"
+    assert sorted(excluded - found) == [], "no longer exists: remove it from _EXCLUDED"
+
+
+def test_every_other_path_parameter_has_a_known_name() -> None:
+    unknown = sorted(
+        f"{command} {_flag(param)}"
+        for command, param, annotation, help_text in _params()
+        if "Path" in annotation
+        and not _covered(param)
+        and not _output_like(param, help_text)
+        and _flag(param) not in _OTHER_PATHS
+    )
+    assert unknown == [], "guard it (OUTPUT_FLAGS), or add the name to _OTHER_PATHS"
+
+
+def test_every_guarded_parameter_is_on_a_guarded_command() -> None:
+    tree = _tree()
+    covered = {command for command, param, _, _ in _params() if _covered(param)}
+    assert len(covered) > 50
+    missing = [c for c in sorted(covered) if not getattr(tree[tuple(c.split())].callback,
+                                                       GUARDED, False)]
+    assert missing == []

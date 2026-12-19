@@ -154,11 +154,12 @@ def test_a_valid_seal_has_no_finding_and_counts(tmp_path: Path) -> None:
     assert report.evidence_seal_verified is True
 
 
-def test_an_absent_seal_has_no_finding_and_is_just_no_seal_evidence(tmp_path: Path) -> None:
+def test_an_absent_seal_is_a_notice_never_tampering(tmp_path: Path) -> None:
     data = tmp_path / "data"
     _make(data / "capsules", "c1", "absent", tmp_path / "w")
     report = _scan(data)
-    assert report.findings == []
+    assert [f.code for f in report.findings] == ["integrity_not_established"]
+    assert report.blocking_findings == []
     assert report.evidence_seal_verified is False
 
 
@@ -168,7 +169,7 @@ def test_absent_and_invalid_produce_different_outcomes(tmp_path: Path, kind: str
     tampered = _scan(_data_with(tmp_path / "b", kind))
     assert unsigned.evidence_seal_verified is tampered.evidence_seal_verified is False
     assert unsigned.findings != tampered.findings
-    assert unsigned.findings == [] and len(tampered.findings) == 1
+    assert unsigned.blocking_findings == [] and len(tampered.findings) == 1
 
 
 def _data_with(base: Path, kind: str) -> Path:
@@ -184,7 +185,9 @@ def test_one_tampered_capsule_among_valid_ones_is_still_reported(tmp_path: Path)
     _make(data / "capsules", "unsigned", "absent", tmp_path / "w3")
     report = _scan(data)
     assert report.evidence_seal_verified is True  # one capsule's seal verified: unchanged
-    assert [(f.code, f.capsule_id) for f in report.findings] == [("seal_invalid", "bad")]
+    assert [(f.code, f.capsule_id) for f in report.findings] == [
+        ("seal_invalid", "bad"), ("integrity_not_established", "unsigned"),
+    ]
 
 
 def test_a_single_capsule_audit_reports_its_own_tampering(tmp_path: Path) -> None:

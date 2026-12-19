@@ -28,7 +28,8 @@ NovaFabric is installed. {{ if eq .Values.mode "server" }}The multi-user REST AP
 
    kubectl --namespace {{ .Release.Namespace }} exec deploy/{{ include "novafabric.fullname" . }} -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'
 
-   and open /dashboard?token=<token>. Do not paste it into tickets or chats.
+   then open /dashboard and paste it into the connect form (not into a URL).
+   Do not paste it into tickets or chats.
 
    For production, terminate TLS at the ingress and review the access model.
 {{- end }}

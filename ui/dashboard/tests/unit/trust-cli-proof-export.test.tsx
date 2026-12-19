@@ -51,7 +51,10 @@ const ANCHORED: CapsuleVerifyResult = {
   identity_trust: 'ca-anchored', identity_statement: 'chains to an anchor you supplied',
   signer_subject: 'CN=sealer', local_seal_identity: false,
   ca_chain_checked: true, ca_chain_ok: true, ca_chain_reason: 'chain ok',
-  capture_tampered: null, special_entries: [], not_covered_by_seal: [],
+  capture_tampered: null, special_entries: [],
+  not_covered_by_seal: [], capture_incomplete: null,
+  redaction_proof: { present: true, usable: true, sha256: `sha256:${'a'.repeat(64)}`, findings_total: 0, unsafe_skips: 0 },
+  recorded_inputs: { input_files: 1, asset_records: 2 },
 };
 
 /** A failed verification whose free-text fields carry paths, secrets and content. */
@@ -84,11 +87,13 @@ const FORBIDDEN = [
 describe('independent CLI proof per check', () => {
   it('maps every check to a command built only from real nova verify flags', () => {
     expect(Object.keys(CLI_PROOF).sort()).toEqual(Object.keys(VERIFY_JSON_FIELDS).sort());
+    expect(buildTrustChecks(ANCHORED)).toHaveLength(Object.keys(CLI_PROOF).length + 1);
     const verify = GENERATED_COMMANDS.find(c => c.name === 'nova verify');
     expect(verify).toBeTruthy();
     const known = new Set(verify!.fields.filter(f => !f.positional).map(f => f.flag ?? `--${f.key}`));
     for (const c of buildTrustChecks(ANCHORED, '/c/R1')) {
-      expect(c.command, c.id).toMatch(/^nova verify .*\/c\/R1$/);
+      // Completeness is the one row `nova validate` re-checks.
+      expect(c.command, c.id).toMatch(c.id === 'capture-completeness' ? /^nova validate \/c\/R1$/ : /^nova verify .*\/c\/R1$/);
       expect(c.noCommandReason).toBeUndefined();
       expect((c.command!.match(/--[a-z-]+/g) ?? []).filter(f => !known.has(f))).toEqual([]);
     }
@@ -146,7 +151,7 @@ describe('safe JSON export', () => {
     expect(e.run_id).toBe('R1');
     expect(e.checks.map(c => c.id)).toEqual(buildTrustChecks(ANCHORED).map(c => c.id));
     expect(e.checks.every(c => c.status === 'passed' && c.status_words === 'Passed')).toBe(true);
-    expect(e.counts).toEqual({ passed: 11, failed: 0, not_established: 0, not_applicable: 0 });
+    expect(e.counts).toEqual({ passed: 14, failed: 0, not_established: 0, not_applicable: 0 });
     expect(e.verdict).toEqual({ tone: 'passed', headline: 'Every check passed.' });
     expect(e.digests_and_versions).toMatchObject({
       capsule_id_as_recorded: DIGEST,
@@ -245,7 +250,7 @@ describe('safe JSON export', () => {
 
   it('puts nova validate in the text summary only for an incomplete capture', () => {
     expect(trustSummary('R1', ANCHORED, true)).toContain(`Check the capture is complete: nova validate ${CAPSULE_PLACEHOLDER}`);
-    expect(trustSummary('R1', ANCHORED)).not.toContain('nova validate');
+    expect(trustSummary('R1', ANCHORED)).not.toContain('Check the capture is complete');
   });
 });
 

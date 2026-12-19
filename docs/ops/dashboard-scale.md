@@ -153,8 +153,28 @@ records hold more fields or nested arguments get 413 from the value limit first;
 `--max-diff-values` for them.
 
 The table is for one request. A shared server builds at most 2 comparisons at once by default
-(`--max-diff-concurrency`; a further one is a 503). Memory for two at once, about twice a row above,
-is an estimate and was not measured.
+(`--max-diff-concurrency`; a further one is a 503). Two at once, comparing two runs of 29.5 MB each
+(1.7 KB records, emoji), peaked at 811 MB.
+
+**Sizing a shared server** *(the limits work today)*. The limits bound what a request may read. They
+do **not** keep a request under 512 MB: ordinary large runs inside the default limits can need
+**about 900 MB per request**. Peak resident memory of the server for one request on one run of 59 MB
+of 1.7 KB records with an emoji in every text, each in its own process (idle about 160 MB; AMD Ryzen 5
+PRO 4650U, CPython 3.12, synthetic run, one measurement each, 2026-12-19):
+
+| Request | Peak |
+|---|---|
+| `GET /api/runs/{id}`, the whole run | 541 MB |
+| `GET /api/runs/{id}/diagnose` | 809 MB |
+| `POST /api/runs/{id}/replay/forensic` | 811 MB |
+| `POST /api/compliance/export/aibom` | 809 MB |
+| `GET /api/assure/{id}` | 875 MB |
+
+Plan for more than one such request. Requests in progress at the same time can add up, and a process
+does not always give memory back in between: after several of these requests in a row, one process
+reached about 1.4 GB. To need less, lower the `--max-diff-*` limits. The limits cover only the
+routes listed in the [API reference](../api-reference.md#long-runs-paging-and-the-comparison-limits),
+and not the size of `outputs/` or `inputs/`.
 
 **The 100,000-calls-per-run case needs raised limits on a shared server.** It is 400,000 records,
 78 MB and about 8,800,000 values with these small records, so the shared-server default refuses it

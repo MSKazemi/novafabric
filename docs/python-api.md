@@ -403,7 +403,9 @@ async def lookup_order(order_id: str) -> dict: ...
   experimental) mocked replay compares the result such a function sends
   back to the model (the `role: "tool"` message, or an Anthropic `tool_result`
   block) with the recorded one, by `tool_call_id`, and reports a difference under
-  `replay_contract.tool_result_echo` — report-only, it never fails the replay.
+  `replay_contract.tool_result_echo` — report-only. The request carrying another
+  result is also a changed model request, which fails a strict replay unless
+  `allow_request_changes=True`.
 
 ---
 
@@ -437,6 +439,7 @@ class ReplayFlags:
     intervention_file: Path | None = None
     required_environment: str | None = None
     permissive: bool = False   # mocked mode only (ADR-0300): warn instead of fail
+    allow_request_changes: bool = False  # mocked only, experimental: a changed model request is only reported
     hermetic: bool = False     # mocked mode only, experimental (ADR-0322): sandbox the replayed process
     hermetic_backend: str = "auto"  # "auto" (bwrap, then Landlock + seccomp) | "bwrap" | "landlock"
 
@@ -459,7 +462,7 @@ The result's `hermetic` field describes the isolation used.
 | Mode | What it does | Typical use |
 |---|---|---|
 | `forensic` | Read-only inspection. No subprocess, no network. | Audit / post-incident |
-| `mocked` | Re-spawns the command (Python workloads). Serves recorded responses for OpenAI `chat.completions.create` and `responses.create` / Anthropic `messages.create` — **sync or async, streamed or not** (ADR-0304; Anthropic: experimental, tested mostly against a stand-in SDK); experimental: Ollama `/api/chat` / `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and other URL-registry model hosts reached through `httpx` or `requests`, from their recorded response bytes (the full list: `nova replay --help`) — and recorded **MCP** `ClientSession.call_tool` results, one per call, plus — experimental — results of functions declared with [`record.tool`](#extended-event-recording-experimental) and of Google ADK tools run with `novafabric.adapters.google_adk.make_tool_plugin()` and OpenAI Agents function tools passed through `novafabric.adapters.openai_agents.wrap_tools()` (both shipped in v0.106.0; the latter relies on an undocumented SDK seam), and — new in v0.109.0 — LangChain / LangGraph tools passed through `novafabric.adapters.langchain_tools.wrap_tools()` (a generated subclass of each tool, not a LangChain API; other LangChain tools are recorded and, when the capsule holds their results — capture level `forensic` — served too; a strict replay of a capsule whose observed records cannot be served refuses to start, `ToolSurfaceNotServed`, and each one that runs live is counted in `tool_calls_live`). **Other tools run live** (HTTP, shell, files, other framework-native tools, undeclared functions); `replay_contract.network_connections_live` reports the IPv4/IPv6 `connect` calls made on Python sockets; connections native code opens itself (`grpcio`, `uvloop`'s own TCP connect), Unix sockets, UDP sent without `connect`, DNS lookups and the connections of non-Python children are not listed. **Fails closed** (ADR-0300): an extra or unmatched call, an unsupported model surface (`parse`, legacy completions, `with_raw_response`), or an unconsumed recording makes the result `failure` with a `divergence_reason`; `permissive=True` only reports them. | CI / regression |
+| `mocked` | Re-spawns the command (Python workloads). Serves recorded responses for OpenAI `chat.completions.create` and `responses.create` / Anthropic `messages.create` — **sync or async, streamed or not** (ADR-0304; Anthropic: experimental, tested mostly against a stand-in SDK); experimental: Ollama `/api/chat` / `/api/generate`, AWS Bedrock `Converse` / `ConverseStream`, and other URL-registry model hosts reached through `httpx` or `requests`, from their recorded response bytes (the full list: `nova replay --help`) — and recorded **MCP** `ClientSession.call_tool` results, one per call, plus — experimental — results of functions declared with [`record.tool`](#extended-event-recording-experimental) and of Google ADK tools run with `novafabric.adapters.google_adk.make_tool_plugin()` and OpenAI Agents function tools passed through `novafabric.adapters.openai_agents.wrap_tools()` (both shipped in v0.106.0; the latter relies on an undocumented SDK seam), and — new in v0.109.0 — LangChain / LangGraph tools passed through `novafabric.adapters.langchain_tools.wrap_tools()` (a generated subclass of each tool, not a LangChain API; other LangChain tools are recorded and, when the capsule holds their results — capture level `forensic` — served too; a strict replay of a capsule whose observed records cannot be served refuses to start, `ToolSurfaceNotServed`, and each one that runs live is counted in `tool_calls_live`). **Other tools run live** (HTTP, shell, files, other framework-native tools, undeclared functions); `replay_contract.network_connections_live` reports the IPv4/IPv6 `connect` calls made on Python sockets; connections native code opens itself (`grpcio`, `uvloop`'s own TCP connect), Unix sockets, UDP sent without `connect`, DNS lookups and the connections of non-Python children are not listed. **Fails closed** (ADR-0300): an extra or unmatched call, an unsupported model surface (`parse`, legacy completions, `with_raw_response`), an unconsumed recording, or a changed model or message in a served request (experimental; `allow_request_changes=True` only reports that one) makes the result `failure` with a `divergence_reason`; `permissive=True` only reports them. | CI / regression |
 | `semantic` | **Does not re-execute.** Scores how similar the capsule's *recorded* model responses are to each other (mean pairwise text similarity, 0.0–1.0); no live model is called; returns `similarity_score`. | Consistency check of recorded responses |
 | `exact` | **Does not re-execute.** Eligibility check for byte-exact replay (`exact_eligible` + reasons): deterministic env.lock, per-call seed, no tool-schema drift. | Local / on-prem / compliance |
 | `intervention` | Re-executes with a spec-driven intervention overlay (experimental, ADR-0086). | What-if / counterfactual analysis |
@@ -1446,18 +1449,27 @@ Contract points (the normative spec is in the maintainers' internal design notes
 - **Errors** — every non-2xx raises a typed subclass of `NovaFabricAPIError`
   (`AuthenticationError` 401, `AuthorizationError` 403, `NotFoundError` 404,
   `ConflictError` 409, `PreconditionFailedError` 412, `ValidationFailedError`
-  422, `RateLimitedError` 429 with `.retry_after`, `ServerError` 5xx) carrying
+  422, `RateLimitedError` 429 with `.retry_after`, `ServerError` 5xx, and its
+  subclass `ServerBusyError` with `.retry_after` and `.attempts`) carrying
   the envelope `code` verbatim, with an `unknown_error` fallback for
   non-envelope bodies. Redirects are not followed: a 3xx raises
   `NovaFabricAPIError`, and so does a 2xx body that is not the expected JSON
   (`code="invalid_response"`). Transport failures raise `NovaFabricTransportError`
   (`NovaFabricTimeout` for timeouts) — never an API error.
-- **Retries** — bounded, **GET-only** (no POST is ever auto-retried), on
-  connect errors and 429/502/503/504, honoring `Retry-After` (capped 30 s; a
+- **Retries** — bounded. A `GET` is retried on connect errors and
+  429/502/503/504, honoring `Retry-After` (capped 30 s; a
   value that cannot be parsed falls back to the computed backoff, which is
   capped at `backoff_max` however many attempts are allowed); tune or disable via `RetryConfig`
   (`max_attempts=1` disables). Default
   timeouts: connect 5 s, read/write 30 s, pool 5 s.
+- **Retrying a `POST`** (experimental) — only when the server had no room and
+  says that no handler saw the request: a `503` with the header
+  `X-Nova-Admission: busy` ([bodies in hand](operator-guide.md#request-bodies-in-hand-nova-server)).
+  At most 3 tries, fewer if `max_attempts` is lower; the client waits the
+  `Retry-After` time (capped 30 s) plus jitter. The body is held in memory and
+  sent again in full. After the last try it raises `ServerBusyError`. Removing
+  503 from `retry_statuses` switches this off. Any other `POST` failure, a
+  connect error or an unmarked `503` included, is raised at once.
 - **Pagination** — cursors are opaque strings; `iter_*` fetches lazily, one
   page ahead at most, and terminates on `next_cursor: null`. A server that
   repeats a cursor raises `NovaFabricAPIError` (`code="pagination_loop"`).
@@ -1475,7 +1487,7 @@ Other names in `novafabric.client.__all__`:
 | `RetryConfig(max_attempts=3, backoff_base=0.5, backoff_factor=2.0, backoff_max=8.0, jitter="full", retry_statuses=(429, 502, 503, 504))` | The retry policy; `max_attempts=1` disables retrying. |
 | `TokenProvider` | `Callable[[], str]`, the type of a refreshing `token=`. |
 | `NovaFabricClientError` | Base class of every error the client raises, including `NovaFabricConfigError`, `NovaFabricAPIError` and `NovaFabricTransportError`. |
-| `AuthenticationError`, `AuthorizationError`, `NotFoundError`, `ConflictError`, `PreconditionFailedError`, `ValidationFailedError`, `RateLimitedError`, `ServerError`, `NovaFabricTimeout` | The typed errors listed under *Errors*. |
+| `AuthenticationError`, `AuthorizationError`, `NotFoundError`, `ConflictError`, `PreconditionFailedError`, `ValidationFailedError`, `RateLimitedError`, `ServerError`, `ServerBusyError`, `NovaFabricTimeout` | The typed errors listed under *Errors*. |
 | `reset_deprecation_warnings()` | Test helper: clear the warn-once registry for `Deprecation` headers. |
 
 An async twin (`AsyncNovaFabricClient`) and artifact streaming are **planned**

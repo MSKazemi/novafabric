@@ -737,6 +737,8 @@ MEMBER_READ_ERRORS: Final[tuple[type[BaseException], ...]] = (
     EOFError,
     RuntimeError,
     OSError,
+    # ``ZipFile.open`` decodes the member's name again, from its local header.
+    UnicodeDecodeError,
     *_zstd_errors(),
 )
 

@@ -1,8 +1,11 @@
 """Bounded retry policy for the NovaFabric Python client (ADR-0202 D7).
 
-Applies only to idempotent requests (every GET; no POST is ever auto-retried
-in P1). Bounded exponential backoff with full jitter; a ``Retry-After``
-header (seconds or HTTP-date) overrides the computed backoff, capped at 30 s.
+Idempotent requests (every GET) are retried on a connect failure or a listed
+status. A POST is retried only when the server says that no handler saw it
+(``503`` marked ``X-Nova-Admission: busy``), at most
+:data:`POST_BUSY_MAX_ATTEMPTS` times. Bounded exponential backoff with full
+jitter; a ``Retry-After`` header (seconds or HTTP-date) sets the wait, capped at
+30 s, and a refused POST adds the jitter on top of it.
 """
 
 from __future__ import annotations
@@ -12,8 +15,12 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from typing import Final
 
 _RETRY_AFTER_CAP_S = 30.0
+
+#: Most tries of a POST the server turned away, whatever ``max_attempts`` allows.
+POST_BUSY_MAX_ATTEMPTS: Final[int] = 3
 
 
 @dataclass(frozen=True)
@@ -48,6 +55,18 @@ def compute_backoff(config: RetryConfig, retry_index: int) -> float:
     if config.jitter == "full":
         return random.uniform(0.0, delay)
     return delay
+
+
+def busy_delay(config: RetryConfig, retry_index: int, retry_after: float | None) -> float:
+    """The wait before sending a refused POST again.
+
+    ``Retry-After`` is the least the server asked for; full jitter adds to it,
+    so that callers turned away together do not all come back together.
+    """
+    backoff = compute_backoff(config, retry_index)
+    if retry_after is None:
+        return backoff
+    return retry_after + (backoff if config.jitter == "full" else 0.0)
 
 
 def parse_retry_after(value: str | None) -> float | None:

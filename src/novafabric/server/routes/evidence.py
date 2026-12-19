@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse
 
 from novafabric import _paths as _nf_paths
+from novafabric._capsule_fs import CapsuleLinkError
 from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
@@ -25,6 +26,8 @@ from novafabric._safe_path import (
     resolve_inside,
     safe_child,
 )
+from novafabric.serve.refusal_text import path_refusal
+from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
@@ -151,12 +154,30 @@ async def export_evidence(
         )
     except UnsafeSkipsError as exc:
         _discard_bundle(bundle_id)
-        raise ConflictError(str(exc))
+        raise ConflictError(
+            client_error_text(
+                exc,
+                where="evidence export",
+                run_id=run_id,
+                message="the capsule records unsafe_skips; set allow_unsafe_skips to export it",
+            )
+        )
     except CapsuleValidationError as exc:
         _discard_bundle(bundle_id)
         from novafabric.server.errors import ValidationError
 
-        raise ValidationError(str(exc))
+        raise ValidationError(
+            client_error_text(
+                exc,
+                where="evidence export",
+                run_id=run_id,
+                message=(
+                    "the capsule holds a symbolic link, which an export never follows"
+                    if isinstance(exc, CapsuleLinkError)
+                    else "the capsule is incomplete or malformed; not exported"
+                ),
+            )
+        )
     except Exception:  # noqa: BLE001
         _discard_bundle(bundle_id)
         raise
@@ -269,7 +290,7 @@ def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, P
         )
         out_path = safe_child(_evidence_dir(), run_id, field="run_id", suffix=".zip")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(str(exc)) from exc
+        raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_path.is_dir() or not (capsule_path / "capsule.yaml").is_file():
         raise NotFoundError(f"Capsule '{run_id}' not found.")
     return run_id, capsule_path, out_path
