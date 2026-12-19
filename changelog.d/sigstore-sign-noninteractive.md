@@ -16,7 +16,7 @@ section: Changed
   invalid (a bad signature still exits 1). When the fetch fails but an earlier run cached a
   root, the command uses it and says so.
 - **The dashboard's Sigstore verify uses the cached trust root and no longer blocks other
-  requests.** It fetches a root only when there is none: one fetch for all who wait, logged at
-  INFO with the host, and none with `NOVA_CAPTURE_LEVEL=air_gapped`. Without a root it answers
+  requests.** It fetches a root only when there is none: one fetch for all who wait, logged as
+  a warning with the host, and none with `NOVA_CAPTURE_LEVEL=air_gapped`. Without a root it answers
   **503** (not judged), after 30 seconds **504**. Run `nova verify --backend sigstore` as the
   server's user to refresh its cached root.

@@ -147,7 +147,7 @@ def fetch_trust_root() -> None:
         TrustRootUnavailableError: it could not be fetched.
     """
     url = _tuf_cache()[0]
-    log.info("fetching the Sigstore trust root from %s", urlsplit(url).hostname)
+    log.warning("fetching the Sigstore trust root from %s", urlsplit(url).hostname)
     try:
         from sigstore.verify import Verifier  # noqa: PLC0415
 

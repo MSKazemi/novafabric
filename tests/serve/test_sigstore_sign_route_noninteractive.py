@@ -543,11 +543,11 @@ def test_an_air_gapped_server_fetches_nothing(
 def test_the_fetch_is_logged_once_with_the_host(
     client: TestClient, fake: _Sigstore, signed: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    with caplog.at_level(logging.INFO, logger=sigstore_signer.__name__):
+    with caplog.at_level(logging.WARNING, logger=sigstore_signer.__name__):
         assert _verify(client).status_code == 200
         assert _verify(client).status_code == 200
     lines = [r for r in caplog.records if "tuf-repo-cdn.sigstore.dev" in r.getMessage()]
-    assert [r.levelno for r in lines] == [logging.INFO]
+    assert [r.levelno for r in lines] == [logging.WARNING]
 
 
 def test_without_the_sdk_cache_helper_nothing_is_judged_or_fetched(
