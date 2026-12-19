@@ -5021,6 +5021,7 @@ def create_app(
             )
         try:
             data = _proof_document(cdir)
+            _require_ranked_findings(data.get("findings"))
             from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
                 redaction_proof_not_covered,
             )
@@ -10722,6 +10723,7 @@ def create_app(
             )
         proof = _proof_document(cdir)
         _require_countable_findings(proof)
+        _require_ranked_findings(proof["findings"])
         from novafabric.capture.seal_scan import (  # noqa: PLC0415
             scan_outside_seal,
             scan_replay_result,
@@ -10740,8 +10742,8 @@ def create_app(
         triggered_count = 0
         if fail_on is not None:
             threshold_idx = severity_order.index(fail_on)
-            # An unrecognized severity ranks lowest (never triggers) rather than
-            # raising ValueError → 500 on a malformed proof entry.
+            # The proof's severities are checked above; any other unrecognized one
+            # ranks lowest rather than raising ValueError.
             lowest = len(severity_order) - 1
 
             def _rank(sev: str) -> int:
@@ -12617,10 +12619,7 @@ def _proof_document(cdir: Path) -> dict[str, Any]:
 
 
 def _require_countable_findings(proof: dict[str, Any]) -> None:
-    """A 422 unless the proof's findings can be listed and its counts added to.
-
-    A finding with no severity is allowed: it is listed, and ranks lowest.
-    """
+    """A 422 unless the proof's findings can be listed and its counts added to."""
     findings = proof.get("findings")
     counts = proof.get("findings_count", {})
     by_severity = counts.get("by_severity", {}) if isinstance(counts, dict) else None
@@ -12631,6 +12630,26 @@ def _require_countable_findings(proof: dict[str, Any]) -> None:
         and all(type(number) is int for number in by_severity.values())
     ):
         raise HTTPException(status_code=422, detail=_UNUSABLE_PROOF_DETAIL)
+
+
+def _require_ranked_findings(findings: Any) -> None:
+    """A 422 for a finding with no known severity, which ``nova scan-secrets`` refuses.
+
+    A gate cannot rank it, so it must not pass one.
+    """
+    from novafabric.cli.scan_secrets import _SEVERITY_ORDER  # noqa: PLC0415
+
+    if not isinstance(findings, list):
+        return
+    for index, finding in enumerate(findings):
+        if not (isinstance(finding, dict) and finding.get("severity") in _SEVERITY_ORDER):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"redaction-proof.json cannot be used: findings[{index}].severity is "
+                    f"missing or unknown (expected one of {', '.join(_SEVERITY_ORDER)})"
+                ),
+            )
 
 
 def _strip_spec(asset_row: dict[str, Any]) -> dict[str, Any]:

@@ -87,15 +87,28 @@ def test_scan_secrets_refuses_a_proof_it_cannot_count(
     _assert_refused(_get(client, "scan-secrets?fail_on=critical"), capsule)
 
 
-def test_scan_secrets_lists_a_finding_without_a_severity(
-    stack: tuple[TestClient, Path],
+UNRANKED: dict[str, Any] = {
+    "missing": {"rule_id": "secret-rule"},
+    "null": {"rule_id": "secret-rule", "severity": None},
+    "unknown": {"rule_id": "secret-rule", "severity": "secret-level"},
+    "not-text": {"rule_id": "secret-rule", "severity": ["high"]},
+}
+
+
+@pytest.mark.parametrize("view", ["scan-secrets?fail_on=critical", "redaction-proof"])
+@pytest.mark.parametrize("finding", UNRANKED.values(), ids=UNRANKED.keys())
+def test_a_finding_with_no_known_severity_is_refused_not_passed(
+    stack: tuple[TestClient, Path], view: str, finding: dict[str, Any]
 ) -> None:
     client, capsule = stack
-    proof = {"findings": [{"rule_id": "r"}, {"severity": None}]}
+    proof = {"findings": [{"severity": "low"}, finding]}
     (capsule / "redaction-proof.json").write_text(json.dumps(proof))
 
-    resp = _get(client, "scan-secrets?fail_on=low")
+    resp = _get(client, view)
 
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["findings"] == proof["findings"]
-    assert resp.json()["triggered_count"] == 0
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == (
+        "redaction-proof.json cannot be used: findings[1].severity is missing or unknown "
+        "(expected one of critical, high, medium, low, info)"
+    )
+    assert "secret-" not in resp.text
