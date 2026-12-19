@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -292,3 +293,23 @@ def test_the_hook_derives_what_the_push_accepts(
     )
     assert proc.returncode == 0, proc.stderr
     assert (hook_tree / "require.txt").read_text().strip() == expected
+
+
+def test_every_uv_run_on_the_gate_path_installs_the_extras() -> None:
+    """A fresh worktree has no venv: a bare ``uv run`` builds one without the extras.
+
+    The suite imports them (alembic, SQLAlchemy, ...), so the gate would fail on a
+    tree that is fine. Covers the gate's fallbacks and the full tier it starts.
+    """
+    makefile = (REPO / "Makefile").read_text(encoding="utf-8")
+    recipe = re.search(r"^test-fast:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+    assert recipe, "no test-fast recipe"
+    code = "\n".join(
+        line
+        for line in GATE.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for name, text in (("scripts/test-gate.sh", code), ("make test-fast", recipe.group(1))):
+        runs = re.findall(r"\buv run\b(?: +(\S+))?", text)
+        assert runs, f"{name}: no `uv run` found, so this guard checks nothing"
+        assert all(flag == "--all-extras" for flag in runs), f"{name}: {runs}"
