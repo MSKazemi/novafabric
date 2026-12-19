@@ -89,7 +89,21 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.118.0
+
+- **Webhook URL credentials** were written to the server INFO log and to the `webhook.create` and `webhook.update`
+  audit entries in earlier releases. Existing entries are not rewritten: rotate URL credentials and restrict access
+  to old logs and audit files.
+- **The capsule an intervention replay writes** is now secret-scanned.
+- **A replay request over the API** refuses modes that were never implemented, and `dry_run` no longer runs the
+  command.
+- **Evidence Bundle verification** is stricter about the archive itself.
+- **More server answers** no longer carry server paths or library error text.
+- Details: the CHANGELOG `[0.118.0]` section and the [release note](docs/releases/v0.118.0.md).
+
 ### 0.117.0
+
+Tagged but never published; these fixes ship in 0.118.0.
 
 - **The `nova serve` dashboard link** no longer carries the token; a link works once.
 - **`nova audit`** no longer counts files a capsule's seal does not cover as evidence, and **the accountability ledger**
