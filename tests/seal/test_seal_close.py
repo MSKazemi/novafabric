@@ -117,3 +117,13 @@ def test_a_capture_whose_seal_fails_leaves_no_wal(
 
     assert not (capsule / ".seal").exists()
     assert _log_files(configured) == ["merkle.db"]
+
+
+def test_a_closed_seal_refuses_to_verify(configured: Path, signer: KeyConfig) -> None:
+    capsule = _capture(configured)
+    seal = NovaSeal(config=signer, tsa_url="", db_path=str(configured / "merkle.db"))
+    assert seal.verify(capsule.name, str(capsule / ".seal")).signature_ok
+    seal.close()
+
+    with pytest.raises(SealError, match="closed"):
+        seal.verify(capsule.name, str(capsule / ".seal"))

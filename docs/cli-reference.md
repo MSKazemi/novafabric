@@ -4715,7 +4715,8 @@ command fills with its own file names (`--output-dir`, `--dest`, `--session-dir`
 an output option that names an existing directory) is refused anywhere in a sealed capsule. A
 server request that names such a path to write answers `409`. The Python writers that add to a
 finished capsule (comments, dataset facets, lineage, asset consumption) raise
-`SealedCapsuleError` for a file the seal covers.
+`SealedCapsuleError` for a file the seal covers. A `merkle_db` setting inside a sealed capsule, or
+inside the capsule being sealed, is refused too: the capture stays unsealed and says why.
 
 **A link or special file anywhere in the capsule fails it** (exit 1), whenever it was
 planted, including after sealing: a symlink (to a file or a directory, dangling, or

@@ -317,6 +317,7 @@ class NovaSeal:
         self._tsa_url = tsa_url or (tsa_urls[0] if tsa_urls else "")
         self._tsa_urls = tsa_urls
         self._merkle = open_merkle_log(db_path)
+        self._closed = False
 
     def close(self) -> None:
         """Close the Merkle log. Safe to repeat; do not use this object afterwards.
@@ -326,6 +327,7 @@ class NovaSeal:
         collector runs.
         """
         self._merkle.close()
+        self._closed = True
 
     def __enter__(self) -> Self:
         return self
@@ -428,6 +430,8 @@ class NovaSeal:
                              :func:`verify_seal_dir`.
         """
         del capsule_id
+        if self._closed:
+            raise SealError("cannot verify: this NovaSeal is closed")
         return verify_seal_dir(
             Path(seal_dir),
             merkle_log=self._merkle,

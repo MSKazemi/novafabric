@@ -1167,7 +1167,8 @@ created a literal `./~` directory in the working directory.
 
 `close()` closes the Merkle log, and `NovaSeal` is also a context manager that calls it. A SQLite
 log that is only dropped stays open until Python's cycle collector runs, and its `-wal` file
-stays beside it until then. Do not use a `NovaSeal` after closing it.
+stays beside it until then. Do not use a `NovaSeal` after closing it: `seal()` and `verify()` raise
+`SealError`.
 
 `seal()` accepts an optional `intent` (a `SigningIntent`, default
 `SigningIntent.AUTHORED`) recorded in the DSSE envelope to support FDA 21 CFR

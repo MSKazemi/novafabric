@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import shutil
 import sys
 from collections.abc import Callable
@@ -178,6 +179,25 @@ def _naming_manifest_file(manifest: dict[str, Any], name: str) -> dict[str, Any]
     return {**manifest, SEAL_METADATA_KEY: merged}
 
 
+def _refuse_log_inside(capsule_dir: Path, merkle_db: Path | str) -> None:
+    """The log must not be in the capsule being sealed: it would change as it seals.
+
+    Raises:
+        MerkleLocationError: *merkle_db* is a file path inside *capsule_dir*.
+    """
+    if not isinstance(merkle_db, Path):  # a database server, not a file
+        return
+    if Path(os.path.realpath(merkle_db.expanduser())).is_relative_to(
+        os.path.realpath(capsule_dir)
+    ):
+        from novafabric.trust.novaseal.log_location import MerkleLocationError  # noqa: PLC0415
+
+        raise MerkleLocationError(
+            f"merkle_db {merkle_db} is inside the capsule being sealed. Nothing was "
+            "written. Set merkle_db to a path outside every capsule."
+        )
+
+
 def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
     """Apply NovaSeal signing to *capsule_dir* if NovaSeal is configured.
 
@@ -208,6 +228,7 @@ def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
             from novafabric.trust.novaseal.config import build_signing_backend
 
             backend = build_signing_backend(profile)
+        _refuse_log_inside(capsule_dir, profile.merkle_db)
         # Closed here: an in-process capture must not leave the log's -wal behind.
         with NovaSeal(
             config=config,
