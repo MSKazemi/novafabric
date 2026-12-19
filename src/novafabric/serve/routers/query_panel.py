@@ -73,7 +73,7 @@ def _parse_query_document(text: str) -> dict[str, Any]:
         try:
             obj = _bounded_yaml.safe_load(stripped)
         except yaml.YAMLError as exc:
-            raise QueryParseError(f"'q' is not valid JSON/YAML: {exc}") from exc
+            raise QueryParseError("'q' is not valid JSON/YAML") from exc
     if not isinstance(obj, dict):
         raise QueryParseError("'q' must decode to a single JSON/YAML object")
     return obj

@@ -35,6 +35,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from novafabric.serve.safe_errors import client_error_text
 from novafabric.server import rbac_store, scim_store
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import DbPath
@@ -362,7 +363,8 @@ async def create_user(request: Request, actor: _Actor, db_path: DbPath) -> JSONR
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
+        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
+        raise _ScimError(400, detail, "invalidSyntax") from exc
     fields = _parse_user_payload(payload)
     try:
         user = scim_store.create_user(
@@ -516,7 +518,8 @@ async def patch_user(
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
+        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
+        raise _ScimError(400, detail, "invalidSyntax") from exc
     changes = _parse_patch_operations(payload)
 
     deactivating = changes.get("active") is False and user.active
@@ -705,7 +708,8 @@ async def create_group(request: Request, actor: _Actor, db_path: DbPath) -> JSON
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
+        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
+        raise _ScimError(400, detail, "invalidSyntax") from exc
     fields = _parse_group_payload(payload)
     group = scim_store.create_group(
         fields["display_name"],
@@ -752,7 +756,8 @@ async def patch_group(
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
+        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
+        raise _ScimError(400, detail, "invalidSyntax") from exc
     if not isinstance(payload, dict) or PATCH_OP_URN not in (payload.get("schemas") or []):
         raise _ScimError(400, f"schemas must contain {PATCH_OP_URN!r}", "invalidValue")
     operations = payload.get("Operations")
@@ -826,7 +831,8 @@ async def put_group(
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001 — malformed JSON body
-        raise _ScimError(400, f"Malformed JSON body: {exc}", "invalidSyntax") from exc
+        detail = client_error_text(exc, where="SCIM request", message="Malformed JSON body")
+        raise _ScimError(400, detail, "invalidSyntax") from exc
     fields = _parse_group_payload(payload)
 
     old_members = set(group.members)

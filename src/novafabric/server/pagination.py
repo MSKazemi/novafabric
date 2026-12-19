@@ -102,7 +102,7 @@ def parse_cursor(cursor: str | None) -> ParsedCursor:
         payload = base64.urlsafe_b64decode(padded.encode())
         data = json.loads(payload)
     except Exception as exc:  # noqa: BLE001 — every parse failure is a 400
-        raise InvalidCursorError(f"cursor is not decodable: {exc}") from exc
+        raise InvalidCursorError("cursor is not decodable") from exc
     if not isinstance(data, dict):
         raise InvalidCursorError("cursor payload is not an object")
     if "v" in data:

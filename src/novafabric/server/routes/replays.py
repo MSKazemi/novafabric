@@ -36,6 +36,7 @@ from fastapi.responses import StreamingResponse
 
 from novafabric._safe_path import PathEscapeError, UnsafePathSegmentError, safe_child
 from novafabric.jobs import Job, JobNotFoundError, JobState, JobStore, StaleWorkerError
+from novafabric.serve.refusal_text import path_refusal
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
@@ -130,7 +131,7 @@ async def schedule_replay(
     try:
         capsule_path = safe_child(capsule_dir, run_id, field="run_id")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(str(exc)) from exc
+        raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_path.is_dir() or not (capsule_path / "capsule.yaml").exists():
         raise NotFoundError(f"Capsule '{run_id}' not found.")
 

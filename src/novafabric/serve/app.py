@@ -130,6 +130,7 @@ from novafabric.serve.pagination import (
     encode_keyset,
     page_items,
 )
+from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
@@ -2192,7 +2193,10 @@ def create_app(
                     }},
                 )
             except ContentSearchError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                failed = client_error_text(
+                    exc, where="content search", message="content query failed"
+                )
+                raise HTTPException(status_code=400, detail=failed) from exc
 
             items: list[dict[str, Any]] = [
                 {
@@ -2594,10 +2598,19 @@ def create_app(
         try:
             case = SafetyCaseCompiler().build(cdir, template)
         except TemplateError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="safety case", message="unknown or unusable safety-case template"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         except NotACapsuleError as exc:
             # A capsule.yaml without a valid run_id: the case would name no run.
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc,
+                where="safety case",
+                message="not a Run Capsule with a usable capsule.yaml",
+                run_id=run_id,
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         return case.model_dump(mode="json")
 
     @app.post("/api/runs/{run_id}/verify", dependencies=[Depends(verify_token)])
@@ -3782,7 +3795,10 @@ def create_app(
         except OTLPIngestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except (ValueError, RecursionError) as exc:  # bad JSON, encoding or depth
-            raise HTTPException(status_code=400, detail=f"invalid JSON body: {exc}") from exc
+            detail = client_error_text(
+                exc, where="OTLP trace ingest", message="invalid JSON body"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
 
         if result.genai_spans == 0:
             return {
@@ -3868,7 +3884,15 @@ def create_app(
         except CapsuleFileError as exc:
             # An unreadable or malformed capsule.yaml/env.lock is not a server
             # fault but input that cannot be compared (ADR-0303 Am. 2).
-            raise HTTPException(status_code=422, detail=f"cannot compare: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="run comparison",
+                message=(
+                    f"cannot compare {run_a} and {run_b}: "
+                    f"{Path(exc.path).name}: {exc.public_reason}"
+                ),
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if hasattr(report, "model_dump"):
             return report.model_dump(mode="json")  # type: ignore[no-any-return]
         # DiffEngine returns the DiffReport dataclass. Its counts and has_changes are
@@ -4593,7 +4617,8 @@ def create_app(
                 code = 403  # policy refusal, not an unmet precondition
             else:
                 code = 412
-            raise HTTPException(status_code=code, detail=str(e)) from e
+            refusal = getattr(e, "public_message", str(e))
+            raise HTTPException(status_code=code, detail=refusal) from e
 
         audit.append(
             action="promote_asset",
@@ -4657,7 +4682,8 @@ def create_app(
                 code = 409
             else:
                 code = 412
-            raise HTTPException(status_code=code, detail=str(e)) from e
+            refusal = getattr(e, "public_message", str(e))
+            raise HTTPException(status_code=code, detail=refusal) from e
         except AssetNotFoundError as e:
             audit.append(
                 action="rollback_asset",
@@ -5274,21 +5300,23 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc))
         except (CapsuleNotFoundError, SubjectNotFoundError) as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=404, detail=str(exc))
+            raise HTTPException(status_code=404, detail=score_refusal(exc, run_id=run_id))
         except IdempotencyConflictError as exc:
             _audit("error", error=str(exc))
             raise HTTPException(status_code=409, detail=str(exc))
         except (SupersedesNotFoundError, ScoreConfigViolation) as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=score_refusal(exc, run_id=run_id))
         except ScoresStreamBusyError as exc:  # temporary: retry
             _audit("error", error=str(exc))
             raise HTTPException(
-                status_code=503, detail=str(exc), headers={"Retry-After": str(RETRY_AFTER_S)}
+                status_code=503,
+                detail=score_refusal(exc, run_id=run_id),
+                headers={"Retry-After": str(RETRY_AFTER_S)},
             )
         except CapsuleUnusableError as exc:
             _audit("error", error=str(exc))
-            raise HTTPException(status_code=422, detail=str(exc))
+            raise HTTPException(status_code=422, detail=score_refusal(exc, run_id=run_id))
 
         _audit("ok", score_id=result.score.score_id,
                idempotent_replay=result.idempotent_replay)
@@ -5347,7 +5375,10 @@ def create_app(
         try:
             policy_input = PolicyInput.model_validate(body)
         except ValueError as exc:  # pydantic.ValidationError: the caller's input
-            raise HTTPException(status_code=422, detail=f"invalid policy input: {exc}")
+            detail = client_error_text(
+                exc, where="policy check", message="invalid policy input"
+            )
+            raise HTTPException(status_code=422, detail=detail)
 
         resource = policy_input.resource
         if (
@@ -6858,9 +6889,10 @@ def create_app(
                 str(attrs[0].value) if attrs else cert_obj.subject.rfc4514_string()
             )
         except ValueError as exc:  # the caller's PEM did not parse
-            raise HTTPException(
-                status_code=422, detail=f"Failed to parse certificate: {exc}"
-            ) from exc
+            detail = client_error_text(
+                exc, where="seal bypass", message="Failed to parse certificate"
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         now = datetime.now(UTC)
         valid_until = now + timedelta(hours=duration_hours)
@@ -6874,7 +6906,13 @@ def create_app(
         try:
             capsule_digest_hex = capsule_content_digest(_resolve_capsule(capsule_id, capsule_dir))
         except CapsuleDigestError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc,
+                where="seal bypass",
+                message="the capsule has no usable capsule.yaml to digest",
+                run_id=capsule_id,
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         # Sign the channels put_bypass will deliver to (pending / not_configured);
         # the delivery outcome is audited afterwards (review r6).
@@ -6896,9 +6934,10 @@ def create_app(
         try:
             validate_predicate("promote_bypass_v1.json", predicate)
         except PredicateValidationError as exc:
-            raise HTTPException(
-                status_code=422, detail=f"Schema validation error: {exc}"
-            ) from exc
+            detail = client_error_text(
+                exc, where="seal bypass", message="Schema validation error"
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
 
         with tempfile.NamedTemporaryFile(suffix=".pem", delete=False) as kf:
             kf.write(key_pem.strip().encode())
@@ -7028,7 +7067,12 @@ def create_app(
         try:
             location = resolve_merkle_db_uri()
         except (SealConfigError, MerkleLocationError) as exc:
-            raise HTTPException(status_code=422, detail=f"NovaSeal log location: {exc}") from exc
+            detail = client_error_text(
+                exc,
+                where="seal log check",
+                message="NovaSeal log location is not usable; check the seal configuration",
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if is_postgres_dsn(location):
             raise HTTPException(
                 status_code=501,
@@ -8645,7 +8689,10 @@ def create_app(
         try:
             parent_manifest = read_capsule_manifest(parent_dir, operation="nova serve")
         except CapsuleManifestError as exc:
-            raise HTTPException(status_code=422, detail=f"Cannot parse manifest: {exc}") from exc
+            detail = client_error_text(
+                exc, where="run children", message="Cannot parse manifest", run_id=run_id
+            )
+            raise HTTPException(status_code=422, detail=detail) from exc
         if parent_manifest is None:
             raise HTTPException(
                 status_code=422, detail=f"Cannot parse manifest: no manifest in {run_id}"
@@ -8786,7 +8833,10 @@ def create_app(
             # Lead with the stable refusal code, like delete_inconsistent_pending
             # above, so a client can branch on it without parsing the prose.
             hold_ids = exc.details.get("hold_ids")
-            detail = f"{exc.code}: {exc}" if not hold_ids else f"{exc.code}: {exc} {hold_ids}"
+            message, _ = delete_refusal(exc, run_id=run_id)
+            detail = f"{exc.code}: {message}"
+            if hold_ids:
+                detail = f"{detail} {hold_ids}"
             raise HTTPException(status_code=409, detail=detail) from exc
 
         conn = capsule_index.open_index(_db_path)
@@ -10206,11 +10256,17 @@ def create_app(
         try:
             adapter = load_eval_suite(suite)
         except EvalSuiteError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="eval run", message="no usable eval suite adapter for this suite"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         try:
             result = adapter.run(cdir, config)
         except EvalSuiteError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="eval run", message="the eval suite could not run"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="POST /api/eval/run")
@@ -10304,15 +10360,18 @@ def create_app(
                 detail=f"bypass_valid_hours must be between 1 and 168 (got {bypass_valid_hours})",
             )
         if not key_path.exists():
-            raise HTTPException(status_code=400, detail=f"key file not found: {key_path}")
+            raise HTTPException(status_code=400, detail="key_path does not name a file")
         if not cert_path.exists():
-            raise HTTPException(status_code=400, detail=f"cert file not found: {cert_path}")
+            raise HTTPException(status_code=400, detail="cert_path does not name a file")
 
         predicate = build_policy_predicate(proposers, approvers, bypass_valid_hours)
         try:
             validate_predicate("promote_policy_v1.json", predicate)
         except PredicateValidationError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            detail = client_error_text(
+                exc, where="policy sign", message="Schema validation error"
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
         payload = json.dumps(predicate).encode()
         try:
             envelope = sign_promote_envelope(

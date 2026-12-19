@@ -212,6 +212,14 @@ fixed set; the decision's own reason is in the audit log, not in the answer:
 | `policy.timeout` | the policy engine did not answer in time |
 | `policy.not_boolean` | the export policy did not answer true or false |
 
+A promotion denied by policy (403 or 412) carries the same rule ids, with "promotion" in place of
+"export".
+
+Other refusals follow the same rule when the underlying error could quote a server path, an OS or
+library error, subprocess output or a policy's text: the answer is a fixed message with an error
+reference. Messages that only repeat values of your own request (an unknown asset, a query clause)
+are returned as they are.
+
 ### Capsule files and symbolic links
 
 No route returns the target of a symbolic link planted in a capsule.

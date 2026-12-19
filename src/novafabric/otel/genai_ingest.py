@@ -1024,9 +1024,7 @@ def _protobuf_to_payload(data: bytes) -> dict[str, Any]:
     try:
         req.ParseFromString(data)
     except Exception as exc:  # protobuf DecodeError and friends
-        raise OTLPIngestError(
-            f"not a decodable OTLP/protobuf trace export: {exc}"
-        ) from exc
+        raise OTLPIngestError("not a decodable OTLP/protobuf trace export") from exc
 
     payload: dict[str, Any] = MessageToDict(req)
     # MessageToDict omits empty repeated fields, so a zero-span export yields {}.

@@ -26,6 +26,7 @@ from novafabric._safe_path import (
     resolve_inside,
     safe_child,
 )
+from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
@@ -289,7 +290,7 @@ def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, P
         )
         out_path = safe_child(_evidence_dir(), run_id, field="run_id", suffix=".zip")
     except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(str(exc)) from exc
+        raise BadRequestError(path_refusal(exc, field="run_id")) from exc
     if not capsule_path.is_dir() or not (capsule_path / "capsule.yaml").is_file():
         raise NotFoundError(f"Capsule '{run_id}' not found.")
     return run_id, capsule_path, out_path
