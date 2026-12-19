@@ -559,7 +559,11 @@ the export routes do, and nothing is sent to Sigstore. A capsule with no seal is
 
 On `nova server`, `GET /v0/capsules`, `GET /v0/capsules/{run_id}` and `POST /v0/capsules` answer
 `seal_invalid: true` (absent otherwise) for a capsule whose seal does not verify. The list
-verifies only the returned page. An upload of such a capsule is still stored.
+verifies only the returned page. An upload of such a capsule is still stored. This is the
+filesystem capsule store: with the [S3 store](ops/server-deployment.md) (experimental) an upload
+whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored capsule that no
+longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
+seals.
 
 ## Health & meta  (10)
 

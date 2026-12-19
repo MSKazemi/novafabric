@@ -1424,7 +1424,7 @@ export interface components {
             schema_version?: string | null;
             /**
              * Seal Invalid
-             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal.
+             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal. With the S3 capsule store such a capsule is refused at upload and read, and the list does not check seals.
              */
             seal_invalid?: boolean | null;
             /**
@@ -1472,7 +1472,7 @@ export interface components {
             run_id: string;
             /**
              * Seal Invalid
-             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal.
+             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal. With the S3 capsule store such a capsule is refused at upload and read, and the list does not check seals.
              */
             seal_invalid?: boolean | null;
             /**

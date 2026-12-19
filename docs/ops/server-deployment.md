@@ -986,7 +986,8 @@ read and write objects under the prefix.
 What changes with `backend: s3`:
 
 - **Only sealed capsules** are accepted. An upload without a seal that verifies
-  is `422 capsule_not_sealed`.
+  is `422 capsule_not_sealed`; the filesystem store would keep it and answer
+  `seal_invalid: true`. The list does not check seals: no `seal_invalid` there.
 - A `201` means every file was written, read back and compared, and the commit
   object was created. A stored run id is never overwritten; a second upload of
   it is `409`, also when the content is the same.
