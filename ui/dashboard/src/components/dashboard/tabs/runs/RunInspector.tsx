@@ -278,7 +278,7 @@ export default function RunInspector({
                 proof={secretsState?.runId === sel.run_id ? (secretsState.proof ?? null) : null}
                 loading={secretsState?.runId === sel.run_id ? secretsState.loading : true}
                 error={secretsState?.runId === sel.run_id ? secretsState.error : null}
-                sealed={sel.sealed === true}
+                sealed={sel.sealed === true || sel.seal_invalid === true}
                 unsealed={sel.unsealed === true}
                 onRunRedact={() => onAction(sel, 'redact')}
               />

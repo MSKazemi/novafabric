@@ -56,6 +56,7 @@ from novafabric.query.indexer import CallRow, ScoreRow
 from novafabric.query.model import DIMENSIONS, Predicate, Scope
 from novafabric.serve.capsule_loader import run_summaries_for
 from novafabric.serve.safe_errors import client_error_text
+from novafabric.serve.seal_listing import SealListing
 
 #: Hard cap on runs returned by one ``/api/filter/runs`` call (ADR-0199 bound).
 MAX_FILTER_RUNS = 200
@@ -151,6 +152,7 @@ def build_filter_bar_router(
     verify_token: Callable[..., Any],
     *,
     capsule_dir: Path,
+    seal_listing: SealListing,
 ) -> APIRouter:
     """Build the filter-bar router; ``capsule_dir`` is the store every read uses."""
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["filter"])
@@ -258,7 +260,9 @@ def build_filter_bar_router(
                 predicates, capsule_dir, scope=scope_value,
                 since=since, until=until, limit=limit,
             )
-            items = run_summaries_for(capsule_dir, list(selection.run_ids))
+            items = seal_listing.flag(
+                run_summaries_for(capsule_dir, list(selection.run_ids))
+            )
             reasons = list(selection.incomplete_reasons)
             if len(items) < len(selection.run_ids):
                 reasons.append(

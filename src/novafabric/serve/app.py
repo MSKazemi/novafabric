@@ -158,6 +158,7 @@ from novafabric.serve.routers.stream_tickets import build_stream_tickets_router
 from novafabric.serve.routers.trust_surfaces import build_trust_surfaces_router
 from novafabric.serve.routers.version_contract import build_version_contract_router
 from novafabric.serve.safe_errors import client_error_text, withheld_text
+from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
 from novafabric.serve.stream_auth import (
     StreamAuth,
     StreamCredential,
@@ -1112,6 +1113,7 @@ def create_app(
     _stats_cache = _StatsCache()
     # #273: per app, like the cache — remembers each manifest's marker check.
     _incomplete_counter = IncompleteRunCounter()
+    _seal_listing = SealListing()
 
     # Mutable holder so that topology startup hooks (defined later in the
     # topology_enabled block) are visible to _lifespan at runtime.  The
@@ -1996,7 +1998,7 @@ def create_app(
                     page = summaries[offset : offset + limit]
             finally:
                 _conn.close()
-            return page, total, next_cursor
+            return _seal_listing.flag(page), total, next_cursor
 
         page, total, next_cursor = await asyncio.to_thread(_read_page)
         payload = {
@@ -2235,6 +2237,23 @@ def create_app(
 
     # ---------- B-1: cursor-based search endpoint ----------
 
+    def _flag_search_hits(conn: Any, items: list[dict[str, Any]]) -> None:
+        """Add ``seal_invalid`` to content-search items; they carry no capsule path."""
+        marks = ",".join("?" * len(items))
+        cached = dict(
+            conn.execute(
+                f"SELECT run_id, capsule_path FROM runs_cache WHERE run_id IN ({marks})",  # noqa: S608
+                [item["run_id"] for item in items],
+            ).fetchall()
+        )
+        probes = [
+            {"capsule_path": item.get("capsule_path") or cached.get(item["run_id"]), "item": item}
+            for item in items
+        ]
+        for probe in _seal_listing.flag(probes):
+            if probe.get(SEAL_INVALID_FIELD):
+                probe["item"][SEAL_INVALID_FIELD] = True
+
     def _content_scope_search(
         *,
         scope: str,
@@ -2317,6 +2336,7 @@ def create_app(
                 items.extend(
                     r for r in meta_page if r.get("run_id") not in seen
                 )
+            _flag_search_hits(conn, items)
         finally:
             conn.close()
         return {
@@ -2358,7 +2378,8 @@ def create_app(
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
 
         if scope != "meta":
-            return _content_scope_search(
+            return await asyncio.to_thread(
+                _content_scope_search,
                 scope=scope, q=q, limit=limit,
                 since=since, until=until, status=status,
             )
@@ -2385,7 +2406,7 @@ def create_app(
                             page[-1]["created_at"], page[-1]["run_id"]
                         )
                     return {
-                        "items": mark_sealed(mark_capture_incomplete(page)),
+                        "items": _seal_listing.flag(mark_sealed(mark_capture_incomplete(page))),
                         "next_cursor": next_cursor,
                         "total_approx": total_approx,
                     }
@@ -2440,7 +2461,11 @@ def create_app(
                 next_cursor = _encode_cursor(
                     last.get("created_at") or "", last.get("run_id") or ""
                 )
-            return {"items": page, "next_cursor": next_cursor, "total_approx": total_approx}
+            return {
+                "items": _seal_listing.flag(page),
+                "next_cursor": next_cursor,
+                "total_approx": total_approx,
+            }
 
         return await asyncio.to_thread(_disk_scan)
 
@@ -4095,7 +4120,11 @@ def create_app(
     # Wraps the ADR-0129 query DSL's own execution path; no new grammar.
     app.include_router(build_query_panel_router(verify_token, capsule_dir=capsule_dir))
     # ADR-0232 D1/D3 + ADR-0233: the Runs view's filter bar (read-only).
-    app.include_router(build_filter_bar_router(verify_token, capsule_dir=capsule_dir))
+    app.include_router(
+        build_filter_bar_router(
+            verify_token, capsule_dir=capsule_dir, seal_listing=_seal_listing
+        )
+    )
     # ADR-0235/0236: the Dashboards view — portable widget files, read-only.
     app.include_router(
         build_dashboards_router(

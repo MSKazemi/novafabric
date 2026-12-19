@@ -187,6 +187,9 @@ export interface RunSummary {
   /** Present (true) only when the capsule carries a seal; redaction is then refused. */
   sealed?: boolean;
   unsealed?: boolean;
+  /** Present (true) only when the capsule carries a seal that does not verify;
+   *  `sealed` is then absent. Run list, search and filter answers. */
+  seal_invalid?: boolean;
 }
 
 // ---------- filter bar (ADR-0232 D1/D3, ADR-0233) ----------
