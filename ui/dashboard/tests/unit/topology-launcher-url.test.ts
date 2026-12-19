@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { BASE_KEY, TOKEN_KEY, setConnection } from '@/lib/api';
+import { cookieSession } from '@/lib/bearer';
 import {
   TOPOLOGY_READY,
   TOPOLOGY_TOKEN,
@@ -48,8 +49,19 @@ function say(source: Window, origin: string, data: unknown) {
 }
 
 describe('openTopologyWindow', () => {
-  it('same origin: no token anywhere, and no link back', () => {
+  it('a token held in memory on this origin is handed over, as nothing stored holds it', () => {
     setConnection('s3cr3t', window.location.origin);
+    const viewer = viewerTab();
+    vi.spyOn(window, 'open').mockReturnValue(viewer);
+    openTopologyWindow();
+    say(viewer, window.location.origin, { type: TOPOLOGY_READY });
+    expect(viewer.postMessage.mock.calls).toEqual([
+      [{ type: TOPOLOGY_TOKEN, token: 's3cr3t' }, window.location.origin],
+    ]);
+  });
+
+  it('a cookie session on the same origin: no token anywhere, and no link back', () => {
+    setConnection(cookieSession('page-key'), window.location.origin);
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     openTopologyWindow();
     expect(open).toHaveBeenCalledTimes(1);

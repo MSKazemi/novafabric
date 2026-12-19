@@ -1,12 +1,12 @@
 /**
  * Typed fetch client for `nova serve --experimental`.
  *
- * The dashboard runs in the browser; it reads a session token from
- * localStorage (set on the connect page), sends it as an
- * `Authorization: Bearer` header on every `fetch()` (never in the URL, #278;
- * only the `EventSource` run stream still needs `?token=`), and treats the
- * local server as untrusted enough to validate Host headers (handled
- * server-side).
+ * The dashboard runs in the browser. localStorage holds the server URL and the
+ * page key of a cookie session, never a token (`browserSession.ts`); a token
+ * that has no cookie session is held in memory and sent as an
+ * `Authorization: Bearer` header on every `fetch()` (never in the URL, #278).
+ * The local server is treated as untrusted enough to validate Host headers
+ * (handled server-side).
  *
  * All endpoints are read-only in v0.7 (Layer A per ADR-0027). Mutating
  * endpoints land in v0.8 / v0.9.
@@ -20,7 +20,7 @@ import type {
   DashboardWriteRequest,
   WidgetDataResponse,
 } from './dashboardTypes';
-import { queryString, withBearer } from './bearer';
+import { isCookieSession, queryString, withBearer } from './bearer';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
 export const TOKEN_KEY = 'novafabric.serve-token';
@@ -383,20 +383,42 @@ async function withDeadline<T>(
   }
 }
 
+/**
+ * A token that has no cookie session (a server on another origin, say), for this
+ * page only: in storage it would outlive the page. It lasts while the stored server
+ * URL is its own, so disconnecting in another tab forgets it here too.
+ */
+let held: { token: string; base: string } | null = null;
+
 function getCfg(): { token: string | null; base: string } {
   if (typeof localStorage === 'undefined') return { token: null, base: 'http://127.0.0.1:4321' };
-  return {
-    token: localStorage.getItem(TOKEN_KEY),
-    base: localStorage.getItem(BASE_KEY) ?? 'http://127.0.0.1:4321',
-  };
+  const base = localStorage.getItem(BASE_KEY) ?? 'http://127.0.0.1:4321';
+  const stored = localStorage.getItem(TOKEN_KEY);
+  if (stored && !isCookieSession(stored)) {
+    // An earlier version stored the token itself: take it out.
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.setItem(BASE_KEY, base);
+    held = { token: stored, base };
+  }
+  if (held && localStorage.getItem(BASE_KEY) !== held.base) held = null;
+  return held ? { ...held } : { token: localStorage.getItem(TOKEN_KEY), base };
 }
 
+/** Only a cookie session is stored; a token is held in memory. */
 export function setConnection(token: string, base: string): void {
-  localStorage.setItem(TOKEN_KEY, token);
-  localStorage.setItem(BASE_KEY, base.replace(/\/$/, ''));
+  const server = base.replace(/\/$/, '');
+  localStorage.setItem(BASE_KEY, server);
+  if (isCookieSession(token)) {
+    held = null;
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    held = { token, base: server };
+    localStorage.removeItem(TOKEN_KEY);
+  }
 }
 
 export function clearConnection(): void {
+  held = null;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(BASE_KEY);
 }

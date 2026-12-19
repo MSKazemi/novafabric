@@ -26,6 +26,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from pydantic import BaseModel
+
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.event_recorder import get_current_recorder, get_current_writer
 from novafabric.capture.hooks._lifecycle import TOOL_CALLS, tracked
@@ -44,7 +46,24 @@ def _now() -> str:
 
 
 def _serialize_response(response: Any) -> dict[str, Any]:
-    """Best-effort JSON-serializable form of an MCP CallToolResult."""
+    """JSON form of an MCP ``CallToolResult``.
+
+    The SDK's result model is dumped the way it travels on the wire, so the
+    record holds what ``nova mcp-proxy`` records, ``structuredContent``
+    included, and replay can serve it back. Anything else (no SDK model, or a
+    value that cannot be dumped) keeps only ``content`` and ``isError``.
+    """
+    if isinstance(response, BaseModel):
+        try:
+            return response.model_dump(mode="json", by_alias=True, exclude_none=True)
+        except Exception as exc:  # noqa: BLE001 -- fall back to the partial form
+            logger.warning(
+                "capture: MCP result could not be serialized whole (%s); "
+                "recording content and isError only",
+                type(exc).__name__,
+                extra={"nova_event": "capture.mcp_result_partial",
+                       "error_type": type(exc).__name__},
+            )
     out: dict[str, Any] = {}
     content_items = getattr(response, "content", None)
     if isinstance(content_items, list):

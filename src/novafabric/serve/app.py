@@ -22,7 +22,7 @@ import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, BinaryIO
@@ -130,6 +130,7 @@ from novafabric.serve.inflight_bodies import (
 from novafabric.serve.json_stream import streamed_json_response
 from novafabric.serve.lineage_scan import LineageAnswerTooLargeError, LineageScan
 from novafabric.serve.log_redaction import install_token_redaction
+from novafabric.serve.object_store_view import read_manifest_chain, read_storage_stats
 from novafabric.serve.pagination import (
     MAX_PAGE_ITEMS,
     clamp_limit,
@@ -1411,6 +1412,8 @@ def create_app(
     # Bounded and paged reads of a run's detail: off the event loop, and one at a
     # time, so that their memory does not add up.
     run_reads = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-run-read")
+    # RO-Crate exports hold a whole capsule and its ZIP in memory: one at a time too.
+    rocrate_exports = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-rocrate")
 
     async def _hold_to_run_limits(cdir: Path, request: Request) -> None:
         """413 for a run too large for a route that loads it whole (ADR-0339).
@@ -5617,71 +5620,14 @@ def create_app(
     @app.get("/api/storage/stats", dependencies=[Depends(verify_token)])
     async def storage_stats_endpoint() -> dict[str, Any]:
         """Return object capsule store statistics."""
-        backend_type = os.environ.get("NOVA_OBJECT_STORE_BACKEND", "local-wal")
-        configured = (
-            os.environ.get("NOVA_OBJECT_STORE_PATH") is not None
-            or os.environ.get("NOVA_S3_BUCKET") is not None
-        )
-        if not configured:
-            return {"configured": False, "backend_type": backend_type}
-
-        try:
-            stats: dict[str, Any] = {
-                "configured": True,
-                "backend_type": backend_type,
-                "total_chunks": None,
-                "total_size_bytes": None,
-                "worm_score": None,
-                "manifest_chain_head": None,
-                "last_put_p99_ms": None,
-            }
-            wal_path = _nf_paths.object_store_dir()
-            if wal_path.exists():
-                chunk_files = list(wal_path.glob("*.chunk"))
-                stats["total_chunks"] = len(chunk_files)
-                stats["total_size_bytes"] = sum(f.stat().st_size for f in chunk_files)
-            return stats
-        except Exception:  # noqa: BLE001
-            return {
-                "configured": True,
-                "backend_type": backend_type,
-                "error": "could not load stats",
-            }
+        return await asyncio.to_thread(read_storage_stats)
 
     @app.get("/api/storage/manifest-chain", dependencies=[Depends(verify_token)])
     async def manifest_chain_endpoint(
         limit: int = Query(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
         """Return the last N entries in the manifest chain."""
-        import json as _json
-
-        wal_path = _nf_paths.object_store_dir()
-        if not wal_path.exists():
-            return {"configured": False, "entries": []}
-
-        try:
-            manifest_files = sorted(
-                wal_path.glob("manifest_*.jsonl"),
-                key=lambda p: p.stat().st_mtime,
-                reverse=True,
-            )
-            entries: list[dict[str, Any]] = []
-            for mf in manifest_files[:limit]:
-                try:
-                    line = mf.read_text().strip().splitlines()[-1] if mf.stat().st_size > 0 else ""
-                    if line:
-                        record = _json.loads(line)
-                        entries.append({
-                            "hash": record.get("hash", mf.stem)[:12],
-                            "run_id": record.get("run_id", ""),
-                            "timestamp": record.get("timestamp", ""),
-                            "size_bytes": record.get("size_bytes", mf.stat().st_size),
-                        })
-                except Exception:  # noqa: BLE001
-                    pass
-            return {"configured": True, "entries": entries}
-        except Exception:  # noqa: BLE001
-            return {"configured": True, "entries": [], "error": "could not read manifest chain"}
+        return await asyncio.to_thread(read_manifest_chain, limit)
 
     # ---------- DD-2: Collector status ----------
 
@@ -9967,30 +9913,38 @@ def create_app(
             ) from exc
         cap_dir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cap_dir, request)
-        try:
+
+        def build_zip() -> tuple[str, int]:
+            """The crate in base64 and its size. Blocking: runs off the event loop."""
             with tempfile.TemporaryDirectory() as tmp:
                 zip_path = Path(tmp) / f"{cap_dir.name}.rocrate.zip"
-                try:
-                    export_ro_crate(cap_dir, zip_path)
-                except CapsuleEntryError as exc:
-                    detail = client_error_text(
-                        exc,
-                        where="RO-Crate export",
-                        run_id=run_id,
-                        message=(
-                            "the capsule holds a symbolic link, which an export never follows"
-                            if isinstance(exc, CapsuleLinkError)
-                            else "a capsule file cannot be used; not exported"
-                        ),
-                    )
-                    raise HTTPException(status_code=422, detail=detail) from exc
+                export_ro_crate(cap_dir, zip_path)
                 zip_bytes = zip_path.read_bytes()
+            return base64.b64encode(zip_bytes).decode(), len(zip_bytes)
+
+        try:
+            try:
+                zip_base64, size_bytes = await asyncio.get_running_loop().run_in_executor(
+                    rocrate_exports, copy_context().run, build_zip
+                )
+            except CapsuleEntryError as exc:
+                detail = client_error_text(
+                    exc,
+                    where="RO-Crate export",
+                    run_id=run_id,
+                    message=(
+                        "the capsule holds a symbolic link, which an export never follows"
+                        if isinstance(exc, CapsuleLinkError)
+                        else "a capsule file cannot be used; not exported"
+                    ),
+                )
+                raise HTTPException(status_code=422, detail=detail) from exc
             return {
                 "ok": True,
                 "run_id": run_id,
                 "filename": f"{cap_dir.name}.rocrate.zip",
-                "zip_base64": base64.b64encode(zip_bytes).decode(),
-                "size_bytes": len(zip_bytes),
+                "zip_base64": zip_base64,
+                "size_bytes": size_bytes,
                 "note": "W3C RO-Crate v1.1 — decode zip_base64 to download",
             }
         except HTTPException:
@@ -11587,18 +11541,22 @@ def create_app(
         this credential may open one (``POST /api/incidents``), so the
         dashboard can disable that action instead of meeting a 403.
         """
-        try:
+        def read() -> dict[str, Any]:
+            """Blocking SQLite work: runs off the event loop."""
             from novafabric.compliance.incident.store import IncidentStore
 
             capped = clamp_limit(limit, _INCIDENT_LIST_MAX)
             with IncidentStore() as store:
                 incidents = store.list_recent(capped)
                 total = store.count()
-            payload: dict[str, Any] = {
+            return {
                 "ok": True, "count": len(incidents), "total": total,
                 "truncated": total > len(incidents),
                 "incidents": [_incident_view(i) for i in incidents],
             }
+
+        try:
+            payload = await asyncio.to_thread(read)
         except Exception as exc:  # noqa: BLE001
             payload = {
                 "ok": False, "incidents": [],

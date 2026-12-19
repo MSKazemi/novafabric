@@ -1,5 +1,6 @@
 import { useState, useCallback } from 'react';
-import { ping, validateToken, setConnection } from '../../lib/api';
+import { ping, validateToken, setConnection, getConnection } from '../../lib/api';
+import { signInWithToken } from '../../lib/browserSession';
 import SupportHandoff from './SupportHandoff';
 import { FIELD_EDGE } from '../../lib/fieldClass';
 import { classifySupportFailure, type ConnectFailure } from '../../lib/supportFailure';
@@ -10,9 +11,15 @@ interface ConnectPanelProps {
   setBootError: (failure: ConnectFailure | null) => void;
 }
 
+/** The server that serves this page: only with it can a pasted token become a cookie session. */
+function defaultServer(): string {
+  // The dev server serves the page but not the API.
+  return import.meta.env.DEV ? 'http://127.0.0.1:4321' : window.location.origin;
+}
+
 export default function ConnectPanel({ onConnected, bootError, setBootError }: ConnectPanelProps) {
   const [token, setToken] = useState('');
-  const [base, setBase] = useState('http://127.0.0.1:4321');
+  const [base, setBase] = useState(defaultServer);
   const [busy, setBusy] = useState(false);
 
   const onSubmit = useCallback(async (e: React.FormEvent) => {
@@ -21,10 +28,11 @@ export default function ConnectPanel({ onConnected, bootError, setBootError }: C
     setBusy(true);
     try {
       // Health first: a server that is not there is reported after the short deadline.
-      const h = await ping(base.trim());
-      await validateToken(base.trim(), token.trim());
-      setConnection(token.trim(), base.trim());
-      onConnected({ version: h.version, base: base.trim() });
+      const server = base.trim().replace(/\/$/, '');
+      const h = await ping(server);
+      await validateToken(server, token.trim());
+      setConnection(await signInWithToken(server, token.trim(), getConnection().token ?? ''), server);
+      onConnected({ version: h.version, base: server });
     } catch (e) {
       setBootError({
         message: `Could not connect: ${(e as Error).message}`,

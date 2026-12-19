@@ -370,7 +370,7 @@ def test_a_replay_that_starts_and_does_nothing_is_rejected_by_report_and_harness
 #: What the S15 server receives before any tool call; replay runs this part live.
 _MCP_SESSION_SETUP = ["initialize", "notifications/initialized", "tools/list"]
 
-#: S15 with a server that also returns ``structuredContent``, which capture does not record.
+#: S15 with a server that also returns ``structuredContent``.
 _STRUCTURED = Scenario(
     "S15b",
     "MCP stdio tool calls returning structuredContent",
@@ -464,19 +464,44 @@ def test_a_mutated_output_of_the_mcp_scenario_fails_the_outcome_check(corpus: Co
     assert score.verdict == "diverged"
 
 
-def test_structured_content_is_not_replayed_and_is_not_scored_faithful(corpus: Corpus) -> None:
-    """The registered limitation: the hook records ``content`` and ``isError`` only."""
+def test_structured_content_is_served_back(corpus: Corpus) -> None:
     pytest.importorskip("mcp")
     captured = corpus.harness.capture(_STRUCTURED, name="S15-structured")
-    score = corpus.harness.replay(captured, name="structured")
-    _record(corpus, "structured-content:S15", score)
+    score = corpus.harness.replay(captured, name="structured-served")
     assert score.capture.output is not None and score.replay.output is not None
     recorded = score.capture.output["mcp_stdio"]
-    replayed = score.replay.output["mcp_stdio"]
     assert [a["structuredContent"] for a in recorded] == [
         {"echo": "capture-answer:q1"},
         {"echo": "capture-answer:q2"},
     ]
+    assert score.replay.output["mcp_stdio"] == recorded
+    assert _received(captured, "replay-structured-served") == _MCP_SESSION_SETUP
+    assert score.replay.tool_bodies == 0
+    assert score.report["fidelity_verdict"] == "faithful", score.report
+    assert score.verdict == "faithful", score
+
+
+def test_a_recording_without_structured_content_is_not_scored_faithful(corpus: Corpus) -> None:
+    """A capsule from the earlier hook, which recorded ``content`` and ``isError`` only."""
+    pytest.importorskip("mcp")
+
+    def drop_structured_content(capsule: Path) -> None:
+        path = capsule / "tool-calls.jsonl"
+        records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+        assert len(records) == 2
+        for record in records:
+            del record["result"]["structuredContent"]
+            del record["mcp"]["response_envelope"]["result"]["structuredContent"]
+        path.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    captured = corpus.harness.capture(_STRUCTURED, name="S15-structured-old")
+    score = corpus.harness.replay(
+        captured, mutate_capsule=drop_structured_content, name="structured"
+    )
+    _record(corpus, "structured-content:S15", score)
+    assert score.capture.output is not None and score.replay.output is not None
+    recorded = score.capture.output["mcp_stdio"]
+    replayed = score.replay.output["mcp_stdio"]
     assert [a["structuredContent"] for a in replayed] == [None, None]
     assert [a["text"] for a in replayed] == [a["text"] for a in recorded]
     assert _received(captured, "replay-structured") == _MCP_SESSION_SETUP

@@ -2,7 +2,7 @@ import { useRef, useEffect, useState, useCallback, useMemo, lazy, Suspense } fro
 import { api, getConnection, clearConnection, ping, validateToken, onAuthChange, setConnection, ServeApiError } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
-  endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, type LinkSignIn,
+  endBrowserSession, linkRefusal, NEW_LINK_COMMAND, signInFromUrl, signInWithToken, type LinkSignIn,
 } from '../../lib/browserSession';
 // #283: the launcher checks /api/version before opening a view the server does not mount.
 import TopologyLauncher, { requestTopology } from './TopologyLauncher';
@@ -179,7 +179,16 @@ function DashboardInner() {
       } catch {
         // Blocked storage or history: go on with what is stored.
       }
-      const { token, base } = getConnection();
+      // Reading the connection removes a token that an earlier version stored.
+      let { token, base } = getConnection();
+      if (token && !isCookieSession(token)) {
+        const kept = await signInWithToken(base, token);
+        if (connectedByHand.current) return;
+        if (isCookieSession(kept)) {
+          setConnection(kept, base);
+          token = kept;
+        }
+      }
       if (!token) {
         const refusal = linkRefusal(link);
         if (refusal && !connectedByHand.current) {
@@ -199,16 +208,20 @@ function DashboardInner() {
         if (connectedByHand.current) return;
         const kind = classifySupportFailure(e);
         const reason = e instanceof Error ? e.message : String(e);
-        let message = `Could not reach the server at ${base} (${reason}). Your token was kept — check that \`nova serve\` is running, then reload.`;
+        // A cookie session survives a reload; a token held in memory does not.
+        const stored = isCookieSession(token);
+        const retry = `check that \`nova serve\` is running, then ${stored ? 'reload' : 'connect again'}.`;
+        const kept = stored ? 'Your sign-in was kept — ' : '';
+        let message = `Could not reach the server at ${base} (${reason}). ${kept}${retry}`;
         if (e instanceof ServeApiError && e.status === 401) {
           clearConnection();
           message = linkRefusal(link) ?? (isCookieSession(token)
             ? `Your dashboard session ended. Run \`${NEW_LINK_COMMAND}\` for a new link, or paste the token: cat "\${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"`
             : 'Token rejected — get the current token from the terminal: cat "${NOVAFABRIC_HOME:-$HOME/.novafabric}/.serve-token"');
         } else if (kind === 'forbidden') {
-          message = `The server at ${base} refused the request (HTTP 403). Your token was kept.`;
+          message = `The server at ${base} refused the request (HTTP 403).${stored ? ' Your sign-in was kept.' : ''}`;
         } else if (kind === 'timeout') {
-          message = `No answer from ${base}: ${reason}. Your token was kept — check that \`nova serve\` is running, then reload.`;
+          message = `No answer from ${base}: ${reason}. ${kept}${retry}`;
         }
         setBootError({ message, kind });
       }

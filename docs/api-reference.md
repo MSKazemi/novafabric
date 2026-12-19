@@ -88,13 +88,14 @@ printed it. The page removes it from the address bar and exchanges it:
 | `DELETE` | `/api/session` | Ends the session and clears the cookie (the dashboard's Disconnect). **403** without the session's page key. |
 
 The cookie `nova_session_<port>` is `HttpOnly`, `SameSite=Strict` and `Path=/`. It is a session
-cookie (no `Max-Age`), and the server ends the session after 8 hours however much it is used. It is
+cookie (no `Max-Age`). The server ends the session after 30 minutes without a request, and after
+8 hours however much it is used (a page that refreshes itself counts as using it). It is
 `Secure` over HTTPS, including behind a TLS proxy listed in `FORWARDED_ALLOW_IPS`; over plain HTTP on
 loopback a browser would not keep a `Secure` cookie, so it is not set. `nova serve` trusts no proxy's
 `X-Forwarded-*` headers unless that variable names it (for a proxy on the same host,
 `FORWARDED_ALLOW_IPS=127.0.0.1`). A session stands for the token it was opened with: same scope, same audit
 fingerprint, and it stops working when an issued token is revoked. Sessions are held in memory, so
-a server restart ends them.
+a server restart ends them; so does `nova serve --end-sessions`, below.
 
 **The cookie alone opens nothing.** Cookies are not separated by port, so another service on the
 same host receives it. The request must also carry, as `X-Nova-Session`, the session's **page key**:
@@ -115,6 +116,28 @@ there, once; so it needs the server's `NOVAFABRIC_HOME` and user, and takes noth
 directory that another user owns or can write to. A link that was used, has expired or
 is unknown opens the connect screen, which says so and names the command. The token can be pasted
 there instead.
+
+**A link with less than admin.** A link holds the server token's `admin` scope unless it is made
+with `nova serve --new-link --scope read` or `--scope operate`. The command then issues a token of
+that scope, labelled `dashboard-link`, and the link's session stands for it: routes above the scope
+answer **403**, `GET /api/admin/tokens` lists it, and revoking it ends the session. Only that token's
+digest is stored. It is derived from the server token and the ticket, so whoever holds the link gets
+the session and never a token; the entry in `serve-links` has its own name, so a server older than
+this option refuses the link rather than taking it for an admin one. Links the server prints or opens
+itself are `admin`.
+
+**Signing everyone out.** `nova serve --end-sessions` ends every session and unused link of the
+running server, without restarting it; it needs the server's `NOVAFABRIC_HOME` and user. It writes a
+new mark to `$NOVAFABRIC_HOME/serve-sessions-ended`, which the server reads on its next request (and
+while that file cannot be read, no session is honoured). It also revokes every token labelled
+`dashboard-link`, which exists only to back such a session. Other tokens stay valid: a script that
+holds one, a token the dashboard holds in memory, and a live event stream already open on the server token are
+not cut. Revoke an issued token to end its access.
+
+**A pasted token** is exchanged the same way (`POST /api/session` with `Authorization: Bearer`), and
+the dashboard stores only the page key; a token stored by an earlier version is removed when it
+starts. The exchange needs the page and the server to be one origin: a dashboard pointed at another
+server holds the token in memory only, so a reload asks for it again.
 
 ### Live streams: tickets and token re-checks
 
