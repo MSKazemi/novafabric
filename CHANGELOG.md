@@ -11,6 +11,116 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.115.0] - 2026-12-19
+
+A security and correctness minor release: some behaviour changes, see the upgrade notes. `nova serve` no longer ends with a segmentation fault
+because of its knowledge graph, the `novafabric server` replay stream re-checks its credential, the Topology
+button never puts the token in a URL, bundle verification refuses members it cannot read, an Inspect import
+masks more secret-shaped names, and a shared `nova serve` also limits the run detail. It also carries the
+replay, OTLP, SCITT and Inspect export fixes merged since v0.114.0. **Some of these change behaviour.**
+
+### Changed
+
+- **A shared `nova serve` also limits the run detail.** `GET /api/runs/{run_id}` answers **413** when
+  a run exceeds the limits a comparison is held to: 100,000 model-call and tool-call records,
+  60,000,000 bytes of record files, 2,400,000 parsed values or 100 levels of nesting, set with the
+  `--max-diff-*` options or `NOVA_SERVE_MAX_DIFF_*` variables. **This is a change of default
+  behaviour there:** such a run was sent before. With `limit` or `offset` the run is now read a line
+  at a time and the limits count the page, so a run of up to ten times the byte limit can be read
+  in pages. Bounded and paged reads run one at a time, off the event loop. A local loopback
+  server has no default limit. A `capsule.yaml` over the manifest, value or depth limit is no
+  longer read to find a run by the `run_id` inside it. The Diff tab shows the message when a run's records are refused
+  (#270).
+
+- **SCITT signed statements (experimental) now name their payload type under `novafabric.ai`:**
+  `https://novafabric.ai/scitt/evidence-bundle-reference/v0`. Statements signed by earlier releases
+  still verify. A verifier from an earlier release refuses a new statement, so upgrade the verifying
+  side first.
+
+### Fixed
+
+- **A synthesised Inspect `.eval` export no longer loses samples or reports a failed run as
+  successful.** When the original bytes cannot be returned, `export_eval_archive` now writes every
+  imported sample, including errored and unscored ones, keeps the source run status and sample
+  totals, and accepts sample ids that contain `/` (such as `HumanEval/0`). Experimental;
+  see `docs/inspect-eval-logs.md`. Tests: `tests/eval/test_inspect_eval_log.py`.
+
+- **`nova serve` no longer ends with a segmentation fault because of the knowledge graph.** It
+  held one KuzuDB store open while opening the same file again, on the next auto-ingest tick or
+  for a KG request, which KuzuDB does not support. All operations on the graph store now run one
+  at a time in a worker process. If that process dies or the store cannot be opened, the graph is disabled with
+  one log message, the KG routes answer `503` with the reason, and the server keeps serving. A store already damaged stays damaged: the
+  [recovery steps](docs/cli-reference.md) move it aside and rebuild the graph from your capsules.
+
+- **An OTLP trace import is also `partial` when the export shows a gap or a mixture.**
+  `metadata.otlp.status_reasons` now also names a missing parent span, a requested tool call that
+  no tool span reports, a repeated span id, more than one trace or session in one export, a span
+  that ends before it starts and a status code OTLP does not define. A collector that batches
+  unrelated traces into one request therefore gives a `partial` run. OpenInference `GUARDRAIL`
+  spans are no longer recorded as chat model calls.
+
+- **A `partial` run or model call no longer comes back as `success` after an OTLP export and
+  import.** `--emit-otel-genai` marks such a span with `novafabric.outcome: partial`, and ingest
+  honours it. Span files written by earlier versions do not carry the mark.
+
+- **SCITT signing and verification (experimental) report their failures as `ScittError`.** An
+  encrypted or otherwise unreadable bundle archive, a bundle path containing a NUL character, and an
+  issuer or subject that is not valid UTF-8, raised other exception types. An empty `subject` was replaced by the default instead of
+  being refused, and an oversized issuer produced a statement that verification rejects.
+
+- **The `stream_bytes` replay check now covers the parts of a stream it left out in 0.114.0.**
+  A chunk or block without a content or tool-call argument string is compared too, by field and
+  type name: one that replay does not serve as it arrived (Anthropic `thinking`, signature and
+  citation blocks, an extra delta field such as `refusal`) reads `not_compared`, never
+  `faithful`. Ollama and Bedrock streams are compared as bytes, through a digest that holds no
+  content: one replay cannot rebuild byte for byte reads `not_compared`. Bedrock's random
+  padding field is ignored on both sides (tested against a local server that adds padding, not
+  against AWS). **Capsules recorded before this change hold no such digest or chunk kinds:
+  their streamed calls now read `not_compared`; record them again to compare.** The check
+  covers where a stream was cut and how it was laid out, not the values in it, and its note
+  says so.
+
+- **A mocked replay no longer serves a stream where the recorded call returned a response, or
+  the reverse, without saying so.** It is the divergence `stream_mismatch`: the call is
+  refused (under `--permissive` it is served as asked) and the replay reads `diverged`.
+  Capture now records that a response was not a stream; a record made before that is served
+  as asked and, when asked to stream, reads `not_compared`.
+
+- **`nova verify` refuses an Evidence Bundle it cannot read with a message, not a traceback.** An
+  encrypted entry, a corrupt bzip2 stream, an archive of a newer ZIP version or a member name that
+  is not valid UTF-8 ended the command with a Python traceback. It now names the member or says the
+  ZIP is not readable, and exits `1`.
+- **One unreadable bundle no longer turns the server's evidence routes into an error 500.** The
+  list shows it as not verified; the detail and verify routes answer 422 with `valid: false`.
+
+- **A replay event stream of `nova server` now ends when the jobs database cannot be read while it
+  is open**, and the server logs a warning. Before, the error broke the connection from inside the
+  stream. Reconnect with `Last-Event-ID` to continue.
+
+### Security
+
+- **Inspect log import masks secret-shaped names and ids.** Metric names (both importers) and, for
+  `.eval` archives, sample ids, uuids, member names, field names, run status and error messages are
+  now passed through the secret scanner's rules before they are written or shown. Names that mask to
+  the same string are numbered instead of replacing one another. Capsules imported earlier are not
+  rewritten: check them if a log may have held a credential. Experimental; see
+  `docs/inspect-eval-logs.md`. Tests: `tests/eval/test_inspect_import_secrets.py`.
+
+- **The replay event stream of `novafabric server` re-checks its credential while it is open.**
+  `GET /v0/replays/{replay_id}/events` now ends once a new request with the same credential
+  would be refused: at once when the change is made through the same server process, and
+  otherwise at the next re-check. With several workers or replicas, or a change made by the
+  CLI, that is up to 15 seconds by default (`NOVA_SERVE_STREAM_RECHECK_SECONDS`, never more
+  than 30).
+- **The dashboard's Topology button never puts the token in a URL.** For a server on another
+  origin the viewer asks the dashboard tab for the token, takes it only from a dashboard
+  origin, and holds it in memory only, so keep the dashboard tab open to reload the viewer.
+  Update the connected server as well: an older viewer does not ask, and Topology is then
+  opened from that server's own dashboard.
+
+- **Bundle verification no longer accepts a member it cannot read when a crafted manifest names
+  it.** Affected since 0.107.0.
+
 ## [0.114.0] - 2026-12-18
 
 A safety and correctness release. A PostgreSQL restore with `--force` works over a database that has tables,

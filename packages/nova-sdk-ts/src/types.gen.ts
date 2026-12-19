@@ -823,7 +823,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Replay Events */
+        /**
+         * Replay Events
+         * @description Replay progress. The stream ends if the credential stops being accepted.
+         */
         get: operations["replay_events_v0_replays__replay_id__events_get"];
         put?: never;
         post?: never;
