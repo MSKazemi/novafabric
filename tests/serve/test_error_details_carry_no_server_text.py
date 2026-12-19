@@ -35,6 +35,7 @@ from novafabric.compliance.export._seal_guard import (  # noqa: E402
     CapsuleSealRequiredError,
 )
 from novafabric.evidence import bundle, bundle_verify  # noqa: E402
+from novafabric.kg.isolated import IsolatedKG  # noqa: E402
 from novafabric.policy import PolicyDeniedError  # noqa: E402
 from novafabric.serve import evidence_verify  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
@@ -131,8 +132,6 @@ def test_verify_of_a_bad_bundle_answers_without_the_reason(
 @pytest.mark.parametrize(
     ("module", "method", "path", "body"),
     [
-        ("novafabric.kg.store", "GET", "/api/kg/status", None),
-        ("novafabric.kg.store", "GET", "/api/kg/agents/a/edges", None),
         ("novafabric.schemas.event_schema", "GET", "/api/schema/list", None),
         (
             "novafabric.compliance.export.gdpr_ropa",
@@ -165,6 +164,29 @@ def test_a_missing_module_answers_501_without_the_import_error(
     assert r.status_code == 501, r.text
     assert "halted" not in r.text
     assert "halted" in caplog.text
+
+
+@pytest.mark.parametrize("path", ["/api/kg/status", "/api/kg/agents/a/edges"])
+def test_a_store_without_kuzu_answers_501_without_the_import_error(
+    env: Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, path: str
+) -> None:
+    # The store runs in a worker process, which reports a missing Kuzu as ImportError.
+    store = env.root / "kg" / "nova_kg.kuzu"
+    store.parent.mkdir()
+    store.write_text("x")
+    monkeypatch.setenv("NOVA_KG_PATH", str(store))
+
+    def _missing(*args: object, **kwargs: object) -> None:
+        raise ImportError(f"cannot load kuzu from {env.root} SENTINEL-DETAIL")
+
+    monkeypatch.setattr(IsolatedKG, "call", _missing)
+
+    with caplog.at_level(logging.WARNING):
+        r = env.client.get(path, headers=HEADERS)
+
+    assert r.status_code == 501, r.text
+    assert str(env.root) not in r.text and "SENTINEL-DETAIL" not in r.text
+    assert "SENTINEL-DETAIL" in caplog.text
 
 
 def test_a_missing_exporter_module_keeps_the_install_hint(
