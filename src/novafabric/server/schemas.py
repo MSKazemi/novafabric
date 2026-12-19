@@ -221,9 +221,8 @@ class CapsuleSummary(BaseModel):
     seal_invalid: bool | None = Field(
         default=None,
         description=(
-            "Present (true) on a list item whose capsule has a seal that does not "
-            "verify. Only the list checks seals: its absence from the detail and "
-            "upload responses says nothing about the seal."
+            "Present (true) when the capsule has a seal that does not verify. Absent "
+            "for a seal that verifies and for a capsule with no seal."
         ),
     )
 

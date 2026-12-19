@@ -1,7 +1,9 @@
-"""``GET /v0/capsules`` says which listed capsules carry a seal that does not verify."""
+"""The ``/v0`` capsule answers say which capsules carry a seal that does not verify."""
 
 from __future__ import annotations
 
+import io
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -112,3 +114,34 @@ def test_only_the_returned_page_is_verified(
     assert len(_items(client, {"limit": 1})) == 1
 
     assert len(checked) == 1
+
+
+def _upload(client: TestClient, capsule: Path) -> dict[str, Any]:
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as zf:
+        for path in sorted(capsule.rglob("*")):
+            if path.is_file():
+                zf.write(path, path.relative_to(capsule).as_posix())
+    response = client.post(
+        "/v0/capsules",
+        files={"capsule": ("capsule.zip", archive.getvalue(), "application/zip")},
+    )
+    assert response.status_code == 201, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+@pytest.mark.parametrize("edited", [True, False], ids=["edited", "intact"])
+def test_upload_and_detail_say_when_the_seal_is_invalid(
+    client: TestClient, store: Path, tmp_path: Path, edited: bool
+) -> None:
+    capsule = _capsule(tmp_path / "elsewhere", "run-up", "run-up")
+    if edited:
+        _tamper(capsule)
+
+    uploaded = _upload(client, capsule)  # stored either way: the evidence is kept
+    detail = client.get("/v0/capsules/run-up").json()
+
+    assert uploaded.get("seal_invalid") is (True if edited else None)
+    assert detail.get("seal_invalid") is (True if edited else None)
+    assert (store / "run-up" / ".seal").is_dir()

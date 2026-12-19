@@ -466,6 +466,8 @@ broken seals too, with the fields listed per route in the
 [API reference](api-reference.md#reads-of-a-capsule-whose-seal-does-not-verify-experimental).
 The **Reports** tab, the **Analytics** tab and the Runs aggregate strip show how many runs have
 a seal that does not verify and, for sums, how many sealed runs were not checked.
+A run that arrives on the live stream is flagged like a listed one, and **Validate distributed
+run** says when the parent's seal does not verify. **Sigstore Sign** refuses such a capsule.
 
 ### Replay workspace *(experimental)*
 

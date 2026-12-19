@@ -207,6 +207,41 @@ def test_the_revoke_route_ends_the_stream_without_waiting(build: Any, path: str)
     asyncio.run(scenario())
 
 
+def test_a_streamed_run_whose_seal_is_broken_says_so(
+    build: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from _sealed_capsule import seal_home, sealed_capsule
+
+    built = build()
+    seal_home(tmp_path / "home", monkeypatch)
+    ok = sealed_capsule(tmp_path / "capsules" / "run-ok")
+    bad = sealed_capsule(tmp_path / "capsules" / "run-bad")
+    (bad / "outputs" / "stdout.txt").write_text("edited after sealing\n")
+    rows = [
+        {"run_id": "run-ok", "capsule_path": str(ok)},
+        {"run_id": "run-bad", "capsule_path": str(bad)},
+    ]
+
+    async def scenario() -> bytes:
+        stream = Stream(built.app, "/api/runs/stream", headers=BEARER)
+        try:
+            assert await stream.started() == 200
+            for row in rows:
+                built.buses[0].publish(row)
+            async with asyncio.timeout(WAIT_S):
+                while stream.body.count(b"data: ") < len(rows):
+                    await asyncio.sleep(0.02)
+            return stream.body
+        finally:
+            await stream.close()
+
+    body = asyncio.run(scenario())
+    sent = [json.loads(line[6:]) for line in body.split(b"\n") if line.startswith(b"data: ")]
+    assert {r["run_id"]: r.get("seal_invalid") for r in sent} == {"run-ok": None, "run-bad": True}
+    # The published row is shared by every stream: it is not changed.
+    assert all("seal_invalid" not in row for row in rows)
+
+
 def test_a_run_published_after_revocation_is_not_delivered(build: Any) -> None:
     built = build()
 

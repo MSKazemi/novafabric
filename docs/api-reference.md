@@ -543,9 +543,23 @@ The last two verify at most the newest 1,000 sealed runs in the window. When the
 `seal_unchecked_count` (column `seal_unchecked_runs`) says how many were not checked, so a missing
 `seal_invalid_count` then does not mean that every seal verifies.
 
-On `nova server`, `GET /v0/capsules` flags each listed capsule whose seal does not verify with
-`seal_invalid: true` (absent otherwise). Only the returned page is verified.
-`GET /v0/capsules/{run_id}` does not check the seal.
+The same holds for these, where each field is present only when it applies:
+
+| Route | With an invalid seal |
+|---|---|
+| `POST /api/runs/{run_id}/validate-distributed` | `seal_status` and `seal_reason` for the parent; the verdict is unchanged |
+| `GET /api/runs/stream` | `seal_invalid: true` on the run's event |
+| `POST /api/topology/seed`, `WS /topology/stream` | the answer names the runs in `seal_invalid_runs`, and the `add_node` event of each carries `seal_invalid: true`. At most the 1,000 most recently changed sealed capsules of one seed are verified; `seal_unchecked_count` counts the rest |
+
+A node already in the topology is not checked again: its seal is read when it is first seeded,
+and by a later `POST /api/topology/seed`, which names it in the answer but sends no new event.
+
+Signing is different: `POST /api/seal/sigstore/sign` **refuses** such a capsule with **409**, as
+the export routes do, and nothing is sent to Sigstore. A capsule with no seal is signed as before.
+
+On `nova server`, `GET /v0/capsules`, `GET /v0/capsules/{run_id}` and `POST /v0/capsules` answer
+`seal_invalid: true` (absent otherwise) for a capsule whose seal does not verify. The list
+verifies only the returned page. An upload of such a capsule is still stored.
 
 ## Health & meta  (10)
 

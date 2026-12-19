@@ -587,7 +587,14 @@ def _index_and_meter(
     # fail-safe, inert unless server.webhooks.enabled.
     _notify_webhooks_capsule_created(request, str(run_id))
 
-    return _capsule_summary(manifest)
+    # A broken seal is stored, not refused (it is the evidence of the change),
+    # and the answer says so. Verified here, off the event loop.
+    from novafabric.eval.score_store import broken_seal_message
+
+    summary = _capsule_summary(manifest)
+    if broken_seal_message(dest) is not None:
+        summary["seal_invalid"] = True
+    return summary
 
 
 # ---------- get ----------
@@ -628,6 +635,7 @@ async def _capsule_detail(cdir: Path) -> dict[str, Any]:
     findings = await asyncio.to_thread(seal_findings, cdir)
     if findings:
         detail["findings"] = findings
+        detail["seal_invalid"] = True
     return detail
 
 

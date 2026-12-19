@@ -1424,7 +1424,7 @@ export interface components {
             schema_version?: string | null;
             /**
              * Seal Invalid
-             * @description Present (true) on a list item whose capsule has a seal that does not verify. Only the list checks seals: its absence from the detail and upload responses says nothing about the seal.
+             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal.
              */
             seal_invalid?: boolean | null;
             /**
@@ -1472,7 +1472,7 @@ export interface components {
             run_id: string;
             /**
              * Seal Invalid
-             * @description Present (true) on a list item whose capsule has a seal that does not verify. Only the list checks seals: its absence from the detail and upload responses says nothing about the seal.
+             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal.
              */
             seal_invalid?: boolean | null;
             /**

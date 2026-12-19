@@ -2366,7 +2366,7 @@ export const api = {
       `/api/runs/${encodeURIComponent(runId)}/children`
     ),
   validateDistributed: (runId: string) =>
-    postJson<{ ok: boolean; status: string; message: string; exit_code: number; run_id: string }>(
+    postJson<{ ok: boolean; status: string; message: string; exit_code: number; run_id: string; seal_status?: string; seal_reason?: string }>(
       `/api/runs/${encodeURIComponent(runId)}/validate-distributed`, {}
     ),
 

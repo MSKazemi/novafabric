@@ -385,7 +385,7 @@ function ValidateDistributedBlock({
   workerRunIds: string[];
   onJump: (runId: string) => void;
 }) {
-  const [result, setResult] = useState<{ ok: boolean; status: string; message: string; exit_code: number } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; status: string; message: string; exit_code: number; seal_status?: string; seal_reason?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -446,6 +446,7 @@ function ValidateDistributedBlock({
       </div>
 
       {err && <p className="text-xs text-[var(--color-status-failure)]">{err}</p>}
+      {result && <SealStatusNotice source={result} />}
       {result && (
         <div className={clsx(
           'rounded border px-3 py-2 text-xs font-mono',
