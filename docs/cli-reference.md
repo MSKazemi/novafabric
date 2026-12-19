@@ -6241,8 +6241,10 @@ Options:
 Bundles stored at `$NOVAFABRIC_HOME/sigstore/<capsule_id>.bundle.json`.
 Verify with `nova verify --backend sigstore --capsule-id <id>`.
 
-**Note:** The `sigstore` SDK performs OIDC browser-based or ambient identity
-(GitHub Actions, GCP, AWS) credential lookup at sign time. Not suitable for
+**Note:** The `sigstore` SDK looks for an ambient identity (GitHub Actions, GCP,
+Buildkite, GitLab, CircleCI) at sign time, and `nova seal sign` opens a browser
+sign-in when there is none. The dashboard server never does: its sign route needs
+an ambient credential. Not suitable for
 air-gapped HPC environments (use `--backend local` with RFC 3161 instead).
 
 ---

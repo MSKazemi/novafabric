@@ -667,7 +667,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | `POST` | `/api/seal/ratchet/init` | Provision epoch-0 ratchet state for a node. |
 | `POST` | `/api/seal/ratchet/rotate` | Advance to the next signing epoch; erase the previous chain key. |
 | `GET` | `/api/seal/ratchet/status` | Show a node's current signing epoch and registry history. |
-| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). |
+| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time (a further one is **503**). After 60 seconds the answer is **504**; the signing may still complete, and its bundle is then stored. |
 | `POST` | `/api/seal/sigstore/verify` | Verify a stored Sigstore bundle for a capsule (ADR-0071). |
 | `POST` | `/api/seal/{capsule_id}/bypass` | Create a time-limited SoD bypass, DSSE-signed and permanently logged (ADR-0059). |
 | `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. |

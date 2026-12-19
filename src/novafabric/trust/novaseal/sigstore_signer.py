@@ -90,6 +90,10 @@ class SigstoreVerificationResult:
         return ", ".join(parts)
 
 
+class NoAmbientCredentialError(RuntimeError):
+    """No ambient OIDC credential, and an interactive sign-in was not allowed."""
+
+
 # ---------------------------------------------------------------------------
 # SigstoreSigner
 # ---------------------------------------------------------------------------
@@ -128,12 +132,17 @@ class SigstoreSigner:
     # Sign
     # ------------------------------------------------------------------
 
-    def sign_artifact(self, artifact_bytes: bytes) -> dict[str, Any]:
+    def sign_artifact(
+        self, artifact_bytes: bytes, *, interactive: bool = True
+    ) -> dict[str, Any]:
         """Sign *artifact_bytes* using the Sigstore keyless flow.
 
         Args:
             artifact_bytes: Raw bytes of the artifact to sign (e.g. the
                             JSON-serialised capsule manifest).
+            interactive:    Allow the browser sign-in when there is no ambient
+                            credential. A server passes ``False``: then nothing
+                            is sent to Sigstore unless a credential was found.
 
         Returns:
             Sigstore bundle as a JSON-serialisable ``dict``.  The dict has the
@@ -141,6 +150,8 @@ class SigstoreSigner:
 
         Raises:
             ImportError: if ``novafabric[sigstore]`` is not installed.
+            NoAmbientCredentialError: ``interactive`` is ``False`` and no ambient
+                          credential was found or could be obtained.
             RuntimeError: if signing fails (no OIDC token, Rekor unavailable,
                           etc.).
         """
@@ -154,12 +165,26 @@ class SigstoreSigner:
                 "Install it with: pip install novafabric[sigstore]"
             ) from exc
 
+        raw_token: str | None = None
+        if not interactive:
+            # Before anything is asked of Sigstore: without a credential there
+            # is nothing to do, and no browser to answer a sign-in.
+            try:
+                raw_token = detect_credential()
+            except Exception as exc:
+                raise NoAmbientCredentialError(
+                    f"an ambient OIDC credential could not be obtained: {exc}"
+                ) from exc
+            if raw_token is None:
+                raise NoAmbientCredentialError("no ambient OIDC credential was found")
+
         try:
             trust_config = ClientTrustConfig.production()
 
             # Ambient credential (CI: GitHub Actions, GCP, …) first; fall back
             # to the interactive OAuth browser flow.
-            raw_token = detect_credential()
+            if interactive:
+                raw_token = detect_credential()
             if raw_token is not None:
                 identity = IdentityToken(raw_token)
             else:

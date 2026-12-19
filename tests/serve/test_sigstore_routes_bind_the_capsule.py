@@ -34,7 +34,8 @@ class _FakeSigner:
 
     signed: list[bytes] = []
 
-    def sign_artifact(self, data: bytes) -> dict[str, Any]:
+    def sign_artifact(self, data: bytes, *, interactive: bool = True) -> dict[str, Any]:
+        assert interactive is False  # a server never starts a browser sign-in
         _FakeSigner.signed.append(data)
         return {"fake": True, "payload": data.decode("utf-8", "replace")}
 

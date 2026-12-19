@@ -18,6 +18,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -706,6 +707,15 @@ _POLICY_SCAN_CAP = 10_000
 #: bound protects the thread pool, not the event loop.
 _POLICY_OPA_TIMEOUT_S = 10.0
 
+#: How long ``POST /api/seal/sigstore/sign`` waits for Sigstore.
+SIGSTORE_SIGN_TIMEOUT_S = 60.0
+
+
+def _log_sigstore_failure(signing: asyncio.Future[Any]) -> None:
+    """Retrieve and log the error of a signing, one nobody waits for any more included."""
+    if not signing.cancelled() and (error := signing.exception()) is not None:
+        logger.warning("Sigstore signing ended with an error: %s", error)
+
 #: A decision id or audit id as written by NovaFabric (UUID / ULID / ``aud-…``).
 #: /api/policy/explain matches it exactly; a pattern keeps wildcards and empty
 #: strings out of the query entirely.
@@ -1229,6 +1239,9 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    # One Sigstore signing at a time, off the event loop; further ones are refused.
+    sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
+    sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
     diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
     diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
@@ -6238,6 +6251,7 @@ def create_app(
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
         try:
             from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+                NoAmbientCredentialError,
                 SigstoreBundleStore,
                 SigstoreSigner,
             )
@@ -6270,15 +6284,57 @@ def create_app(
 
         home = _nf_paths.nova_home()
         signer = SigstoreSigner()
+
+        def sign_and_store() -> tuple[dict[str, Any], Path]:
+            # One piece of work: a signature that arrives after the time limit is
+            # already in Rekor, so its bundle is still kept.
+            signed = signer.sign_artifact(artifact_bytes, interactive=False)
+            return signed, SigstoreBundleStore.store_bundle(capsule_id, signed, home)
+
+        nonlocal sigstore_signing
+        if sigstore_signing is not None and not sigstore_signing.done():
+            raise HTTPException(
+                status_code=503,
+                detail="Not signed: another Sigstore signing is still running on this "
+                "server. Try again when it has ended.",
+            )
+        sigstore_signing = asyncio.get_running_loop().run_in_executor(
+            sigstore_signers, sign_and_store
+        )
+        sigstore_signing.add_done_callback(_log_sigstore_failure)
         try:
-            bundle = signer.sign_artifact(artifact_bytes)
+            # Shielded: the thread cannot be stopped, and stays the one in progress.
+            bundle, bundle_path = await asyncio.wait_for(
+                asyncio.shield(sigstore_signing), timeout=SIGSTORE_SIGN_TIMEOUT_S
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Signing did not finish within {SIGSTORE_SIGN_TIMEOUT_S:g} seconds. "
+                "It may still complete: the bundle is then stored and Rekor holds a "
+                f"public entry. Run `nova verify --backend sigstore --capsule-id {capsule_id}` "
+                "before signing again.",
+            ) from exc
+        except NoAmbientCredentialError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="This server has no ambient OIDC credential (a CI or workload identity), "
+                "so nothing was signed. It never starts a browser sign-in. Sign from the "
+                f"command line, which does: `nova seal sign <capsule_dir>/{signed_file} "
+                f"--backend sigstore --capsule-id {capsule_id}`",
+            ) from exc
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=501,
+                detail="novafabric[sigstore] not installed; "
+                "run: pip install novafabric[sigstore]",
+            ) from exc
         except RuntimeError as exc:
             # Sigstore client text can carry identity-provider URLs and token errors.
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="Sigstore signing")
             ) from exc
 
-        bundle_path = SigstoreBundleStore.store_bundle(capsule_id, bundle, home)
         log_index: int | None = None
         try:
             tlog_entries = bundle.get("verificationMaterial", {}).get("tlogEntries", [])
