@@ -15,6 +15,10 @@ from novafabric.replay._capsule_seal import CapsuleSeal
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line(
         "markers",
+        "released_compat: install released versions from PyPI and verify their bundles",
+    )
+    config.addinivalue_line(
+        "markers",
         "real_seal: read the real seal of a measured pair instead of treating it as verified",
     )
 

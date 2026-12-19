@@ -1369,6 +1369,8 @@ def _verify_evidence_bundle(
         _print_check("No unlisted files", True)
     for rel in outcome.duplicate_members:
         console.print(f"    [red]✗ duplicate archive member:[/red] {rel}")
+    for reason in outcome.container_problems:
+        _print_check(reason, False)
 
     _print_check("manifest_hash matches the manifest", signed.manifest_hash_ok)
     _print_check(

@@ -77,6 +77,7 @@ from novafabric.evidence.bundle import (
 from novafabric.evidence.intoto import dsse_verify
 from novafabric.evidence.merkle import ROOT_VERSIONS, root_over_files
 from novafabric.evidence.signing import verify_with_pem
+from novafabric.evidence.zip_layout import layout_problems
 
 
 @dataclass
@@ -602,6 +603,8 @@ class BundleVerification:
     #: Listed artifacts that could not be read at all (encrypted, damaged). Each is also in
     #: ``modified``, so no verdict changes; this only lets a caller say "unreadable".
     unreadable: list[str] = field(default_factory=list)
+    #: Why the archive does not have exactly one reading (:mod:`.zip_layout`).
+    container_problems: list[str] = field(default_factory=list)
 
     @property
     def digests_ok(self) -> bool:
@@ -624,7 +627,13 @@ class BundleVerification:
     @property
     def signed_content_ok(self) -> bool:
         """Every recipe step except the members statement check passed."""
-        return self.digests_ok and self.complete and self.no_extras and self.signatures.ok
+        return (
+            self.digests_ok
+            and self.complete
+            and self.no_extras
+            and self.signatures.ok
+            and not self.container_problems
+        )
 
     @property
     def ok(self) -> bool:
@@ -651,7 +660,8 @@ class BundleVerification:
     def problems(self) -> list[str]:
         """One line per failed check, in recipe order — for an API ``errors`` list."""
         s = self.signatures
-        out = [f"artifact modified: {p}" for p in self.modified]
+        out = list(self.container_problems)
+        out += [f"artifact modified: {p}" for p in self.modified]
         out += [f"artifact missing: {p}" for p in self.missing]
         out += [f"file not in manifest: {p}" for p in self.unlisted]
         out += [f"duplicate archive member: {p}" for p in self.duplicate_members]
@@ -860,6 +870,9 @@ def verify_bundle_archive(
     *trusted_public_pems* every signer must be one of those keys; without them the
     result's ``signer_trust`` is ``unanchored``.
 
+    An archive with bytes no listed member accounts for, a ZIP comment, or a member
+    header that differs from the central directory fails: it can be read two ways.
+
     A duplicate member name fails: ``zipfile`` reads the last entry of that name and
     other unzip tools may extract the first, so the bytes verified need not be the
     bytes a recipient sees.
@@ -871,6 +884,7 @@ def verify_bundle_archive(
             :data:`MAX_MANIFEST_BYTES`.
     """
     _check_declared_size(zf, max_uncompressed_bytes, max_members)
+    container_problems = layout_problems(zf)
     listed = zf.namelist()
     names = set(listed)
     manifest = read_bundle_manifest(zf)
@@ -921,6 +935,7 @@ def verify_bundle_archive(
         member_problems=member_problems,
         members_signed=members_signed,
         unsigned_members=unsigned_members,
+        container_problems=container_problems,
     )
 
 

@@ -21,12 +21,14 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import warnings
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import _bundle_layout as one_reading
 import _golden_capsule as gc
 import pytest
 
@@ -440,3 +442,97 @@ def test_a_bundle_cut_anywhere_never_passes(built: dict[str, Any], keep: float) 
     result = _hostile(built, f"cut-{keep}", whole[: int(len(whole) * keep)])
     assert result["verdict"] == "failed"
     assert result["problems"] == ["not a readable ZIP"]
+
+
+@pytest.mark.parametrize("name", list(one_reading._ADDED))
+def test_added_bytes_fail_in_both_verifiers(built: dict[str, Any], name: str) -> None:
+    change, reason = one_reading._ADDED[name]
+    bundle = built["root"] / f"added-{name}.zip"
+    bundle.write_bytes(change(built["corrected"].read_bytes()))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith((reason, "overlapping"))], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+@pytest.mark.parametrize("field", list(one_reading._LOCAL_FIELDS))
+def test_a_differing_member_header_fails_in_both_verifiers(
+    built: dict[str, Any], field: str
+) -> None:
+    data = bytearray(built["corrected"].read_bytes())
+    data[one_reading._second_member(bytes(data)) + one_reading._LOCAL_FIELDS[field]] ^= 0x01
+    bundle = built["root"] / f"header-{field}.zip"
+    bundle.write_bytes(bytes(data))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith(one_reading._DISAGREE)], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+# Bundles from released versions, written by their own `nova export-evidence`. Downloads the
+# releases from PyPI, so it runs only when asked for: pytest -m released_compat
+_RELEASES = ("0.90.0", "0.100.0", "0.115.0")
+
+
+def _released_env(home: Path) -> dict[str, str]:
+    """No NovaFabric setting and no import path from this checkout."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if not k.startswith("NOVAFABRIC_") and k not in ("PYTHONPATH", "VIRTUAL_ENV")
+    }
+    return {**env, "HOME": str(home), "NOVAFABRIC_HOME": str(home / "nova")}
+
+
+@pytest.mark.released_compat
+@pytest.mark.timeout(900)
+@pytest.mark.parametrize("release", _RELEASES)
+def test_a_released_version_s_bundles_still_verify(
+    request: pytest.FixtureRequest, tmp_path: Path, release: str
+) -> None:
+    if "released_compat" not in request.config.getoption("markexpr"):
+        pytest.skip("asked for with -m released_compat (downloads releases from PyPI)")
+    assert shutil.which("node"), "this proof needs Node for the browser verifier"
+    uv = shutil.which("uv")
+    assert uv, "this proof needs uv"
+    env = _released_env(tmp_path)
+
+    def run(*args: str) -> str:
+        done = subprocess.run(
+            args, capture_output=True, text=True, timeout=600, env=env, cwd=tmp_path
+        )
+        assert done.returncode == 0, (args, done.stdout[-2000:], done.stderr[-2000:])
+        return done.stdout
+
+    venv = tmp_path / "venv"
+    run(uv, "venv", "--python", sys.executable, str(venv))
+    python = str(venv / "bin" / "python")
+    run(uv, "pip", "install", "--python", python, f"novafabric=={release}")
+    version = run(python, "-I", "-c", "import importlib.metadata as m; print(m.version('novafabric'))")
+    assert version.strip() == release
+
+    capsule = gc.materialise(gc.fixture_dirs()[0], tmp_path / "golden") / "corrected"
+    keys = run(
+        python, "-I", "-c",
+        "import sys; from pathlib import Path; "
+        "from novafabric.evidence.signing import generate_keypair; "
+        "print(*generate_keypair(Path(sys.argv[1])), sep=chr(10))",
+        str(tmp_path / "keys"),
+    ).split()
+    private, public = Path(keys[0]), Path(keys[1])
+    (tmp_path / "harness.js").write_text(HARNESS)
+    for name, options in (("plain", ()), ("custody", ("--with-custody", "--custodian", "compat"))):
+        bundle = tmp_path / f"{name}.zip"
+        run(
+            str(venv / "bin" / "nova"), "export-evidence", str(capsule),
+            "--output", str(bundle), "--key", str(private), "--no-timestamp", *options,
+        )
+        with zipfile.ZipFile(bundle) as zf:
+            outcome = verify_bundle_archive(zf, trusted_public_pems=[public.read_bytes()])
+        assert outcome.ok, (release, name, outcome.problems())
+        result = _same({"root": tmp_path}, bundle, public)
+        assert result["verdict"].startswith("passed"), (release, name, result["problems"])
+

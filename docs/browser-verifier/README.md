@@ -47,6 +47,11 @@ missing, unlisted and duplicate members, `manifest_hash`, DSSE Ed25519 signature
 lineage subjects recomputed from the bundle's own files, the manifest's run claims, and the
 signed members statement.
 
+A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
+listed member or to the ZIP index, there is no ZIP comment, and each member's header agrees
+with that index. NovaFabric writes bundles this way. If another tool has rewritten one (for
+example by unzipping and zipping it again), verification fails: export the bundle again.
+
 It does **not** check RFC 3161 timestamps, Sigstore or Rekor entries, certificate chains or
 revocation, NovaSeal seals inside the capsule copy, custody or admissibility blocks, JSON
 Schema conformance, or whether the captured content is true. Use `nova verify` for timestamps.
