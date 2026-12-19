@@ -12705,6 +12705,11 @@ Show KG store health, total edge count, and **per-type node counts** in a Rich t
 panel. A store whose counts cannot be read (for example a mistyped `--path`, which
 has no schema) is reported as `error` with the reason, and the command exits 1.
 
+`nova kg status`, `nova kg query` and `nova kg audit` open an existing store
+read-only, so they leave its files unchanged. If Kuzu refuses a read-only open for
+a reason other than another process holding the lock, they open the store for
+writing instead. A path with no store yet is still created.
+
 ```
 nova kg status [--path PATH]
 ```
@@ -12845,6 +12850,10 @@ SQLite sidecar (`ingest_tracker.db`) that persists across server restarts.
 auto-ingest and the dashboard's KG views, runs in a short-lived worker process, one
 at a time, because a damaged store can end the process that opens it. A request
 takes about as long as starting that process, plus the query.
+
+The dashboard's KG reads open the store read-only, with the same fallback as
+[`nova kg status`](#nova-kg-status). Init and ingest, auto-ingest included, open it
+for writing: if one of them ends the worker, the graph is disabled for reads too.
 
 If a worker dies, stops responding for five minutes, or cannot open the store, the
 server logs one `Knowledge graph disabled` error and keeps serving. The KG routes
