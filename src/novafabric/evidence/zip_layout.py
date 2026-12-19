@@ -50,6 +50,13 @@ def layout_problems(zf: zipfile.ZipFile) -> list[str]:
     return list(dict.fromkeys(found))
 
 
+def _dos_stamp(info: zipfile.ZipInfo) -> int:
+    """The directory's modification time and date, packed as a header states them."""
+    year, month, day, hour, minute, second = info.date_time
+    date = (year - 1980) << 9 | month << 5 | day
+    return date << 16 | hour << 11 | minute << 5 | second // 2
+
+
 def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> int:
     """Check one member against its own header; return the offset after its data."""
     handle.seek(info.header_offset)
@@ -57,12 +64,13 @@ def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> i
     if len(head) < _LOCAL.size or head[:4] != b"PK\x03\x04":
         found.append(DISAGREE)
         return info.header_offset
-    _, _, flags, method, _, crc, csize, size, name_len, extra_len = _LOCAL.unpack(head)
+    _, version, flags, method, stamp, crc, csize, size, name_len, extra_len = _LOCAL.unpack(head)
     name = handle.read(name_len)
     encoding = "utf-8" if info.flag_bits & 0x800 else "cp437"
-    stated = (flags, method, crc, csize, size, name)
+    stated = (version, flags, method, stamp, crc, csize, size, name)
     listed = (
-        info.flag_bits, info.compress_type, info.CRC, info.compress_size, info.file_size,
+        info.extract_version | info.reserved << 8, info.flag_bits, info.compress_type,
+        _dos_stamp(info), info.CRC, info.compress_size, info.file_size,
         info.orig_filename.encode(encoding, "replace"),
     )
     if stated != listed:

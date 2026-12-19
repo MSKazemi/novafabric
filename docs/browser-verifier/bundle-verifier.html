@@ -262,7 +262,8 @@ source you trust, not from whoever sent you the bundle.</p>
     let at = cdOffset, declared = 0;
     for (let n = 0; n < count; n++) {
       if (at + 46 > end || u32(at) !== 0x02014b50) throw new Invalid("bad ZIP directory entry");
-      const flags = u16(at + 8), method = u16(at + 10), crc = u32(at + 16);
+      const version = u16(at + 6), flags = u16(at + 8), method = u16(at + 10);
+      const stamp = u32(at + 12), crc = u32(at + 16);
       const csize = u32(at + 20), size = u32(at + 24), offset = u32(at + 42);
       const nameLen = u16(at + 28), extraLen = u16(at + 30), commentLen = u16(at + 32);
       const next = at + 46 + nameLen + extraLen + commentLen;
@@ -283,7 +284,7 @@ source you trust, not from whoever sent you the bundle.</p>
       if (name.includes("\0")) throw new Invalid("member name contains NUL");
       if (extraLen) throw new Invalid(OUTSIDE);
       declared += size;
-      entries.push({ name, rawName, flags, method, crc, csize, size, offset });
+      entries.push({ name, rawName, version, flags, method, stamp, crc, csize, size, offset });
       at = next;
     }
     if (at !== end) throw new Invalid("ZIP directory has unlisted data");
@@ -302,9 +303,9 @@ source you trust, not from whoever sent you the bundle.</p>
       const start = o + 30 + u16(o + 26) + u16(o + 28);
       previousEnd = start + e.csize;
       if (previousEnd > cdOffset) throw new Invalid("member data runs past the archive");
-      if (!equalBytes(buf.subarray(o + 30, o + 30 + u16(o + 26)), e.rawName) || u16(o + 6) !== e.flags ||
-          u16(o + 8) !== e.method || u32(o + 14) !== e.crc || u32(o + 18) !== e.csize ||
-          u32(o + 22) !== e.size) {
+      if (!equalBytes(buf.subarray(o + 30, o + 30 + u16(o + 26)), e.rawName) || u16(o + 4) !== e.version ||
+          u16(o + 6) !== e.flags || u16(o + 8) !== e.method || u32(o + 10) !== e.stamp ||
+          u32(o + 14) !== e.crc || u32(o + 18) !== e.csize || u32(o + 22) !== e.size) {
         throw new Invalid(DISAGREE);
       }
       if (e.method === 0 && e.csize !== e.size) throw new Invalid(OUTSIDE);
