@@ -30,7 +30,7 @@ from typing import Any, Final
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.engine import QueryIndex
 from novafabric.query.errors import QueryExecutionError
-from novafabric.query.indexer import CallRow, ScoreRow, scan_capsule_dir
+from novafabric.query.indexer import CallRow, ScoreRow, scan_capsule_dir, unusable_field
 from novafabric.query.model import (
     MAX_GROUPS,
     MAX_SCOPE_EXPANSION,
@@ -334,6 +334,20 @@ def _expand_scope(scope: Scope, all_rows: Iterable[Any], matched: set[str]) -> S
     )
 
 
+def _with_unusable(expansion: ScopeExpansion, scope: Scope, skipped: int) -> ScopeExpansion:
+    """A tree cannot be called complete when a capsule that may belong to it was skipped."""
+    if scope is Scope.NODE or not skipped:
+        return expansion
+    return ScopeExpansion(
+        run_ids=expansion.run_ids,
+        truncated=expansion.truncated,
+        incomplete_reasons=(
+            *expansion.incomplete_reasons,
+            f"{skipped} unusable capsule(s) were skipped and may belong to this tree",
+        ),
+    )
+
+
 def run_query(
     plan: QueryPlan,
     capsule_dir: str | Path,
@@ -354,6 +368,9 @@ def run_query(
     correctness (ADR-0225 D3).
 
     No server, no network.
+
+    A capsule that cannot be indexed is left out of every figure and named in
+    the optional ``unusable_capsules`` field (``total`` and ``capsule_ids``).
     """
     now = now or datetime.now(timezone.utc)
     since_epoch, until_epoch, since_iso, until_iso = resolve_time_window(
@@ -417,6 +434,7 @@ def run_query(
     finally:
         index.close()
 
+    expansion = _with_unusable(expansion, plan.scope, len(rows.unusable))
     call_aggs = [agg for agg in plan.selects if agg.metric and agg.metric != "score"]
     groups = _Groups(plan)
     for row in call_rows:
@@ -454,6 +472,7 @@ def run_query(
         "row_count": len(result_rows),
         "truncated": truncated,
         **({"tree_scope": scope_block} if scope_block is not None else {}),
+        **unusable_field([u.capsule_id for u in rows.unusable]),
         "index": {
             "engine": index.info.engine,
             "built_at": index.info.built_at,
@@ -484,6 +503,8 @@ class RunSelection:
     incomplete_reasons: tuple[str, ...]
     since_iso: str
     until_iso: str
+    #: Ids of the capsules the scan could not index, so never selected.
+    unusable: tuple[str, ...] = ()
 
 
 def select_run_ids(
@@ -518,7 +539,9 @@ def select_run_ids(
 
     matched_ids = {str(r["run_id"]) for r in matched_rows}
     all_rows: list[CallRow | ScoreRow] = [*rows.calls, *rows.scores]
-    expansion = _expand_scope(scope, all_rows, matched_ids)
+    expansion = _with_unusable(
+        _expand_scope(scope, all_rows, matched_ids), scope, len(rows.unusable)
+    )
 
     created: dict[str, float] = {}
     for row in all_rows:
@@ -533,4 +556,5 @@ def select_run_ids(
         incomplete_reasons=expansion.incomplete_reasons,
         since_iso=since_iso,
         until_iso=until_iso,
+        unusable=tuple(u.capsule_id for u in rows.unusable),
     )

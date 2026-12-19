@@ -128,6 +128,13 @@ export interface DerivedColumn {
   denominator: string;
 }
 
+/** Capsules an answer left out because they could not be indexed. */
+export interface UnusableCapsules {
+  total: number;
+  /** The first ids by directory name; `total` counts all of them. */
+  capsule_ids: string[];
+}
+
 export interface WidgetDataResponse {
   widget: WidgetDefinition;
   schema_version: string;
@@ -146,6 +153,7 @@ export interface WidgetDataResponse {
     incomplete_reasons: string[];
     complete: boolean;
   };
+  unusable_capsules?: UnusableCapsules;
   derived: DerivedColumn[];
   cli_equivalent: string;
 }

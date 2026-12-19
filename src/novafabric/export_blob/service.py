@@ -148,9 +148,13 @@ class CapsuleSelection:
     capsule_dirs: list[Path]
     query: str | None
     query_resolved_at: str
+    #: Capsules a filter could not be applied to, so left out of the batch.
+    unusable: tuple[str, ...] = ()
 
 
-def _run_ids_matching_query(query_text: str, root: Path) -> tuple[set[str], str]:
+def _run_ids_matching_query(
+    query_text: str, root: Path
+) -> tuple[set[str], str, set[str]]:
     """Run an ADR-0129 query as a **filter** and return the matching run ids.
 
     Deliberately uses the query's ``where`` clause rather than its grouping:
@@ -159,8 +163,9 @@ def _run_ids_matching_query(query_text: str, root: Path) -> tuple[set[str], str]
     documented public surface and invite exactly the high-cardinality grouping
     the DSL's cardinality cap exists to prevent. Filtering needs neither.
 
-    Returns the run ids and the canonical query object as recorded provenance,
-    so the manifest states what was asked, not merely what came back.
+    Returns the run ids, the canonical query object as recorded provenance (so
+    the manifest states what was asked, not merely what came back), and the
+    directory names of the capsules the query could not index.
     """
     from novafabric.query.engine import QueryIndex  # noqa: PLC0415
     from novafabric.query.errors import QueryError  # noqa: PLC0415
@@ -182,7 +187,8 @@ def _run_ids_matching_query(query_text: str, root: Path) -> tuple[set[str], str]
     since_epoch, until_epoch, _s, _u = resolve_time_window(
         None, None, datetime.now(timezone.utc)
     )
-    index = QueryIndex.build(scan_capsule_dir(root), engine=None)
+    scanned = scan_capsule_dir(root)
+    index = QueryIndex.build(scanned, engine=None)
     try:
         rows = index.fetch_calls(predicates, since_epoch, until_epoch)
     except QueryError as exc:
@@ -197,7 +203,7 @@ def _run_ids_matching_query(query_text: str, root: Path) -> tuple[set[str], str]
     recorded = json.dumps(
         {"where": [p.normalized() for p in predicates]}, sort_keys=True
     )
-    return run_ids, recorded
+    return run_ids, recorded, {u.capsule_id for u in scanned.unusable}
 
 
 def select_capsules(
@@ -248,8 +254,12 @@ def select_capsules(
 
     matching_run_ids: set[str] | None = None
     query_object: str | None = None
+    unindexed: set[str] = set()
+    unusable: list[str] = []
     if query:
-        matching_run_ids, query_object = _run_ids_matching_query(query, resolved_root)
+        matching_run_ids, query_object, unindexed = _run_ids_matching_query(
+            query, resolved_root
+        )
 
     dirs = []
     if resolved_root.is_dir():
@@ -267,6 +277,9 @@ def select_capsules(
                     "file (a link, FIFO or directory); the batch would silently omit "
                     "it. Repair or remove it, then try again."
                 )
+            if child.name in unindexed:
+                unusable.append(child.name)
+                continue
             if matching_run_ids is not None and child.name not in matching_run_ids:
                 continue
             if since_ts or until_ts:
@@ -282,6 +295,7 @@ def select_capsules(
                         "excluded from time-filtered export",
                         child.name,
                     )
+                    unusable.append(child.name)
                     continue
                 if since_ts and created < since_ts:
                     continue
@@ -300,7 +314,9 @@ def select_capsules(
         # left re-deriving it from free text.
         parts.append(f"query={query_object}")
     provenance = " AND ".join(parts) if parts else "*"
-    return CapsuleSelection(dirs, query=provenance, query_resolved_at=resolved_at)
+    return CapsuleSelection(
+        dirs, query=provenance, query_resolved_at=resolved_at, unusable=tuple(unusable)
+    )
 
 
 def _default_capsule_root() -> Path:

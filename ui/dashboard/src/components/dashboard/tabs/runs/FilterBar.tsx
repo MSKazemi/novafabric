@@ -12,6 +12,7 @@ import { clsx } from 'clsx';
 import { api, FILTER_DIMENSIONS, type FilterRunsResult, type FilterSuggestResult } from '../../../../lib/api';
 import { FIELD_BORDER_COLOR } from '../../../../lib/fieldClass';
 import CopyButton from '../../../ui/CopyButton';
+import UnusableCapsulesNotice from '../../../ui/UnusableCapsulesNotice';
 import { activeTerm, completeTerm, FILTER_SCOPES, SCOPE_LABEL, type FilterScope } from './viewState';
 
 export interface FilterBarProps {
@@ -219,6 +220,7 @@ export default function FilterBar({
               </ul>
             </div>
           )}
+          <UnusableCapsulesNotice block={result.unusable_capsules} />
           <div className="flex items-center gap-1.5 min-w-0">
             <code className="flex-1 truncate text-[10px] font-mono text-[var(--color-text-faint)]" title={result.cli_equivalent}>
               {result.cli_equivalent}

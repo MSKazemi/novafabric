@@ -206,29 +206,34 @@ def test_non_finite_metrics_in_a_capsule_are_absent(
     assert call.total_tokens == 7.0  # the absent prompt count adds nothing
 
 
-def test_corrupt_manifest_fails_closed(capsule_dir: Path) -> None:
+def _assert_left_out(capsule_dir: Path, capsule_id: str, reason: str) -> None:
+    rows = scan_capsule_dir(capsule_dir)
+    assert rows.capsule_count == 0
+    assert rows.calls == []
+    assert [u.capsule_id for u in rows.unusable] == [capsule_id]
+    assert reason in rows.unusable[0].reason
+
+
+def test_corrupt_manifest_is_left_out_and_named(capsule_dir: Path) -> None:
     bad = capsule_dir / "run-bad"
     bad.mkdir()
     (bad / "capsule.json").write_text("{not json")
-    with pytest.raises(QueryIndexError, match="unreadable"):
-        scan_capsule_dir(capsule_dir)
+    _assert_left_out(capsule_dir, "run-bad", "unreadable")
 
 
-def test_manifest_missing_created_at_fails_closed(capsule_dir: Path) -> None:
+def test_manifest_missing_created_at_is_left_out_and_named(capsule_dir: Path) -> None:
     bad = capsule_dir / "run-bad"
     bad.mkdir()
     (bad / "capsule.json").write_text(json.dumps({"run_id": "run-bad"}))
-    with pytest.raises(QueryIndexError, match="created_at"):
-        scan_capsule_dir(capsule_dir)
+    _assert_left_out(capsule_dir, "run-bad", "created_at")
 
 
-def test_corrupt_model_call_line_fails_closed(
+def test_corrupt_model_call_line_leaves_the_capsule_out(
     make_capsule: CapsuleFactory, capsule_dir: Path
 ) -> None:
     capsule = make_capsule("run-c")
     (capsule / "model-calls.jsonl").write_text("{broken\n")
-    with pytest.raises(QueryIndexError, match="model-call"):
-        scan_capsule_dir(capsule_dir)
+    _assert_left_out(capsule_dir, "run-c", "model-call")
 
 
 def test_scan_is_read_only(

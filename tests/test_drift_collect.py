@@ -571,7 +571,7 @@ def test_a_missing_tool_calls_file_is_still_an_empty_trajectory(tmp_path: Path) 
 
 
 def test_a_capsule_the_scanner_cannot_read_is_a_collect_error(tmp_path: Path) -> None:
-    """The scanner raises QueryIndexError (not a ValueError); the CLI only handles CollectError."""
+    """The scanner reports it as unusable; the CLI only handles CollectError."""
     root = tmp_path / "capsules"
     root.mkdir()
     _capsule(root, "run-ok", created_at="2026-07-11T00:00:00Z", calls=[_call(cost=0.1)])
@@ -582,7 +582,7 @@ def test_a_capsule_the_scanner_cannot_read_is_a_collect_error(tmp_path: Path) ->
         collect_runs(root, now=NOW, use_cache=False)
 
 
-def test_fingerprint_with_an_unreadable_sibling_manifest_is_a_collect_error(
+def test_fingerprint_reads_past_an_unreadable_sibling_manifest(
     tmp_path: Path,
 ) -> None:
     root = tmp_path / "capsules"
@@ -592,8 +592,11 @@ def test_fingerprint_with_an_unreadable_sibling_manifest_is_a_collect_error(
     (broken / "capsule.json").write_text("{not json")
     c = _capsule(root, "run-fp", created_at="2026-07-11T00:00:00Z")
     _tool_calls(c, [_call_record("search", q="a")])
-    with pytest.raises(CollectError, match="could not look up target run 'run-fp'"):
-        fingerprint_document(root, run_id="run-fp")
+    assert fingerprint_document(root, run_id="run-fp")["run"]["run_id"] == "run-fp"
+    # The one that cannot be read is named when it is the one asked for, or may be.
+    for rid in ("aaa-broken", "run-elsewhere"):
+        with pytest.raises(CollectError, match="could not look up target run.*aaa-broken"):
+            fingerprint_document(root, run_id=rid)
 
 
 @pytest.fixture()

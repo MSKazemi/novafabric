@@ -217,6 +217,12 @@ def export_blob_cmd(
     except ExportSelectionError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1)
+    if selection.unusable:
+        err_console.print(
+            f"[yellow]![/yellow] {len(selection.unusable)} unusable capsule(s) were left "
+            f"out of the batch: {escape(', '.join(selection.unusable))}",
+            soft_wrap=True,
+        )
 
     try:
         destination = resolve_destination(dest, worm_retention_days=worm_retention_days)

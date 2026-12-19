@@ -19,6 +19,7 @@ import type {
   DashboardValidateResponse,
   DashboardWriteRequest,
   WidgetDataResponse,
+  UnusableCapsules,
 } from './dashboardTypes';
 import { isCookieSession, queryString, withBearer } from './bearer';
 
@@ -81,6 +82,7 @@ export interface QueryPanelResult {
   row_count: number;
   truncated: boolean;
   index: { engine: string; built_at: string; capsule_count: number };
+  unusable_capsules?: UnusableCapsules;
   cli_equivalent: string;
 }
 
@@ -219,6 +221,7 @@ export interface FilterRunsResult {
   since: string;
   until: string;
   items: RunSummary[];
+  unusable_capsules?: UnusableCapsules;
 }
 
 export interface FilterSuggestResult {

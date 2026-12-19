@@ -2283,6 +2283,14 @@ null semantics); a dimension a capsule never recorded matches no filter. Empty
 result is `rows: []`, exit 0 — not an error. Parse errors exit 2; execution
 errors exit 1.
 
+A capsule that cannot be indexed (no parsable `created_at`, or an unreadable manifest,
+model-call or score record) does not fail the query. It is left out of every figure and named:
+the table output warns on stderr, and the JSON result gains
+`unusable_capsules: {total, capsule_ids}` (directory names, the first 100; absent when nothing
+was skipped). With `--scope root|tree` the tree is then reported as incomplete. `nova view run`
+and the dashboard's query panel, filter bar and widgets report the same. `nova drift collect`
+still refuses such a store, because a sample with a run left out would read as evidence.
+
 Aggregation runs on an in-process index, built fresh on each query. **The
 default engine is stdlib SQLite**, even when DuckDB is installed. Measured
 (ADR-0222 OQ-3, maintainers' benchmark, not published), DuckDB reaches only
@@ -6992,6 +7000,10 @@ The store that imports a batch keeps one capsule per id, so two **different** ca
 same id (for example an edited copy of a capsule directory in the scan root) refuse the batch
 (exit 2), and `nova import` refuses a manifest that lists one id with two contents. A capsule
 listed twice with identical bytes is imported and counted once.
+
+With `--query`, `--since` or `--until`, a capsule the filter cannot be applied to (no parsable
+`created_at`, or with `--query` an unreadable manifest or record) is left out of the batch, and
+`export-blob` names it on stderr. The signed manifest does not record it.
 
 `--dest` takes a local directory, `file:///path` or `file://localhost/path` (the absolute\npath, percent-decoded), or `s3://bucket[/prefix]`. A `file:` URI naming another host or a\nrelative path is refused (exit 1). The manifest records the decoded path.\n\n**experimental** — implemented; API may change.
 
