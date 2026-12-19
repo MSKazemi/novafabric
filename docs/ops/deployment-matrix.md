@@ -116,7 +116,7 @@ attestations, cosign identity) and the [release manifest](../release-manifest.md
 | AWS | `deploy/iac/examples/aws-ec2`: one EC2 instance and a security group, an OpenTofu wiring of the single-host module. A first slice of #239; validated offline in CI, never applied, not deployed by any workflow | **experimental** |
 | Google Cloud | `deploy/iac/examples/gcp-compute`: one Compute Engine VM and firewall rules, an OpenTofu wiring of the single-host module. A first slice of #241; validated offline in CI, never applied, not deployed by any workflow | **experimental** |
 | Azure | No example on `main` and none in review. Issue #240 tracks an Azure VM example | **future design** (ROADMAP.md gives no target) |
-| Managed Kubernetes (EKS, GKE, AKS) | No example; the chart is tested only in Kind | **future design** (epic #228) |
+| Managed Kubernetes (EKS, GKE, AKS) | An optional GKE values overlay for the chart (`deploy/helm/novafabric/values-gke.yaml`), checked by rendering only and never installed on GKE; no EKS or AKS example; the chart is tested only in Kind | GKE overlay **experimental**; EKS and AKS **future design** (epic #228) |
 
 No path above has been deployed to a managed Kubernetes service or a cloud VM
 by any workflow in this repository. No workflow creates cloud resources. The
