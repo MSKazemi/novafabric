@@ -15,7 +15,7 @@ import TabShell from './TabShell';
 import ScanCoverage, { scanIsPartial } from '../trust/ScanCoverage';
 import ActionButton from '../../ui/ActionButton';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
-import { ASSURE_TONE_COLOR, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
+import { ASSURE_TONE_COLOR, assureCompleteness, assureIntegrity, assureVerdict, type AssureReportBody } from '../../../lib/assureVerdict';
 
 function StatusChip({ status }: { status: string }) {
   const s = status.toLowerCase();
@@ -30,6 +30,7 @@ function StatusChip({ status }: { status: string }) {
 function AssureHeadline({ report }: { report: AssureReportBody }) {
   const verdict = assureVerdict(report);
   const integrity = assureIntegrity(report);
+  const completeness = assureCompleteness(report);
   return (
     <>
       <div className="flex items-center gap-3 mb-1">
@@ -48,6 +49,11 @@ function AssureHeadline({ report }: { report: AssureReportBody }) {
       {integrity && (
         <p data-testid="assure-integrity" className="font-mono text-[10px] break-words" style={{ color: ASSURE_TONE_COLOR[integrity.tone] }}>
           {integrity.text}
+        </p>
+      )}
+      {completeness && (
+        <p data-testid="assure-completeness" className="font-mono text-[10px] break-words" style={{ color: ASSURE_TONE_COLOR[completeness.tone] }}>
+          {completeness.text}
         </p>
       )}
       {verdict.notAssessed.length > 0 && (

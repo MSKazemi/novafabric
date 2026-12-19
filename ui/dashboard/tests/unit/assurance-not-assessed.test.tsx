@@ -117,11 +117,40 @@ describe.each(SURFACES)('$name verdict', (surface) => {
     expect(line.textContent).toContain('trace.jsonl');
   });
 
-  it('never words a digest match as a verified signature', async () => {
-    await verdict(surface, { ...ONE_GAP, integrity: 'digests_match' });
+  it('does not let a verified seal read as a vouched-for signer', async () => {
+    await verdict(surface, { ...ONE_GAP, integrity: 'digests_match', signer_trust: 'self-asserted' });
     const text = screen.getByTestId('assure-integrity').textContent ?? '';
-    expect(text).toContain('signature not checked');
-    expect(text.toLowerCase()).not.toContain('verified');
+    expect(text).toContain('the seal verifies');
+    expect(text).toContain('no trust anchor vouches for who signed');
+  });
+
+  it('words a seal that does not verify as a failure', async () => {
+    await verdict(surface, {
+      ...ONE_GAP,
+      overall_status: 'FAIL',
+      integrity: 'seal_invalid',
+      integrity_detail: ['DSSE signature invalid'],
+    });
+    const line = screen.getByTestId('assure-integrity');
+    expect(line.textContent).toContain('FAIL');
+    expect(line.textContent).toContain('DSSE signature invalid');
+  });
+
+  it('names what makes the evidence incomplete, and never says it is complete', async () => {
+    await verdict(surface, {
+      ...ONE_GAP,
+      overall_status: 'FAIL',
+      completeness: 'incomplete',
+      completeness_detail: ['trace.jsonl has 1 unreadable line(s)'],
+    });
+    const line = screen.getByTestId('assure-completeness');
+    expect(line.textContent).toContain('FAIL');
+    expect(line.textContent).toContain('trace.jsonl');
+  });
+
+  it('words completeness that was not established as unknown', async () => {
+    await verdict(surface, { ...ONE_GAP, completeness: 'unknown' });
+    expect(screen.getByTestId('assure-completeness').textContent).toContain('unknown');
   });
 
   it('shows the server error, not "Capsule not found", and no verdict', async () => {

@@ -2338,6 +2338,9 @@ export const api = {
       not_assessed?: string[];
       integrity?: string;
       integrity_detail?: string[];
+      signer_trust?: string;
+      completeness?: string;
+      completeness_detail?: string[];
       results?: Array<{ check_id: string; category: string; status: string; message: string }>;
       ok?: boolean;
       backend?: string;

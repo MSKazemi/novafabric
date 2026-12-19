@@ -67,6 +67,7 @@ def export_cat_cmd(
       nova export-cat --run-id 01KZ... --out cat-events.json
     """
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.compliance.export.finance.cat_collect import (
         CorruptCapsuleError,
         collect_trail_facts,
@@ -85,6 +86,9 @@ def export_cat_cmd(
         facts = collect_trail_facts(cap)
     except CorruptCapsuleError as exc:
         err_console.print(f"[red]Corrupt or unreadable capsule evidence:[/red] {escape(str(exc))}")
+        raise typer.Exit(2) from exc
+    except CapsuleSealInvalidError as exc:
+        err_console.print(f"[red]Refused:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     trail = build_cat_trail(facts)

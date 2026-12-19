@@ -79,8 +79,13 @@ CFPB_HONESTY_LINE = (
 )
 
 SEAL_VERIFY_HINT = (
-    "seal presence only; re-verify the DSSE signature and evidence digests with `nova verify`"
+    "seal verified from the capsule alone, signer not anchored; run `nova verify --ca-bundle` "
+    "to require your signer"
 )
+SEAL_UNBOUND_HINT = (
+    "the seal verifies but does not cover every file read here; run `nova verify`"
+)
+SEAL_ABSENT_HINT = "the capsule carries no seal"
 
 #: Machine-readable reasons (stable strings — downstream tooling may match on them).
 REASON_NO_MODEL_CALL = "no model call recorded in model-calls.jsonl"
@@ -109,6 +114,7 @@ REASON_UNKNOWN_CALL = (
     "attribution names model_call_id {call_id!r}, which is not among the recorded model calls"
 )
 REASON_NO_SEAL = "capsule is not NovaSeal-sealed (.seal/manifest.dsse absent)"
+REASON_SEAL_UNBOUND = "the seal verifies but does not cover every file read for this pack"
 
 
 # ---------------------------------------------------------------------------
@@ -191,6 +197,8 @@ class CapsuleFacts(BaseModel):
     attribution: AttributionFacts | None = None
     seal_ref: str | None = None
     not_covered_by_seal: list[str] = []
+    #: The verified seal names every file this pack was read from.
+    seal_bound: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +305,15 @@ def _reasons_row(facts: CapsuleFacts) -> PackRow:
 def _seal_row(facts: CapsuleFacts) -> PackRow:
     if facts.seal_ref is None:
         return _row("seal", "missing", [], [REASON_NO_SEAL])
+    if not facts.seal_bound:
+        return _row("seal", "partial", [facts.seal_ref], [REASON_SEAL_UNBOUND])
     return _row("seal", "complete", [facts.seal_ref], [])
+
+
+def _seal_hint(facts: CapsuleFacts) -> str:
+    if facts.seal_ref is None:
+        return SEAL_ABSENT_HINT
+    return SEAL_VERIFY_HINT if facts.seal_bound else SEAL_UNBOUND_HINT
 
 
 def build_adverse_action_pack(facts: CapsuleFacts) -> AdverseActionPack:
@@ -326,7 +342,7 @@ def build_adverse_action_pack(facts: CapsuleFacts) -> AdverseActionPack:
         attribution_producer=attr.producer if attr else None,
         attribution_suppressed_fields=list(attr.suppressed_fields) if attr else [],
         principal_reasons=list(attr.reasons) if attr else [],
-        seal_hint=SEAL_VERIFY_HINT,
+        seal_hint=_seal_hint(facts),
         summary=summary,
         not_covered_by_seal=list(facts.not_covered_by_seal),
     )

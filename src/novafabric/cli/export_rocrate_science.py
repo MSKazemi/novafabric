@@ -85,6 +85,7 @@ def export_rocrate_science_cmd(
 
     from novafabric._capsule_fs import CapsuleEntryError
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.science.fair_rocrate import (
         InvalidPersistentIdentifierError,
         PersistentIdentifiers,
@@ -115,7 +116,12 @@ def export_rocrate_science_cmd(
             profile=profile,  # type: ignore[arg-type]
             pids=pids,
         )
-    except (ScienceProvenanceError, ValidationError, CapsuleEntryError) as exc:
+    except (
+        ScienceProvenanceError,
+        ValidationError,
+        CapsuleEntryError,
+        CapsuleSealInvalidError,
+    ) as exc:
         # CapsuleEntryError: the carrier refused the capsule (a symlink, a special
         # file, a reserved name); it used to escape as a traceback.
         err_console.print(f"[red]x[/red] {safe(exc)}")

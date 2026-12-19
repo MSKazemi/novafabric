@@ -18,9 +18,16 @@ from __future__ import annotations
 import hashlib
 import os
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 
-__all__ = ["CorruptCapsuleError", "hash_regular_file", "read_sealed", "sha256_bytes"]
+__all__ = [
+    "CorruptCapsuleError",
+    "hash_regular_file",
+    "read_sealed",
+    "seal_coverage",
+    "sha256_bytes",
+]
 
 _CHUNK = 1024 * 1024
 _OPEN_FLAGS = (
@@ -33,6 +40,21 @@ _OPEN_FLAGS = (
 
 class CorruptCapsuleError(Exception):
     """The capsule exists but its sealed evidence is unreadable, malformed, or mismatched."""
+
+
+def seal_coverage(capsule_dir: Path, must_cover: Sequence[str]) -> str:
+    """``"absent"``, ``"bound"`` or ``"unbound"``: what the capsule's seal shows, verified.
+
+    The refusal is the one every exporter shares (:func:`seal_is_valid_or_refuse`).
+
+    Raises:
+        CapsuleSealInvalidError: a seal is present and does not verify.
+    """
+    from novafabric.compliance.export._seal_guard import seal_is_valid_or_refuse  # noqa: PLC0415
+
+    if seal_is_valid_or_refuse(capsule_dir, must_cover=must_cover):
+        return "bound"
+    return "unbound" if os.path.lexists(capsule_dir / ".seal") else "absent"
 
 
 def sha256_bytes(data: bytes) -> str:

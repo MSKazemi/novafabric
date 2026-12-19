@@ -9387,6 +9387,9 @@ def create_app(
         if not run_id:
             raise HTTPException(status_code=422, detail="run_id is required")
         try:
+            from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+                CapsuleSealInvalidError,
+            )
             from novafabric.compliance.export.ro_crate import export_ro_crate  # noqa: PLC0415
         except ImportError as exc:
             raise HTTPException(
@@ -9412,6 +9415,13 @@ def create_app(
             }
         except HTTPException:
             raise
+        except CapsuleSealInvalidError as exc:
+            # The directory name and reason code only: never the server's path.
+            raise HTTPException(
+                status_code=409,
+                detail=f"capsule {cap_dir.name}: seal does not verify ({exc.reason}); "
+                "not exported",
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,
@@ -9460,6 +9470,9 @@ def create_app(
             raise HTTPException(status_code=422, detail="run_id is required")
         include_training_mining: bool = bool(body.get("include_training_mining", False))
         try:
+            from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+                CapsuleSealInvalidError,
+            )
             from novafabric.evidence.c2pa_exporter import export_c2pa  # noqa: PLC0415
         except ImportError as exc:
             raise HTTPException(
@@ -9478,6 +9491,12 @@ def create_app(
                 "manifest": manifest,
                 "note": "C2PA v2.3 — ADR-0074 / EU AI Act Art.50",
             }
+        except CapsuleSealInvalidError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=f"capsule {cap_dir.name}: seal does not verify ({exc.reason}); "
+                "not exported",
+            ) from exc
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(
                 status_code=500,

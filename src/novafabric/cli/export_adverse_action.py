@@ -66,6 +66,7 @@ def export_adverse_action_cmd(
       nova export-adverse-action --run-id 01KZ... --out aa-pack.json
     """
     from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
+    from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.compliance.export.finance.adverse_action import build_adverse_action_pack
     from novafabric.compliance.export.finance.adverse_action_collect import (
         CorruptCapsuleError,
@@ -84,6 +85,9 @@ def export_adverse_action_cmd(
         facts = collect_capsule_facts(cap)
     except CorruptCapsuleError as exc:
         err_console.print(f"[red]Corrupt or unreadable capsule evidence:[/red] {escape(str(exc))}")
+        raise typer.Exit(2) from exc
+    except CapsuleSealInvalidError as exc:
+        err_console.print(f"[red]Refused:[/red] {escape(str(exc))}")
         raise typer.Exit(2) from exc
 
     pack = build_adverse_action_pack(facts)

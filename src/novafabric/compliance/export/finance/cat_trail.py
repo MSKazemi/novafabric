@@ -95,8 +95,13 @@ CAT_HONESTY_LINE = (
 )
 
 SEAL_VERIFY_HINT = (
-    "seal presence only; re-verify the DSSE signature and evidence digests with `nova verify`"
+    "seal verified from the capsule alone, signer not anchored; run `nova verify --ca-bundle` "
+    "to require your signer"
 )
+SEAL_UNBOUND_HINT = (
+    "the seal verifies but does not cover every stream read here; run `nova verify`"
+)
+SEAL_ABSENT_HINT = "the capsule carries no seal"
 
 #: Machine-readable reasons (stable strings — downstream tooling may match on them).
 REASON_NO_EVENT = "no {stage} event recorded ({sources})"
@@ -179,6 +184,8 @@ class TrailFacts(BaseModel):
     streams: list[StreamFacts] = []
     manifest_suppressed_rule_ids: list[str] = []
     seal_ref: str | None = None
+    #: The verified seal names every stream this trail was read from.
+    seal_bound: bool = True
 
 
 # ---------------------------------------------------------------------------
@@ -287,6 +294,12 @@ def _roll_up(rows: list[StageRow], n_events: int) -> tuple[RowStatus, list[str]]
     return ("partial" if reasons else "complete"), reasons
 
 
+def _seal_hint(facts: TrailFacts) -> str:
+    if facts.seal_ref is None:
+        return SEAL_ABSENT_HINT
+    return SEAL_VERIFY_HINT if facts.seal_bound else SEAL_UNBOUND_HINT
+
+
 def build_cat_trail(facts: TrailFacts) -> CatTrail:
     """Render the NF-280 lifecycle-ordered agent-event trail from collected facts (pure).
 
@@ -314,6 +327,6 @@ def build_cat_trail(facts: TrailFacts) -> CatTrail:
         events=[TrailEvent(sequence=i, **e.model_dump()) for i, e in enumerate(ordered, start=1)],
         streams=list(facts.streams),
         seal_ref=facts.seal_ref,
-        seal_hint=SEAL_VERIFY_HINT,
+        seal_hint=_seal_hint(facts),
         summary=summary,
     )

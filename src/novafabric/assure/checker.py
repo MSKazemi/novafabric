@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from novafabric.assure.checks import ALL_CHECKS, BaseCheck, read_yaml_mapping
+from novafabric.assure.completeness import completeness_gaps
 from novafabric.assure.integrity import check_integrity, uncovered_evidence
 from novafabric.assure.models import AssuranceReport
 
@@ -24,11 +25,15 @@ class AssuranceChecker:
             check.without_uncovered(check.run(capsule_dir), uncovered, capsule_dir)
             for check in self._checks
         ]
-        integrity, integrity_detail = check_integrity(capsule_dir)
+        integrity = check_integrity(capsule_dir)
+        gaps = completeness_gaps(capsule_dir, results)
         return AssuranceReport(
             run_id=run_id,
             capsule_path=str(capsule_dir),
             results=results,
-            integrity=integrity,
-            integrity_detail=integrity_detail,
+            integrity=integrity.state,
+            integrity_detail=integrity.reasons,
+            signer_trust=integrity.signer_trust,
+            completeness="incomplete" if gaps else "unknown",
+            completeness_detail=gaps,
         )

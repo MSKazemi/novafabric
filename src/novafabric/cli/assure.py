@@ -36,10 +36,13 @@ def _printable(text: str) -> str:
 _INTEGRITY_LINES = {
     "not_checked": "not checked",
     "unsealed": "unsealed — there is no seal to compare the files with",
-    "digests_match": "sealed evidence digests match the files (signature not checked)",
-    "no_digests": "sealed without evidence digests — files were not compared",
+    "digests_match": "the seal verifies and the sealed evidence digests match the files",
+    # Only older reports carry it; such a seal is now ``unbound_evidence``.
+    "no_digests": "the seal records no evidence digests, so no file was checked — not a pass",
     "digest_mismatch": "[red bold]FAIL[/red bold] — the capsule differs from what was sealed",
-    "unverifiable": "[red bold]FAIL[/red bold] — a seal is present but its digests cannot be read",
+    "seal_invalid": "[red bold]FAIL[/red bold] — the seal does not verify",
+    "unbound_evidence": "[red bold]FAIL[/red bold] — the seal does not cover evidence read here",
+    "unverifiable": "[red bold]FAIL[/red bold] — a seal is present and cannot be checked",
 }
 
 
@@ -50,6 +53,30 @@ def _print_integrity(report: AssuranceReport) -> None:
     )
     for line in report.integrity_detail:
         console.print("  " + _encodable(line), soft_wrap=True, highlight=False, markup=False)
+
+
+def _print_signer(report: AssuranceReport) -> None:
+    if report.signer_trust == "not_checked":
+        return
+    note = (
+        " — no trust anchor vouches for who signed"
+        if report.signer_trust == "self-asserted"
+        else ""
+    )
+    console.print(
+        f"Signer: {report.signer_trust}{note}", soft_wrap=True, highlight=False, markup=False
+    )
+
+
+def _print_completeness(report: AssuranceReport) -> None:
+    line = (
+        "[red bold]FAIL[/red bold] — evidence is missing or unreadable"
+        if report.completeness == "incomplete"
+        else "unknown — a capsule cannot show that every event of the run was recorded"
+    )
+    console.print("Completeness: " + line, soft_wrap=True, highlight=False)
+    for gap in report.completeness_detail:
+        console.print("  " + _encodable(gap), soft_wrap=True, highlight=False, markup=False)
 
 
 def _headline(report: AssuranceReport, summary: str) -> str:
@@ -120,13 +147,15 @@ def assure_cmd(
     One check per OWASP LLM Top 10 (2025) category, each reading only what the
     capsule records. SKIP means not assessed. LLM08 and LLM09 never pass, and
     LLM01 never passes: it fails or warns only on a recorded injection or
-    jailbreak attempt that was allowed. A sealed capsule whose evidence digests
-    do not match, or whose seal cannot be read, fails. That is not signature
-    verification: the seal signature is not checked here, use nova verify.
+    jailbreak attempt that was allowed. A sealed capsule fails if its seal does
+    not verify, its files differ from what was sealed, or a file the checks read
+    is outside the seal. No signer is required: the report says who vouches for
+    it, and nova verify --ca-bundle requires yours. A capsule with an unreadable
+    or missing record fails as incomplete; completeness is otherwise unknown.
 
     Exits 0 if nothing fails, so exit 0 does not mean every category was
-    assessed. Exits 1 if a check or the digest comparison fails, or a --require
-    check is not PASS. Exits 2 (no report) for an unknown --require id, or an
+    assessed. Exits 1 if a check, the seal check or completeness fails, or a
+    --require check is not PASS. Exits 2 (no report) for an unknown --require id, or an
     evidence file that is present but unusable (a link, FIFO, directory, or
     content that does not parse).
 
@@ -195,6 +224,8 @@ def assure_cmd(
     if report.not_assessed:
         console.print(f"Not assessed: {_printable(', '.join(report.not_assessed))}")
     _print_integrity(report)
+    _print_signer(report)
+    _print_completeness(report)
     if report.required_not_passed:
         statuses = {r.check_id: r.status.value for r in report.results}
         unmet = ", ".join(
@@ -204,7 +235,9 @@ def assure_cmd(
             "Required but not PASS: " + _encodable(unmet), soft_wrap=True, markup=False
         )
     console.print(
-        "nova assure does not verify the seal; run nova verify for integrity.", highlight=False
+        "nova assure pins no signer; run nova verify --ca-bundle to require yours.",
+        soft_wrap=True,
+        highlight=False,
     )
 
     if _exit_code(report):
