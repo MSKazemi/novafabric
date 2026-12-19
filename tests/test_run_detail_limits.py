@@ -596,12 +596,13 @@ def test_one_record_near_the_byte_limit_is_read_in_bounded_memory(
 ) -> None:
     """Text held at four bytes a character, the worst text measured (ADR-0339).
 
-    Measured with tracemalloc on Python 3.12: 6.2 times the record unpaged and 8.2 times
-    paged (the ADR's resident figures for the same shape are 6.7 and 7.7). The review that
-    asked for this test found 9 times; the bounds sit between the two.
+    Measured with tracemalloc on Python 3.12: 3.3 times the record unpaged and 3.5 times
+    paged, from 6.2 and 8.2 before. Both bounds are four. The record is read once into
+    bytes, decoded in pieces (``bytes.decode`` sizes its buffer at four characters a
+    byte, 16 MB above the text for 4 MB of emoji), and no line or record outlives its use.
     """
     most = 4_000_000
-    bound = 9 * most if limit is not None else 7 * most
+    bound = 4 * most
     record = _model(0)
     record["gen_ai.request.messages"] = [
         {"role": "user", "content": "\U0001F600" * ((most - 1_000) // 4)}
@@ -621,3 +622,31 @@ def test_one_record_near_the_byte_limit_is_read_in_bounded_memory(
         tracemalloc.stop()
     assert len(detail["model_calls"]) == 1
     assert peak < bound, f"{peak:,} bytes held for a record of {most:,}"
+
+
+# ---------- decoding a long line in pieces ----------
+
+
+@pytest.mark.parametrize("piece", [1, 2, 3, 5, 64])
+def test_a_line_decoded_in_pieces_is_the_text_decoded_at_once(
+    monkeypatch: pytest.MonkeyPatch, piece: int
+) -> None:
+    """Pieces that end inside a multi-byte character change nothing."""
+    monkeypatch.setattr(run_detail_read, "_DECODE_PIECE", piece)
+    text = '{"a": "h\u00e9llo \u4e16\u754c \U0001F600 \\u00e9 end"}'
+    assert run_detail_read._decode(text.encode()) == text
+    assert run_detail_read._parse(text.encode()) == {"a": "h\u00e9llo \u4e16\u754c \U0001F600 \u00e9 end"}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [b'{"a": "\xff"}', b'{"a": "\xf0\x9f"}', b'{"a": "x"}\xe4\xb8', b"\xef\xbb\xbf{}"],
+    ids=["invalid-byte", "truncated-inside", "truncated-at-end", "bom"],
+)
+def test_a_line_that_is_not_json_text_is_skipped_as_it_was(
+    monkeypatch: pytest.MonkeyPatch, bad: bytes
+) -> None:
+    """Invalid UTF-8, a cut character or a BOM: no record, with long or short pieces."""
+    for piece in (1, 1 << 16):
+        monkeypatch.setattr(run_detail_read, "_DECODE_PIECE", piece)
+        assert run_detail_read._parse(bad) is None
