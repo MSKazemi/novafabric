@@ -540,12 +540,14 @@ read; it is not queued, so send it again. A request counts while its comparison 
 sending the response does not count. A local server has no default limit (local or shared is decided as above),
 and `nova diff` has none. Set it with `nova serve --max-diff-concurrency` or
 `NOVA_SERVE_MAX_DIFF_CONCURRENCY`, honoured on both. The memory figures above are measured for one
-comparison. For two at once, about twice that is an estimate, not a measurement; a response still
+comparison. Two at once peaked at 811 MB on the worst text measured; a response still
 being sent also holds memory until it is sent. The dashboard's comparison of several
 runs sends one request at a time and, on this 503, asks again after the time `Retry-After` names.
 
-Inside the defaults, one comparison stayed under 512 MB at every record size and text measured
-([measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate)).
+Inside the defaults, one comparison stayed under 512 MB at every record size and text measured.
+**The limits do not keep every request under 512 MB:** on ordinary large runs inside them, other
+requests can need about 900 MB each. Size a shared server from the
+[measurements](ops/dashboard-scale.md#diff-of-two-long-runs-measured-not-a-latency-gate).
 
 ### Content search on `GET /api/runs/search` — `scope` parameter (experimental, ADR-0204)
 
