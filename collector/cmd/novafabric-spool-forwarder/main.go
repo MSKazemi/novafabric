@@ -73,7 +73,8 @@ command line, so --nats refuses one.
 
 By default the stream is the hub's: the forwarder creates nothing, and accepts an
 acknowledgement only from --stream in the JetStream domain --hub-domain. For a single
-NATS server that is itself the destination, use --create-stream.
+NATS server that is itself the destination, use --create-stream. It then refuses to
+start on a stream with interest retention, a per-subject limit or memory storage.
 
 Flags:
 `
@@ -94,8 +95,8 @@ Environment (a flag given on the command line wins):
 Exit codes:
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
   1  the spool could not be opened, NATS was unreachable, the stream could not be
-     created (--create-stream), a spool read failed, or an event was not acknowledged
-     by the stream. The in-flight batch stays in the spool; a restart re-reads it, so
+     created or was refused (--create-stream), a spool read failed, or an event was not
+     acknowledged by the stream. The in-flight batch stays in the spool; a restart re-reads it, so
      run this under a supervisor that restarts it
   2  usage error: no spool directory, a zero or negative --interval or --max-events,
      a server URL that is not tls://, a password in --nats, or an unknown flag
