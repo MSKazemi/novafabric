@@ -676,10 +676,37 @@ class TestDeliveryLogPrimitives:
         assert {r["delivery_id"] for r in all_rows} == {d1, d2}
 
 
-def test_answers_mask_the_url_password_and_sending_it_back_keeps_it(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("url", "masked"),
+    [
+        ("https://h.example.com", "https://h.example.com"),
+        ("https://h.example.com/", "https://h.example.com/"),
+        ("https://tok3n@h.example.com", "https://***@h.example.com"),
+        ("https://tok3n:@h.example.com", "https://***@h.example.com"),
+        ("https://bot:pw@h.example.com:8443", "https://bot:***@h.example.com:8443"),
+        (
+            "https://h.example.com/services/T0/B0/s3cret/",
+            "https://h.example.com/***/***/***/***/",
+        ),
+        ("https://h.example.com/s3cret", "https://h.example.com/***"),
+        (
+            "https://h.example.com?key=s3cret&flag&empty=&s3cret=",
+            "https://h.example.com?key=***&***&***&***",
+        ),
+        ("https://h.example.com/#s3cret", "https://h.example.com/#***"),
+        ("http://tok3n@[::1]:8080/s3cret", "http://***@[::1]:8080/***"),
+        # Stored before ports were checked: nothing after the scheme can be trusted.
+        ("https://bot:s3cret/x@h.example.com/", "https://***"),
+    ],
+)
+def test_mask_url(url: str, masked: str) -> None:
+    assert store.mask_url(url) == masked
+
+
+def test_answers_mask_the_url_and_sending_it_back_keeps_the_stored_one(tmp_path: Path) -> None:
     client, admin = _client(tmp_path), _bearer(TEST_TOKEN)
-    url = "https://bot:s3cretpw@hooks.example.com/nova?x=1"
-    masked = "https://bot:***@hooks.example.com/nova?x=1"
+    url = "https://us3r:s3cretpw@hooks.example.com/services/s3cretpath?token=s3cretq"
+    masked = "https://us3r:***@hooks.example.com/***/***?token=***"
     created = client.post("/v0/webhooks", json={"url": url}, headers=admin).json()["webhook"]
     path = f"/v0/webhooks/{created['hook_id']}"
     listed = client.get("/v0/webhooks", headers=admin).json()["webhooks"][0]
@@ -689,7 +716,19 @@ def test_answers_mask_the_url_password_and_sending_it_back_keeps_it(tmp_path: Pa
     for answer in (created, listed, one, patched.json()["webhook"]):
         assert answer["url"] == masked
     assert store.get_webhook(created["hook_id"])["url"] == url
-    # A masked password on any other URL is refused, never stored.
-    other = masked.replace("hooks.", "other.")
-    assert client.patch(path, json={"url": other}, headers=admin).status_code == 400
+    # A masked URL that was edited is refused, never stored.
+    for edited in (
+        masked.replace("hooks.", "other."),
+        masked.replace("token=***", "token=new"),
+        masked.replace(":***@", ":new@"),
+    ):
+        answer = client.patch(path, json={"url": edited}, headers=admin)
+        assert answer.status_code == 400, edited
+        assert "s3cret" not in answer.text
     assert store.get_webhook(created["hook_id"])["url"] == url
+    # Nor is one accepted as a new subscription.
+    assert client.post("/v0/webhooks", json={"url": masked}, headers=admin).status_code == 400
+    # A whole new URL replaces the stored one.
+    new = "https://hooks.example.com/other"
+    assert client.patch(path, json={"url": new}, headers=admin).status_code == 200
+    assert store.get_webhook(created["hook_id"])["url"] == new

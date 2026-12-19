@@ -94,7 +94,7 @@ def _dispatcher(request: Request) -> Any:
 
 
 def _served(record: dict[str, Any]) -> dict[str, Any]:
-    return {**record, "url": store.mask_password(record["url"])}
+    return {**record, "url": store.mask_url(record["url"])}
 
 
 @router.post("", status_code=201)

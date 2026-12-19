@@ -507,8 +507,13 @@ Operating notes:
   override for this one today, so it must be set in `server.yaml`.
 - **Credentials in the URL:** percent-encode reserved characters (`/ ? # @ : %`)
   in a webhook user name or password; an unencoded `/` ends the host part.
-  API answers show the password as `***`; sending that URL back unchanged keeps
-  the stored one.
+  Create, list, get and update answers show `***` for a password, for a user
+  name given on its own, for every path segment, for every query value and for
+  the fragment (`https://hooks.example.com/***/***?token=***`). Scheme, host,
+  port and query names stay; a token placed in the host name stays visible.
+  Sending the masked URL back unchanged keeps the stored one. To change it, send
+  the whole new URL: one that still holds `***` is refused. Deliveries use the
+  full URL.
 - **Signing secret** (`nvwh_…`) is returned **exactly once** by
   `POST /v0/webhooks` and is never retrievable afterwards. At rest it is
   wrapped via the ADR-0185 key-wrapping path when
