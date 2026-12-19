@@ -480,6 +480,28 @@ def test_an_unsealed_upload_is_refused(tmp_path: Path, bucket: FakeS3, home: Pat
     assert bucket.objects == {}
 
 
+def test_a_broken_seal_is_refused_here_not_stored_and_flagged(
+    tmp_path: Path, bucket: FakeS3, home: Path
+) -> None:
+    """A filesystem server stores such an upload and sets ``seal_invalid``."""
+    client = _app(tmp_path)
+    intact = _staged(tmp_path, "one")
+    edited = _staged(tmp_path, "two", run_id="run-b")
+    (edited / "logs" / "note.txt").write_text("edited after sealing\n")
+
+    refused = _upload(client, edited)
+
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["code"] == "capsule_not_sealed"
+    assert bucket.objects == {}
+
+    stored = _upload(client, intact)
+
+    assert stored.status_code == 201, stored.text
+    assert "seal_invalid" not in stored.json()
+    assert "seal_invalid" not in client.get(f"/v0/capsules/{_run_id(intact)}").json()
+
+
 @pytest.mark.parametrize(
     ("method", "url", "body"),
     [

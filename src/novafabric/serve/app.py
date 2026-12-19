@@ -329,14 +329,16 @@ def _number_field[N: (int, float)](
         raise HTTPException(status_code=422, detail=f"{key} must be a number") from None
 
 
-def _seal_refusal_text(exc: CapsuleSealInvalidError, where: str) -> str:
-    """The client text of a broken-seal 409 on an export route."""
+def _seal_refusal_text(
+    exc: CapsuleSealInvalidError, where: str, *, outcome: str = "exported"
+) -> str:
+    """The client text of a broken-seal 409 on an export or signing route."""
     return client_error_text(
         exc,
         where=where,
         run_id=exc.capsule_dir.name,
         message=(
-            f"failed seal verification (reason: {exc.reason}); not exported. "
+            f"failed seal verification (reason: {exc.reason}); not {outcome}. "
             "Run `nova verify` on this capsule"
         ),
     )
@@ -2625,7 +2627,9 @@ def create_app(
                         if run is None:  # events were lost for this client
                             yield "event: resync\ndata: {}\n\n"
                             return
-                        row = shown_fields(run, "capsule_path", full=full)
+                        flagged = dict(run)  # every stream is handed the same row
+                        await asyncio.to_thread(_seal_listing.flag, [flagged])
+                        row = shown_fields(flagged, "capsule_path", full=full)
                         payload = json.dumps(row, separators=(",", ":"))
                         yield f"data: {payload}\n\n"
                     except asyncio.TimeoutError:
@@ -6845,6 +6849,21 @@ def create_app(
             raise HTTPException(status_code=422, detail="the capsule has no manifest to sign")
         signed_file, artifact_bytes = payload
 
+        # Refused, as the export routes refuse: a public log entry for a capsule
+        # its own seal contradicts could not be taken back.
+        from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+            CapsuleSealInvalidError,
+            seal_is_valid_or_refuse,
+        )
+
+        try:
+            await asyncio.to_thread(seal_is_valid_or_refuse, cdir)
+        except CapsuleSealInvalidError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail=_seal_refusal_text(exc, "Sigstore signing", outcome="signed"),
+            ) from exc
+
         home = _nf_paths.nova_home()
         signer = SigstoreSigner()
 
@@ -9142,6 +9161,10 @@ def create_app(
                 status_code=501,
                 detail=client_error_text(exc, where="POST /api/runs/{run_id}/validate-distributed"),
             ) from exc
+        from novafabric.compliance.export._seal_guard import broken_seal  # noqa: PLC0415
+
+        # A read: the validator's answer stands, and says when the seal does not verify.
+        seal = (await asyncio.to_thread(broken_seal, parent_dir)).fields()
         try:
             validator = DistributedCapsuleValidator(parent_dir)
             result = validator.validate_distributed(run_id)
@@ -9151,12 +9174,13 @@ def create_app(
                 "message": result.message,
                 "exit_code": result.exit_code,
                 "run_id": run_id,
+                **seal,
             }
         except Exception as exc:  # noqa: BLE001
             return {
                 "ok": False, "status": "ERROR",
                 "message": client_error_text(exc, where="distributed capsule validation"),
-                "exit_code": 1, "run_id": run_id,
+                "exit_code": 1, "run_id": run_id, **seal,
             }
 
     # ---------- v0.27.0: capsule delete ----------
@@ -11336,10 +11360,17 @@ def create_app(
             errors: list[str] = []
 
             # A linked entry is never listed, and no file is read through a link.
-            for cap_dir in iter_capsule_dirs(capsule_dir):
+            cap_dirs = [
+                d
+                for d in iter_capsule_dirs(capsule_dir)
+                if only_dirs is None or str(d.resolve()) in only_dirs
+            ]
+            # Off the loop, and bounded: only the newest sealed capsules are verified.
+            seals = await asyncio.to_thread(_seal_run_fields, cap_dirs)
+            broken = set(seals.get("seal_invalid_runs", ()))
+
+            for cap_dir in cap_dirs:
                 resolved_key = str(cap_dir.resolve())
-                if only_dirs is not None and resolved_key not in only_dirs:
-                    continue
                 run_id = cap_dir.name
                 try:
 
@@ -11353,7 +11384,9 @@ def create_app(
                     status = "idle"
 
                 agent_id = f"run:{run_id}"
-                _topo_extractor.add_agent(agent_id, agent_type="run", status=status)
+                _topo_extractor.add_agent(
+                    agent_id, agent_type="run", status=status, seal_invalid=run_id in broken
+                )
                 agents_added += 1
 
                 mc_path = cap_dir / "model-calls.jsonl"
@@ -11402,6 +11435,7 @@ def create_app(
                 "node_count": _topo_extractor.node_count(),
                 "edge_count": _topo_extractor.edge_count(),
                 "cluster_count": _topo_store.cluster_count(),
+                **seals,
             }
             if tv5_window_id is not None:
                 result["tv5_window_id"] = tv5_window_id

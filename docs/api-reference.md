@@ -544,9 +544,27 @@ The last three rows of this table verify at most the newest 1,000 sealed runs in
 `seal_unchecked_count` (column `seal_unchecked_runs`) says how many were not checked, so a missing
 `seal_invalid_count` then does not mean that every seal verifies.
 
-On `nova server`, `GET /v0/capsules` flags each listed capsule whose seal does not verify with
-`seal_invalid: true` (absent otherwise). Only the returned page is verified.
-`GET /v0/capsules/{run_id}` does not check the seal.
+The same holds for these, where each field is present only when it applies:
+
+| Route | With an invalid seal |
+|---|---|
+| `POST /api/runs/{run_id}/validate-distributed` | `seal_status` and `seal_reason` for the parent; the verdict is unchanged |
+| `GET /api/runs/stream` | `seal_invalid: true` on the run's event |
+| `POST /api/topology/seed`, `WS /topology/stream` | the answer names the runs in `seal_invalid_runs`, and the `add_node` event of each carries `seal_invalid: true`. At most the 1,000 most recently changed sealed capsules of one seed are verified; `seal_unchecked_count` counts the rest |
+
+A node already in the topology is not checked again: its seal is read when it is first seeded,
+and by a later `POST /api/topology/seed`, which names it in the answer but sends no new event.
+
+Signing is different: `POST /api/seal/sigstore/sign` **refuses** such a capsule with **409**, as
+the export routes do, and nothing is sent to Sigstore. A capsule with no seal is signed as before.
+
+On `nova server`, `GET /v0/capsules`, `GET /v0/capsules/{run_id}` and `POST /v0/capsules` answer
+`seal_invalid: true` (absent otherwise) for a capsule whose seal does not verify. The list
+verifies only the returned page. An upload of such a capsule is still stored. This is the
+filesystem capsule store: with the [S3 store](ops/server-deployment.md) (experimental) an upload
+whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored capsule that no
+longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
+seals.
 
 ## Health & meta  (10)
 
@@ -940,7 +958,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | `POST` | `/api/seal/ratchet/init` | Provision epoch-0 ratchet state for a node. |
 | `POST` | `/api/seal/ratchet/rotate` | Advance to the next signing epoch; erase the previous chain key. |
 | `GET` | `/api/seal/ratchet/status` | Show a node's current signing epoch and registry history. |
-| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. |
+| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. A capsule whose seal does not verify is **409** and is not signed. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. |
 | `POST` | `/api/seal/sigstore/verify` | Verify a stored Sigstore bundle for a capsule (ADR-0071), with the **cached** Sigstore trust root of the server's user; it fetches one only when there is none. That fetch is shared by all requests waiting for it, is logged as a warning with the host, and does not happen when the server runs with `NOVA_CAPTURE_LEVEL=air_gapped` (which also turns on content capture, as `forensic` does). With neither the answer is **503** and the signature has not been judged. A cached root is not refreshed by this route and does not see a rotation of Sigstore's keys: run `nova verify --backend sigstore` as that user, which refreshes it. One verification runs at a time (a further one is **503**, except those that waited for the fetch, which queue); a fetch or a verification that takes 30 seconds answers **504**, also not judged. |
 | `POST` | `/api/seal/{capsule_id}/bypass` | Create a time-limited SoD bypass, DSSE-signed and permanently logged (ADR-0059). |
 | `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. |

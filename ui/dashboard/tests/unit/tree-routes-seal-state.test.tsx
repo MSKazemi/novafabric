@@ -90,6 +90,27 @@ describe('child runs', () => {
   });
 });
 
+describe('validate distributed run', () => {
+  it('says when the parent capsule it judged has a broken seal', async () => {
+    vi.spyOn(api, 'validateDistributed').mockResolvedValue({
+      ok: true, status: 'COMPLETE', message: 'COMPLETE: 1/1 children arrived', exit_code: 0,
+      run_id: 'R1', ...broken,
+    });
+    const run = { run_id: 'R1' } as RunSummary;
+    const manifest = { run_id: 'R1', capsule_type: 'parent', worker_run_ids: ['R2'] };
+    render(
+      <RunInspector
+        selected={run} capsule={{ manifest, capsule_path: '/c/R1' } as unknown as FullCapsule}
+        detailError={null} runs={[run]} isDistributed detailView="inspect" setDetailView={() => {}}
+        replayResult={null} secretsState={null} forensicsState={null} childrenState={null}
+        onSelect={() => {}} onAction={() => {}}
+      />,
+    );
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Validate distributed run' }));
+    expect(await screen.findByText(BROKEN)).toBeInTheDocument();
+  });
+});
+
 describe('lineage tab', () => {
   it('says when the OpenLineage events were read from a broken capsule', async () => {
     vi.spyOn(api, 'lineageEmitOpenLineage').mockResolvedValue({
