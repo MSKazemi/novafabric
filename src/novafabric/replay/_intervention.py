@@ -305,11 +305,12 @@ def run_checks(
     """Evaluate every check; failures are reported, never swallowed."""
     outcomes: list[CheckOutcome] = []
     for check in checks:
+        name = redact_secrets_in_text(check.name)  # spec text, written to disk
         events = model_calls if check.stream == "model-calls" else tool_calls
         if not 0 <= check.event_index < len(events):
             outcomes.append(
                 CheckOutcome(
-                    name=check.name,
+                    name=name,
                     passed=False,
                     detail=(
                         f"event_index {check.event_index} out of range for "
@@ -326,7 +327,7 @@ def run_checks(
                 check.contains in value
             )
         outcomes.append(CheckOutcome(
-            name=check.name, passed=passed,
+            name=name, passed=passed,
             detail=_detail(check, events[check.event_index], value),
         ))
     return outcomes
@@ -342,7 +343,7 @@ def write_intervention_capsule(
     model_calls: list[dict[str, Any]],
     tool_calls: list[dict[str, Any]],
     check_outcomes: list[CheckOutcome],
-) -> None:
+) -> str | None:
     """Write the output as a minimal, diffable Run Capsule.
 
     Hard-marked: ``replay_mode: intervention`` + an ``intervention`` block so
@@ -351,6 +352,9 @@ def write_intervention_capsule(
     The files get capture's secret scan, since a substitution comes from the
     spec and not from a scanned capsule; the workload was already given the
     value as written. A capsule that could not be scanned is removed.
+
+    Returns:
+        Why the capsule was removed, or ``None`` when it was written.
     """
     from novafabric.replay._replay_capsule import write_capsule_streams
 
@@ -370,11 +374,12 @@ def write_intervention_capsule(
     try:
         proof = SecretScannerV0(capsule_dir=result_dir, run_id=replay_id).scan_and_redact()
         (result_dir / "redaction-proof.json").write_text(json.dumps(proof, indent=2))
-    except Exception:  # noqa: BLE001 -- the replay result stands without the capsule
-        logger.warning(
-            "novafabric: intervention capsule secret scan failed; capsule removed",
-            exc_info=True,
-        )
+    except Exception as exc:  # noqa: BLE001 -- the replay result stands without the capsule
+        # The class only: an exception's text can carry what was being scanned.
+        reason = f"the secret scan of the intervention capsule failed ({type(exc).__name__})"
+        logger.warning("novafabric: %s; capsule removed", reason)
         for name in (written.name, "model-calls.jsonl", "tool-calls.jsonl",
                      "redaction-proof.json"):
             (result_dir / name).unlink(missing_ok=True)
+        return reason
+    return None

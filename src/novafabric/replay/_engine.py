@@ -588,7 +588,7 @@ class ReplayEngine:
                 "message": f"Replayed command exited with code {exit_code}",
             }
         write_replay_result(result, result_dir)
-        write_intervention_capsule(
+        removed = write_intervention_capsule(
             result_dir=result_dir,
             replay_id=replay_id,
             source_run_id=run_id,
@@ -599,6 +599,9 @@ class ReplayEngine:
             tool_calls=mutated_tool_calls,
             check_outcomes=check_outcomes,
         )
+        if removed is not None:  # a reader must not look for the capsule
+            intervention_meta["output_capsule_removed"] = removed
+            write_replay_result(result, result_dir)
         return result
 
     def _forensic(

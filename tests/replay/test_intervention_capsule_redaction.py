@@ -33,7 +33,7 @@ _SUBSTITUTIONS = {
 
 def _capsule(tmp_path: Path) -> Path:
     capsule = tmp_path / "run-int"
-    capsule.mkdir()
+    capsule.mkdir(parents=True)
     (capsule / "capsule.yaml").write_text(yaml.dump({"run_id": "run-int"}))
     (capsule / "model-calls.jsonl").write_text(json.dumps({
         "model_call_id": "m1",
@@ -116,3 +116,44 @@ def test_a_failed_scan_leaves_no_unscanned_capsule(
 
     assert result.status == "success"
     assert sorted(p.name for p in result_dir.iterdir()) == ["replay_result.yaml"]
+
+
+def test_a_secret_in_a_check_reaches_neither_the_manifest_nor_the_result(tmp_path: Path) -> None:
+    check = {
+        "name": f"sees {_TOKEN}", "event_index": 0, "field": "result.t",
+        "contains": _TOKEN, "fatal": True,
+    }
+    for fatal in (False, True):
+        result, result_dir, _ = _intervene(
+            tmp_path / str(fatal), "tool-calls",
+            {"replace_tool_result": {"t": "other" if fatal else _TOKEN},
+             "checks": [{**check, "fatal": fatal}]},
+        )
+        assert result.status == ("aborted" if fatal else "success")
+        for path in result_dir.rglob("*"):
+            if path.is_file():
+                assert _TOKEN not in path.read_text(), path.name
+        if not fatal:
+            manifest = (result_dir / "capsule.yaml").read_text()
+            assert "[REDACTED:github-token]" in manifest
+
+
+def test_the_result_says_the_capsule_was_removed_and_the_log_carries_no_content(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from novafabric.capture.secrets import SecretScannerV0
+
+    def boom(self: Any) -> dict[str, Any]:
+        raise ValueError(f"cannot parse line: {_TOKEN}")
+
+    monkeypatch.setattr(SecretScannerV0, "scan_and_redact", boom)
+
+    _result, result_dir, _ = _intervene(tmp_path, *_SUBSTITUTIONS["model-response"])
+
+    written = yaml.safe_load((result_dir / "replay_result.yaml").read_text())
+    assert written["intervention"]["output_capsule_removed"] == (
+        "the secret scan of the intervention capsule failed (ValueError)"
+    )
+    assert "ValueError" in caplog.text
+    assert _TOKEN not in caplog.text
+    assert _TOKEN not in (result_dir / "replay_result.yaml").read_text()
