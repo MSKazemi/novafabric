@@ -56,11 +56,19 @@ _OPERATION = "ledger anchor"
 class UnsignedAttestationLineError(ValueError):
     """A line of ``attestations.jsonl`` is not one this key signed for this capsule."""
 
-    def __init__(self, number: int, why: str) -> None:
+    def __init__(self, number: int, why: str, remedy: str) -> None:
         super().__init__(
             f"{ATTESTATION_STREAM} line {number} {why}; the ledger chains only lines that "
-            "the anchoring key signed for this capsule"
+            f"the anchoring key signed for this capsule. {remedy} Nothing was written: an "
+            "existing checkpoint still verifies the lines it was made over "
+            "(`nova ledger verify`)."
         )
+
+
+_UNSIGNED_REMEDY = "Lines written before lines were signed cannot be re-anchored."
+_OTHER_KEY_REMEDY = (
+    "Anchor with the key that signed the lines; if this is that key, the line was edited."
+)
 
 
 def _line_bytes(record: dict[str, Any]) -> bytes:
@@ -119,12 +127,21 @@ def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> None:
             record = json.loads(line)
             signature = base64.b64decode(record["signature"]["sig"], validate=True)
             signed = verify_with_pem(public_pem, _line_bytes(record), signature)
+            keyid = str(record["signature"].get("keyid", "unknown"))[:80]
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
-            raise UnsignedAttestationLineError(number, "carries no signature") from exc
+            raise UnsignedAttestationLineError(
+                number, "carries no signature", _UNSIGNED_REMEDY
+            ) from exc
         if not signed:
-            raise UnsignedAttestationLineError(number, "is not signed by this key")
+            raise UnsignedAttestationLineError(
+                number,
+                f"is not signed by this key (its signature names keyid {keyid})",
+                _OTHER_KEY_REMEDY,
+            )
         if record.get("run_id") not in run_ids:
-            raise UnsignedAttestationLineError(number, "was signed for another capsule")
+            raise UnsignedAttestationLineError(
+                number, "was signed for another capsule", "Anchor that capsule instead."
+            )
 
 
 def anchor_output_names(capsule_dir: Path) -> frozenset[str]:

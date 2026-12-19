@@ -128,7 +128,7 @@ def ledger_anchor_cmd(
             principal=principal,
         )
     except UnsignedAttestationLineError as exc:
-        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.", soft_wrap=True)
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     path = checkpoint_path(capsule_dir)
 

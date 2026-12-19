@@ -15,6 +15,8 @@ import pytest
 pytest.importorskip("fastapi")
 
 from novafabric.cli.main import app
+from novafabric.evidence.signing import LocalSigner
+from novafabric.trust.ledger import _anchor as anchor_module
 
 from .test_uncovered_evidence import PROOF, _captured, _isolated, _key, _seal, runner
 
@@ -149,3 +151,38 @@ def test_attest_replay_anchor_signs_nothing_over_a_planted_line(tmp_path: Path) 
     assert not out.exists()
     assert not (tmp_path / "replays").exists()
     assert (capsule / STREAM).read_bytes() == before
+
+
+@pytest.mark.parametrize("what", ["unsigned", "other-key"])
+def test_the_refusal_says_why_and_what_to_do(
+    what: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = _key(tmp_path)
+    if what == "unsigned":  # as a version before lines were signed left it
+        signed_with = key
+        capsule = _sealed_then(tmp_path, "covered")
+        (capsule / STREAM).write_text('{"attestation_sha256": "old"}\n')
+        with monkeypatch.context() as patched:
+            patched.setattr(anchor_module, "verify_attestation_lines", lambda *_: None)
+            assert _anchor(capsule, key)[0] == 0
+        said = ["carries no signature", "written before lines were signed cannot be re-anchored"]
+    else:
+        other = tmp_path / "other"
+        other.mkdir()
+        signed_with = _key(other)
+        capsule, _line = _signed_line(tmp_path, signed_with)
+        said = [
+            "is not signed by this key",
+            f"keyid {LocalSigner(signed_with).keyid}",
+            "Anchor with the key that signed the lines",
+        ]
+
+    code, output = _anchor(capsule, key)
+
+    assert code == 1, output
+    for phrase in [*said, "existing checkpoint still verifies"]:
+        assert phrase in output
+    public = tmp_path / "signer.pub.pem"
+    public.write_bytes(LocalSigner(signed_with).public_pem)
+    verified = runner.invoke(app, ["ledger", "verify", str(capsule), "--pubkey", str(public)])
+    assert verified.exit_code == 0, verified.output

@@ -121,7 +121,7 @@ def _require_signed_lines(capsule_dir: Path, signer: LocalSigner) -> None:
     try:
         verify_attestation_lines(capsule_dir, signer.public_pem)
     except UnsignedAttestationLineError as exc:
-        console.print(f"[red]✗[/red] {safe(exc)} — nothing was signed.", soft_wrap=True)
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
 
 
