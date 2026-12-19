@@ -327,7 +327,11 @@ class AIBOMExporter:
 
         Raises:
             CapsuleLinkError: *output_path* is a symbolic link.
+            SealedCapsuleError: a capsule's seal covers *output_path*.
         """
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         try:

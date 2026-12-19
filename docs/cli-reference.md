@@ -854,7 +854,7 @@ claude ...   # or cursor, or any LLM client that respects BASE_URL
 Options:
 - `--upstream-url URL` (required) — upstream LLM API base URL (e.g. `https://api.openai.com`)
 - `--listen host:port` — listener address (default: `127.0.0.1:8765`)
-- `--capsule-dir PATH` — active capsule directory. Without it: inside a `nova capture` child (where the runner sets `NOVAFABRIC_SPAN_ID`) the capture's capsule `$NOVAFABRIC_CAPSULE_DIR`; otherwise `$NOVAFABRIC_CAPSULE_DIR` is the capsule store root and a fresh ULID capsule is created under it; with neither, under `$PWD/.novafabric/runs/`. Same rule as `nova mcp-proxy`
+- `--capsule-dir PATH` — active capsule directory. Without it: inside a `nova capture` child (where the runner sets `NOVAFABRIC_SPAN_ID`) the capture's capsule `$NOVAFABRIC_CAPSULE_DIR`; otherwise `$NOVAFABRIC_CAPSULE_DIR` is the capsule store root and a fresh ULID capsule is created under it; with neither, under `$PWD/.novafabric/runs/`. A sealed capsule takes no more records, so naming one (with the flag, or as the capture's capsule) exits `2` and writes nothing. Same rules as `nova mcp-proxy`
 - `--span-id HEX` — parent OTel span id (16 hex chars); falls back to `$NOVAFABRIC_SPAN_ID`
 - `--upstream-timeout FLOAT` — timeout in seconds for each upstream read, not for the whole call (default: `60.0`); connecting gives up after at most 5 s per upstream address
 
@@ -916,7 +916,8 @@ Which capsule it records into: `--capsule-dir` if given; inside a `nova capture`
 sets `NOVAFABRIC_CAPSULE_DIR` **and** `NOVAFABRIC_SPAN_ID`) the capture's own capsule; otherwise
 `NOVAFABRIC_CAPSULE_DIR` is the capsule store root, as for `nova capture`/`query`, and a fresh ULID
 capsule is created under it (it was once used as the capsule itself, writing streams into the store
-root); with neither, a fresh capsule under `$PWD/.novafabric/runs/`.
+root); with neither, a fresh capsule under `$PWD/.novafabric/runs/`. A sealed capsule takes no more
+records, so naming one (with the flag, or as the capture's capsule) exits `2` and writes nothing.
 
 In stdio mode, a `tools/call` still without a response when the session ends (the
 server exited, or the call was cancelled) is recorded with status `error`,
@@ -986,7 +987,8 @@ Options:
 
 Exit codes: 0 — rebuilt, order preserved · 1 — broker unreachable / drain error,
 or `--target` already holds `*.jsonl` partitions · 2 — rebuilt but a per-run `seq`
-order violation was detected.
+order violation was detected, or a usage error (such as a `--target` inside a sealed
+capsule, where nothing is written).
 
 The replay ends when a fetch waits 5 s with no new message. Any other fetch error
 (connection closed, JetStream API error) is a drain error: exit 1, nothing written.

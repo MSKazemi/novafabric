@@ -384,7 +384,16 @@ def run_migration(
     MigrationSummary
         Contains per-table results, row counts, and a verification verdict.
         Call ``.exit_code()`` to get the appropriate process exit code.
+
+    Raises
+    ------
+    SealedCapsuleError
+        A capsule's seal covers *log_path*.  Nothing is migrated.
     """
+    if log_path is not None:
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(log_path)
     sqlite_conn = _open_sqlite(source)
     try:
         return _execute_migration(
