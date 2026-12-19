@@ -11,6 +11,8 @@ import io
 import json
 import struct
 import zipfile
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -55,6 +57,44 @@ def _patched(raw: bytes, member: str, flags: int | None, method: int | None) -> 
         if method is not None:
             struct.pack_into("<H", out, method_at, method)
     return bytes(out)
+
+
+def _newer_version(raw: bytes, member: str) -> bytes:
+    """*member* asks for a ZIP version newer than ``zipfile`` reads."""
+    out = bytearray(raw)
+    struct.pack_into("<H", out, _central_offset(raw, member) + 6, 100)
+    return bytes(out)
+
+
+def _name_not_utf8_in_directory(raw: bytes, member: str) -> bytes:
+    """*member*'s central directory entry claims UTF-8 and is not."""
+    at = _central_offset(raw, member)
+    out = bytearray(raw)
+    struct.pack_into("<H", out, at + 8, 0x800)
+    out[at + 46] = 0xFF
+    return bytes(out)
+
+
+def _name_not_utf8_in_local_header(raw: bytes, member: str) -> bytes:
+    """The same, only in the local header: the archive opens, the member does not."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        local = zf.getinfo(member).header_offset
+    out = bytearray(raw)
+    struct.pack_into("<H", out, local + 6, 0x800)
+    out[local + 30] = 0xFF
+    return bytes(out)
+
+
+#: Every way a member is made unreadable here, for the other bundle readers' tests.
+DAMAGE: dict[str, Callable[[bytes, str], bytes]] = {
+    **{
+        name: partial(_patched, flags=flags, method=method)
+        for name, (flags, method) in UNREADABLE.items()
+    },
+    "newer-version": _newer_version,
+    "name-not-utf8": _name_not_utf8_in_directory,
+    "local-name-not-utf8": _name_not_utf8_in_local_header,
+}
 
 
 def _intact(tmp_path: Path, extra: dict[str, bytes] | None = None) -> bytes:
@@ -130,25 +170,50 @@ def test_an_unreadable_timestamp_input_is_refused(tmp_path: Path, member: str) -
     assert "Evidence Bundle verification FAILED" in result.output
 
 
+@pytest.mark.parametrize("member", MEMBERS)
+def test_a_name_that_is_not_utf8_only_in_the_local_header_is_refused(
+    tmp_path: Path, member: str
+) -> None:
+    result = _verify(tmp_path, _name_not_utf8_in_local_header(_intact(tmp_path), member))
+
+    _assert_refused(result)
+    if member == "manifest.json":
+        assert "manifest.json is damaged" in result.output
+    else:
+        assert f"modified: {member}" in result.output
+
+
 def test_an_archive_from_a_newer_zip_version_is_refused(tmp_path: Path) -> None:
-    raw = _intact(tmp_path)
-    out = bytearray(raw)
-    struct.pack_into("<H", out, _central_offset(raw, "README.md") + 6, 100)
+    result = _verify(tmp_path, _newer_version(_intact(tmp_path), "README.md"))
 
-    result = _verify(tmp_path, bytes(out))
+    _assert_refused(result)
+    # ``zipfile`` raises before it attaches the entry's name, so none can be shown.
+    assert "not a readable ZIP" in result.output
+    assert "zip file version" in result.output
+
+
+def test_a_member_name_that_is_not_utf8_is_named_and_refused(tmp_path: Path) -> None:
+    result = _verify(tmp_path, _name_not_utf8_in_directory(_intact(tmp_path), "README.md"))
 
     _assert_refused(result)
     assert "not a readable ZIP" in result.output
+    # The raw bytes, escaped: 0xFF where the "R" was.
+    assert r"member name b'\xffEADME.md' is not valid UTF-8" in " ".join(result.output.split())
 
 
-def test_a_member_name_that_is_not_utf8_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("damage", [None, "encrypted", "name-not-utf8"])
+def test_json_output_is_a_usage_error_for_every_bundle(
+    tmp_path: Path, damage: str | None
+) -> None:
+    """Recorded behaviour: ``--json`` covers capsule directories only, so no bundle
+    is opened and no member can be named."""
     raw = _intact(tmp_path)
-    at = _central_offset(raw, "README.md")
-    out = bytearray(raw)
-    struct.pack_into("<H", out, at + 8, 0x800)
-    out[at + 46] = 0xFF
+    if damage is not None:
+        raw = DAMAGE[damage](raw, "README.md")
 
-    result = _verify(tmp_path, bytes(out))
+    result = _verify(tmp_path, raw, "--json")
 
-    _assert_refused(result)
-    assert "not a readable ZIP" in result.output
+    assert result.exit_code == 2, result.output
+    assert "--json is supported for capsule directories" in " ".join(result.output.split())
+    assert "README.md" not in result.output
+    assert "Traceback" not in result.output
