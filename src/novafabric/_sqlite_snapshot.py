@@ -1,12 +1,19 @@
-"""Open a SQLite database for reading without creating or changing any file beside it.
+"""Read a SQLite database without creating or changing any file beside it.
 
 A database in rollback-journal mode opens ``mode=ro``: SQLite locks it and writes
 nothing. A database in WAL mode cannot: a connection to it, ``mode=ro`` and the
-backup API included, creates or writes its ``-shm`` index. So the database and its
-WAL are copied into a private temporary directory, SQLite recovers the copy there,
-and the result is loaded into memory.
+backup API included, creates or writes its ``-shm`` index. So there are two ways.
 
-A copy taken while another process writes is accepted only when it is one committed
+With no ``-wal``, every transaction is in the main file, which is read in place with
+``immutable=1``: no locks, no files, no copy. SQLite then never looks for changes, so
+each read is checked afterwards: the same inode, size and time and still no ``-wal``,
+or it is repeated, and after that taken from a copy. On a kernel with coarse file
+times a writer that appends and leaves within one clock tick of an earlier write,
+without changing the size, would go unnoticed.
+
+With a ``-wal``, the database and its WAL are copied into a private temporary
+directory, SQLite recovers the copy there, and the result is loaded into memory. A
+copy taken while another process writes is accepted only when it is one committed
 state:
 
 * the WAL header is the same before and after. It changes when the WAL is restarted
@@ -20,7 +27,8 @@ Otherwise the copy is taken again, until a deadline.
 Closing *any* descriptor of a file drops every POSIX lock this process holds on it,
 SQLite's own included. This process may be writing the database (it sealed a capsule and
 now verifies it), so the database descriptor is kept open for as long as the file
-exists. SQLite takes no lock on the WAL, which is opened and closed normally.
+exists. SQLite takes no lock on the WAL, which is opened and closed normally, and it
+defers closing its own descriptors while the process holds a lock.
 """
 
 from __future__ import annotations
@@ -32,9 +40,16 @@ import stat
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 
-__all__ = ["open_without_writing"]
+__all__ = ["NoWriteReader", "read_without_writing"]
+
+_T = TypeVar("_T")
+
+#: In-place reads a writer may overtake before the copy is used instead.
+_IDLE_ATTEMPTS = 2
 
 _DEADLINE_SECONDS = 10.0
 _LONGEST_PAUSE_SECONDS = 0.02
@@ -164,25 +179,6 @@ def _in_wal_mode(db: Path) -> bool:
         return os.read(fd, len(_WAL_VERSIONS)) == _WAL_VERSIONS
 
 
-def open_without_writing(db_path: Path) -> sqlite3.Connection:
-    """A connection to the existing database at *db_path* that writes no file.
-
-    In rollback-journal mode it is an ordinary ``mode=ro`` connection. In WAL mode it
-    is an in-memory copy of one committed state, the WAL's frames included.
-
-    Raises:
-        OSError: a file cannot be read, is not a regular file (a link included),
-            or the database kept changing until the deadline.
-        sqlite3.DatabaseError: the file is not a SQLite database.
-    """
-    resolved = db_path.resolve()
-    if not _in_wal_mode(resolved):
-        return sqlite3.connect(
-            f"{resolved.as_uri()}?mode=ro", uri=True, check_same_thread=False
-        )
-    return _open_snapshot(resolved)
-
-
 def _open_snapshot(db: Path) -> sqlite3.Connection:
     """An in-memory, query-only copy of the database at *db*, WAL frames included.
 
@@ -206,3 +202,86 @@ def _open_snapshot(db: Path) -> sqlite3.Connection:
         memory.close()
         raise
     return memory
+
+
+def _idle_state(db: Path) -> tuple[int, int, int] | None:
+    """Inode, size and time of a database with no WAL; ``None`` when a WAL is there."""
+    wal = Path(f"{db}-wal")
+    if wal.exists() or wal.is_symlink():
+        return None
+    info = os.stat(db)
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+class NoWriteReader:
+    """The existing database at *db_path*, opened to be read, writing no file.
+
+    Query it through :meth:`read`, which repeats a query that a writer overtook, so
+    each call sees one committed state. A later call may see a newer one.
+
+    Raises:
+        OSError: a file cannot be read, is not a regular file (a link included),
+            or the database kept changing until the deadline.
+        sqlite3.DatabaseError: the file is not a SQLite database.
+    """
+
+    connection: sqlite3.Connection
+
+    def __init__(self, db_path: Path) -> None:
+        self._db = db_path.resolve()
+        self._overtaken = 0
+        self._open()
+
+    def _open(self) -> None:
+        #: The file as it was when opened in place; ``None`` when reads need no check.
+        self._in_place: tuple[int, int, int] | None = None
+        uri = f"{self._db.as_uri()}?mode=ro"
+        if not _in_wal_mode(self._db):
+            self.connection = sqlite3.connect(uri, uri=True, check_same_thread=False)
+            return
+        state = _idle_state(self._db) if self._overtaken < _IDLE_ATTEMPTS else None
+        if state is None:
+            self.connection = _open_snapshot(self._db)
+            return
+        self._in_place = state
+        self.connection = sqlite3.connect(
+            f"{uri}&immutable=1", uri=True, check_same_thread=False
+        )
+
+    def read(self, query: Callable[[sqlite3.Connection], _T]) -> _T:
+        """``query(connection)``, run again if the database changed under it.
+
+        *query* must be safe to repeat. What it raises from an unchanged database
+        is raised.
+        """
+        while True:
+            connection, state = self.connection, self._in_place
+            if state is None:
+                return query(connection)
+            try:
+                result = query(connection)
+            except Exception:
+                if self._unchanged(connection, state):
+                    raise
+            else:
+                if self._unchanged(connection, state):
+                    return result
+            if connection is self.connection:  # not already reopened by a nested read
+                connection.close()
+                self._overtaken += 1
+                self._open()
+
+    def _unchanged(self, connection: sqlite3.Connection, state: tuple[int, int, int]) -> bool:
+        return connection is self.connection and _idle_state(self._db) == state
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+def read_without_writing(db_path: Path, query: Callable[[sqlite3.Connection], _T]) -> _T:
+    """One :meth:`NoWriteReader.read` of *db_path*."""
+    reader = NoWriteReader(db_path)
+    try:
+        return reader.read(query)
+    finally:
+        reader.close()

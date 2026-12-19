@@ -22,7 +22,7 @@ import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
-from novafabric._sqlite_snapshot import open_without_writing
+from novafabric._sqlite_snapshot import read_without_writing
 
 from .model_independence import MakerCheckerRecord
 
@@ -55,13 +55,12 @@ class _ReadOnlyPolicySnapshot:
         if not db_path.exists():
             return
         try:
-            conn = open_without_writing(db_path)
-            try:
-                rows = conn.execute(
+            rows = read_without_writing(
+                db_path,
+                lambda conn: conn.execute(
                     "SELECT namespace, version, bundle_json FROM promote_policy"
-                ).fetchall()
-            finally:
-                conn.close()
+                ).fetchall(),
+            )
         except sqlite3.OperationalError as exc:
             if "no such table" in str(exc):
                 return
@@ -128,21 +127,20 @@ def collect_registry_records(db_path: Path, model_id: str) -> list[MakerCheckerR
         sql += " AND asset_version = ?"
         params = (name, version)
     sql += " ORDER BY proposed_at, proposal_id"
-    try:
-        conn = open_without_writing(db_path)
-    except (OSError, sqlite3.Error) as exc:
-        raise MakerCheckerSourceError(f"cannot open registry {db_path}: {exc}") from exc
-    try:
+    def proposals(conn: sqlite3.Connection) -> list[sqlite3.Row]:
         conn.row_factory = sqlite3.Row
-        rows = conn.execute(sql, params).fetchall()
+        return conn.execute(sql, params).fetchall()
+
+    try:
+        rows = read_without_writing(db_path, proposals)
+    except OSError as exc:
+        raise MakerCheckerSourceError(f"cannot open registry {db_path}: {exc}") from exc
     except sqlite3.OperationalError as exc:
         if "no such table" in str(exc):
             return []
         raise MakerCheckerSourceError(f"cannot read registry {db_path}: {exc}") from exc
     except sqlite3.DatabaseError as exc:
         raise MakerCheckerSourceError(f"cannot read registry {db_path}: {exc}") from exc
-    finally:
-        conn.close()
     return [
         MakerCheckerRecord(
             source="registry_promotion",

@@ -81,17 +81,18 @@ Factory:
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Union
+from typing import Any, TypeVar, Union, cast
 
-from novafabric._sqlite_snapshot import open_without_writing
+from novafabric._sqlite_snapshot import NoWriteReader
 from novafabric._sqlite_util import connect_sqlite, ensure_wal
 
 #: Legacy root (through v0.105): odd levels padded by duplicating the last node.
@@ -743,6 +744,30 @@ def _resolve_log_root_version(
     return version
 
 
+_Read = TypeVar("_Read", bound=Callable[..., Any])
+
+
+def _one_state(method: _Read) -> _Read:
+    """Run a :class:`MerkleLog` read against one committed state of a read-only log."""
+
+    @functools.wraps(method)
+    def read(self: MerkleLog, *args: Any, **kwargs: Any) -> Any:
+        reader = self._reader
+        if reader is None:
+            return method(self, *args, **kwargs)
+
+        def attempt(connection: sqlite3.Connection) -> Any:
+            self._conn = connection
+            return method(self, *args, **kwargs)
+
+        try:
+            return reader.read(attempt)
+        except OSError as exc:
+            raise MerkleError(f"the Merkle log at {self._db_path} cannot be read: {exc}") from exc
+
+    return cast("_Read", read)
+
+
 class MerkleLog:
     """Append-only Merkle log backed by SQLite.
 
@@ -764,6 +789,8 @@ class MerkleLog:
         # directory in the current working directory.
         db_path = Path(db_path).expanduser()
         self._db_path = db_path
+        #: Set for a read-only log; the read methods go through it (:func:`_one_state`).
+        self._reader: NoWriteReader | None = None
         if read_only:
             self._open_read_only(db_path, root_version)
             return
@@ -791,10 +818,11 @@ class MerkleLog:
         (ADR-0297 S2).
 
         Side files (review r8): the log is in WAL mode, and any connection to such a
-        file, ``mode=ro`` included, creates or writes ``-wal``/``-shm`` beside it. So
-        the log is read from a private in-memory copy of one committed state, which a
-        concurrent writer can neither tear nor change afterwards
-        (:mod:`novafabric._sqlite_snapshot`).
+        file, ``mode=ro`` included, creates or writes ``-wal``/``-shm`` beside it. An
+        idle log (no ``-wal``) is therefore read in place with ``immutable=1``, and a
+        log with a ``-wal`` from a private in-memory copy. Each read method sees one
+        committed state while another process appends; see
+        :mod:`novafabric._sqlite_snapshot`.
 
         Raises:
             FileNotFoundError: *db_path* is not an existing regular file.
@@ -806,31 +834,35 @@ class MerkleLog:
         """
         if not db_path.is_file():
             raise FileNotFoundError(f"no NovaSeal Merkle log at {db_path}")
-        try:
-            self._conn = open_without_writing(db_path)
-        except OSError as exc:
-            raise MerkleError(f"the Merkle log at {db_path} cannot be read: {exc}") from exc
-        self._conn.execute("PRAGMA busy_timeout=5000")
-        try:
+
+        def check(connection: sqlite3.Connection) -> int:
             tables = {
                 row[0]
-                for row in self._conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
+                for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
             if not {"leaves", "tree_heads"} <= tables:
                 raise MerkleError(f"{db_path} is not a NovaSeal Merkle log (no leaves table)")
             recorded = None
             if "log_meta" in tables:
-                row = self._conn.execute(
+                row = connection.execute(
                     "SELECT value FROM log_meta WHERE key = ?", (_ROOT_VERSION_KEY,)
                 ).fetchone()
                 recorded = None if row is None else str(row[0])
-            has_leaves = self._conn.execute("SELECT 1 FROM leaves LIMIT 1").fetchone()
-            self._root_version = _resolve_log_root_version(
+            has_leaves = connection.execute("SELECT 1 FROM leaves LIMIT 1").fetchone()
+            return _resolve_log_root_version(
                 recorded, has_leaves is not None, requested, str(db_path)
             )
-        except BaseException:
-            self._conn.close()
-            raise
+
+        try:
+            self._reader = reader = NoWriteReader(db_path)
+            try:
+                self._root_version = reader.read(check)
+            except BaseException:
+                reader.close()
+                raise
+        except OSError as exc:
+            raise MerkleError(f"the Merkle log at {db_path} cannot be read: {exc}") from exc
+        self._conn = reader.connection
 
     def _heads_of_other_versions(self, version: int) -> int:
         """Stored tree heads whose root version is not *version* (NULL = v1)."""
@@ -847,6 +879,7 @@ class MerkleLog:
             ).fetchone()
         return 0 if row is None else int(row[0])
 
+    @_one_state
     def has_entry_for_capsule_id(self, capsule_id: str) -> bool:
         """True when a stored seal entry's ``capsule_id`` equals *capsule_id* exactly.
 
@@ -892,7 +925,10 @@ class MerkleLog:
         return self._root_version
 
     def close(self) -> None:
-        self._conn.close()
+        if self._reader is not None:
+            self._reader.close()
+        else:
+            self._conn.close()
 
     def _all_leaf_hashes(self) -> list[str]:
         return [
@@ -979,6 +1015,7 @@ class MerkleLog:
     # Read / proof
     # ------------------------------------------------------------------
 
+    @_one_state
     def current_root(self) -> str | None:
         """Return the current Merkle root hash, or None if the log is empty."""
         row = self._conn.execute(
@@ -986,10 +1023,12 @@ class MerkleLog:
         ).fetchone()
         return row[0] if row else None
 
+    @_one_state
     def tree_size(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) FROM leaves").fetchone()
         return int(row[0])
 
+    @_one_state
     def get_leaf(self, leaf_index: int) -> dict[str, object] | None:
         """Return the stored log entry dict for *leaf_index*, or None."""
         row = self._conn.execute(
@@ -1000,6 +1039,7 @@ class MerkleLog:
         result: dict[str, object] = json.loads(row[0])
         return result
 
+    @_one_state
     def get_leaf_hash(self, leaf_index: int) -> str:
         """Return the stored leaf_hash for *leaf_index* (same contract as the Postgres log)."""
         row = self._conn.execute(
@@ -1009,6 +1049,7 @@ class MerkleLog:
             raise MerkleError(f"leaf_index {leaf_index} not found")
         return str(row[0])
 
+    @_one_state
     def find_leaf_index(self, leaf_hash: str) -> int | None:
         """Return the lowest leaf_index whose leaf_hash is *leaf_hash*, or None.
 
@@ -1022,6 +1063,7 @@ class MerkleLog:
         ).fetchone()
         return None if row is None or row[0] is None else int(row[0])
 
+    @_one_state
     def has_entries_for_keyid(self, keyid: str) -> bool:
         """True when the log holds a seal entry whose ``keyid`` is *keyid*.
 
@@ -1039,6 +1081,7 @@ class MerkleLog:
         ).fetchone()
         return row is not None
 
+    @_one_state
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
         """Return the inclusion proof (list of sibling hashes) for *leaf_index*.
 
@@ -1048,6 +1091,7 @@ class MerkleLog:
             leaf_index, self._all_leaf_hashes(), self._root_version
         )
 
+    @_one_state
     def verify_entry(self, leaf_index: int) -> bool:
         """Verify that the stored entry at *leaf_index* is consistent with the root."""
         all_hashes = self._all_leaf_hashes()
@@ -1065,6 +1109,7 @@ class MerkleLog:
             root_version=self._root_version,
         )
 
+    @_one_state
     def compute_root_at_size(
         self, tree_size: int, *, root_version: int | None = None
     ) -> str | None:
@@ -1080,6 +1125,7 @@ class MerkleLog:
             return None
         return compute_root(all_hashes[:tree_size], root_version=version)
 
+    @_one_state
     def consistency_proof(
         self, old_size: int, new_size: int | None = None
     ) -> dict[str, Any]:
@@ -1097,6 +1143,7 @@ class MerkleLog:
             self._root_version,
         )
 
+    @_one_state
     def root_at_size(self, tree_size: int) -> str | None:
         """Stored tree head at *tree_size*, if recorded."""
         row = self._conn.execute(
@@ -1104,6 +1151,7 @@ class MerkleLog:
         ).fetchone()
         return row[0] if row else None
 
+    @_one_state
     def verify_consistency(self) -> ConsistencyResult:
         """Recompute all leaf hashes and root; compare against stored tree heads.
 

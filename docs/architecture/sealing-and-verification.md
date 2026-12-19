@@ -159,11 +159,16 @@ not a tree over the files of one capsule.
   read-only: a missing log is a 404 (nothing is created), a Postgres log a 501
   (use `nova seal log verify`; the DSN is shown without its password), and
   `capsule_included` is an exact `capsule_id` match, never a pattern. It creates or
-  changes no file: a WAL-mode log is read from a private copy of one committed
-  state (the database and its WAL), because any SQLite connection to the log
-  itself, `mode=ro` included, creates or writes its `-shm` file. The copy is
-  retaken while a writer is restarting the WAL; a log that never holds still for
-  10 seconds is reported as unreadable. Each read costs a copy of the log.
+  changes no file. An idle log (no `-wal` beside it) is read in place with
+  SQLite's `immutable=1`; each read is checked against the file's inode, size and
+  time, repeated if a writer overtook it, and after that taken from a copy. A log
+  with a `-wal` is read from a private copy of one committed state (the database
+  and its WAL), because any other SQLite connection, `mode=ro` included, creates or
+  writes `-shm`. Reading that copy costs time and memory in proportion to the log;
+  a log that never holds still for 10 seconds is reported as unreadable. On a
+  kernel with coarse file times, an append by a writer that also disconnects within
+  one clock tick of an earlier write, leaving the size unchanged, would go
+  unnoticed by the in-place check.
 
 **The root is versioned (works today, ADR-0313).** A log has one root version for
 its whole life, recorded in the log database and next to every root it hands out

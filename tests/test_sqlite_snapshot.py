@@ -1,4 +1,4 @@
-"""The no-write SQLite open: rollback-journal locking, and a bounded wait for WAL copies."""
+"""The no-write SQLite reader: rollback-journal locking, and a bounded wait for WAL copies."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from novafabric import _sqlite_snapshot
-from novafabric._sqlite_snapshot import open_without_writing
+from novafabric._sqlite_snapshot import NoWriteReader
 
 
 def _database(path: Path, *, journal_mode: str) -> sqlite3.Connection:
@@ -24,7 +24,7 @@ def test_a_rollback_journal_database_is_read_under_sqlites_own_locks(tmp_path: P
     writer.execute("BEGIN EXCLUSIVE")
     writer.execute("INSERT INTO t VALUES (2)")
 
-    reader = open_without_writing(tmp_path / "store.db")
+    reader = NoWriteReader(tmp_path / "store.db").connection
     reader.execute("PRAGMA busy_timeout=0")
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         reader.execute("SELECT x FROM t").fetchall()
@@ -41,9 +41,10 @@ def test_a_rollback_journal_database_is_read_under_sqlites_own_locks(tmp_path: P
 def test_a_database_that_never_holds_still_is_an_error_not_a_hang(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _database(tmp_path / "store.db", journal_mode="WAL").close()
+    writer = _database(tmp_path / "store.db", journal_mode="WAL")  # a -wal: the copy path
     monkeypatch.setattr(_sqlite_snapshot, "_copy_once", lambda db, target: False)
     monkeypatch.setattr(_sqlite_snapshot, "_DEADLINE_SECONDS", 0.05)
 
     with pytest.raises(OSError, match="kept changing"):
-        open_without_writing(tmp_path / "store.db")
+        NoWriteReader(tmp_path / "store.db")
+    writer.close()

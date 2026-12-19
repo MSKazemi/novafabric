@@ -1,7 +1,8 @@
 """Verification while another process appends reads one committed state of the log.
 
-The answer may be the old root or the new one; it is never an error and never an
-inconsistent log, however the writer connects and checkpoints.
+Each read may answer with the old root or a newer one; it is never an error and never
+an inconsistent log, however the writer connects and checkpoints. The reads cross both
+paths: in place when the log is momentarily idle, from a copy when it has a ``-wal``.
 """
 
 from __future__ import annotations
@@ -82,7 +83,7 @@ def test_verifying_under_a_writer_sees_one_committed_state(tmp_path: Path, style
             try:
                 result = log.verify_consistency()
                 assert result.consistent, result.errors
-                seen.append((result.leaf_count, log.current_root()))
+                seen.append((result.leaf_count, result.root_hash))
             finally:
                 log.close()
 
