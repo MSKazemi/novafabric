@@ -6470,7 +6470,7 @@ def create_app(
 
         nova_data = _nf_paths.nova_home()
         bundle_store = PromoteBundleStore(nova_data)
-        policy_store = PolicyStore(_seal_db_path())
+        policy_store = PolicyStore(_seal_db_path(), read_only=True)
         try:
             result = verify_sod(
                 capsule_id, policy_store, bundle_store,

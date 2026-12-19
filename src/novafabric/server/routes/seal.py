@@ -255,7 +255,7 @@ async def verify_seal_chain(
     db_path = _merkle_db_path()
 
     bundle_store = PromoteBundleStore(data_dir)
-    policy_store = PolicyStore(db_path)
+    policy_store = PolicyStore(db_path, read_only=True)
 
     try:
         result = verify_sod(capsule_id, policy_store, bundle_store, capsule_dir=capsule_path)

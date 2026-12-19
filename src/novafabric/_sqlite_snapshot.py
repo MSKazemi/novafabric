@@ -1,11 +1,11 @@
-"""Read a SQLite Merkle log that has a ``-wal`` without touching the files beside it.
+"""Open a SQLite database for reading without creating or changing any file beside it.
 
 Any SQLite connection to such a file, ``mode=ro`` included, creates or writes its
 ``-shm`` index. So the database and its WAL are copied into a private temporary
 directory, SQLite recovers the copy there, and the result is loaded into memory.
 
 Closing *any* descriptor of a file drops every POSIX lock this process holds on it,
-SQLite's own included. This process may be writing the log (it sealed a capsule and
+SQLite's own included. This process may be writing the database (it sealed a capsule and
 now verifies it), so the database descriptor is kept open for as long as the file
 exists. SQLite takes no lock on the WAL, which is opened and closed normally.
 """
@@ -21,7 +21,7 @@ import threading
 import time
 from pathlib import Path
 
-__all__ = ["open_snapshot"]
+__all__ = ["open_without_writing"]
 
 _ATTEMPTS = 5
 _CHUNK = 1 << 20
@@ -114,8 +114,29 @@ def _copy_log(db: Path, target: Path) -> None:
     raise OSError(errno.EBUSY, "the log kept being checkpointed while it was read", str(db))
 
 
-def open_snapshot(db: Path) -> sqlite3.Connection:
-    """An in-memory, query-only copy of the log at *db*, WAL frames included.
+def open_without_writing(db_path: Path) -> sqlite3.Connection:
+    """A connection to the existing database at *db_path* that writes no file.
+
+    With no ``-wal`` or ``-shm`` beside it every transaction is in the main file,
+    which is opened ``immutable=1``: no locks, nothing created. With either one, the
+    connection is an in-memory copy that includes the WAL's frames.
+
+    Raises:
+        OSError: a file cannot be read, is not a regular file (a link included),
+            or the database would not hold still.
+        sqlite3.DatabaseError: the file is not a SQLite database.
+    """
+    resolved = db_path.resolve()
+    side_files = (Path(f"{resolved}-wal"), Path(f"{resolved}-shm"))
+    if not any(p.exists() or p.is_symlink() for p in side_files):
+        return sqlite3.connect(
+            f"{resolved.as_uri()}?mode=ro&immutable=1", uri=True, check_same_thread=False
+        )
+    return _open_snapshot(resolved)
+
+
+def _open_snapshot(db: Path) -> sqlite3.Connection:
+    """An in-memory, query-only copy of the database at *db*, WAL frames included.
 
     Raises:
         OSError: a file cannot be read, is not a regular file (a link included),

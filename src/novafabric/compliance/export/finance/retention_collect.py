@@ -37,6 +37,8 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from novafabric._sqlite_snapshot import open_without_writing
+
 from .retention import AuditFacts, BundleFacts, HoldFacts, PolicyFacts, TimestampFacts, WormFacts
 
 _MANIFEST = "manifest.json"
@@ -234,7 +236,7 @@ def read_local_worm(
         raise CorruptEvidenceError(f"unreadable WORM database {worm_db}: not a file")
     facts: dict[str, WormFacts] = {}
     try:
-        conn = sqlite3.connect(worm_db.resolve().as_uri() + "?mode=ro", uri=True)
+        conn = open_without_writing(worm_db)
         try:
             columns = {c[1] for c in conn.execute("PRAGMA table_info(worm_capsules)")}
             holds_col = "hold_ids" if "hold_ids" in columns else "''"

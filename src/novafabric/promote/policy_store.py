@@ -5,9 +5,11 @@ Uses the same SQLite database as MerkleLog (promote_policy table).
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from novafabric._sqlite_snapshot import open_without_writing
 from novafabric._sqlite_util import connect_sqlite
 from novafabric.promote.exceptions import PolicyNotFoundError
 
@@ -22,10 +24,29 @@ CREATE TABLE IF NOT EXISTS promote_policy (
 """
 
 
-class PolicyStore:
-    """Stores signed policy bundles in a SQLite database."""
+def _reader(db_path: Path) -> sqlite3.Connection:
+    """The policy rows, writing nothing: an empty store when there are none."""
+    if db_path.exists():
+        conn = open_without_writing(db_path)
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'promote_policy'").fetchone():
+            return conn
+        conn.close()
+    empty = sqlite3.connect(":memory:", check_same_thread=False)
+    empty.executescript(_SCHEMA)
+    return empty
 
-    def __init__(self, db_path: Path) -> None:
+
+class PolicyStore:
+    """Stores signed policy bundles in a SQLite database.
+
+    With *read_only* (verification) no file, table or side file is created or
+    changed; a database or table that is not there reads as holding no policy.
+    """
+
+    def __init__(self, db_path: Path, *, read_only: bool = False) -> None:
+        if read_only:
+            self._conn = _reader(db_path)
+            return
         db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = connect_sqlite(str(db_path), check_same_thread=False)
         self._conn.execute("PRAGMA journal_mode=WAL")

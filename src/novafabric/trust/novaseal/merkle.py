@@ -91,8 +91,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Union
 
+from novafabric._sqlite_snapshot import open_without_writing
 from novafabric._sqlite_util import connect_sqlite, ensure_wal
-from novafabric.trust.novaseal._log_snapshot import open_snapshot
 
 #: Legacy root (through v0.105): odd levels padded by duplicating the last node.
 #: Does not commit to the tree size; verified only with ``tree_size`` (ADR-0313).
@@ -743,23 +743,6 @@ def _resolve_log_root_version(
     return version
 
 
-def _open_without_writing(db_path: Path) -> sqlite3.Connection:
-    """A connection to *db_path* that creates and writes no file.
-
-    See :meth:`MerkleLog._open_read_only` for why the side files decide how.
-    """
-    resolved = db_path.resolve()
-    side_files = (Path(f"{resolved}-wal"), Path(f"{resolved}-shm"))
-    if not any(p.exists() or p.is_symlink() for p in side_files):
-        return sqlite3.connect(
-            f"{resolved.as_uri()}?mode=ro&immutable=1", uri=True, check_same_thread=False
-        )
-    try:
-        return open_snapshot(resolved)
-    except OSError as exc:
-        raise MerkleError(f"the Merkle log at {db_path} cannot be read: {exc}") from exc
-
-
 class MerkleLog:
     """Append-only Merkle log backed by SQLite.
 
@@ -817,7 +800,7 @@ class MerkleLog:
           checkpointing. ``immutable=1`` would ignore leaves committed only to the
           WAL and could read pages a concurrent checkpoint is rewriting, so the
           database and WAL are copied to a private directory and read from memory
-          (:mod:`novafabric.trust.novaseal._log_snapshot`).
+          (:mod:`novafabric._sqlite_snapshot`).
 
         Residual: a writer that connects *after* the check and checkpoints during
         the read can make an ``immutable`` read see a torn page, reported as an
@@ -834,7 +817,10 @@ class MerkleLog:
         """
         if not db_path.is_file():
             raise FileNotFoundError(f"no NovaSeal Merkle log at {db_path}")
-        self._conn = _open_without_writing(db_path)
+        try:
+            self._conn = open_without_writing(db_path)
+        except OSError as exc:
+            raise MerkleError(f"the Merkle log at {db_path} cannot be read: {exc}") from exc
         self._conn.execute("PRAGMA busy_timeout=5000")
         try:
             tables = {

@@ -22,6 +22,8 @@ import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 
+from novafabric._sqlite_snapshot import open_without_writing
+
 from .model_independence import MakerCheckerRecord
 
 if TYPE_CHECKING:
@@ -38,17 +40,8 @@ class MakerCheckerSourceError(Exception):
     """A maker-checker store exists but is unreadable or corrupt (CLI exit 2, never a gap)."""
 
 
-def _connect_ro(db_path: Path) -> sqlite3.Connection:
-    """Open ``db_path`` strictly read-only.
-
-    The path is URI-escaped (``Path.as_uri``) so a ``?`` or ``#`` in it can neither truncate the
-    filename nor drop ``mode=ro`` — which would silently create a fresh, empty database.
-    """
-    return sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
-
-
 class _ReadOnlyPolicySnapshot:
-    """The ``promote_policy`` rows of a policy database, read once via a ``mode=ro`` connection.
+    """The ``promote_policy`` rows of a policy database, read once, writing nothing.
 
     Duck-types the two :class:`~novafabric.promote.policy_store.PolicyStore` methods
     :func:`~novafabric.promote.verifier.verify_sod` calls (``get_by_version``, and
@@ -62,7 +55,7 @@ class _ReadOnlyPolicySnapshot:
         if not db_path.exists():
             return
         try:
-            conn = _connect_ro(db_path)
+            conn = open_without_writing(db_path)
             try:
                 rows = conn.execute(
                     "SELECT namespace, version, bundle_json FROM promote_policy"
@@ -73,7 +66,7 @@ class _ReadOnlyPolicySnapshot:
             if "no such table" in str(exc):
                 return
             raise MakerCheckerSourceError(f"cannot read policy db {db_path}: {exc}") from exc
-        except sqlite3.DatabaseError as exc:
+        except (OSError, sqlite3.DatabaseError) as exc:
             raise MakerCheckerSourceError(f"cannot read policy db {db_path}: {exc}") from exc
         for namespace, version, bundle_json in rows:
             self._rows.setdefault((str(namespace), int(version)), str(bundle_json))
@@ -136,8 +129,8 @@ def collect_registry_records(db_path: Path, model_id: str) -> list[MakerCheckerR
         params = (name, version)
     sql += " ORDER BY proposed_at, proposal_id"
     try:
-        conn = _connect_ro(db_path)
-    except sqlite3.Error as exc:  # pragma: no cover - open is lazy; errors surface on execute
+        conn = open_without_writing(db_path)
+    except (OSError, sqlite3.Error) as exc:
         raise MakerCheckerSourceError(f"cannot open registry {db_path}: {exc}") from exc
     try:
         conn.row_factory = sqlite3.Row
