@@ -46,6 +46,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.session.manifest import (
     SESSION_MANIFEST_FILENAME,
     SessionError,
@@ -279,7 +280,7 @@ def upsert_session(dir_name: str, root: Path | None = None) -> bool:
             except BaseException:
                 conn.execute("ROLLBACK")
                 raise
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, SealedCapsuleError) as exc:
         logger.warning("Session index not updated for %s: %s", dir_name, exc)
         return False
     return True

@@ -278,6 +278,22 @@ def test_a_wal_path_that_does_not_exist_is_refused(
         )
 
 
+@pytest.mark.usefixtures("_no_signing")
+def test_a_wal_inside_a_sealed_capsule_is_refused_not_read_as_empty(
+    home: Path, seeded_adapter: InMemoryWormAdapter, tmp_path: Path
+) -> None:
+    capsule = tmp_path / "capsule"
+    (capsule / ".seal").mkdir(parents=True)
+    wal_db = capsule / "wal.db"
+    wal_db.write_bytes(b"")
+    with pytest.raises(BackupCreateError, match="sealed capsule"):
+        create_backup(
+            tmp_path / "m.tar.gz", home=home, profile="manifest",
+            adapter=seeded_adapter, wal_db_path=wal_db,
+        )
+    assert wal_db.read_bytes() == b""
+
+
 def test_the_cli_passes_the_wal_path_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The CLI never passed wal_db_path, so the refusal above could never fire."""
     from typer.testing import CliRunner

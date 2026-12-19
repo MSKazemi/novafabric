@@ -64,7 +64,7 @@ def refuse_database_in_sealed_capsule(db_path: str | Path) -> None:
         raise SealedCapsuleError(
             f"the database {text} is inside the sealed capsule {capsule}; writing it "
             "would break the seal. Nothing was written. Use a path outside every "
-            "capsule (check the option or NOVAFABRIC_* variable that names it)."
+            "capsule (check the option or environment variable that names it)."
         )
 
 

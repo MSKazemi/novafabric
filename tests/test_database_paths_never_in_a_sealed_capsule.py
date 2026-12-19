@@ -76,13 +76,14 @@ BY_PATH: dict[str, Callable[[Path], object]] = {
     "kg graph": lambda p: _at("kg.store", "KGStore")(p),
     "spkg graph": lambda p: _at("kg.spkg.graph_store", "SpkgGraphStore")(p),
     "lineage graph": lambda p: _at("lineage.backends.kuzu", "KuzuLineageStore")(p),
-    "object store wal": lambda p: _at("object_capsule_store.local_wal", "LocalWal")(p),
     "usage rollup": lambda p: _at("evidence_fabric.duckdb_accumulator", "DuckDBAccumulator")(p),
     "writer lease": lambda p: _at("ha.lease", "SqliteLeaseStore")(p),
     "erasure queue": lambda p: _at("pii.erasure_queue", "ErasureQueue")(p),
     "data keys": lambda p: _at("pii.dek.store", "DEKStore")(p),
     "offline tokens": lambda p: _at("server.offline_tokens", "_get_conn")(p),
     "nonces": lambda p: _at("trust.novaseal.nonce_store", "NonceStore")(p).record_nonce(1),
+    "worm store": lambda p: _at("storage._local_worm", "LocalWormAdapter")(p),
+    "kg counter log": lambda p: _at("kg.crdt", "CRDTAccumulator")(wal_path=p),
     "any connect_sqlite caller": lambda p: _at("_sqlite_util", "connect_sqlite")(p),
 }
 

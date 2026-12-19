@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any, Deque
 
 from novafabric._safe_path import fsync_dir
+from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 
 logger = logging.getLogger(__name__)
 
@@ -141,6 +142,7 @@ class CRDTAccumulator:
         self._counters: dict[tuple[str, str, str], GCounter] = {}
         self._wal_path: Path | None = Path(wal_path) if wal_path is not None else None
         if self._wal_path is not None:
+            refuse_database_in_sealed_capsule(self._wal_path)
             self._wal_path.parent.mkdir(parents=True, exist_ok=True)
             self._replay_wal()
 
