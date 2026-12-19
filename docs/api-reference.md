@@ -966,7 +966,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  No body is needed. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. |
-| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included. |
+| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included; at most the 1,000 most recently changed sealed ones are checked, and `seal_unchecked_count` counts the rest. |
 | `POST` | `/api/kg/init` | Initialise the KG schema (idempotent) — mirrors `nova kg init`. |
 | `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). |
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |

@@ -97,6 +97,10 @@ offset.
    exists without a count. If so, `next_cursor` encodes the last row served.
 4. **Total.** Only the first page returns `total`. Cursor pages omit it, because an
    exact total is the scan keyset pagination avoids.
+5. **Check seals.** Each capsule on the page that has a `.seal` is verified off
+   the event loop, and one that does not verify carries `seal_invalid: true`.
+   Verifying reads the capsule's evidence files; a verdict may be reused while
+   those files and the signing setup are unchanged.
 
 A page costs O(page) instead of O(offset). `limit` is 1 to 500, default 50.
 
@@ -107,7 +111,7 @@ is off. `N` must be a JSON integer from 0 to 2^62. Any other offset (a string, a
 fraction, `true`, `Infinity`, or a larger number) is a 400 `invalid_cursor`.
 
 Code: `server/pagination.py:parse_cursor`, `encode_keyset_cursor`;
-`registry/runs_cache.py:query_runs`; `server/routes/capsules.py:list_capsules`.
+`registry/runs_cache.py:query_runs`; `server/routes/capsules.py:list_capsules`; `serve/seal_listing.py:SealListing`.
 `GET /v0/lineage/nodes` (`server/routes/lineage.py`) and `GET /v0/assets`
 (`server/routes/assets.py`, `registry/service.py:list_assets_keyset`) use keyset
 cursors too (ADR-0206 P2), and `MetadataStore.query_runs` on both backends shares one seek
