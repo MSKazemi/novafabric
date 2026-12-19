@@ -276,9 +276,7 @@ def _without(capsule_dir: Path, names: Sequence[str]) -> Iterator[Path]:
     with tempfile.TemporaryDirectory(prefix="nova-sealed-") as raw:
         source = capsule_dir.resolve()
         view = Path(raw) / source.name
-        copy_capsule_tree(source, view, operation=_OPERATION)
-        for name in names:
-            (view / name).unlink(missing_ok=True)
+        copy_capsule_tree(source, view, operation=_OPERATION, skip=frozenset(names))
         yield view
 
 
@@ -340,7 +338,10 @@ def report_view(capsule_dir: Path) -> Iterator[tuple[Path, ReportSeal]]:
         path = view.__enter__()
     except (CapsuleEntryError, OSError):
         # A capsule that cannot be copied (a link in it) is read in place; the
-        # readers refuse what they never follow.
+        # readers refuse what they never follow. Never when that would read files
+        # added after sealing as part of a seal that verifies.
+        if added and not seal.broken:
+            raise
         view, path = _without(capsule_dir, []), capsule_dir
         view.__enter__()
     try:
