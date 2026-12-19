@@ -501,6 +501,10 @@ Operating notes:
   address and the setting that overrides it. **Config-file only:** unlike the
   other webhook settings there is no `NOVAFABRIC_SERVER_WEBHOOKS_*` env
   override for this one today, so it must be set in `server.yaml`.
+- **Credentials in the URL:** percent-encode reserved characters (`/ ? # @ : %`)
+  in a webhook user name or password; an unencoded `/` ends the host part.
+  API answers show the password as `***`; sending that URL back unchanged keeps
+  the stored one.
 - **Signing secret** (`nvwh_…`) is returned **exactly once** by
   `POST /v0/webhooks` and is never retrievable afterwards. At rest it is
   wrapped via the ADR-0185 key-wrapping path when

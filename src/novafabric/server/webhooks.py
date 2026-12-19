@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.events.hygiene import redact_url, sanitize_stored_error
@@ -486,6 +486,19 @@ def validate_url(
     return url
 
 
+_MASKED_PASSWORD = "***"
+
+
+def mask_password(url: str) -> str:
+    """*url* as served: the password of ``user:password@host`` reads ``***``."""
+    parts = urlsplit(url)
+    if not parts.password:
+        return url
+    userinfo, _, host = parts.netloc.rpartition("@")
+    user = userinfo.partition(":")[0]
+    return urlunsplit(parts._replace(netloc=f"{user}:{_MASKED_PASSWORD}@{host}"))
+
+
 def _validate_event_types(event_types: list[str] | None) -> list[str] | None:
     if event_types is None:
         return None
@@ -738,8 +751,14 @@ def update_webhook(
             allow_insecure_url=allow_insecure_url,
             allow_internal_targets=allow_internal_targets,
         )
-        updates["url"] = url
-        changed["url"] = redact_url(url)
+        if urlsplit(url).password != _MASKED_PASSWORD:
+            updates["url"] = url
+            changed["url"] = redact_url(url)
+        elif url != mask_password(get_webhook(hook_id, db_path=db_path)["url"]):
+            # The served form sent back keeps the stored URL; an edited one cannot.
+            raise InvalidWebhookUrlError(
+                "the webhook url password is masked; send the real password"
+            )
     if description is not _UNSET:
         updates["description"] = description
         changed["description"] = description

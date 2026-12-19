@@ -674,3 +674,22 @@ class TestDeliveryLogPrimitives:
         assert [r["delivery_id"] for r in failed] == [d1]
         all_rows = store.list_deliveries(hook_id, db_path=db)
         assert {r["delivery_id"] for r in all_rows} == {d1, d2}
+
+
+def test_answers_mask_the_url_password_and_sending_it_back_keeps_it(tmp_path: Path) -> None:
+    client, admin = _client(tmp_path), _bearer(TEST_TOKEN)
+    url = "https://bot:s3cretpw@hooks.example.com/nova?x=1"
+    masked = "https://bot:***@hooks.example.com/nova?x=1"
+    created = client.post("/v0/webhooks", json={"url": url}, headers=admin).json()["webhook"]
+    path = f"/v0/webhooks/{created['hook_id']}"
+    listed = client.get("/v0/webhooks", headers=admin).json()["webhooks"][0]
+    one = client.get(path, headers=admin).json()["webhook"]
+    patched = client.patch(path, json={"url": masked, "description": "d"}, headers=admin)
+    assert patched.status_code == 200
+    for answer in (created, listed, one, patched.json()["webhook"]):
+        assert answer["url"] == masked
+    assert store.get_webhook(created["hook_id"])["url"] == url
+    # A masked password on any other URL is refused, never stored.
+    other = masked.replace("hooks.", "other.")
+    assert client.patch(path, json={"url": other}, headers=admin).status_code == 400
+    assert store.get_webhook(created["hook_id"])["url"] == url
