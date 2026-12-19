@@ -1282,6 +1282,8 @@ The environment variable wins over the file.
 
 - A request that would take the total past its setting is answered **503** `server_busy` with
   `Retry-After: 5` and `details.limit_bytes`. There is no queue.
+  With rate limits enabled, the refused request still
+  [spends a rate-limit token](ops/quotas-and-rate-limits.md#refused-requests-spend-a-token).
 - **Is it safe to send again?** `X-Nova-Admission: busy` on that answer says that no handler saw the
   request. It is absent where a route reads the body itself (the SCIM routes and the SAML consumer)
   and the refusal comes while it reads. The Python client retries a `POST` only with the header, at
