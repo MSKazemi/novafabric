@@ -11830,7 +11830,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "require-faithful",
         "label": "--require-faithful",
         "type": "toggle",
-        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed. A replay refused before it ran keeps its refusal code.",
+        "hint": "mocked mode only, experimental (ADR-0321): exit 4 unless the replay's fidelity verdict is `faithful` -- the replay reproduced the recorded exit code, stdout (UUIDs masked), every file it wrote, renamed or removed, and the call sequence, with no divergence and no live call that replay can observe, in a launched Python process it observed, with something beyond the exit code compared. Anything required that was not compared or not observed (a file a served tool wrote, a capsule with no file record) is `not_compared`, exit 4 -- and exit 0 when it is, even for a faithful replay of a run that failed -- unless network observation coverage is partial (for example grpc or uvloop was loaded), which also exits 4. A replay refused before it ran keeps its refusal code.",
         "flag": "--require-faithful"
       },
       {
