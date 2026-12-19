@@ -226,7 +226,7 @@ def test_another_signers_key_fails_in_both(built: dict[str, Any]) -> None:
 def test_non_ascii_manifest_hashes_as_python_does(built: dict[str, Any]) -> None:
     def edit(members: dict[str, bytes]) -> None:
         manifest = json.loads(members["manifest.json"])
-        manifest["note \U0001f600 é"] = ["\u007f\t\"\\", -0, 10**30, None, True]
+        manifest["note \U0001f600 é"] = ['\u007f\t"\\', -0, 10**30, None, True]
         manifest["manifest_hash"] = _canonical_manifest_hash(manifest)
         members["manifest.json"] = json.dumps(manifest, ensure_ascii=False).encode()
 
@@ -247,9 +247,7 @@ def test_a_number_it_cannot_canonicalise_is_not_verified(built: dict[str, Any]) 
 
 
 @pytest.mark.parametrize("missing", ["crypto", "DecompressionStream"])
-def test_a_browser_without_a_needed_api_never_passes(
-    built: dict[str, Any], missing: str
-) -> None:
+def test_a_browser_without_a_needed_api_never_passes(built: dict[str, Any], missing: str) -> None:
     result = _browser(built, built["corrected"], built["key"], without=missing)
     assert result["verdict"] == "not_verified"
 
