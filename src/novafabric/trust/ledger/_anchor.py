@@ -10,6 +10,7 @@ evidence streams are never modified (additive invariant).
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Protocol
@@ -73,6 +74,12 @@ def anchor_outputs_outside_seal(capsule_dir: Path) -> frozenset[str]:
     if binding is None:
         return frozenset()
     return frozenset(binding.unlisted) & anchor_output_names(capsule_dir)
+
+
+def anchor_exclude(capsule_dir: Path) -> Callable[[Path], bool]:
+    """``capsule_root``'s *exclude* for the anchor's files added after sealing."""
+    skipped = anchor_outputs_outside_seal(capsule_dir)
+    return lambda path: path.relative_to(capsule_dir).as_posix() in skipped
 
 
 def anchor_capsule(

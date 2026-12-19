@@ -5243,6 +5243,13 @@ ISO-8601, precedes `given_at`, or lies more than 5 minutes in the future. `--jso
 to the capsule root is transitive; for a signed binding use `attest`). Exit `0`
 intact, `1` defective, `2` nothing to check. `show` exits `1` on a malformed entry.
 
+`attest` refuses a sealed capsule whose seal does not cover every file (works today), by the
+rule signed evidence attestations follow (see `nova evidence`): a file added after sealing or a
+seal made before per-file digests exits `1`, a seal that fails verification exits `2`, and
+nothing is written. A `record` or `withdraw` with `--force-unseal` leaves a seal that fails, and
+no command re-seals a capsule, so `attest` refuses that capsule too: record and withdraw before
+sealing. A never-sealed capsule is attested as before.
+
 `attest` (**experimental**) signs an in-toto Statement v1 (DSSE, the shared writer in
 `evidence/intoto.py`, ed25519 `LocalSigner`) with predicate type
 `https://novafabric.io/consent-attestation/v0`. It has one subject per receipt

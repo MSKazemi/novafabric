@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict
 
 from novafabric.audit._log import AuditLog
 from novafabric.evidence.merkle import capsule_merkle_root, capsule_root
-from novafabric.trust.ledger._anchor import anchor_outputs_outside_seal
+from novafabric.trust.ledger._anchor import anchor_exclude
 
 AdmissibilityStatus = Literal["self-authenticating", "requires-foundation", "incomplete"]
 
@@ -41,11 +41,7 @@ _UNSEALED_PROCESS = (
 
 def _acquisition_root(capsule_dir: Path) -> str:
     """The capsule's Merkle root without the files an anchor added after sealing."""
-    skipped = anchor_outputs_outside_seal(capsule_dir)
-    return capsule_root(
-        capsule_dir,
-        exclude=lambda path: path.relative_to(capsule_dir).as_posix() in skipped,
-    )
+    return capsule_root(capsule_dir, exclude=anchor_exclude(capsule_dir))
 
 
 def _sealed_as_acquired(capsule_dir: Path) -> bool:

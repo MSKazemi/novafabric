@@ -12,3 +12,7 @@ section: Security
   checkpoint and the per-stream chains in `.ledger/`) do not cause a refusal, and are never read
   as evidence when added after sealing. `attest-replay` now also refuses a broken seal in every mode (exit 2). Never-sealed
   capsules and the unsigned `completeness` and `bind` reports are unchanged.
+- **`nova consent attest` now refuses what a capsule's seal does not cover.** It signed a capsule
+  root over edited or added files. It now exits 2 on a broken seal and 1 on a file added after
+  sealing or a seal made before per-file digests. This includes a sealed capsule rewritten with
+  `consent record --force-unseal` or `withdraw --force-unseal`: no command re-seals it.
