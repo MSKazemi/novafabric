@@ -93,6 +93,9 @@ async def export_evidence(
     _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(out_path.parent)
     allow_unsafe_skips = _bool_flag(body, "allow_unsafe_skips")
     require_seal = _bool_flag(body, "require_seal")
     bundle_id = str(uuid.uuid4())

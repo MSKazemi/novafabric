@@ -87,6 +87,9 @@ def write_token_file(token: str) -> Path:
     """
     # 0600 from the first byte (write_text then chmod left it at the umask mode
     # meanwhile), durable, and never written through a link planted at the name.
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(server_token_path().parent)
     return write_private_file(server_token_path(), (token + "\n").encode("utf-8"))
 
 
@@ -99,6 +102,9 @@ def _create_token_file(path: Path, token: str) -> str:
     worker accepting a different secret). A filesystem without hard links falls
     back to a plain atomic write.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(path.parent)
     data = (token + "\n").encode("utf-8")
     try:
         write_private_file(path, data, exclusive=True)

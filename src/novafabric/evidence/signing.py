@@ -111,8 +111,14 @@ def ensure_signing_key(private_key_path: Path) -> Path:
     """
     if private_key_path.exists():
         return private_key_path
-    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+    from novafabric._paths import keys_dir  # noqa: PLC0415
+    from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+        check_export_directory,
+        check_export_target,
+    )
 
+    if private_key_path.parent == keys_dir():  # the home key store, not a path someone named
+        check_export_directory(private_key_path.parent)
     check_export_target(private_key_path)
     check_export_target(public_key_path_for(private_key_path))
     private_key_path.parent.mkdir(parents=True, exist_ok=True)

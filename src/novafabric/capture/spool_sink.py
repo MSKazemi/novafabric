@@ -215,7 +215,16 @@ class SpoolSink:
             )
             raise
         self._spool_dir = Path(spool_dir)
-        self._spool = NovaPySpool(self._spool_dir)
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            SealedCapsuleError,
+            say_skipped,
+        )
+
+        try:
+            self._spool = NovaPySpool(self._spool_dir)
+        except SealedCapsuleError as exc:
+            say_skipped(str(exc))  # the orchestrator goes on without the sink
+            raise
         self._max_bytes = max_mb_value * _MIB
         #: Eviction frees acknowledged segments down to this mark, not just one
         #: event's worth, so a spool at the bound is not rescanned on every write.

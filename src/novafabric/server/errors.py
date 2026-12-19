@@ -6,12 +6,16 @@ All error responses follow the ADR-0017 envelope:
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from novafabric._bounded_yaml import YamlLimitError
+from novafabric.capsule._manifest_write import SEALED_DIRECTORY_REFUSAL, SealedCapsuleError
+
+_log = logging.getLogger(__name__)
 
 
 def error_response(
@@ -185,6 +189,12 @@ async def yaml_limit_handler(request: Request, exc: YamlLimitError) -> JSONRespo
     return error_response(422, "yaml_document_refused", str(exc))
 
 
+async def sealed_capsule_handler(request: Request, exc: SealedCapsuleError) -> JSONResponse:
+    # The message names server paths: logged, never returned.
+    _log.warning("refused: %s", exc)
+    return error_response(409, "sealed_capsule", SEALED_DIRECTORY_REFUSAL)
+
+
 def register_handlers(app: Any) -> None:
     """Attach all custom exception handlers to a FastAPI app instance."""
     app.add_exception_handler(NotFoundError, not_found_handler)
@@ -195,3 +205,4 @@ def register_handlers(app: Any) -> None:
     app.add_exception_handler(BadRequestError, bad_request_handler)
     app.add_exception_handler(ForbiddenError, forbidden_error_handler)
     app.add_exception_handler(YamlLimitError, yaml_limit_handler)
+    app.add_exception_handler(SealedCapsuleError, sealed_capsule_handler)

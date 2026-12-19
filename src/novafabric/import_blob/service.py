@@ -393,6 +393,12 @@ def import_batch(
             "--public-key and --allow-unsigned are mutually exclusive: pass exactly one"
         )
 
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    # The receipt is written last; refuse before anything is imported.
+    check_export_directory(
+        receipts_dir if receipts_dir is not None else nova_home() / "import-receipts"
+    )
     resolved_root = capsule_root if capsule_root is not None else default_capsule_dir()
     started_at = _now_rfc3339()
     import_id = new_ulid()
