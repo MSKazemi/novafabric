@@ -62,6 +62,17 @@ describe('Infra collector card', () => {
     expect(screen.getByText(EXTERNAL)).toBeTruthy();
   });
 
+  it('shows no events-processed counter, whatever the deprecated field holds', async () => {
+    collectorStatus.mockResolvedValue({
+      detected: true, stale: false, collector_version: '1.2.3', spool_lag: 0,
+      events_processed_total: 99000,
+    });
+    const { container } = render(<CollectorCard />);
+    expect(await screen.findByText('1.2.3')).toBeTruthy();
+    expect(container.textContent).not.toMatch(/Events processed/);
+    expect(container.textContent).not.toContain((99000).toLocaleString());
+  });
+
   it('does not badge the card "live"', async () => {
     collectorStatus.mockResolvedValue({ detected: false });
     render(<CollectorCard />);

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -224,7 +225,7 @@ def test_a_metrics_endpoint_alone_does_not_make_a_collector_detected(
     )
     data = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
     assert reads == []
-    assert data == {"detected": False}
+    assert data == {"detected": False, "events_processed_total": None}
 
 
 def test_the_metric_names_the_old_fallback_read_are_not_exported_by_the_collector() -> None:
@@ -239,6 +240,99 @@ def test_the_metric_names_the_old_fallback_read_are_not_exported_by_the_collecto
 
 
 # ---------- values that were not reported ----------
+
+
+# ---------- the deprecated events_processed_total field ----------
+
+_DEPRECATION_TEXT = (
+    "removed in a future minor release; it never returned real data because the collector "
+    "exports no such metric"
+)
+
+
+def test_events_processed_total_is_always_null_and_never_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Kept so a consumer of the field does not break; it was never real data."""
+    missing = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert "events_processed_total" in missing and missing["events_processed_total"] is None
+    _health_file(monkeypatch, tmp_path, {"events_processed_total": 99000, "spool_lag": 1})
+    fresh = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert fresh["detected"] is True
+    assert fresh["events_processed_total"] is None  # not taken from the file either
+    _health_file(monkeypatch, tmp_path, {"events_processed_total": 5}, age_s=3600)
+    stale = client.get("/api/infra/collector", headers=AUTH_HEADERS).json()
+    assert stale["stale"] is True
+    assert stale["events_processed_total"] is None
+
+
+def _collector_response_schema(spec: dict[str, object]) -> dict[str, object]:
+    ref = spec["paths"]["/api/infra/collector"]["get"]["responses"]["200"]["content"][  # type: ignore[index]
+        "application/json"
+    ]["schema"]["$ref"]
+    return spec["components"]["schemas"][ref.rsplit("/", 1)[1]]  # type: ignore[index,no-any-return]
+
+
+def test_the_field_is_marked_deprecated_in_the_generated_spec(client: TestClient) -> None:
+    schema = _collector_response_schema(client.app.openapi())  # type: ignore[attr-defined]
+    prop = schema["properties"]["events_processed_total"]  # type: ignore[index]
+    assert prop["deprecated"] is True
+    assert prop["description"] == _DEPRECATION_TEXT
+    others = [n for n, p in schema["properties"].items() if p.get("deprecated")]  # type: ignore[attr-defined]
+    assert others == ["events_processed_total"]
+
+
+def test_the_committed_spec_marks_the_field_deprecated() -> None:
+    import yaml
+
+    repo = Path(__file__).resolve().parents[2]
+    spec = yaml.safe_load((repo / "api" / "openapi-dashboard.yaml").read_text())
+    prop = _collector_response_schema(spec)["properties"]["events_processed_total"]  # type: ignore[index]
+    assert prop["deprecated"] is True
+    assert prop["description"] == _DEPRECATION_TEXT
+
+
+# ---------- the ignored NOVA_COLLECTOR_METRICS_URL ----------
+
+_URL = "http://metrics.example.invalid:9464/secret-path"
+
+
+@pytest.fixture()
+def fresh_warning_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("novafabric.serve.app._metrics_url_warned", False)
+
+
+def _ignored_warnings(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [
+        r for r in caplog.records
+        if r.levelno == logging.WARNING and "NOVA_COLLECTOR_METRICS_URL" in r.getMessage()
+    ]
+
+
+def test_a_set_metrics_url_is_ignored_with_one_warning_per_process(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    fresh_warning_state: None,
+) -> None:
+    monkeypatch.setenv("NOVA_COLLECTOR_METRICS_URL", _URL)
+    reads = _metrics_must_not_be_read(monkeypatch, b"nova_spool_queue_depth 9\n")
+    with caplog.at_level(logging.WARNING):
+        client.get("/api/infra/collector", headers=AUTH_HEADERS)
+        client.get("/api/infra/collector", headers=AUTH_HEADERS)
+    (warning,) = _ignored_warnings(caplog)
+    assert "ignored" in warning.getMessage()
+    assert "metrics.example.invalid" not in warning.getMessage()  # no value in the message
+    assert "secret-path" not in warning.getMessage()
+    assert reads == []  # still no scrape
+
+
+def test_no_warning_when_the_metrics_url_is_not_set(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    fresh_warning_state: None,
+) -> None:
+    monkeypatch.delenv("NOVA_COLLECTOR_METRICS_URL", raising=False)
+    with caplog.at_level(logging.WARNING):
+        client.get("/api/infra/collector", headers=AUTH_HEADERS)
+    assert _ignored_warnings(caplog) == []
 
 
 def test_collector_missing_spool_lag_is_not_zero(

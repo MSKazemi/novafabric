@@ -1987,6 +1987,8 @@ export const api = {
       spool_lag?: number | null;
       signing_p99_ms?: number | null;
       events_per_sec?: number | null;
+      /** @deprecated Always null; the collector exports no such metric. Removed in a future minor release. */
+      events_processed_total?: number | null;
       last_heartbeat?: string | null;
       collector_version?: string;
       source?: string;
