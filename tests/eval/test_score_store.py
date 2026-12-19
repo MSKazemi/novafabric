@@ -7,6 +7,8 @@ so a reader that looks anywhere else fails here.
 from __future__ import annotations
 
 import json
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -16,10 +18,21 @@ from assurance_challenge import corpus
 from typer.testing import CliRunner
 
 import novafabric.trust.keyring as kr
+from novafabric.audit import AuditLog
+from novafabric.backup.create import create_backup
+from novafabric.backup.restore import restore_backup
 from novafabric.cli.main import app
 from novafabric.eval.experiment import ItemRun, ItemRunStatus
 from novafabric.eval.experiment_compare import ScoreEvidenceMissingError, _run_value
 from novafabric.eval.inspect_interop import export_inspect_log
+from novafabric.eval.score_store import (
+    ScoreKey,
+    ScoreStore,
+    ScoreStoreError,
+    append_capsule_score,
+    capsule_scores,
+    score_store,
+)
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
@@ -29,7 +42,17 @@ from novafabric.eval.scores import (
 )
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.indexer import scan_capsule_dir
+from novafabric.registry.store import get_connection, init_schema
+from novafabric.retention.actions import SweepExecutor
+from novafabric.retention.models import (
+    Decision,
+    PlannedDecision,
+    RetentionAction,
+    SweepItem,
+    SweepOutcome,
+)
 from novafabric.retention.sweep import read_seal_root_digest
+from novafabric.server.capsule_delete import DeleteFailedError, execute_delete, reap_tombstones
 from novafabric.viewer.view import build_capsule_view
 
 runner = CliRunner()
@@ -184,3 +207,143 @@ def test_inter_rater(tmp_path: Path) -> None:
     capsule = _stored(tmp_path, _score(source=ScoreSource.HUMAN))
     done = runner.invoke(app, ["eval", "inter-rater", "--capsule", str(capsule), "--json"])
     assert '"m"' in done.output, done.output
+
+
+# ── Removing and backing up a capsule takes its stored scores ───────────────
+
+
+def _scored_run(tmp_path: Path, name: str = "") -> tuple[Path, Path]:
+    """``capsules/<run_id>`` (or ``capsules/<name>``), sealed, with one stored score."""
+    run_id = str(corpus.manifest()["run_id"])
+    capsule = sealed_capsule(tmp_path / "capsules" / (name or run_id), {})
+    log = _log_of(tmp_path, capsule)
+    append_score(log, _score())
+    return capsule, log
+
+
+def _other_seal_log(log: Path) -> Path:
+    other = log.parent / f"{'0' * 64}.jsonl"
+    append_score(other, _score())
+    return other
+
+
+def test_deleting_a_capsule_deletes_its_stored_scores(tmp_path: Path) -> None:
+    capsule, log = _scored_run(tmp_path)
+    other = _other_seal_log(log)
+    execute_delete(capsule.parent, capsule.name, None)
+    assert not capsule.exists()
+    assert not log.exists()
+    assert other.exists()  # scored under other sealed bytes
+
+
+def test_deleting_a_copy_under_another_name_keeps_the_scores(tmp_path: Path) -> None:
+    capsule, log = _scored_run(tmp_path, "copy")
+    execute_delete(capsule.parent, capsule.name, None)
+    assert not capsule.exists()
+    assert log.exists()
+
+
+def test_a_delete_that_is_rolled_back_keeps_the_scores(tmp_path: Path) -> None:
+    capsule, log = _scored_run(tmp_path)
+    conn = sqlite3.connect(":memory:")  # no runs-cache table: the index step fails
+    with pytest.raises(DeleteFailedError):
+        execute_delete(capsule.parent, capsule.name, conn)
+    conn.close()
+    assert capsule.exists()
+    assert log.exists()
+
+
+def test_reaping_a_crashed_delete_deletes_its_stored_scores(tmp_path: Path) -> None:
+    capsule, log = _scored_run(tmp_path)
+    tombs = capsule.parent.parent / ".deleting"
+    tombs.mkdir()
+    capsule.rename(tombs / f"{capsule.name}.1.abcd")
+    assert reap_tombstones(capsule.parent, audit_path=tmp_path / "audit.jsonl") == 1
+    assert not log.exists()
+
+
+def test_a_retention_purge_deletes_the_stored_scores(tmp_path: Path) -> None:
+    capsule, log = _scored_run(tmp_path)
+    executor = SweepExecutor(
+        registry="reg",
+        principal="cron://x",
+        audit_log=AuditLog(tmp_path / "audit.jsonl"),
+        include_sealed=True,
+    )
+    item = SweepItem(
+        item_id=capsule.name, created_at=datetime(2000, 1, 1, tzinfo=timezone.utc), path=capsule
+    )
+    decision = PlannedDecision(
+        item=item,
+        action=RetentionAction.PURGE,
+        binding_id="b",
+        matched_binding_ids=["b"],
+        due_at=item.created_at,
+        decision=Decision.DUE,
+    )
+    record = executor._apply_purge(decision)
+    assert record.outcome is SweepOutcome.APPLIED
+    assert not capsule.exists()
+    assert not log.exists()
+
+
+def test_a_backup_carries_the_stored_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("novafabric.backup.create.load_signing_profile", lambda: None)
+    capsule, log = _scored_run(tmp_path)
+    home = tmp_path / "nfhome"
+    conn = get_connection(home / "registry.db")
+    init_schema(conn)
+    conn.close()
+    result = create_backup(
+        tmp_path / "set.tar.gz", home=home, audit_log_path=tmp_path / "no-audit.jsonl"
+    )
+    arc = log.relative_to(home).as_posix()
+    assert arc in {m.path for m in result.manifest.members}
+    restored = tmp_path / "restored"
+    restore_backup(result.archive_path, home=restored)
+    assert (restored / arc).read_bytes() == log.read_bytes()
+
+
+# ── The store is addressed safely ───────────────────────────────────────────
+
+_UNSAFE_RUN_IDS = ["../escape", "/abs/run", "a/b", "a\\b", "..", ".", "", "x" * 300]
+
+
+def test_the_file_store_is_a_score_store() -> None:
+    assert isinstance(score_store(), ScoreStore)
+
+
+@pytest.mark.parametrize("run_id", _UNSAFE_RUN_IDS)
+def test_a_key_takes_no_run_id_that_is_not_one_path_component(run_id: str) -> None:
+    with pytest.raises(ValueError, match="run_id"):
+        ScoreKey(run_id=run_id, seal_id="0" * 64)
+
+
+@pytest.mark.parametrize("run_id", _UNSAFE_RUN_IDS)
+def test_an_unsafe_run_id_in_a_capsule_writes_nothing(tmp_path: Path, run_id: str) -> None:
+    capsule = tmp_path / "runs" / "cap"
+    manifest = {**corpus.manifest(), "run_id": run_id}
+    corpus.seal(capsule, corpus.write(capsule, corpus.files(), manifest))
+    before = tree(tmp_path)
+    with pytest.raises(ScoreStoreError):
+        append_capsule_score(capsule, _score())
+    assert tree(tmp_path) == before
+    assert capsule_scores(capsule) == []
+
+
+@pytest.mark.parametrize("linked", ["scores", "run"])
+def test_a_linked_store_directory_is_never_followed(tmp_path: Path, linked: str) -> None:
+    capsule, log = _scored_run(tmp_path)
+    real = log.parent.parent if linked == "scores" else log.parent
+    moved = tmp_path / "elsewhere"
+    real.rename(moved)
+    real.symlink_to(moved, target_is_directory=True)
+    before = tree(moved)
+    with pytest.raises(ValueError, match="symlink"):
+        capsule_scores(capsule)
+    with pytest.raises(ScoreStoreError, match="symlink"):
+        append_capsule_score(capsule, _score())
+    execute_delete(capsule.parent, capsule.name, None)
+    assert tree(moved) == before

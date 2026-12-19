@@ -210,6 +210,11 @@ def read_scores(path: str | Path, *, capsule_member: bool = False) -> list[Score
         return []
     else:
         text = p.read_text(encoding="utf-8", errors="surrogateescape")
+    return parse_scores(text, p)
+
+
+def parse_scores(text: str, p: Path) -> list[Score]:
+    """The records of score log *text*, read from *p* (named in errors)."""
     scores: list[Score] = []
     # Only "\n" ends a record: str.splitlines would also split inside a JSON
     # string at U+2028 / U+0085, which the JSON encoder writes unescaped.

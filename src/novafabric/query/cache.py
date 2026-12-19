@@ -53,7 +53,7 @@ from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from novafabric._paths import nova_home
-from novafabric.eval.score_store import stored_score_logs
+from novafabric.eval.score_store import ScoreKey, score_store, stored_score_keys
 from novafabric.query.indexer import (
     INDEXED_FILENAMES,
     CallRow,
@@ -159,21 +159,16 @@ def capsule_signature(capsule_dir: Path) -> str:
     return "|".join(parts)
 
 
-def _stamp(path: Path) -> str:
-    try:
-        st = path.stat()
-    except OSError:
-        return "-"
-    return f"{st.st_mtime_ns}:{st.st_size}"
-
-
 def _store_stamps(capsule_dir: Path) -> list[list[str]]:
-    """``[path, stamp]`` of each score-store file of a capsule.
+    """``[run_id, seal_id, revision]`` of each score-store entry of a capsule.
 
-    The files live outside the capsule, so the directory signature cannot see them.
-    Taken before the rows are read: a later append then costs a rescan, never a stale row.
+    The store is outside the capsule, so the directory signature cannot see it. Taken
+    before the rows are read: a later append then costs a rescan, never a stale row.
     """
-    return [[str(log), _stamp(log)] for log in stored_score_logs(capsule_dir)]
+    store = score_store()
+    return [
+        [key.run_id, key.seal_id, store.revision(key)] for key in stored_score_keys(capsule_dir)
+    ]
 
 
 def _encode(calls: list[CallRow], scores: list[ScoreRow], stamps: list[list[str]]) -> str:
@@ -200,7 +195,11 @@ def _decode(payload: str) -> tuple[list[CallRow], list[ScoreRow]]:
     payload is a cache problem, never a query failure (D3).
     """
     data = json.loads(payload)
-    if any(_stamp(Path(path)) != stamp for path, stamp in data["stores"]):
+    store = score_store()
+    if any(
+        store.revision(ScoreKey(run_id, seal_id)) != revision
+        for run_id, seal_id, revision in data["stores"]
+    ):
         raise ValueError("the score store changed")
     return (
         [CallRow(**dict(zip(_CALL_FIELDS, values))) for values in data["calls"]],

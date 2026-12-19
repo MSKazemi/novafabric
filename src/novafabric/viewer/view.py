@@ -28,7 +28,7 @@ import yaml
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
 from novafabric.capture.record_roles import logical_model_calls
-from novafabric.eval.score_store import stored_score_logs
+from novafabric.eval.score_store import score_store, stored_score_keys
 from novafabric.eval.scores import SCORES_FILENAME
 from novafabric.lineage._types import node_ref_from_edge_dict
 
@@ -265,10 +265,11 @@ def build_capsule_view(capsule_dir: str | Path, *, title: str | None = None) -> 
 
     def _scores() -> list[dict[str, Any]]:
         records = _section(SCORES_FILENAME)
-        for log in stored_score_logs(capsule_dir):
+        store = score_store()
+        for key in stored_score_keys(capsule_dir):
             try:
-                records += _read_jsonl(log.parent, log.name)
-            except (CapsuleEntryError, ValueError, OSError) as exc:
+                records += [s.model_dump(mode="json", exclude_none=True) for s in store.read(key)]
+            except (ValueError, OSError) as exc:
                 warnings.append(f"stored scores unreadable — left out ({exc})")
         return records
 

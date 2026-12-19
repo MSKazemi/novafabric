@@ -71,7 +71,7 @@ from novafabric.eval.score_store import (
     ScoreStoreError,
     capsule_scores,
     names_capsule_log,
-    score_log_for_write,
+    score_target,
     scores_at,
 )
 from novafabric.eval.scores import (
@@ -427,13 +427,10 @@ def score_add(
     if capsule is None and scores_file is not None and names_capsule_log(scores_file):
         capsule = scores_file.parent
     try:
-        target = (
-            score_log_for_write(capsule)
-            if capsule is not None
-            else _resolve_scores_path(scores_file, None)
-        )
+        target = score_target(capsule) if capsule is not None else None
     except ScoreStoreError as exc:
         raise typer.BadParameter(str(exc)) from exc
+    path = None if target is not None else _resolve_scores_path(scores_file, None)
     card_id, version = _parse_ref(card)
     try:
         eval_card = get_card(card_id, version)
@@ -468,11 +465,16 @@ def score_add(
                 console.print(f"[red]Score config violation:[/red] {exc} — not appended")
                 raise typer.Exit(code=1) from exc
     try:
-        append_score(target, score)
-    except SealedCapsuleError as exc:
+        if target is not None:
+            target.append(score)
+        else:
+            assert path is not None
+            append_score(path, score)
+    except (SealedCapsuleError, ScoreStoreError) as exc:
         raise typer.BadParameter(str(exc)) from exc
+    where = path if target is None else target.location
     console.print(
-        f"[green]Recorded[/green] {score.score_id}  {name}={score.value}  → {target}"
+        f"[green]Recorded[/green] {score.score_id}  {name}={score.value}  → {where}"
     )
 
 

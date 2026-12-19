@@ -32,6 +32,7 @@ from pathlib import Path
 import pytest
 
 import novafabric.eval.score_submission as score_submission
+from novafabric.eval import score_store
 from novafabric.eval.score_submission import (
     CapsuleUnusableError,
     ScoresStreamBusyError,
@@ -121,7 +122,7 @@ def test_full_disk_on_append_is_unusable(
     def _append(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device", str(capsule / SCORES_FILENAME))
 
-    monkeypatch.setattr(score_submission, "append_score", _append)
+    monkeypatch.setattr(score_store, "append_score", _append)
     with pytest.raises(CapsuleUnusableError) as info:
         _submit(capsule, tmp_path)
     message = str(info.value)
@@ -138,7 +139,7 @@ def test_oserror_without_a_filename_names_the_fallback(
     def _append(*_args: object, **_kwargs: object) -> None:
         raise OSError("boom")
 
-    monkeypatch.setattr(score_submission, "append_score", _append)
+    monkeypatch.setattr(score_store, "append_score", _append)
     with pytest.raises(CapsuleUnusableError, match=rf"^{SCORES_FILENAME}: the append failed: "):
         _submit(capsule, tmp_path)
 

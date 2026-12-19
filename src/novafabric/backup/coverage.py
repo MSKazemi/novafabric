@@ -55,6 +55,7 @@ SQLITE_STATE_DBS: tuple[tuple[str, str, bool], ...] = (
 COPY_COMPONENTS: tuple[tuple[str, str, bool], ...] = (
     ("dashboard-audit", "dashboard-audit.jsonl", False),
     ("spool", "spool", True),
+    ("scores", "scores", True),  # scores of sealed capsules (eval.score_store)
 )
 
 RATCHET_REL = PurePosixPath("seal/ratchet")

@@ -53,7 +53,7 @@ from novafabric.eval.offline import (
 from novafabric.eval.score_store import (
     ScoreStoreError,
     append_capsule_score,
-    score_log_for_write,
+    score_target,
 )
 
 console = Console()
@@ -122,7 +122,7 @@ def offline_cmd(
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
     if emit_score:
         try:
-            score_log_for_write(capsule)  # refuse before the check runs
+            score_target(capsule)  # refuse before the check runs
         except ScoreStoreError as exc:
             raise typer.BadParameter(str(exc)) from exc
 
@@ -158,5 +158,5 @@ def offline_cmd(
         console.print(f"{escape(score.name)} = {score.value}  (source={source}, zero-token)")
 
     if emit_score:
-        recorded = escape(str(append_capsule_score(capsule, score)))
+        recorded = escape(append_capsule_score(capsule, score))
         err_console.print(f"[green]Recorded[/green] {score.score_id} → {recorded}")

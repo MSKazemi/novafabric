@@ -36,6 +36,7 @@ pytest.importorskip("starlette")
 from fastapi.testclient import TestClient  # noqa: E402
 
 import novafabric.eval.score_submission as score_submission  # noqa: E402
+from novafabric.eval import score_store
 from novafabric.eval.scores import SCORES_FILENAME  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 
@@ -132,7 +133,7 @@ def test_full_disk_on_append_is_422_and_nothing_written(
     def _append(*_args: object, **_kwargs: object) -> None:
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(score_submission, "append_score", _append)
+    monkeypatch.setattr(score_store, "append_score", _append)
     resp = _post(client)
     assert resp.status_code == 422, resp.text
     assert "No space left on device" in resp.text

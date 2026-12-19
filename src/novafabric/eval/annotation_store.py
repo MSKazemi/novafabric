@@ -73,13 +73,12 @@ from novafabric.eval.annotation_queue import (
 )
 from novafabric.eval.score_config import ScoreConfig, validate_score_against_config
 from novafabric.eval.score_config_catalog import find_config_for_score
-from novafabric.eval.score_store import ScoreStoreError, score_log_for_write
+from novafabric.eval.score_store import ScoreStoreError, score_target
 from novafabric.eval.scores import (
     SCORES_FILENAME,
     Score,
     ScoreSource,
     ScoreValueType,
-    append_score,
 )
 from novafabric.registry.signers import SignerVerificationError, load_signer_trust_list
 from novafabric.registry.store import get_connection
@@ -730,7 +729,7 @@ def submit_item(
                 "assigned and the submit is retryable"
             )
         try:
-            scores_path = score_log_for_write(capsule_dir)
+            target = score_target(capsule_dir)
         except ScoreStoreError as exc:
             raise ItemStateError(f"{exc} The item stays assigned.") from exc
 
@@ -752,7 +751,7 @@ def submit_item(
             scores.append(score)
 
         for score in scores:
-            append_score(scores_path, score)
+            target.append(score)
 
         private_key, key_fp = ensure_keypair(assignee)
         score_ids = [s.score_id for s in scores]

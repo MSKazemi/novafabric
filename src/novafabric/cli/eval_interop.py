@@ -51,7 +51,8 @@ def import_inspect_cmd(
     """Import an Inspect-AI JSON eval log's scores into a capsule (NF-024).
 
     Maps each sample scorer result to an evidence-grade Score in the capsule's
-    scores.jsonl (source stamped inspect-ai). Fields with no Score target are
+    scores.jsonl, or the score store when the capsule is sealed (source stamped
+    inspect-ai). Fields with no Score target are
     preserved in extensions/org.inspect/import.json, or named there in
     "omitted" and not copied when they can hold prompts, outputs or other free
     text. None is silently dropped. A conformance summary is printed.
@@ -84,7 +85,7 @@ def import_inspect_cmd(
     from novafabric.eval.score_store import (
         ScoreStoreError,
         append_capsule_score,
-        score_log_for_write,
+        score_target,
     )
     from novafabric.eval.scores import SCORES_FILENAME
 
@@ -106,7 +107,7 @@ def import_inspect_cmd(
     targets = [record_rel.as_posix()]
     if result.scores:
         try:
-            score_log_for_write(capsule)  # a sealed capsule's scores go to the store
+            score_target(capsule)  # a sealed capsule's scores go to the store
         except ScoreStoreError as exc:
             raise typer.BadParameter(str(exc)) from exc
         if not is_sealed(capsule):
@@ -123,7 +124,7 @@ def import_inspect_cmd(
     capsule.mkdir(parents=True, exist_ok=True)
     for parent in reversed(record_rel.parents[:-1]):
         make_capsule_dir(capsule, parent, operation="import-inspect")
-    log_path = capsule / SCORES_FILENAME
+    log_path = str(capsule / SCORES_FILENAME)
     for score in result.scores:
         log_path = append_capsule_score(capsule, score)
 

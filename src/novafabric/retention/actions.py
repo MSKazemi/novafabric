@@ -36,6 +36,7 @@ from pathlib import Path
 
 from novafabric._safe_path import safe_child
 from novafabric.audit import AuditEventType, AuditLog
+from novafabric.eval.score_store import keys_removed_with, remove_stored_scores
 from novafabric.pii.dek import (
     DEKStore,
     ErasureDeferredReceipt,
@@ -339,7 +340,9 @@ class SweepExecutor:
                 return self._record(
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
+        score_keys = keys_removed_with(path)
         shutil.rmtree(path)
+        remove_stored_scores(score_keys)
         return self._record(decision, SweepOutcome.APPLIED, seal_root_digest=seal_digest)
 
     def _apply_crypto_shred(self, decision: PlannedDecision) -> RetentionActionRecord:
