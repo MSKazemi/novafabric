@@ -334,7 +334,7 @@ def replay_cmd(
       0  replay succeeded, or a --dry-run the real run would not refuse
       1  replay failed or was aborted (incl. CapsuleSealInvalid -- mocked
          and intervention check a sealed capsule's seal before anything is
-         served or run -- CapsuleNotReplayable,
+         served or run; the other modes report it -- CapsuleNotReplayable,
          ModelSurfaceNotServable, ToolSurfaceNotServed, a
          divergence under the fail-closed default, a replayed command that
          could not be launched: error.type ReplayLaunchError)
@@ -811,7 +811,7 @@ def _print_hermetic(hermetic: dict[str, Any]) -> None:
 
 
 def _print_capsule_seal(seal: dict[str, str] | None) -> None:
-    """ADR-0332: the seal state read before a serving replay; nothing otherwise."""
+    """ADR-0332: the seal state read before the replay; nothing when there is none."""
     if seal is None:
         return
     state, reason = seal.get("state"), seal.get("reason")

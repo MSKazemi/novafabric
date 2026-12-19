@@ -777,8 +777,9 @@ class SafetyCaseCompiler:
         while the real seal — ``.seal/``, which nothing here looked at — never was.
         """
         from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-            capsule_seal_verifies,
+            capsule_seal_verdict,
         )
+        from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
 
         path = capsule_dir / ".seal" / "manifest.dsse"
         if not path.is_file():
@@ -793,7 +794,8 @@ class SafetyCaseCompiler:
             ),
             attestation_ref=None,
         )
-        if capsule_seal_verifies(capsule_dir):
+        verdict = capsule_seal_verdict(capsule_dir, profile_loader=load_signing_profile)
+        if verdict.coverage == "bound":
             return _Resolved(ev, BackingState.SUPPORTED)
         return _Resolved(
             ev,

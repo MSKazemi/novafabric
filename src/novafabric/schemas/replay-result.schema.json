@@ -794,9 +794,9 @@
     "capsule_seal": {
       "type": "object",
       "required": ["state"],
-      "description": "mocked and intervention modes (ADR-0332): the capsule's NovaSeal seal as read before anything was served; the signer is self-asserted, as in `nova verify` without a trust anchor. Additive and optional.",
+      "description": "ADR-0332: the capsule's NovaSeal seal as read before the replay; checked against the configured NovaSeal profile, as `nova verify` does; without a `ca_bundle` there the signer is self-asserted. Additive and optional.",
       "properties": {
-        "state": {"type": "string", "enum": ["verified", "unsealed", "invalid"], "description": "verified: the seal verifies; unsealed: the capsule has none; invalid: it has one that does not verify, and the replay was refused (error.type CapsuleSealInvalid)."},
+        "state": {"type": "string", "enum": ["verified", "unsealed", "invalid"], "description": "verified: the seal verifies; unsealed: the capsule has none; invalid: it has one that does not verify; mocked and intervention refuse the replay (error.type CapsuleSealInvalid), the other modes report it."},
         "reason": {"type": "string", "description": "A seal reason code: why the state is invalid, or what a verified seal does not cover (unbound_files, no_evidence_digests)."}
       }
     },

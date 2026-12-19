@@ -76,7 +76,7 @@ flowchart LR
 Before it branches, `ReplayEngine.run`:
 
 - in `mocked` and `intervention`, the modes that serve recorded responses, checks
-  the capsule's seal first — see [The seal check](#the-seal-check-mocked-and-intervention-experimental);
+  the capsule's seal first — see [The seal check](#the-seal-check-experimental);
 - loads `capsule.yaml`, `replay.yaml`, `env.lock`, `model-calls.jsonl` and
   `tool-calls.jsonl`;
 - compares the recorded environment with the current one
@@ -843,7 +843,7 @@ used to permit anything.
 | `intervention` | for `--mode intervention`: the spec, `matched_event_index`, the check outcomes, `downstream_reexecuted` (and `downstream_not_reexecuted_reason`), and `substitution_delivered_to_workload` with a `substitution_note` when it is `false` |
 | `fidelity` | `mocked` only, **experimental** (ADR-0321): outcome equivalence with the recorded run — `verdict` (`faithful`, `diverged`, `failed`, `not_compared`), the optional `recorded_call_substitution_exercised` (see [below](#fidelity-verdict-adr-0321-experimental)), `normalization` (the volatile-token rule set the normalised checks used: `volatile-ids/1`; `none` when nothing was compared), and one `{name, equal, recorded, replayed, note?, normalizer?, differences?, advisory?}` per check; see [Fidelity verdict](#fidelity-verdict-adr-0321-experimental) |
 | `replay_capsule_ref` | `mocked` only (ADR-0321): `capsule.yaml`, the replay capsule beside the result, for `nova diff` |
-| `capsule_seal` | `mocked` and `intervention`, **experimental** (ADR-0332): `{state, reason?}` — see [The seal check](#the-seal-check-mocked-and-intervention-experimental) |
+| `capsule_seal` | every mode, **experimental** (ADR-0332): `{state, reason?}` — see [The seal check](#the-seal-check-experimental) |
 
 `nova replay` prints the served counts (and how many were raised as recorded
 errors — or, under `--permissive`, `N of M recorded served … K NOT servable
@@ -869,26 +869,29 @@ differ from the recording.
 | `5` | `--hermetic` could not set up a sandbox (`error.type: HermeticUnavailable`, also under `--dry-run`; experimental, ADR-0322; see [Hermetic replay](#hermetic-replay---hermetic-experimental-adr-0322)) |
 | `N` | `mocked` / `intervention`: the replayed command's own non-zero exit code, including `86` when the dispatcher could not be installed |
 
-### The seal check (`mocked` and `intervention`, experimental)
+### The seal check (experimental)
 
 Before anything is served or run, replay checks the capsule's NovaSeal seal with
 the verification `nova verify` applies to it (signature, content binding, capsule
-id), from the capsule alone, so the signer is self-asserted as in `nova verify`
-without a trust anchor (ADR-0332). The result holds `capsule_seal: {state,
+id), against the configured NovaSeal profile as `nova verify` does (ADR-0332): a
+`ca_bundle` in `novaseal.yaml` pins the signer, without one the signer is
+self-asserted, and a config that cannot be loaded leaves the seal unverified. The result holds `capsule_seal: {state,
 reason?}` and `nova replay` prints it.
 
 | `state` | What happens |
 |---|---|
 | `verified` | the replay proceeds. A `reason` says what the seal does not cover: `unbound_files` (a file replay reads was added after sealing; `nova verify` reports such a file and does not fail on it) or `no_evidence_digests` (a seal that signs the manifest only) |
 | `unsealed` | the capsule has no `.seal`: the replay proceeds, and what it replayed is an unauthenticated record |
-| `invalid` | the capsule has a `.seal` that does not verify: **refused**, `status: aborted`, `error.type: CapsuleSealInvalid` naming the reason code, exit `1` (also under `--dry-run`); `mocked` records `fidelity.verdict: failed` |
+| `invalid` | the capsule has a `.seal` that does not verify: `mocked` and `intervention` **refuse** it, `status: aborted`, `error.type: CapsuleSealInvalid` naming the reason code, exit `1` (also under `--dry-run`); `mocked` records `fidelity.verdict: failed`. `forensic`, `semantic` and `exact` run and report the state; their exit code is unchanged |
 
 There is no flag to override a refusal; `nova verify <capsule>` shows the details.
 A sealed capsule edited on purpose — including its `replay.yaml` — has to be
 sealed again, or have `.seal/` removed, which the result then reports as
 `unsealed`. `nova evidence attest-replay` signs nothing for a refused capsule.
-The capsule checks (`forensic`, `exact`, `semantic`) serve nothing and do not
-perform this check.
+The capsule checks (`forensic`, `exact`, `semantic`) serve nothing, so they
+report the state and refuse nothing. `nova evidence attest-replay` signs nothing
+for a capsule whose seal does not verify, in any mode. The dashboard replay
+routes and `POST /v0/replays` return the same result, `capsule_seal` included.
 
 ### Fidelity verdict (ADR-0321, experimental)
 
