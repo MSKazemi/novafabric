@@ -7,27 +7,19 @@ Two transports, no real network anywhere:
   retries, header assertions).
 - :class:`SyncASGITransport` — a sync bridge over ``httpx.ASGITransport`` so
   the sync client can talk to the real in-process FastAPI server app.
+
+The client fixtures are in ``tests/_directory_fixtures.py``: pytest binds a conftest's
+fixtures to the first node it builds for the directory, not to a second one.
 """
 
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Callable, Iterator, Union
+from typing import Any, Callable, Union
 
 import httpx
-import pytest
-
-from novafabric.client import reset_deprecation_warnings
 
 ScriptItem = Union[httpx.Response, Exception, Callable[[httpx.Request], httpx.Response]]
-
-
-@pytest.fixture(autouse=True)
-def _fresh_deprecation_registry() -> Iterator[None]:
-    """The warn-once registry is process-wide; keep tests independent."""
-    reset_deprecation_warnings()
-    yield
-    reset_deprecation_warnings()
 
 
 class ScriptedTransport(httpx.BaseTransport):
@@ -81,11 +73,3 @@ class SyncASGITransport(httpx.BaseTransport):
             )
 
         return asyncio.run(_run())
-
-
-@pytest.fixture
-def no_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """Replace the retry sleep with a recorder; returns the recorded delays."""
-    delays: list[float] = []
-    monkeypatch.setattr("novafabric.client._client._sleep", delays.append)
-    return delays
