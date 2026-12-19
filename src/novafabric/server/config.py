@@ -246,6 +246,8 @@ class IngestConfig(BaseModel):
 
     #: Cap on the request body of POST /v0/capsules. 0 = unlimited.
     max_upload_bytes: int = Field(default=268_435_456, ge=0)  # 256 MiB
+    #: Upload bytes of all requests in hand together (503 past it). 0 = unlimited.
+    max_inflight_upload_bytes: int = Field(default=1_073_741_824, ge=0)  # 1 GiB
     #: Read/decompress chunk size; peak per-request memory is O(this).
     spool_chunk_bytes: int = Field(default=1_048_576, ge=65_536)  # 1 MiB
     #: Max members in the archive (central directory AND streamed count).
@@ -483,6 +485,9 @@ class ServerConfig(BaseModel):
     # Largest request body read, in bytes (413 past it). Capsule upload keeps its
     # own bound, ``ingest.max_upload_bytes``.
     max_body_bytes: int = Field(default=16_777_216, ge=1)  # 16 MiB
+    # Request-body bytes held at once on every route but the capsule upload
+    # (503 past it). 0 = unlimited. Uploads: ``ingest.max_inflight_upload_bytes``.
+    max_inflight_body_bytes: int = Field(default=67_108_864, ge=0)  # 64 MiB
     # Bulk capsule operations (ADR-0206, experimental) — batch-size bound.
     bulk: BulkConfig = Field(default_factory=BulkConfig)
     # Usage metering (ADR-0208, experimental) — inert unless
@@ -572,6 +577,10 @@ class ServerConfig(BaseModel):
             self.observability.self_tracing_endpoint = val
         if val := os.environ.get("NOVAFABRIC_SERVER_MAX_BODY_BYTES"):
             self.max_body_bytes = int(val)
+        if val := os.environ.get("NOVAFABRIC_SERVER_MAX_INFLIGHT_BODY_BYTES"):
+            self.max_inflight_body_bytes = int(val)
+        if val := os.environ.get("NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES"):
+            self.ingest.max_inflight_upload_bytes = int(val)
         # ADR-0179 rate-limit overrides (NOVAFABRIC_SERVER_RATE_LIMITS_*)
         if val := os.environ.get("NOVAFABRIC_SERVER_RATE_LIMITS_ENABLED"):
             self.rate_limits.enabled = val.lower() in ("1", "true", "yes", "on")

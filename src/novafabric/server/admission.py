@@ -2,6 +2,11 @@
 
 ``server.max_body_bytes`` bounds every request body. ``POST /v0/capsules``
 keeps its own bound, ``server.ingest.max_upload_bytes`` (``0`` disables it).
+
+The bodies in hand together are bounded too (:mod:`novafabric.server.body_budget`):
+uploads by ``server.ingest.max_inflight_upload_bytes``, other bodies by
+``server.max_inflight_body_bytes``. Routes that need no credential are counted
+apart, under the same setting, so their callers cannot use up the others' room.
 """
 
 from __future__ import annotations
@@ -13,10 +18,11 @@ from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Scope
 
-from novafabric.serve.admission import install_admission
+from novafabric.serve.admission import dependency_calls, install_admission
 from novafabric.serve.body_limits import BodyLimitMiddleware, BodyTooLargeError
 from novafabric.server import ingest
 from novafabric.server.auth import verify_token
+from novafabric.server.body_budget import BodyBudget, BodyBudgetMiddleware, BodyBusyError
 from novafabric.server.config import ServerConfig
 from novafabric.server.errors import error_response
 from novafabric.server.routes.capsules import upload_capsule
@@ -32,6 +38,13 @@ _UPLOAD_FRAMING_BYTES: Final[int] = 1024 * 1024
 _BODY_SETTING: Final[str] = "server.max_body_bytes (env NOVAFABRIC_SERVER_MAX_BODY_BYTES)"
 _UPLOAD_SETTING: Final[str] = (
     "server.ingest.max_upload_bytes (env NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES)"
+)
+_BODY_BUDGET_SETTING: Final[str] = (
+    "server.max_inflight_body_bytes (env NOVAFABRIC_SERVER_MAX_INFLIGHT_BODY_BYTES)"
+)
+_UPLOAD_BUDGET_SETTING: Final[str] = (
+    "server.ingest.max_inflight_upload_bytes "
+    "(env NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES)"
 )
 
 
@@ -56,24 +69,54 @@ async def _too_large_handler(request: Request, exc: BodyTooLargeError) -> JSONRe
     return _too_large_response(exc.limit, exc.setting)
 
 
+def _busy_response(refusal: BodyBusyError) -> JSONResponse:
+    response = error_response(
+        503,
+        "server_busy",
+        "the server holds as many request body bytes as it allows; retry later; "
+        f"the limit is {refusal.setting}",
+        {"limit_bytes": refusal.limit},
+    )
+    response.headers.update(refusal.headers or {})
+    return response
+
+
+async def _busy_handler(request: Request, exc: BodyBusyError) -> JSONResponse:
+    return _busy_response(exc)
+
+
+def _needs_credential(route: Any) -> bool:
+    dependant = getattr(route, "dependant", None)
+    return dependant is not None and any(
+        call in (verify_token, require_scim_token) for call in dependency_calls(dependant)
+    )
+
+
 def install_server_admission(app: FastAPI, config: ServerConfig) -> None:
     """Check the credential first, and bound the body of every request."""
+    bodies = BodyBudget(config.max_inflight_body_bytes, _BODY_BUDGET_SETTING)
+    anonymous = BodyBudget(config.max_inflight_body_bytes, _BODY_BUDGET_SETTING)
+    uploads = BodyBudget(config.ingest.max_inflight_upload_bytes, _UPLOAD_BUDGET_SETTING)
 
     def bound(inner: ASGIApp, scope: Scope, route: Any) -> ASGIApp:
         limit = reported = config.max_body_bytes
         setting = _BODY_SETTING
-        if getattr(route, "endpoint", None) is upload_capsule:
+        upload = getattr(route, "endpoint", None) is upload_capsule
+        budget = uploads if upload else bodies if _needs_credential(route) else anonymous
+        # Inside the per-request cap: a body over it is 413, busy or not.
+        counted = BodyBudgetMiddleware(inner, budget=budget, refusal=_busy_response)
+        if upload:
             # The declared length is refused with the route's own answer.
             ingest.check_content_length(
                 Headers(scope=scope).get("content-length"), config.ingest
             )
             if not config.ingest.max_upload_bytes:
-                return inner
+                return counted
             reported = config.ingest.max_upload_bytes
             setting = _UPLOAD_SETTING
             limit = reported + _UPLOAD_FRAMING_BYTES
         return BodyLimitMiddleware(
-            inner,
+            counted,
             limit=limit,
             reported_limit=reported,
             setting=setting,
@@ -81,6 +124,7 @@ def install_server_admission(app: FastAPI, config: ServerConfig) -> None:
         )
 
     app.add_exception_handler(BodyTooLargeError, _too_large_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(BodyBusyError, _busy_handler)  # type: ignore[arg-type]
     install_admission(
         app,
         authenticators={verify_token: _bearer, require_scim_token: _scim},

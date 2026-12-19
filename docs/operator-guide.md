@@ -1221,6 +1221,8 @@ a field of the wrong type, a token count out of range) refuses the whole batch w
 | `NOVAFABRIC_SERVER_BULK_MAX_ITEMS` | `100` | Cap on items per bulk request |
 | `NOVAFABRIC_SERVER_PAGINATION_LEGACY_OFFSET_CURSORS` | `true` | Keep accepting legacy offset cursors alongside the current form |
 | `NOVAFABRIC_SERVER_MAX_BODY_BYTES` | `16777216` (16 MiB) | `nova server` request-body cap (`server.max_body_bytes`): a larger body is a 413. `POST /v0/capsules` keeps `NOVAFABRIC_SERVER_INGEST_MAX_UPLOAD_BYTES` |
+| `NOVAFABRIC_SERVER_MAX_INFLIGHT_BODY_BYTES` | `67108864` (64 MiB) | Request-body bytes `nova server` holds at once, capsule uploads aside (`server.max_inflight_body_bytes`); a request beyond it is a 503 with `Retry-After`. `0` switches it off. [Bodies in hand](#request-bodies-in-hand-nova-server) |
+| `NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES` | `1073741824` (1 GiB) | The same for `POST /v0/capsules` (`server.ingest.max_inflight_upload_bytes`) |
 | `NOVAFABRIC_ALLOW_SEALED_DELETE` | off | Experimental (ADR-0206 P2): exactly `1` lets `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s `DELETE /api/runs/{id}` remove a NovaSeal-sealed capsule (any `.seal` entry, a file or broken symlink included) instead of refusing with 409 `sealed_capsule`; never overrides a legal hold or WORM lock. Refusals and removals are audited (`run.index_delete_refused`, `run.index_delete`) |
 | `NOVAFABRIC_SERVE_ALLOWED_HOSTS` | unset (loopback names only) | Comma-separated host names or IP addresses `nova serve` also answers under, for a reverse proxy that keeps the public `Host` (also `--allowed-host`). Exact match, no wildcards. [Allowed hosts](cli-reference.md#allowed-hosts) (**experimental**) |
 | `NOVA_SERVE_MAX_FILE_BYTES` | `5000000` | `nova serve` per-file read cap |
@@ -1266,9 +1268,79 @@ The environment variable wins over the file.
   `ingest.max_upload_bytes`.
 - **Behind a reverse proxy,** its own limit (for example nginx `client_max_body_size`) has to allow at
   least the larger of the two.
-- **Concurrency.** Both limits apply to one request. NovaFabric sets no limit on how many requests run
-  at once, so memory and temporary disk use scale with the number of concurrent requests; limit
-  concurrency at the reverse proxy or load balancer if needed.
+- **Concurrency.** Both limits apply to one request. The bytes of all requests together are bounded
+  by the two settings in the next section.
+
+### Request bodies in hand (`nova server`)
+
+*Status: experimental.*
+
+| What is counted | `server.yaml` key | Environment variable | Default |
+|---|---|---|---|
+| bodies on every route but the capsule upload | `max_inflight_body_bytes` (top level) | `NOVAFABRIC_SERVER_MAX_INFLIGHT_BODY_BYTES` | `67108864` (64 MiB, four bodies of the largest size) |
+| capsule uploads (`POST /v0/capsules`) | `ingest.max_inflight_upload_bytes` | `NOVAFABRIC_SERVER_INGEST_MAX_INFLIGHT_UPLOAD_BYTES` | `1073741824` (1 GiB, four uploads of the largest size) |
+
+- A request that would take the total past its setting is answered **503** `server_busy` with
+  `Retry-After: 5` and `details.limit_bytes`. There is no queue. The Python client does not retry a
+  `POST` by itself, so an uploader has to.
+- Bytes are counted as they arrive and given back when the request ends. A declared `Content-Length`
+  reserves nothing; one that already does not fit is answered without reading the body.
+- A request is never refused for its own size: with nothing else in hand it is served. So each total
+  stays within the larger of the setting and the per-request limit, also when the setting is the
+  smaller one. `0` switches a setting off.
+- Routes that need no credential are counted apart from the others, under the same setting
+  `max_inflight_body_bytes`. For the worst case, count that setting twice.
+- The totals are per server process: with `--workers N`, multiply by `N`.
+
+**Measured** (2026-12-19; one `nova server` process, SQLite, CPython 3.12 on an AMD Ryzen 5 PRO 4650U
+laptop, one run per row; bodies of the largest size, held by the server at the same time). Peak
+resident memory of the server process, which is about 103 MB when idle. These are measurements, not
+guarantees.
+
+| Bodies | Sent at once | Without the totals | With the defaults (served / 503) |
+|---|---|---|---|
+| 16 MiB JSON, plain text | 4 | 313 MB | 312 MB (4 / 0) |
+| 16 MiB JSON, plain text | 8 | 520 MB | 330 MB (4 / 4) |
+| 16 MiB JSON, plain text | 16 | 935 MB | 375 MB (4 / 12) |
+| 16 MiB JSON, worst content measured | 1 | 538 MB | 538 MB (1 / 0) |
+| 16 MiB JSON, worst content measured | 8 | 3,496 MB | 1,850 MB (4 / 4) |
+| 256 MiB upload, one file | 6 | not measured | 123 MB (4 / 2) |
+| 256 MiB upload, worst content measured | 6 | 1,679 MB | 1,178 MB (4 / 2) |
+
+Memory follows the content of a body, not only its size: parsed JSON can take many times the bytes
+received. An upload's file is spooled to disk, so size the temporary space under the capsule
+directory for `max_inflight_upload_bytes` plus what the archives unpack to
+([ingest limits](ops/server-deployment.md#ingest-limits-experimental)); anything else in the form is
+held in memory. Lower the settings on a small host.
+
+#### Connections and clients
+
+**A reverse proxy stays the recommended outer limit.** The two settings bound body bytes only.
+`nova server` does not limit connections, or requests per client, and sets no time limit on receiving
+a body or sending a response. Request rates can be limited with the
+[rate limiter](ops/quotas-and-rate-limits.md) (opt-in).
+
+For any server reached beyond loopback, set those limits at the proxy. An nginx starting point, to
+adjust to the fleet (not tested by this project):
+
+```nginx
+# http { } context
+limit_conn_zone $binary_remote_addr zone=nova_per_client:10m;
+
+# server { } context
+limit_conn           nova_per_client 20;   # connections at once per client address
+limit_conn_status    503;
+client_max_body_size 257m;                 # at least the larger of the two per-request limits
+client_header_timeout 30s;
+client_body_timeout   60s;                 # longest wait between two reads of a body
+send_timeout          60s;                 # longest wait between two writes of a response
+```
+
+Keep nginx's default `proxy_request_buffering on`, so that a body reaches `nova server` only once it
+has arrived in full. Clients behind one NAT address share a `limit_conn` count. With several proxies
+or a load balancer in front, limit by the real client address, not the last hop.
+
+Not bounded by these settings: responses that are built and not yet sent.
 
 ### Object store and paths
 
