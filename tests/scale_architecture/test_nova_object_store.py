@@ -20,7 +20,7 @@ def _mock_client_with_object_lock_enabled() -> MagicMock:
     client = MagicMock()
     # M8: COMPLIANCE is read from the default retention rule; "Enabled" alone
     # (no rule) is "none", which this fixture used to be reported as COMPLIANCE.
-    client.get_bucket_object_lock_configuration.return_value = {
+    client.get_object_lock_configuration.return_value = {
         "ObjectLockConfiguration": {
             "ObjectLockEnabled": "Enabled",
             "Rule": {"DefaultRetention": {"Mode": "COMPLIANCE", "Days": 30}},
@@ -31,7 +31,7 @@ def _mock_client_with_object_lock_enabled() -> MagicMock:
 
 def _mock_client_with_no_object_lock() -> MagicMock:
     client = MagicMock()
-    client.get_bucket_object_lock_configuration.return_value = {
+    client.get_object_lock_configuration.return_value = {
         "ObjectLockConfiguration": {"ObjectLockEnabled": "Disabled"}
     }
     return client
@@ -66,7 +66,7 @@ class TestValidate:
         class ObjectLockConfigurationNotFoundError(Exception):
             pass
 
-        client.get_bucket_object_lock_configuration.side_effect = (
+        client.get_object_lock_configuration.side_effect = (
             ObjectLockConfigurationNotFoundError("no config")
         )
         store = NovaObjectStore(bucket="locked-bucket")
@@ -177,7 +177,7 @@ class TestGetClient:
     def test_validate_non_object_lock_error_is_reraised(self) -> None:
         """Non-ObjectLock errors should propagate unchanged."""
         client = MagicMock()
-        client.get_bucket_object_lock_configuration.side_effect = RuntimeError(
+        client.get_object_lock_configuration.side_effect = RuntimeError(
             "network error"
         )
 
