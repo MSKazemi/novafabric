@@ -11674,9 +11674,10 @@ a link or not a directory) is reported as a `seal_invalid` finding naming the ca
 summary (above the `Seals` count), in `--json` as `findings[]` (additive and
 optional; `[]` when there is none), and in `nova audit report` (text and JSON-LD).
 `nova audit map` and `nova audit coverage` also exit 1 on such a finding, even when every
-control is covered or the threshold is met. The coverage scores are unchanged: the finding is
-reported beside them and fails the gate, but is not subtracted from them, so the edited
-capsule's other evidence still counts toward coverage. `evidence_seal_verified` keeps its meaning
+control is covered or the threshold is met. The finding is
+reported beside the scores and fails the gate; it is not subtracted from them, so the edited
+capsule's other evidence still counts toward coverage. A file the seal does not cover (added or
+edited after sealing) is not counted as evidence (works today). `evidence_seal_verified` keeps its meaning
 (at least one capsule's seal verified). A valid seal means the bytes it names are unchanged
 since sealing; it does not say who signed them.
 
@@ -11706,7 +11707,9 @@ error line and does not count it in the `Seals` line, `--json` lists it in `find
 edited: `nova verify <capsule>` shows what the seal covers. A capsule with no `.seal` and one
 whose seal names every evidence stream are not findings; with no finding of either kind,
 `findings` is `[]` as before. Making `seal_unbound` blocking would fail every capsule sealed
-before ADR-0251, which is a separate owner decision.
+before ADR-0251, which is a separate owner decision. An added file, a stream or
+`redaction_manifest.json`, is not counted toward coverage. A seal made before ADR-0251 names no
+file, so what was added to such a capsule cannot be told apart and still counts.
 
 `GET /api/compliance/audit/coverage` returns the same decision additively: `findings` (the
 list above, `seal_invalid` and `seal_unbound`) and `gate_passed` (score at or above the

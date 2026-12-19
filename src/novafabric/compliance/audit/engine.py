@@ -224,6 +224,17 @@ _EVIDENCE_CHECKERS: dict[str, _EvidenceChecker] = {
 KNOWN_EVIDENCE_TYPES: frozenset[str] = frozenset(_EVIDENCE_CHECKERS)
 
 
+#: The capsule file each checker reads (``seal_signature`` reads the seal itself).
+_EVIDENCE_SOURCES: dict[str, str] = {
+    "model_calls": "model-calls.jsonl",
+    "tool_permissions": "tool-permission-events.jsonl",
+    "policy_events": "tool-permission-events.jsonl",
+    "pii_scan": "redaction_manifest.json",
+    "lineage": "lineage.jsonl",
+    "tool_calls": "tool-calls.jsonl",
+}
+
+
 def _has_evidence(capsule_dir: Path, evidence_type: str) -> bool:
     """Return True if *capsule_dir* contains evidence of *evidence_type*."""
     checker = _EVIDENCE_CHECKERS.get(evidence_type)
@@ -269,6 +280,8 @@ class AuditEngine:
         self._profile = profile
         self._capsules_dir = capsules_dir if capsules_dir is not None else data_dir / "capsules"
         self._capsule_paths = list(capsule_paths) if capsule_paths is not None else None
+        #: Files each scanned capsule's seal does not cover; filled by :meth:`scan`.
+        self._uncovered: dict[Path, frozenset[str]] = {}
 
     @property
     def capsules_dir(self) -> Path:
@@ -281,7 +294,13 @@ class AuditEngine:
 
     def scan(self) -> AuditReport:
         """Scan capsules and produce a full :class:`AuditReport`."""
+        from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+            uncovered_files,
+        )
+
         capsule_dirs = self._find_capsules()
+        # Added or edited after sealing: nothing shows the run produced it.
+        self._uncovered = {cd: frozenset(uncovered_files(cd)) for cd in capsule_dirs}
         coverages: list[ControlCoverage] = []
 
         for control in self._profile.controls:
@@ -359,6 +378,9 @@ class AuditEngine:
 
     def _check_evidence(self, capsule_dir: Path, req: EvidenceRequirement) -> bool:
         """Check whether *capsule_dir* satisfies *req*."""
+        uncovered = self._uncovered.get(capsule_dir, frozenset())
+        if _EVIDENCE_SOURCES.get(req.evidence_type) in uncovered:
+            return False
         return _has_evidence(capsule_dir, req.evidence_type)
 
     def _score_control(
@@ -389,7 +411,14 @@ class AuditEngine:
         # capsule, is reported as not captured — never scored as a failure.
         uncaptured = [
             r for r in control.evidence_requirements
-            if evidence_is_uncaptured(r.evidence_type, capsule_dirs)
+            if evidence_is_uncaptured(
+                r.evidence_type,
+                [
+                    cd
+                    for cd in capsule_dirs
+                    if _EVIDENCE_SOURCES.get(r.evidence_type) not in self._uncovered.get(cd, ())
+                ],
+            )
         ]
         not_captured_descs = [not_captured_note(r.description) for r in uncaptured]
         uncaptured_required = any(r.required for r in uncaptured)
