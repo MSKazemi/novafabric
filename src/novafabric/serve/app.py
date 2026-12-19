@@ -6574,6 +6574,14 @@ def create_app(
                     )
                     out = iso_exp.export(output_path=Path(tmp) / "iso42001.zip")
                     size = out.stat().st_size
+                note = (
+                    "ISO 42001 evidence package generated. "
+                    "Use `nova export-examiner iso42001` to write to disk."
+                )
+                omissions: dict[str, Any] = {}
+                if iso_exp.omitted:
+                    omissions["omitted_capsules"] = iso_exp.omitted
+                    note += f" {iso_exp.omission_summary()}."
                 return {
                     "ok": True,
                     "format": "iso42001",
@@ -6581,8 +6589,8 @@ def create_app(
                     "period": f"{period_start.date()}/{period_end.date()}",
                     "output_path": "iso42001.zip",
                     "size_bytes": size,
-                    "note": "ISO 42001 evidence package generated. "
-                            "Use `nova export-examiner iso42001` to write to disk.",
+                    "note": note,
+                    **omissions,
                 }
 
         except HTTPException:

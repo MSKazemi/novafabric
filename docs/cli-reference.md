@@ -12147,6 +12147,12 @@ inside the period: a capsule created at any time on the `END` date is included.
 Each clause is keyed by its ISO/IEC 42001 clause number; its `title` is a short NovaFabric summary of the
 clause's topic, not the standard's heading. Keep the official wording in your licensed copy.
 
+**Omitted capsules.** A capsule that cannot be placed in the period (no `created_at`, one that is not an
+ISO 8601 time, a `capsule.yaml` that is not a mapping, or no `capsule.yaml`) is not listed as evidence.
+`iso42001-evidence.json` then carries `omitted_capsules`, a `{capsule_id, reason}` entry for every one
+(absent when there is none), and one warning on stderr gives the count and the first ids.
+`POST /api/compliance/examiner/iso42001` returns the same list and says so in `note`.
+
 **Seal check.** The package lists every capsule inside the audit period as evidence. If any of them has
 a `.seal` that fails verification (edited after sealing, or damaged, substituted or not a directory), the
 command exits `2`, writes nothing (not even the output directory) and names `nova verify <capsule>`; a

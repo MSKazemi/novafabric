@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import shutil
 import stat
 import zipfile
@@ -44,6 +46,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
     refuse_capsule_links,
 )
+from novafabric._capsule_manifest import MANIFEST_NAMES, SEALED_ENVELOPE
 from novafabric._hashutil import sha256_file_hex, sha256_hex
 
 from ._seal_guard import (
@@ -54,6 +57,8 @@ from ._seal_guard import (
 )
 
 _OPERATION = "an examiner BagIt export"
+
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Internal helpers
@@ -633,6 +638,11 @@ class ISO42001Exporter:
     - ``capsule-index.json``       — index of capsules in the audit period
     - ``README.txt``               — human-readable instructions
 
+    A capsule that cannot be placed in the period (no usable ``created_at`` or
+    manifest) is not in the index. Every such capsule is named in the optional
+    ``omitted_capsules`` list of ``iso42001-evidence.json`` and, after
+    :meth:`export`, in :attr:`omitted`.
+
     Usage::
 
         exporter = ISO42001Exporter(
@@ -652,6 +662,20 @@ class ISO42001Exporter:
         self.data_dir = data_dir
         self.period_start = period_start
         self.period_end = period_end
+        #: Set by :meth:`export`: ``{"capsule_id", "reason"}`` per capsule left out
+        #: because it cannot be placed in the period. No reason names a path.
+        self.omitted: list[dict[str, str]] = []
+
+    def omission_summary(self) -> str:
+        """One sentence on what :meth:`export` left out; empty when nothing was."""
+        if not self.omitted:
+            return ""
+        from novafabric.query.indexer import first_ids  # noqa: PLC0415
+
+        return (
+            f"{len(self.omitted)} capsule(s) are not in this export because they cannot "
+            f"be placed in the audit period: {first_ids([o['capsule_id'] for o in self.omitted])}"
+        )
 
     def export(
         self,
@@ -679,7 +703,8 @@ class ISO42001Exporter:
         from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
         check_export_target(output_path)
-        all_seals_valid_or_refuse(child for child, _data, _when in self._period_capsules())
+        in_period, self.omitted = self._scan_period()
+        all_seals_valid_or_refuse(child for child, _data, _when in in_period)
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         selected = controls if controls is not None else _DEFAULT_CONTROLS
@@ -718,6 +743,8 @@ class ISO42001Exporter:
             "controls": evidence_map,
             "capsule_count": len(capsule_index),
         }
+        if self.omitted:
+            package["omitted_capsules"] = self.omitted  # the whole list: it is evidence
 
         readme = (
             "ISO/IEC 42001:2023 AI Management System Evidence Package\n"
@@ -735,6 +762,12 @@ class ISO42001Exporter:
             "\"documented\" means a narrative exists. evidence_refs lists every capsule in\n"
             "the period. This package is not signed and does not certify conformity.\n"
         )
+        if self.omitted:
+            readme += (
+                f"\n{len(self.omitted)} capsule(s) could not be placed in the audit period "
+                "and are not listed\nas evidence; omitted_capsules in "
+                "iso42001-evidence.json names each one and why.\n"
+            )
 
         with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("iso42001-evidence.json", json.dumps(package, indent=2))
@@ -748,6 +781,11 @@ class ISO42001Exporter:
             zf.writestr("capsule-index.json", json.dumps(capsule_index, indent=2))
             zf.writestr("README.txt", readme)
 
+        if self.omitted:
+            logger.warning(
+                "%s (omitted_capsules in iso42001-evidence.json names every one)",
+                self.omission_summary(),
+            )
         return output_path
 
     # ------------------------------------------------------------------
@@ -755,14 +793,26 @@ class ISO42001Exporter:
     # ------------------------------------------------------------------
 
     def _period_capsules(self) -> list[tuple[Path, dict[str, Any], datetime]]:
-        """Capsules whose ``created_at`` falls inside the audit period, in name order.
+        """Capsules whose ``created_at`` falls inside the audit period, in name order."""
+        return self._scan_period()[0]
+
+    def _scan_period(
+        self,
+    ) -> tuple[list[tuple[Path, dict[str, Any], datetime]], list[dict[str, str]]]:
+        """The capsules inside the audit period, and those that cannot be placed.
 
         A ``period_end`` at exactly midnight is a date-only bound: that whole day is
         inside the period.
         """
         found: list[tuple[Path, dict[str, Any], datetime]] = []
+        omitted: list[dict[str, str]] = []
+
+        def omit(capsule_dir: Path, reason: str) -> None:
+            logger.debug("capsule %s not placed in the period: %s", capsule_dir.name, reason)
+            omitted.append({"capsule_id": capsule_dir.name, "reason": reason})
+
         if not self.data_dir.exists():
-            return found
+            return found, omitted
         for child in sorted(self.data_dir.iterdir()):
             if child.is_symlink() or not child.is_dir():
                 continue  # a scan never lists a linked entry
@@ -772,24 +822,30 @@ class ISO42001Exporter:
                 child / "capsule.yaml", operation="compliance export"
             )
             if capsule_text is None:
+                # Another manifest or a seal says this is a capsule all the same.
+                if any(os.path.lexists(child / n) for n in (*MANIFEST_NAMES, SEALED_ENVELOPE)):
+                    omit(child, "no capsule.yaml")
                 continue
             data = _bounded_yaml.safe_load(capsule_text)
             if not isinstance(data, dict):
+                omit(child, "capsule.yaml is not a YAML mapping")
                 continue
             created_at_raw = data.get("created_at", "")
             if not created_at_raw:
+                omit(child, "no created_at")
                 continue
             try:
                 created_at = _aware(datetime.fromisoformat(
                     str(created_at_raw).replace("Z", "+00:00")
                 ))
             except ValueError:
+                omit(child, "created_at is not an ISO 8601 time")
                 continue
             end = self.period_end
             on_end_date = end.time() == time.min and created_at - end < timedelta(days=1)
             if self.period_start <= created_at and (created_at <= end or on_end_date):
                 found.append((child, data, created_at))
-        return found
+        return found, omitted
 
     def _gather_evidence_refs(self, clause: str) -> list[str]:
         """Return a list of evidence references for *clause*."""
