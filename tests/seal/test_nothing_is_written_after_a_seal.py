@@ -26,6 +26,7 @@ from novafabric.capture.orchestrator import CaptureOrchestrator
 from novafabric.eval.experiment import ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import load_dataset
 from novafabric.eval.experiment_runner import run_experiment
+from novafabric.eval.score_store import capsule_scores
 from novafabric.eval.tool_report import parse_garak, write_test_run_capsule
 from novafabric.otel.genai_ingest import ingest_otlp_json, write_ingest_capsule
 from novafabric.replay._engine import ReplayEngine
@@ -160,4 +161,5 @@ def test_an_experiment_only_adds_its_scores(
     now = _files(capsule)
     assert {name: now.get(name) for name in sealed_files} == sealed_files
     assert "extensions/dev.novafabric.dataset-provenance/items.json" in sealed_files
-    assert sorted(set(now) - set(sealed_files)) == ["scores.jsonl"]
+    assert sorted(set(now) - set(sealed_files)) == []  # the scores go to the score store
+    assert capsule_scores(capsule)
