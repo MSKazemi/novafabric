@@ -432,6 +432,9 @@ def _unpack_and_publish(
             )
             try:
                 manifest = _bounded_yaml.safe_load(manifest_bytes)
+            except _bounded_yaml.YamlLimitError as exc:
+                # The loader's own fixed text about a limit; nothing of the document.
+                raise BadRequestError(f"capsule.yaml: {exc}") from exc
             except (yaml.YAMLError, ValueError, RecursionError) as exc:
                 raise BadRequestError(
                     client_error_text(

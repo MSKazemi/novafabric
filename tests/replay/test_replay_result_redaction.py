@@ -264,3 +264,16 @@ def test_the_dashboard_scan_reads_the_replay_result_too(tmp_path: Path) -> None:
     assert "github-token" in response.text and _TOKEN not in response.text
     assert response.json()["findings_count"]["total"] == 1
     assert response.json()["triggered"] is True
+
+
+def test_a_replay_result_refused_by_the_yaml_limits_is_not_counted_as_fully_scanned(
+    tmp_path: Path,
+) -> None:
+    from novafabric.capture.seal_scan import scan_replay_result
+
+    (tmp_path / "replay_result.yaml").write_text("a: " + "[" * 500 + "]" * 500 + "\n")
+
+    findings, incomplete = scan_replay_result(tmp_path)
+
+    assert findings == []
+    assert incomplete is True

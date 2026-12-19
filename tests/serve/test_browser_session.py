@@ -435,3 +435,13 @@ def test_the_cookie_mints_a_stream_ticket_but_does_not_open_a_stream(built: Buil
     assert res.status_code == 200, res.text
     # EventSource sends the cookie and cannot send the header: a ticket is still needed.
     assert client.get("/api/runs/stream").status_code == 401
+
+
+def test_the_public_sign_in_body_is_bounded(built: Built) -> None:
+    """``POST /api/session`` is read before anyone is signed in, so it is held small."""
+    res = built.client().post(
+        "/api/session", content=b'{"ticket": "' + b"x" * 8192 + b'"}',
+        headers={**OPENING, "content-type": "application/json"},
+    )
+
+    assert res.status_code == 413
