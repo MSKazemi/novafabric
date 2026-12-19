@@ -1,0 +1,396 @@
+"""A native transport (grpcio, uvloop) loaded in an observed process is reported as a gap.
+
+The replay's network observer wraps ``socket.socket.connect`` / ``connect_ex``. grpcio and
+uvloop open their TCP connections in native code, so a model client built on either reaches a
+live service while ``network_connections_live`` reads 0 and ``network_observation_coverage``
+reads ``complete`` (measured with a loopback server as the oracle). The report now names such a
+transport (``network_observation_gaps``) and its coverage is ``partial``: the connection count
+is a lower bound, and "zero live calls" is not evidence that none were made.
+
+This reports the gap. It does not change the fidelity verdict, which stays what it was
+(the strict-mode verdict rule is planned, not implemented), and it does not turn a socket
+exchange into a model call (``model_calls_live`` is untouched).
+
+Real ``nova capture`` + ``nova replay`` runs; the oracle is a listener on 127.0.0.1 in the
+test process that counts accepted connections, independent of the replay's own counters.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import json
+import socket
+import sys
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from novafabric.cli.main import app
+from novafabric.replay import _child_observer
+from novafabric.replay._child_observer import (
+    NATIVE_TRANSPORT_EVENT,
+    NATIVE_TRANSPORTS,
+    EventLog,
+    NativeTransportObserver,
+)
+from novafabric.replay._contract import summarize
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX process tree")
+
+REPO = Path(__file__).resolve().parents[2]
+_SCHEMAS = [
+    json.loads((REPO / d / "replay-result.schema.json").read_text())
+    for d in ("schemas", "src/novafabric/schemas")
+]
+runner = CliRunner()
+
+AGENT = r'''
+import json, os, socket
+PORT = int(os.environ["LISTENER_PORT"])
+STEP = os.environ["STEP"]
+out = {"step": STEP}
+if STEP == "socket":
+    socket.create_connection(("127.0.0.1", PORT), timeout=5).close()
+elif STEP == "asyncio":
+    import asyncio
+
+    async def main():
+        _, writer = await asyncio.open_connection("127.0.0.1", PORT)
+        writer.close()
+    asyncio.run(main())
+elif STEP == "grpc":
+    import grpc
+    channel = grpc.insecure_channel(f"127.0.0.1:{PORT}")
+    try:
+        grpc.channel_ready_future(channel).result(timeout=3)
+    except grpc.FutureTimeoutError:
+        pass  # the listener does not speak HTTP/2: the connection attempt is the point
+    channel.close()
+elif STEP == "uvloop":
+    import asyncio, uvloop
+    loop = uvloop.new_event_loop()
+
+    async def main():
+        _, writer = await asyncio.open_connection("127.0.0.1", PORT)
+        writer.close()
+    loop.run_until_complete(main())
+    loop.close()
+elif STEP == "grpc-and-socket":
+    import grpc
+    socket.create_connection(("127.0.0.1", PORT), timeout=5).close()
+elif STEP == "nothing":
+    pass
+with open(os.environ["AGENT_OUT"], "w") as f:
+    json.dump(out, f)
+'''
+
+
+class Listener:
+    """Counts connections accepted on 127.0.0.1 -- the oracle."""
+
+    def __init__(self) -> None:
+        self._sock = socket.socket()
+        self._sock.bind(("127.0.0.1", 0))
+        self._sock.listen(64)
+        self.port = self._sock.getsockname()[1]
+        self._lock = threading.Lock()
+        self._accepted = 0
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return
+            with self._lock:
+                self._accepted += 1
+            conn.close()
+
+    def take(self) -> int:
+        with self._lock:
+            n, self._accepted = self._accepted, 0
+        return n
+
+    def close(self) -> None:
+        self._sock.close()
+
+
+class Workload:
+    def __init__(
+        self, root: Path, monkeypatch: pytest.MonkeyPatch, listener: Listener
+    ) -> None:
+        self.root = root
+        (root / "agent.py").write_text(AGENT)
+        self.runs = root / "runs"
+        self.replays = root / "replays"
+        self.listener = listener
+        self._mp = monkeypatch
+        monkeypatch.setenv("AGENT_OUT", str(root / "out.json"))
+        monkeypatch.setenv("LISTENER_PORT", str(listener.port))
+        monkeypatch.setenv("COLUMNS", "400")
+        for var in ("FORCE_COLOR", "COLORTERM"):
+            monkeypatch.delenv(var, raising=False)
+
+    def run(self, step: str) -> tuple[Any, dict[str, Any]]:
+        self._mp.setenv("STEP", step)
+        captured = runner.invoke(
+            app, ["capture", "--output-dir", str(self.runs), sys.executable,
+                  str(self.root / "agent.py")],
+        )
+        assert captured.exit_code == 0, captured.output
+        (capsule,) = [p for p in self.runs.iterdir() if (p / "capsule.yaml").exists()]
+        self.listener.take()  # what the recording did does not count
+        result = runner.invoke(app, ["replay", str(capsule), "-o", str(self.replays)])
+        doc = yaml.safe_load((sorted(self.replays.iterdir())[-1] / "replay_result.yaml").read_text())
+        for schema in _SCHEMAS:
+            jsonschema.validate(doc, schema)
+        return result, doc
+
+
+@pytest.fixture
+def listener() -> Iterator[Listener]:
+    srv = Listener()
+    yield srv
+    srv.close()
+
+
+@pytest.fixture
+def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listener: Listener) -> Workload:
+    return Workload(tmp_path, monkeypatch, listener)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+# ── end to end, with a loopback server as the oracle ─────────────────────────
+
+
+@pytest.mark.parametrize("transport", ["grpc", "uvloop"])
+def test_a_native_transport_connection_is_a_reported_gap_not_a_zero_count(
+    work: Workload, transport: str
+) -> None:
+    pytest.importorskip(transport)
+    result, doc = work.run(transport)
+    assert result.exit_code == 0, result.output
+    # The oracle: the replayed process did reach the server.
+    assert work.listener.take() >= 1
+    contract = doc["replay_contract"]
+    # ... and the socket observer, as before, did not see it: that is the gap.
+    assert contract["network_connections_live"] == 0
+    assert contract["network_observation_gaps"] == [transport]
+    assert contract["network_observation_coverage"] == "partial"
+    flat = _flat(result.output)
+    assert f"native transport {transport}" in flat
+    assert "lower bound" in flat
+    # Reported only: the verdict and the model counter are not changed by this.
+    assert contract["model_calls_live"] == 0
+
+
+@pytest.mark.parametrize("step", ["socket", "asyncio", "nothing"])
+def test_a_replay_that_loads_neither_is_unchanged(work: Workload, step: str) -> None:
+    """Negative control: plain sockets and asyncio are seen by the observer."""
+    result, doc = work.run(step)
+    assert result.exit_code == 0, result.output
+    contract = doc["replay_contract"]
+    assert "network_observation_gaps" not in contract
+    assert contract["network_observation_coverage"] == "complete"
+    assert contract["network_connections_live"] == (0 if step == "nothing" else 1)
+    assert "native transport" not in _flat(result.output)
+
+
+def test_a_gap_and_a_counted_connection_are_both_reported(work: Workload) -> None:
+    pytest.importorskip("grpc")
+    result, doc = work.run("grpc-and-socket")
+    contract = doc["replay_contract"]
+    assert contract["network_connections_live"] == 1
+    assert contract["network_observation_gaps"] == ["grpc"]
+    assert contract["network_observation_coverage"] == "partial"
+    assert doc["fidelity"]["verdict"] == "diverged"  # the counted connection still decides
+
+
+# ── folding the event log ────────────────────────────────────────────────────
+
+
+def _fold(events: list[dict[str, Any]]) -> dict[str, Any]:
+    base = [{"event": "network_observer_installed", "pid": 10}]
+    return summarize(
+        [], [], base + events, divergence_policy="fail", substitute_tools=True
+    ).as_dict()
+
+
+def test_the_gap_is_folded_from_any_process_sorted_and_deduplicated() -> None:
+    out = _fold([
+        {"event": NATIVE_TRANSPORT_EVENT, "pid": 10, "transport": "uvloop"},
+        {"event": NATIVE_TRANSPORT_EVENT, "pid": 11, "transport": "grpc"},
+        {"event": NATIVE_TRANSPORT_EVENT, "pid": 11, "transport": "grpc"},
+    ])
+    assert out["network_observation_gaps"] == ["grpc", "uvloop"]
+    assert out["network_observation_coverage"] == "partial"
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        {"event": NATIVE_TRANSPORT_EVENT, "pid": 10, "transport": "libfoo"},
+        {"event": NATIVE_TRANSPORT_EVENT, "pid": 10, "transport": 7},
+        {"event": NATIVE_TRANSPORT_EVENT, "pid": 10},
+    ],
+)
+def test_an_unknown_transport_is_ignored_never_a_crash_or_a_gap(event: dict[str, Any]) -> None:
+    out = _fold([event])
+    assert "network_observation_gaps" not in out
+    assert out["network_observation_coverage"] == _fold([])["network_observation_coverage"]
+
+
+def test_without_a_network_observer_there_is_no_coverage_to_make_partial() -> None:
+    out = summarize(
+        [], [],
+        [{"event": NATIVE_TRANSPORT_EVENT, "pid": 10, "transport": "grpc"}],
+        divergence_policy="fail", substitute_tools=True,
+    ).as_dict()
+    assert out["network_observation_coverage"] == "none"
+    assert out["network_observation_gaps"] == ["grpc"]
+
+
+def test_the_closed_set_of_transports() -> None:
+    assert NATIVE_TRANSPORTS == ("grpc", "uvloop")
+
+
+# ── the observer ─────────────────────────────────────────────────────────────
+
+
+class _Sink:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, Any]]] = []
+
+    def emit(self, event: str, **fields: Any) -> None:
+        self.events.append((event, fields))
+
+    @property
+    def transports(self) -> list[str]:
+        return [f["transport"] for e, f in self.events if e == NATIVE_TRANSPORT_EVENT]
+
+
+@pytest.fixture
+def observer(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[NativeTransportObserver, _Sink]]:
+    for name in NATIVE_TRANSPORTS:
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    sink = _Sink()
+    obs = NativeTransportObserver(sink)
+    yield obs, sink
+    obs.uninstall()
+    for name in NATIVE_TRANSPORTS:
+        sys.modules.pop(name, None)
+
+
+def _fake_package(root: Path, name: str) -> None:
+    (root / f"{name}.py").write_text("LOADED = True\n")
+
+
+def test_a_transport_imported_after_install_is_reported_once(
+    observer: tuple[NativeTransportObserver, _Sink], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obs, sink = observer
+    _fake_package(tmp_path, "uvloop")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    assert obs.install() is True
+    assert sink.transports == []
+    module = importlib.import_module("uvloop")
+    assert module.LOADED is True  # the import itself is untouched
+    assert sink.transports == ["uvloop"]
+    importlib.import_module("uvloop")  # cached: nothing more
+    assert sink.transports == ["uvloop"]
+
+
+def test_a_transport_already_loaded_at_install_is_reported(
+    observer: tuple[NativeTransportObserver, _Sink], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    obs, sink = observer
+    monkeypatch.setitem(sys.modules, "grpc", type(sys)("grpc"))
+    obs.install()
+    assert sink.transports == ["grpc"]
+
+
+def test_a_probe_for_a_module_that_is_never_imported_reports_nothing(
+    observer: tuple[NativeTransportObserver, _Sink], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obs, sink = observer
+    _fake_package(tmp_path, "grpc")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    obs.install()
+    assert importlib.util.find_spec("grpc") is not None  # an optional-dependency probe
+    assert sink.transports == []
+
+
+def test_a_failing_import_reports_nothing_and_still_fails(
+    observer: tuple[NativeTransportObserver, _Sink], tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    obs, sink = observer
+    (tmp_path / "uvloop.py").write_text("raise RuntimeError('broken install')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    importlib.invalidate_caches()
+    obs.install()
+    with pytest.raises(RuntimeError, match="broken install"):
+        importlib.import_module("uvloop")
+    assert sink.transports == []
+
+
+def test_other_imports_and_a_missing_transport_are_untouched(
+    observer: tuple[NativeTransportObserver, _Sink]
+) -> None:
+    obs, sink = observer
+    obs.install()
+    import json as _json  # noqa: F401 -- already loaded; and a not-installed name:
+
+    with pytest.raises(ImportError):
+        importlib.import_module("grpc_definitely_not_installed_xyz")
+    assert sink.events == []
+
+
+def test_the_sweep_at_exit_catches_a_transport_loaded_behind_the_hook(
+    observer: tuple[NativeTransportObserver, _Sink], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    obs, sink = observer
+    obs.install()
+    monkeypatch.setitem(sys.modules, "uvloop", type(sys)("uvloop"))  # no import statement
+    obs.sweep()
+    obs.sweep()
+    assert sink.transports == ["uvloop"]
+
+
+def test_a_broken_observer_never_breaks_the_workload(
+    observer: tuple[NativeTransportObserver, _Sink], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    obs, _ = observer
+    monkeypatch.setattr(sys, "meta_path", None)
+    assert obs.install() is False  # reported as "not installed", never raised
+
+
+def test_the_event_goes_to_the_replay_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log = tmp_path / "events.jsonl"
+    for name in NATIVE_TRANSPORTS:  # whatever other tests in this process imported
+        monkeypatch.delitem(sys.modules, name, raising=False)
+    monkeypatch.setitem(sys.modules, "grpc", type(sys)("grpc"))
+    obs = NativeTransportObserver(EventLog(log))
+    try:
+        obs.install()
+    finally:
+        obs.uninstall()
+    (line,) = [json.loads(x) for x in log.read_text().splitlines()]
+    assert line["event"] == NATIVE_TRANSPORT_EVENT == "native_transport_loaded"
+    assert line["transport"] == "grpc"
+    assert _child_observer.NATIVE_TRANSPORTS == ("grpc", "uvloop")

@@ -567,10 +567,14 @@ def test_the_anthropic_extra_request_is_not_reported_faithful_but_not_counted_as
 ) -> None:
     """The extra request leaves the SDK over a socket, so the engine sees a live connection.
 
-    The verdict is therefore ``diverged``. It is still not a *model* call to the engine:
-    ``model_calls_live`` stays 0 and the run's status stays ``success``. Pins the current
-    reading without endorsing it: if the engine learns to count the request as a model call,
-    this fails and the E7 cell changes with it.
+    The verdict is therefore ``diverged``: this IS the observed verdict for a request that
+    leaves the process over a Python socket. It is still not a *model* call to the engine:
+    ``model_calls_live`` stays 0 and the run's status stays ``success``, because a socket
+    exchange carries no provider endpoint the engine could classify (counting one would need
+    an endpoint rule, which is separate work). The request is a plain socket on purpose: it
+    carries no native-transport gap (``network_observation_gaps``; that is pinned by the
+    grpcio and uvloop cases in ``tests/replay/test_native_transport_gap.py``), and the
+    verdict rule for such a gap under the strict policy is planned, not implemented.
     """
     score = corpus.harness.replay(
         corpus.captured("S16"), extra={"FIDELITY_EXTRA_LIVE_MODEL": "1"}, name="extra-live-e7-S16"

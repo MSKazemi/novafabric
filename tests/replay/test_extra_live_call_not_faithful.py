@@ -794,32 +794,29 @@ def test_an_extra_anthropic_request_below_the_sdk_over_httpx_is_not_faithful(
     assert result.exit_code == 4, result.output
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason=(
-        "known limitation: a request made straight into the SDK below the replaced "
-        "Messages.create, that reaches no httpx transport, urllib3 pool or socket, is not "
-        "observed by replay"
-    ),
-)
-def test_an_extra_anthropic_request_straight_into_the_standin_is_not_faithful(
+def test_an_in_process_standin_with_no_io_is_part_of_the_workload_not_a_model_call(
     anthropic_env: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Both replies served, one more request goes below the replaced ``Messages.create`` into
-    the stand-in, which answers in-process with no I/O at all (the fidelity S16 control adds a
-    loopback exchange, which the network observer does see). The oracle sees it; the engine has
-    no seam there. The precondition failures below are not ``AssertionError``,
-    so a broken set-up fails this test instead of passing as the expected failure."""
+    """Both replies served, one more call goes below the replaced ``Messages.create`` into a
+    stand-in that answers in process with no I/O at all.
+
+    Nothing leaves the process, so there is no model request to count and nothing any observer
+    could see: the call is the workload's own code, not a live model call. (A request that DOES
+    leave the process is another matter: the fidelity S16 control sends one over a loopback
+    socket, which the network observer counts and which makes the replay diverge; a native
+    transport such as ``grpcio`` is reported as a ``network_observation_gaps`` entry.) This pins
+    the rule that an in-process stand-in is not counted, so the engine does not start treating
+    arbitrary in-process calls as live. The precondition failures below are not
+    ``AssertionError``, so a broken set-up fails this test instead of passing it."""
     capsule = _anthropic_capture(anthropic_env, monkeypatch)
     monkeypatch.setenv("XA_EXTRA", "standin")
-    result, doc = _replay(
-        anthropic_env, monkeypatch, capsule, "replay-standin", "--require-faithful"
-    )
+    _, doc = _replay(anthropic_env, monkeypatch, capsule, "replay-standin")
     if _hits(anthropic_env) != ["replay-standin standin create extra"]:
         raise RuntimeError(f"the extra request did not run as set up: {_hits(anthropic_env)}")
     if doc["model_calls_mocked"] != 2 or doc["replay_contract"]["model_calls_unconsumed"]:
         raise RuntimeError(f"the recorded replies were not both served: {doc}")
-    assert doc["replay_contract"]["model_calls_live"] == 1
-    assert doc["fidelity"]["verdict"] != "faithful"
-    assert result.exit_code == 4, result.output
+    contract = doc["replay_contract"]
+    assert contract["model_calls_live"] == 0
+    assert contract["network_connections_live"] == 0
+    assert "network_observation_gaps" not in contract
+    assert _kinds(doc) == []

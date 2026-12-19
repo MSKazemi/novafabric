@@ -569,6 +569,7 @@ def replay_cmd(
 
     if result.fidelity is not None:
         _print_fidelity(result.fidelity)
+        _print_native_gaps(result.replay_contract)
 
     if result.intervention is not None and not result.intervention.get(
         "substitution_delivered_to_workload", True
@@ -665,6 +666,7 @@ def _print_network(contract: dict[str, Any]) -> None:
         )
         if (
             unobserved
+            or contract.get("network_observation_gaps")
             or contract.get("child_processes_capped")
             or contract.get("launched_process_observed") is False  # a wrapper ran unseen
         ):
@@ -694,6 +696,20 @@ def _print_network(contract: dict[str, Any]) -> None:
             "file activity is not observed",
             markup=False, highlight=False,
         )
+
+
+def _print_native_gaps(contract: dict[str, Any] | None) -> None:
+    """Next to the verdict: a native transport was loaded, so zero counted live calls is not
+    evidence that none were made. Reported only; the verdict is not changed by it."""
+    gaps = (contract or {}).get("network_observation_gaps") or []
+    if not gaps:
+        return
+    console.print(
+        f"    ⚠ native transport {', '.join(str(g) for g in gaps)} loaded in an observed process: "
+        "its connections are not seen by the network observer, so the live-call count is a "
+        "lower bound (network_observation_coverage: partial)",
+        style="yellow", markup=False, highlight=False,
+    )
 
 
 def _print_unserved_network(contract: dict[str, Any]) -> None:

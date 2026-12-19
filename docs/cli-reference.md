@@ -1647,7 +1647,11 @@ Only `connect`/`connect_ex` on IPv4/IPv6 Python sockets is counted.
 `replay_contract.child_processes_spawned` and named in `child_processes_argv0`; those that
 did not report their own connections are counted in `child_processes_unobserved`, and
 `network_observation_coverage: partial` marks the connection count as a lower bound —
-`nova replay` says so in words. File activity is not observed. Neither is a connection that
+`nova replay` says so in words. A process that loads `grpcio` or `uvloop` is named in
+`replay_contract.network_observation_gaps` (experimental; the transport was *loaded*, not proven
+used) and makes the coverage `partial` too; `nova replay` prints the gap next to the fidelity
+verdict. It is reported only: the verdict is not changed by it yet (planned for the strict
+policy). File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
 connect, other native extensions), nor are Unix sockets, UDP sent without `connect`, direct
 `_socket` use and DNS lookups: none is counted or fails a strict replay, and the verdict can
