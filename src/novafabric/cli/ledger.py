@@ -24,8 +24,14 @@ import typer
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.compliance.export._seal_guard import StrictCoverageError, refuse_uncovered
 from novafabric.evidence.signing import LocalSigner, verify_with_pem
-from novafabric.trust.ledger._anchor import anchor_capsule, discover_jsonl_streams
+from novafabric.trust.ledger._anchor import (
+    SealedLedgerError,
+    UnsignedAttestationLineError,
+    anchor_capsule,
+    discover_jsonl_streams,
+)
 from novafabric.trust.ledger._chain import (
     jsonl_path_for,
     verify_chain,
@@ -96,6 +102,12 @@ def ledger_anchor_cmd(
       nova ledger anchor ./run --key k.pem --agent-id a --principal alice@x
     """
     capsule_dir = _resolve_capsule(capsule)
+    try:
+        # A checkpoint is a signature over the capsule's streams; a broken seal exits 2.
+        refuse_uncovered(capsule_dir, attesting=True)
+    except StrictCoverageError as exc:
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     streams = _discover_jsonl_streams(capsule_dir)
     if not streams:
         console.print("[red]No .jsonl evidence streams to anchor.[/red]")
@@ -107,14 +119,18 @@ def ledger_anchor_cmd(
         console.print(f"[red]Failed to load signing key:[/red] {safe(exc)}")
         raise typer.Exit(code=1) from exc
 
-    record = anchor_capsule(
-        capsule_dir,
-        signer,
-        node_id=node_id,
-        epoch=epoch,
-        agent_id=agent_id,
-        principal=principal,
-    )
+    try:
+        record = anchor_capsule(
+            capsule_dir,
+            signer,
+            node_id=node_id,
+            epoch=epoch,
+            agent_id=agent_id,
+            principal=principal,
+        )
+    except (SealedLedgerError, UnsignedAttestationLineError) as exc:
+        console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
+        raise typer.Exit(code=1) from exc
     path = checkpoint_path(capsule_dir)
 
     console.print(

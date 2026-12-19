@@ -11,8 +11,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
+
+import novafabric
 
 _SWEEP = r"""
 import importlib, importlib.util, os, pathlib, sys, tempfile
@@ -70,19 +73,32 @@ with tempfile.TemporaryDirectory() as raw:
             why = report.read_text() if report.exists() else f"exit status {status}"
             failed.append(f"{name}: {why}")
 
+print(root)
 print(len(names))
 print("\n".join(sorted(failed)))
 """
 
 
+def _child_env() -> dict[str, str]:
+    """The child imports the ``novafabric`` this process does, not an installed one."""
+    src = str(Path(novafabric.__file__).parents[1])
+    inherited = os.environ.get("PYTHONPATH")
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [src, inherited]))}
+
+
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="the sweep forks")
 def test_every_compliance_and_cli_module_imports_first() -> None:
     done = subprocess.run(
-        [sys.executable, "-c", _SWEEP], capture_output=True, text=True, timeout=600
+        [sys.executable, "-c", _SWEEP],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        env=_child_env(),
     )
 
     assert done.returncode == 0, done.stderr[-2000:]
-    count, *failed = done.stdout.split("\n")
+    root, count, *failed = done.stdout.split("\n")
+    assert Path(root) == Path(novafabric.__file__).parent, "another tree was swept"
     assert int(count) > 200, "the sweep found too few modules to be guarding anything"
     bad = [line for line in failed if line]
     assert not bad, f"{len(bad)} of {count} modules fail to import first:\n" + "\n".join(bad[:20])

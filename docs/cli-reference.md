@@ -4442,7 +4442,7 @@ Options:
 - `--profile ID|PATH` — audit profile (`eu-ai-act-high-risk`, `gdpr`, `iso42001`, `nist-ai-rmf`, `scientific-reproducibility`, `soc2-type2`, or a YAML path).
 - `--mode {mocked,forensic,semantic,exact}` — replay mode for `attest-replay` (default `mocked`); the verdict is recorded separately from the mode: `semantic-match` or `mismatch` when a `mocked` replay's fidelity check compared the replay with the recording, `not-compared` when nothing was compared (`exact`, `forensic`, `semantic`, `intervention`, or a `mocked` replay whose comparison did not complete); records signed earlier may carry `exact`. Exit 2 on `mismatch`. `--mode exact` re-executes nothing: it records whether the recorded run meets the exact-replay preconditions (`exact_eligible`) and compares no output. An ineligible or unassessed run is refused with exit 1 and nothing is signed (`NotAttestableError`). In `mocked` mode a capsule whose seal does not verify is not replayed, and nothing is signed (ADR-0332, experimental).
 - `--certify` — (experimental, ADR-0094 B) after the re-performance attestation, also emit a DSSE-signed determinism certificate (`ReplayAttestation`, predicate `novafabric.io/replay-attestation/v0`) to `replay-attestation-<capsule>.intoto.json`. `determinism_class` is `BIT_EXACT`, `BOUNDED_EQUIVALENT` or `NON_DETERMINISTIC` (no determinism guarantee established; not a finding that the run is nondeterministic). This command measures no digest pair or metric against the original run, so the certificate it signs is `NON_DETERMINISTIC` with the reasons recorded. `BIT_EXACT` needs a `comparison` block that the signer re-derives from the original capsule and the replay capsule of a re-executing replay, and refuses if they do not produce it. The comparison covers the exit code, the output streams and the recorded model-call, tool-call and file-effect files (exact bytes) of two capsules whose seals verify, and needs recorded output on at least one side; it covers only what the capsules record. A `match` of `exact` or `semantic-match` is signed only with its comparison. `BOUNDED_EQUIVALENT` is not issued because no replay mode measures a metric the signer can re-derive. Certificates signed earlier verify as before. The pins (`model-calls.jsonl` `gen_ai.*` + `env.lock`) are recorded for every certificate; a missing seed/model digest/temperature on **any** logical model call (the seed, `sha256:` digest and temperature are reported only when every call carries the same one; calls pinned to different digests, seeds or temperatures count as unpinned) also precludes `BIT_EXACT`. The reported top_p is the first logical call's, and a `NaN` or infinite temperature or top_p is left out rather than signed. When a ledger checkpoint exists (or `--anchor` is given) the certificate back-links via `ledger_ref`; on a sealed capsule, an existing checkpoint is cited only if the seal covers it.
-- `--anchor` — (experimental, ADR-0094 A) append the attestation digest to `<capsule>/attestations.jsonl` and seal it via the accountability-ledger path (per-stream sidecar hash chains + a signed checkpoint with a local finalize anchor), making the attestation tamper-evident. Verify with `nova ledger verify`. Existing `.jsonl` evidence streams are never modified.
+- `--anchor` — (experimental, ADR-0094 A) append the attestation digest to `<capsule>/attestations.jsonl` as a line signed with `--key` and seal it via the accountability-ledger path (per-stream sidecar hash chains + a signed checkpoint with a local finalize anchor), making the attestation tamper-evident. Verify with `nova ledger verify`. Existing `.jsonl` evidence streams are never modified.
 - `--output, -o PATH` — output file.
 - `--output-dir PATH` — `attest-replay` only: base directory for the replay it performs (default: `$NOVAFABRIC_HOME/replays`).
 
@@ -4469,7 +4469,9 @@ derived ones, with one exception: the files anchoring writes (`attestations.json
 capsule) do not cause a refusal. Added after sealing, they are never evidence: not counted or
 cited, left out of the custody hash, and not back-linked by `ledger_ref`. Any other file in
 `.ledger/` is refused. The exporters' `--strict` and `nova verify --strict` have no such
-exception. The checkpoint `--anchor` signs still chains whatever `attestations.jsonl` holds.
+exception. `nova ledger anchor` applies the same rule. `attestations.jsonl` is written after
+sealing, so each of its lines is signed and an anchor chains only lines the anchoring key signed
+for this capsule (see `nova ledger anchor`).
 
 A signed `bind --key` statement's subject is the digest of `capsule.yaml`. With no
 `capsule.yaml` nothing is signed ("capsule.yaml missing: nothing to bind"), never a digest
@@ -5290,8 +5292,8 @@ intact, `1` defective, `2` nothing to check. `show` exits `1` on a malformed ent
 rule signed evidence attestations follow (see `nova evidence`): a file added after sealing or a
 seal made before per-file digests exits `1`, a seal that fails verification exits `2`, and
 nothing is written. A `record` or `withdraw` with `--force-unseal` leaves a seal that fails, and
-no command re-seals a capsule, so `attest` refuses that capsule too: record and withdraw before
-sealing. A never-sealed capsule is attested as before.
+no command re-seals a capsule, so `attest` refuses that capsule too, and a capsule sealed by
+`nova capture` cannot be consent-attested after such a change. A never-sealed capsule is attested as before.
 
 `attest` (**experimental**) signs an in-toto Statement v1 (DSSE, the shared writer in
 `evidence/intoto.py`, ed25519 `LocalSigner`) with predicate type
@@ -11749,9 +11751,10 @@ a link or not a directory) is reported as a `seal_invalid` finding naming the ca
 summary (above the `Seals` count), in `--json` as `findings[]` (additive and
 optional; `[]` when there is none), and in `nova audit report` (text and JSON-LD).
 `nova audit map` and `nova audit coverage` also exit 1 on such a finding, even when every
-control is covered or the threshold is met. The coverage scores are unchanged: the finding is
-reported beside them and fails the gate, but is not subtracted from them, so the edited
-capsule's other evidence still counts toward coverage. `evidence_seal_verified` keeps its meaning
+control is covered or the threshold is met. The finding is
+reported beside the scores and fails the gate; it is not subtracted from them, so the edited
+capsule's other evidence still counts toward coverage. A file the seal does not cover (added or
+edited after sealing) is not counted as evidence (works today). `evidence_seal_verified` keeps its meaning
 (at least one capsule's seal verified). A valid seal means the bytes it names are unchanged
 since sealing; it does not say who signed them.
 
@@ -11774,14 +11777,21 @@ works today).** A seal made before ADR-0251 carries no `evidence_digests` (it si
 only), and a stream added to a capsule after sealing is not named by its seal; either way the
 seal verifies but could not show an edit to those streams. Each such capsule gets a
 `seal_unbound` finding (the streams are the ones knowledge-graph ingest reads, and each capsule
-is verified once). It is **non-blocking**: it never changes an exit code and never changes
-`gate_passed`; only `seal_invalid` blocks. The summary prints it as a `Notice` instead of an
+is verified once). The finding is **non-blocking**: by itself it never changes an exit code or
+`gate_passed`; only `seal_invalid` blocks. What is counted does change the score: a file such a
+seal cannot verify is not evidence (below), so `nova audit coverage` can fall under its
+threshold. The summary prints it as a `Notice` instead of an
 error line and does not count it in the `Seals` line, `--json` lists it in `findings[]`, and
 `nova audit report --format text` prints `NOTICE seal_unbound`. It does not say the capsule was
 edited: `nova verify <capsule>` shows what the seal covers. A capsule with no `.seal` and one
 whose seal names every evidence stream are not findings; with no finding of either kind,
 `findings` is `[]` as before. Making `seal_unbound` blocking would fail every capsule sealed
-before ADR-0251, which is a separate owner decision.
+before ADR-0251, which is a separate owner decision. An added file, a stream or
+`redaction_manifest.json`, is not counted toward coverage. A seal made before ADR-0251 names no
+file, so its capsule's streams and `redaction_manifest.json` are unverifiable and are not counted
+either; a required one that only such a capsule holds is listed as missing with "files not
+individually covered by the seal (seal predates per-file digests)". The seal itself still counts
+as seal evidence. A never-sealed capsule's files are counted as before.
 
 `GET /api/compliance/audit/coverage` returns the same decision additively: `findings` (the
 list above, `seal_invalid` and `seal_unbound`) and `gate_passed` (score at or above the
@@ -13840,6 +13850,23 @@ Options:
 - `--node-id TEXT` — signing node identity recorded in the checkpoint (default: `local`)
 - `--epoch INT` — ratchet epoch of the signing key (default: `0`); `nova ledger verify --observed-epoch` rejects a checkpoint below the epoch you last saw
 - `--agent-id TEXT` / `--principal TEXT` — optional agent identity and principal (OIDC/RBAC subject) bound into the checkpoint
+
+**What it refuses (works today).** A sealed capsule whose seal does not cover every file exits
+`1` with `files-not-covered` (a seal that fails verification exits `2`), by the rule of signed
+evidence attestations (see `nova evidence`). The checkpoint also never chains an
+`attestations.jsonl` line that the `--key` given here did not sign for this capsule: an added,
+edited or copied line, a line another key signed, or one written before lines were signed exits
+`1`, and nothing is written. A capsule anchored with `attest-replay --anchor` before lines were
+signed therefore cannot be anchored again; its existing checkpoint still verifies. Other `.jsonl`
+streams have no per-line signature.
+
+An anchor never breaks a seal: when the seal covers a file it would rewrite (a capsule sealed
+after it was anchored), `nova ledger anchor` exits `1` and writes nothing, and so does
+`attest-replay --anchor`, which also refuses when the seal covers `attestations.jsonl`. When the
+seal covers the ledger, that capsule cannot be anchored again: no command re-seals a capsule.
+When it covers only `attestations.jsonl`, `nova ledger anchor`, which appends no line, still
+works. A capsule sealed by `nova capture` has no ledger in its seal and can be anchored
+afterwards, more than once.
 
 ### nova ledger verify
 
