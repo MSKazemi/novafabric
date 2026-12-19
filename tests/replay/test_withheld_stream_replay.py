@@ -81,6 +81,25 @@ def test_strict_replay_refuses_a_withheld_streamed_call(
     assert doc["model_calls_not_servable"] == 1
     assert (doc.get("fidelity") or {}).get("verdict") != "faithful"
     assert server.hits == 1, "only the capture reached the server"
+    for text in (doc["error"]["message"], " ".join(result.output.split())):
+        assert "its content was withheld (the capsule does not store it)" in text
+        assert "nothing ran live" in text
+
+
+def test_dry_run_says_the_withheld_call_is_intercepted_not_live(
+    env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path
+) -> None:
+    capsule = _minimized_capsule(env, monkeypatch, server, tmp_path)
+    line = "[intercepted, not served (no network)] model call (openai, "
+    for flags, exit_code in (([], 1), (["--permissive"], 0)):
+        result = runner.invoke(
+            app, ["replay", str(capsule), "-o", str(env["replays"]), "--dry-run", *flags]
+        )
+        assert result.exit_code == exit_code, result.output
+        assert line in result.output
+        assert "[LIVE] model call" not in result.output
+        assert "its content was withheld" in result.output
+    assert server.hits == 1, "only the capture reached the server"
 
 
 def test_permissive_replay_of_a_withheld_streamed_call_is_not_faithful(
@@ -158,3 +177,54 @@ def test_the_withheld_text_says_how_many_calls(
     withheld: int, total: int, expected: str
 ) -> None:
     assert _servability.describe_content_withheld(withheld, total) == expected
+
+
+def _sdk_record(
+    surface: str = "openai.chat.completions", *, withheld: bool = False
+) -> dict[str, Any]:
+    record = _record(choices=[], block=withheld)
+    record["gen_ai.response.id"] = "resp-1"
+    record.setdefault("extensions", {})["io.novafabric.api_surface"] = surface
+    return record
+
+
+def _without_id(record: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in record.items() if k != "gen_ai.response.id"}
+
+
+@pytest.mark.parametrize(
+    ("record", "intercepted"),
+    [
+        (_sdk_record(), True),
+        (_sdk_record(withheld=True), True),
+        (_sdk_record("openai.responses"), True),
+        (_sdk_record("anthropic.messages"), True),
+        # No parsed response: a with_raw_response call looks like this, and runs live.
+        (_without_id(_sdk_record()), False),
+        # A minimized record no longer says whether messages.stream() made the call.
+        (_sdk_record("anthropic.messages", withheld=True), False),
+        (_sdk_record("anthropic.messages.with_raw_response"), False),
+        (_sdk_record("generic-wire"), False),
+        (_sdk_record("ollama.chat"), False),
+        (_record(choices=[], block=False), False),
+        ("not a record", False),
+    ],
+)
+def test_only_a_call_replay_surely_answers_is_called_intercepted(
+    record: Any, intercepted: bool
+) -> None:
+    assert _servability.is_intercepted_unserved(record, [record]) is intercepted
+
+
+def test_a_capsule_with_a_served_stream_helper_intercepts_a_minimized_anthropic_call() -> None:
+    record = _sdk_record("anthropic.messages", withheld=True)
+    helper = _sdk_record("anthropic.messages")
+    helper["extensions"]["io.novafabric.sdk_helper"] = "messages.stream"
+    assert _servability.is_intercepted_unserved(record, [helper, record]) is True
+
+
+def test_a_capsule_captured_before_async_calls_were_recorded_stays_live() -> None:
+    """Replay passes async and streamed calls through for such a capsule."""
+    unmarked = _record(choices=[{"message": {"content": "x"}}], block=False)
+    record = _sdk_record()
+    assert _servability.is_intercepted_unserved(record, [unmarked, record]) is False
