@@ -1130,6 +1130,8 @@ with no token in the URL. A browser cannot set a header on the WebSocket
 [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) before each
 connection and puts that in the URL.
 
+Connect the dashboard only to a server you trust to serve the topology view.
+
 ---
 
 ## Capability matrix: dashboard vs CLI
