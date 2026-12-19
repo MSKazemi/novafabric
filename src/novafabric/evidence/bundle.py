@@ -402,6 +402,9 @@ def reseal_bundle_members(bundle_path: Path, signer: LocalSigner) -> None:
     other member is re-vouched for as it now is, so call this only on a bundle you
     built. The archive is rewritten through a temporary file and renamed into place.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(bundle_path)
     from novafabric.evidence.bundle_verify import verify_bundle_archive  # noqa: PLC0415
 
     with zipfile.ZipFile(bundle_path) as zf:
@@ -521,6 +524,9 @@ class EvidenceBundleBuilder:
             )
 
     def build(self) -> Path:
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(self._output_path)
         self._validate_capsule()
         self._run_policy_gate()
 

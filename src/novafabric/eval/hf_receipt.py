@@ -542,6 +542,9 @@ def write_eval_results(
     overwrite keeps a hand-edited result safe. Nothing is uploaded: getting the file onto a
     model repo is a separate, human, approved step.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
     target = Path(path)
     if target.parent.name != ".eval_results" or target.suffix != ".yaml":
         raise EvalReceiptError("path must be <dir>/.eval_results/<name>.yaml")

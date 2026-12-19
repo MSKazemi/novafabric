@@ -202,6 +202,9 @@ class GDPRRoPAExporter:
 
     def export_json(self, document: RoPADocument, output_path: Path) -> Path:
         """Write the RoPA document as JSON-LD to *output_path*."""
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "@context": {

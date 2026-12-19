@@ -24,6 +24,9 @@ def emit_http(events: list[dict[str, Any]], url: str) -> None:
 
 
 def emit_file(events: list[dict[str, Any]], path: str | Path) -> None:
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
     with open(path, "a", encoding="utf-8") as f:
         for event in events:
             f.write(json.dumps(event, ensure_ascii=False) + "\n")

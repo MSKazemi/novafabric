@@ -249,6 +249,9 @@ def write_receipt(
     receipt: MlflowLinkReceipt, path: str | Path, *, capsule_dir: str | Path
 ) -> Path:
     """Save *receipt* to a new file outside the capsule; never overwrites one."""
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
     target = Path(path)
     if target.resolve().is_relative_to(Path(capsule_dir).resolve()):
         raise MlflowLinkError("a receipt is not written inside the capsule it names")

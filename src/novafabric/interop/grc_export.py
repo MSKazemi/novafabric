@@ -249,6 +249,9 @@ def write_grc_export(
         FileExistsError: *path* exists; an export is never written over a file.
         GrcExportError: *fmt* is not ``json`` or ``csv``.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
     text = render_grc_export(records, fmt)
     with path.open("x", encoding="utf-8", newline="") as handle:
         handle.write(text)

@@ -171,4 +171,7 @@ class DiffReport:
         return document
 
     def write(self, output_path: Path) -> None:
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         output_path.write_text(json.dumps(self.as_dict(), indent=2))

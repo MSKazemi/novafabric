@@ -197,6 +197,9 @@ def _overlaps_holdout(case: ReviewedCase, holdouts: Sequence[Path]) -> bool:
 
 
 def _write_dataset(path: Path, items: Sequence[DatasetItem]) -> None:
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
     lines = "".join(
         json.dumps(item.model_dump(exclude_none=True), sort_keys=True, separators=(",", ":"))
         + "\n"

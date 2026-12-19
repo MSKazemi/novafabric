@@ -25,13 +25,17 @@ Unsealed, regular capsules behave exactly as before: the manifest is replaced.
 
 from __future__ import annotations
 
+import logging
 import os
 import stat
 import tempfile
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
 from novafabric.capsule._atomic import atomic_replace
+
+_log = logging.getLogger(__name__)
 
 MANIFEST_NAME = "capsule.yaml"
 #: Seal directory ``nova verify`` and the capture orchestrator use.
@@ -133,6 +137,47 @@ def refuse_covered_write(path: Path) -> None:
         raise SealedCapsuleError(
             f"capsule {capsule_dir} is sealed and the seal covers {path.name}; "
             "writing it would break the seal. Nothing was written."
+        )
+
+
+#: True while a command has already told the user that its output is not covered.
+uncovered_reported: ContextVar[bool] = ContextVar("novafabric_uncovered_reported", default=False)
+
+
+def check_export_target(path: str | os.PathLike[str]) -> None:
+    """For a library exporter, before it writes the file the caller named.
+
+    A file a seal covers is never written. Any other path in a sealed capsule is
+    the caller's choice and is written, with one logged warning.
+
+    Raises:
+        SealedCapsuleError: writing *path* would break a capsule's seal.
+    """
+    real = Path(os.path.realpath(path))
+    refuse_covered_write(Path(path))
+    refuse_covered_write(real)  # a plain write follows a link at the name
+    capsule_dir = sealed_capsule_containing(real)
+    if capsule_dir is not None and not uncovered_reported.get():
+        _log.warning(
+            "%s is in the sealed capsule %s; the seal does not cover it, so "
+            "`nova verify --strict` fails.",
+            path,
+            capsule_dir,
+        )
+
+
+def check_export_directory(path: str | os.PathLike[str]) -> None:
+    """For a library writer that names its own files in the caller's directory.
+
+    Raises:
+        SealedCapsuleError: the directory is in a sealed capsule, where one of
+            those names can be a file the seal covers.
+    """
+    capsule_dir = sealed_capsule_containing(Path(path))
+    if capsule_dir is not None:
+        raise SealedCapsuleError(
+            f"{path} is in the sealed capsule {capsule_dir}, where the files written "
+            "there can replace sealed ones. Nothing was written."
         )
 
 

@@ -204,6 +204,9 @@ class BagItExporter:
             ValueError: ``data_dir`` is not the capsule *capsule_id*. Nothing is
                 written.
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(output_dir)
         output_path = output_dir / f"{self.capsule_id}-bag.zip"
 
         # Never follow a link: a planted capsule.yaml -> ~/.ssh/id_rsa used to be
@@ -404,6 +407,9 @@ class PCCPExporter:
                 proposed capsule; nothing is written.
         """
         # Decided before anything is created, so a refusal leaves no output behind.
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         risk_controls = self._verified_risk_controls()
 
         pccp: dict[str, Any] = {
@@ -670,6 +676,9 @@ class ISO42001Exporter:
         # but fails verification is not evidence of anything the seal vouched for, and a
         # package that listed it next to intact capsules would hide that. Every capsule
         # is checked before anything is created; an absent seal is not tampering.
+        from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+        check_export_target(output_path)
         all_seals_valid_or_refuse(child for child, _data, _when in self._period_capsules())
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
