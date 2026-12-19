@@ -886,10 +886,10 @@ def _set_member_run_ids(capsule_dirs: Sequence[Path]) -> list[str]:
         try:
             run_id = require_path_segment(str(raw) if raw is not None else "", "run_id")
         except UnsafePathSegmentError as exc:
-            raise CapsuleValidationError(f"{capsule_dir}: {exc}") from exc
+            raise CapsuleValidationError(f"capsule {capsule_dir.name}: {exc}") from exc
         if run_id in run_ids:
             raise CapsuleValidationError(
-                f"{capsule_dir}: run_id {run_id!r} appears twice in the capsule set"
+                f"capsule {capsule_dir.name}: run_id {run_id!r} appears twice in the capsule set"
             )
         run_ids.append(run_id)
     return run_ids
