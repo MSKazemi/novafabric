@@ -120,28 +120,35 @@ class StrictCoverageError(ValueError):
     ``nova verify --strict`` does on the same capsule.
     """
 
-    def __init__(self, capsule_dir: Path, gap: str) -> None:
+    def __init__(self, capsule_dir: Path, gap: str, *, attesting: bool = False) -> None:
+        head = "" if attesting else "--strict: "
+        tail = (
+            "Nothing written or signed: an attestation speaks for the whole capsule."
+            if attesting
+            else "Nothing written; without --strict the export leaves them out and says so."
+        )
         super().__init__(
-            f"{capsule_dir}: --strict: the capsule holds files the seal does not cover "
-            f"({FILES_NOT_COVERED}) {gap}. Nothing written; without --strict the export "
-            "leaves them out and says so."
+            f"{capsule_dir}: {head}the capsule holds files the seal does not cover "
+            f"({FILES_NOT_COVERED}) {gap}. {tail}"
         )
 
 
-def refuse_uncovered(capsule_dir: Path) -> None:
+def refuse_uncovered(capsule_dir: Path, *, attesting: bool = False) -> None:
     """The ``--strict`` rule: refuse any file the seal does not cover.
 
-    A broken or edited seal is refused first, as without ``--strict``.
+    A broken or edited seal is refused first, as without ``--strict``. Signed evidence
+    attestations follow the same rule with no flag to relax it (*attesting* only words
+    the refusal for them).
     """
     seal_is_valid_or_refuse(capsule_dir)
     binding = capsule_digest_binding(capsule_dir)
     if binding is None:  # never sealed: --require-seal is the rule for that
         return
     if not binding.digests_present:
-        raise StrictCoverageError(capsule_dir, f"— {PRE_DIGEST_SEAL_NOTE}")
+        raise StrictCoverageError(capsule_dir, f"— {PRE_DIGEST_SEAL_NOTE}", attesting=attesting)
     gap = sorted(files_not_covered(binding))
     if gap:
-        raise StrictCoverageError(capsule_dir, named_files(gap))
+        raise StrictCoverageError(capsule_dir, named_files(gap), attesting=attesting)
 
 
 def _load_profile() -> Any:

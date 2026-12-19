@@ -1,0 +1,13 @@
+---
+section: Security
+---
+
+- **Signed evidence attestations are no longer issued over files a capsule's seal does not
+  cover.** `nova evidence completeness --key`, `bind --key`, `attest-replay` and `bind-custody`
+  previously refused at most a broken seal, so their output could speak for files added after
+  sealing. Re-check attestations issued for sealed capsules that may have gained files.
+  Behaviour changes: these commands now exit 1 and write nothing for a capsule holding a file
+  added after sealing (the `.ledger/` written by `--anchor` or `nova ledger anchor` included) or
+  sealed before per-file digests; there is no flag to relax this, and no command re-seals a
+  capsule. `attest-replay` now also refuses a broken seal in every mode (exit 2). Never-sealed
+  capsules and the unsigned `completeness` and `bind` reports are unchanged.

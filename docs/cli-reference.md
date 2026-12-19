@@ -4433,6 +4433,15 @@ request for it (422). The packaged `replay_attestation` Rego gate, its input bui
 (`build_replay_gate_input`) and the maker-checker approval exception it reports are **planned**: they
 exist as a library policy with tests, and no CLI command or server route calls them.
 
+**A sealed capsule is attested only when its seal covers every file (works today).**
+`completeness --key`, `bind --key`, `attest-replay` and `bind-custody` (with or without `--key`)
+apply the exporters' `--strict` rule, with no flag to relax it: a file added after sealing, or a
+seal made before per-file digests, exits 1 with `files-not-covered`, and nothing is replayed,
+signed or written. A seal that fails verification exits 2, and a never-sealed capsule is attested
+as before. The unsigned `completeness` and `bind` reports are still written. Added files include
+derived ones: `attest-replay --anchor` and `nova ledger anchor` write `.ledger/` into the capsule,
+so run the other signed attestations of a sealed capsule before anchoring.
+
 A signed `bind --key` statement's subject is the digest of `capsule.yaml`. With no
 `capsule.yaml` nothing is signed ("capsule.yaml missing: nothing to bind"), never a digest
 of empty bytes. In the Python API, `verify_binding()` returns False for a `satisfied` or
@@ -4456,7 +4465,8 @@ or all of the capsule's evidence streams (the same stream set knowledge-graph in
 a second, non-blocking code, `seal_unbound` (works today), on the same bindings: the seal is
 still cited, the finding only says an edit to those streams would not be detected by the seal
 (it does not say the capsule was edited), and `nova evidence bind` prints it as a `Notice`, not
-an error line; the exit code is unchanged. The same finding is carried by
+an error line; the exit code is unchanged (`bind --key` can instead refuse, under the coverage
+rule above). The same finding is carried by
 `POST /api/evidence/{run_id}/bind`. A valid seal means the bytes it names are unchanged since
 sealing, not who signed them (a capsule re-sealed with another key also verifies, and the signer is never
 anchored here).
