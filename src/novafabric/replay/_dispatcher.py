@@ -162,8 +162,10 @@ from novafabric.replay._request_compare import (
     REQUEST_CHANGES_ENV,
     REQUEST_CHANGES_FAIL,
     REQUEST_CHECK_REWRITTEN,
+    TIME_ONLY_OUTCOME,
     compare_request,
     describe_difference,
+    differs_only_in_time,
     rewritten_at_capture,
 )
 from novafabric.replay._servability import UNKNOWN_SYSTEM, is_metadata_call, not_servable_by_system
@@ -1832,13 +1834,18 @@ class MockModelDispatcher:
         except Exception:  # noqa: BLE001 -- a request check never breaks a replay
             fields = None
         outcome = "not_checked" if fields is None else "mismatched" if fields else "matched"
+        try:
+            if fields and differs_only_in_time(record, request, queue, fields):
+                outcome = TIME_ONLY_OUTCOME
+        except Exception:  # noqa: BLE001 -- then it stays a mismatch
+            pass
         self._events.emit(
             "model_request", outcome=outcome, surface=MODEL_SURFACES[queue],
             call_index=idx, model_call_id=record.get("model_call_id"),
             **({"fields": fields} if fields else {}),
             **({"reason": reason} if reason else {}),
         )
-        if fields and self._request_changes_diverge:
+        if fields and outcome == "mismatched" and self._request_changes_diverge:
             self._report_request_change(queue, idx, record, request, fields)
 
     def _report_request_change(

@@ -108,7 +108,11 @@ from novafabric.replay._contract import (
     tool_surface,
 )
 from novafabric.replay._normalize import NORMALIZER_ID, normalize_volatile
-from novafabric.replay._request_compare import REQUEST_CHECK_REWRITTEN
+from novafabric.replay._request_compare import (
+    REQUEST_CHECK_REWRITTEN,
+    TIME_ONLY_NOTE,
+    TIME_ONLY_OUTCOME,
+)
 from novafabric.replay._stream_bytes import (
     BYTES_DIFFER,
     BYTES_EXACT,
@@ -1133,29 +1137,42 @@ def _evidence_check(checks: list[FidelityCheck], events: list[dict[str, Any]]) -
     )
 
 
+def _listed_requests(events: list[dict[str, Any]]) -> str:
+    listed = ", ".join(
+        f"{ev.get('surface')}#{int(ev.get('call_index') or 0) + 1}:"
+        f"{ev.get('model_call_id')} ({', '.join(ev.get('fields') or [])})"
+        for ev in events[:5]
+    )
+    return listed + (f" (+{len(events) - 5} more)" if len(events) > 5 else "")
+
+
 def model_request_check(
     events: list[dict[str, Any]], *, enforced: bool = False
 ) -> FidelityCheck:
     """Did the replay send the recorded model requests?
     ``recorded`` counts the requests compared, ``replayed`` those that matched.
-    ``null`` when any could not be compared and none differs. *enforced*: the
+    ``null`` when any could not be compared and none differs. A request that
+    differs only in dates or times counts as matched and is named in the note
+    (a heuristic). *enforced*: the
     check decides the verdict once a served request exists (else advisory)."""
     name = "model_request_content"
     outcomes = [ev for ev in events if ev.get("event") == "model_request"]
     differing = [ev for ev in outcomes if ev.get("outcome") == "mismatched"]
-    compared = len(differing) + sum(1 for ev in outcomes if ev.get("outcome") == "matched")
+    time_only = [ev for ev in outcomes if ev.get("outcome") == TIME_ONLY_OUTCOME]
+    matched = sum(1 for ev in outcomes if ev.get("outcome") == "matched")
+    compared = len(differing) + len(time_only) + matched
     skipped = len(outcomes) - compared
     notes = []
     if differing:
-        listed = ", ".join(
-            f"{ev.get('surface')}#{int(ev.get('call_index') or 0) + 1}:"
-            f"{ev.get('model_call_id')} ({', '.join(ev.get('fields') or [])})"
-            for ev in differing[:5]
-        )
-        more = f" (+{len(differing) - 5} more)" if len(differing) > 5 else ""
         notes.append(
             f"{len(differing)} of {compared} compared model requests differ from the "
-            f"recording; the recorded responses were served anyway: {listed}{more}"
+            "recording; the recorded responses were served anyway: "
+            f"{_listed_requests(differing)}"
+        )
+    if time_only:
+        notes.append(
+            f"{TIME_ONLY_NOTE} in {len(time_only)} of {compared} compared requests, "
+            f"counted as matched (heuristic): {_listed_requests(time_only)}"
         )
     if skipped:
         note = f"{skipped} served request(s) could not be compared"

@@ -19,6 +19,7 @@ from novafabric.replay._fidelity import VERDICT_FAITHFUL as FIDELITY_FAITHFUL
 from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import HermeticUnavailableError
 from novafabric.replay._intervention import InterventionError
+from novafabric.replay._request_compare import TIME_ONLY_NOTE
 from novafabric.replay._servability import describe_by_system, served_surface_help_items
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
@@ -320,7 +321,8 @@ def replay_cmd(
     Responses are served by position, so each served request is compared with
     the recorded one (model and messages): a changed one is the divergence
     model_request_mismatch (the response is still served; the replay ends
-    failed), and one that cannot be compared gives not_compared.
+    failed), and one that cannot be compared gives not_compared. Messages that
+    differ only in dates or times of day are noted, not failed (a heuristic).
     --allow-request-changes reports changes without failing or changing the
     verdict. The replay directory holds a replay capsule:
     `nova diff <capsule> <replay-dir>` compares the two runs.
@@ -823,6 +825,10 @@ def _print_fidelity(fidelity: dict[str, Any]) -> None:
                 f"    {check.get('name')}: {check.get('note')}",
                 style="yellow", markup=False, highlight=False,
             )
+    for check in checks:  # told apart from a change, and said
+        note = str(check.get("note") or "")
+        if check.get("equal") is True and TIME_ONLY_NOTE in note:
+            console.print(f"    note: {note}", markup=False, highlight=False)
     for check in checks:  # which calls sent something else
         if check.get("name") == "model_request_content" and check.get("equal") is False:
             how = (

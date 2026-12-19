@@ -7,6 +7,10 @@ with what the replayed process sent. The sent request is read with the same
 functions capture uses, and both sides go through the capsule's redaction.
 Nothing returned here holds a message value.
 
+A heuristic, not a proof: a request whose messages differ only in text written
+like a date or a time of day is told apart (:func:`differs_only_in_time`), since
+replay does not substitute the clock.
+
 What differs only because of replay is not a difference. An earlier reply that
 the workload sends back is compared on what replay serves of it: text and tool
 calls (parsed arguments), not thinking or reasoning blocks, extra response
@@ -53,6 +57,31 @@ REQUEST_CHECK_REWRITTEN = "rewritten_at_capture"
 ECHO_REWRITTEN = (
     "the capsule holds values a masker or a PII token rewrote at capture, so this "
     "result cannot be compared"
+)
+
+#: ``model_request`` event outcome, and the note, for a difference in dates and
+#: times alone.
+TIME_ONLY_OUTCOME = "time_only"
+TIME_ONLY_NOTE = "request changed: time values only"
+
+_MONTH = (
+    r"(?:January|February|March|April|May|June|July|August|September|October|November"
+    r"|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?"
+)
+_WEEKDAY = r"(?:(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day|Mon|Tue|Wed|Thu|Fri|Sat|Sun),? "
+_MM_DD = r"(?:0[1-9]|1[0-2])[-/](?:0[1-9]|[12]\d|3[01])"
+_DAY = r"\d{1,2}(?:st|nd|rd|th)?"
+_DATE = rf"(?:\d{{4}}[-/]{_MM_DD}|{_DAY} {_MONTH},? \d{{4}}|{_MONTH} {_DAY},? \d{{4}})"
+_SECONDS = r"(?::[0-5]\d(?:[.,]\d{1,9})?)?"
+_CLOCK = (
+    rf"(?:(?:0?[1-9]|1[0-2]):[0-5]\d{_SECONDS} ?[AaPp][Mm]"
+    rf"|(?:[01]\d|2[0-3]):[0-5]\d{_SECONDS}(?:Z| ?UTC| ?GMT|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)"
+)
+#: A date (with or without a time) or a time of day. Bare numbers (epoch seconds),
+#: a month or a weekday alone, and digits inside a word or a name do not match.
+_TIME_VALUE = re.compile(
+    rf"(?<![\w-])(?:(?:{_WEEKDAY})?{_DATE}(?:(?:T| at | ){_CLOCK})?|(?<![.:]){_CLOCK})"
+    r"(?![\w-]|:\d)"
 )
 
 _MODEL_CALLS_REF = re.compile(r"model-calls\.jsonl#L(\d+)(?: (.*))?", re.DOTALL)
@@ -226,6 +255,30 @@ def compare_request(
     if echo_digest(sides[1]) != echo_digest(sides[0]):
         differs.append("messages")
     return differs
+
+
+def _without_time_values(value: Any) -> Any:
+    if isinstance(value, str):
+        return _TIME_VALUE.sub("\x00", value)
+    if isinstance(value, dict):
+        return {k: _without_time_values(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_without_time_values(v) for v in value]
+    return value
+
+
+def differs_only_in_time(
+    record: Mapping[str, Any], request: Mapping[str, Any], queue: str, fields: list[str]
+) -> bool:
+    """Whether the *fields* :func:`compare_request` named differ only in dates and
+    times. A changed model is never such a difference."""
+    if fields != ["messages"]:
+        return False
+    sides = _sides(record, request, queue)
+    if sides is None:
+        return False
+    recorded, sent = (_without_time_values(side) for side in sides)
+    return echo_digest(recorded) == echo_digest(sent)
 
 
 def _label(value: Any) -> str:

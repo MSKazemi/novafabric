@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 from typing import Any
 
+import pytest
+
 from novafabric.replay._fidelity import model_request_check
 from novafabric.replay._request_compare import (
     compare_request,
     describe_difference,
+    differs_only_in_time,
     mark_rewritten,
     masked_sides,
     rewritten_at_capture,
@@ -209,3 +212,77 @@ def test_a_check_that_decides_the_verdict_is_not_advisory() -> None:
     assert enforced.equal is None and "advisory" not in enforced.as_dict()
     # With no served request there is nothing to require.
     assert model_request_check([], enforced=True).as_dict()["advisory"] is True
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("today is 2026-12-19.", "today is 2027-01-02."),
+    ("now: 2026-12-19T03:30:00Z", "now: 2026-12-20T11:05:09.123456+01:00"),
+    ("at 2026-12-19 03:30", "at 2026-12-19 03:31"),
+    ("Today is Saturday, December 19, 2026", "Today is Monday, January 4, 2027"),
+    ("Sat, 19 Dec 2026 03:30:00 GMT", "Sun, 20 Dec 2026 04:00:00 GMT"),
+    ("call me at 9:30 PM", "call me at 10:05 am"),
+    ("logs/2026/12/19 (03:30:00)", "logs/2026/12/20 (04:00:00)"),
+])
+def test_dates_and_times_alone_are_told_apart(old: str, new: str) -> None:
+    record, sent = _record(old), _request(new)
+    fields = compare_request(record, sent)
+    assert fields == ["messages"]
+    assert differs_only_in_time(record, sent, "openai", fields)
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    ("delete 2026-12-19", "archive 2026-12-20"),
+    ("due 2026-12-19", "due soon"),
+    ("on Monday", "on Friday"),
+    ("in March", "in April"),
+    ("epoch 1797650000", "epoch 1797653600"),
+    ("open report-2026-12-19.csv", "open report-2026-12-20.csv"),
+    ("run_2026-12-19", "run_2026-12-20"),
+    ("use gpt-4o-2024-05-13", "use gpt-4o-2024-08-06"),
+    ("id 11111111-1111-4111-8111-111111111111", "id 22222222-2222-4222-8222-222222222222"),
+    ("ratio 1:10", "ratio 1:20"),
+    ("version 12.30", "version 12.31"),
+    ("pay 100", "pay 900"),
+])
+def test_anything_else_stays_a_change(old: str, new: str) -> None:
+    record, sent = _record(old), _request(new)
+    assert not differs_only_in_time(record, sent, "openai", ["messages"])
+
+
+def test_a_changed_model_is_never_a_time_difference() -> None:
+    record = _record("on 2026-12-19", model="gpt-4o")
+    sent = _request("on 2026-12-20", model="gpt-5")
+    fields = compare_request(record, sent)
+    assert fields == ["model", "messages"]
+    assert not differs_only_in_time(record, sent, "openai", fields)
+
+
+def test_time_only_requests_are_noted_and_leave_the_check_true() -> None:
+    check = model_request_check(
+        [_event("time_only", fields=["messages"]), _event("matched")], enforced=True
+    )
+    assert (check.equal, check.recorded, check.replayed) == (True, 2, 2)
+    assert "request changed: time values only in 1 of 2" in str(check.note)
+
+
+def test_the_description_holds_no_text_from_any_part_of_a_message() -> None:
+    """Blocks, tool-call names and arguments, tool results, names and unknown
+    roles: positions, field names and lengths only."""
+    def messages(word: str) -> list[dict[str, Any]]:
+        return [
+            {"role": "user", "content": [{"type": "text", "text": f"{word} block"}]},
+            {"role": "assistant", "content": f"{word} reply", "tool_calls": [{
+                "id": "call_1", "type": "function", "function": {
+                    "name": f"{word}_tool", "arguments": json.dumps({f"{word}_key": word})}}]},
+            {"role": "tool", "tool_call_id": f"{word}_id", "content": f"{word} result"},
+            {"role": f"{word} role", "name": f"{word} name", "content": word},
+        ]
+
+    for index in range(4):
+        sent = messages("alpha")
+        sent[index] = messages("omega")[index]
+        record = _record()
+        record["gen_ai.request.messages"] = messages("alpha")
+        text = describe_difference(record, {"messages": sent}, "openai", ["messages"])
+        assert f"message {index + 1} (" in text
+        assert "alpha" not in text and "omega" not in text, text

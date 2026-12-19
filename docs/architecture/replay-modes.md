@@ -906,7 +906,7 @@ what the capsule recorded:
 | `observation` (required) | — | `equal: true` when the launched program is a Python interpreter or script the replay can hook **and** that process itself reported its dispatcher, network observer and child-process observer installed; otherwise `null`, with the reason in `note` (see [what `faithful` covers](#what-faithful-covers-the-supported-scope)) |
 | `outcome_evidence` (required) | — | `equal: true` when something beyond the exit code was compared: recorded stdout that is not empty, a recorded file with non-empty content that was written again, or a served model or tool call; otherwise `null` |
 | `stream_bytes` (required when present, experimental) | the number of streamed calls served | the number whose content and tool-call argument strings matched the recorded ones, piece by piece; `equal: false` when one differs, `null` when the capsule did not keep the pieces (an earlier version, or more than 20000 fragments) |
-| `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched; `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
+| `model_request_content` (required when a call was served, experimental; advisory under `--allow-request-changes`) | the number of served model requests compared with `gen_ai.request.model` / `gen_ai.request.messages` of the record answering them | the number that matched, including requests that differ in [time values only](#changed-model-requests-experimental); `equal: false` when one differs, `null` when one could not be compared and none differs; `note` names the differing calls and fields, never a message value |
 
 #### Changed model requests (experimental)
 
@@ -941,10 +941,21 @@ without request messages, a record a masker or a PII token rewrote at capture,
 and every call served after a reply rewritten that way) makes the check `null`
 unless another request differs, so the verdict is `not_compared`.
 
+**Time values only** (a heuristic). Replay does not substitute the clock, so a
+workload that puts the current date or time into a prompt sends another request
+each time. A request whose messages differ only in text written like a date or a
+time of day (`2026-12-19`, `2026-12-19T03:30:00Z`, `19 December 2026`,
+`Saturday, December 19, 2026`, `9:30 PM`) is reported as
+`request changed: time values only`: a note, not a divergence, and the verdict is
+unchanged. It cannot tell the clock from an edit, so a date you changed in a
+prompt yourself is noted the same way. Still changes: epoch numbers, a weekday or
+month on its own, a date inside a hyphenated or underscored name
+(`report-2026-12-19.csv`), a model id, and any other difference next to a date.
+
 **Reported as changes,** although the program did not change:
 
-- A date, time, UUID or temporary path the workload itself writes into a
-  prompt. Nothing is masked.
+- A UUID, temporary path or epoch number the workload itself writes into a
+  prompt. Nothing is masked (dates and times of day: see above).
 - Model calls made in parallel that start in another order: each is served the
   response at its position, which may belong to the other call.
 - A tool that runs live during replay and returns something else.

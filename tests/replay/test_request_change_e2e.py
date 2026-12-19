@@ -178,6 +178,13 @@ def own_uuid():
     return ask(openai_client([completion(ANSWER)]), f"request {uuid.uuid4()}").choices[0].message.content
 
 
+def clock():
+    stamp = "2026-12-19T03:30:00Z" if PHASE == "capture" else "2027-01-02T11:00:05Z"
+    prompt = os.environ.get("PROMPT", "what is the weather")
+    return ask(openai_client([completion(ANSWER)]),
+               f"{prompt}. The time is {stamp}.").choices[0].message.content
+
+
 def reordered():
     client = openai_client([completion(ANSWER), completion(ANSWER)])
     prompts = ["about Paris", "about Rome"]
@@ -471,6 +478,23 @@ def test_a_copied_created_time_is_reported_because_replay_serves_zero(
     prompt that copies it is another request."""
     message = _assert_changed(*capture("created_echo").replay())
     assert "call #2" in message
+
+
+def test_a_difference_in_time_values_only_is_noted_and_not_failed(
+    capture, monkeypatch: pytest.MonkeyPatch  # type: ignore[no-untyped-def]
+) -> None:
+    run = capture("clock")
+    result, report = run.replay("--require-faithful")
+
+    assert result.exit_code == 0, (result.output, report)
+    assert (report["status"], _kinds(report)) == ("success", [])
+    assert report["fidelity"]["verdict"] == "faithful"
+    assert "request changed: time values only" in _check(report)["note"]
+    assert "request changed: time values only" in " ".join(result.output.split())
+    assert "2027-01-02" not in json.dumps(report) + result.output
+
+    monkeypatch.setenv("PROMPT", "delete everything now")
+    _assert_changed(*run.replay())
 
 
 # ── what replay itself changes is not a change ───────────────────────────────
