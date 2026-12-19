@@ -5630,7 +5630,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "dest",
         "label": "--dest",
         "type": "text",
-        "hint": "Destination: a local directory (always works) or s3://bucket[/prefix] (any S3-compatible endpoint; set NOVA_S3_ENDPOINT_URL for a private one). azure:// and gcs:// are planned (ADR-0141 P2).",
+        "hint": "Destination: a local directory or file:///path (always works) or s3://bucket[/prefix] (any S3-compatible endpoint; set NOVA_S3_ENDPOINT_URL for a private one). azure:// and gcs:// are planned (ADR-0141 P2).",
         "flag": "--dest",
         "required": true
       },
