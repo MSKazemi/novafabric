@@ -26,7 +26,7 @@
  *                     Playwright's bundled Chromium
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -65,6 +65,27 @@ export interface StartOptions {
   port?: number;
   /** Extra `nova serve` flags (e.g. `--topology`). */
   serveArgs?: string[];
+  /**
+   * One entry per seeded capsule: the model that capsule's run called, or `null` for a run
+   * that called none. The topology graph links each run to the models it called, so runs
+   * that name the same model form one cluster and runs that name different models form
+   * separate ones (a run that calls nothing has no edge and lands in the shared "misc"
+   * cluster). A recorded call is written into the capsule after the capture, with no
+   * network and no provider; it cannot be combined with `seal`, which would no longer
+   * cover the capsule. Shorter than `capsules` leaves the rest without a call.
+   */
+  modelCalls?: Array<string | null>;
+}
+
+/** A recorded model call for `model`, in the shape the topology seed reads. */
+function modelCallRecord(model: string, n: number): string {
+  return `${JSON.stringify({
+    model_call_id: `live-e2e-${n}`,
+    'gen_ai.system': 'live-e2e',
+    'gen_ai.request.model': model,
+    'gen_ai.response.model': model,
+    status: 'success',
+  })}\n`;
 }
 
 /** Keep at most this much server output (the tail), so a chatty run stays bounded. */
@@ -281,13 +302,24 @@ export async function startServer(capsules = 2, opts: StartOptions = {}): Promis
       });
       if (init.status !== 0) throw new Error(`nova seal init failed: ${init.stdout}\n${init.stderr}`);
     }
+    if (opts.seal && opts.modelCalls?.some((m) => m !== null)) {
+      throw new Error('modelCalls rewrites a capsule after capture, so it cannot be sealed');
+    }
+    const capsuleRoot = env.NOVAFABRIC_CAPSULE_DIR!;
     for (let i = 0; i < capsules; i++) {
+      const before = new Set(existsSync(capsuleRoot) ? readdirSync(capsuleRoot) : []);
       const cap = spawnSync(py, ['-m', 'novafabric.cli.main', 'capture', '--', 'python3', job], {
         env,
         encoding: 'utf8',
         timeout: 180_000,
       });
       if (cap.status !== 0) throw new Error(`seeding capsule failed: ${cap.stdout}\n${cap.stderr}`);
+      const model = opts.modelCalls?.[i] ?? null;
+      if (model !== null) {
+        const made = readdirSync(capsuleRoot).filter((n) => !before.has(n));
+        if (made.length !== 1) throw new Error(`expected one new capsule after capture ${i}, found ${made.length}`);
+        appendFileSync(join(capsuleRoot, made[0], 'model-calls.jsonl'), modelCallRecord(model, i));
+      }
     }
     const port = await freePort(opts.port);
     const serveArgs = ['serve', '--experimental', '--no-browser', ...(opts.serveArgs ?? [])];

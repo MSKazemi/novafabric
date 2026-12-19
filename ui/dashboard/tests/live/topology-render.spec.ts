@@ -26,6 +26,8 @@ interface Drawing {
   dark: number;
   /** Centre of the largest saturated blob (a node), in the element's CSS pixels. */
   node: { x: number; y: number } | null;
+  /** Every saturated blob (a node), left to right: centre in CSS pixels, share of the area, label ink. */
+  blobs: Array<{ x: number; y: number; share: number; labelInk: number }>;
 }
 
 /** Read what is on screen in the graph container from a screenshot of it. */
@@ -62,6 +64,7 @@ async function drawing(page: Page): Promise<Drawing> {
         }
       }
       let best: { size: number; x: number; y: number } | null = null;
+      const found: Array<{ size: number; x: number; y: number }> = [];
       for (let start = 0; start < node.length; start++) {
         if (node[start] !== 1) continue;
         const stack = [start];
@@ -83,13 +86,35 @@ async function drawing(page: Page): Promise<Drawing> {
             }
           }
         }
+        if (size > 20) found.push({ size, x: sx / size, y: sy / size });
         if (!best || size > best.size) best = { size, x: sx / size, y: sy / size };
       }
+      // Label ink: dark pixels in a band to the right of a node, where its label is drawn.
+      const inkBeside = (b: { size: number; x: number; y: number }) => {
+        const r = Math.sqrt(b.size / Math.PI);
+        let ink = 0;
+        for (let y = Math.max(0, Math.round(b.y - 12)); y < Math.min(H, Math.round(b.y + 12)); y++) {
+          for (let x = Math.round(b.x + r); x < Math.min(W, Math.round(b.x + r + 140)); x++) {
+            if (isControl(x, y)) continue;
+            const i = (y * W + x) * 4;
+            if (data[i] < 90 && data[i + 1] < 90 && data[i + 2] < 90) ink++;
+          }
+        }
+        return ink;
+      };
       return {
         coloured,
         filled: coloured / (W * H),
         dark,
         node: best && best.size > 20 ? { x: (best.x * width) / W, y: (best.y * height) / H } : null,
+        blobs: found
+          .sort((a, b) => a.x - b.x)
+          .map((b) => ({
+            x: (b.x * width) / W,
+            y: (b.y * height) / H,
+            share: b.size / (W * H),
+            labelInk: inkBeside(b),
+          })),
       };
     },
     { png, width: box.width, height: box.height, bg: BACKGROUND },
@@ -113,6 +138,7 @@ test.describe('topology viewer in a real browser', () => {
 
   let withTopology: LiveServer | undefined;
   let without: LiveServer | undefined;
+  let twoClusters: LiveServer | undefined;
 
   test.beforeAll(async ({}, testInfo) => {
     const log = (name: string) => join(testInfo.project.outputDir, `nova-serve-${name}.log`);
@@ -123,10 +149,28 @@ test.describe('topology viewer in a real browser', () => {
       headers: { Authorization: `Bearer ${withTopology.token}` },
     });
     expect(seeded.ok).toBe(true);
+    // Four runs that call two different models: two components of three nodes, which the
+    // server's clustering returns as two clusters (the three-run server above has one).
+    twoClusters = await startServer(4, {
+      serveArgs: ['--topology'],
+      logFile: log('two-clusters'),
+      modelCalls: ['model-a', 'model-a', 'model-b', 'model-b'],
+    });
+    const seededTwo = await fetch(`${twoClusters.base}/api/topology/seed`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${twoClusters.token}` },
+    });
+    expect(seededTwo.ok).toBe(true);
+    const list = await fetch(`${twoClusters.base}/topology/cluster-list`, {
+      headers: { Authorization: `Bearer ${twoClusters.token}` },
+    });
+    const rows = (await list.json()) as Array<{ cluster_id: number; agent_count: number }>;
+    expect(rows.map((r) => r.agent_count).sort(), 'the fixture must make exactly two clusters of three').toEqual([3, 3]);
   });
   test.afterAll(async () => {
     await withTopology?.stop();
     await without?.stop();
+    await twoClusters?.stop();
   });
 
   const open = async (page: Page, server: LiveServer) => {
@@ -174,6 +218,70 @@ test.describe('topology viewer in a real browser', () => {
     expect(calls.filled, 'share of the call-graph view covered').toBeLessThan(0.25);
     expect(calls.node).not.toBeNull();
     expect(errors).toEqual([]);
+  });
+
+  test('two clusters are drawn apart, each small and labelled, and each one expands on a click', async ({ page }) => {
+    const errors: string[] = [];
+    const expanded: number[] = [];
+    let binaryFrames = 0;
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('websocket', (ws) => {
+      ws.on('framesent', (f) => {
+        const m = String(f.payload);
+        if (m.includes('"subgraph_expand"')) expanded.push((JSON.parse(m) as { cluster_id: number }).cluster_id);
+      });
+      ws.on('framereceived', (f) => {
+        if (typeof f.payload !== 'string') binaryFrames += 1;
+      });
+    });
+    await open(page, twoClusters!);
+    await expect(page.getByRole('button', { name: 'Cluster' })).toHaveAttribute('aria-pressed', 'true');
+
+    await expect.poll(async () => (await drawing(page)).blobs.length, { timeout: 30_000 }).toBe(2);
+    await page.getByTitle('Fit to screen').click();
+    await page.waitForTimeout(1000); // the fit animation and the force layout settling
+    const view = await drawing(page);
+    expect(view.blobs, 'two nodes, one per cluster').toHaveLength(2);
+    for (const blob of view.blobs) {
+      expect(blob.share, 'share of the canvas one node covers').toBeLessThan(0.25);
+      expect(blob.labelInk, 'label pixels beside the node').toBeGreaterThan(15);
+    }
+    // Apart, not drawn on top of one another.
+    const [a, b] = view.blobs;
+    expect(Math.hypot(a.x - b.x, a.y - b.y), 'distance between the two nodes').toBeGreaterThan(40);
+    expect(view.filled, 'share of the view covered').toBeLessThan(0.25);
+
+    // A click on each node expands that cluster: two requests, for two different clusters.
+    const box = (await page.getByLabel('Agent topology graph').boundingBox())!;
+    await page.mouse.click(box.x + a.x, box.y + a.y);
+    await expect.poll(() => expanded.length).toBe(1);
+    await expect.poll(() => binaryFrames).toBeGreaterThanOrEqual(2); // the answer: a nodes frame and an edges frame
+    // Expanding moves the camera and the layout, so the second cluster is clicked on a fresh
+    // page, where the layout is the server's again: its node is the other one of the two.
+    await page.reload();
+    await expect.poll(async () => (await drawing(page)).blobs.length, { timeout: 30_000 }).toBe(2);
+    await page.getByTitle('Fit to screen').click();
+    await page.waitForTimeout(1000);
+    const again = (await drawing(page)).blobs;
+    expect(again).toHaveLength(2);
+    await page.mouse.click(box.x + again[1].x, box.y + again[1].y);
+    await expect.poll(() => expanded.length).toBe(2);
+    expect(new Set(expanded).size, 'two different clusters were expanded').toBe(2);
+
+    await page.getByRole('button', { name: 'Call-graph' }).click();
+    await page.waitForTimeout(1000);
+    const calls = await drawing(page);
+    expect(calls.blobs.length, 'nodes in the call-graph view').toBeGreaterThanOrEqual(2);
+    for (const blob of calls.blobs) expect(blob.share).toBeLessThan(0.25);
+    expect(errors).toEqual([]);
+  });
+
+  test('without WebGL both clusters are in the table', async ({ page }) => {
+    await withoutWebGL(page);
+    await open(page, twoClusters!);
+    await expect(page.getByRole('status')).toContainText(/WebGL/);
+    await expect(page.getByRole('table')).toBeVisible();
+    await expect(page.getByRole('row')).toHaveCount(3); // the header and one row per cluster
   });
 
   test('without WebGL the page says so, opens on the table and turns the graph views off', async ({ page }) => {
