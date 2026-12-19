@@ -1296,7 +1296,9 @@ nova run show .novafabric/spool/ --run-id 01HXPARENT --with-children --output js
 
 Options:
 - `--run-id TEXT` — parent run_id (inferred from `capsule.json` if omitted)
-- `--with-children` — render the full child tree
+- `--with-children` — render the full child tree. The status of a sealed run in the tree comes
+  from its signed manifest, not from `capsule.json` (`unknown` when that manifest cannot be
+  read). This does not check the signature; run `nova verify <capsule_dir>` for that.
 - `--output text|json` — output format (default: `text`)
 
 ### nova run lineage \<run-id\>
@@ -12758,7 +12760,12 @@ For ingest a seal counts as `valid` only if it also names the event streams abou
 legacy seal made before evidence digests, is `invalid` (the note says the seal "does not cover
 its event streams"; that is not a claim the stream was edited). `ingest-all` skips capsules
 an earlier ingest already tracked, so `tampered_capsules` lists only those ingested in that
-call; a capsule tampered after its first ingest is not re-checked there.
+call. `seal_invalid_runs` (additive, absent when empty) names every directory under the base
+holding one of those event files, skipped ones included, whose seal does not verify now. It
+checks the 1,000 most recently changed sealed directories and states the rest as
+`seal_unchecked_count`. A stream added after sealing, or a legacy seal made before evidence
+digests, leaves the seal itself verifying, so such a capsule appears only in
+`tampered_capsules`, on the call that ingests it.
 `POST /api/kg/ingest` already refuses (HTTP error) a capsule holding a top-level symlink,
 a linked `.seal` included. `nova kg ingest` itself takes its verified flag from the
 command line and does not read the seal.

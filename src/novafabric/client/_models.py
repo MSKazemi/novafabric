@@ -60,6 +60,7 @@ class CapsuleSummary(_Model):
     duration_ms: float | None = None
     command: str | list[str] | None = None
     exit_code: int | None = None
+    seal_invalid: bool | None = None
 
 
 class CapsuleDetail(CapsuleSummary):

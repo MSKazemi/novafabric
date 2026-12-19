@@ -33,6 +33,7 @@ pytest.importorskip("kuzu")
 
 from novafabric.capture.finalize import evidence_digests  # noqa: E402
 from novafabric.kg.store import KGStore  # noqa: E402
+from novafabric.serve import seal_listing  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.trust.novaseal import KeyConfig, NovaSeal  # noqa: E402
 
@@ -224,6 +225,60 @@ def test_ingest_all_names_the_tampered_capsules_only(
     body = client.post("/api/kg/ingest-all", headers=HEADERS, json={}).json()
     assert body["ok"] is True, body
     assert sorted(body["tampered_capsules"]) == ["bad", "linked"]
+
+
+def _ingest_all(client: TestClient) -> dict:  # type: ignore[type-arg]
+    body = client.post("/api/kg/ingest-all", headers=HEADERS, json={}).json()
+    assert body["ok"] is True, body
+    return body  # type: ignore[no-any-return]
+
+
+def test_a_repeat_ingest_all_still_names_the_invalid_seals(
+    stack: tuple[TestClient, Path, Path], tmp_path: Path
+) -> None:
+    client, store, _ = stack
+    _make(store, "absent", tmp_path / "w1", name="unsigned")
+    _make(store, "tampered_manifest", tmp_path / "w2", name="bad")
+    good = _make(store, "valid", tmp_path / "w3", name="good")
+    assert client.post("/api/kg/init", headers=HEADERS).json()["ok"] is True
+    assert _ingest_all(client)["seal_invalid_runs"] == ["bad"]
+
+    with (good / "model-calls.jsonl").open("a") as fh:  # edited after its ingest
+        fh.write(json.dumps({**CALL, "model_call_id": "m2"}) + "\n")
+    body = _ingest_all(client)
+
+    assert (body["newly_ingested"], body["skipped"]) == (0, 3)
+    assert body["tampered_capsules"] == []
+    assert body["seal_invalid_runs"] == ["bad", "good"]
+    assert "seal_unchecked_count" not in body
+
+
+def test_ingest_all_without_an_invalid_seal_adds_no_seal_field(
+    stack: tuple[TestClient, Path, Path], tmp_path: Path
+) -> None:
+    client, store, _ = stack
+    _make(store, "absent", tmp_path / "w1", name="unsigned")
+    _make(store, "valid", tmp_path / "w2", name="good")
+    assert client.post("/api/kg/init", headers=HEADERS).json()["ok"] is True
+    for _ in range(2):
+        body = _ingest_all(client)
+        assert "seal_invalid_runs" not in body
+        assert "seal_unchecked_count" not in body
+
+
+def test_ingest_all_bounds_the_seal_checks_to_the_newest(
+    stack: tuple[TestClient, Path, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, store, _ = stack
+    old = _make(store, "tampered_manifest", tmp_path / "w1", name="a-old")
+    new = _make(store, "tampered_manifest", tmp_path / "w2", name="b-new")
+    os.utime(old, (1_000_000, 1_000_000))
+    os.utime(new, (2_000_000, 2_000_000))
+    monkeypatch.setattr(seal_listing, "MAX_AGGREGATE_SEAL_CHECKS", 1)
+    assert client.post("/api/kg/init", headers=HEADERS).json()["ok"] is True
+    body = _ingest_all(client)
+    assert body["seal_invalid_runs"] == ["b-new"]
+    assert body["seal_unchecked_count"] == 1
 
 
 @pytest.mark.parametrize("kind", UNBOUND_KINDS)

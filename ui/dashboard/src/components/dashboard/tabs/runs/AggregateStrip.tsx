@@ -16,6 +16,7 @@ import { useEffect, useState } from 'react';
 import { clsx } from 'clsx';
 import { api, type AnalyticsSummary } from '../../../../lib/api';
 import AggregateRefusal from '../../AggregateRefusal';
+import SealCountNotice from '../../../ui/SealCountNotice';
 
 type Metric = 'runs' | 'failed' | 'p95';
 
@@ -113,6 +114,8 @@ export default function AggregateStrip({
           Aggregates unavailable: {error}
         </p>
       )}
+
+      <SealCountNotice source={data} />
 
       {refused && verdict && <AggregateRefusal verdict={verdict} compact testId="aggregate-strip-refusal" />}
 

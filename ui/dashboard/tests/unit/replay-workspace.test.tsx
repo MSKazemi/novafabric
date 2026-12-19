@@ -104,6 +104,9 @@ describe('mode contracts', () => {
     expect(mockedDryRunCommand("/my runs/it's")).toBe(`nova replay '/my runs/it'\\''s' --dry-run`);
     expect(shellQuote('$(rm -rf ~)')).toBe(`'$(rm -rf ~)'`);
     expect(shellQuote('')).toBe(`''`);
+    // "~/" stays outside the quotes, or the shell would not expand it.
+    expect(shellQuote('~/runs/R1')).toBe('~/runs/R1');
+    expect(shellQuote('~/my runs/R1')).toBe(`~/'my runs/R1'`);
   });
 
   it('says what the report means for each mode, and unknown when there is none', () => {

@@ -5,6 +5,7 @@ import AggregateRefusal from '../AggregateRefusal';
 import ReportChart, { type ReportChartSpec } from '../ReportChart';
 import '../../../styles/reports-print.css';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import SealCountNotice, { type SealCounts } from '../../ui/SealCountNotice';
 
 interface ReportDef {
   id: string;
@@ -148,6 +149,7 @@ export default function ReportsTab() {
   const [chartSpecs, setChartSpecs] = useState<Record<string, ReportChartSpec | null>>({});
   // ADR-0234 D2 — a refused aggregate report is shown as its reason, not as "no data".
   const [verdict, setVerdict] = useState<AggregateVerdict | null>(null);
+  const [seals, setSeals] = useState<SealCounts | null>(null);
   // Only the newest run may update the preview (another report may be selected by now).
   const latestRun = useRef(0);
 
@@ -179,6 +181,7 @@ export default function ReportsTab() {
     setNotes([]);
     setError(null);
     setVerdict(null);
+    setSeals(null);
   }, []);
 
   const runReport = useCallback(async (def: ReportDef, filters: Record<string, string>) => {
@@ -192,12 +195,13 @@ export default function ReportsTab() {
         count: number;
         aggregate?: AggregateVerdict;
         notes?: string[];
-      };
+      } & SealCounts;
       if (ticket !== latestRun.current) return;
       setNotes(result.notes ?? []);
       setColumns(result.columns);
       setRows(result.rows);
       setVerdict(result.aggregate ?? null);
+      setSeals(result);
     } catch (e) {
       if (ticket === latestRun.current) setError(String(e));
     } finally {
@@ -384,6 +388,7 @@ export default function ReportsTab() {
               {notes.map(n => <p key={n}>{n}</p>)}
             </div>
           )}
+          {!loading && <SealCountNotice source={seals} />}
           {!loading && verdict && !verdict.computable && (
             <AggregateRefusal verdict={verdict} testId="report-refusal" />
           )}

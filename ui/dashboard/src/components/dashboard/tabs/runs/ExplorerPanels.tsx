@@ -26,6 +26,8 @@ import TrustChecks from '../../trust/TrustChecks';
 import { CAPTURE_INCOMPLETE_VERDICT, buildTrustChecks, trustVerdict } from '../../trust/checks';
 import { CaptureIncompleteBadge, isCaptureIncomplete } from './CaptureIncomplete';
 import SkippedLineageNote from './SkippedLineageNote';
+import SealInvalidBadge from './SealInvalidBadge';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 
 function fmtDuration(ms: number | null | undefined): string {
   if (ms == null) return '—';
@@ -340,7 +342,7 @@ export function IntegrityPanel({
   );
 }
 
-interface Edge { source_run_id?: string; target_run_id?: string; edge_type?: string }
+interface Edge { source_run_id?: string; target_run_id?: string; edge_type?: string; seal_invalid?: boolean }
 
 export function LineageNeighbours({
   runId,
@@ -351,9 +353,9 @@ export function LineageNeighbours({
   runId: string;
   onOpen: (runId: string) => void;
   onCompareTo?: (ids: string[]) => void;
-  load?: (runId: string) => Promise<{ edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number }>;
+  load?: (runId: string) => Promise<{ edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number; seal_status?: string; seal_reason?: string }>;
 }) {
-  const [state, setState] = useState<{ loading: boolean; edges: Edge[] | null; error: string | null; skipped?: number }>({
+  const [state, setState] = useState<{ loading: boolean; edges: Edge[] | null; error: string | null; skipped?: number; seal?: { seal_status?: string; seal_reason?: string } }>({
     loading: true, edges: null, error: null,
   });
   const [tick, setTick] = useState(0);
@@ -362,7 +364,7 @@ export function LineageNeighbours({
     let cancelled = false;
     setState({ loading: true, edges: null, error: null });
     load(runId)
-      .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null, skipped: r.skipped_lines }); })
+      .then(r => { if (!cancelled) setState({ loading: false, edges: r.edges as Edge[], error: null, skipped: r.skipped_lines, seal: r }); })
       .catch(e => { if (!cancelled) setState({ loading: false, edges: null, error: (e as Error).message }); });
     return () => { cancelled = true; };
   }, [runId, load, tick]);
@@ -377,6 +379,7 @@ export function LineageNeighbours({
       </header>
       {state.loading && <Loading />}
       {state.error && <ErrorBox message={state.error} onRetry={() => setTick(t => t + 1)} />}
+      <SealStatusNotice source={state.seal} />
       <SkippedLineageNote count={state.skipped} />
       {state.edges && state.edges.length === 0 && (
         <EmptyState
@@ -398,6 +401,7 @@ export function LineageNeighbours({
                 <span className="shrink-0 text-2xs font-mono px-1.5 py-px rounded bg-[var(--color-bg-sunken)] border border-[var(--color-border)]">
                   {e.edge_type ?? 'contains'}
                 </span>
+                {e.seal_invalid && <SealInvalidBadge label="edge: seal invalid" />}
                 <button
                   type="button"
                   disabled={!other}

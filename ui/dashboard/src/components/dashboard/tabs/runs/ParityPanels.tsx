@@ -13,6 +13,8 @@ import { SEVERITY_STYLE, SeverityBadge } from './severity';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
 import ScanCoverage, { scanIsPartial } from '../../trust/ScanCoverage';
 import SkippedLineageNote from './SkippedLineageNote';
+import SealInvalidBadge from './SealInvalidBadge';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 
 function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) {
   return (
@@ -26,6 +28,7 @@ function TreeNodeRow({ node, depth }: { node: CapsuleTreeNode; depth: number }) 
         {node.is_synthetic && (
           <span className="shrink-0 text-2xs text-[var(--color-text-faint)] italic">(synthetic)</span>
         )}
+        {node.seal_invalid && <SealInvalidBadge />}
       </div>
       {node.children.map(c => <TreeNodeRow key={c.run_id} node={c} depth={depth + 1} />)}
     </>
@@ -112,7 +115,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
   const [edgeTypes, setEdgeTypes] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [data, setData] = useState<{ edges: Array<Record<string, unknown>>; count: number; skipped_lines?: number } | null>(null);
+  const [data, setData] = useState<Awaited<ReturnType<typeof api.runSpoolLineage>> | null>(null);
 
   async function query() {
     if (!runId.trim() || busy) return;
@@ -181,6 +184,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
           <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">
             {data.count} edge{data.count !== 1 ? 's' : ''}
           </p>
+          <SealStatusNotice source={data} />
           <SkippedLineageNote count={data.skipped_lines} />
           {data.edges.length === 0 ? (
             <p className="text-xs text-[var(--color-text-muted)]">
@@ -204,6 +208,7 @@ export function RunSpoolLineagePanel({ runIds }: { runIds: string[] }) {
                         <span className="text-2xs px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-faint)]">
                           {String(e.edge_type ?? '—')}
                         </span>
+                        {e.seal_invalid === true && <SealInvalidBadge label="edge: seal invalid" />}
                       </td>
                       <td className="py-1.5 break-all">{String(e.target_run_id ?? '—')}</td>
                     </tr>

@@ -7,6 +7,7 @@ outside it, the last component alone. ``admin`` gets the value it always got.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -24,7 +25,7 @@ from novafabric.policy import _opa_sandbox  # noqa: E402
 from novafabric.serve import token_store  # noqa: E402
 from novafabric.serve.app import create_app  # noqa: E402
 from novafabric.serve.introspect import iter_routes  # noqa: E402
-from novafabric.serve.shown_paths import shown_path, shown_text  # noqa: E402
+from novafabric.serve.shown_paths import shown_path, shown_record, shown_text  # noqa: E402
 
 ADMIN = "server-token-0123456789abcdef"
 HOST = {"host": "127.0.0.1:4321"}
@@ -109,9 +110,7 @@ def test_no_listing_gives_a_non_admin_a_server_path(
     headers = _headers(_mint(scope))
     leaking = []
     for route in iter_routes(client.app):
-        # The audit trail and policy decisions are records, kept as written.
-        record = route.path in ("/api/audit", "/api/reports/dashboard-audit")
-        if "GET" not in route.methods or "{" in route.path or "stream" in route.path or record:
+        if "GET" not in route.methods or "{" in route.path or "stream" in route.path:
             continue
         body = client.get(route.path, headers=headers).text
         if str(srv.parent) in body:
@@ -250,3 +249,133 @@ def test_the_api_document_does_not_call_itself_read_only(client: TestClient) -> 
     assert "read-only" not in info["description"].lower()
     assert "token" in info["description"]
     assert "change state" in info["description"]
+
+
+# ---------------------------------------------------------------------------
+# Records, run routes and POST answers
+# ---------------------------------------------------------------------------
+
+
+def test_the_record_rule(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    home = tmp_path / "home dir"
+    monkeypatch.setenv("HOME", str(home))
+    record = {
+        "args": {"output_path": "/srv/nova/a.zip", "key": f"{home}/k.pem", "n": 1},
+        "cli_equivalent": "nova replay /srv/runs/01X --output=/srv/out/b.zip",
+        "error": "[Errno 2] No such file: '/srv/x/y.yaml'",
+        "list": ["file:///srv/x/z", None],
+        "resource": "GET /api/runs/{run_id}",
+        "url": "see https://example.org/a/b, or n/a",
+    }
+    before = json.dumps(record)
+
+    assert shown_record(record, full=False) == {
+        "args": {"output_path": "a.zip", "key": "~/k.pem", "n": 1},
+        "cli_equivalent": "nova replay 01X --output=b.zip",
+        "error": "[Errno 2] No such file: 'y.yaml'",
+        "list": ["file://z", None],
+        "resource": "GET /api/runs/{run_id}",
+        "url": "see https://example.org/a/b, or n/a",
+    }
+    assert json.dumps(record) == before, "the record given was changed"
+    assert shown_record(record, full=True) == record
+
+
+@pytest.fixture
+def ran(client: TestClient, srv: Path) -> str:
+    """One captured run, with its evidence export and a dry-run replay on record."""
+    capsule = CaptureOrchestrator(base_dir=srv / "runs").run(
+        command=[sys.executable, "-c", "pass"]
+    )
+    run_id = capsule.capsule_dir.name
+    admin = _headers(ADMIN)
+    for url in (f"/api/evidence/{run_id}", f"/api/runs/{run_id}/replay/dry-run"):
+        done = client.post(url, json={"confirmed": True}, headers=admin)
+        assert done.status_code == 200, done.text
+    return run_id
+
+
+def _assert_admin_only(
+    client: TestClient, srv: Path, method: str, url: str, scope: str, **kwargs: Any
+) -> None:
+    short = client.request(method, url, headers=_headers(_mint(scope)), **kwargs)
+    assert short.status_code == 200, short.text
+    assert str(srv) not in short.text, short.text
+    full = client.request(method, url, headers=_headers(ADMIN), **kwargs)
+    assert full.status_code == 200, full.text
+    assert str(srv) in full.text, "the route answered no path, so it tested nothing"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "/api/audit",
+        "/api/reports/dashboard-audit",
+        "/api/reports/dashboard-audit?format=csv",
+        "/api/reports/dashboard-audit/export",
+        "/api/policy/explain?decision_id={audit_id}",
+    ],
+)
+def test_records_name_server_paths_to_admin_only_and_stay_as_written(
+    client: TestClient, srv: Path, ran: str, url: str
+) -> None:
+    log = srv / "dashboard.jsonl"
+    (export,) = [
+        entry
+        for entry in map(json.loads, log.read_text(encoding="utf-8").splitlines())
+        if entry["action"] == "export_evidence"
+    ]
+    written = log.read_bytes()
+
+    _assert_admin_only(client, srv, "GET", url.format(audit_id=export["audit_id"]), "audit")
+
+    assert log.read_bytes() == written
+    assert str(srv / "runs" / ran) in export["cli_equivalent"]
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        ("GET", "/api/runs", None),
+        ("GET", "/api/runs/search", None),
+        ("GET", "/api/filter/runs", None),
+        ("GET", "/api/runs/{run_id}", None),
+        ("GET", "/api/runs/{run_id}/ledger", None),
+        ("GET", "/api/runs/{run_id}/replayability", None),
+        ("GET", "/api/assure/{run_id}", None),
+        ("POST", "/api/compliance/audit/report", {"run_id": "{run_id}"}),
+        ("POST", "/api/aibom/generate", {"run_id": "{run_id}", "force": True}),
+    ],
+)
+def test_run_routes_name_server_paths_to_admin_only(
+    client: TestClient,
+    srv: Path,
+    ran: str,
+    method: str,
+    url: str,
+    body: dict[str, Any] | None,
+) -> None:
+    if body and "run_id" in body:
+        body = {**body, "run_id": ran}
+    kwargs: dict[str, Any] = {} if body is None else {"json": body}
+    _assert_admin_only(client, srv, method, url.format(run_id=ran), "operate", **kwargs)
+
+
+def test_a_run_known_only_from_the_index_names_no_server_path(
+    client: TestClient, srv: Path, ran: str
+) -> None:
+    client.get("/api/runs", headers=_headers(ADMIN))
+    client.post("/api/ingest-capsule", json={"run_id": ran}, headers=_headers(ADMIN))
+    shutil.rmtree(srv / "runs" / ran)
+    _assert_admin_only(client, srv, "GET", f"/api/runs/{ran}", "read")
+
+
+def test_kg_answers_name_server_paths_to_admin_only(
+    client: TestClient, srv: Path, ran: str
+) -> None:
+    pytest.importorskip("kuzu")
+    _assert_admin_only(
+        client, srv, "POST", "/api/kg/ingest", "operate", json={"capsule_path": ran}
+    )
+    _assert_admin_only(client, srv, "POST", "/api/kg/ingest-all", "operate", json={})
+    _assert_admin_only(client, srv, "GET", "/v1/kg/audit", "audit")

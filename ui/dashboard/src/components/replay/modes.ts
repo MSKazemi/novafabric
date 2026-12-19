@@ -160,6 +160,8 @@ export const REPLAY_MODES: readonly ReplayModeContract[] = [
 
 /** POSIX shell quoting: bare when safe, else single-quoted. */
 export function shellQuote(arg: string): string {
+  // "~/..." is how a non-admin is shown a capsule path; quoted, it would not expand.
+  if (arg.length > 2 && arg.startsWith('~/')) return `~/${shellQuote(arg.slice(2))}`;
   if (arg !== '' && /^[A-Za-z0-9_./:@%+=,-]+$/.test(arg)) return arg;
   return `'${arg.replace(/'/g, `'\\''`)}'`;
 }

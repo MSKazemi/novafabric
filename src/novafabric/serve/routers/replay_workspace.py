@@ -746,9 +746,15 @@ def build_replay_workspace_router(
     # A plain ``def``: FastAPI runs it in the threadpool, off the event loop.
     def get_replayability(run_id: str, request: Request) -> dict[str, Any]:
         from novafabric.serve.authz import held_credential  # noqa: PLC0415
+        from novafabric.serve.shown_paths import full_paths, shown_fields  # noqa: PLC0415
 
         cdir = resolve_capsule(run_id, capsule_dir)
         held = held_credential(request)
-        return replayability_view(run_id, cdir, held_scope=None if held is None else held.scope)
+        view = replayability_view(run_id, cdir, held_scope=None if held is None else held.scope)
+        full = full_paths(request)
+        view["recorded_replays"] = [
+            shown_fields(replay, "replay_dir", full=full) for replay in view["recorded_replays"]
+        ]
+        return view
 
     return router

@@ -228,6 +228,40 @@ def test_a_run_published_after_revocation_is_not_delivered(build: Any) -> None:
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    ("scope", "by_ticket", "full"),
+    [("read", False, False), ("read", True, False), ("admin", False, True), ("admin", True, True)],
+)
+def test_a_streamed_run_names_the_server_path_to_admin_only(
+    build: Any, scope: str, by_ticket: bool, full: bool
+) -> None:
+    built = build()
+    secret = f"stream-{scope}-issued-token-abcdefgh"
+    token_store.issue(f"issued-{scope}", secret, scope)
+    headers = {"host": HOST, "authorization": f"Bearer {secret}"}
+    query = ""
+    if by_ticket:
+        minted = built.client.post(
+            "/api/stream-ticket", json={"stream": "runs"}, headers=headers
+        )
+        query, headers = f"ticket={minted.json()['ticket']}", {"host": HOST}
+    row = {"run_id": "01X", "capsule_path": "/srv/nova/runs/01X"}
+
+    async def scenario() -> None:
+        stream = Stream(built.app, "/api/runs/stream", query=query, headers=headers)
+        try:
+            assert await stream.started() == 200
+            built.buses[0].publish(row)
+            await asyncio.sleep(0.2)
+            sent = json.loads(stream.body.split(b"data: ", 1)[1].split(b"\n", 1)[0])
+            assert sent["capsule_path"] == (row["capsule_path"] if full else "01X")
+        finally:
+            await stream.close()
+
+    asyncio.run(scenario())
+    assert row["capsule_path"] == "/srv/nova/runs/01X"
+
+
 @pytest.mark.parametrize("path", SSE_STREAMS)
 def test_the_server_token_stream_stays_open(build: Any, path: str) -> None:
     built = build()

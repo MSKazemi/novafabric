@@ -46,6 +46,7 @@ from novafabric.eval.score_submission import (
 )
 from novafabric.serve.refusal_text import delete_refusal, path_refusal, score_refusal
 from novafabric.serve.safe_errors import client_error_text, withheld_text
+from novafabric.serve.seal_listing import SealListing
 from novafabric.server import capsule_delete, capsule_index, ingest
 from novafabric.server.auth import AuthContext
 from novafabric.server.capsule_store import (
@@ -248,6 +249,21 @@ def _is_valid_uuid(s: str) -> bool:
 # ---------- list ----------
 
 
+async def _flag_broken_seals(request: Request, items: list[dict[str, Any]]) -> None:
+    """Set ``seal_invalid`` on each listed item whose seal does not verify.
+
+    *items* is one page, so at most ``limit`` capsules are verified. Each carries
+    its directory as ``capsule_path``, which is removed here and never answered.
+    The verifier hashes evidence files, so it runs off the event loop.
+    """
+    listing = getattr(request.app.state, "seal_listing", None)
+    if listing is None:
+        listing = request.app.state.seal_listing = SealListing()
+    await run_in_threadpool(listing.flag, items)
+    for item in items:
+        item.pop("capsule_path", None)
+
+
 @router.get(
     "",
     response_model=None,
@@ -265,6 +281,7 @@ def _is_valid_uuid(s: str) -> bool:
     },
 )
 async def list_capsules(
+    request: Request,
     response: Response,
     limit: int = Query(default=50, ge=1, le=500),
     cursor: str | None = Query(default=None),
@@ -280,6 +297,9 @@ async def list_capsules(
     served by the old materialized path for one deprecation cycle (ADR-0188)
     and carry a ``Deprecation: true`` response header. A non-empty cursor
     that fails strict decoding is a 400 ``invalid_cursor``.
+
+    An item whose capsule has a seal that does not verify carries
+    ``seal_invalid: true``.
     """
     limit = clamp_limit(limit)
     try:
@@ -296,9 +316,13 @@ async def list_capsules(
             )
         # Legacy path, unchanged behavior + deprecation signal (ADR-0188).
         summaries = await run_in_threadpool(
-            lambda: [_capsule_summary(m) for m in store.scan_manifests()]
+            lambda: [
+                _capsule_summary(m) | {"capsule_path": str(getattr(m, "capsule_dir", ""))}
+                for m in store.scan_manifests()
+            ]
         )
         page, next_cursor = paginate(summaries, limit, parsed.offset)
+        await _flag_broken_seals(request, page)
         response.headers["Deprecation"] = "true"
         return {"items": page, "next_cursor": next_cursor, "total": len(summaries)}
 
@@ -325,9 +349,11 @@ async def list_capsules(
             "duration_ms": r.get("duration_ms"),
             "command": r.get("command"),
             "exit_code": r.get("exit_code"),
+            "capsule_path": r.get("capsule_path"),
         }
         for r in rows
     ]
+    await _flag_broken_seals(request, items)
     next_cursor = (
         encode_keyset_cursor(rows[-1].get("created_at"), str(rows[-1]["run_id"]))
         if has_more

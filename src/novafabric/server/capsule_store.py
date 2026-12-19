@@ -65,6 +65,17 @@ class CapsuleStoreUnsupportedError(CapsuleStoreError):
     """The configured store lacks a guarantee this server relies on."""
 
 
+class ScannedManifest(dict[str, Any]):
+    """A manifest from ``scan_manifests`` that remembers the directory it came from.
+
+    The directory need not be named after the manifest's ``run_id``.
+    """
+
+    def __init__(self, manifest: dict[str, Any], capsule_dir: Path) -> None:
+        super().__init__(manifest)
+        self.capsule_dir = capsule_dir
+
+
 class CapsuleStore(Protocol):
     """The capsules a server has accepted, by run id."""
 
@@ -185,4 +196,4 @@ class FilesystemCapsuleStore:
             except Exception:  # noqa: BLE001 — one bad capsule must not fail the listing
                 continue
             if isinstance(manifest, dict):
-                yield manifest
+                yield ScannedManifest(manifest, entry)

@@ -218,6 +218,14 @@ class CapsuleSummary(BaseModel):
     duration_ms: int | None = None
     command: list[str] | None = None
     exit_code: int | None = None
+    seal_invalid: bool | None = Field(
+        default=None,
+        description=(
+            "Present (true) on a list item whose capsule has a seal that does not "
+            "verify. Only the list checks seals: its absence from the detail and "
+            "upload responses says nothing about the seal."
+        ),
+    )
 
 
 class CapsuleDetail(CapsuleSummary):
