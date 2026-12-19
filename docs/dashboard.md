@@ -458,8 +458,14 @@ Checking a seal reads every evidence file, so a result is kept in memory and reu
 capsule's files, the signing profile and the local Merkle log are unchanged (by inode, size,
 modification and change time), for at most five minutes. Nothing is kept for a file written in
 the last two seconds, or when the profile sets `ca_bundle`, `crl_dir` or `tsa_ca_certs` or
-logs to Postgres: those runs are checked on every request. The run detail, reports and counts
-do not carry this field.
+logs to Postgres: those runs are checked on every request. The run detail does not carry this
+field, and neither do the counts of `GET /api/stats`.
+
+Run history, capsule compare, the executive summary and `GET /api/analytics/summary` report
+broken seals too, with the fields listed per route in the
+[API reference](api-reference.md#reads-of-a-capsule-whose-seal-does-not-verify-experimental).
+The **Reports** tab, the **Analytics** tab and the Runs aggregate strip show how many runs have
+a seal that does not verify and, for sums, how many sealed runs were not checked.
 
 ### Replay workspace *(experimental)*
 
