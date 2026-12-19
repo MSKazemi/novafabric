@@ -123,7 +123,7 @@ ORACLE_SCOPE = (
 #: ``test_fidelity_bedrock_converse.py`` (S18) and
 #: ``test_fidelity_bedrock_conversestream.py`` (S19) and
 #: ``test_fidelity_ollama_sdk.py`` (S20) and
-#: ``test_fidelity_openai_agents.py`` (S21).
+#: ``test_fidelity_openai_agents.py`` (S21) and ``test_fidelity_errors_and_wire.py`` (S22-S24).
 _NOT_FAITHFUL_LIVE = frozenset({"live-reported", "live-unreported"})
 REQUIRED_CONTROLS: dict[str, frozenset[str]] = {
     "drop-response": frozenset({"refused", "diverged"}),
@@ -157,7 +157,7 @@ REQUIRED_CONTROLS["extra-live-call:S16"] = _NOT_FAITHFUL_LIVE
 CONTROL_REPLAY_DIGESTS["extra-live-call:S16"] = S16_RECORDED_OUTPUT_DIGEST
 CONTROL_LIVE_MODEL_CALLS["extra-live-call:S16"] = 1
 for _control in ("drop-response", "force-live", "mutated-output"):
-    for _sid in ("S17", "S18", "S19", "S20", "S21"):
+    for _sid in ("S17", "S18", "S19", "S20", "S21", "S22", "S23", "S24"):
         REQUIRED_CONTROLS[f"{_control}:{_sid}"] = REQUIRED_CONTROLS[_control]
 for _source in ("clock", "rng", "uuid"):
     REQUIRED_CONTROLS[f"changed-source:{_source}"] = frozenset({"diverged"})

@@ -13,7 +13,7 @@ the workload). The served SDK calls never reach the transport, so the log holds 
 per request that did.
 
 The Anthropic section repeats the extra request for Messages served through the stand-in
-``anthropic`` package (the real SDK is not a test dependency): once through an ``httpx``
+``anthropic`` package (so the transport is under the test's control): once through an ``httpx``
 client to the provider's host, and once straight into the stand-in below the replaced
 ``Messages.create``, where no transport exists for replay to observe.
 

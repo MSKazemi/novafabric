@@ -98,6 +98,9 @@ STEP_KINDS: dict[str, str] = {
     "model_stream": "model",
     "model_responses": "model",
     "stream_helper": "model",
+    "model_errors": "model",
+    "responses_status": "model",
+    "generic_wire": "model",
     "bedrock_converse": "model",
     "bedrock_converse_stream": "model",
     "ollama": "model",
@@ -140,6 +143,45 @@ APP_SOURCES_CHANGED: dict[str, Any] = {
 #: output of an S1 run that answered both recorded calls. Registered as a literal in
 #: ``PREREGISTRATION-extra-live-call.md``; deliberately not computed through the workload.
 S1_RECORDED_OUTPUT_DIGEST = "87dc1f525e8d30b7efad1cda8f638b0b7b31fcf1817382cb49541833c6afd34f"
+
+
+#: What S22-S24 runs must write, registered 2026-12-18 before any of them ran. Deliberately
+#: literals: the oracle must not share code with the workload it checks.
+S22_RECORDED_OUTPUT: dict[str, Any] = {
+    "model_errors": [
+        {
+            "error": "RateLimitError",
+            "status": 429,
+            "request_id": "req-fid-429",
+            "code": "rate_limit_exceeded",
+            "retry_after_ms": "1",
+        },
+        {"content": "capture-answer:q2"},
+    ]
+}
+S23_RECORDED_OUTPUT: dict[str, Any] = {
+    "responses_status": [
+        {"status": "failed", "error_code": "server_error", "incomplete_reason": None, "text": ""},
+        {
+            "status": "incomplete",
+            "error_code": None,
+            "incomplete_reason": "max_output_tokens",
+            "text": "capture-answer:q2",
+        },
+        {
+            "text": "capture-answer:q3",
+            "last_event": "error",
+            "completed": False,
+            "error_code": "server_error",
+        },
+    ]
+}
+S24_RECORDED_OUTPUT: dict[str, Any] = {
+    "generic_wire": [
+        {"status": 200, "content": "capture-answer:q1"},
+        {"status": 200, "deltas": ["capture-answer", ":q2"]},
+    ]
+}
 
 
 #: What an S16 run must write, as a literal registered before the scenario first ran: the recorded
@@ -1295,6 +1337,26 @@ SCENARIOS: dict[str, Scenario] = {
                 "openai-agents Runner.run_sync with a function tool "
                 "(Responses API, loopback server)"
             ),
+        ),
+        # S22-S24: registered 2026-12-18, expected output in ``S2x_RECORDED_OUTPUT``. A
+        # correct system replays each faithfully with no live call.
+        Scenario(
+            "S22",
+            "OpenAI SDK rate limit raised and caught, then a successful call",
+            ("model_errors",),
+            surface="openai.chat.completions recorded SDK error (429)",
+        ),
+        Scenario(
+            "S23",
+            "OpenAI Responses failed, incomplete, and a stream with an error event",
+            ("responses_status",),
+            surface="openai.responses status failed / incomplete / error event",
+        ),
+        Scenario(
+            "S24",
+            "raw httpx to a registry model host, one JSON and one SSE reply",
+            ("generic_wire",),
+            surface="generic wire (httpx, no SDK)",
         ),
     )
 }

@@ -1,7 +1,8 @@
 # Hugging Face
 
 **Status: experimental.** Shipped in v0.109.0; implemented and tested offline against the real
-`smolagents` 1.26.0 and `huggingface_hub` 2.3.0 libraries. Every feature on this page is labelled with exactly one of *works today*,
+`smolagents` 1.26.0 and `huggingface_hub` 2.3.0 libraries; neither is a dependency or in `uv.lock`,
+so those tests are skipped in CI. Every feature on this page is labelled with exactly one of *works today*,
 *experimental*, *planned* or *future design*; where a label is not stated, it is **experimental**.
 
 NovaFabric is an independent open-source project. It is not affiliated with, certified by or endorsed

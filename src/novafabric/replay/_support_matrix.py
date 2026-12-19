@@ -137,7 +137,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         streaming=(
             "served: the record is replayed as the event sequence, incl. "
-            "`responses.stream()`"
+            "`responses.stream()`; the events between the first and the closing one "
+            "are rebuilt, so the sequence can differ from the delivered one"
         ),
         asynchronous="served",
         status="works today",
@@ -203,8 +204,11 @@ ROWS: tuple[SurfaceRow, ...] = (
             "test_a_raw_response_record_is_never_served",
         ),
     ),
+    # TODO(v0.115.0): extend the real-SDK tests (tests/replay/test_stream_blocks_anthropic_sdk.py
+    # covers a sync `create(stream=True)` only) to non-streamed and async `create` and to
+    # recorded errors, then relabel the two experimental Anthropic rows.
     SurfaceRow(
-        surface="Anthropic Messages `create`",
+        surface="Anthropic Messages `create` (non-streamed, and async)",
         capture=(
             "SDK hook: full response incl. `tool_use`; finish reason mapped to the "
             "schema enum, raw value kept; a streamed response is folded into one record"
@@ -218,8 +222,8 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         asynchronous="served",
         status=(
-            "works today (tested against a stand-in `anthropic` package; the real "
-            "SDK is not a dependency)"
+            "experimental (tested against a stand-in `anthropic` package; no test "
+            "runs the real SDK's non-streamed or async `create`)"
         ),
         evidence=(
             f"{_ROUND_TRIP}::test_anthropic_tool_use_round_trips_through_capture_and_mocked_replay",
@@ -230,6 +234,22 @@ ROWS: tuple[SurfaceRow, ...] = (
         patches=(
             ("anthropic.resources.messages", "Messages", "create"),
             ("anthropic.resources.messages", "AsyncMessages", "create"),
+        ),
+    ),
+    SurfaceRow(
+        surface="Anthropic Messages streamed `create(stream=True)` (sync, real SDK)",
+        capture="SDK hook: the stream is folded into one record when it ends",
+        replay="served",
+        replay_note=(
+            "raw stream events; a plain text stream is compared byte for byte and "
+            "`thinking`, `redacted_thinking` and citation blocks are reported as not compared"
+        ),
+        streaming="served",
+        asynchronous="not tested against the real SDK (stand-in only; see the row above)",
+        status="works today (real SDK in CI: sync text stream)",
+        evidence=(
+            "tests/replay/test_stream_blocks_anthropic_sdk.py::"
+            "test_a_block_replay_does_not_serve_is_not_compared",
         ),
     ),
     SurfaceRow(
@@ -291,7 +311,7 @@ ROWS: tuple[SurfaceRow, ...] = (
         streaming="refused",
         asynchronous="refused",
         status="unsupported",
-        evidence=("code: `UNSUPPORTED_MODEL_SURFACES` (real SDK not installed in CI)",),
+        evidence=("code: `UNSUPPORTED_MODEL_SURFACES` (checked against stand-in modules only)",),
         patches=(
             ("anthropic.resources.beta.messages", "Messages", "create"),
             ("anthropic.resources.beta.messages", "AsyncMessages", "create"),
@@ -323,8 +343,9 @@ ROWS: tuple[SurfaceRow, ...] = (
         ),
         asynchronous="served",
         status=(
-            "works today (OpenAI: real SDK; Anthropic: stand-in package); capsules "
-            "captured before the error detail was recorded are refused"
+            "works today for OpenAI (real SDK, golden scenario S22); experimental for "
+            "Anthropic (stand-in package only); capsules captured before the error "
+            "detail was recorded are refused"
         ),
         evidence=(
             f"{_ERRORS}::test_rate_limit_is_replayed_as_rate_limit_error_with_status_429",
@@ -338,6 +359,7 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_ERRORS}::test_a_responses_stream_dropped_mid_way_is_replayed",
             f"{_ERRORS}::test_an_anthropic_error_mid_stream_is_replayed",
             f"{_ERRORS}::test_a_mid_stream_error_that_cannot_be_rebuilt_is_refused_before_any_chunk",
+            "tests/replay/fidelity/test_fidelity_errors_and_wire.py::test_capture_and_replay_write_the_registered_output",
         ),
     ),
     SurfaceRow(
@@ -370,6 +392,7 @@ ROWS: tuple[SurfaceRow, ...] = (
             f"{_ERRORS}::test_an_incomplete_responses_response_keeps_its_recorded_reason",
             f"{_ERRORS}::test_a_failed_response_captured_before_its_status_was_recorded_is_refused",
             f"{_ENDINGS}::test_a_responses_error_event_is_recorded_and_replayed_as_delivered",
+            "tests/replay/fidelity/test_fidelity_errors_and_wire.py::test_capture_and_replay_write_the_registered_output",
         ),
     ),
     SurfaceRow(
@@ -624,6 +647,8 @@ ROWS: tuple[SurfaceRow, ...] = (
             "test_permissive_counts_a_live_call_through_a_custom_transport_once_and_names_it",
             f"{_CLIENT_UNIT}::"
             "test_a_refused_sdk_call_run_live_is_counted_once_and_never_served_on_the_wire",
+            "tests/replay/fidelity/test_fidelity_errors_and_wire.py::"
+            "test_capture_and_replay_write_the_registered_output",
         ),
         patches=(
             ("httpx", "HTTPTransport", "handle_request"),
