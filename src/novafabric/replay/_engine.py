@@ -53,10 +53,11 @@ from novafabric.replay._errors import (
     ModelSurfaceNotServableError,
     ReplayOverrideUnenforceableError,
     ToolSurfaceNotServedError,
+    UnknownReplayModeError,
 )
 from novafabric.replay._fidelity import compute_fidelity, load_proof, recorded_file_signatures
 from novafabric.replay._fidelity import not_run as fidelity_not_run
-from novafabric.replay._flags import ReplayFlags
+from novafabric.replay._flags import REPLAY_MODES, ReplayFlags
 from novafabric.replay._hermetic import (
     HermeticUnavailableError,
     Sandbox,
@@ -296,12 +297,15 @@ class ReplayEngine:
         ``error``), not raised.
 
         Raises:
+            UnknownReplayModeError: ``flags.mode`` is not a replay mode.
             ValueError: the capsule has no ``capsule.yaml``.
             ReplayEnvironmentMismatchError: ``flags.required_environment`` is set
                 and the capsule recorded another deployment environment, or none.
             PolicyDeniedError: a write-permitting flag is set and the
                 ``replay_mutating`` policy gate denied *actor*.
         """
+        if self._flags.mode not in REPLAY_MODES:
+            raise UnknownReplayModeError(self._flags.mode)
         manifest = _load_capsule(self._capsule_dir)
         # ADR-0126 opt-in gate: refuse before anything runs (no policy call,
         # no replay directory) unless the capsule recorded the environment.

@@ -123,7 +123,7 @@ async def schedule_replay(
         raise BadRequestError("run_id is required")
     if not mode:
         raise BadRequestError("mode is required")
-    valid_modes = {"forensic", "mocked", "shadow", "dry_run"}
+    valid_modes = {"forensic", "mocked", "dry_run"}
     if not isinstance(mode, str) or mode not in valid_modes:
         raise BadRequestError(f"mode must be one of {sorted(valid_modes)}")
 
@@ -297,7 +297,11 @@ def _run_replay_job(
         from novafabric.replay._engine import ReplayEngine
         from novafabric.replay._flags import ReplayFlags
 
-        flags = ReplayFlags(mode=mode)  # type: ignore[arg-type]
+        # "dry_run" is `nova replay --dry-run`: the mocked checks, nothing run.
+        flags = (
+            ReplayFlags(mode="mocked", dry_run=True) if mode == "dry_run"
+            else ReplayFlags(mode=mode)  # type: ignore[arg-type]
+        )
         engine = ReplayEngine(
             capsule_dir=capsule_path,
             flags=flags,
