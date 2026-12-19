@@ -87,6 +87,8 @@ interface StripState {
   error: string | null;
   items: RunSummary[];
   totals: Record<string, number>;
+  /** The server left capsules unread, so the totals are lower bounds. */
+  partial?: boolean;
 }
 
 export function FailedRunsStrip({
@@ -124,6 +126,7 @@ export function FailedRunsStrip({
         if (cancelled) return;
         const totals: Record<string, number> = {};
         const byId = new Map<string, RunSummary>();
+        const partial = pages.some(({ r }) => r.truncation);
         for (const { status, r } of pages) {
           totals[status] = r.total_approx;
           for (const item of r.items) if (!byId.has(item.run_id)) byId.set(item.run_id, item);
@@ -131,7 +134,7 @@ export function FailedRunsStrip({
         const items = [...byId.values()]
           .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
           .slice(0, FAILED_STRIP_LIMIT);
-        setState({ loading: false, error: null, items, totals });
+        setState({ loading: false, error: null, items, totals, partial });
       })
       .catch(e => { if (!cancelled) setState({ loading: false, error: (e as Error).message, items: [], totals: {} }); });
     return () => { cancelled = true; };
@@ -148,8 +151,10 @@ export function FailedRunsStrip({
         <span>Failed runs first</span>
         {!state.loading && !state.error && (
           <span className="normal-case tracking-normal font-mono" data-testid="failed-strip-totals"
-            title="The server's approximate totals for status failure and status error, in this search and date window">
-            {FAILED_STRIP_STATUSES.map(s => `about ${state.totals[s] ?? 0} ${s}`).join(' · ')}
+            title={state.partial
+              ? 'Only some capsules were read (no runs index), so these are lower bounds'
+              : "The server's approximate totals for status failure and status error, in this search and date window"}>
+            {FAILED_STRIP_STATUSES.map(s => `${state.partial ? 'at least' : 'about'} ${state.totals[s] ?? 0} ${s}`).join(' · ')}
           </span>
         )}
       </h3>
@@ -158,7 +163,7 @@ export function FailedRunsStrip({
         <p role="alert" className="text-[10px] text-[var(--color-status-failure)]">Could not load failed runs: {state.error}</p>
       )}
       {!state.loading && !state.error && total === 0 && state.items.length === 0 && (
-        <p className="text-[10px] text-[var(--color-text-muted)]">No run with status failure or error in this search and date window.</p>
+        <p className="text-[10px] text-[var(--color-text-muted)]">No run with status failure or error in this search and date window{state.partial ? ' among the capsules read' : ''}.</p>
       )}
       {state.items.length > 0 && (
         <ul className="space-y-0.5">

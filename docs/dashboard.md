@@ -950,8 +950,8 @@ computable — instead of returning a zero or a partial total.
 | Endpoint | Refuses when | What the response holds then |
 |---|---|---|
 | `GET /api/analytics/summary` | no runs index while capsules exist (`source_unavailable`); the index holds fewer runs than the capsules on disk (`truncated_source`); the caller passes a filter-bar text `f`, a status other than `all`, or a search `q` it cannot apply (`unpushable_filter`) | `totals: null`, no buckets |
-| `GET /api/stats` | the runs index is behind the disk (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
-| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
+| `GET /api/stats` | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
+| `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
 | `GET /api/reports/{cost-burn,throughput,executive-summary}` and their `/export` artifacts | the runs index is behind the disk (`truncated_source`) | JSON: no rows; CSV and HTML/PDF export: **409** with the verdict, so no downloaded file carries the numbers without the refusal |
 | `GET /api/runs/cost-summary` | (unchanged — the first consumer of the rule) | |
 
@@ -963,6 +963,9 @@ computable — instead of returning a zero or a partial total.
   `duration_samples`; buckets whose p95 rests on fewer than 20 runs are listed in
   `notes.small_sample_buckets`.
 - **A success rate over zero runs is `null`** (undefined) in the executive summary, not `0.0`.
+- With no runs index and more than 2,000 capsules, the Runs tab says **Partial list** with the
+  number read and the number on disk, shows the failed-run totals as `at least N`, and the sidebar
+  shows no run count. See [reads with no runs index](api-reference.md#reads-with-no-runs-index).
 - The ClickHouse branch of `/api/cost/report` does not read pricing coverage
   (`pricing_coverage_checked: false` in the notes); `/api/runs/cost-summary` does.
 

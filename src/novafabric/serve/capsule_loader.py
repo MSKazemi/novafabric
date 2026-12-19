@@ -17,6 +17,7 @@ import os
 import stat
 import threading
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -416,10 +417,94 @@ def _summary_fields(capsule_dir: Path, m: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+#: The most capsules one request reads when no index answers it.
+MAX_FALLBACK_CAPSULES = 2000
+
+
+@dataclass(frozen=True)
+class Truncation:
+    """What a run list read without an index left out."""
+
+    read: int
+    on_disk: int
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "read": self.read,
+            "on_disk": self.on_disk,
+            "reason": (
+                f"there is no runs index, so only {self.read} of the {self.on_disk} "
+                "capsules on disk were read (those with the latest run ids); the "
+                "other runs are not listed, counted or searched"
+            ),
+            "remedy": "rebuild the runs index: Infra → Maintenance → reindex runs",
+        }
+
+
+class TooManyCapsulesError(Exception):
+    """More capsules would have to be read than one request reads."""
+
+    def __init__(self, capsules: int, limit: int) -> None:
+        super().__init__(f"{capsules} capsules to read, over the limit of {limit}")
+        self.capsules = capsules
+        self.limit = limit
+
+
+def fallback_capsules_since(dirs: list[Path], filename: str, since: float) -> list[Path]:
+    """The capsules of *dirs* to read for a total over records made after *since*.
+
+    At most ``MAX_FALLBACK_CAPSULES`` of them: all of *dirs* when that few, else
+    those whose *filename* was last written at or after *since* (a file written
+    earlier holds no later record).
+
+    Raises:
+        TooManyCapsulesError: more than the limit were written since then. Reading
+            some of them would give a smaller total, so none is chosen.
+    """
+    if len(dirs) <= MAX_FALLBACK_CAPSULES:
+        return dirs
+    recent = [d for d in dirs if _written_at(d / filename) >= since]
+    if len(recent) > MAX_FALLBACK_CAPSULES:
+        raise TooManyCapsulesError(len(recent), MAX_FALLBACK_CAPSULES)
+    return recent
+
+
+def _written_at(path: Path) -> float:
+    """Modification time of *path* itself; unknown counts as recent."""
+    try:
+        return path.lstat().st_mtime
+    except OSError:
+        return float("inf")
+
+
 def list_run_summaries(base: Path) -> list[dict[str, Any]]:
-    """Compact one-line-per-run summary for the dashboard list view."""
+    """Compact one-line-per-run summary of every run under *base*."""
+    return _summaries_of(discover_capsule_dirs(base))
+
+
+def fallback_truncation(dirs: list[Path]) -> Truncation | None:
+    """What a read of *dirs* without an index leaves out, or ``None`` for nothing."""
+    if len(dirs) <= MAX_FALLBACK_CAPSULES:
+        return None
+    return Truncation(read=MAX_FALLBACK_CAPSULES, on_disk=len(dirs))
+
+
+def list_run_summaries_bounded(
+    base: Path,
+) -> tuple[list[dict[str, Any]], Truncation | None]:
+    """:func:`list_run_summaries` over at most ``MAX_FALLBACK_CAPSULES`` capsules.
+
+    The capsules read are the last by directory name, which for run ids (ULIDs) are
+    the newest. The second value is ``None`` when every capsule was read.
+    """
+    dirs = discover_capsule_dirs(base)
+    cut = fallback_truncation(dirs)
+    return _summaries_of(dirs if cut is None else dirs[-cut.read :]), cut
+
+
+def _summaries_of(dirs: list[Path]) -> list[dict[str, Any]]:
     summaries: list[dict[str, Any]] = []
-    for d in discover_capsule_dirs(base):
+    for d in dirs:
         try:
             m = load_capsule_manifest(d)
         except (FileNotFoundError, yaml.YAMLError):

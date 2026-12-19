@@ -96,10 +96,15 @@ from novafabric.serve.browser_session import BrowserSessions, SessionCookieMiddl
 from novafabric.serve.capsule_loader import (
     CAPTURE_INCOMPLETE_FIELD,
     IncompleteRunCounter,
+    TooManyCapsulesError,
+    Truncation,
     confined_capsule_root,
     discover_capsule_dirs,
     discover_ingestable_dirs,
+    fallback_capsules_since,
+    fallback_truncation,
     list_run_summaries,
+    list_run_summaries_bounded,
     load_capsule_manifest,
     load_full_capsule,
     mark_capture_incomplete,
@@ -1004,6 +1009,9 @@ def _cost_report_from_capsules(
     external infrastructure, and uses the same source ``/api/runs`` reads.
 
     Returns the ``{model: {...}}`` shape of ``query_cost_report``.
+
+    Raises:
+        TooManyCapsulesError: the window needs more capsules than one request reads.
     """
     import datetime as _dt
 
@@ -1020,9 +1028,10 @@ def _cost_report_from_capsules(
     catalog = load_merged_catalog()
     # No link is followed: a linked capsule entry is never listed, and a linked
     # or special model-calls.jsonl reads as no records (record_roles).
-    for cdir in iter_capsule_dirs(capsule_dir, markers=("model-calls.jsonl",)):
-        if run_id and cdir.name != run_id:
-            continue
+    dirs = iter_capsule_dirs(capsule_dir, markers=("model-calls.jsonl",))
+    if run_id:
+        dirs = [d for d in dirs if d.name == run_id]
+    for cdir in fallback_capsules_since(dirs, "model-calls.jsonl", cutoff.timestamp()):
         calls_file = cdir / "model-calls.jsonl"
         from novafabric.capture.record_roles import read_logical_model_calls
 
@@ -1795,6 +1804,19 @@ def create_app(
                     # #273: the index holds no metadata, so the capsules are read
                     # (byte pre-filter, as the runs-index run list does; bounded).
                     incomplete_count = _incomplete_counter.count(listed)
+            elif cut := fallback_truncation(discover_capsule_dirs(capsule_dir)):
+                # ADR-0234 D2: counting only the capsules one refresh reads would
+                # undercount, so none are read and no count is stated.
+                verdict = refuse(
+                    AggregateCondition.TRUNCATED_SOURCE,
+                    reason=(
+                        f"there is no runs index, and the {cut.on_disk} capsules on "
+                        f"disk are more than the {cut.read} read without one"
+                    ),
+                    remedy=cut.as_dict()["remedy"],
+                    on_disk=cut.on_disk,
+                )
+                run_count = failed_count = incomplete_count = None
             else:
                 # Fallback: disk scan (first startup before index is built).
                 summaries = list_run_summaries(capsule_dir)
@@ -1995,9 +2017,12 @@ def create_app(
         from novafabric.registry.store import get_connection, init_schema  # noqa: PLC0415
         after = _decode_cursor(cursor)
 
+        cut: Truncation | None = None
+
         def _read_page() -> tuple[list[dict[str, Any]], int, str | None]:
             # Whole sqlite lifecycle inside the worker thread — connections
             # are thread-bound (B4).
+            nonlocal cut
             next_cursor: str | None = None
             _conn = get_connection(db_path)
             init_schema(_conn)
@@ -2017,7 +2042,7 @@ def create_app(
                     mark_capture_incomplete(page)
                     mark_sealed(page)
                 else:
-                    summaries = list_run_summaries(capsule_dir)
+                    summaries, cut = list_run_summaries_bounded(capsule_dir)
                     if since:
                         summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
                     if until:
@@ -2048,6 +2073,9 @@ def create_app(
             "next_cursor": next_cursor,
             "runs": page,
         }
+        if cut:
+            # ``count``/``total`` cover only the capsules read; say what was not.
+            payload["truncation"] = cut.as_dict()
         return conditional_json(request, payload, max_age=10)
 
     # Declared before /api/runs/{run_id} so FastAPI does not swallow it as a wildcard match.
@@ -2457,7 +2485,7 @@ def create_app(
 
         # Fallback: full disk scan (pre-index startup) — worker thread (B4).
         def _disk_scan() -> dict[str, Any]:
-            summaries = list_run_summaries(capsule_dir)
+            summaries, cut = list_run_summaries_bounded(capsule_dir)
             if since:
                 summaries = [s for s in summaries if (s.get("created_at") or "") >= since]
             if until:
@@ -2498,11 +2526,14 @@ def create_app(
                 next_cursor = _encode_cursor(
                     last.get("created_at") or "", last.get("run_id") or ""
                 )
-            return {
+            found: dict[str, Any] = {
                 "items": _seal_listing.flag(page),
                 "next_cursor": next_cursor,
                 "total_approx": total_approx,
             }
+            if cut:
+                found["truncation"] = cut.as_dict()
+            return found
 
         return await asyncio.to_thread(_disk_scan)
 
@@ -8106,6 +8137,31 @@ def create_app(
                     lambda: _cost_report_from_capsules(capsule_dir, days, run_id),
                 )
                 _backend = "capsules"
+            except TooManyCapsulesError as exc:
+                # ADR-0234 D2: a total over some of the capsules is not the total.
+                return {
+                    "ok": True,
+                    "backend": "capsules",
+                    "run_id": run_id,
+                    "days": days,
+                    "totals": None,
+                    "by_model": [],
+                    "unpriced_models": [],
+                    "aggregate": refuse(
+                        AggregateCondition.TRUNCATED_SOURCE,
+                        reason=(
+                            f"{exc.capsules} capsules with model calls were written in "
+                            f"this window and one request reads at most {exc.limit}, "
+                            "so no total was computed"
+                        ),
+                        remedy=(
+                            "choose a shorter window or one run id, or set "
+                            "NOVA_CLICKHOUSE_URL and run `nova cost ingest`"
+                        ),
+                        capsules=exc.capsules,
+                        limit=exc.limit,
+                    ).as_dict(),
+                }
             except Exception as exc:
                 return {
                     "ok": False,
