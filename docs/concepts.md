@@ -610,7 +610,9 @@ Replicate, Langfuse, and others), since v0.105.0 AWS and GitHub credentials, and
 yet released) the password in a `user:password@` URL (19 rules in pack 0.8.1). Detected values are redacted in-place as
 `[REDACTED:rule-id]`. The scan is pattern-based: formats it does not detect (PEM keys,
 JWTs, passwords outside a URL, …) are listed in
-[the Run Capsule reference](architecture/run-capsule.md).
+[the Run Capsule reference](architecture/run-capsule.md). In one field, the `signature` of an
+Anthropic `thinking` block, the rules for keys without a known prefix (Cohere, Together,
+Mistral) are not applied, so such a key placed there is not detected (**experimental**).
 
 After scanning, `redaction-proof.json` is written. It records:
 
