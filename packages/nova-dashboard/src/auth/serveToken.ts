@@ -324,8 +324,8 @@ let linkRefused = false;
 /** What to tell the user when the viewer starts without a token. */
 export function missingTokenMessage(): string {
   const next =
-    "Run `nova serve --new-link --topology` for a new link, or open Topology from the " +
-    "dashboard's Topology button while it is connected to this server.";
+    "Open Topology from the dashboard again (its Topology button, while it is connected " +
+    "to this server), or run `nova serve --new-link --topology` for a new link.";
   return linkRefused
     ? `This link has already been used or has expired. ${next}`
     : `Missing serve token. ${next}`;
