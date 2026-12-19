@@ -2556,7 +2556,9 @@ export const api = {
     request<{
       ok: boolean; regulation: string; cra_deadline: string; spec_version: string;
       capsule_directory: string; total_capsules: number; capsules_with_aibom: number;
-      capsules_missing_aibom: number; coverage_status: 'no_capsules' | 'partial' | 'complete'; note: string;
+      capsules_missing_aibom: number; capsules_invalid_aibom: number;
+      capsules_sealed_without_aibom: number;
+      coverage_status: 'no_capsules' | 'partial' | 'complete'; note: string;
     }>('/api/aibom/status'),
 
   // ---------- PII DEK crypto-shredding (nova pii erase — ADR-0069) ----------
