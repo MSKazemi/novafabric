@@ -4242,7 +4242,13 @@ Options:
   (`POST /v0/evidence`) take `"require_seal": true` in the request body and answer `409`.
 - `--sigstore` — after building the bundle, publish the DSSE envelope to the Rekor
   transparency log. Requires `NOVA_REKOR_URL` env var; without it, prints a skip
-  warning and exits 0. Network errors are warnings only (fail-open).
+  warning and exits 0. Network errors are warnings only (fail-open). With
+  `NOVA_CAPTURE_LEVEL=air_gapped` it publishes only to a `NOVA_REKOR_URL` that plainly
+  names an `http(s)` host outside the public Sigstore services. `sigstore.dev`,
+  `sigstage.dev`, their subdomains and anything that cannot be parsed are refused; the
+  command says so and exits 0. The air-gap check matches host names; an alias or IP
+  pointing at public Sigstore is the operator's responsibility. The same holds for the Rekor publish of `nova seal approve` and
+  `nova seal bypass`.
 - `--timestamp / --no-timestamp` — request an RFC 3161 trusted timestamp from a TSA
   after assembling the DSSE envelope ([ADR-0030](./decisions.md)); the TimeStampResp is
   stored as `manifest.dsse.tsr` inside the bundle. **Opt-in** (default `--no-timestamp`);
@@ -4514,7 +4520,7 @@ Options:
 - `--seal-config PATH` — path to `novaseal.yaml` (default: `$NOVAFABRIC_HOME/novaseal.yaml`, i.e. `~/.novafabric/novaseal.yaml` only when `NOVAFABRIC_HOME` is unset; env: `NOVAFABRIC_SEAL_CONFIG`)
 - `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `completeness` (always `not_checked`: a seal does not show that every event was recorded); additive: `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
 - `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`, `files-not-covered` (the capsule holds a file the seal does not cover, or the seal names no files, as before `evidence_digests`). A pass needs a CA-validated signer, a TSA-anchored timestamp or none, the entry found in the sealer's log, and every file covered. Plain `nova verify` lists uncovered files and still exits 0. Anything under `.seal/` other than `manifest.dsse`, `manifest.dsse.tsr` and `log-entry.json` counts as uncovered. Capsule directories with the local backend only (otherwise exit 2), plus `export-manifest.json`, where it exits 1 when a member holds anything its seal does not cover. Not an evidence failure: no seal-verify alert is raised
-- `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`)
+- `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`). It fetches the current Sigstore trust root; if that fails it uses the one cached by an earlier run and says so. With neither it prints `NOT CHECKED` and exits `3`: the signature was not judged (exit `1` means it was judged and rejected). With `NOVA_CAPTURE_LEVEL=air_gapped` nothing is fetched: only a cached root is used
 - `--capsule-id TEXT` — capsule ID for Sigstore bundle lookup (required when `--backend sigstore`)
 - `--home PATH` — `NOVAFABRIC_HOME` override (used for Sigstore bundle path)
 - `--ca-bundle PATH` — **experimental** (ADR-0055). Operator CA bundle (concatenated PEM). Adds a `Signer certificate chain (CA bundle)` check: the certificate embedded in the DSSE envelope must chain — RFC 5280 path validation via `cryptography`'s `x509.verification`, offline, validity checked at the current time — to a certificate in the bundle. Every bundle certificate is a trust anchor; the envelope carries only the leaf, so include the issuing intermediate in the bundle. No OCSP; offline CRL revocation checking is opt-in via `--crl-dir` (below). Overrides the optional `ca_bundle` key in `novaseal.yaml`; when neither is set, the check is skipped and output is unchanged. Local backend only. Fails closed (exit 1) on an unreadable/malformed bundle, a bare-key envelope, or a chain that does not reach an anchor.
@@ -4563,7 +4569,14 @@ A bundle exported before the statement existed passes only as
 members (`README.md`, `schemas/`, `manifest.json`): treat them as unverified. `--public-key`
 does not change that; it pins who signed, not what nobody signed.
 
-Exit codes: `0` (all checks pass), `1` (any check fails or .seal/ missing), `2` (usage error — e.g. `--json`/`--strict` on a ZIP, a file, `--check-redaction` or the sigstore backend).
+**Exit codes**, for every form of `nova verify`:
+
+| Exit | Meaning |
+|---|---|
+| `0` | Every check that ran passed. A check printed `NOT CHECKED` or `NOT PRESENT` does not fail (with `--strict` an unanchored claim does). |
+| `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend` names no backend; a `--ca-bundle` cannot be read. |
+| `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--json`/`--strict` on a ZIP, a file, `--check-redaction` or the sigstore backend; `--crl-dir` without a CA bundle; `--check-redaction` given a directory or a missing file; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
+| `3` | `--backend sigstore` only: `NOT CHECKED`. No Sigstore trust root could be fetched or read, so the signature was neither accepted nor rejected. |
 
 **A capsule whose capture stopped part way** (**works today**) — the `nova capture` process
 was killed, or a write failed with the disk full — has no `.seal/`, and no `capsule.yaml` or one
@@ -6320,9 +6333,13 @@ Options:
 Bundles stored at `$NOVAFABRIC_HOME/sigstore/<capsule_id>.bundle.json`.
 Verify with `nova verify --backend sigstore --capsule-id <id>`.
 
-**Note:** The `sigstore` SDK performs OIDC browser-based or ambient identity
-(GitHub Actions, GCP, AWS) credential lookup at sign time. Not suitable for
-air-gapped HPC environments (use `--backend local` with RFC 3161 instead).
+**Note:** The `sigstore` SDK looks for an ambient identity (GitHub Actions, GCP,
+Buildkite, GitLab, CircleCI) at sign time, and `nova seal sign` opens a browser
+sign-in when there is none. The dashboard server never does: its sign route needs
+an ambient credential. Not suitable for
+air-gapped HPC environments (use `--backend local` with RFC 3161 instead). With
+`NOVA_CAPTURE_LEVEL=air_gapped` this command, and the dashboard's sign route, sign
+nothing and connect to nothing (exit `1`).
 
 ---
 
@@ -12430,7 +12447,7 @@ Valid levels: `minimal`, `standard` (default), `forensic`, `air_gapped`.
 | `minimal` | Same behaviour as `standard`. | **Planned:** a metadata-only capture with no model IDs or tool names. The field allowlist exists in `policies/capture_level.py` but no capture path applies it. |
 | `standard` | Adapter, tool-hook and record-façade paths keep digests, not payloads. OTLP trace ingest on `nova serve` keeps span structure and keyed digests and withholds message content. | **Planned:** redacted model-call content. Wire-level model-call capture (`model-calls.jsonl`) stores full prompts and responses at this level, as at every level. |
 | `forensic` | Adapter, tool-hook and record-façade paths also keep payloads (tool arguments and results, state dicts, document text), which mocked replay of those calls needs. OTLP trace ingest also stores message content. | — |
-| `air_gapped` | Same as `forensic`. | **Planned:** blocking external network calls. Nothing blocks them today. |
+| `air_gapped` | Same as `forensic`. No connection to the public Sigstore services: Sigstore signing is refused, verification uses only a cached trust root, and Rekor publishing works only for a private Rekor named in `NOVA_REKOR_URL`. | **Planned:** blocking other external network calls. Nothing else is blocked today. |
 
 The level does **not** reduce what `nova capture` records from model calls: at every level a default
 capture stores the full request messages and response text in `model-calls.jsonl`. Do not rely on a lower

@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import datetime as _dt
+import functools
 import importlib.metadata as importlib_metadata
 import importlib.util
 import json
@@ -159,6 +160,7 @@ from novafabric.serve.validation_errors import install_bounded_validation_errors
 if TYPE_CHECKING:
     from novafabric.compliance.export._seal_guard import CapsuleSealInvalidError
     from novafabric.serve.evidence_verify import BundleVerdictCache
+    from novafabric.trust.novaseal.sigstore_signer import SigstoreVerificationResult
 
 logger = logging.getLogger(__name__)
 
@@ -716,6 +718,17 @@ _POLICY_SCAN_CAP = 10_000
 #: bound protects the thread pool, not the event loop.
 _POLICY_OPA_TIMEOUT_S = 10.0
 
+#: How long ``POST /api/seal/sigstore/sign`` waits for Sigstore.
+SIGSTORE_SIGN_TIMEOUT_S = 60.0
+#: How long ``POST /api/seal/sigstore/verify`` waits.
+SIGSTORE_VERIFY_TIMEOUT_S = 30.0
+
+
+def _log_sigstore_failure(call: asyncio.Future[Any]) -> None:
+    """Retrieve and log the error of a Sigstore call, one nobody waits for included."""
+    if not call.cancelled() and (error := call.exception()) is not None:
+        logger.warning("a Sigstore call ended with an error: %s", error)
+
 #: A decision id or audit id as written by NovaFabric (UUID / ULID / ``aud-…``).
 #: /api/policy/explain matches it exactly; a pattern keeps wildcards and empty
 #: strings out of the query entirely.
@@ -1263,6 +1276,16 @@ def create_app(
 
     #: The server token's audit fingerprint, computed once (see token_fingerprint).
     server_token_fp = token_fingerprint(token)
+    # One Sigstore signing at a time, off the event loop; further ones are refused.
+    sigstore_signers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore")
+    sigstore_signing: asyncio.Future[tuple[dict[str, Any], Path]] | None = None
+    sigstore_signing_capsule: Path | None = None  # of the signing above
+    # Likewise for verification, apart, so a signing that hangs does not stop it.
+    sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
+    sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
+    # One trust root fetch at a time; whoever needs it meanwhile waits for that one.
+    sigstore_fetchers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-f")
+    sigstore_fetching: asyncio.Future[None] | None = None
     diff_concurrency = resolve_max_diff_concurrency(max_diff_concurrency, shared=False)
     diff_slots = DiffSlots()
     # What was set explicitly; the defaults are added per request (ADR-0339). The
@@ -6315,6 +6338,8 @@ def create_app(
         capsule_id = _require_path_segment(capsule_id, "capsule_id")
         try:
             from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+                AirGappedError,
+                NoAmbientCredentialError,
                 SigstoreBundleStore,
                 SigstoreSigner,
             )
@@ -6340,22 +6365,76 @@ def create_app(
             sigstore_signing_payload,
         )
 
-        payload = sigstore_signing_payload(_resolve_capsule(capsule_id, capsule_dir))
+        cdir = _resolve_capsule(capsule_id, capsule_dir)
+        payload = sigstore_signing_payload(cdir)
         if payload is None:
             raise HTTPException(status_code=422, detail="the capsule has no manifest to sign")
         signed_file, artifact_bytes = payload
 
         home = _nf_paths.nova_home()
         signer = SigstoreSigner()
+
+        def sign_and_store() -> tuple[dict[str, Any], Path]:
+            # One piece of work: a signature that arrives after the time limit is
+            # already in Rekor, so its bundle is still kept.
+            signed = signer.sign_artifact(artifact_bytes, interactive=False)
+            return signed, SigstoreBundleStore.store_bundle(capsule_id, signed, home)
+
+        nonlocal sigstore_signing, sigstore_signing_capsule
+        # In progress until the thread ends, a request that got a 504 included.
+        if sigstore_signing is not None and not sigstore_signing.done():
+            if sigstore_signing_capsule == cdir.resolve():
+                raise HTTPException(
+                    status_code=409,
+                    detail="Not signed: a signing of this capsule is still in progress on "
+                    "this server, and another would add a second public Rekor entry. "
+                    "Check the capsule's seal status when it has ended.",
+                )
+            raise HTTPException(
+                status_code=503,
+                detail="Not signed: another Sigstore signing is still running on this "
+                "server. Try again when it has ended.",
+            )
+        sigstore_signing = asyncio.get_running_loop().run_in_executor(
+            sigstore_signers, sign_and_store
+        )
+        sigstore_signing_capsule = cdir.resolve()
+        sigstore_signing.add_done_callback(_log_sigstore_failure)
         try:
-            bundle = signer.sign_artifact(artifact_bytes)
+            # Shielded: the thread cannot be stopped, and stays the one in progress.
+            bundle, bundle_path = await asyncio.wait_for(
+                asyncio.shield(sigstore_signing), timeout=SIGSTORE_SIGN_TIMEOUT_S
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Signing did not finish within {SIGSTORE_SIGN_TIMEOUT_S:g} seconds. "
+                "Signing may still complete: the bundle is then stored and Rekor holds a "
+                "public entry. Check the capsule's seal status before retrying: `nova verify "
+                f"--backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+            ) from exc
+        except AirGappedError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        except NoAmbientCredentialError as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="This server has no ambient OIDC credential (a CI or workload identity), "
+                "so nothing was signed. It never starts a browser sign-in. Sign from the "
+                f"command line, which does: `nova seal sign <capsule_dir>/{signed_file} "
+                f"--backend sigstore --capsule-id {capsule_id}`",
+            ) from exc
+        except ImportError as exc:
+            raise HTTPException(
+                status_code=501,
+                detail="novafabric[sigstore] not installed; "
+                "run: pip install novafabric[sigstore]",
+            ) from exc
         except RuntimeError as exc:
             # Sigstore client text can carry identity-provider URLs and token errors.
             raise HTTPException(
                 status_code=500, detail=client_error_text(exc, where="Sigstore signing")
             ) from exc
 
-        bundle_path = SigstoreBundleStore.store_bundle(capsule_id, bundle, home)
         log_index: int | None = None
         try:
             tlog_entries = bundle.get("verificationMaterial", {}).get("tlogEntries", [])
@@ -6404,8 +6483,11 @@ def create_app(
     async def seal_sigstore_verify_endpoint(body: dict[str, Any]) -> dict[str, Any]:
         """Verify a stored Sigstore bundle for a capsule (ADR-0071).
 
-        Loads the bundle written by ``/api/seal/sigstore/sign`` and runs
-        Sigstore's offline verification against the stored inclusion proof.
+        Loads the bundle written by ``/api/seal/sigstore/sign`` and verifies it
+        against the stored inclusion proof with the cached Sigstore trust root,
+        fetching one only if there is none, never with NOVA_CAPTURE_LEVEL=air_gapped;
+        with neither it answers 503 and does not judge the signature. Fetch and
+        verification run off the event loop, each with a time limit.
         Requires novafabric[sigstore] to be installed.
         """
         capsule_id = str(body.get("capsule_id", "")).strip()
@@ -6426,6 +6508,13 @@ def create_app(
                     "run: pip install novafabric[sigstore]"
                 ),
             )
+
+        from novafabric.trust.novaseal.sigstore_signer import (  # noqa: PLC0415
+            TrustRootUnavailableError,
+            air_gapped,
+            fetch_trust_root,
+            has_cached_trust_root,
+        )
 
         home = _nf_paths.nova_home()
         bundle = SigstoreBundleStore.load_bundle(capsule_id, home)
@@ -6453,7 +6542,61 @@ def create_app(
         _, artifact_bytes = payload
 
         signer = SigstoreSigner()
-        result = signer.verify_bundle(bundle, artifact_bytes)
+        nonlocal sigstore_fetching, sigstore_verifying
+        loop = asyncio.get_running_loop()
+        unavailable = HTTPException(
+            status_code=503,
+            detail="Not verified: this server has no usable cached Sigstore trust root "
+            "and could not fetch one, so the signature was not judged. Give it network "
+            "access, or run "
+            f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>` "
+            "once as the server's user while it is online.",
+        )
+        fetched = False
+        try:
+            if not has_cached_trust_root():
+                if air_gapped():
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Not verified: trust root unavailable, so the signature was "
+                        "not judged. There is no cached one, and this server fetches none "
+                        "(NOVA_CAPTURE_LEVEL=air_gapped).",
+                    )
+                if sigstore_fetching is None or sigstore_fetching.done():
+                    sigstore_fetching = loop.run_in_executor(sigstore_fetchers, fetch_trust_root)
+                    sigstore_fetching.add_done_callback(_log_sigstore_failure)
+                await asyncio.wait_for(
+                    asyncio.shield(sigstore_fetching), timeout=SIGSTORE_VERIFY_TIMEOUT_S
+                )
+                fetched = True
+            # Those who waited for one fetch queue here; others are not queued.
+            if not fetched and sigstore_verifying is not None and not sigstore_verifying.done():
+                raise HTTPException(
+                    status_code=503,
+                    detail="Not verified: another Sigstore verification is still running on "
+                    "this server. Try again when it has ended.",
+                )
+            sigstore_verifying = loop.run_in_executor(
+                sigstore_verifiers,
+                functools.partial(
+                    signer.verify_bundle, bundle, artifact_bytes, cached_only=True
+                ),
+            )
+            sigstore_verifying.add_done_callback(_log_sigstore_failure)
+            # Shielded: a thread cannot be stopped, and stays the one in progress.
+            result = await asyncio.wait_for(
+                asyncio.shield(sigstore_verifying), timeout=SIGSTORE_VERIFY_TIMEOUT_S
+            )
+        except TimeoutError as exc:
+            raise HTTPException(
+                status_code=504,
+                detail="Not verified: Sigstore verification did not finish within "
+                f"{SIGSTORE_VERIFY_TIMEOUT_S:g} seconds, so the signature was not judged. "
+                "Try again, or run "
+                f"`nova verify --backend sigstore --capsule-id {capsule_id} <capsule_dir>`.",
+            ) from exc
+        except TrustRootUnavailableError as exc:
+            raise unavailable from exc
 
         return {
             "ok": True,

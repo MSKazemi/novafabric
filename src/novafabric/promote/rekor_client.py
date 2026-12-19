@@ -2,21 +2,26 @@
 
 Publish DSSE envelopes to a Rekor instance when NOVA_REKOR_URL is set.
 If NOVA_REKOR_URL is not set, all functions are no-ops.
+With NOVA_CAPTURE_LEVEL=air_gapped it publishes only to a URL that plainly names a
+host outside the public Sigstore services.
 Network errors are logged as warnings and do NOT raise — Rekor is additive.
 """
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import logging
 import os
+import re
 from typing import Any
 
 # Third private copy of the base64 decoder, now consolidated: the payload hash
 # published to Rekor is computed from it, so a decoder that drifts from the
 # encoder writes a wrong hash into a transparency log.
 from novafabric.trust.novaseal.envelope import _b64_decode as _decode_b64url
+from novafabric.trust.novaseal.sigstore_signer import air_gapped
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +30,48 @@ REKOR_ENTRY_API_VERSION = "0.0.1"
 
 #: The variable that turns publishing on.
 REKOR_URL_ENV = "NOVA_REKOR_URL"
+
+#: The public Sigstore services, production and staging, subdomains included.
+PUBLIC_SIGSTORE_DOMAINS = ("sigstore.dev", "sigstage.dev")
+
+_HOST_NAME = re.compile(r"[a-z0-9_-]+(\.[a-z0-9_-]+)*")
+
+
+def _names_a_private_host(url: str) -> bool:
+    """True only if *url* is plainly http(s) to a host outside public Sigstore.
+
+    Anything unclear is False. It reads the name only: an address or a DNS alias
+    that leads to a public service is not seen.
+    """
+    if "\\" in url or any(c.isspace() or not c.isprintable() for c in url):
+        return False
+    try:
+        import httpx  # noqa: PLC0415
+
+        parsed = httpx.URL(url)  # the parser that sends the request
+        port = parsed.port
+        host = parsed.raw_host.decode("ascii").lower().rstrip(".")
+        if ":" in host:
+            ipaddress.ip_address(host)
+        elif not _HOST_NAME.fullmatch(host):
+            return False
+    except Exception:  # noqa: BLE001 - whatever cannot be parsed is refused
+        return False
+    if parsed.scheme not in ("http", "https") or (port is not None and not 0 < port <= 65535):
+        return False
+    return not any(host == d or host.endswith(f".{d}") for d in PUBLIC_SIGSTORE_DOMAINS)
+
+
+def publish_refusal() -> str | None:
+    """Why the configured Rekor URL is refused, or None if it is not."""
+    url = os.environ.get(REKOR_URL_ENV)
+    if not url or not air_gapped() or _names_a_private_host(url):
+        return None
+    # The URL itself is not repeated: it may carry a password.
+    return (
+        "NOVA_CAPTURE_LEVEL=air_gapped and NOVA_REKOR_URL does not plainly name a Rekor "
+        "outside the public Sigstore services"
+    )
 
 
 def rekor_configured() -> bool:
@@ -51,6 +98,10 @@ def maybe_publish(envelope_bytes: bytes, *, timeout_s: float = 10.0) -> str | No
     """
     rekor_url = os.environ.get(REKOR_URL_ENV)
     if not rekor_url:
+        return None
+    refusal = publish_refusal()
+    if refusal:
+        logger.warning("not published to Rekor: %s", refusal)
         return None
 
     try:

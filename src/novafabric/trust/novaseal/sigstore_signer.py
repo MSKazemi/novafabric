@@ -21,11 +21,13 @@ Requires: ``pip install novafabric[sigstore]``  (sigstore>=4.2.0, Apache-2.0)
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -72,12 +74,14 @@ class SigstoreVerificationResult:
                          Fulcio certificate, or None if unavailable.
         rekor_log_index: Rekor v2 log index of the inclusion proof, or None.
         error:           Human-readable error message when ``valid=False``.
+        trust_root_cached: True if the cached trust root was used, not a fresh one.
     """
 
     valid: bool
     identity: str | None
     rekor_log_index: int | None
     error: str | None
+    trust_root_cached: bool = False
 
     def __str__(self) -> str:
         parts = [f"valid={self.valid}"]
@@ -88,6 +92,117 @@ class SigstoreVerificationResult:
         if self.error is not None:
             parts.append(f"error={self.error!r}")
         return ", ".join(parts)
+
+
+#: Why nothing is sent to Sigstore on an air-gapped host.
+AIR_GAPPED_REASON = (
+    "NOVA_CAPTURE_LEVEL=air_gapped makes no connection to the public Sigstore services"
+)
+
+
+class AirGappedError(RuntimeError):
+    """NOVA_CAPTURE_LEVEL=air_gapped: the connection the call needs is not made."""
+
+
+def air_gapped() -> bool:
+    """Whether the capture level is ``air_gapped``, spelt exactly, as for capture."""
+    from novafabric.policies.capture_level import (  # noqa: PLC0415
+        CaptureLevel,
+        CaptureLevelPolicy,
+    )
+
+    return CaptureLevelPolicy.from_env().level is CaptureLevel.AIR_GAPPED
+
+
+class NoAmbientCredentialError(RuntimeError):
+    """No ambient OIDC credential, and an interactive sign-in was not allowed."""
+
+
+class TrustRootUnavailableError(RuntimeError):
+    """No Sigstore trust root could be fetched or read, so nothing was judged."""
+
+
+def _tuf_cache() -> tuple[str, Path, Path]:
+    """The trust repository URL and its metadata and targets cache directories.
+
+    Asked of the SDK, so the two cannot disagree. There is no public call for it.
+
+    Raises:
+        TrustRootUnavailableError: the SDK no longer provides it.
+    """
+    try:
+        from sigstore._internal.tuf import DEFAULT_TUF_URL, _get_dirs  # noqa: PLC0415
+
+        metadata_dir, targets_dir = _get_dirs(DEFAULT_TUF_URL)
+    except Exception as exc:
+        raise TrustRootUnavailableError(
+            f"the sigstore package does not say where its cache is: {exc}"
+        ) from exc
+    return DEFAULT_TUF_URL, metadata_dir, targets_dir
+
+
+def has_cached_trust_root() -> bool:
+    """Whether this user holds a trust root that Sigstore once fetched.
+
+    The cached file must be the one the fetched metadata names. Sigstore also ships
+    a copy and puts it into an empty cache, before a fetch too; it may be old.
+
+    Raises:
+        TrustRootUnavailableError: the cache cannot be located.
+    """
+    _, metadata_dir, targets_dir = _tuf_cache()
+    try:
+        listed = json.loads((metadata_dir / "targets.json").read_bytes())
+        named = listed["signed"]["targets"]["trusted_root.json"]["hashes"]["sha256"]
+        held = hashlib.sha256((targets_dir / "trusted_root.json").read_bytes()).hexdigest()
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return bool(held == named)
+
+
+def fetch_trust_root() -> None:
+    """Fetch the current trust root from Sigstore into the cache.
+
+    Raises:
+        TrustRootUnavailableError: it could not be fetched.
+    """
+    if air_gapped():
+        raise TrustRootUnavailableError(f"{AIR_GAPPED_REASON}, so no trust root is fetched")
+    url = _tuf_cache()[0]
+    log.warning("fetching the Sigstore trust root from %s", urlsplit(url).hostname)
+    try:
+        from sigstore.verify import Verifier  # noqa: PLC0415
+
+        Verifier.production()
+    except Exception as exc:
+        raise TrustRootUnavailableError(f"fetching the trust root: {exc}") from exc
+
+
+def _load_verifier(cached_only: bool) -> tuple[Any, bool]:
+    """A Sigstore verifier, and whether it uses the cached trust root.
+
+    Without *cached_only* a fresh root is tried first, except when air-gapped.
+
+    Raises:
+        TrustRootUnavailableError: there is none to be had.
+    """
+    from sigstore.verify import Verifier  # noqa: PLC0415
+
+    failure = "there is no cached trust root"
+    if air_gapped():
+        cached_only = True
+        failure = f"{failure}, and {AIR_GAPPED_REASON}"
+    if not cached_only:
+        try:
+            return Verifier.production(), False
+        except Exception as exc:
+            failure = f"fetching the trust root: {exc}"
+    try:
+        if has_cached_trust_root():
+            return Verifier.production(offline=True), True
+    except Exception as exc:
+        failure = f"{failure}; the cached trust root: {exc}"
+    raise TrustRootUnavailableError(failure)
 
 
 # ---------------------------------------------------------------------------
@@ -128,12 +243,17 @@ class SigstoreSigner:
     # Sign
     # ------------------------------------------------------------------
 
-    def sign_artifact(self, artifact_bytes: bytes) -> dict[str, Any]:
+    def sign_artifact(
+        self, artifact_bytes: bytes, *, interactive: bool = True
+    ) -> dict[str, Any]:
         """Sign *artifact_bytes* using the Sigstore keyless flow.
 
         Args:
             artifact_bytes: Raw bytes of the artifact to sign (e.g. the
                             JSON-serialised capsule manifest).
+            interactive:    Allow the browser sign-in when there is no ambient
+                            credential. A server passes ``False``: then nothing
+                            is sent to Sigstore unless a credential was found.
 
         Returns:
             Sigstore bundle as a JSON-serialisable ``dict``.  The dict has the
@@ -141,9 +261,16 @@ class SigstoreSigner:
 
         Raises:
             ImportError: if ``novafabric[sigstore]`` is not installed.
+            NoAmbientCredentialError: ``interactive`` is ``False`` and no ambient
+                          credential was found or could be obtained.
+            AirGappedError: the capture level is ``air_gapped``; nothing was asked
+                          of anyone.
             RuntimeError: if signing fails (no OIDC token, Rekor unavailable,
                           etc.).
         """
+        # First of all: even looking for an ambient credential can be a request.
+        if air_gapped():
+            raise AirGappedError(f"Not signed: {AIR_GAPPED_REASON}")
         try:
             from sigstore.models import ClientTrustConfig
             from sigstore.oidc import IdentityToken, Issuer, detect_credential
@@ -154,12 +281,26 @@ class SigstoreSigner:
                 "Install it with: pip install novafabric[sigstore]"
             ) from exc
 
+        raw_token: str | None = None
+        if not interactive:
+            # Before anything is asked of Sigstore: without a credential there
+            # is nothing to do, and no browser to answer a sign-in.
+            try:
+                raw_token = detect_credential()
+            except Exception as exc:
+                raise NoAmbientCredentialError(
+                    f"an ambient OIDC credential could not be obtained: {exc}"
+                ) from exc
+            if raw_token is None:
+                raise NoAmbientCredentialError("no ambient OIDC credential was found")
+
         try:
             trust_config = ClientTrustConfig.production()
 
             # Ambient credential (CI: GitHub Actions, GCP, …) first; fall back
             # to the interactive OAuth browser flow.
-            raw_token = detect_credential()
+            if interactive:
+                raw_token = detect_credential()
             if raw_token is not None:
                 identity = IdentityToken(raw_token)
             else:
@@ -184,6 +325,8 @@ class SigstoreSigner:
         self,
         bundle_dict: dict[str, Any],
         artifact_bytes: bytes,
+        *,
+        cached_only: bool = False,
     ) -> SigstoreVerificationResult:
         """Verify a Sigstore bundle against *artifact_bytes*.
 
@@ -191,6 +334,13 @@ class SigstoreSigner:
             bundle_dict:    Sigstore bundle as returned by ``sign_artifact``.
             artifact_bytes: The original artifact bytes (used to recompute the
                             digest for verification).
+            cached_only:    Use the cached trust root and fetch nothing. By
+                            default the root is fetched, and the cached one is
+                            used if that fails.
+
+        Raises:
+            TrustRootUnavailableError: there is no trust root to judge with; the
+                            signature was neither accepted nor rejected.
 
         Returns:
             ``SigstoreVerificationResult`` with ``valid``, ``identity``,
@@ -198,7 +348,7 @@ class SigstoreSigner:
         """
         try:
             from sigstore.models import Bundle
-            from sigstore.verify import Verifier
+            from sigstore.verify import Verifier  # noqa: F401
         except ImportError:
             return SigstoreVerificationResult(
                 valid=False,
@@ -210,13 +360,16 @@ class SigstoreSigner:
                 ),
             )
 
+        # Outside the block below: without a trust root nothing is judged, which
+        # must not read as an invalid signature.
+        verifier, cached = _load_verifier(cached_only)
+
         try:
             bundle_json = json.dumps(bundle_dict)
             bundle = Bundle.from_json(bundle_json)
 
             from sigstore.verify.policy import UnsafeNoOp
 
-            verifier = Verifier.production()
             # UnsafeNoOp mirrors the previous no-identity-policy behaviour:
             # signature/SCT/Rekor inclusion are verified; the signing identity
             # is extracted below and surfaced to the caller for human review.
@@ -231,6 +384,7 @@ class SigstoreSigner:
                 identity=identity,
                 rekor_log_index=rekor_log_index,
                 error=None,
+                trust_root_cached=cached,
             )
 
         except Exception as exc:
@@ -239,6 +393,7 @@ class SigstoreSigner:
                 identity=None,
                 rekor_log_index=None,
                 error=str(exc),
+                trust_root_cached=cached,
             )
 
 
