@@ -122,6 +122,26 @@ def seal_protects(capsule_dir: Path, rel: str) -> bool:
     return not isinstance(digests, dict) or rel in digests
 
 
+def sealed_capsule_protecting(path: Path) -> Path | None:
+    """The sealed capsule that writing *path* would change, or None.
+
+    For a path the caller named, which may lead anywhere. Every directory above
+    the file is considered, not only its parent. Links and ``..`` in the
+    directory part are resolved first, as the write would follow them; the file
+    name is not, because writers never write through a link there. Within a
+    sealed capsule the rule is :func:`seal_protects`, and ``.seal/`` itself is
+    never written.
+    """
+    target = Path(os.path.realpath(path.parent)) / path.name
+    for capsule_dir in target.parents:
+        if not is_sealed(capsule_dir):
+            continue
+        rel = target.relative_to(capsule_dir)
+        if rel.parts[0] == SEAL_DIR_NAME or seal_protects(capsule_dir, rel.as_posix()):
+            return capsule_dir
+    return None
+
+
 def _check_paths(capsule_dir: Path, target: Path) -> int:
     """Refuse symlinked/non-regular paths; return the mode to give the new file."""
     try:

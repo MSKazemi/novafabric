@@ -51,7 +51,7 @@ from novafabric._capsule_fs import (
     replace_capsule_file,
 )
 from novafabric._capsule_incomplete import is_partial_record
-from novafabric.capsule._manifest_write import SealedCapsuleError, seal_protects
+from novafabric.capsule._manifest_write import SealedCapsuleError, sealed_capsule_protecting
 from novafabric.capture._line_append import append_line
 from novafabric.capture._ulid import new_ulid
 
@@ -290,10 +290,11 @@ def boolean_metric_outcomes(scores: Iterable[Score], metric: str) -> list[int]:
 
 
 def _refuse_sealed(score_log: Path) -> None:
-    """Refuse to write a score log its capsule's seal covers (:func:`seal_protects`)."""
-    if seal_protects(score_log.parent, score_log.name):
+    """Refuse a write that would change what a capsule's seal covers, wherever the path is."""
+    capsule_dir = sealed_capsule_protecting(score_log)
+    if capsule_dir is not None:
         raise SealedCapsuleError(
-            f"capsule {score_log.parent} is sealed and the seal covers {score_log.name}; "
+            f"capsule {capsule_dir} is sealed and the seal covers {score_log.name}; "
             "writing it would break the seal. Nothing was written."
         )
 
