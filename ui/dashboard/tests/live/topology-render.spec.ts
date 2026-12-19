@@ -1,0 +1,200 @@
+/**
+ * The topology viewer against a REAL `nova serve`: what it draws with WebGL, what
+ * it shows without, and what it says on a server started without `--topology`.
+ *
+ * packages/nova-dashboard/test/topology covers the same branches in jsdom, where
+ * nothing is drawn; only a browser shows whether the graph reaches the screen.
+ */
+import { join } from 'node:path';
+import { test, expect, type Page } from '@playwright/test';
+import { seedConnection, skipReason, startServer, type LiveServer } from './serve-fixture';
+
+const reason = skipReason();
+if (reason !== null && process.env.NOVA_E2E_REQUIRED === '1') {
+  throw new Error(`live nova serve smoke is required here but cannot run: ${reason}`);
+}
+
+// Headless Chromium has no GPU: SwiftShader gives it a WebGL context.
+test.use({ launchOptions: { args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } });
+
+const BACKGROUND = [248, 250, 252]; // the graph container, #f8fafc
+
+interface Drawing {
+  coloured: number;
+  /** Share of the graph area that is not background: a few nodes leave it mostly empty. */
+  filled: number;
+  dark: number;
+  /** Centre of the largest saturated blob (a node), in the element's CSS pixels. */
+  node: { x: number; y: number } | null;
+}
+
+/** Read what is on screen in the graph container from a screenshot of it. */
+async function drawing(page: Page): Promise<Drawing> {
+  const graph = page.getByLabel('Agent topology graph');
+  const png = (await graph.screenshot()).toString('base64');
+  const box = (await graph.boundingBox())!;
+  return page.evaluate(
+    async ({ png, width, height, bg }) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${png}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(image, 0, 0);
+      const { data } = ctx.getImageData(0, 0, image.width, image.height);
+      const W = image.width;
+      const H = image.height;
+      // The zoom buttons sit bottom-right over the graph; they are not part of it.
+      const isControl = (x: number, y: number) => x > W - 60 && y > H - 130;
+      const node = new Uint8Array(W * H);
+      let coloured = 0;
+      let dark = 0;
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          if (isControl(x, y)) continue;
+          const i = (y * W + x) * 4;
+          const [r, g, b] = [data[i], data[i + 1], data[i + 2]];
+          if (Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]) > 24) coloured++;
+          if (r < 90 && g < 90 && b < 90) dark++;
+          if (Math.max(r, g, b) - Math.min(r, g, b) > 80) node[y * W + x] = 1;
+        }
+      }
+      let best: { size: number; x: number; y: number } | null = null;
+      for (let start = 0; start < node.length; start++) {
+        if (node[start] !== 1) continue;
+        const stack = [start];
+        node[start] = 2;
+        let size = 0;
+        let sx = 0;
+        let sy = 0;
+        while (stack.length) {
+          const p = stack.pop()!;
+          const x = p % W;
+          const y = (p - x) / W;
+          size++;
+          sx += x;
+          sy += y;
+          for (const q of [p - 1, p + 1, p - W, p + W]) {
+            if (q >= 0 && q < node.length && node[q] === 1) {
+              node[q] = 2;
+              stack.push(q);
+            }
+          }
+        }
+        if (!best || size > best.size) best = { size, x: sx / size, y: sy / size };
+      }
+      return {
+        coloured,
+        filled: coloured / (W * H),
+        dark,
+        node: best && best.size > 20 ? { x: (best.x * width) / W, y: (best.y * height) / H } : null,
+      };
+    },
+    { png, width: box.width, height: box.height, bg: BACKGROUND },
+  );
+}
+
+async function withoutWebGL(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    for (const proto of [HTMLCanvasElement.prototype, globalThis.OffscreenCanvas?.prototype]) {
+      if (!proto) continue;
+      const real = proto.getContext as (this: unknown, type: string, ...rest: unknown[]) => unknown;
+      (proto as unknown as { getContext: unknown }).getContext = function (this: unknown, type: string, ...rest: unknown[]) {
+        return /webgl/i.test(type) ? null : real.call(this, type, ...rest);
+      };
+    }
+  });
+}
+
+test.describe('topology viewer in a real browser', () => {
+  test.skip(reason !== null, reason ?? '');
+
+  let withTopology: LiveServer | undefined;
+  let without: LiveServer | undefined;
+
+  test.beforeAll(async ({}, testInfo) => {
+    const log = (name: string) => join(testInfo.project.outputDir, `nova-serve-${name}.log`);
+    withTopology = await startServer(3, { serveArgs: ['--topology'], logFile: log('topology') });
+    without = await startServer(0, { logFile: log('no-topology') });
+    const seeded = await fetch(`${withTopology.base}/api/topology/seed`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${withTopology.token}` },
+    });
+    expect(seeded.ok).toBe(true);
+  });
+  test.afterAll(async () => {
+    await withTopology?.stop();
+    await without?.stop();
+  });
+
+  const open = async (page: Page, server: LiveServer) => {
+    await seedConnection(page, server);
+    await page.goto(`${server.base}/topology/`);
+  };
+
+  test('with WebGL the cluster and call graphs draw nodes and labels, and a click expands', async ({ page }) => {
+    const errors: string[] = [];
+    const sent: string[] = [];
+    let binaryFrames = 0;
+    page.on('pageerror', (e) => errors.push(e.message));
+    page.on('websocket', (ws) => {
+      ws.on('framesent', (f) => sent.push(String(f.payload)));
+      ws.on('framereceived', (f) => {
+        if (typeof f.payload !== 'string') binaryFrames += 1;
+      });
+    });
+    await open(page, withTopology!);
+    await expect(page.getByRole('button', { name: 'Cluster' })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('status')).toHaveCount(0);
+
+    await expect.poll(async () => (await drawing(page)).node !== null, { timeout: 30_000 }).toBe(true);
+    await page.getByTitle('Fit to screen').click();
+    await page.waitForTimeout(1000); // the fit animation and the force layout settling
+    const cluster = await drawing(page);
+    expect(cluster.coloured, 'pixels drawn in the cluster view').toBeGreaterThan(200);
+    // Three runs make one small cluster: a node that covers the graph is a sizing fault.
+    expect(cluster.filled, 'share of the cluster view covered').toBeLessThan(0.25);
+    // Labels are dark text; hovering a node forces its label whatever its size.
+    const box = (await page.getByLabel('Agent topology graph').boundingBox())!;
+    await page.mouse.move(box.x + cluster.node!.x, box.y + cluster.node!.y);
+    await expect.poll(async () => (await drawing(page)).dark, { message: 'label pixels' }).toBeGreaterThan(15);
+
+    const before = binaryFrames;
+    await page.mouse.click(box.x + cluster.node!.x, box.y + cluster.node!.y);
+    await expect.poll(() => sent.some((m) => m.includes('"subgraph_expand"'))).toBe(true);
+    // The server answers with a nodes frame and an edges frame.
+    await expect.poll(() => binaryFrames - before).toBeGreaterThanOrEqual(2);
+
+    await page.getByRole('button', { name: 'Call-graph' }).click();
+    await page.waitForTimeout(1000);
+    const calls = await drawing(page);
+    expect(calls.coloured, 'pixels drawn in the call-graph view').toBeGreaterThan(200);
+    expect(calls.filled, 'share of the call-graph view covered').toBeLessThan(0.25);
+    expect(calls.node).not.toBeNull();
+    expect(errors).toEqual([]);
+  });
+
+  test('without WebGL the page says so, opens on the table and turns the graph views off', async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', (e) => errors.push(e.message));
+    await withoutWebGL(page);
+    await open(page, withTopology!);
+
+    await expect(page.getByRole('status')).toContainText(/WebGL/);
+    await expect(page.getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true');
+    for (const name of ['Cluster', 'Call-graph', '3D (experimental)']) {
+      await expect(page.getByRole('button', { name })).toBeDisabled();
+    }
+    await expect(page.getByRole('table')).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+
+  test('on a server without --topology the page says how to enable it', async ({ page }) => {
+    await open(page, without!);
+    const note = page.getByRole('note');
+    await expect(note).toContainText('Live topology is not enabled on this server');
+    await expect(note).toContainText('nova serve --experimental --topology');
+  });
+});
