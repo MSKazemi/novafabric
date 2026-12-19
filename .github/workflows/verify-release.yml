@@ -283,7 +283,7 @@ jobs:
           grep -qxF "version: $VERSION" chart.yaml || { echo "::error::chart version is not $VERSION"; exit 1; }
           grep -qxF "appVersion: $VERSION" chart.yaml || { echo "::error::chart appVersion is not $VERSION"; exit 1; }
           # The chart records the commit it was packaged from; "unknown" fails.
-          grep -Eqx "  novafabric.io/build-sha: \"?$GIT_SHA\"?" chart.yaml || { echo "::error::chart build-sha is not $GIT_SHA"; exit 1; }
+          grep -Eqx "  novafabric.ai/build-sha: \"?$GIT_SHA\"?" chart.yaml || { echo "::error::chart build-sha is not $GIT_SHA"; exit 1; }
           # The chart carries no signature, so compare it with the tagged source. Every
           # file must be equal; Chart.yaml is rewritten by `helm package --version`, so
           # its metadata is compared without the two version lines checked above.
@@ -291,8 +291,8 @@ jobs:
           tar -xzf "$chart" -C chart-cmp/published
           git archive "$TAG" deploy/helm/novafabric | tar -x -C chart-cmp/source
           diff -r --exclude=Chart.yaml chart-cmp/source/deploy/helm/novafabric chart-cmp/published/novafabric
-          helm show chart chart-cmp/source/deploy/helm/novafabric | grep -Ev '^(version|appVersion):|^  novafabric.io/build-sha:' > chart-cmp/source.meta
-          grep -Ev '^(version|appVersion):|^  novafabric.io/build-sha:' chart.yaml > chart-cmp/published.meta
+          helm show chart chart-cmp/source/deploy/helm/novafabric | grep -Ev '^(version|appVersion):|^  novafabric.ai/build-sha:' > chart-cmp/source.meta
+          grep -Ev '^(version|appVersion):|^  novafabric.ai/build-sha:' chart.yaml > chart-cmp/published.meta
           diff chart-cmp/source.meta chart-cmp/published.meta
           # Every container image the chart renders: ours must be exactly the image
           # checked above, by digest, and at least one must be ours. A reference by tag

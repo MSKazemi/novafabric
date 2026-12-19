@@ -567,7 +567,7 @@ def test_a_release_installs_the_chart_packaged_at_the_release_version(tmp_path: 
     assert env == f"CHART={tmp_path}/release-chart/novafabric-0.111.0.tgz\n"
     # The chart is packaged with the commit recorded in it, as publish-chart.yml does.
     stamped = (tmp_path / "work/deploy/helm/novafabric/Chart.yaml").read_text()
-    assert 'novafabric.io/build-sha: "0123456789abcdef0123456789abcdef01234567"' in stamped
+    assert 'novafabric.ai/build-sha: "0123456789abcdef0123456789abcdef01234567"' in stamped
     # The same flags publish-chart.yml packages the pushed chart with.
     publish = (REPO / ".github" / "workflows" / "publish-chart.yml").read_text()
     assert (

@@ -10,7 +10,7 @@ metadata:
     {{- include "novafabric.labels" . | nindent 4 }}
   annotations:
     # The commit this chart was packaged from; "unknown" for a checkout.
-    novafabric.io/build-sha: {{ index .Chart.Annotations "novafabric.io/build-sha" | default "unknown" | quote }}
+    novafabric.ai/build-sha: {{ index .Chart.Annotations "novafabric.ai/build-sha" | default "unknown" | quote }}
 spec:
   # Single writer over the registry/capsule volume — not horizontally scaled.
   replicas: {{ .Values.replicaCount }}

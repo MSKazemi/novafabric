@@ -26,7 +26,7 @@ from pathlib import Path
 
 SHA_RE = re.compile(r"^[0-9a-f]{7,40}$")
 STAMP_IN_WHEEL = "novafabric/_build_info.py"
-ANNOTATION = "novafabric.io/build-sha"
+ANNOTATION = "novafabric.ai/build-sha"
 
 _STAMP_LINE = re.compile(r'^BUILD_SHA\s*=\s*"([^"\n]*)"\s*$', re.MULTILINE)
 _VERSION_LINE = re.compile(r"^novafabric (\S+) \(build (\S+)\)$")

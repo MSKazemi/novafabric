@@ -141,7 +141,7 @@ reports `unknown`:
 - **Image** — `release-image.yml` passes `--build-arg NOVA_BUILD_SHA=<commit>`; the Dockerfile's
   builder stage stamps the wheel it builds. After the build, before the scan, the workflow runs the
   candidate digest on each platform and requires `nova --version` to print that commit.
-- **Chart** — `publish-chart.yml` writes the commit into the `novafabric.io/build-sha` annotation of
+- **Chart** — `publish-chart.yml` writes the commit into the `novafabric.ai/build-sha` annotation of
   `Chart.yaml` before `helm package`, and checks the packaged chart. The Deployment carries it as
   the same annotation.
 - **After publication** — `verify-release.yml` installs the published wheel, runs the published image

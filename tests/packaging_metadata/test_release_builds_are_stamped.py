@@ -157,7 +157,7 @@ def _chart_text(sha: str | None) -> str:
     base = 'apiVersion: v2\nname: novafabric\nversion: 0.114.0\nappVersion: "0.114.0"\n'
     if sha is None:
         return base
-    return base + f'annotations:\n  novafabric.io/build-sha: "{sha}"\nkeywords:\n  - x\n'
+    return base + f'annotations:\n  novafabric.ai/build-sha: "{sha}"\nkeywords:\n  - x\n'
 
 
 def _chart_tgz(path: Path, chart_yaml: str) -> Path:
@@ -206,12 +206,12 @@ def test_the_committed_chart_is_unstamped_and_stamping_it_works() -> None:
     assert check.chart_annotation(text) == "unknown"
     assert check.chart_annotation(check.stamp_chart_text(text, SHA)) == SHA
     meta = yaml.safe_load(text)
-    assert meta["annotations"] == {"novafabric.io/build-sha": "unknown"}
+    assert meta["annotations"] == {"novafabric.ai/build-sha": "unknown"}
 
 
 def test_the_deployment_shows_the_chart_commit() -> None:
     text = (REPO / "deploy/helm/novafabric/templates/deployment.yaml").read_text(encoding="utf-8")
-    assert 'index .Chart.Annotations "novafabric.io/build-sha"' in text
+    assert 'index .Chart.Annotations "novafabric.ai/build-sha"' in text
     assert '| default "unknown"' in text
 
 
@@ -283,9 +283,9 @@ def test_the_published_artifacts_are_re_checked_for_the_tagged_commit() -> None:
         assert '"novafabric $VERSION (build $GIT_SHA)"' in step["run"], name
     chart = next(s for s in wf["jobs"]["check"]["steps"] if str(s.get("name", "")).startswith("Chart - pull"))
     assert chart["env"]["GIT_SHA"] == "${{ steps.source.outputs.git_sha }}"
-    assert "novafabric.io/build-sha" in chart["run"] and "$GIT_SHA" in chart["run"]
+    assert "novafabric.ai/build-sha" in chart["run"] and "$GIT_SHA" in chart["run"]
     # The source/published comparison must not trip on the one line that differs by design.
-    assert chart["run"].count("novafabric.io/build-sha:") >= 3
+    assert chart["run"].count("novafabric.ai/build-sha:") >= 3
 
 
 def test_the_dockerfile_takes_the_commit_and_copies_the_hook() -> None:
