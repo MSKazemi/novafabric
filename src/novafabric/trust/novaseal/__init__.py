@@ -15,13 +15,13 @@ Usage:
         key_path="/path/to/key.pem",
         cert_path="/path/to/cert.pem",
     )
-    seal = NovaSeal(
+    with NovaSeal(
         config=config,
         tsa_url="https://tsa.example.org/tsr",  # "" (the default) = no timestamp
         db_path="/path/to/merkle.db",
-    )
-    bundle = seal.seal(capsule_manifest)
-    result = seal.verify(capsule_id, seal_dir)
+    ) as seal:  # or call seal.close()
+        bundle = seal.seal(capsule_manifest)
+        result = seal.verify(capsule_id, seal_dir)
     assert result.signature_ok and result.timestamp_ok is not False and result.log_integrity_ok
 """
 
@@ -34,7 +34,7 @@ import os
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, TypeGuard
+from typing import TYPE_CHECKING, Any, Self, TypeGuard
 
 from novafabric.trust.novaseal.envelope import (
     EnvelopeError,
@@ -317,6 +317,21 @@ class NovaSeal:
         self._tsa_url = tsa_url or (tsa_urls[0] if tsa_urls else "")
         self._tsa_urls = tsa_urls
         self._merkle = open_merkle_log(db_path)
+
+    def close(self) -> None:
+        """Close the Merkle log. Safe to repeat; do not use this object afterwards.
+
+        A SQLite log's last connection to close folds ``-wal`` back into the file and
+        removes it. A connection that is only dropped stays open until the cycle
+        collector runs.
+        """
+        self._merkle.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
 
     def seal(
         self,

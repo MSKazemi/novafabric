@@ -208,17 +208,18 @@ def seal_capsule(capsule_dir: Path, manifest: dict[str, Any]) -> str | None:
             from novafabric.trust.novaseal.config import build_signing_backend
 
             backend = build_signing_backend(profile)
-        seal = NovaSeal(
+        # Closed here: an in-process capture must not leave the log's -wal behind.
+        with NovaSeal(
             config=config,
             tsa_url=profile.tsa_url,
             tsa_urls=profile.tsa_urls,
             db_path=str(profile.merkle_db),
             backend=backend,
-        )
-        # The signed payload names the manifest file it binds, so a verifier
-        # fails a capsule whose capsule.yaml is gone or substituted instead of
-        # reporting the comparison NOT PRESENT (ADR-0251 amendment, 2026-10-23).
-        bundle = seal.seal(_naming_manifest_file(manifest, "capsule.yaml"))
+        ) as seal:
+            # The signed payload names the manifest file it binds, so a verifier
+            # fails a capsule whose capsule.yaml is gone or substituted instead of
+            # reporting the comparison NOT PRESENT (ADR-0251 amendment, 2026-10-23).
+            bundle = seal.seal(_naming_manifest_file(manifest, "capsule.yaml"))
         _write_seal_files(capsule_dir, bundle)
         return None
 
