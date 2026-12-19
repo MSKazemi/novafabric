@@ -3138,7 +3138,7 @@ anyone holding the capsule confirms a guess by hashing candidates. Three layers 
 
 Raw typed text is stored **only** when byte capture is opted in (`NOVAFABRIC_CAPTURE_MEDIA=1`,
 ADR-0125) *and* the text survives the redaction pass. Opting in is not opting out of the
-secret rules.
+secret rules. The variable is read once, when a run starts.
 
 **Observations are ADR-0125 MediaParts, not a second blob store.** Screenshots and DOM
 snapshots carry `content_hash` and `byte_size` always, `blob_ref` only under the same opt-in.

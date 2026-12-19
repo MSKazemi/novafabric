@@ -203,7 +203,7 @@ class CapsuleWriter:
         try:
             from novafabric.capture.media import annotate_model_call_media
 
-            annotate_model_call_media(record, self.capsule_dir)
+            annotate_model_call_media(record, self.capsule_dir, self.run_settings.media)
         except Exception:  # noqa: BLE001 — capture must never block the workload
             pass
         self._append("model-calls.jsonl", record)

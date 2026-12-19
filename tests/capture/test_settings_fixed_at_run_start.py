@@ -8,6 +8,7 @@ nothing in that run's capsule. Code that captures without a run reads them as be
 from __future__ import annotations
 
 import asyncio
+import base64
 import gc
 import json
 import threading
@@ -52,6 +53,7 @@ class _Provider(BaseHTTPRequestHandler):
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NOVAFABRIC_CAPTURE_MEDIA", raising=False)
     for var in (LEVEL, WIRE, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
                 "http_proxy", "https_proxy", "all_proxy"):
         monkeypatch.delenv(var, raising=False)
@@ -210,6 +212,27 @@ def test_anthropic_blocks_follow_the_level_of_the_run_not_of_the_hook(
     call = _anthropic_reply(writer)
 
     assert (BLOCKS in call["extensions"]) is stored
+
+
+@pytest.mark.parametrize(
+    ("at_start", "later", "stored"),
+    [(None, "1", False), ("1", None, True)],
+    ids=["raised", "unset"],
+)
+def test_media_bytes_follow_the_switch_the_run_started_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    at_start: str | None, later: str | None, stored: bool,
+) -> None:
+    _set(monkeypatch, "NOVAFABRIC_CAPTURE_MEDIA", at_start)
+    writer = _writer(tmp_path)
+    _set(monkeypatch, "NOVAFABRIC_CAPTURE_MEDIA", later)
+
+    data = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 64).decode()
+    image = {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
+    writer.append_model_call({"gen_ai.request.messages": [{"role": "user", "content": [image]}]})
+
+    blobs = [p for p in (writer.capsule_dir / "outputs").rglob("*") if p.is_file()]
+    assert bool(blobs) is stored
 
 
 # ── the other readers of the level ───────────────────────────────────────────
