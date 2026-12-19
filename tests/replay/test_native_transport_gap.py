@@ -21,6 +21,7 @@ import importlib
 import importlib.util
 import json
 import socket
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
@@ -445,3 +446,41 @@ def test_the_event_goes_to_the_replay_log(tmp_path: Path, monkeypatch: pytest.Mo
     assert line["event"] == NATIVE_TRANSPORT_EVENT == "native_transport_loaded"
     assert line["transport"] == "grpc"
     assert _child_observer.NATIVE_TRANSPORTS == ("grpc", "uvloop")
+
+
+_LOAD_NOVAFABRIC = r"""
+import importlib, json, pkgutil, sys
+sys.path.insert(0, sys.argv[2])  # -I ignores PYTHONPATH
+from novafabric.replay._child_observer import EventLog, NativeTransportObserver
+obs = NativeTransportObserver(EventLog(sys.argv[1]))
+assert obs.install() is True
+skipped = []
+for pkg in ("novafabric.capture", "novafabric.otel", "novafabric.client", "novafabric.cli.main"):
+    mod = importlib.import_module(pkg)
+    for info in pkgutil.walk_packages(getattr(mod, "__path__", []), pkg + "."):
+        try:
+            importlib.import_module(info.name)
+        except Exception as exc:  # an optional extra that is not installed
+            skipped.append(info.name + ": " + type(exc).__name__)
+obs.sweep()
+print(json.dumps({"loaded": [n for n in ("grpc", "uvloop") if n in sys.modules],
+                  "imported": len(sys.modules), "skipped": skipped}))
+"""
+
+
+def test_novafabrics_own_capture_and_exporter_modules_do_not_create_a_gap(tmp_path: Path) -> None:
+    """A workload that imports NovaFabric's capture, OTel exporter and client modules is not
+    flagged by that alone: none of them loads grpcio or uvloop, so a gap names the workload's
+    own transport, never ours. If one of them started to load one, this fails and the loaded
+    transport has to be documented in docs/architecture/replay-modes.md."""
+    log = tmp_path / "events.jsonl"
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", _LOAD_NOVAFABRIC, str(log), str(REPO / "src")],
+        capture_output=True, text=True, timeout=120,
+        env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)},
+    )
+    assert done.returncode == 0, done.stderr
+    result = json.loads(done.stdout.splitlines()[-1])
+    assert result["imported"] > 200, result  # it really imported NovaFabric, not nothing
+    assert result["loaded"] == [], result
+    assert not log.exists() or log.read_text() == ""
