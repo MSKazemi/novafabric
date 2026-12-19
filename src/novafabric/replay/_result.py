@@ -131,6 +131,9 @@ class ReplayResult:
 
 
 def write_replay_result(result: ReplayResult, output_dir: Path) -> Path:
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(output_dir / "replay_result.yaml")
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "replay_result.yaml"
     path.write_text(yaml.dump(result.as_dict(), allow_unicode=True))

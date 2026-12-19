@@ -282,6 +282,9 @@ def save_experiment(experiment: Experiment, experiments_dir: Path | None = None)
     ``OSError``.
     """
     directory = experiments_dir if experiments_dir is not None else default_experiments_dir()
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(directory)
     path = directory / f"{experiment.experiment_id}.json"
     payload = experiment.model_dump(mode="json", exclude_none=True)
     data = (json.dumps(payload, indent=2) + "\n").encode("utf-8")

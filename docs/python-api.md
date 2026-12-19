@@ -266,6 +266,10 @@ session and support bundle exporters) raises `SealedCapsuleError`
 nothing. Any other path inside a sealed capsule is written, with one logged warning: the seal
 does not cover it, so `nova verify --strict` fails on the capsule.
 
+A writer that names its own files in a directory you give (BagIt, Annex IV and science crate
+exporters, the experiment, view, promotion, local export and key stores) raises the same error
+for any directory inside a sealed capsule.
+
 ## Extended event recording (experimental)
 
 ```python

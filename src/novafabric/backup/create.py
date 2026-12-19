@@ -904,6 +904,9 @@ def _write_archive(
     target is never touched, and the inventory glob never matches the temporary
     name. Mode is ``0666`` less the umask, as before.
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(archive_path)
     archive_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = archive_path.with_name(
         f".{archive_path.name}.{secrets.token_hex(8)}.partial"

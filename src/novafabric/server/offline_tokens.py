@@ -120,6 +120,10 @@ def generate_keypair(path: Path) -> tuple[Path, Path]:
 
     Returns (private_path, public_path).
     """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
+    check_export_target(path.with_suffix(".pub"))
     path.parent.mkdir(parents=True, exist_ok=True)
     private_key = Ed25519PrivateKey.generate()
     priv_pem = private_key.private_bytes(

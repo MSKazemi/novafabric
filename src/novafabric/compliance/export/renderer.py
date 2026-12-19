@@ -208,6 +208,9 @@ class DocumentRenderer:
         Raises:
             ImportError: If ``pdf=True`` and WeasyPrint is not installed.
         """
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
         safe_name = document.deployment_id.replace("/", "_").replace("\\", "_")
 

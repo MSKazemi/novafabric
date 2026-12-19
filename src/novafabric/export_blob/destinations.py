@@ -129,6 +129,9 @@ class LocalDirDestination:
         # with no file at *path*. ``worm`` is local best-effort immutability (0o444);
         # real retention is destination-side (ADR-0031 caveat — the manifest
         # records the *intent*).
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(path.parent)
         atomic_write_bytes(path, data, mode=0o444 if worm else None)
 
 
