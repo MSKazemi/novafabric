@@ -39,6 +39,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import yaml
 
 from novafabric.evidence.intoto import dsse_pae
 from novafabric.evidence.signing import generate_keypair
@@ -2410,3 +2411,88 @@ def test_ci_builds_and_installs_a_bundle_natively_on_both_architectures() -> Non
     job = workflow.split("jobs:", 1)[1].replace("arch: amd64", "")
     for fixed in ("amd64", "x86_64", "x64", "aarch64"):
         assert fixed not in job, fixed
+
+
+# ── CI: the verifier itself runs with no network ────────────────────────────
+
+VERIFY_STEP = "Verify offline with the shipped stdlib verifier and extract"
+REFUSE_STEP = "The verifier fails closed with no network (extra, missing, corrupted, wrong key)"
+
+
+def _workflow_step_script(name: str) -> str:
+    text = (REPO_ROOT / ".github" / "workflows" / "airgap-bundle.yml").read_text()
+    workflow = yaml.safe_load(text)
+    steps = workflow["jobs"]["core-bundle"]["steps"]
+    return next(step["run"] for step in steps if step.get("name") == name)
+
+
+def test_ci_runs_every_verification_in_a_network_namespace() -> None:
+    verify, refuse = _workflow_step_script(VERIFY_STEP), _workflow_step_script(REFUSE_STEP)
+    assert "exec sudo unshare --net -- setpriv" in verify  # as the runner user, not root
+    assert 'socket.create_connection(("pypi.org", 443)' in verify  # the namespace is proven closed
+    for script in (verify, refuse):
+        runs = [line for line in script.splitlines() if "--bundle " in line]
+        assert runs and all('"$RUNNER_TEMP/verify-offline"' in line for line in runs)
+
+
+@pytest.mark.skipif(
+    shutil.which("unshare") is None
+    or subprocess.run(["unshare", "-rn", "true"], capture_output=True, check=False).returncode != 0,
+    reason="needs an unprivileged network namespace",
+)
+def test_the_ci_verification_steps_pass_in_a_real_network_namespace(tmp_path: Path) -> None:
+    """Run the two workflow scripts as written; only the privilege tools are stand-ins."""
+    runner = tmp_path / "runner"
+    priv, _pub = generate_keypair(runner / "airgap-keys")
+    files = {
+        "requirements.txt": b"a==1.0\n",
+        "bundle-info.json": b'{"target": {"architecture": "amd64"}}\n',
+    }
+    files["verify_airgap_bundle.py"] = VERIFIER.read_bytes()
+    files["SHA256SUMS"] = "".join(
+        f"{hashlib.sha256(data).hexdigest()}  {arc}\n" for arc, data in sorted(files.items())
+    ).encode()
+    (runner / "bundle").mkdir()
+    _bundle(runner / "bundle", priv, files, name="novafabric-airgap-core.tar")
+
+    stubs = tmp_path / "stubs"
+    stubs.mkdir()
+    for tool, body in {
+        "sudo": 'exec "$@"',
+        "unshare": f'shift 2\nexec {shutil.which("unshare")} -rn "$@"',
+        "setpriv": 'while [[ $1 == --* ]]; do shift; done\nexec "$@"',
+    }.items():
+        (stubs / tool).write_text(f"#!/bin/bash\n{body}\n")
+        (stubs / tool).chmod(0o755)
+    # A Python with neither NovaFabric nor cryptography, as on the isolated host.
+    base = getattr(sys, "_base_executable", sys.executable)
+    subprocess.run([base, "-m", "venv", "--without-pip", str(tmp_path / "bare")], check=True)
+    env = {
+        "PATH": f"{stubs}:/usr/sbin:/usr/bin:/sbin:/bin",
+        "HOME": str(tmp_path),
+        "RUNNER_TEMP": str(runner),
+        "PY": str(tmp_path / "bare" / "bin" / "python"),
+        "ARCH": "amd64",
+    }
+    for step, said in (
+        (VERIFY_STEP, "signature valid, 4 members verified"),
+        (REFUSE_STEP, "all four refused"),
+    ):
+        done = subprocess.run(
+            ["bash", "-e", "-c", _workflow_step_script(step)],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert said in done.stdout
+    assert (runner / "offline" / "nova-airgap" / "requirements.txt").is_file()
+
+
+def test_the_guide_imports_the_image_and_the_chart_into_a_private_registry() -> None:
+    guide = (REPO_ROOT / "docs" / "ops" / "air-gapped-install.md").read_text()
+    assert "docker push <your-registry>/novafabric:<version>" in guide
+    chart = "./nova-airgap/charts/novafabric-<version>.tgz"
+    assert f"helm push {chart} oci://<your-registry>/charts" in guide
