@@ -45,9 +45,7 @@ import re
 from collections.abc import Iterable
 from pathlib import Path
 
-#: Directives on every response, the Swagger UI page (``/api/docs``) included. That
-#: page loads its script from a CDN and runs an inline bootstrap, so it keeps only
-#: these and no ``script-src``.
+#: Directives on every response.
 BASE_DIRECTIVES: tuple[str, ...] = (
     "object-src 'none'",
     "base-uri 'none'",
@@ -57,6 +55,9 @@ BASE_DIRECTIVES: tuple[str, ...] = (
 
 #: The base policy as one header value.
 BASE_POLICY: str = "; ".join(BASE_DIRECTIVES)
+
+#: For a page that runs no script and loads nothing (``/api/docs``).
+NO_SCRIPT_POLICY: str = "; ".join(("default-src 'none'", "script-src 'none'", *BASE_DIRECTIVES))
 
 # A ``<script …>…</script>`` element. Script content is raw text in HTML, so the
 # first ``</script`` ends it; the attribute part is matched loosely (the built

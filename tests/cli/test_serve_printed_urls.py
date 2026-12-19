@@ -135,9 +135,9 @@ def test_unusable_tls_material_fails_before_a_token_is_minted(
 def test_the_api_docs_link_never_carries_the_token(
     tmp_path: Path, served: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # /api/docs and /api/openapi.json are public pages (Scope.public) and the
-    # Swagger UI never reads a token from its own URL, so a token there could
-    # only end up in shell scrollback and browser history.
+    # /api/docs and /api/openapi.json are public pages (Scope.public) that read
+    # no token from their URL, so a token there could only end up in shell
+    # scrollback and browser history.
     monkeypatch.setattr("novafabric.cli.serve._stdout_is_terminal", lambda: True)
     monkeypatch.setenv("COLUMNS", "200")
     result = _serve(tmp_path)

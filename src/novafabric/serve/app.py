@@ -141,6 +141,7 @@ from novafabric.serve.refusal_text import delete_refusal, score_refusal
 from novafabric.serve.routers.admin_keys import build_admin_keys_router
 from novafabric.serve.routers.alerts import build_alerts_router
 from novafabric.serve.routers.analytics import build_analytics_router
+from novafabric.serve.routers.api_docs import build_api_docs_router
 from novafabric.serve.routers.backup_status import build_backup_status_router
 from novafabric.serve.routers.browser_session import build_browser_session_router
 from novafabric.serve.routers.compliance_exports import build_compliance_exports_router
@@ -193,10 +194,9 @@ _BUNDLE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+\Z")
 #: MIME sniffing, and no Referer: a link ticket is in the URL until the page removes it
 #: (and someone may still type a ``?token=`` link), and a Referer would hand it to any
 #: site the dashboard links to. The ``Content-Security-Policy``
-#: here is the base policy, sent as-is only with the Swagger UI page (``/api/docs``,
-#: which loads its script from a CDN); every other response gets the stricter policy
-#: from :mod:`novafabric.serve.csp`, which adds ``script-src`` with per-build hashes of
-#: the dashboard's inline scripts (issue #278).
+#: here is the base policy; every response gets a stricter one with a ``script-src``
+#: from :mod:`novafabric.serve.csp`: per-build hashes of the dashboard's inline
+#: scripts (issue #278), or no script at all on ``/api/docs``.
 SECURITY_HEADERS: dict[str, str] = {
     "Content-Security-Policy": _csp.BASE_POLICY,
     "X-Content-Type-Options": "nosniff",
@@ -1247,7 +1247,7 @@ def create_app(
             "Read-only HTTP API over the local registry, lineage, and capsule "
             "files. Per ADR-0027. Bind 127.0.0.1 only; token required on /api/*."
         ),
-        docs_url="/api/docs",
+        docs_url=None,  # Swagger UI loads a CDN script; see routers/api_docs.py
         redoc_url=None,
         openapi_url="/api/openapi.json",
         lifespan=_lifespan,
@@ -1350,17 +1350,13 @@ def create_app(
         return await call_next(request)
 
     # Issue #278: script-src with the hashes of the inline scripts actually served,
-    # computed once here (a rebuilt bundle takes effect on restart). The Swagger UI
-    # page loads a CDN script and runs an inline bootstrap, so it keeps the base policy.
+    # computed once here (a rebuilt bundle takes effect on restart).
     _csp_hashes = _csp.inline_script_hashes(
         csp_static_dir if csp_static_dir is not None else static_dir
     )
     dashboard_csp = _csp.build_content_security_policy(_csp_hashes)
     # The topology viewer needs no 'unsafe-eval' (only the run inspector's Ajv does).
     eval_free_csp = _csp.build_content_security_policy(_csp_hashes, allow_eval=False)
-    swagger_paths = frozenset(
-        p for p in (app.docs_url, app.swagger_ui_oauth2_redirect_url) if p
-    )
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):  # type: ignore[no-untyped-def]
@@ -1368,9 +1364,8 @@ def create_app(
         # route that sets one of these headers itself keeps its own value.
         response = await call_next(request)
         path = request.url.path
-        if path not in swagger_paths:
-            policy = eval_free_csp if _csp.eval_free_path(path) else dashboard_csp
-            response.headers.setdefault("Content-Security-Policy", policy)
+        policy = eval_free_csp if _csp.eval_free_path(path) else dashboard_csp
+        response.headers.setdefault("Content-Security-Policy", policy)
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
         return response
@@ -3198,6 +3193,7 @@ def create_app(
     app.state.stream_auth = _stream_auth
     app.include_router(build_stream_tickets_router(verify_token, stream_auth=_stream_auth))
     app.include_router(build_browser_session_router(sessions))
+    app.include_router(build_api_docs_router("/api/docs"))
 
     def _open_stream(
         path: str, ticket: str | None, authorization: str | None

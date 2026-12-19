@@ -480,8 +480,8 @@ def serve_cmd(
         return f"{base_url}{page}?ticket={sessions.mint_link_ticket()}"
 
     printed_url = _link("/dashboard")
-    # /api/docs and /api/openapi.json are public pages and Swagger UI never reads a
-    # token from its URL, so the docs link carries none.
+    # /api/docs and /api/openapi.json are public pages that read no token from their
+    # URL, so the docs link carries none.
     api_docs = f"{base_url}/api/docs"
     topo_line = f"[bold]Topology:[/bold]  {safe(_link('/topology/'))}\n" if topology else ""
     tv5_line = f"[bold]TV-5 3D:[/bold]   {safe(_link('/topology/') + '#tv5')}\n" if tv5 else ""

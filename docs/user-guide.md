@@ -2214,8 +2214,9 @@ Dashboard: http://127.0.0.1:4321/dashboard?ticket=<ticket>
 API docs:  http://127.0.0.1:4321/api/docs
 ```
 
-The API docs link carries no token: the Swagger UI and `/api/openapi.json` are public
-pages, while the routes they describe still need one.
+The API docs link carries no token: `/api/docs` (a page without script that links to the
+OpenAPI document) and `/api/openapi.json` are public, while the routes they describe still
+need one.
 
 Click the link to open the dashboard in your browser. It works once, within 10
 minutes; the dashboard exchanges it for a session cookie, good for up to 8 hours
