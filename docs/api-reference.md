@@ -480,6 +480,21 @@ shows the model calls there were when the read began. One whose model-call file 
 replaced while it is read is answered **409**; ask again. A server reads one bounded or paged run
 detail at a time, and other such requests wait.
 
+**Routes that load a whole run** *(works today)*. These hold the run to the run-detail limits above,
+with the same defaults and settings, before they load it:
+
+- `GET /api/runs/{run_id}/diagnose`, `POST /api/runs/{run_id}/replay/{forensic,dry-run,semantic,exact}`
+- `POST /api/runs/{run_id}/validate`, `POST /api/runs/{run_id}/export-system-card`
+- `GET /api/assure/{run_id}`, `GET /api/evidence/completeness/{run_id}`, `POST /api/evidence/{run_id}`
+- `POST /api/lineage/export-prov`, `POST /api/compliance/export/{aibom,rocrate,c2pa}`,
+  `POST /api/aibom/generate`
+
+A run over a limit is answered **413**, naming the limit. These routes take no pages: raise the limit,
+or use the `nova` command line, which has none. With `"all": true`, `POST /api/aibom/generate` counts
+such a run as failed and goes on. The check reads the files as they stand, so records that a running
+capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
+and other routes are not covered by it.
+
 The manifest, value and depth limits also apply, on every route, when a run is looked up by the
 `run_id` in its manifest and not by its directory name: a manifest over one of them is not read for
 that lookup, so such a run is found by its directory name only.

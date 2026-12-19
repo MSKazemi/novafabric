@@ -16,7 +16,7 @@ import logging
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -165,6 +165,13 @@ class RunRead:
         if line.strip():
             yield line
 
+    def hold(self, handle: BinaryIO, *, call_file: bool) -> None:
+        """Count one record file against the limits, keeping nothing of it."""
+        for line in self._lines(handle):
+            if call_file:
+                self._budget.take_records(1)
+            self._budget.check_line(line)
+
     def _keep(self, line: bytes) -> dict[str, Any] | None:
         """Parse a line whose record goes into the response."""
         if self.paged:
@@ -259,6 +266,30 @@ class RunRead:
                 into.append(record)
             if number == last:
                 return
+
+
+def check_run(capsule_dir: Path, limits: ReadLimits) -> None:
+    """Refuse a run over *limits* before a reader that loads it whole is given it.
+
+    The run is held to what an unpaged run detail counts. Its files are read a line
+    at a time and nothing is parsed or kept. A file that cannot be read counts as
+    nothing: the reader reports it. This checks the files as they stand, so what a
+    running capture appends afterwards is not held to the limits.
+
+    Raises:
+        ComparisonTooLargeError: the run exceeds one of *limits*.
+    """
+    read = RunRead(limits, 0, None)
+    # From the sizes alone, to refuse early; the bytes read below are counted too.
+    with suppress(OSError):
+        read.check_size(capsule_dir)
+    for name in ("capsule.yaml", "env.lock"):
+        with suppress(OSError, CapsuleEntryError):
+            read.manifest(capsule_dir, name)
+    for name in _RECORD_FILES:
+        with suppress(OSError), _record_file(capsule_dir, name) as handle:
+            if handle is not None:
+                read.hold(handle, call_file=name in (_MODEL_CALLS, _TOOL_CALLS))
 
 
 def _check_only_appended(

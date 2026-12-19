@@ -162,6 +162,38 @@ def read_bounds(
     return calls, size, values, depth, manifest
 
 
+def _what_is_over(
+    measure: str, found: int | None, limit: int, file: str | None
+) -> tuple[str, str, tuple[str, str]]:
+    """For one run read whole: what is over, the limit's unit and its two settings."""
+    size = f"{found:,}" if found is not None else f"more than {limit:,}"
+    if measure == "bytes":
+        return f"the record files of this run hold {size} bytes", "bytes", (
+            "--max-diff-bytes", ENV_MAX_DIFF_BYTES)
+    if measure == "values":
+        return "the files of this run hold too many values to parse", "values", (
+            "--max-diff-values", ENV_MAX_DIFF_VALUES)
+    if measure == "depth":
+        return "a value in the files of this run is nested too deeply", "levels", (
+            "--max-diff-depth", ENV_MAX_DIFF_DEPTH)
+    if measure == "manifest_bytes":
+        return f"the {file} of this run is larger than is read here", "bytes", (
+            "--max-diff-manifest-bytes", ENV_MAX_DIFF_MANIFEST_BYTES)
+    return f"this run holds {size} model-call and tool-call records", "records", (
+        "--max-diff-calls", ENV_MAX_DIFF_CALLS)
+
+
+def whole_run_detail(
+    measure: str, limit: int, found: int | None = None, file: str | None = None
+) -> str:
+    """What a 413 says on a route that loads one run whole and takes no pages."""
+    what, unit, (option, env) = _what_is_over(measure, found, limit, file)
+    return (
+        f"Not done: {what}, above the API limit of {limit:,} {unit} "
+        f"(nova serve {option}, or {env}). The `nova` command line has no such limit."
+    )
+
+
 def too_large_detail(
     measure: str,
     limit: int,
