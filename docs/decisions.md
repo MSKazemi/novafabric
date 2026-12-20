@@ -29,7 +29,7 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | **rejected** | Considered and declined; kept as provenance. |
 
 
-**325 decisions recorded** — **308** accepted · **14** proposed · **3** superseded.
+**328 decisions recorded** — **310** accepted · **15** proposed · **3** superseded.
 
 | ADR | Title | Status | Date |
 |---|---|---|---|
@@ -358,3 +358,6 @@ process](governance/rfc-process.md), not an ADR. RFCs are public and live in
 | `ADR-0345` | Credentials on dashboard live streams | accepted | 2026-12-18 |
 | `ADR-0346` | Evidence a capsule seal does not cover | accepted | 2026-12-18 |
 | `ADR-0347` | Nothing exercised in a mocked replay | accepted | 2026-12-19 |
+| `ADR-0348` | Files written after a capsule is sealed | accepted | 2026-12-19 |
+| `ADR-0349` | Server capsule-storage abstraction | proposed | 2026-12-19 |
+| `ADR-0350` | Ansible role installs wheel under systemd | accepted | 2026-12-19 |

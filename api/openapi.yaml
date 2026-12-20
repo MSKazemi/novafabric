@@ -270,6 +270,15 @@ components:
           - type: string
           - type: 'null'
           title: Schema Version
+        seal_invalid:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Present (true) when the capsule has a seal that does not verify.
+            Absent for a seal that verifies and for a capsule with no seal. With the
+            S3 capsule store such a capsule is refused at upload and read, and the
+            list does not check seals.
+          title: Seal Invalid
         status:
           description: Run outcome; 'unknown' when the manifest does not record one.
           title: Status
@@ -342,6 +351,15 @@ components:
         run_id:
           title: Run Id
           type: string
+        seal_invalid:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Present (true) when the capsule has a seal that does not verify.
+            Absent for a seal that verifies and for a capsule with no seal. With the
+            S3 capsule store such a capsule is refused at upload and read, and the
+            list does not check seals.
+          title: Seal Invalid
         status:
           description: Run outcome; 'unknown' when the manifest does not record one.
           title: Status
@@ -1651,7 +1669,12 @@ paths:
 
         and carry a ``Deprecation: true`` response header. A non-empty cursor
 
-        that fails strict decoding is a 400 ``invalid_cursor``.'
+        that fails strict decoding is a 400 ``invalid_cursor``.
+
+
+        An item whose capsule has a seal that does not verify carries
+
+        ``seal_invalid: true``.'
       operationId: listCapsules
       parameters:
       - in: query

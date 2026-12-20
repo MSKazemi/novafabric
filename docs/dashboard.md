@@ -458,8 +458,17 @@ Checking a seal reads every evidence file, so a result is kept in memory and reu
 capsule's files, the signing profile and the local Merkle log are unchanged (by inode, size,
 modification and change time), for at most five minutes. Nothing is kept for a file written in
 the last two seconds, or when the profile sets `ca_bundle`, `crl_dir` or `tsa_ca_certs` or
-logs to Postgres: those runs are checked on every request. The run detail, reports and counts
-do not carry this field.
+logs to Postgres: those runs are checked on every request. The run detail does not carry this
+field, and neither do the counts of `GET /api/stats`.
+
+Run history, capsule compare, the executive summary, cost burn, throughput and
+`GET /api/analytics/summary` report
+broken seals too, with the fields listed per route in the
+[API reference](api-reference.md#reads-of-a-capsule-whose-seal-does-not-verify-experimental).
+The **Reports** tab, the **Analytics** tab and the Runs aggregate strip show how many runs have
+a seal that does not verify and, for sums, how many sealed runs were not checked.
+A run that arrives on the live stream is flagged like a listed one, and **Validate distributed
+run** says when the parent's seal does not verify. **Sigstore Sign** refuses such a capsule.
 
 ### Replay workspace *(experimental)*
 
@@ -2314,7 +2323,7 @@ setup. The limits are documented here so they are visible before they bite.
 | 5 SQL indexes on registry DB | `serve/app.py` (v0.14.6) | Keeps `WHERE status = ?` and `ORDER BY created_at` fast at tens of thousands of assets. |
 | Shared keyset cursor codec + page envelope (ADR-0199, shipped v0.64.0) | `serve/pagination.py` | One `(created_at, id)` row-value cursor implementation reused by runs, run-history reports, and the audit log. |
 | Reverse-block audit-log tail reads (ADR-0199, shipped v0.64.0) | `serve/audit.py::read_recent_tail` | `/api/audit` (and the alerts feed) read O(limit) 64 KiB blocks from EOF with byte-offset cursors instead of `readlines()` on the whole append-only file; AuditTab is virtualized with server-side action filter + load-more. |
-| SQL aggregation pushdown for reports + analytics (ADR-0199, shipped v0.64.0) | `registry/runs_cache.py` aggregate functions + `substr(created_at,1,10)` expression index | Throughput, executive-summary, cost-burn, and the Analytics day buckets are computed in indexed GROUP BYs — the former `limit=1_000_000` fetch-all is gone. Run-history is keyset-paged and its CSV export streams in pages (bounded memory at any store size). |
+| SQL aggregation pushdown for reports + analytics (ADR-0199, shipped v0.64.0) | `registry/runs_cache.py` aggregate functions + `substr(created_at,1,10)` expression index | Throughput, executive-summary, cost-burn, and the Analytics day buckets are computed in indexed GROUP BYs — the former `limit=1_000_000` fetch-all is gone. The [seal counts](#broken-seals-in-the-run-lists-experimental) of the summed reports and the analytics summary also read the capsule path of each run in the window. Run-history is keyset-paged and its CSV export streams in pages (bounded memory at any store size). |
 | Nightly 100K-row scale gate (ADR-0199, shipped v0.64.0) | `tests/bench/test_dashboard_scale_gate.py` + the `dashboard-scale` CI job | p95 latency thresholds per endpoint, recorded in [`docs/ops/dashboard-scale.md`](ops/dashboard-scale.md); regressions block release. |
 | True keyset fast path on `/api/runs/search` (ADR-0199, B2) | `serve/app.py` + `registry/runs_cache.py::query_runs(after=)` | The decoded `(created_at, run_id)` cursor now seeks directly in the index — the former cursor→`OFFSET` `COUNT(*)` conversion (O(offset) per page) is gone; deep pages cost O(page). |
 | Bounded policy audit reads (ADR-0199, B2) | `/api/policy/recent-decisions`, `/api/policy/explain` | Both iterate the dashboard audit log newest-first via `audit.tail_lines` (O(page) reverse 64 KiB blocks, ≤10,000 scanned lines per request) instead of reading the whole file; byte-offset `cursor`/`next_cursor` (same contract as `/api/audit`) plus `truncated`. `explain` gained `limit` (default 100, max 1000) and now returns matches **newest-first**. `explain` needs the `audit` scope and matches `decision_id` exactly (an empty or wildcard id is 422). |

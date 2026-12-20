@@ -57,10 +57,20 @@ class TopologyExtractor:
     # Graph mutations (synchronous — called from event bus handlers)
     # ------------------------------------------------------------------
 
-    def add_agent(self, agent_id: str, agent_type: str = "unknown", status: str = "idle") -> None:
+    def add_agent(
+        self,
+        agent_id: str,
+        agent_type: str = "unknown",
+        status: str = "idle",
+        *,
+        seal_invalid: bool = False,
+    ) -> None:
+        """Add a node once. ``seal_invalid`` marks a run whose seal does not verify."""
         if not self._graph.has_node(agent_id):
-            self._graph.add_node(agent_id, agent_type=agent_type, status=status)
+            seal = {"seal_invalid": True} if seal_invalid else {}
+            self._graph.add_node(agent_id, agent_type=agent_type, status=status, **seal)
             self._delta_buffer.enqueue({
+                **seal,
                 "type": "add_node",
                 "node_id": agent_id,
                 "agent_type": agent_type,

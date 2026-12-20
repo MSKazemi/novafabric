@@ -129,6 +129,8 @@ fidelity has not been independently evaluated.
   env.lock              ← environment snapshot
   redaction-proof.json  ← what the secret scan checked and redacted
   replay.yaml           ← replay policy
+  replayability.json    ← what a strict mocked replay would do (experimental)
+  file-effects.json     ← Python workloads: files the run wrote, digests only
   inputs/               ← created empty (not populated by capture today)
   outputs/
     stdout.txt          ← only when the stream is non-empty

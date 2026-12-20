@@ -68,6 +68,7 @@ CONTAINER_FIXTURES = frozenset(
         "oci_registries",  # tests/test_release_image_registry.py, tests/deploy/conftest.py (two registry:2)
         "live_docker_daemon",  # tests/test_runners_docker.py (live smoke)
         "nats_docker",  # tests/deploy/test_hpc_hub_{auth,delivery}.py (nats-server hub + leaf)
+        "seaweedfs_s3_endpoint",  # tests/server/test_s3_capsule_store_seaweedfs.py
     }
 )
 

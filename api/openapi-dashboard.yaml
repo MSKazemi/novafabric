@@ -7224,7 +7224,11 @@ paths:
         tracked in the IngestTracker are skipped.
 
 
-        Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.'
+        Returns ``{ok, total, newly_ingested, skipped, failed, capsule_base, kg_path}``.
+
+        ``seal_invalid_runs`` names the directories, skipped ones included, whose
+
+        seal does not verify.'
       parameters:
       - in: query
         name: token

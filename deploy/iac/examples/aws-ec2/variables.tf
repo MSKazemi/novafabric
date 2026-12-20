@@ -39,7 +39,7 @@ variable "associate_public_ip_address" {
 }
 
 variable "key_name" {
-  description = "Existing EC2 key pair for SSH. Default null (no key: use Session Manager with an instance profile you control)."
+  description = "Existing EC2 key pair for SSH (also used by SSH through Session Manager, which needs no inbound rule). Default null: no key."
   type        = string
   default     = null
 }
@@ -48,6 +48,12 @@ variable "iam_instance_profile" {
   description = "Existing instance profile NAME. Default null: the instance gets no AWS identity at all, the least privilege there is."
   type        = string
   default     = null
+}
+
+variable "enable_session_manager" {
+  description = "Create an IAM role and instance profile that allow AWS Systems Manager Session Manager and nothing else, so you can reach a private instance with no inbound rule. Default false: no AWS identity. Cannot be combined with iam_instance_profile. Creating it needs IAM permissions in your account."
+  type        = bool
+  default     = false
 }
 
 variable "egress_cidrs" {

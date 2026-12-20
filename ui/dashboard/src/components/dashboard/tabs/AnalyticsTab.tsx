@@ -8,6 +8,7 @@ import TabShell from './TabShell';
 import ChartCard from '../../ui/ChartCard';
 import DataTable, { type Column } from '../../ui/DataTable';
 import { FIELD_EDGE } from '../../../lib/fieldClass';
+import SealCountNotice from '../../ui/SealCountNotice';
 
 // Analytics tab — time-bucketed run metrics from /api/analytics/summary.
 // Charts are plain SVG on the dashboard tokens; series colors are
@@ -469,6 +470,7 @@ export default function AnalyticsTab() {
       {error && (
         <p className="text-[11px] font-mono text-[var(--color-status-failure)]">{error}</p>
       )}
+      <SealCountNotice source={data} />
       {data?.aggregate && !data.aggregate.computable && (
         <AggregateRefusal verdict={data.aggregate} testId="analytics-refusal" />
       )}

@@ -13,6 +13,7 @@ from novafabric.metadata_store import MetadataStore as _MetadataStore
 from novafabric.metadata_store import get_metadata_store
 from novafabric.server.capsule_store import CapsuleStore, FilesystemCapsuleStore
 from novafabric.server.config import ServerConfig
+from novafabric.server.errors import UnsupportedWithObjectStoreError
 
 
 def get_config(request: Request) -> ServerConfig:
@@ -47,9 +48,24 @@ def get_capsule_dir(
 
 def get_capsule_store(
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)],
+    request: Request,
 ) -> CapsuleStore:
-    """Return the capsule store: the filesystem one, over :func:`get_capsule_dir`."""
-    return FilesystemCapsuleStore(capsule_dir)
+    """The store built at start-up, else the filesystem one over :func:`get_capsule_dir`."""
+    store: CapsuleStore | None = getattr(request.app.state, "capsule_store", None)
+    return store if store is not None else FilesystemCapsuleStore(capsule_dir)
+
+
+def require_local_capsules(
+    config: Annotated[ServerConfig, Depends(get_config)],
+) -> None:
+    """Refuse a route that works on a capsule directory when capsules are elsewhere.
+
+    Without this it would act on whatever the local directory holds under that id.
+    """
+    if config.capsule_store.backend != "filesystem":
+        raise UnsupportedWithObjectStoreError(
+            "this operation is not supported when capsules are kept in an object store"
+        )
 
 
 @lru_cache(maxsize=1)

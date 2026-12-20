@@ -488,6 +488,23 @@ fetched:
 A WARN naming `novafabric` and `pip` as not covered is expected: they are not
 part of the dependency closure.
 
+If your cluster installs charts from a private OCI registry, push the verified
+archive there (Helm 3.8 or later; `helm registry login` first if the registry
+needs it) and install from the registry, with the same `--set` flags as above.
+CI does not push to a registry:
+
+```bash
+helm push ./nova-airgap/charts/novafabric-<version>.tgz oci://<your-registry>/charts
+helm install nova oci://<your-registry>/charts/novafabric --version <version> \
+    --set image.repository=<your-registry>/novafabric \
+    --set postgres.image=<your-registry>/postgres:16-alpine@sha256:<digest> \
+    --set postgres.auth.password=<password>
+```
+
+The `airgap-bundle` CI job runs the verifier in a network namespace with no route
+out, both on the good bundle and on copies with an extra, a missing and a
+corrupted member and on the wrong public key; each must be refused.
+
 The `airgap-bundle` CI job renders the bundled chart with these settings inside
 the network-disabled namespace and fails if any rendered image still names a
 public registry. It does not install into a cluster. It also builds the image from
@@ -534,9 +551,9 @@ What verification covers, and what it does not:
 |---|---|
 | Manifest signature, and each member's presence, SHA-256 and size, with no network | **experimental**, works today |
 | Install, `nova capture`, `nova validate` and `helm template` with networking disabled | **experimental**: the `airgap-bundle` CI job, core install, CPython 3.12, Linux x86_64 and aarch64 |
-| Running the verifier itself inside that network-disabled namespace | **planned**; it uses only the standard library and `openssl`, and CI runs it just before the namespace |
+| Running the verifier with networking disabled, including its refusals | **experimental**: the `airgap-bundle` CI job, with the `openssl` signature check |
 | One multi-architecture OCI image in a single bundle | **planned**; today one image per architecture, one bundle each |
-| The chart as an OCI registry artifact | **planned**; today the `.tgz` that `helm package` writes |
+| The chart as an OCI registry artifact | Not a bundle member; the bundle holds the `.tgz` that `helm package` writes, which `helm push` publishes to your registry |
 | A registry push or an install into a cluster | **planned**; not tested |
 
 ### 8.3 Limits

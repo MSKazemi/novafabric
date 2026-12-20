@@ -97,12 +97,24 @@ def test_current_version_statements_match_pyproject(rel: str, pattern: str) -> N
     )
 
 
+#: Runbooks that pin the release an operator downloads. Every pin in them moves with the release.
+_PINNING_RUNBOOKS = ["docs/ops/aws-ec2.md", "docs/ops/infrastructure-as-code.md"]
+
+
+@pytest.mark.parametrize("rel", _PINNING_RUNBOOKS)
+def test_runbook_version_pins_match_pyproject(rel: str) -> None:
+    text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+    pins = re.findall(r"(?:^V=|novafabric-compose-)(\d+\.\d+\.\d+)", text, re.M)
+    assert pins, f"{rel} pins no version"
+    assert set(pins) == {_project_version()}, f"{rel} pins {sorted(set(pins))}"
+
+
 def test_the_release_process_bumps_and_commits_the_stated_versions() -> None:
     process = (REPO_ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
     bump = process[process.index("## 6. Bump version") : process.index("## 7. Commit and tag")]
     commit = process[process.index("## 7. Commit and tag") : process.index("## 8.")]
     add = commit[commit.index("git add") : commit.index("git commit")]
-    for rel in sorted({rel for rel, _ in _CURRENT_VERSION_STATEMENTS}):
+    for rel in sorted({rel for rel, _ in _CURRENT_VERSION_STATEMENTS} | set(_PINNING_RUNBOOKS)):
         assert f"`{rel}`" in bump, f"step 6 does not say to bump {rel}"
         assert rel in add.split(), f"step 7 does not commit {rel}"
 

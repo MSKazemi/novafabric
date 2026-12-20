@@ -83,7 +83,11 @@ LTS (Python 3.12, the minimum NovaFabric supports). cloud-init reads it on the
   the instance gets only the security group this example creates.
 - **No cloud identity by default.** The AWS example attaches no instance
   profile and the GCP example no service account. Grant one yourself, scoped
-  to what the host must read.
+  to what the host must read. The AWS example can create one that allows only
+  Session Manager (`enable_session_manager`, off by default).
+- **AWS operators:** [NovaFabric on one AWS EC2 instance](aws-ec2.md) covers
+  access, the Compose bundle, TLS, audit checks and cost (experimental, not
+  verified on AWS).
 - **No public IP by default** in either example.
 
 ## Validate offline
@@ -217,8 +221,12 @@ template or workflow automates them. Complete the
 
 ### 1. Verify the bundle on your workstation, then copy it
 
+The bundle is attached to a GitHub Release after that release is verified, so the newest version
+may not have it yet. If the download finds no asset, use the newest release that lists
+`novafabric-compose-<version>.tar.gz`, and the same version in every command below.
+
 ```bash
-V=0.110.0
+V=0.119.0
 gh release download "v$V" --repo MSKazemi/novafabric \
   --pattern "novafabric-compose-$V.tar.gz" --pattern "novafabric-compose-$V.tar.gz.sigstore.json"
 cosign verify-blob "novafabric-compose-$V.tar.gz" \
@@ -240,7 +248,7 @@ check the copy, wait for the first boot to finish, and stop the host-installed
 server:
 
 ```bash
-V=0.110.0
+V=0.119.0
 sha256sum -c "novafabric-compose-$V.sha256"
 sudo cloud-init status --wait
 mountpoint /var/lib/novafabric          # stop here if it is not a mount point
@@ -267,7 +275,7 @@ sudo docker info --format '{{.DockerRootDir}}'   # must print /var/lib/novafabri
 sudo install -d -m 0700 /var/lib/novafabric/compose
 sudo tar -xzf "novafabric-compose-$V.tar.gz" -C /var/lib/novafabric/compose
 sudo -i
-cd /var/lib/novafabric/compose/novafabric-compose-0.110.0
+cd /var/lib/novafabric/compose/novafabric-compose-0.119.0
 export NOVA_DATA_DIR=/var/lib/novafabric/compose/data
 sha256sum -c SHA256SUMS
 ```
@@ -312,7 +320,8 @@ Before any replacement, take the dump and the data directory copy from
 
 Offline `validate` and mock-provider tests are the only checks this project
 runs. A run against a real cloud account needs the repository owner's separate,
-written approval **before** any `tofu plan` or `tofu apply`, naming the project,
+written approval **before** any `tofu plan` or `tofu apply`, or creating a cluster
+or installing the chart on one, naming the project,
 region, spending limit and the date by which everything is deleted. Merging a
 change here is not that approval. Record with the run:
 
@@ -340,8 +349,8 @@ labels on this page stay as they are.
 ## Limits of this slice
 
 - No automated container install: the templates install the PyPI release. The
-  [Compose bundle steps](#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested)
-  are manual and GCP only.
+  [Compose bundle steps for GCP](#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested)
+  are manual, and so is running the [AWS bootstrap script](aws-ec2.md#compose-release-bundle-on-the-instance).
 - No secret-store fetch on the host: you write the env file.
 - No object-storage input, managed database, DNS, certificate or load balancer;
   see [staged cloud extensions](#staged-cloud-extensions-not-tested) for what
@@ -364,7 +373,7 @@ deployment; the library's own label, where it has one, is in the column before.
 
 | Extension | AWS | Google Cloud | What exists in this repository | As a deployment extension |
 |---|---|---|---|---|
-| Managed Kubernetes | EKS | GKE | The generic [Helm chart](../../deploy/helm/novafabric/README.md). CI installs, upgrades and rolls it back on Kind (Kubernetes 1.37) only. Its hooks are generic: `serviceAccount.annotations` (where an IRSA or Workload Identity binding would go; nothing in the chart uses a cloud identity), `storageClass`, `ingress.className` and `service.type` | **future design** (epic #228): no example and no run on a managed cluster |
+| Managed Kubernetes | EKS | GKE | The generic [Helm chart](../../deploy/helm/novafabric/README.md). CI installs, upgrades and rolls it back on Kind (Kubernetes 1.37) only. Its hooks are generic: `serviceAccount.annotations` (where an IRSA or Workload Identity binding would go; nothing in the chart uses a cloud identity), `storageClass`, `ingress.className` and `service.type`. For GKE there is an optional [values overlay](../../deploy/helm/novafabric/README.md#google-kubernetes-engine-values-experimental-not-run-on-gke) | **experimental**: the GKE overlay is checked by rendering only and has not run on GKE; EKS has no example (epic #228) |
 | Managed PostgreSQL | RDS | Cloud SQL | Server mode takes any PostgreSQL through the chart's `externalDatabase.*` values or `NOVAFABRIC_POSTGRES_DSN`. The examples take `backend = "postgres"` and `postgres_dsn_secret_ref`, but the host does not fetch that secret: you write the env file. CI tests PostgreSQL 16 in containers only. TLS to the database (`sslmode`) is not documented, and there is no IAM database authentication. The server is **experimental** whatever database it uses | **future design**: no managed instance has been used |
 | Key management | AWS KMS | Cloud KMS | NovaSeal signing backends (`AwsKmsSigningBackend`, `GcpKmsSigningBackend`; install `novafabric[seal-aws]` or `novafabric[seal-gcp]`) and key-wrapping backends for encryption at rest (`AwsKmsWrappingBackend`, `GcpKmsWrappingBackend`), both **experimental** in the [ROADMAP](../../ROADMAP.md) (the interfaces they implement have their own [stability labels](../novaseal-stability.md)). Tested with moto and in-memory fakes; no CI run reaches a live KMS ([encryption at rest](encryption-at-rest.md)) | **future design** as part of a deployment: neither example nor the chart configures a KMS key, and the examples name no key for their disks ([deployment matrix](deployment-matrix.md#data-residency-and-identity-ownership)) |
 | Object storage | S3 | GCS | Write-once (WORM) adapters, **experimental** ([glossary](../glossary.md)); install `novafabric[worm-s3]` or `novafabric[worm-gcs]`. `nova backup`, `nova restore` and `nova rebuild-metadata-db` use them when `--backend` or `NOVA_OCS_BACKEND` selects one; `nova storage validate` checks an S3 bucket's Object Lock (`--endpoint`, `--bucket`). Tested with mocks, and nightly against a SeaweedFS S3-compatible endpoint; never against AWS S3 or GCS in CI | **future design**: the server stores capsule content on the filesystem only; an object store behind the server waits on the storage boundary (#236, #237) |

@@ -10,6 +10,7 @@
 # One image per line; a line starting with # is a comment.
 alpine:3.20
 aquasec/trivy:0.76.2
+chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
 moby/buildkit:buildx-stable-1
 nats:2.10.29-alpine
 nats:2.11.15-alpine

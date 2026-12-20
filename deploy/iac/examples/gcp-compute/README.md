@@ -35,6 +35,24 @@ network allows SSH (tcp/22) from `0.0.0.0/0` through its
 `default-allow-ssh` rule, so use a dedicated network, or remove that rule if
 the VM has an external IP.
 
+## IAM for the person who applies
+
+The VM itself gets no identity. The account that runs `tofu plan` and `tofu apply` needs these
+predefined roles, not a basic role on the whole project. They follow Google's
+[Compute Engine role reference](https://cloud.google.com/iam/docs/roles-permissions/compute)
+(retrieved 2026-12-19); this project has not applied the example with them.
+
+| Role | Needed for |
+|---|---|
+| `roles/compute.instanceAdmin.v1` | the VM, the data disk, the boot image and using your subnetwork. It is broader than this example needs (every instance and disk in the project), so use a project kept for this |
+| `roles/compute.securityAdmin` | the firewall rules; needed only when `admin_cidrs` or `client_cidrs` is set |
+| `roles/iam.serviceAccountUser` on that one account | only when `service_account_email` is set |
+
+Enabling the Compute Engine API and creating the project, network and state backend are
+separate, one-time tasks that these roles do not cover. To reach the VM over SSH through
+Identity-Aware Proxy, see the
+[Compose bundle steps](../../../../docs/ops/infrastructure-as-code.md#compose-release-bundle-on-the-compute-engine-vm-experimental-not-tested).
+
 ## Use
 
 ```bash

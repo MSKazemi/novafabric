@@ -2,7 +2,9 @@
 
 ``mark_sealed`` says a ``.seal`` exists. A list route then calls
 :meth:`SealListing.flag` on the rows it returns: a capsule whose seal does not
-verify loses ``sealed`` and gains ``seal_invalid: true``.
+verify loses ``sealed`` and gains ``seal_invalid: true``. An answer that sums
+runs calls :meth:`SealListing.count` instead and states how many of them do not
+verify, and how many sealed runs it did not check.
 
 Verifying hashes every evidence file, so a verdict is kept and reused while
 nothing it depended on has changed: the capsule's files (inode, size, mtime and
@@ -20,7 +22,8 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +36,12 @@ from novafabric.trust.novaseal.log_location import normalize_location
 #: Additive optional field of a listed run: present (``true``) only when the
 #: capsule carries a seal that does not verify.
 SEAL_INVALID_FIELD = "seal_invalid"
+#: Additive optional fields of an answer that sums runs, each present only when
+#: not zero: runs whose seal does not verify, and sealed runs left unchecked.
+SEAL_INVALID_COUNT_FIELD = "seal_invalid_count"
+SEAL_UNCHECKED_COUNT_FIELD = "seal_unchecked_count"
+#: Most sealed capsules one summed answer verifies.
+MAX_AGGREGATE_SEAL_CHECKS = 1000
 #: A write this soon before a check may not move the file's timestamps again.
 RACY_WINDOW_NS = 2_000_000_000
 CACHE_TTL_S = 300.0
@@ -81,6 +90,22 @@ def _trust_state(profile: Any) -> str | None:
     return repr((profile, logs))
 
 
+@dataclass(frozen=True)
+class SealCounts:
+    """What the seals of the runs behind a summed answer say."""
+
+    invalid: int = 0
+    unchecked: int = 0
+
+    def fields(self) -> dict[str, int]:
+        """The response fields; a zero count adds none."""
+        counts = {
+            SEAL_INVALID_COUNT_FIELD: self.invalid,
+            SEAL_UNCHECKED_COUNT_FIELD: self.unchecked,
+        }
+        return {name: value for name, value in counts.items() if value}
+
+
 class SealListing:
     """Flags listed runs whose seal does not verify. Thread-safe; never raises."""
 
@@ -109,6 +134,35 @@ class SealListing:
                 row.pop(SEALED_FIELD, None)
                 row[SEAL_INVALID_FIELD] = True
         return rows
+
+    def count(self, capsule_paths: Iterable[object]) -> SealCounts:
+        """:meth:`invalid_among` as counts, for an answer that sums runs."""
+        invalid, unchecked = self.invalid_among(capsule_paths)
+        return SealCounts(invalid=len(invalid), unchecked=unchecked)
+
+    def invalid_among(self, capsule_paths: Iterable[object]) -> tuple[list[str], int]:
+        """The invalid-seal paths among *capsule_paths*, and the unchecked count.
+
+        *capsule_paths* is given newest first. At most
+        :data:`MAX_AGGREGATE_SEAL_CHECKS` sealed capsules are verified; the older
+        sealed ones are counted as unchecked.
+        """
+        invalid, unchecked = self.check_among(capsule_paths)
+        return invalid, len(unchecked)
+
+    def check_among(self, capsule_paths: Iterable[object]) -> tuple[list[str], list[str]]:
+        """:meth:`invalid_among`, naming the unchecked paths instead of counting them."""
+        sealed = [
+            path
+            for path in dict.fromkeys(capsule_paths)
+            if isinstance(path, str) and path and is_sealed(Path(path))
+        ]
+        rows: list[dict[str, Any]] = [
+            {"capsule_path": path} for path in sealed[:MAX_AGGREGATE_SEAL_CHECKS]
+        ]
+        self.flag(rows)
+        invalid = [row["capsule_path"] for row in rows if row.get(SEAL_INVALID_FIELD)]
+        return invalid, sealed[len(rows):]
 
     def _invalid(
         self, capsule_dir: Path, loader: Callable[[], Any], trust: str | None

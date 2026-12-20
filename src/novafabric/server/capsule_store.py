@@ -2,11 +2,14 @@
 
 :class:`CapsuleStore` is what ``POST /v0/capsules``, ``GET /v0/capsules`` and
 ``GET /v0/capsules/{run_id}`` go through. :class:`FilesystemCapsuleStore`, one
-directory per run under the server's capsule directory, is the only
-implementation.
+directory per run under the server's capsule directory, is the default;
+:class:`~novafabric.server.s3_capsule_store.S3CapsuleStore` (experimental) is
+selected by ``server.capsule_store.backend: s3``.
 
 Governed delete, score submission, replay, evidence export and seal checks do
-not use this interface: they work on the capsule directory path directly.
+not use this interface: they work on the capsule directory path directly, so the
+server refuses them when the capsules are not there
+(:func:`novafabric.server.deps.require_local_capsules`).
 
 Every method that takes a ``run_id`` raises
 :class:`~novafabric._safe_path.UnsafePathSegmentError` or
@@ -42,6 +45,37 @@ class CapsuleNotStoredError(CapsuleStoreError):
     """No capsule is stored under this run id."""
 
 
+class CapsuleNotSealedError(CapsuleStoreError):
+    """The store takes sealed capsules only, and this one has no seal that verifies."""
+
+
+class CapsuleRejectedError(CapsuleStoreError):
+    """The capsule holds something the store cannot keep exactly (a link, an unsafe name)."""
+
+
+class CapsuleStoreUnavailableError(CapsuleStoreError):
+    """The store did not answer or did not confirm; nothing may be concluded. Retry."""
+
+
+class CapsuleStoreIntegrityError(CapsuleStoreError):
+    """What the store holds is not the capsule that was published."""
+
+
+class CapsuleStoreUnsupportedError(CapsuleStoreError):
+    """The configured store lacks a guarantee this server relies on."""
+
+
+class ScannedManifest(dict[str, Any]):
+    """A manifest from ``scan_manifests`` that remembers the directory it came from.
+
+    The directory need not be named after the manifest's ``run_id``.
+    """
+
+    def __init__(self, manifest: dict[str, Any], capsule_dir: Path) -> None:
+        super().__init__(manifest)
+        self.capsule_dir = capsule_dir
+
+
 class CapsuleStore(Protocol):
     """The capsules a server has accepted, by run id."""
 
@@ -58,8 +92,10 @@ class CapsuleStore(Protocol):
         """True when a capsule is stored under *run_id*. *field* names the id in errors."""
         ...
 
-    def publish(self, staged: Path, run_id: str) -> Path:
-        """Store the validated capsule tree at *staged*; return where it now is.
+    def publish(self, staged: Path, run_id: str) -> Path | None:
+        """Store the validated capsule tree at *staged*.
+
+        Returns the capsule directory, or None when the store keeps no local one.
 
         The capsule appears whole or not at all. On success *staged* is gone.
 
@@ -74,6 +110,16 @@ class CapsuleStore(Protocol):
         Raises:
             CapsuleNotStoredError: at the call, not on entering the context.
         """
+        ...
+
+    def open_index(self, db_path: Path | None) -> sqlite3.Connection:
+        """Open the derived runs index of this store. The caller closes it."""
+        ...
+
+    def index_published(
+        self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
+    ) -> None:
+        """Add a just-published capsule to the index; a no-op where listing backfills."""
         ...
 
     def sync_index(self, conn: sqlite3.Connection) -> None:
@@ -120,6 +166,18 @@ class FilesystemCapsuleStore:
     def materialize(self, run_id: str) -> AbstractContextManager[Path]:
         return nullcontext(self.locate(run_id))
 
+    def open_index(self, db_path: Path | None) -> sqlite3.Connection:
+        return capsule_index.open_index(db_path)
+
+    def index_published(
+        self, db_path: Path | None, run_id: str, manifest: dict[str, Any]
+    ) -> None:
+        conn = capsule_index.open_index(db_path)
+        try:
+            capsule_index.upsert_capsule(conn, self._root, run_id, manifest)
+        finally:
+            conn.close()
+
     def sync_index(self, conn: sqlite3.Connection) -> None:
         capsule_index.sync_index(conn, self._root)
 
@@ -138,4 +196,4 @@ class FilesystemCapsuleStore:
             except Exception:  # noqa: BLE001 — one bad capsule must not fail the listing
                 continue
             if isinstance(manifest, dict):
-                yield manifest
+                yield ScannedManifest(manifest, entry)

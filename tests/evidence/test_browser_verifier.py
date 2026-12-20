@@ -473,6 +473,49 @@ def test_a_differing_member_header_fails_in_both_verifiers(
     assert _python(bundle, None)[0] == "failed"
 
 
+@pytest.mark.parametrize("saturate", [True, False], ids=["deferring", "repeating"])
+def test_a_well_formed_zip64_end_is_left_to_nova_verify(
+    built: dict[str, Any], saturate: bool
+) -> None:
+    bundle = built["root"] / f"zip64-{saturate}.zip"
+    bundle.write_bytes(one_reading._zip64(built["corrected"].read_bytes(), saturate=saturate))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "not_verified", result
+    assert any("ZIP64" in p for p in result["problems"]), result
+    assert _python(bundle, None)[0] == "passed"
+
+
+@pytest.mark.parametrize("saturate", [True, False], ids=["deferring", "repeating"])
+@pytest.mark.parametrize("field", list(one_reading._END_FIELDS))
+def test_a_differing_end_record_field_fails_in_both_verifiers(
+    built: dict[str, Any], field: str, saturate: bool
+) -> None:
+    bundle = built["root"] / f"end-{field}-{saturate}.zip"
+    bundle.write_bytes(
+        one_reading._zip64(built["corrected"].read_bytes(), saturate=saturate, wrong=field)
+    )
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith(one_reading._DISAGREE)], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+def test_a_wrong_zip64_locator_offset_fails_in_the_browser(built: dict[str, Any]) -> None:
+    data = bytearray(one_reading._zip64(built["corrected"].read_bytes()))
+    data[len(data) - 22 - 12] ^= 0x01
+    bundle = built["root"] / "locator.zip"
+    bundle.write_bytes(bytes(data))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith(one_reading._OUTSIDE)], result
+
+
 # Bundles from released versions, written by their own `nova export-evidence`. Downloads the
 # releases from PyPI, so it runs only when asked for: pytest -m released_compat
 _RELEASES = ("0.90.0", "0.100.0", "0.115.0")

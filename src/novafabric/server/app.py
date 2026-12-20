@@ -29,8 +29,19 @@ from novafabric.server.auth import (
     registry_unavailable_handler,
     unauthenticated_handler,
 )
-from novafabric.server.config import ServerConfig
-from novafabric.server.errors import register_handlers
+from novafabric.server.capsule_store import (
+    CapsuleStoreIntegrityError,
+    CapsuleStoreUnavailableError,
+)
+from novafabric.server.config import ServerConfig, check_capsule_store_compatibility
+from novafabric.server.deps import require_local_capsules
+from novafabric.server.errors import (
+    UnsupportedWithObjectStoreError,
+    capsule_integrity_handler,
+    capsule_store_unavailable_handler,
+    register_handlers,
+    unsupported_with_object_store_handler,
+)
 from novafabric.server.observability import install_server_observability
 from novafabric.server.quotas import install_quota_enforcement
 from novafabric.server.rate_limit import install_rate_limiting
@@ -334,6 +345,25 @@ def create_app(config: ServerConfig) -> FastAPI:
     register_handlers(app)
     install_bounded_validation_errors(app)
 
+    app.add_exception_handler(
+        UnsupportedWithObjectStoreError,
+        unsupported_with_object_store_handler,  # type: ignore[arg-type]
+    )
+    app.add_exception_handler(CapsuleStoreUnavailableError, capsule_store_unavailable_handler)
+    app.add_exception_handler(CapsuleStoreIntegrityError, capsule_integrity_handler)
+
+    # Object capsule store (experimental, opt-in): built and checked now, so a
+    # missing bucket or a store that would overwrite stops the start.
+    if config.capsule_store.backend == "s3":
+        check_capsule_store_compatibility(config)
+        from novafabric._paths import default_capsule_dir
+        from novafabric.server.ingest import SPOOL_DIR_NAME
+        from novafabric.server.s3_capsule_store import build_s3_capsule_store
+
+        app.state.capsule_store = build_s3_capsule_store(
+            config.capsule_store, default_capsule_dir() / SPOOL_DIR_NAME
+        )
+
     # Auth exception handlers
     app.add_exception_handler(_Unauthenticated, unauthenticated_handler)  # type: ignore[arg-type]
     app.add_exception_handler(_Forbidden, forbidden_handler)  # type: ignore[arg-type]
@@ -406,14 +436,17 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.state.stream_guard = StreamGuard(recheck_s=recheck_seconds())
     authority = [Depends(recheck_streams_on_write)]
 
+    # Routes that work on a capsule directory path refuse another capsule store.
+    local_capsules = [Depends(require_local_capsules)]
+
     app.include_router(build_api_docs_router("/docs"))
 
     # Mount resource routers under /v0
     app.include_router(assets_router, prefix="/v0")
     app.include_router(capsules_router, prefix="/v0")
     app.include_router(lineage_router, prefix="/v0")
-    app.include_router(replays_router, prefix="/v0")
-    app.include_router(evidence_router, prefix="/v0")
+    app.include_router(replays_router, prefix="/v0", dependencies=local_capsules)
+    app.include_router(evidence_router, prefix="/v0", dependencies=local_capsules)
     app.include_router(admin_router, prefix="/v0", dependencies=authority)
     app.include_router(roles_router, prefix="/v0", dependencies=authority)
     # The RFC 8628 device-grant demo flow is unauthenticated scaffolding whose
@@ -423,7 +456,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     if config.demo_device_grant:
         app.include_router(auth_router, prefix="/v0")
     app.include_router(saml_router, prefix="/v0")
-    app.include_router(suggestions_router, prefix="/v0")
+    app.include_router(suggestions_router, prefix="/v0", dependencies=local_capsules)
     app.include_router(seal_router, prefix="/v0")
     # ADR-0178 (experimental): workspace/org model + service accounts —
     # additive registry-tier scoping; tenant_id remains the sole RLS key.
@@ -438,7 +471,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.include_router(webhooks_router, prefix="/v0")
     # ADR-0208 (experimental): usage reporting — always mounted (registry
     # reads, ADR-0205 precedent); accounting itself is master-switch gated.
-    app.include_router(usage_router, prefix="/v0")
+    app.include_router(usage_router, prefix="/v0", dependencies=local_capsules)
 
     # SCIM provisioning (ADR-0139, experimental) — own /scim/v2 prefix per
     # RFC 7644, NOT under /v0. Inert (404) unless server.scim.enabled AND

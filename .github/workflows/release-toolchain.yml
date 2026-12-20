@@ -209,6 +209,12 @@ jobs:
           if grep -q '^kind: Secret' <<<"$out"; then
             echo "::error::production values rendered a chart-managed Secret" >&2; exit 1
           fi
+          # The GKE overlay layers on the production values and exposes nothing.
+          gke=$(helm template t "$chart" -f "$prod" -f "$chart/values-gke.yaml" "${req[@]}")
+          grep -q 'storageClassName: standard-rwo' <<<"$gke"
+          if grep -qE '^kind: Ingress|type: (LoadBalancer|NodePort)' <<<"$gke"; then
+            echo "::error::the GKE overlay rendered a public exposure" >&2; exit 1
+          fi
           if grep -q 'app.kubernetes.io/component: postgres' <<<"$out"; then
             echo "::error::production values rendered the bundled Postgres" >&2; exit 1
           fi

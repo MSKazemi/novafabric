@@ -218,6 +218,15 @@ class CapsuleSummary(BaseModel):
     duration_ms: int | None = None
     command: list[str] | None = None
     exit_code: int | None = None
+    seal_invalid: bool | None = Field(
+        default=None,
+        description=(
+            "Present (true) when the capsule has a seal that does not verify. Absent "
+            "for a seal that verifies and for a capsule with no seal. With the S3 "
+            "capsule store such a capsule is refused at upload and read, and the "
+            "list does not check seals."
+        ),
+    )
 
 
 class CapsuleDetail(CapsuleSummary):

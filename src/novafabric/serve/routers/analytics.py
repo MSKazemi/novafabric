@@ -45,6 +45,7 @@ from novafabric.serve.aggregates import (
     refuse,
 )
 from novafabric.serve.http_cache import conditional_json
+from novafabric.serve.seal_listing import SealListing
 
 _FAILED_STATUSES_SQL = "status IS NOT NULL AND status != 'success'"
 
@@ -97,8 +98,10 @@ def build_analytics_router(
     *,
     db_path: Path | None,
     capsule_dir: Path | None = None,
+    seal_listing: SealListing | None = None,
 ) -> APIRouter:
     router = APIRouter(dependencies=[Depends(verify_token)], tags=["analytics"])
+    seals = seal_listing or SealListing()
 
     # Watermark cache (ADR-0199 rule 3): the aggregate pass reads every row's
     # (bucket, duration) pair — ~O(rows) per request. The dashboard polls the
@@ -197,8 +200,18 @@ def build_analytics_router(
         )
         from novafabric.registry.runs_cache import (  # noqa: PLC0415
             aggregate_runs_daily,
+            capsule_paths_in_window,
             durations_by_bucket,
         )
+
+        # Outside the watermark cache: a seal can break while no index row changes.
+        def _seal_fields() -> dict[str, int]:
+            conn = get_connection(db_path)
+            try:
+                paths = capsule_paths_in_window(conn, since=since, until=until)
+            finally:
+                conn.close()
+            return seals.count(paths).fields()
 
         def _compute() -> tuple[dict[str, Any], int]:
             # Whole sqlite lifecycle inside the worker thread (B4).
@@ -310,7 +323,11 @@ def build_analytics_router(
         if missing_duration:
             # Absent durations are skipped by the percentiles, never counted as 0.
             notes["runs_without_duration"] = missing_duration
-        payload = {**result, "aggregate": computable(result["totals"], **notes).as_dict()}
+        payload = {
+            **result,
+            "aggregate": computable(result["totals"], **notes).as_dict(),
+            **await asyncio.to_thread(_seal_fields),
+        }
         return conditional_json(request, payload, max_age=30)
 
     return router

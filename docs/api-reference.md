@@ -49,8 +49,16 @@ path. It applies to `capsule_dir` (`GET /api/runs`), `db_path` (`/api/health`, `
 `output`, `/api/policy/list`), `policy_db`, `capsule_directory` (`/api/aibom/status`), the
 `directory` of `/api/infra/backups`, the `source` of `/api/infra/collector`, `socket_path`
 (`/api/ops/daemon-status`), the path details of `/api/doctor`, the saved-view routes
-(`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes. The
-audit trail and policy decisions are records and are returned as written.
+(`views_dir`, `path`, `deleted`, warnings and refusals) and the knowledge-graph notes.
+
+It also applies to `capsule_path` (the run listings, search, the live run stream,
+`GET /api/runs/{run_id}` and `/api/assure/{run_id}`), the `reasons` of
+`/api/runs/{run_id}/ledger`, `replay_dir` (`/api/runs/{run_id}/replayability`), `data_dir`
+(`POST /api/compliance/audit/report`), `path` (`POST /api/aibom/generate`), `kg_path` and
+`capsule_base` (`POST /api/kg/ingest`, `/api/kg/ingest-all`), `db_path` (`/v1/kg/audit`) and
+every path in the text of audit records (`/api/audit`, `/api/policy/explain`, the
+`dashboard-audit` report and its export). The stored records are not changed. What a run
+itself recorded, such as its command line and working directory, is returned as captured.
 
 Whoever asks, every `opa` that `nova serve` (or the CLI) starts is **sandboxed**: it gets no environment from the server except a fixed `PATH`, and runs with an OPA capabilities file derived from the installed binary minus `opa.runtime`, `http.send` and `net.lookup_ip_addr`, with no network allowed. Rego that calls one of those fails to compile and the decision is a deny whose `reason` names the undefined function. If the capabilities cannot be derived (an `opa` too old for `opa capabilities --current`), nothing is evaluated and the decision is a deny. Request-path evaluations run in a worker thread with a 10 s timeout per `opa` call.
 
@@ -510,6 +518,53 @@ pinned signer CA applies.
 | `GET /api/runs/{run_id}/ledger` | `ok` is `false` and `reasons` names the seal; a ledger that was OK reads `TAMPER` (`exit_code` 3) |
 | `GET /api/runs/{run_id}/redaction-proof` | the flag only |
 | `GET /api/runs/{run_id}/redaction-xray` | `coverage` is `null` |
+| `GET /api/lineage/{run_id}/emit-openlineage` | the flag only; the events are unchanged |
+
+The run tree and lineage routes flag each run they list instead, with `seal_invalid: true` (the
+field is absent otherwise); they refuse nothing. `GET /api/runs/{run_id}/tree` flags the nodes,
+`GET /api/runs/{run_id}/children` flags the children and `GET /api/runs/{run_id}/run-lineage` the
+edges read from such a capsule. The last two also carry `seal_status` and `seal_reason` for the
+run asked about. `POST /api/lineage/import` still imports, and lists those capsules in
+`seal_invalid_runs`.
+`GET /api/runs/{run_id}/tree` takes the status of a sealed run from the signed manifest, not from
+`capsule.json`.
+
+The reports and the analytics summary refuse nothing either. Each field below is present only when
+it applies:
+
+| Route | With an invalid seal |
+|---|---|
+| `GET /api/reports/run-history` | `seal_invalid: true` on the run's row; `seal_invalid_count` counts the rows of that page. The CSV always has a `seal_invalid` column |
+| `GET /api/reports/capsule-compare` | a `seal_invalid` row (`true`, `false`, or empty for a run that was not found) and `seal_invalid_count` |
+| `GET /api/reports/executive-summary` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column |
+| `GET /api/reports/cost-burn`, `GET /api/reports/throughput` | the runs stay in the totals; `seal_invalid_count` in the answer and a `seal_invalid_runs` column that says which agent or window holds them |
+| `GET /api/analytics/summary` | the runs stay in the totals; `seal_invalid_count` |
+
+The last three rows of this table verify at most the newest 1,000 sealed runs in the window. When there are more,
+`seal_unchecked_count` (column `seal_unchecked_runs`) says how many were not checked, so a missing
+`seal_invalid_count` then does not mean that every seal verifies.
+
+The same holds for these, where each field is present only when it applies:
+
+| Route | With an invalid seal |
+|---|---|
+| `POST /api/runs/{run_id}/validate-distributed` | `seal_status` and `seal_reason` for the parent; the verdict is unchanged |
+| `GET /api/runs/stream` | `seal_invalid: true` on the run's event |
+| `POST /api/topology/seed`, `WS /topology/stream` | the answer names the runs in `seal_invalid_runs`, and the `add_node` event of each carries `seal_invalid: true`. At most the 1,000 most recently changed sealed capsules of one seed are verified; `seal_unchecked_count` counts the rest |
+
+A node already in the topology is not checked again: its seal is read when it is first seeded,
+and by a later `POST /api/topology/seed`, which names it in the answer but sends no new event.
+
+Signing is different: `POST /api/seal/sigstore/sign` **refuses** such a capsule with **409**, as
+the export routes do, and nothing is sent to Sigstore. A capsule with no seal is signed as before.
+
+On `nova server`, `GET /v0/capsules`, `GET /v0/capsules/{run_id}` and `POST /v0/capsules` answer
+`seal_invalid: true` (absent otherwise) for a capsule whose seal does not verify. The list
+verifies only the returned page. An upload of such a capsule is still stored. This is the
+filesystem capsule store: with the [S3 store](ops/server-deployment.md) (experimental) an upload
+whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored capsule that no
+longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
+seals.
 
 ## Health & meta  (10)
 
@@ -903,7 +958,7 @@ the generic `{kind}` route is registered last so it never shadows them
 | `POST` | `/api/seal/ratchet/init` | Provision epoch-0 ratchet state for a node. |
 | `POST` | `/api/seal/ratchet/rotate` | Advance to the next signing epoch; erase the previous chain key. |
 | `GET` | `/api/seal/ratchet/status` | Show a node's current signing epoch and registry history. |
-| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. |
+| `POST` | `/api/seal/sigstore/sign` | Sign a capsule artifact using Sigstore keyless signing (ADR-0071). With `NOVA_CAPTURE_LEVEL=air_gapped` it is **503** and nothing is contacted. A capsule whose seal does not verify is **409** and is not signed. **It needs an ambient OIDC credential on the server** (a CI or workload identity) and never starts a browser sign-in: without one it answers **503**, naming the `nova seal sign` command, and nothing is sent to Sigstore. One signing runs at a time: until it ends, the same capsule is **409** and another one **503**. After 60 seconds the answer is **504**; the signing may still complete and its bundle is then stored, so check the capsule's seal status before retrying. |
 | `POST` | `/api/seal/sigstore/verify` | Verify a stored Sigstore bundle for a capsule (ADR-0071), with the **cached** Sigstore trust root of the server's user; it fetches one only when there is none. That fetch is shared by all requests waiting for it, is logged as a warning with the host, and does not happen when the server runs with `NOVA_CAPTURE_LEVEL=air_gapped` (which also turns on content capture, as `forensic` does). With neither the answer is **503** and the signature has not been judged. A cached root is not refreshed by this route and does not see a rotation of Sigstore's keys: run `nova verify --backend sigstore` as that user, which refreshes it. One verification runs at a time (a further one is **503**, except those that waited for the fetch, which queue); a fetch or a verification that takes 30 seconds answers **504**, also not judged. |
 | `POST` | `/api/seal/{capsule_id}/bypass` | Create a time-limited SoD bypass, DSSE-signed and permanently logged (ADR-0059). |
 | `GET` | `/api/seal/{capsule_id}/proposals` | List all proposals for a capsule with their approval status. |
@@ -930,7 +985,7 @@ Both routes bind to the served capsule's content (review cli-b-01): a bypass sig
 | `POST` | `/api/kg/entity-queue/{item_id}/approve` | Approve a review item.  Body: {canonical: str}. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/entity-queue/{item_id}/reject` | Reject a review item.  No body is needed. `resolved_by` is recorded as `serve:<token fingerprint>`; a value in the body is ignored. Answers **404** when no pending item has this id (unknown, or already resolved). |
 | `POST` | `/api/kg/ingest` | Ingest a capsule directory into the KG — mirrors `nova kg ingest`. |
-| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. |
+| `POST` | `/api/kg/ingest-all` | Bulk-ingest all capsule directories into the KG. `seal_invalid_runs` names those whose seal does not verify, already ingested ones included; at most the 1,000 most recently changed sealed ones are checked, and `seal_unchecked_count` counts the rest. |
 | `POST` | `/api/kg/init` | Initialise the KG schema (idempotent) — mirrors `nova kg init`. |
 | `GET` | `/api/kg/status` | Return Capsule KG store health + entity counts (DB-KG-1, ADR-0067). |
 | `GET` | `/api/kg/topology` | Return all KG nodes and edges for multi-layer topology visualization. |

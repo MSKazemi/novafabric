@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 #: Import name -> distribution name, where they differ.
-DISTRIBUTIONS = {"agents": "openai-agents"}
+DISTRIBUTIONS = {"agents": "openai-agents", "langchain_core": "langchain-core"}
 #: Installed because a named one depends on it.
 DEPENDENCIES = {"httpx"}  # openai
 

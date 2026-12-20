@@ -28,6 +28,8 @@ import type { DetailView, ReplayResult, RunAction } from './types';
 import InvestigationLinks from '../../InvestigationLinks';
 import type { InvestigationLinkContext, InvestigationTarget } from '../../../../lib/investigationContext';
 import SkippedLineageNote from './SkippedLineageNote';
+import SealInvalidBadge from './SealInvalidBadge';
+import SealStatusNotice from '../../../ui/SealStatusNotice';
 
 export interface SecretsState {
   runId: string;
@@ -39,7 +41,7 @@ export interface SecretsState {
 export interface ChildrenState {
   runId: string;
   loading: boolean;
-  data: { child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null }>; skipped_lines?: number } | null;
+  data: { child_count: number; children: Array<{ run_id: string; status: string | null; edge_type: string | null; exit_code: number | null; seal_invalid?: boolean }>; skipped_lines?: number; seal_status?: string; seal_reason?: string } | null;
   error: string | null;
 }
 
@@ -309,6 +311,7 @@ export default function RunInspector({
             if (!cs.data || cs.data.child_count === 0) {
               return (
                 <div className="p-4 space-y-2 text-xs text-[var(--color-text-faint)]">
+                  <SealStatusNotice source={cs.data} />
                   <SkippedLineageNote count={cs.data?.skipped_lines} />
                   <p>
                     {cs.data?.skipped_lines ? 'No child runs to show.' : 'No child runs.'} Use <code className="font-mono">nova run show --with-children</code> from CLI for distributed runs.
@@ -321,6 +324,7 @@ export default function RunInspector({
                 <p className="text-[10px] font-mono uppercase tracking-wider text-[var(--color-text-faint)]">
                   {cs.data.child_count} child run{cs.data.child_count !== 1 ? 's' : ''}
                 </p>
+                <SealStatusNotice source={cs.data} />
                 <SkippedLineageNote count={cs.data.skipped_lines} />
                 <div className="space-y-1">
                   {cs.data.children.map((child) => (
@@ -329,6 +333,7 @@ export default function RunInspector({
                       className="flex items-center gap-3 text-xs rounded border border-[var(--color-border)] bg-[var(--color-bg-sunken)] px-3 py-1.5 font-mono"
                     >
                       <span className="flex-1 text-[var(--color-text)] truncate">{child.run_id}</span>
+                      {child.seal_invalid && <SealInvalidBadge />}
                       {child.edge_type && (
                         <span className="text-2xs px-1.5 py-0.5 rounded border border-[var(--color-border)] text-[var(--color-text-faint)]">
                           {child.edge_type}
@@ -380,7 +385,7 @@ function ValidateDistributedBlock({
   workerRunIds: string[];
   onJump: (runId: string) => void;
 }) {
-  const [result, setResult] = useState<{ ok: boolean; status: string; message: string; exit_code: number } | null>(null);
+  const [result, setResult] = useState<{ ok: boolean; status: string; message: string; exit_code: number; seal_status?: string; seal_reason?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -441,6 +446,7 @@ function ValidateDistributedBlock({
       </div>
 
       {err && <p className="text-xs text-[var(--color-status-failure)]">{err}</p>}
+      {result && <SealStatusNotice source={result} />}
       {result && (
         <div className={clsx(
           'rounded border px-3 py-2 text-xs font-mono',

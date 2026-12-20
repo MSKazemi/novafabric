@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 
 import pytest
-from _sealed_capsule import seal_home, sealed_capsule, tree, verifies
+from _sealed_capsule import nothing_added, seal_home, sealed_capsule, tree, verifies
 from click.testing import Result
 from typer.testing import CliRunner
 
@@ -78,31 +78,32 @@ def _import(capsule: Path) -> Result:
     )
 
 
-@pytest.mark.parametrize("covered", [IMPORT_RECORD_PATH, _FACET])
-def test_import_inspect_refuses_to_change_a_sealed_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, covered: str
+@pytest.mark.parametrize("held", [None, IMPORT_RECORD_PATH, _FACET])
+def test_import_inspect_adds_nothing_to_a_sealed_capsule(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held: str | None
 ) -> None:
     seal_home(tmp_path / "nfhome", monkeypatch)
-    cap = sealed_capsule(tmp_path / "capsule", {covered: ""})
+    cap = sealed_capsule(tmp_path / "capsule", {str(held): ""} if held else None)
     before = tree(cap)
     result = _import(cap)
-    assert result.exit_code == 2, result.output
-    assert "sealed" in result.output
-    assert "Imported" not in result.output
+    assert result.exit_code == 0, result.output
+    assert "not written" in result.output
     assert tree(cap) == before
-    assert verifies(cap)
+    assert len(capsule_scores(cap)) == 7  # a sealed capsule's scores are stored
+    assert nothing_added(cap)
 
 
-def test_import_inspect_adds_files_a_seal_does_not_cover(
+def test_import_inspect_refuses_a_directory_inside_a_sealed_capsule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     seal_home(tmp_path / "nfhome", monkeypatch)
     cap = sealed_capsule(tmp_path / "capsule")
-    result = _import(cap)
-    assert result.exit_code == 0, result.output
-    assert not (cap / SCORES_FILENAME).exists()  # a sealed capsule's scores are stored
-    assert len(capsule_scores(cap)) == 7
-    assert verifies(cap)  # the new files are listed as not covered, nothing changed
+    before = tree(cap)
+    result = _import(cap / "extra")
+    assert result.exit_code == 2, result.output
+    assert "sealed" in result.output
+    assert tree(cap) == before
+    assert nothing_added(cap)
 
 
 def test_import_inspect_leaves_a_sealed_score_log_alone(
@@ -117,19 +118,19 @@ def test_import_inspect_leaves_a_sealed_score_log_alone(
     assert verifies(cap)
 
 
-@pytest.mark.parametrize("seal", ["no-digest-list", "no-envelope"])
-def test_import_inspect_refuses_a_seal_that_cannot_say_what_it_covers(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seal: str
+@pytest.mark.parametrize(("seal", "exit_code"), [("no-digest-list", 0), ("no-envelope", 2)])
+def test_import_inspect_leaves_an_old_or_unreadable_seal_capsule_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seal: str, exit_code: int
 ) -> None:
     cap = tmp_path / "capsule"
+    seal_home(tmp_path / "nfhome", monkeypatch)
     if seal == "no-digest-list":
-        seal_home(tmp_path / "nfhome", monkeypatch)
         sealed_capsule(cap, digests=False)
     else:
         (cap / ".seal").mkdir(parents=True)
     before = tree(cap)
     result = _import(cap)
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == exit_code, result.output
     assert tree(cap) == before
 
 

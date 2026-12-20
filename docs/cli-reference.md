@@ -1296,7 +1296,10 @@ nova run show .novafabric/spool/ --run-id 01HXPARENT --with-children --output js
 
 Options:
 - `--run-id TEXT` — parent run_id (inferred from `capsule.json` if omitted)
-- `--with-children` — render the full child tree
+- `--with-children` — render the full child tree. With or without it, and in both output
+  formats, the status of a sealed run comes from its signed manifest, not from `capsule.json`
+  (`unknown` when that manifest cannot be read). This does not check the signature; run
+  `nova verify <capsule_dir>` for that.
 - `--output text|json` — output format (default: `text`)
 
 ### nova run lineage \<run-id\>
@@ -8137,13 +8140,12 @@ score log (`scores.jsonl`) is covered by the capsule Merkle root, so an Evidence
 built from that capsule (`nova export-evidence`) detects score tampering.
 
 **What a sealed capsule accepts** (works today). A write that would change a file the seal covers
-(one listed in the seal's per-file digests) is refused and nothing is written. Any other file may be
-added: `nova verify` lists it as added after sealing and exports leave it out. So the first score of
-a capsule sealed without a `scores.jsonl` is accepted, but it is not covered by the seal; a
-`scores.jsonl` that existed at sealing time takes no new record. A seal made before per-file
-digests, or one that cannot be read, refuses every write. This applies to `eval score add`,
-`eval offline --emit-score`, `annotate submit`, `score submit` (also the SDK and the server
-endpoints) and `eval import-inspect`.
+(one listed in the seal's per-file digests) is refused and nothing is written. A score given to the
+capsule itself (`--capsule`, or its own `scores.jsonl`) goes to the score store, and `eval
+import-inspect` writes nothing into a sealed capsule. `eval score add` refuses any other file in a
+sealed capsule. Library writers may still add a file the seal does not cover: `nova verify` lists it
+as added after sealing and exports leave it out. A seal made before per-file digests, or one that
+cannot be read, lets no writer change the capsule.
 
 The rule follows the file, not how it is named. A `--scores-file` that leads anywhere inside a
 sealed capsule (a subdirectory, a linked directory, a path with `..`) is checked the same way,
@@ -8254,9 +8256,10 @@ nova eval import-inspect ./logs/hello.json --capsule ./my-capsule
 nova eval export-inspect ./my-capsule --output inspect-log.json   # or stdout
 ```
 
-**Sealed capsules** (works today): `import-inspect` exits 2 and writes nothing when the import
-would change a file the seal covers (see [what a sealed capsule accepts](#nova-eval-card--nova-eval-score-experimental)).
-Otherwise it adds its files, and they are reported as added after sealing. The `.eval` archive
+**Sealed capsules** (works today): `import-inspect` writes nothing into a sealed capsule. Its
+scores go to the [score store](#score-store-experimental); the import record (with the unmapped
+fields) and the dataset facet are not written, and the command says so, so import before sealing
+to keep them. A `--capsule` directory inside a sealed capsule exits 2. The `.eval` archive
 importer refuses every sealed capsule.
 A capsule that holds a symlink, or a `--capsule` path that is itself one, is refused the same way:
 nothing is written through it or beside it.
@@ -11326,8 +11329,8 @@ Start the experimental local dashboard. Read-only browsing of capsules, registry
 | `GET /api/reports/run-history` | Run history report; query params: `from`, `to` (ISO dates), `status` (`all\|ok\|error\|failed`), `agent` (name filter), `format` (`json\|csv`). Returns `{rows[], columns[], generated_at, report_type}`. |
 | `GET /api/reports/eval-regression` | Eval regression report; params: `from`, `to`, `suite`. |
 | `GET /api/reports/capsule-compare` | Side-by-side capsule diff report; params: `run_a`, `run_b`. |
-| `GET /api/reports/cost-burn` | Cost burn over time; params: `from`, `to`, `model`. |
-| `GET /api/reports/throughput` | Agent throughput; params: `from`, `to`, `resolution` (`1h\|1d\|1w`). |
+| `GET /api/reports/cost-burn` | Runs, model calls and tool calls per agent (no money amounts); params: `from`, `to`, `format` (`json\|csv`). |
+| `GET /api/reports/throughput` | Agent throughput; params: `from`, `to`, `resolution` (`1h\|1d\|1w`; `1w` groups by calendar month). |
 | `GET /api/reports/evidence-inventory` | Evidence bundle inventory; params: `from`, `to`. `verified` is the verdict `GET /api/evidence` gives (your `NOVAFABRIC_EVIDENCE_TRUSTED_KEYS` signer list and the TSA chain check applied); `signer_trust` says whether a trusted key was checked (`unanchored` = signed, but by any key). |
 | `GET /api/reports/policy-audit` | Policy decision audit log; params: `from`, `to`, `policy_id`, `result` (`pass\|fail\|warn`). |
 | `GET /api/reports/seal-verification` | NovaSeal verification status for all capsules; params: `from`, `to`. |
@@ -12758,7 +12761,12 @@ For ingest a seal counts as `valid` only if it also names the event streams abou
 legacy seal made before evidence digests, is `invalid` (the note says the seal "does not cover
 its event streams"; that is not a claim the stream was edited). `ingest-all` skips capsules
 an earlier ingest already tracked, so `tampered_capsules` lists only those ingested in that
-call; a capsule tampered after its first ingest is not re-checked there.
+call. `seal_invalid_runs` (additive, absent when empty) names every directory under the base
+holding one of those event files, skipped ones included, whose seal does not verify now. It
+checks the 1,000 most recently changed sealed directories and states the rest as
+`seal_unchecked_count`. A stream added after sealing, or a legacy seal made before evidence
+digests, leaves the seal itself verifying, so such a capsule appears only in
+`tampered_capsules`, on the call that ingests it.
 `POST /api/kg/ingest` already refuses (HTTP error) a capsule holding a top-level symlink,
 a linked `.seal` included. `nova kg ingest` itself takes its verified flag from the
 command line and does not read the seal.

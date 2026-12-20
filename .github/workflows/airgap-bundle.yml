@@ -17,8 +17,9 @@ name: airgap-bundle
 #      a Python that has neither NovaFabric nor `cryptography` installed (so the
 #      `openssl` signature path is the one exercised), extracting only verified
 #      bytes;
-#   2. proves the verifier fails closed on an unsigned extra member and on the
-#      wrong public key;
+#   2. proves the verifier fails closed on an unsigned extra member, a missing
+#      one, a corrupted one and the wrong public key (1 and 2 run the verifier in a
+#      network namespace with no route out);
 #   3. installs from the extracted wheelhouse inside a network namespace with
 #      no route out (`unshare --net`), with `uv pip install --no-index
 #      --require-hashes` (the flags the docs give pip; CI installs with uv), and
@@ -206,7 +207,20 @@ jobs:
             echo "::error::this Python has cryptography; the openssl path would go untested"; exit 1
           fi
           tar -xf "$B" verify_airgap_bundle.py
-          "$PY" -I verify_airgap_bundle.py --bundle "$B" \
+          # The verifier runs in a network namespace with no route out, as the runner user
+          # (so the extracted files stay readable by the later steps).
+          cat > "$RUNNER_TEMP/verify-offline" <<'SH'
+          #!/bin/bash
+          exec sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups \
+            env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}" \
+            bash -c 'if "$0" -I -c "$1" 2>/dev/null; then
+              echo "::error::the namespace still has network access"; exit 70
+            fi
+            shift; exec "$0" -I "$@"' "$PY" \
+            'import socket; socket.create_connection(("pypi.org", 443), timeout=5)' "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/verify-offline"
+          "$RUNNER_TEMP/verify-offline" verify_airgap_bundle.py --bundle "$B" \
             --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/nova-airgap"
           (cd "$W/nova-airgap" && sha256sum --check --quiet SHA256SUMS)
           # The docs name the PEM header and the console has a key placeholder, so match
@@ -224,7 +238,7 @@ jobs:
             "$W/nova-airgap/bundle-info.json" "$ARCH" \
             || { echo "::error::bundle-info target is not $ARCH"; exit 1; }
 
-      - name: The verifier fails closed (extra member, wrong key)
+      - name: The verifier fails closed with no network (extra, missing, corrupted, wrong key)
         env:
           PY: ${{ steps.py.outputs.python-path }}
         run: |
@@ -234,19 +248,32 @@ jobs:
           W="$RUNNER_TEMP/negative"
           mkdir -p "$W" && cd "$W"
           V="$RUNNER_TEMP/offline/verify_airgap_bundle.py"
-          cp "$B" extra.tar && echo stowaway > stowaway.txt && tar -rf extra.tar stowaway.txt
-          rc=0
-          "$PY" -I "$V" --bundle extra.tar \
-            --public-key "$RUNNER_TEMP/airgap-keys/ed25519.pub.pem" --extract-to "$W/x" || rc=$?
-          [ "$rc" -eq 1 ] || { echo "::error::extra member: expected exit 1, got $rc"; exit 1; }
-          [ ! -e "$W/x" ] || { echo "::error::a failed verify left files behind"; exit 1; }
-          rm -f extra.tar
+          PUB="$RUNNER_TEMP/airgap-keys/ed25519.pub.pem"
+          # $1 bundle, $2 public key, $3 what the verifier must say: exit 1 alone could be
+          # a crash, so the reason is checked too.
+          refuses() {
+            rc=0
+            "$RUNNER_TEMP/verify-offline" "$V" --bundle "$1" --public-key "$2" \
+              --extract-to "$W/x" > out.txt 2>&1 || rc=$?
+            cat out.txt
+            [ "$rc" -eq 1 ] || { echo "::error::$3: expected exit 1, got $rc"; exit 1; }
+            grep -qF -- "$3" out.txt || { echo "::error::refused for another reason than: $3"; exit 1; }
+            [ ! -e "$W/x" ] || { echo "::error::a failed verify left files behind"; exit 1; }
+          }
+          cp "$B" bad.tar && echo stowaway > stowaway.txt && tar -rf bad.tar stowaway.txt
+          refuses bad.tar "$PUB" "'stowaway.txt' is present but not in the signed manifest"
+          cp "$B" bad.tar && tar --delete -f bad.tar requirements.txt
+          refuses bad.tar "$PUB" "'requirements.txt' is in the manifest but missing"
+          # One byte of one member changed in place: same size, different digest.
+          cp "$B" bad.tar
+          AT="$("$PY" -I -c 'import sys, tarfile; print(tarfile.open(sys.argv[1]).getmember("requirements.txt").offset_data)' bad.tar)"
+          printf '\0' | dd of=bad.tar bs=1 seek="$AT" conv=notrunc status=none
+          refuses bad.tar "$PUB" "'requirements.txt' hash mismatch"
+          rm -f bad.tar
           openssl genpkey -algorithm ed25519 -out other.pem
           openssl pkey -in other.pem -pubout -out other.pub.pem
-          rc=0
-          "$PY" -I "$V" --bundle "$B" --public-key other.pub.pem || rc=$?
-          [ "$rc" -eq 1 ] || { echo "::error::wrong key: expected exit 1, got $rc"; exit 1; }
-          echo "both negatives refused"
+          refuses "$B" "$W/other.pub.pem" "no signature verifies with the given key"
+          echo "all four refused"
 
       - name: Install, capture and validate with no network
         env:

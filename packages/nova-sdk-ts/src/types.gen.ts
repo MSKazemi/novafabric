@@ -493,6 +493,9 @@ export interface paths {
          *     served by the old materialized path for one deprecation cycle (ADR-0188)
          *     and carry a ``Deprecation: true`` response header. A non-empty cursor
          *     that fails strict decoding is a 400 ``invalid_cursor``.
+         *
+         *     An item whose capsule has a seal that does not verify carries
+         *     ``seal_invalid: true``.
          */
         get: operations["listCapsules"];
         put?: never;
@@ -1420,6 +1423,11 @@ export interface components {
             /** Schema Version */
             schema_version?: string | null;
             /**
+             * Seal Invalid
+             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal. With the S3 capsule store such a capsule is refused at upload and read, and the list does not check seals.
+             */
+            seal_invalid?: boolean | null;
+            /**
              * Status
              * @description Run outcome; 'unknown' when the manifest does not record one.
              */
@@ -1462,6 +1470,11 @@ export interface components {
             finished_at?: string | null;
             /** Run Id */
             run_id: string;
+            /**
+             * Seal Invalid
+             * @description Present (true) when the capsule has a seal that does not verify. Absent for a seal that verifies and for a capsule with no seal. With the S3 capsule store such a capsule is refused at upload and read, and the list does not check seals.
+             */
+            seal_invalid?: boolean | null;
             /**
              * Status
              * @description Run outcome; 'unknown' when the manifest does not record one.

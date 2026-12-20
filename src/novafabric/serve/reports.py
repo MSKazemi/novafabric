@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import csv
 import io
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +18,7 @@ from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.serve.capsule_loader import list_run_summaries
+from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -134,14 +137,14 @@ RUN_HISTORY_COLS = [
     "duration_ms", "exit_code", "model_call_count", "tool_call_count",
 ]
 
-def report_run_history(
+def _run_history_raw(
     capsule_dir: Path,
     from_ts: str | None = None,
     to_ts: str | None = None,
     status: str | None = None,
     agent: str | None = None,
     db_path: Path | None = None,
-) -> tuple[list[str], list[dict[str, Any]]]:
+) -> list[dict[str, Any]]:
     cached = (
         _summaries_from_cache(db_path, from_ts, to_ts, status)
         if db_path is not None
@@ -159,14 +162,35 @@ def report_run_history(
             r for r in rows
             if agent.lower() in " ".join(r.get("command") or []).lower()
         ]
-    out = []
-    for r in rows:
-        row: dict[str, Any] = {}
-        for c in RUN_HISTORY_COLS:
-            v = r.get(c)
-            row[c] = _ts_str(v) if c in ("created_at", "finished_at") else v
-        out.append(row)
-    return RUN_HISTORY_COLS, out
+    return rows
+
+
+def report_run_history(
+    capsule_dir: Path,
+    from_ts: str | None = None,
+    to_ts: str | None = None,
+    status: str | None = None,
+    agent: str | None = None,
+    db_path: Path | None = None,
+    seals: SealListing | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    raw = _run_history_raw(capsule_dir, from_ts, to_ts, status, agent, db_path)
+    return _run_history_table(raw, seals)
+
+
+def _run_history_table(
+    raw: list[dict[str, Any]], seals: SealListing | None
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Columns and rows; a run whose seal does not verify gains ``seal_invalid``."""
+    probes = [{"capsule_path": r.get("capsule_path")} for r in raw]
+    (seals or SealListing()).flag(probes)
+    rows = _run_history_project(raw)
+    columns = RUN_HISTORY_COLS
+    for row, probe in zip(rows, probes, strict=True):
+        if probe.get(SEAL_INVALID_FIELD):
+            row[SEAL_INVALID_FIELD] = True
+            columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+    return columns, rows
 
 
 def _run_history_project(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -189,6 +213,7 @@ def report_run_history_page(
     db_path: Path | None = None,
     limit: int = 1000,
     after: tuple[str, str] | None = None,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]], tuple[str, str] | None, int | None]:
     """Keyset-paged run history (ADR-0199 rule 2).
 
@@ -199,10 +224,9 @@ def report_run_history_page(
     """
     con = _cache_conn(db_path) if db_path is not None else None
     if con is None:
-        cols, rows = report_run_history(
-            capsule_dir, from_ts, to_ts, status, agent, db_path=None
-        )
-        return cols, rows[:limit], None, None
+        found = _run_history_raw(capsule_dir, from_ts, to_ts, status, agent)
+        cols, rows = _run_history_table(found[:limit], seals)
+        return cols, rows, None, None
     try:
         from novafabric.registry.runs_cache import query_runs
 
@@ -217,12 +241,12 @@ def report_run_history_page(
         )
     finally:
         con.close()
-    rows = _run_history_project(raw)
+    cols, rows = _run_history_table(raw, seals)
     next_after: tuple[str, str] | None = None
     if len(raw) == limit and raw:
         last = raw[-1]
         next_after = (str(last.get("created_at") or ""), str(last.get("run_id") or ""))
-    return RUN_HISTORY_COLS, rows, next_after, total
+    return cols, rows, next_after, total
 
 
 def iter_run_history_csv(
@@ -233,12 +257,17 @@ def iter_run_history_csv(
     agent: str | None = None,
     db_path: Path | None = None,
     page_size: int = 1000,
+    seals: SealListing | None = None,
 ) -> Any:
     """Yield the run-history CSV in keyset pages — bounded memory at any size."""
     header_written = False
     after: tuple[str, str] | None = None
+    # The header goes out before later pages are verified, so a stream always
+    # carries the seal column.
+    columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
+    seals = seals or SealListing()
     while True:
-        cols, rows, after, _total = report_run_history_page(
+        _cols, rows, after, _total = report_run_history_page(
             capsule_dir,
             from_ts,
             to_ts,
@@ -247,8 +276,9 @@ def iter_run_history_csv(
             db_path=db_path,
             limit=page_size,
             after=after,
+            seals=seals,
         )
-        chunk = rows_to_csv(cols, rows)
+        chunk = rows_to_csv(columns, rows)
         if header_written:
             # rows_to_csv repeats the header; strip it on later pages.
             chunk = chunk.split("\r\n", 1)[1] if "\r\n" in chunk else ""
@@ -257,6 +287,39 @@ def iter_run_history_csv(
         header_written = True
         if after is None:
             return
+
+
+def _state_seals(
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    members: Iterable[tuple[object, object]],
+    seals: SealListing | None,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Say in each summed row how many of its runs have a bad or unchecked seal.
+
+    *members* holds ``(capsule_path, key)`` per summed run, newest first; the key
+    is the run's value of ``columns[0]``. The runs stay in the totals, and a
+    column is added only when its count is not zero.
+    """
+    key_of = {path: key for path, key in members if isinstance(path, str) and path}
+    invalid, unchecked = (seals or SealListing()).check_among(key_of)
+    stated = list(columns)
+    for column, paths in (("seal_invalid_runs", invalid), ("seal_unchecked_runs", unchecked)):
+        if paths:
+            counts = Counter(key_of[path] for path in paths)
+            for row in rows:
+                row[column] = counts[row[columns[0]]]
+            stated.append(column)
+    return stated, rows
+
+
+def _newest_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
+
+
+def _agent_of(row: dict[str, Any]) -> str:
+    cmd = row.get("command") or []
+    return str(cmd[0]) if cmd else "(unknown)"
 
 
 # ── 2. Cost Burn ──────────────────────────────────────────────────────────────
@@ -268,15 +331,21 @@ def report_cost_burn(
     from_ts: str | None = None,
     to_ts: str | None = None,
     db_path: Path | None = None,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     if db_path is not None:
         con = _cache_conn(db_path)
         if con is not None:
-            from novafabric.registry.runs_cache import aggregate_runs_by_agent
+            from novafabric.registry.runs_cache import (
+                aggregate_runs_by_agent,
+                capsule_groups_in_window,
+            )
 
             try:
                 out = aggregate_runs_by_agent(con, since=from_ts, until=to_ts)
-                return COST_BURN_COLS, out
+                groups = capsule_groups_in_window(con, since=from_ts, until=to_ts)
+                members = [(path, agent) for path, agent, _ in groups]
+                return _state_seals(COST_BURN_COLS, out, members, seals)
             except Exception:  # noqa: BLE001
                 pass  # fall through to the filesystem scan
             finally:
@@ -285,14 +354,14 @@ def report_cost_burn(
     rows = _filter_by_date(rows, from_ts, to_ts)
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
-        cmd = r.get("command") or []
-        key = cmd[0] if cmd else "(unknown)"
+        key = _agent_of(r)
         b = buckets.setdefault(key, {"agent": key, "runs": 0, "model_calls": 0, "tool_calls": 0})
         b["runs"] += 1
         b["model_calls"] += int(r.get("model_call_count") or 0)
         b["tool_calls"] += int(r.get("tool_call_count") or 0)
     out = sorted(buckets.values(), key=lambda x: x["runs"], reverse=True)
-    return COST_BURN_COLS, out
+    scanned = [(r.get("capsule_path"), _agent_of(r)) for r in _newest_first(rows)]
+    return _state_seals(COST_BURN_COLS, out, scanned, seals)
 
 
 # ── 3. Throughput ─────────────────────────────────────────────────────────────
@@ -305,12 +374,16 @@ def report_throughput(
     to_ts: str | None = None,
     resolution: str = "1d",
     db_path: Path | None = None,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     prefix_len = {"1h": 13, "1d": 10, "1w": 7}.get(resolution, 10)
     if db_path is not None:
         con = _cache_conn(db_path)
         if con is not None:
-            from novafabric.registry.runs_cache import aggregate_runs_windowed
+            from novafabric.registry.runs_cache import (
+                aggregate_runs_windowed,
+                capsule_groups_in_window,
+            )
 
             try:
                 windows = aggregate_runs_windowed(
@@ -322,7 +395,9 @@ def report_throughput(
                         round(b["successes"] / b["runs"] * 100, 1) if b["runs"] else 0.0
                     )
                     out.append({**b, "success_rate_pct": rate})
-                return THROUGHPUT_COLS, out
+                groups = capsule_groups_in_window(con, since=from_ts, until=to_ts)
+                members = [(path, ts[:prefix_len]) for path, _, ts in groups]
+                return _state_seals(THROUGHPUT_COLS, out, members, seals)
             except Exception:  # noqa: BLE001
                 pass  # fall through to the filesystem scan
             finally:
@@ -344,7 +419,12 @@ def report_throughput(
     for b in sorted(buckets.values(), key=lambda x: x["window"]):
         rate = round(b["successes"] / b["runs"] * 100, 1) if b["runs"] else 0.0
         out.append({**b, "success_rate_pct": rate})
-    return THROUGHPUT_COLS, out
+    scanned = [
+        (r.get("capsule_path"), window)
+        for r in _newest_first(rows)
+        if (window := _ts_str(r.get("created_at"))[:prefix_len])
+    ]
+    return _state_seals(THROUGHPUT_COLS, out, scanned, seals)
 
 
 # ── 4. Executive Summary ──────────────────────────────────────────────────────
@@ -359,15 +439,18 @@ def report_executive_summary(
     from_ts: str | None = None,
     to_ts: str | None = None,
     db_path: Path | None = None,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     totals: dict[str, int] | None = None
+    paths: list[Any] = []
     if db_path is not None:
         con = _cache_conn(db_path)
         if con is not None:
-            from novafabric.registry.runs_cache import runs_totals
+            from novafabric.registry.runs_cache import capsule_paths_in_window, runs_totals
 
             try:
                 totals = runs_totals(con, since=from_ts, until=to_ts)
+                paths = list(capsule_paths_in_window(con, since=from_ts, until=to_ts))
             except Exception:  # noqa: BLE001
                 totals = None
             finally:
@@ -376,6 +459,8 @@ def report_executive_summary(
         rows = list_run_summaries(capsule_dir)
         rows = _filter_by_date(rows, from_ts, to_ts)
         total = len(rows)
+        newest = sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)
+        paths = [r.get("capsule_path") for r in newest]
         successes = sum(
             1 for r in rows if r.get("exit_code") == 0 or r.get("status") == "ok"
         )
@@ -403,7 +488,17 @@ def report_executive_summary(
         "total_model_calls": totals["model_calls"],
         "total_tool_calls": totals["tool_calls"],
     }]
-    return EXECUTIVE_COLS, out
+    # The runs stay in the totals; the row says how many of them have a bad seal.
+    counts = (seals or SealListing()).count(paths)
+    columns = list(EXECUTIVE_COLS)
+    for column, value in (
+        ("seal_invalid_runs", counts.invalid),
+        ("seal_unchecked_runs", counts.unchecked),
+    ):
+        if value:
+            out[0][column] = value
+            columns.append(column)
+    return columns, out
 
 
 # ── 5. Evidence Inventory ─────────────────────────────────────────────────────
@@ -553,24 +648,35 @@ def report_capsule_compare(
     capsule_dir: Path,
     run_a: str,
     run_b: str,
+    seals: SealListing | None = None,
 ) -> tuple[list[str], list[dict[str, Any]]]:
     from novafabric.serve.capsule_loader import discover_capsule_dirs, load_capsule_manifest
 
-    def _find(run_id: str) -> dict[str, Any] | None:
+    def _find(run_id: str) -> tuple[Path | None, dict[str, Any]]:
         for d in discover_capsule_dirs(capsule_dir):
             if d.name == run_id or d.name.startswith(run_id):
                 try:
-                    return load_capsule_manifest(d)
+                    return d, load_capsule_manifest(d)
                 except Exception:  # noqa: BLE001
-                    return None
-        return None
+                    return d, {}
+        return None, {}
 
-    ma = _find(run_a) or {}
-    mb = _find(run_b) or {}
+    (dir_a, ma), (dir_b, mb) = _find(run_a), _find(run_b)
     out = []
     for field in CAPSULE_COMPARE_FIELDS:
         va, vb = ma.get(field), mb.get(field)
         out.append({"field": field, "value_a": va, "value_b": vb, "changed": va != vb})
+    probes = [{"capsule_path": str(d) if d else None} for d in (dir_a, dir_b)]
+    (seals or SealListing()).flag(probes)
+    if any(p.get(SEAL_INVALID_FIELD) for p in probes):
+        # None: no such run, so nothing was checked.
+        bad_a, bad_b = (
+            bool(p.get(SEAL_INVALID_FIELD)) if p["capsule_path"] else None for p in probes
+        )
+        out.append(
+            {"field": SEAL_INVALID_FIELD, "value_a": bad_a, "value_b": bad_b,
+             "changed": bad_a != bad_b}
+        )
     return CAPSULE_COMPARE_COLS, out
 
 

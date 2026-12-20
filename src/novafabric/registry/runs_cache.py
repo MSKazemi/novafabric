@@ -405,6 +405,48 @@ def _window_where(
     return " AND ".join(where), params
 
 
+def capsule_paths_in_window(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+) -> list[str]:
+    """Capsule paths of the runs an aggregate over this window sums, newest first."""
+    where_sql, params = _window_where(since, until)
+    rows = conn.execute(
+        f"""
+        SELECT capsule_path FROM runs_cache
+        WHERE {where_sql} AND capsule_path IS NOT NULL
+        ORDER BY created_at DESC, run_id DESC
+        """,
+        params,
+    ).fetchall()
+    return [str(r[0]) for r in rows]
+
+
+#: The agent a run is billed to: the first command token.
+_AGENT_SQL = "COALESCE(json_extract(command_json, '$[0]'), '(unknown)')"
+
+
+def capsule_groups_in_window(
+    conn: sqlite3.Connection,
+    *,
+    since: str | None = None,
+    until: str | None = None,
+) -> list[tuple[str, str, str]]:
+    """(capsule_path, agent, created_at) of the runs a grouped report sums, newest first."""
+    where_sql, params = _window_where(since, until)
+    rows = conn.execute(
+        f"""
+        SELECT capsule_path, {_AGENT_SQL} AS agent, created_at FROM runs_cache
+        WHERE {where_sql} AND capsule_path IS NOT NULL
+        ORDER BY created_at DESC, run_id DESC
+        """,
+        params,
+    ).fetchall()
+    return [(str(r[0]), r[1], str(r[2])) for r in rows]
+
+
 def aggregate_runs_daily(
     conn: sqlite3.Connection,
     *,
@@ -509,7 +551,7 @@ def aggregate_runs_by_agent(
     where_sql, params = _window_where(since, until)
     rows = conn.execute(
         f"""
-        SELECT COALESCE(json_extract(command_json, '$[0]'), '(unknown)') AS agent,
+        SELECT {_AGENT_SQL} AS agent,
                COUNT(*) AS runs,
                SUM(COALESCE(model_call_count, 0)) AS model_calls,
                SUM(COALESCE(tool_call_count, 0)) AS tool_calls

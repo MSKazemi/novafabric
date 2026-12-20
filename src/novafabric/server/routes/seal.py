@@ -35,7 +35,7 @@ from novafabric.promote.predicates import (
 from novafabric.promote.verifier import verify_sod
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.server.auth import AuthContext
-from novafabric.server.deps import get_capsule_dir
+from novafabric.server.deps import get_capsule_dir, require_local_capsules
 from novafabric.server.errors import BadRequestError, NotFoundError
 from novafabric.server.rbac import Role, require_role
 
@@ -230,7 +230,11 @@ _CHECK_NAMES = [
 _EXIT_CODE_TO_CHECK: dict[int, int] = {3: 0, 4: 1, 5: 2, 6: 3, 7: 4}
 
 
-@router.post("/{capsule_id}/verify", response_model=VerifyResponse)
+@router.post(
+    "/{capsule_id}/verify",
+    response_model=VerifyResponse,
+    dependencies=[Depends(require_local_capsules)],
+)
 async def verify_seal_chain(
     capsule_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
