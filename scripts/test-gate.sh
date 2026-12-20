@@ -91,7 +91,21 @@ case "$REQUIRE" in
      REQUIRE=full ;;
 esac
 
-DIGEST=$(_tree_files | xargs -0 sha256sum 2>/dev/null | sha256sum | cut -d' ' -f1)
+_digest() {
+  # Content alone misses a permission change: a script that lost or gained its
+  # executable bit behaves differently, so the bit is part of the digest.
+  {
+    _tree_files | xargs -0 sha256sum 2>/dev/null
+    _tree_files | while IFS= read -r -d '' f; do
+      if [ -x "$f" ]; then printf 'x %s\n' "$f"; fi
+    done
+  } | sha256sum | cut -d' ' -f1
+}
+if [ "${1:-}" = "--print-digest" ]; then
+  _digest
+  exit 0
+fi
+DIGEST=$(_digest)
 STAMP=$(_stamp_path) || STAMP=""
 STAMP_DIGEST=""
 STAMP_TIER=""
