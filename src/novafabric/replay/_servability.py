@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+from novafabric.capture._content_projection import CONTENT_EXT
 from novafabric.capture.hooks._bedrock import (
     BEDROCK_CONVERSE_STREAM_SURFACE,
     BEDROCK_CONVERSE_SURFACE,
@@ -50,8 +51,11 @@ from novafabric.capture.hooks._bedrock import (
 from novafabric.capture.hooks._ollama import OLLAMA_CHAT_SURFACE, OLLAMA_GENERATE_SURFACE
 from novafabric.capture.hooks._sdk_streams import (
     ANTHROPIC_MESSAGES_SURFACE,
+    ANTHROPIC_STREAM_HELPER,
+    API_SURFACE_EXT,
     OPENAI_CHAT_SURFACE,
     OPENAI_RESPONSES_SURFACE,
+    SDK_HELPER_EXT,
 )
 from novafabric.capture.hooks._wire_body import GENERIC_WIRE_SURFACE, has_wire_response
 from novafabric.capture.record_roles import ROLE_TRANSPORT, classify_model_calls
@@ -60,6 +64,7 @@ from novafabric.replay._contract import (
     NestedCoverage,
     is_replayable_model_call,
     is_replayable_model_error,
+    records_async_and_streamed_calls,
     refused_surface,
 )
 
@@ -327,6 +332,56 @@ def covered_not_servable_records(
     return out
 
 
+def made_by_stream_helper(record: Any) -> bool:
+    """The record says ``messages.stream()`` made the call.
+
+    A record whose content was withheld may instead only name the marker among
+    the fields it dropped; ``messages.stream`` is the one value ever written."""
+    extensions = record.get("extensions") if isinstance(record, Mapping) else None
+    if not isinstance(extensions, Mapping):
+        return False
+    if extensions.get(SDK_HELPER_EXT) == ANTHROPIC_STREAM_HELPER:
+        return True
+    block = extensions.get(CONTENT_EXT)
+    withheld = block.get("withheld") if isinstance(block, Mapping) else None
+    return isinstance(withheld, list) and f"extensions.{SDK_HELPER_EXT}" in withheld
+
+
+def is_intercepted_unserved(record: Any, records: Sequence[Any]) -> bool:
+    """Whether mocked replay answers this unservable call itself, so that it
+    never reaches the network even though its recorded reply is not served.
+
+    True only for a call of the capsule's *records* that the OpenAI / Anthropic
+    SDK hooks recorded on a method the dispatcher patches. Anything in doubt is
+    False, and the caller reports the call as live:
+
+    * no response id: no response was parsed, which is also how a
+      ``with_raw_response`` call is recorded, and replay passes that one through;
+    * a capsule captured before async and streamed calls were recorded: replay
+      passes those calls through;
+    * an Anthropic record with withheld content in a capsule that names no
+      ``messages.stream()`` call: the record no longer says which method made it,
+      and replay passes that helper through unless the capsule names it.
+    """
+    if not isinstance(record, Mapping) or refused_surface(record) is not None:
+        return False
+    extensions = record.get("extensions")
+    surface = extensions.get(API_SURFACE_EXT) if isinstance(extensions, Mapping) else None
+    if surface not in (
+        OPENAI_CHAT_SURFACE, OPENAI_RESPONSES_SURFACE, ANTHROPIC_MESSAGES_SURFACE
+    ):
+        return False
+    if not record.get("gen_ai.response.id"):
+        return False
+    if not records_async_and_streamed_calls([r for r in records if isinstance(r, dict)]):
+        return False
+    return not (
+        surface == ANTHROPIC_MESSAGES_SURFACE
+        and _content_withheld(record)
+        and not any(made_by_stream_helper(r) for r in records)
+    )
+
+
 def refused_surfaces(
     records: Sequence[Any], coverage: NestedCoverage = NO_COVERAGE,
 ) -> dict[str, int]:
@@ -395,6 +450,42 @@ def describe_by_system(by_system: Mapping[str, Mapping[str, Any]]) -> str:
         hosts = ", ".join(entry.get("hosts") or []) or "host not recorded"
         parts.append(f"{system}: {entry.get('count', 0)} ({hosts})")
     return "; ".join(parts)
+
+
+def _content_withheld(record: Any) -> bool:
+    """The run's content policy stored none of this record's messages or reply.
+
+    The marker is trusted only over absent content: a record that says "not
+    stored" while holding messages or choices is not counted."""
+    if not isinstance(record, Mapping):
+        return False
+    extensions = record.get("extensions")
+    block = extensions.get(CONTENT_EXT) if isinstance(extensions, Mapping) else None
+    return (
+        isinstance(block, Mapping)
+        and block.get("content_stored") is False
+        and record.get("gen_ai.request.messages") == []
+        and record.get("gen_ai.response.choices") == []
+    )
+
+
+def count_content_withheld(
+    records: Sequence[Any], coverage: NestedCoverage = NO_COVERAGE,
+) -> int:
+    """How many of the unservable calls have their content withheld."""
+    return sum(1 for r in not_servable_records(records, coverage) if _content_withheld(r))
+
+
+def describe_content_withheld(withheld: int, total: int) -> str:
+    """The clause of an unservable-call report that names withheld content; ``""``
+    when none of the *total* calls had content withheld."""
+    if withheld <= 0:
+        return ""
+    if withheld < total:
+        subject = f"the content of {withheld} of them"
+    else:
+        subject = "its content" if total == 1 else "their content"
+    return f"{subject} was withheld (the capsule does not store it); "
 
 
 def describe_live_count(live: int) -> str:

@@ -18,8 +18,9 @@ predicates and scope expansion as ``nova query``. Every response carries the
 the CLI can always check — never a second, unreviewed query language.
 
 Honest degradation (ADR-0234 D2): a truncated selection, a scope expansion that
-hit its bound, or a tree that is still filling is **reported**, never silently
-rendered as the complete answer.
+hit its bound, a tree that is still filling, or a capsule that could not be
+indexed (``unusable_capsules``) is **reported**, never silently rendered as the
+complete answer.
 
 A capsule store the index cannot read is a 500 whose detail names the operation
 and a log reference only (:func:`novafabric.serve.safe_errors.client_error_text`):
@@ -52,7 +53,7 @@ from novafabric.query import (
 )
 from novafabric.query.cache import scan_capsule_dir_cached
 from novafabric.query.executor import resolve_time_window
-from novafabric.query.indexer import CallRow, ScoreRow
+from novafabric.query.indexer import CallRow, ScoreRow, unusable_field
 from novafabric.query.model import DIMENSIONS, Predicate, Scope
 from novafabric.serve.capsule_loader import run_summaries_for
 from novafabric.serve.safe_errors import client_error_text
@@ -210,7 +211,8 @@ def build_filter_bar_router(
                 if (since_epoch is None or r.created_at >= since_epoch)
                 and r.created_at <= until_epoch
             )
-            return observed_values(dimension, in_window, limit=limit).as_dict()
+            found = observed_values(dimension, in_window, limit=limit).as_dict()
+            return {**found, **unusable_field([u.capsule_id for u in rows.unusable])}
 
         try:
             result = await asyncio.to_thread(_scan)
@@ -275,11 +277,12 @@ def build_filter_bar_router(
                 **base,
                 "matched": selection.matched,
                 "truncated": selection.truncated,
-                "complete": not reasons and not selection.truncated,
+                "complete": not (reasons or selection.truncated or selection.unusable),
                 "incomplete_reasons": reasons,
                 "since": selection.since_iso,
                 "until": selection.until_iso,
                 "items": items,
+                **unusable_field(selection.unusable),
             }
 
         try:

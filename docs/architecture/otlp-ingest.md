@@ -108,6 +108,8 @@ Neither route ever writes into an existing capsule:
 - Logs ingest only reads two paths in the capsule directory (`capsule.yaml` and
   `.seal/`) to decide the `capsule_state` label. Every write goes under the
   sidecar root, `$NOVAFABRIC_OTLP_LOG_DIR` (default `$NOVAFABRIC_HOME/otlp-logs`).
+  If that root is inside a sealed capsule, nothing is stored: a warning is logged and
+  the records are counted as rejected.
 
 So `nova verify` on a sealed capsule gives the same answer before and after any
 number of log exports for that run. Every logs response says

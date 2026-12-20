@@ -73,6 +73,9 @@ def init_cmd(
     """
     root: Path = home or nova_home()
 
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(root)
     for sub in _SUBDIRS:
         (root / sub).mkdir(parents=True, exist_ok=True)
 

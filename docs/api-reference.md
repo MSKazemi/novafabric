@@ -454,15 +454,15 @@ route table in `src/novafabric/serve/authz.py`.* User-facing behaviour is in
 | Method | Path | Scope | Summary |
 |---|---|---|---|
 | `GET` | `/api/filter/parse` | `read` | Parse a filter-bar string with the `nova query` DSL parser (ADR-0232). |
-| `GET` | `/api/filter/runs` | `read` | Runs matching a filter, with `scope` node, root or tree (ADR-0233); reports "N of M" and truncation. |
-| `GET` | `/api/filter/suggest` | `read` | Observed values for one filterable dimension. On `runs` and `suggest`, a capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`; the capsule paths go to the server log only. |
+| `GET` | `/api/filter/runs` | `read` | Runs matching a filter, with `scope` node, root or tree (ADR-0233); reports "N of M" and truncation. A capsule that cannot be indexed is left out, named in the optional `unusable_capsules: {total, capsule_ids}`, and `complete` is then `false`. |
+| `GET` | `/api/filter/suggest` | `read` | Observed values for one filterable dimension. `suggest` names skipped capsules in the same `unusable_capsules` field. On `runs` and `suggest`, a capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`; the capsule paths go to the server log only. |
 | `GET` | `/api/views` | `read` | List `nova view` files, each with its Runs-view form or the reason it has none (ADR-0232 D4). |
 | `POST` | `/api/views` | `operate` | Save the Runs view state as a `nova view` file; audited. |
 | `DELETE` | `/api/views/{view_id}` | `operate` | Remove one saved view; audited. |
 | `GET` | `/api/dashboards` | `read` | List dashboards and widgets under `$NOVAFABRIC_HOME/dashboards`; refused files are listed with the reason (ADR-0235). |
 | `GET` | `/api/dashboards/{dashboard_id}` | `read` | One dashboard (422 with the reason if the stored file is refused). |
 | `GET` | `/api/dashboards/{dashboard_id}/export` | `read` | The stored JSON, byte for byte. |
-| `GET` | `/api/dashboard-widgets/{widget_id}/data` | `read` | Run only the query stored in the widget file; the request carries no query text (ADR-0236 `ratio()` included). A capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
+| `GET` | `/api/dashboard-widgets/{widget_id}/data` | `read` | Run only the query stored in the widget file; the request carries no query text (ADR-0236 `ratio()` included). A capsule that cannot be indexed is left out and named in the optional `unusable_capsules` field. A capsule store the index cannot read is a 500 whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
 | `GET` | `/api/dashboard-widgets/{widget_id}/export` | `read` | The stored widget JSON, byte for byte. |
 | `POST` | `/api/dashboards/validate` | `read` | Dry run: the verdict and diff inputs; writes nothing. Body over 256 KiB is a 413; a body or document that does not decode (including an integer over 4,300 digits or a document nested more than 512 levels deep) is `ok: false` with the reason. So is a document whose stored (indented) form is over 2 MiB; `apply` refuses it with 422. A stored file over 2 MiB is not returned in `existing` (a warning says so), and a long refusal reason keeps its head and tail. |
 | `POST` | `/api/dashboards/apply` | `operate` | Validate then store atomically; 409 if the file changed since the preview digest; refuses `builtin`, symlinked targets, bad ids and undecodable JSON (422); audited as `dashboard_apply` whatever the outcome, an unexpected 500 included. |
@@ -565,6 +565,15 @@ filesystem capsule store: with the [S3 store](ops/server-deployment.md) (experim
 whose seal does not verify is refused (**422** `capsule_not_sealed`), a stored capsule that no
 longer verifies is not served (**500** `capsule_integrity_failed`), and the list does not check
 seals.
+
+## Writes into a sealed capsule (works today)
+
+When a directory the server writes to (for example the evidence directory or
+`NOVAFABRIC_HOME`) is inside a sealed capsule, a request refused for that reason answers
+**409** and writes nothing there. The message names no server path; the log does. `nova serve`
+answers `{"detail": "..."}`, and `nova server` answers its error envelope with code
+`sealed_capsule`. `POST /api/otlp/v1/logs` is the exception: it stores nothing, logs a warning
+and counts the records as rejected (`partialSuccess`).
 
 ## Health & meta  (10)
 
@@ -905,7 +914,7 @@ always reported as a gap, never fabricated. Each source is capped
 | `GET` | `/api/compliance/erasure/status` | **Experimental — works today (ADR-0210).** List persisted GDPR erasure requests from `erasure.db`, newest first (`?subject_id=` exact filter, `?limit=`, default 200). Rows are hash-only at top level (`subject_sha256`); receipts appear verbatim. Empty queue returns `requests: []` honestly. |
 | `POST` | `/api/compliance/euaiact/export` | Export EU AI Act Art.12 structured log records (ADR-0076). |
 | `GET` | `/api/compliance/euaiact/status` | Return EU AI Act Art.12 compliance configuration (ADR-0076). |
-| `POST` | `/api/compliance/examiner/{format}` | Export a capsule in examiner format (bagit / pccp / iso42001). A capsule whose `.seal` fails verification is refused for all three formats (for `pccp`, in the baseline or the proposed capsule; for `iso42001`, among the capsules inside the audit period): HTTP 409, `detail` = `examiner export failed:` plus a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document. An unsealed capsule still exports, unsigned. Any other export failure is HTTP 500. |
+| `POST` | `/api/compliance/examiner/{format}` | Export a capsule in examiner format (bagit / pccp / iso42001). A capsule whose `.seal` fails verification is refused for all three formats (for `pccp`, in the baseline or the proposed capsule; for `iso42001`, among the capsules inside the audit period): HTTP 409, `detail` = `examiner export failed:` plus a message that names the run id and `nova verify`, never a server path (the path goes to the server log), and no document. An unsealed capsule still exports, unsigned. Any other export failure is HTTP 500. An `iso42001` response carries `omitted_capsules` (`{capsule_id, reason}` for every capsule that could not be placed in the audit period) when there is any, and `note` gives the count. |
 | `POST` | `/api/compliance/export/aibom` | Export CycloneDX 1.7 AI-SBOM (ML-BOM) — nova export-aibom. |
 | `POST` | `/api/compliance/export/c2pa` | Export C2PA v2.3 manifest for a capsule (ADR-0074 / EU AI Act Art.50). |
 | `POST` | `/api/compliance/export/hipaa-proof` | Export HIPAA Safe Harbor de-identification proof — nova export-hipaa-proof. |
@@ -1149,7 +1158,7 @@ The route indexes without opening a file watcher. Before 2026-10-23 each request
 
 | Method | Path | Summary |
 |---|---|---|
-| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure, a 500 only on a malformed on-disk capsule index, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. |
+| `POST` | `/api/query` | Execute a Capsule Query DSL document (`{q, engine?}`) — the same JSON/YAML query object `nova query --query-file` accepts, not a free-text/SQL string (ADR-0129, no new grammar). Read-only, capped at 5000 rows regardless of the plan's own `limit`; a 422 on any parse/allow-list failure; a 500 only when the capsule store itself cannot be indexed, whose `detail` is `indexing the capsule store failed (details in the server log, error ref …)`. A single capsule that cannot be indexed is left out and named in the optional `unusable_capsules: {total, capsule_ids}`. |
 
 ## readyz  (1)
 

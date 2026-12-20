@@ -167,7 +167,9 @@ def export_blob_cmd(
     (exit 2, nothing written): packing never follows a link. So does a member
     whose capsule.yaml or redaction-proof.json is present but unusable (a FIFO,
     directory); in a --since/--until/--query scan such a capsule refuses the
-    selection (exit 1) instead of silently dropping out of the batch.
+    selection (exit 1) instead of silently dropping out of the batch. A
+    capsule the filter cannot be applied to (no parsable created_at, or with
+    --query an unreadable manifest or record) is left out and named on stderr.
 
     Scope: batch (N capsules).
 
@@ -185,6 +187,10 @@ def export_blob_cmd(
       # Explicit signing key + save the public key for the recipient
       nova export-blob --dest ./out -c 01HX… --key ed25519.pem --public-key-out export.pub.pem
     """
+    from novafabric.capsule._manifest_write import (
+        SealedCapsuleError,
+        check_export_directory,
+    )
     from novafabric.compliance.export._seal_guard import (
         CapsuleSealInvalidError,
         StrictCoverageError,
@@ -192,6 +198,7 @@ def export_blob_cmd(
     from novafabric.evidence.signing import LocalSigner
     from novafabric.export_blob.destinations import (
         DestinationError,
+        LocalDirDestination,
         resolve_destination,
         worm_retain_until,
     )
@@ -209,6 +216,7 @@ def export_blob_cmd(
         seal_coverage_notes,
         select_capsules,
     )
+    from novafabric.query.indexer import first_ids
 
     try:
         selection = select_capsules(
@@ -217,6 +225,12 @@ def export_blob_cmd(
     except ExportSelectionError as exc:
         err_console.print(f"[red]Error:[/red] {exc}")
         raise typer.Exit(code=1)
+    if selection.unusable:
+        err_console.print(
+            f"[yellow]![/yellow] {len(selection.unusable)} unusable capsule(s) were left "
+            f"out of the batch: {escape(first_ids(selection.unusable))}",
+            soft_wrap=True,
+        )
 
     try:
         destination = resolve_destination(dest, worm_retention_days=worm_retention_days)
@@ -241,6 +255,10 @@ def export_blob_cmd(
     )
 
     try:
+        # Before any blob: --worm also changes blobs already at the destination,
+        # and the --dest option check does not read a file: URI.
+        if isinstance(destination, LocalDirDestination):
+            check_export_directory(destination.root)
         result = export_batch(
             selection,
             destination,
@@ -258,6 +276,9 @@ def export_blob_cmd(
         # A capsule holding a symlink is refused like an unsafe-skips one:
         # nothing is written, and re-running will not change the answer.
         err_console.print(f"[red]Export refused:[/red] {exc}")
+        raise typer.Exit(code=2)
+    except SealedCapsuleError as exc:
+        err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=2)
     except StrictCoverageError as exc:
         err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)

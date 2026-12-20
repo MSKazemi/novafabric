@@ -142,8 +142,23 @@ class CapsuleWriter:
             self._appends_sealed = self._sealed = True
 
     def open(self) -> None:
-        from novafabric.capsule._manifest_write import say_uncovered  # noqa: PLC0415
+        """Create the capsule directory and its streams.
 
+        Raises:
+            SealedCapsuleError: the directory is a sealed capsule, which takes no
+                more records.
+        """
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            SealedCapsuleError,
+            is_sealed,
+            say_uncovered,
+        )
+
+        if is_sealed(self._base_dir / self._run_id):
+            raise SealedCapsuleError(
+                f"capsule {self._base_dir / self._run_id} is sealed; recording into it "
+                "would break the seal. Nothing was written."
+            )
         say_uncovered(self._base_dir)  # a new capsule under a sealed one adds to it
         self._dir = self._base_dir / self._run_id
         self._dir.mkdir(parents=True, exist_ok=True)

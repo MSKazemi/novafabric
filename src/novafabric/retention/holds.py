@@ -502,6 +502,9 @@ def _ledger_lock(reg_dir: Path) -> Iterator[None]:
     Without it a release rewrite racing an append could drop the newly placed
     hold. On platforms without ``fcntl`` the lock is a no-op.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(reg_dir)
     try:
         import fcntl
     except ImportError:  # pragma: no cover - non-POSIX

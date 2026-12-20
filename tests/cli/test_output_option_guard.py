@@ -293,9 +293,7 @@ _EXCLUDED: dict[str, tuple[str, ...]] = {
         "asset diff --unified",
     ),
     "a directory: the command names the files it creates there": (
-        "import --capsule-dir",
         "serve --capsule-dir",
-        "diagnose --replay-dir",
     ),
     "works on capsules in place under its own seal rule, not an output": (
         "migrate-schema --capsule-dir",
@@ -353,8 +351,12 @@ def _output_like(param: Any, help_text: str) -> bool:
     return bool(_OUTPUT_NAME.search(_flag(param).lstrip("-")) or _OUTPUT_HELP.search(help_text))
 
 
-def _covered(param: Any) -> bool:
-    return param.param_type_name == "option" and bool(GUARDED_FLAGS.intersection(param.opts))
+def _covered(command: str, param: Any) -> bool:
+    by_command = _sealed_output.COMMAND_FILES | _sealed_output.COMMAND_DIRECTORIES
+    return param.param_type_name == "option" and (
+        bool(GUARDED_FLAGS.intersection(param.opts))
+        or any((command, o) in by_command for o in param.opts)
+    )
 
 
 def test_every_output_like_parameter_is_guarded_or_excluded_with_a_reason() -> None:
@@ -362,7 +364,7 @@ def test_every_output_like_parameter_is_guarded_or_excluded_with_a_reason() -> N
     found = {
         f"{command} {_flag(param)}"
         for command, param, _, help_text in _params()
-        if not _covered(param) and _output_like(param, help_text)
+        if not _covered(command, param) and _output_like(param, help_text)
     }
 
     assert sorted(found - excluded) == [], "guard it, or list it in _EXCLUDED with a reason"
@@ -374,7 +376,7 @@ def test_every_other_path_parameter_has_a_known_name() -> None:
         f"{command} {_flag(param)}"
         for command, param, annotation, help_text in _params()
         if "Path" in annotation
-        and not _covered(param)
+        and not _covered(command, param)
         and not _output_like(param, help_text)
         and _flag(param) not in _OTHER_PATHS
     )
@@ -383,7 +385,7 @@ def test_every_other_path_parameter_has_a_known_name() -> None:
 
 def test_every_guarded_parameter_is_on_a_guarded_command() -> None:
     tree = _tree()
-    covered = {command for command, param, _, _ in _params() if _covered(param)}
+    covered = {command for command, param, _, _ in _params() if _covered(command, param)}
     assert len(covered) > 50
     missing = [c for c in sorted(covered) if not getattr(tree[tuple(c.split())].callback,
                                                        GUARDED, False)]
@@ -403,7 +405,7 @@ _UNGUARDED_STORES: dict[str, tuple[str, ...]] = {
     ),
     "a hash, not a path": ("--old-root",),
     "only read": (
-        "--data-dir", "--policy-db", "--replay-dir", "--crl-dir", "--ocs-data-dir", "--spool-dir",
+        "--data-dir", "--policy-db", "--crl-dir", "--ocs-data-dir", "--spool-dir",
         "path", "set_path", "baseline_path", "candidate_path", "report_path", "vectors_dir",
     ),
 }
@@ -413,8 +415,8 @@ def test_every_database_and_directory_parameter_is_guarded_or_excluded() -> None
     listed = {name for names in _UNGUARDED_STORES.values() for name in names}
     found = {
         _flag(param)
-        for _, param, annotation, _ in _params()
-        if not _covered(param)
+        for command, param, annotation, _ in _params()
+        if not _covered(command, param)
         and ("Path" in annotation or "str" in annotation)
         and _STORE_OR_DIRECTORY_NAME.search(_flag(param).lstrip("-"))
     }

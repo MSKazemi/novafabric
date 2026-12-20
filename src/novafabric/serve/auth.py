@@ -122,6 +122,9 @@ def write_token_file(token: str) -> Path:
     """
     # 0600 from the first byte, durable, and never written through a link planted
     # at the name (the old O_TRUNC open followed one).
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(serve_token_path().parent)
     return write_private_file(serve_token_path(), (token + "\n").encode("utf-8"))
 
 

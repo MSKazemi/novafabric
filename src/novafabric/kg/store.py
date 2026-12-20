@@ -23,6 +23,9 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 
 logger = logging.getLogger(__name__)
 
+#: In Kuzu's message when another process holds the store: transient, not damage.
+LOCKED_MESSAGE = "Could not set lock"
+
 # Prometheus metrics — optional at runtime (prometheus_client is a dev dep).
 #
 # Registration must be idempotent.  A ``prometheus_client`` collector name may
@@ -221,6 +224,27 @@ SCHEMA_DDL: list[str] = [
 ]
 
 
+def _open_database(kuzu: Any, db_path: Path, *, read_only: bool) -> Any:
+    """Open the Kuzu database, read-only if asked and the library allows it.
+
+    Kuzu checkpoints a store opened for writing when it closes it, so a read
+    that opens for writing also rewrites the store, and fails with it if that
+    checkpoint fails.
+    """
+    if read_only and db_path.is_file():
+        try:
+            return kuzu.Database(str(db_path), read_only=True)
+        except RuntimeError as exc:
+            if LOCKED_MESSAGE in str(exc):
+                raise
+            logger.warning(
+                "KG store %s cannot be opened read-only, opening for writing: %s",
+                db_path,
+                exc,
+            )
+    return kuzu.Database(str(db_path))
+
+
 class KGStore:
     """KuzuDB-backed capsule knowledge graph.
 
@@ -232,7 +256,18 @@ class KGStore:
     lock is already held by the caller.
     """
 
-    def __init__(self, db_path: str | Path, *, metrics: KGMetrics | None = None) -> None:
+    def __init__(
+        self,
+        db_path: str | Path,
+        *,
+        metrics: KGMetrics | None = None,
+        read_only: bool = False,
+    ) -> None:
+        """Open the store at *db_path*, creating it if absent.
+
+        Pass ``read_only=True`` when no write method will be called: an existing
+        store is then left unchanged.
+        """
         try:
             import kuzu as _kuzu
         except ImportError as exc:
@@ -245,7 +280,7 @@ class KGStore:
         refuse_database_in_sealed_capsule(self.db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
 
-        self._db = _kuzu.Database(str(self.db_path))
+        self._db = _open_database(_kuzu, self.db_path, read_only=read_only)
         self._conn = _kuzu.Connection(self._db)
         self._write_lock = threading.Lock()
         self._initialized = False

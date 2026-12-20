@@ -100,6 +100,20 @@ if "openai" in STEPS:
                            http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     r = client.chat.completions.create(model="gpt-test", messages=[{"role": "user", "content": "hi"}])
     out["openai"] = r.choices[0].message.content
+if "raw" in STEPS:
+    import openai
+
+    def answer(request):
+        with open(os.environ["AGENT_SIDE"], "a") as f:
+            f.write("raw-sent\\n")
+        return httpx.Response(200, json={
+            "id": "chatcmpl-2", "object": "chat.completion", "created": 0, "model": "gpt-test",
+            "choices": []})
+
+    raw = openai.OpenAI(api_key="sk-test-not-a-key", base_url="http://model.invalid/v1",
+                        http_client=httpx.Client(transport=httpx.MockTransport(answer)))
+    raw.chat.completions.with_raw_response.create(
+        model="gpt-test", messages=[{"role": "user", "content": "hi"}])
 if "ollama" in STEPS:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
     port = srv.server_address[1]
@@ -250,6 +264,19 @@ def test_p7_dry_run_lists_the_live_model_call(work: Workload) -> None:
     assert result.output.startswith("WARNING (model_surface_not_servable, --permissive)")
     assert f"[LIVE] model call (ollama, {host})" in result.output
     assert "error" not in doc
+
+
+def test_dry_run_keeps_live_for_a_raw_response_call_that_is_really_sent(
+    work: Workload,
+) -> None:
+    capsule = work.capture("raw")
+    result, _doc = work.replay(capsule, "--dry-run")
+    assert "[LIVE] model call (openai, model.invalid)" in result.output
+    assert "intercepted" not in result.output
+
+    result, doc = work.replay(capsule, "--permissive")
+    assert work.side.read_text().count("raw-sent") == 1, result.output  # it went out
+    assert doc["replay_contract"]["model_calls_live"] == 1
 
 
 # ── mixed: OpenAI served + Ollama unserved ───────────────────────────────────

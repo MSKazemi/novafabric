@@ -58,6 +58,10 @@ UNSEAL_WARNING = (
     "re-issue the seal."
 ).format(flag=FORCE_UNSEAL_FLAG)
 _DEFAULT_MODE = 0o644
+#: What an HTTP response says when the server refuses; it names no server path.
+SEALED_DIRECTORY_REFUSAL = (
+    "a directory the server writes to is inside a sealed capsule; nothing was written"
+)
 
 
 class ManifestWriteError(Exception):

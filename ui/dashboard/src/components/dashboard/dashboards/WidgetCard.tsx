@@ -17,6 +17,7 @@ import { useToast } from '../../../lib/ToastContext';
 import Badge from '../../ui/primitives/Badge';
 import Button from '../../ui/primitives/Button';
 import Select from '../../ui/primitives/Select';
+import UnusableCapsulesNotice from '../../ui/UnusableCapsulesNotice';
 import { Skeleton } from '../../ui/Skeleton';
 import ValueCell, { NoValue } from './ValueCell';
 import WidgetChart, { type DrawableChart } from './WidgetChart';
@@ -383,6 +384,7 @@ export default function WidgetCard({
                 Incomplete {data.tree_scope.scope} scope: {data.tree_scope.incomplete_reasons.join('; ') || 'expansion truncated'}
               </p>
             )}
+            <UnusableCapsulesNotice block={data.unusable_capsules} />
             <p className="font-mono overflow-x-auto whitespace-nowrap">$ {data.cli_equivalent}</p>
           </>
         ) : undefined

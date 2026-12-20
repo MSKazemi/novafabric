@@ -24,15 +24,15 @@ from typing import IO, Any
 
 from novafabric.kg.capsule_ingest import capsule_event_files, ingest_capsule_dir
 from novafabric.kg.pipeline import KGIngestionPipeline
-from novafabric.kg.store import KGStore
+from novafabric.kg.store import LOCKED_MESSAGE, KGStore
 from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
 
 #: How long a worker whose parent closed stdin may take to finish before it exits
 #: on its own, so a server that died abruptly leaves no process behind.
 _ORPHAN_GRACE_S = 30.0
 
-#: In Kuzu's message when another process holds the store: transient, not damage.
-_LOCKED = "Could not set lock"
+#: Operations that write nothing: the store is opened read-only for them.
+_READ_OPS = frozenset({"status", "audit", "topology", "agent_edges"})
 
 
 def _ingest_dir(pipeline: KGIngestionPipeline, target: Path) -> dict[str, Any]:
@@ -160,12 +160,12 @@ class _ForwardLogs(logging.Handler):
 
 def _serve(request: dict[str, Any], channel: _Channel, stop: threading.Event) -> None:
     try:
-        store = KGStore(request["path"])
+        store = KGStore(request["path"], read_only=request["op"] in _READ_OPS)
     except ImportError as exc:
         channel.send({"type": "error", "kind": "import", "message": str(exc)})
         return
     except Exception as exc:  # noqa: BLE001 — any open failure is reported to the parent
-        kind = "busy" if _LOCKED in str(exc) else "open"
+        kind = "busy" if LOCKED_MESSAGE in str(exc) else "open"
         channel.send({"type": "error", "kind": kind, "message": str(exc)})
         return
     try:

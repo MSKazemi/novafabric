@@ -52,6 +52,21 @@ DIRECTORY_FLAGS: frozenset[str] = frozenset(
     }
 )
 
+#: (command, flag) that write a file under an option name that elsewhere is read.
+COMMAND_FILES: frozenset[tuple[str, str]] = frozenset(
+    {("server scim-map-group", "--config"), ("migrate-to-postgres", "--log")}
+)
+
+#: (command, flag) that name files of their own in a directory they are given,
+#: under an option name that elsewhere is read.
+COMMAND_DIRECTORIES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("collector rebuild", "--target"),
+        ("diagnose", "--replay-dir"),
+        ("import", "--capsule-dir"),
+    }
+)
+
 #: (command, flag) that only read the directory they name.
 READ_DIRECTORIES: frozenset[tuple[str, str]] = frozenset(
     {("verify", "--dest"), ("verify", "--home")}
@@ -204,7 +219,16 @@ def _guard_command(command: Any, path: str) -> None:
     outputs = {
         param.name: max(param.opts, key=len)
         for param in command.params
-        if not getattr(param, "is_flag", False) and flags.intersection(param.opts)
+        if not getattr(param, "is_flag", False)
+        and (
+            flags.intersection(param.opts)
+            or any((path, o) in COMMAND_FILES | COMMAND_DIRECTORIES for o in param.opts)
+        )
+    }
+    directories = {
+        name
+        for name, flag in outputs.items()
+        if flag in DIRECTORY_FLAGS or (path, flag) in COMMAND_DIRECTORIES
     }
     original = command.callback
     if not outputs or original is None or getattr(original, GUARDED, False):
@@ -214,7 +238,7 @@ def _guard_command(command: Any, path: str) -> None:
     def guarded(*args: Any, **kwargs: Any) -> Any:
         for name, flag in outputs.items():
             value = kwargs.get(name)
-            if flag in DIRECTORY_FLAGS:
+            if name in directories:
                 if (path, flag) not in READ_DIRECTORIES:
                     _refuse_sealed_directory(value, flag=flag, existing_only=False)
                 continue
@@ -222,7 +246,7 @@ def _guard_command(command: Any, path: str) -> None:
             if flag in OUTPUT_FLAGS:  # an output may name a directory
                 _refuse_sealed_directory(value, flag=flag, existing_only=True)
         said = warn_uncovered_output(
-            [kwargs.get(name) for name, flag in outputs.items() if flag not in DIRECTORY_FLAGS]
+            [kwargs.get(name) for name in outputs if name not in directories]
         )
         # A library writer under this command does not say it a second time.
         token = uncovered_reported.set(said or uncovered_reported.get())

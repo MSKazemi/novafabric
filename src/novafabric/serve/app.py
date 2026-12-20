@@ -62,7 +62,11 @@ from novafabric._capsule_fs import (
 )
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
-from novafabric.capsule._manifest_write import sealed_capsule_containing
+from novafabric.capsule._manifest_write import (
+    SEALED_DIRECTORY_REFUSAL,
+    SealedCapsuleError,
+    sealed_capsule_containing,
+)
 from novafabric.registry.runs_cache import (
     count_cached_runs,
 )
@@ -1410,6 +1414,15 @@ def create_app(
         else:
             detail = "a capsule file is not a regular file (a FIFO, socket or device); refused"
         return JSONResponse(status_code=422, content={"detail": detail})
+
+    # A directory the server writes to is inside a sealed capsule. The detail
+    # names no server path.
+    @app.exception_handler(SealedCapsuleError)
+    async def sealed_capsule_refused(
+        request: Request, exc: SealedCapsuleError
+    ) -> JSONResponse:
+        logger.warning("refused: %s", exc)
+        return JSONResponse(status_code=409, content={"detail": SEALED_DIRECTORY_REFUSAL})
 
     @app.exception_handler(YamlLimitError)
     async def yaml_document_refused(request: Request, exc: YamlLimitError) -> JSONResponse:
@@ -4692,6 +4705,10 @@ def create_app(
         out_default = _nf_paths.nova_home() / "evidence" / f"{run_id}.zip"
         output_path = _confine_write(body.output_path) if body.output_path else out_default
 
+        if not body.output_path:  # a path the request names keeps the output rule
+            from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+            check_export_directory(out_default.parent)
         cdir = _resolve_capsule(run_id, capsule_dir)
         await _hold_to_run_limits(cdir, request)
         try:
@@ -6557,6 +6574,14 @@ def create_app(
                     )
                     out = iso_exp.export(output_path=Path(tmp) / "iso42001.zip")
                     size = out.stat().st_size
+                note = (
+                    "ISO 42001 evidence package generated. "
+                    "Use `nova export-examiner iso42001` to write to disk."
+                )
+                omissions: dict[str, Any] = {}
+                if iso_exp.omitted:
+                    omissions["omitted_capsules"] = iso_exp.omitted
+                    note += f" {iso_exp.omission_summary()}."
                 return {
                     "ok": True,
                     "format": "iso42001",
@@ -6564,8 +6589,8 @@ def create_app(
                     "period": f"{period_start.date()}/{period_end.date()}",
                     "output_path": "iso42001.zip",
                     "size_bytes": size,
-                    "note": "ISO 42001 evidence package generated. "
-                            "Use `nova export-examiner iso42001` to write to disk.",
+                    "note": note,
+                    **omissions,
                 }
 
         except HTTPException:

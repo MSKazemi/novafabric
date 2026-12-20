@@ -38,7 +38,7 @@ class _ClientErrorLike(Exception):
 
 def _store_raising(exc: Exception) -> NovaObjectStore:
     client = MagicMock()
-    client.get_bucket_object_lock_configuration.side_effect = exc
+    client.get_object_lock_configuration.side_effect = exc
     store = NovaObjectStore(bucket="b")
     store._client = client
     return store

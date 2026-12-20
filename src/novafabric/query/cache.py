@@ -58,10 +58,14 @@ from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.eval.score_store import ScoreKey, score_store, stored_score_keys
 from novafabric.query.indexer import (
     INDEXED_FILENAMES,
+    UNUSABLE_CAPSULE_ERRORS,
     CallRow,
     IndexRows,
     ScoreRow,
+    UnusableCapsule,
+    note_unusable,
     scan_capsule,
+    warn_unusable,
 )
 
 logger = logging.getLogger(__name__)
@@ -354,6 +358,7 @@ def scan_capsule_dir_cached(
     capsule_count = 0
     refreshed: dict[str, tuple[str, list[CallRow], list[ScoreRow], list[list[str]]]] = {}
     live_keys: list[str] = []
+    unusable: list[UnusableCapsule] = []
 
     for key, child, signature in discovered:
         live_keys.append(key)
@@ -370,8 +375,13 @@ def scan_capsule_dir_cached(
                 score_rows.extend(capsule_scores)
                 continue
 
-        stamps = _store_stamps(child)
-        scanned = scan_capsule(child)
+        try:
+            stamps = _store_stamps(child)
+            scanned = scan_capsule(child)
+        except UNUSABLE_CAPSULE_ERRORS as exc:
+            unusable.append(note_unusable(child, exc))
+            live_keys.pop()  # not live: a row from before the damage is pruned
+            continue
         if scanned is None:
             continue  # not a capsule
         capsule_count += 1
@@ -389,7 +399,10 @@ def scan_capsule_dir_cached(
             path, refreshed, stale, rebuild=rebuild, live_keys=live_keys, base=resolved_base
         )
 
-    return IndexRows(calls=calls, scores=score_rows, capsule_count=capsule_count)
+    warn_unusable(unusable)
+    return IndexRows(
+        calls=calls, scores=score_rows, capsule_count=capsule_count, unusable=unusable
+    )
 
 
 def _write_back(

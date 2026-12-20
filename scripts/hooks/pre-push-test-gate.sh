@@ -35,6 +35,22 @@ if [ -n "$REFS" ]; then
     esac
   done <<<"$REFS"
 fi
+# The gate tests the files checked out here, so a green run says nothing about any
+# other commit. Refuse to push one, or to test files that are not committed.
+if [ -n "$REFS" ] && [ -e .git ]; then
+  while read -r _lref lsha rref _rsha; do
+    [ -n "$rref" ] || continue
+    case "$lsha" in *[!0]*) ;; *) continue ;; esac
+    if [ "$(git rev-parse -q --verify "$lsha^{tree}")" != "$(git rev-parse -q --verify 'HEAD^{tree}')" ]; then
+      echo "pre-push: $rref is not the checked-out commit. Check it out (or use its worktree) and push again." >&2
+      exit 1
+    fi
+    if ! git diff --quiet HEAD --; then
+      echo "pre-push: uncommitted changes would be tested instead of $rref. Commit or stash them first." >&2
+      exit 1
+    fi
+  done <<<"$REFS"
+fi
 export NOVA_GATE_REQUIRE="$REQUIRE"
 echo "pre-push: this push accepts gate tier: $REQUIRE" >&2
 

@@ -175,6 +175,8 @@ STRUCTURAL_EXTENSIONS: Final[frozenset[str]] = frozenset({
     "io.novafabric.provider_finish_reasons",
     "io.novafabric.tool_calls_dropped",
     "io.novafabric.stream_complete",
+    # A fixed label: replay needs it to answer ``messages.stream()`` itself.
+    "io.novafabric.sdk_helper",
 })
 
 
@@ -471,7 +473,11 @@ def _skeleton(record: Any, policy: RunContentPolicy) -> dict[str, Any]:
     extensions: dict[str, Any] = {}
     raw = source.get("extensions")
     if isinstance(raw, dict):
-        for name in ("io.novafabric.record_role", "io.novafabric.logical_call_id"):
+        for name in (
+            "io.novafabric.record_role",
+            "io.novafabric.logical_call_id",
+            "io.novafabric.sdk_helper",
+        ):
             label = _label(raw.get(name))
             if label is not None:
                 extensions[name] = label

@@ -146,7 +146,10 @@ class DashboardStore:
 def default_store() -> DashboardStore:
     """The store under ``$NOVAFABRIC_HOME/dashboards``, created on demand."""
     root = dashboards_dir()
-    root.mkdir(parents=True, exist_ok=True)
+    from novafabric.capsule._manifest_write import sealed_capsule_containing  # noqa: PLC0415
+
+    if sealed_capsule_containing(root) is None:  # a save says why it cannot
+        root.mkdir(parents=True, exist_ok=True)
     return DashboardStore(root=root)
 
 
@@ -204,6 +207,9 @@ def _write_if_changed(path: Path, content: str) -> tuple[Path, bool]:
     with contextlib.suppress(UnicodeDecodeError):
         if path.is_file() and path.read_text(encoding="utf-8") == content:
             return path, False
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     try:

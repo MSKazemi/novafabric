@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _sealed_capsule import nothing_added
 from eval.test_tool_report import _garak, _write_jsonl
 
 from novafabric.capture import finalize
@@ -162,4 +163,5 @@ def test_an_experiment_only_adds_its_scores(
     assert {name: now.get(name) for name in sealed_files} == sealed_files
     assert "extensions/dev.novafabric.dataset-provenance/items.json" in sealed_files
     assert sorted(set(now) - set(sealed_files)) == []  # the scores go to the score store
+    assert nothing_added(capsule)  # `nova verify --strict` finds nothing uncovered
     assert capsule_scores(capsule)

@@ -171,6 +171,11 @@ class SweepExecutor:
         subjects are unknown, so while any is present no crypto-shred destroys a
         key (``skipped``, ``inventory_incomplete``).
         """
+        if not dry_run and self._receipt_dir is not None:
+            from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+            # Refused before anything is erased, not at the first receipt.
+            check_export_directory(self._receipt_dir)
         self._shred_siblings = list(inventory) if inventory is not None else [
             d.item for d in plan
         ]

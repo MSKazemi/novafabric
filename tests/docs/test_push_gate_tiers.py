@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -292,3 +293,99 @@ def test_the_hook_derives_what_the_push_accepts(
     )
     assert proc.returncode == 0, proc.stderr
     assert (hook_tree / "require.txt").read_text().strip() == expected
+
+
+def test_every_uv_run_on_the_gate_path_installs_the_extras() -> None:
+    """A fresh worktree has no venv: a bare ``uv run`` builds one without the extras.
+
+    The suite imports them (alembic, SQLAlchemy, ...), so the gate would fail on a
+    tree that is fine. Covers the gate's fallbacks and the full tier it starts.
+    """
+    makefile = (REPO / "Makefile").read_text(encoding="utf-8")
+    recipe = re.search(r"^test-fast:\n((?:\t.*\n)+)", makefile, re.MULTILINE)
+    assert recipe, "no test-fast recipe"
+    code = "\n".join(
+        line
+        for line in GATE.read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    for name, text in (("scripts/test-gate.sh", code), ("make test-fast", recipe.group(1))):
+        runs = re.findall(r"\buv run\b(?: +(\S+))?", text)
+        assert runs, f"{name}: no `uv run` found, so this guard checks nothing"
+        assert all(flag == "--all-extras" for flag in runs), f"{name}: {runs}"
+
+
+# ── the stamp and the hook describe what is actually pushed ─────────────────────────
+
+
+@pytest.fixture
+def repo_tree(hook_tree: pathlib.Path) -> pathlib.Path:
+    """The hook tree as a git repository with one commit holding one script."""
+    shutil.copy2(GATE, hook_tree / "scripts" / "digest-gate.sh")
+    (hook_tree / "tool.sh").write_text("echo hi\n")
+    (hook_tree / ".gitignore").write_text("require.txt\n")
+    _git(hook_tree, "init", "-q", "--template=", "-b", "main")
+    _git(hook_tree, "add", "-A")
+    _git(hook_tree, "commit", "-q", "-m", "init")
+    return hook_tree
+
+
+def _push(tree: pathlib.Path, sha: str) -> subprocess.CompletedProcess[str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.pop("NOVA_SKIP_TEST_GATE", None)
+    return subprocess.run(
+        ["bash", "scripts/hooks/pre-push-test-gate.sh"],
+        cwd=tree,
+        input=f"refs/heads/task {sha} refs/heads/task {Z}\n",
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_hook_accepts_the_checked_out_commit(repo_tree: pathlib.Path) -> None:
+    proc = _push(repo_tree, _git(repo_tree, "rev-parse", "HEAD"))
+    assert proc.returncode == 0, proc.stderr
+    assert (repo_tree / "require.txt").exists()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_hook_refuses_a_commit_that_is_not_checked_out(repo_tree: pathlib.Path) -> None:
+    first = _git(repo_tree, "rev-parse", "HEAD")
+    (repo_tree / "tool.sh").write_text("echo changed\n")
+    _git(repo_tree, "commit", "-q", "-am", "second")
+    proc = _push(repo_tree, first)
+    assert proc.returncode != 0
+    assert "not the checked-out" in proc.stderr
+    assert not (repo_tree / "require.txt").exists(), "the gate must not run on the wrong tree"
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_the_hook_refuses_uncommitted_changes(repo_tree: pathlib.Path) -> None:
+    (repo_tree / "tool.sh").write_text("echo not committed\n")
+    proc = _push(repo_tree, _git(repo_tree, "rev-parse", "HEAD"))
+    assert proc.returncode != 0
+    assert "uncommitted" in proc.stderr
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_an_executable_bit_change_changes_the_digest(repo_tree: pathlib.Path) -> None:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def digest() -> str:
+        return subprocess.run(
+            ["bash", "scripts/digest-gate.sh", "--print-digest"],
+            cwd=repo_tree,
+            capture_output=True,
+            text=True,
+            check=True,
+            env=env,
+            timeout=60,
+        ).stdout.strip()
+
+    before = digest()
+    assert len(before) == 64
+    (repo_tree / "tool.sh").chmod(0o755)
+    assert digest() != before

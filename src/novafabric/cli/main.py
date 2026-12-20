@@ -10,6 +10,7 @@ from typer.core import TyperGroup
 from novafabric._bounded_yaml import YamlLimitError
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.buildinfo import detect_build
+from novafabric.capsule._manifest_write import SealedCapsuleError
 from novafabric.capsule.cli import capsule_phase3_app
 from novafabric.cli._community import VERSION_INVITE, hint_enabled
 from novafabric.cli._sealed_output import guard_output_options
@@ -236,6 +237,10 @@ class _NovaGroup(TyperGroup):
             except (CapsuleEntryError, YamlLimitError) as exc:
                 typer.echo(f"error: {exc}", err=True)
                 raise typer.Exit(code=EXIT_CAPSULE_FILE_UNUSABLE) from exc
+            except SealedCapsuleError as exc:
+                # A writer refused a directory or file inside a sealed capsule.
+                typer.echo(f"error: {exc}", err=True)
+                raise typer.Exit(code=2) from exc
             except CapsuleSealInvalidError as exc:
                 # An export that carries files or signs refuses a broken seal.
                 typer.echo(f"error: {exc}", err=True)

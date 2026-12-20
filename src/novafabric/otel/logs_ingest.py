@@ -535,6 +535,20 @@ def ingest_otlp_logs(
         )
         streams.setdefault(key, []).append(json.dumps(shaped, sort_keys=True))
     if streams:
+        from novafabric.capsule._manifest_write import (  # noqa: PLC0415
+            say_skipped,
+            sealed_capsule_containing,
+        )
+
+        sealed = sealed_capsule_containing(store_dir)
+        if sealed is not None:
+            say_skipped(
+                f"the log store {store_dir} is in the sealed capsule {sealed}. "
+                "Nothing was written."
+            )
+            result.rejected = sum(len(lines) for lines in streams.values())
+            streams = {}
+    if streams:
         _secure_dir(store_dir)
     for (kind, name), lines in sorted(streams.items()):
         sub = store_dir / kind

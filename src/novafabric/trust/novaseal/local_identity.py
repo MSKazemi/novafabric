@@ -221,8 +221,14 @@ def init_local_identity(
                     "`nova seal init --force` to archive it and issue a fresh identity."
                 )
             return _describe_existing(paths)
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(home)
         return _rotate(paths, when, new_ca=new_ca)
 
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(home)
     return _create(paths, when, force=force, new_ca=new_ca)
 
 

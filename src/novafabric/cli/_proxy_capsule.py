@@ -15,22 +15,38 @@ Resolution, in order:
    capture this proxy runs inside;
 3. ``NOVAFABRIC_CAPSULE_DIR`` alone — a store root: a fresh ULID capsule under it;
 4. neither — a fresh ULID capsule under ``$PWD/.novafabric/runs/``.
+
+A sealed capsule takes no more records, so naming one (rules 1 and 2) is refused.
 """
 from __future__ import annotations
 
 import os
 from pathlib import Path
 
+import typer
+
+from novafabric.capsule._manifest_write import is_sealed
 from novafabric.capture._ulid import new_ulid
+
+
+def _unsealed(capsule_dir: Path, source: str) -> Path:
+    """*capsule_dir*, named by *source*, when it can still be recorded into."""
+    if is_sealed(capsule_dir):
+        raise typer.BadParameter(
+            f"capsule {capsule_dir} is sealed; recording into it would break the seal. "
+            "Nothing was written. Name a capsule that is not sealed.",
+            param_hint=f"'{source}'",
+        )
+    return capsule_dir
 
 
 def resolve_proxy_capsule(explicit: Path | None) -> tuple[Path, bool]:
     """``(capsule_dir, freshly_allocated)`` for a proxy, by the rules above."""
     if explicit is not None:
-        return explicit, False
+        return _unsealed(explicit, "--capsule-dir"), False
     env_dir = os.environ.get("NOVAFABRIC_CAPSULE_DIR")
     if env_dir:
         if os.environ.get("NOVAFABRIC_SPAN_ID"):
-            return Path(env_dir), False
+            return _unsealed(Path(env_dir), "NOVAFABRIC_CAPSULE_DIR"), False
         return Path(env_dir) / new_ulid(), True
     return Path.cwd() / ".novafabric" / "runs" / new_ulid(), True

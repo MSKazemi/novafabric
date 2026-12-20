@@ -81,6 +81,9 @@ def _write_all(path: Path, records: list[dict[str, Any]]) -> None:
     ``O_TRUNC``, so a link planted at that name was written through (and then
     renamed into place), and a crash could leave an empty store.
     """
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(path.parent)
     write_private_file(path, "".join(json.dumps(r) + "\n" for r in records).encode("utf-8"))
 
 
@@ -138,6 +141,9 @@ def issue(label: str, token: str, scope: str = "admin") -> dict[str, Any]:
         "revoked": False,
     }
     path = tokens_path()
+    from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+    check_export_directory(path.parent)
     path.parent.mkdir(parents=True, exist_ok=True)
     # O_APPEND with an explicit mode: a write-then-chmod leaves a window where
     # the file is readable at the umask default (auth.py makes the same point).

@@ -52,6 +52,9 @@ class SnapshotStore3D:
                 from novafabric._paths import nova_home  # noqa: PLC0415
 
                 self.base_dir = nova_home() / "tv5_snapshots"
+        from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
+
+        check_export_directory(self.base_dir)
         self.fine_dir = self.base_dir / "fine"
         self.coarse_dir = self.base_dir / "coarse"
         self.fine_dir.mkdir(parents=True, exist_ok=True)

@@ -16,7 +16,8 @@
 
 A writer given a capsule puts the score of a sealed one in the score store, so the
 capsule's bytes stay as sealed. A writer given a file refuses when the seal covers
-that file, and when a seal cannot be read every write is refused.
+that file, and when a seal cannot be read every write is refused. A file writer
+that is allowed to write shows in verification as added after sealing.
 """
 
 from __future__ import annotations
@@ -24,7 +25,7 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 from _sealed_capsule import nothing_added, seal_home, sealed_capsule, tree, verifies
@@ -46,7 +47,7 @@ from novafabric.eval.annotation_store import (
 from novafabric.eval.experiment import ExperimentTarget, TargetKind
 from novafabric.eval.experiment_dataset import load_dataset
 from novafabric.eval.experiment_runner import run_experiment
-from novafabric.eval.score_config_catalog import register_config
+from novafabric.eval.score_config_catalog import append_score_validated, register_config
 from novafabric.eval.score_store import ScoreStoreError, capsule_scores
 from novafabric.eval.score_submission import CapsuleSealedError, submit
 from novafabric.eval.scores import (
@@ -95,19 +96,39 @@ def _log_not_covered(tmp_path: Path) -> Path:
     return sealed_capsule(tmp_path / "uncovered", dict(_TRACE))
 
 
+def _added_after_sealing(capsule: Path) -> list[str]:
+    """The files ``nova verify`` reports as not covered by the seal."""
+    done = runner.invoke(app, ["verify", str(capsule), "--json"])
+    unlisted: list[str] = json.loads(done.stdout)["not_covered_by_seal"]
+    return unlisted
+
+
 # ── the writer layer, called directly ────────────────────────────────────────
 
+#: writer -> call with (score log, config database).
+_WRITERS: dict[str, Callable[[Path, Path], object]] = {
+    "append_score": lambda log, _db: append_score(log, _score()),
+    "write_scores": lambda log, _db: write_scores(log, [_score()]),
+    "append_score_validated": lambda log, db: append_score_validated(log, _score(), db_path=db),
+}
 
-@pytest.mark.parametrize("write", ["append", "rewrite"])
-def test_writers_refuse_a_covered_score_log_and_write_nothing(tmp_path: Path, write: str) -> None:
+
+@pytest.mark.parametrize("writer", _WRITERS)
+def test_writers_refuse_a_covered_score_log_and_write_nothing(tmp_path: Path, writer: str) -> None:
     capsule = _log_covered(tmp_path)
     before = tree(capsule)
     with pytest.raises(SealedCapsuleError, match="sealed"):
-        if write == "append":
-            append_score(capsule / SCORES_FILENAME, _score())
-        else:
-            write_scores(capsule / SCORES_FILENAME, [_score()])
+        _WRITERS[writer](capsule / SCORES_FILENAME, tmp_path / "registry.db")
     assert tree(capsule) == before
+    assert verifies(capsule)
+
+
+@pytest.mark.parametrize("writer", _WRITERS)
+def test_an_allowed_write_shows_as_added_after_sealing(tmp_path: Path, writer: str) -> None:
+    capsule = _log_not_covered(tmp_path)
+    assert _added_after_sealing(capsule) == []
+    _WRITERS[writer](capsule / SCORES_FILENAME, tmp_path / "registry.db")
+    assert _added_after_sealing(capsule) == [SCORES_FILENAME]
     assert verifies(capsule)
 
 
@@ -345,6 +366,7 @@ def test_a_new_file_in_a_subdirectory_of_a_sealed_capsule_is_allowed(tmp_path: P
     capsule = _nested_covered(tmp_path)
     append_score(capsule / "payloads" / "later.jsonl", _score())
     append_score(capsule / "extra" / "later.jsonl", _score())
+    assert sorted(_added_after_sealing(capsule)) == ["extra/later.jsonl", "payloads/later.jsonl"]
     assert verifies(capsule)
 
 

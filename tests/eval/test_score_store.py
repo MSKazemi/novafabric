@@ -209,6 +209,19 @@ def test_inter_rater(tmp_path: Path) -> None:
     assert '"m"' in done.output, done.output
 
 
+def test_eval_suite_chain_walks_the_stored_scores(tmp_path: Path) -> None:
+    capsule = _stored(tmp_path, _score(), _score(False))
+    document = Path(__file__).parents[1] / "fixtures" / "eval-suite-chain" / "valid"
+
+    done = runner.invoke(
+        app,
+        ["eval", "suite-chain", "verify", str(document / "provenance.json"),
+         "--capsule", str(capsule), "--json"],
+    )
+
+    assert json.loads(done.stdout)["scores_walked"] == 2, done.output
+
+
 # ── Removing and backing up a capsule takes its stored scores ───────────────
 
 
