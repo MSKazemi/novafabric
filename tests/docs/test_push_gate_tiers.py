@@ -157,6 +157,27 @@ def test_python_outside_src_and_tests_still_runs_the_full_suite(selected) -> Non
     assert tier == "full"
 
 
+def test_a_bare_file_name_in_a_notes_tree_does_not_select_unrelated_tests(selected) -> None:
+    index = {f"tests/docs/test_{i}.py": [] for i in range(2)}
+    index.update({f"tests/x/test_{i}.py": [] for i in range(40)})
+    texts = dict.fromkeys(index, "")
+    for i in range(40):
+        texts[f"tests/x/test_{i}.py"] = 'status = "sha"; name = "capsule.yaml"'
+    notes = [".claude/plans/aws-results/run/status", ".claude/plans/aws-results/run/capsule.yaml"]
+    tier, tests, reason = selected(notes, index, texts)
+    assert tier == "docs", reason
+    assert not any(t.startswith("tests/x/") for t in tests)
+
+
+def test_a_test_that_names_a_notes_path_is_still_selected(selected) -> None:
+    index = {"tests/docs/test_a.py": [], "tests/x/test_names_plan.py": []}
+    index.update({f"tests/filler/test_{i}.py": [] for i in range(30)})
+    texts = dict.fromkeys(index, "")
+    texts["tests/x/test_names_plan.py"] = 'p = ".claude/plans/x/y.md"'
+    tier, tests, _ = selected([".claude/plans/x/y.md"], index, texts)
+    assert tier == "docs" and "tests/x/test_names_plan.py" in tests
+
+
 def test_python_takes_the_scoped_tier_and_keeps_the_docs_set(selected) -> None:
     tier, tests, _ = selected(["src/novafabric/core.py", "docs/tutorials/feature-tour.md"])
     assert tier == "scoped"

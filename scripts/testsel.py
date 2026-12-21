@@ -440,6 +440,18 @@ def _mentioning(path: str, texts: dict[str, str]) -> set[str]:
     }
 
 
+def _mentioning_path(path: str, texts: dict[str, str]) -> set[str]:
+    """Test files whose source names *path* or a directory of it, two components or deeper.
+
+    For the maintainers' notes trees only. A bare file name there (`status`, `sha`,
+    `capsule.yaml`, `STATUS.md`) is a word in hundreds of unrelated tests, so matching it
+    pushed a notes-only change over the cap and onto the full suite.
+    """
+    parts = path.split("/")
+    needles = {"/".join(parts[:i]) for i in range(2, len(parts) + 1)}
+    return {rel for rel, text in texts.items() if any(n in text for n in needles)}
+
+
 def select_gate(
     paths: list[str],
     index: dict[str, list[str]],
@@ -483,7 +495,10 @@ def select_gate(
         texts = _test_texts(index)
     selected = {t for t in index if t.startswith("tests/docs/")}
     for p in text_paths:
-        selected |= _mentioning(p, texts)
+        if p.startswith(_PRIVATE_TEXT):
+            selected |= _mentioning_path(p, texts)
+        else:
+            selected |= _mentioning(p, texts)
 
     tier = "docs"
     if python_paths:
