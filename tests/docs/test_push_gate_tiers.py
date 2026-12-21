@@ -143,6 +143,20 @@ def test_text_and_front_end_paths_take_the_docs_tier(selected, path: str) -> Non
     assert "tests/docs/test_a.py" in tests
 
 
+@pytest.mark.parametrize(
+    "path", ["design/notes/draft.py", ".claude/plans/x/replay-draft.py", "papers/01/plot.py"]
+)
+def test_python_in_a_private_notes_tree_is_text_not_scopable_code(selected, path: str) -> None:
+    tier, tests, reason = selected([path])
+    assert tier == "docs", f"{path}: {reason}"
+    assert "tests/docs/test_a.py" in tests
+
+
+def test_python_outside_src_and_tests_still_runs_the_full_suite(selected) -> None:
+    tier, _, _ = selected(["tools/build.py"])
+    assert tier == "full"
+
+
 def test_python_takes_the_scoped_tier_and_keeps_the_docs_set(selected) -> None:
     tier, tests, _ = selected(["src/novafabric/core.py", "docs/tutorials/feature-tour.md"])
     assert tier == "scoped"
