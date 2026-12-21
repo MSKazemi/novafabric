@@ -461,6 +461,11 @@ def select_gate(
     for p in changed:
         if p in GLOBAL_TRIGGERS or p.startswith(GATE_FULL_PREFIXES) or p in GATE_FULL_MODULES:
             return full(f"{p} changed — the gate runs the whole fast suite for it")
+        if p.startswith(_PRIVATE_TEXT):
+            # Private notes and helper scripts: no test imports them, and a test that
+            # names one is found below by name. A `.py` there is text, not scopable code.
+            text_paths.append(p)
+            continue
         if p.endswith(".py"):
             if p.startswith(("src/novafabric/", "tests/")):
                 python_paths.append(p)
