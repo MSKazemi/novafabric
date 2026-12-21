@@ -58,8 +58,19 @@ _COUNTED_STREAMS = _EVENT_STREAMS + tuple(sorted(CAPSULE_STREAMS - set(_EVENT_ST
 #: the capture plane's drop report (``EventRecorder.finalize_health``)
 _HEALTH_REPORT = "capture-health.json"
 
-#: record keys probed (in order) for an event timestamp
-_TS_KEYS = ("started", "timestamp", "timestamp_utc", "ts", "created_at", "finished")
+#: record keys probed for an event timestamp. Model and tool-call records use
+#: ``started_at`` / ``finished_at``; every key a record carries counts, so the
+#: window runs from the first start to the last finish.
+_TS_KEYS = (
+    "started",
+    "started_at",
+    "timestamp",
+    "timestamp_utc",
+    "ts",
+    "created_at",
+    "finished",
+    "finished_at",
+)
 
 
 class TimeWindow(BaseModel):
@@ -84,7 +95,10 @@ class CompletenessAssertion(BaseModel):
     )
     capture_level: str = Field(
         default="unknown",
-        description="Effective capture level at capture time, or 'unknown'",
+        description=(
+            "Effective capture level at capture time, or 'unknown' when the "
+            "manifest does not record it (not recorded, not 'none')"
+        ),
     )
     time_window: TimeWindow | None = None
     active_hooks: list[str] = Field(
@@ -115,7 +129,6 @@ def _probe_timestamps(capsule_text: str) -> list[str]:
             value = record.get(key)
             if isinstance(value, str) and value:
                 stamps.append(value)
-                break
     return stamps
 
 

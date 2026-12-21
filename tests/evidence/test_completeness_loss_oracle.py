@@ -19,7 +19,7 @@ import pytest
 from novafabric._capsule_fs import CapsuleRequiredFileError
 from novafabric.capture.event_recorder import EventRecorder
 from novafabric.capture.orchestrator import CaptureOrchestrator
-from novafabric.evidence.completeness import compute_completeness
+from novafabric.evidence.completeness import CompletenessAssertion, compute_completeness
 
 _ACTIONS = 5
 
@@ -124,3 +124,34 @@ def test_recorder_streams_are_counted_and_timed(tmp_path: Path) -> None:
     assert assertion.event_counts == {"guardrail_events.jsonl": 1}
     assert assertion.time_window is not None
     assert (assertion.time_window.first, assertion.time_window.last) == (stamp, stamp)
+
+
+def test_started_at_and_finished_at_records_give_a_time_window(tmp_path: Path) -> None:
+    # Model and tool-call records carry ``started_at`` / ``finished_at``; the
+    # window must cover them, first start to last finish.
+    (tmp_path / "capsule.yaml").write_text("run_id: r\n")
+    rows = [
+        {"started_at": "2026-01-01T10:00:05Z", "finished_at": "2026-01-01T10:00:09Z"},
+        {"started_at": "2026-01-01T10:00:01Z", "finished_at": "2026-01-01T10:00:03Z"},
+    ]
+    (tmp_path / "tool-calls.jsonl").write_text(
+        "".join(json.dumps(r) + "\n" for r in rows)
+    )
+
+    assertion = compute_completeness(tmp_path, "r")
+
+    assert assertion.time_window is not None
+    assert assertion.time_window.first == "2026-01-01T10:00:01Z"
+    assert assertion.time_window.last == "2026-01-01T10:00:09Z"
+
+
+def test_a_capsule_with_no_recorded_capture_level_says_unknown(tmp_path: Path) -> None:
+    # The manifest carries no capture level or hook list, so the assertion
+    # must say so explicitly instead of implying an empty scope.
+    (tmp_path / "capsule.yaml").write_text("run_id: r\n")
+
+    assertion = compute_completeness(tmp_path, "r")
+
+    assert assertion.capture_level == "unknown"
+    assert assertion.active_hooks == []
+    assert "not recorded" in CompletenessAssertion.model_fields["capture_level"].description
