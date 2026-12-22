@@ -212,7 +212,8 @@ run more than one organization unless you pass
   evidence and replay routes, not followed. `POST /v0/evidence` writes the bundle only to
   `<evidence dir>/<run_id>.zip` (`NOVAFABRIC_EVIDENCE_DIR`, default
   `$NOVAFABRIC_HOME/evidence`), written to a new file and renamed into place, and
-  returns that path as `bundle_path`. When that directory is inside a sealed
+  returns the file name as `bundle_path` (the full path only to an `admin`, so a `writer` or
+  `auditor` is never told where the server keeps its bundles). When that directory is inside a sealed
   capsule the request answers **409** `sealed_capsule` and writes nothing
   (**works today**). A request that names an `output_path` is
   refused with **400**: before v0.107.0 a `writer` used it to overwrite any file
