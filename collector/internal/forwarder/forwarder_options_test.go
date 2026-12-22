@@ -53,14 +53,31 @@ func TestForwarder_DrainBatch_RefusesNonPositiveMaxEvents(t *testing.T) {
 	assert.Zero(t, d.calls)
 }
 
+// cancelAfter cancels the run once it has published n events, so a test waits for
+// the work itself, not for a fixed time that a loaded machine can overrun.
+type cancelAfter struct {
+	fakePublisher
+	n      int
+	cancel context.CancelFunc
+}
+
+func (c *cancelAfter) Publish(subject string, eventJSON []byte) error {
+	err := c.fakePublisher.Publish(subject, eventJSON)
+	if len(c.published) >= c.n {
+		c.cancel()
+	}
+	return err
+}
+
 // The smallest valid values still drain and stop cleanly on cancel.
 func TestForwarder_Run_AcceptsSmallestValidOptions(t *testing.T) {
 	ss := newStore(t)
 	writeEnvelopes(t, ss, "01HRESIDENT0000000000000EE", 2)
-	pubr := &fakePublisher{}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // safety net only
 	defer cancel()
+	pubr := &cancelAfter{n: 2, cancel: cancel}
 	require.NoError(t, New(ss, pubr, "nova.evidence").Run(ctx, time.Nanosecond, 1))
 	assert.Len(t, pubr.published, 2) // one event per pass, both forwarded
+	assert.NotErrorIs(t, ctx.Err(), context.DeadlineExceeded, "stopped by the safety timeout, not by the work")
 }
