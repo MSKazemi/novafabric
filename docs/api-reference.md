@@ -323,6 +323,11 @@ is checked against the allowed roots keeps its **400**.
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
+`POST /api/runs/{run_id}/redact` rewrites the capsule in place, so its body takes `confirmed` and nothing
+else: a field it does not know (`dry_run`, say) is refused with **422** and nothing is redacted. The scan
+runs off the event loop, one at a time per run: a second request for a run whose redaction is still
+running answers **409** and scans nothing.
+
 ### Request body size (works today)
 
 `nova serve` answers **413** `request body exceeds N bytes` for a request body over
