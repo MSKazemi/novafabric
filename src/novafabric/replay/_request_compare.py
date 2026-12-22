@@ -216,12 +216,22 @@ def _sent_messages(queue: str, request: Mapping[str, Any]) -> list[Any] | None:
             return None
         return _responses_messages(dict(request))
     if queue == OLLAMA_GENERATE_SURFACE and "messages" not in request:
-        # Exactly as capture records it, which repeats ``system`` (its own
-        # translation adds it, then ``_with_system`` does).
         body = ollama_request_body(dict(request), queue)
         return _with_system(body, body["messages"])
     messages = request.get("messages")
     return list(messages) if isinstance(messages, (list, tuple)) else None
+
+
+def _without_repeated_system(messages: list[Any]) -> list[Any]:
+    """Drop one copy of a system message that a capture before #721 recorded twice.
+
+    Those captures hold ``[system, system, user]`` for ``/api/generate``; the sent
+    request had one system prompt. Only an identical leading pair is collapsed.
+    """
+    if (len(messages) >= 2 and isinstance(messages[0], dict) and messages[0] == messages[1]
+            and messages[0].get("role") == "system"):
+        return messages[1:]
+    return messages
 
 
 def _sides(
@@ -229,6 +239,8 @@ def _sides(
 ) -> tuple[list[Any], list[Any]] | None:
     """``(recorded, sent)`` messages as compared, or ``None`` when they cannot be."""
     recorded = record.get("gen_ai.request.messages")
+    if queue == OLLAMA_GENERATE_SURFACE and isinstance(recorded, list):
+        recorded = _without_repeated_system(recorded)
     live = _sent_messages(queue, request)
     if not isinstance(recorded, list) or not recorded or live is None or _has_media(recorded):
         return None

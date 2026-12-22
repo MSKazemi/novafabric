@@ -132,6 +132,10 @@ def request_body(body: dict[str, Any], surface: str) -> dict[str, Any]:
         if isinstance(body.get("prompt"), str):
             messages.append({"role": "user", "content": body["prompt"]})
         out["messages"] = messages
+        # The system prompt is in ``messages`` now. Left at the top level it would be
+        # read a second time (the OpenAI-shaped extractor takes a top-level ``system``
+        # as a leading system message), so it would be recorded twice (#721).
+        out.pop("system", None)
     return out
 
 
