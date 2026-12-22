@@ -4,11 +4,10 @@ Offline and deterministic: no request is sent. Each URL is classified with the v
 ``url_registry.yaml``. A look-alike URL (the provider's host name only in a path, query,
 userinfo or as a longer host) must not be recorded as a call to that provider.
 
-Known gap (strict xfail): the entries for OpenAI, Anthropic, Cohere, Together, Mistral,
-Replicate and Bedrock use ``match_kind: substring`` (the default), which matches the host
-name anywhere in the URL. The Gemini and Vertex entries are anchored regexes and pass the
-same look-alike cases, so the bar is reachable without a new engine. Fixing the substring
-entries changes which URLs are recorded, so it needs review before it lands.
+The OpenAI, Anthropic, Cohere, Together, Mistral and Replicate entries are anchored regexes
+(scheme, host, optional trailing dot, optional ``:443``, then ``/``, ``?`` or the end), so a
+look-alike never classifies. Bedrock's ``bedrock-runtime.`` entry is still a substring match;
+its look-alike cases are not asserted here.
 """
 
 from __future__ import annotations
@@ -44,8 +43,8 @@ LOOKALIKE_URLS = [
     "https://evil.example/#https://api.{host}/v1",  # host in the fragment
 ]
 
-#: Hosts of the providers whose vendored entry is a substring match.
-SUBSTRING_HOSTS = [
+#: Hosts whose vendored entry is an anchored regex (formerly a substring match).
+ANCHORED_HOSTS = [
     "api.openai.com",
     "api.anthropic.com",
     "api.cohere.ai",
@@ -63,14 +62,39 @@ def test_an_exact_provider_host_classifies_to_its_provider(url: str, system: str
 
 
 @pytest.mark.parametrize("template", LOOKALIKE_URLS)
-@pytest.mark.parametrize("host", SUBSTRING_HOSTS)
-@pytest.mark.xfail(
-    strict=True,
-    reason="substring-matched registry entries classify a look-alike URL (gap, see module docstring)",
-)
-def test_a_substring_provider_does_not_classify_a_lookalike(template: str, host: str) -> None:
+@pytest.mark.parametrize("host", ANCHORED_HOSTS)
+def test_an_anchored_openai_style_provider_does_not_classify_a_lookalike(
+    template: str, host: str
+) -> None:
     url = template.format(host=host.removeprefix("api."))
     assert _REGISTRY.lookup(url) is None, f"{url} classified as {_REGISTRY.lookup(url)}"
+
+
+#: Spellings the old substring match accepted for the official host: all still classify.
+SAME_HOST_SPELLINGS = [
+    "https://API.OpenAI.com/v1/chat/completions",  # case
+    "https://api.openai.com./v1/chat/completions",  # trailing dot
+    "https://api.openai.com:443/v1/chat/completions",  # explicit default port
+    "http://api.openai.com/v1/chat/completions",  # plain http, as before
+    "https://api.openai.com?x=1",  # query with no path
+    "https://alice:secret@api.openai.com/v1/chat/completions",  # userinfo before the real host
+    "https://api.openai.com",  # no path at all
+]
+
+
+@pytest.mark.parametrize("url", SAME_HOST_SPELLINGS)
+def test_the_same_host_in_another_spelling_still_classifies(url: str) -> None:
+    entry = _REGISTRY.lookup(url)
+    assert entry is not None and entry.gen_ai_system == "openai", url
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.openai.com:8443/v1/chat/completions",  # another port: not the default host
+    "https://api.openai.com.evil.example/v1/chat/completions",
+    "https://api.openai.com@evil.example/v1/chat/completions",  # host after userinfo is evil
+])
+def test_another_port_or_a_longer_host_is_not_the_provider(url: str) -> None:
+    assert _REGISTRY.lookup(url) is None, url
 
 
 @pytest.mark.parametrize("template", LOOKALIKE_URLS)
