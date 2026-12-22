@@ -146,8 +146,13 @@ export function useRunSearch({
   /** True from a refusal until the next successful load: pushed runs are dropped. */
   const refusedRef = useRef(false);
 
-  /** Drop the list and say why (HTTP 403); a later successful load restores it. */
+  /**
+   * Drop the list and say why (HTTP 403); a later successful load restores it. A load
+   * started before the refusal is stale from here on: its answer is dropped, so the
+   * outcome does not depend on which of the two answers arrives first.
+   */
   const refuse = useCallback((reason: string) => {
+    generation.current += 1;
     refusedRef.current = true;
     setRuns(null);
     setNextCursor(null);

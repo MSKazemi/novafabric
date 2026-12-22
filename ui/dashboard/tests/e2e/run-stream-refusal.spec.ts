@@ -51,6 +51,38 @@ test('a 403 for the stream clears the Runs list and shows the refusal', async ({
   expect(await page.evaluate(() => localStorage.getItem('novafabric.serve-token'))).toBe(`@cookie:${TOKEN}`);
 });
 
+test('a list answer that arrives after the stream refusal does not undo it', async ({ page }) => {
+  await seedSession(page);
+  await mockApi(page, {
+    '/api/runs/search': { body: runSearchPage({ items: [makeRun(1), makeRun(2)], nextCursor: null, totalApprox: 2 }) },
+    '/api/stream-ticket': { status: 403, body: { detail: REASON } },
+  });
+  // The browser leaves the order of the two answers to chance. Hold the list answer
+  // until the refusal is on screen, so the late order is the one this test runs.
+  let release!: () => void;
+  const refusalShown = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname === '/api/runs/search', async (route) => {
+    await refusalShown;
+    await route.fallback();
+  });
+  await page.goto('/dashboard?tab=runs');
+
+  const alert = page.getByRole('alert').filter({ hasText: 'Access refused' });
+  await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible();
+
+  const answered = page.waitForResponse((r) => new URL(r.url()).pathname === '/api/runs/search');
+  release();
+  await answered;
+  // Let the page act on the answer: two frames after it arrived.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+
+  // The refusal stands: the list is not restored beside it, and Retry is still offered.
+  await expect(page.getByText('python job_1.py')).toHaveCount(0);
+  await expect(alert).toHaveCount(1);
+  await expect(alert).toContainText(REASON);
+  await expect(alert.getByRole('button', { name: 'Retry' })).toBeVisible();
+});
+
 test('a 503 on the stream handshake keeps the Runs list', async ({ page }) => {
   await seedSession(page);
   await mockApi(page, {
