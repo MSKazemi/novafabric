@@ -1142,6 +1142,8 @@ components:
       title: RecordedReplay
       type: object
     RedactRequest:
+      additionalProperties: false
+      description: Confirm a redaction. A field the route does not know is refused with 422.
       properties:
         confirmed:
           default: false
