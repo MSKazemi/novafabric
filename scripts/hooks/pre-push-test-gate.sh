@@ -52,6 +52,7 @@ if [ -n "$REFS" ] && [ -e .git ]; then
   done <<<"$REFS"
 fi
 export NOVA_GATE_REQUIRE="$REQUIRE"
+export NOVA_GATE_FROM_PUSH=1  # the gate refuses an unasked long run on this machine
 echo "pre-push: this push accepts gate tier: $REQUIRE" >&2
 
 START=$SECONDS
@@ -64,7 +65,7 @@ if ./scripts/test-gate.sh; then
 pre-push: gate GREEN after a long run. If this push now fails with
 "connection closed by remote host", the remote hung up while the gate ran —
 just push again: the result is stamped and the re-run is skipped.
-(Next time: `make test-gate` first, then push.)
+(Next time: run the AWS check first, then push.)
 MSG
   fi
   exit 0

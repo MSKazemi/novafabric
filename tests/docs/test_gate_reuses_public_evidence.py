@@ -194,3 +194,21 @@ def test_the_public_side_never_takes_the_private_shortcut(dual) -> None:
     ledger.write_text(f"{_digest(dual['root'])} full abc 2026-12-22T00:00:00Z\n")
     result = _gate_push(dual["root"], "full")
     assert "the full suite is satisfied" not in result.stderr
+
+
+def test_a_push_without_evidence_refuses_an_unasked_laptop_full_run(dual) -> None:
+    env = _env() | {"NOVA_GATE_REQUIRE": "full", "NOVA_GATE_FROM_PUSH": "1"}
+    gate = str(dual["wt"] / "scripts" / "test-gate.sh")
+    refused = subprocess.run(["bash", gate], cwd=dual["wt"], capture_output=True, text=True,
+                             check=False, env=env)
+    assert refused.returncode == 1
+    assert "Run the AWS check" in refused.stderr
+    assert "running make test-fast" not in refused.stderr
+    asked = subprocess.run(["bash", gate], cwd=dual["wt"], capture_output=True, text=True,
+                           check=False, env=env | {"NOVA_GATE_LAPTOP_FULL": "1"})
+    assert "running make test-fast" in asked.stderr
+
+
+def test_the_push_hook_marks_its_gate_run() -> None:
+    hook = (REPO_ROOT / "scripts" / "hooks" / "pre-push-test-gate.sh").read_text()
+    assert "export NOVA_GATE_FROM_PUSH=1" in hook

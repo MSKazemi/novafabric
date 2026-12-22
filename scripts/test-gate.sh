@@ -145,9 +145,9 @@ _ledger_has_full() {
   local l; l=$(_ledger_path) || return 1
   [ -f "$l" ] && awk -v d="$1" '$1 == d && $2 == "full" { f = 1 } END { exit !f }' "$l"
 }
-_ledger_add_full() {
+_ledger_add_full() {  # one short line with O_APPEND: concurrent writers cannot interleave it
   local l; l=$(_ledger_path) || return 0
-  printf '%s full %s %s\n' "$1" \
+  printf '%s full %s %s gate\n' "$1" \
     "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git rev-parse HEAD 2>/dev/null || echo -)" \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$l" 2>/dev/null || true
 }
@@ -234,6 +234,15 @@ fi
 if [ "$STAMP_DIGEST" = "$DIGEST" ] && [ "$(_rank "$STAMP_TIER")" -ge "$(_rank "$TIER")" ]; then
   echo "test-gate: already GREEN for this exact tree (stamp: $STAMP_TIER, needed: $TIER) — nothing to run" >&2
   exit 0
+fi
+
+# A push that needs the whole fast suite and has no evidence for this tree: the laptop is for coding,
+# so do not start a long run unasked. Say what is missing and how to get it.
+if [ "$TIER" = "full" ] && [ "${NOVA_GATE_FROM_PUSH:-}" = 1 ] && [ "${NOVA_GATE_LAPTOP_FULL:-}" != 1 ]; then
+  echo "test-gate: this push needs the full suite and no recorded full pass matches its files." >&2
+  echo "  Run the AWS check on the exact commit (ship-check.sh <branch> <full-sha>; it records the pass)," >&2
+  echo "  then push again. To run the suite on this machine instead, set NOVA_GATE_LAPTOP_FULL=1 for the push." >&2
+  exit 1
 fi
 
 _stamp() {
