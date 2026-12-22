@@ -112,8 +112,8 @@ _digest() { _digest_of _tree_files; }
 # A private push therefore also digests its PUBLIC files alone: those the public git's own
 # ignore rules (.gitignore + .git/info/exclude) do not exclude, plus any the public index
 # tracks. If a full pass is recorded for that digest, the product suite is satisfied, and
-# only the changed private-only paths are selected. Any mismatch falls back to the normal
-# gate: the shortcut can only save a run, never skip one that differs.
+# only the changed private-only paths are selected (for a tag, nothing). Any mismatch falls back
+# to the normal gate: the shortcut can only save a run, never skip one that differs.
 _common_dir() {
   env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
     git rev-parse --path-format=absolute --git-common-dir 2>/dev/null
@@ -197,7 +197,14 @@ PUB_DIGEST=""
 COVERED=()
 if PUB_GITDIR=$(_public_gitdir); then
   PUB_DIGEST=$(_digest_of _public_files "$PUB_GITDIR")
-  if [ "$REQUIRE" != "full" ] && _ledger_has_full "$PUB_DIGEST"; then
+  if _ledger_has_full "$PUB_DIGEST"; then
+    if [ "$REQUIRE" = "full" ]; then
+      # A tag (or any push that needs the full suite) from the private history: the full suite
+      # tests the published files only, and those passed it in full. Private-only files have no
+      # suite of their own, so a rerun would repeat the product suite on identical files.
+      echo "test-gate: the public files match a tree with a recorded full pass — the full suite is satisfied" >&2
+      exit 0
+    fi
     COVERED=(--covered-public-gitdir "$PUB_GITDIR")
     echo "test-gate: the public files match a tree with a recorded full pass — selecting only private-only changes" >&2
   fi
