@@ -167,3 +167,84 @@ def test_rejected_credentials_are_unavailable_not_absent(
 
     with pytest.raises(CapsuleStoreUnavailableError):
         store.exists(run_id)
+
+
+def _server_over(store: S3CapsuleStore, tmp_path: Path) -> Any:
+    """A server whose capsule store is *store*: export and verify read through it."""
+    pytest.importorskip("fastapi")
+    from fastapi.testclient import TestClient
+
+    from novafabric.server.app import create_app
+    from novafabric.server.config import ServerConfig
+
+    app = create_app(ServerConfig(db_path=str(tmp_path / "server.db"), insecure_no_auth=True))
+    app.state.capsule_store = store
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_an_export_through_the_server_returns_the_stored_capsule(
+    store: S3CapsuleStore, tmp_path: Path
+) -> None:
+    import zipfile
+
+    staged, run_id = _staged(tmp_path, "a", "one")
+    before = {k: v for k, v in tree(staged).items() if v is not None}
+    store.publish(staged, run_id)
+
+    answer = _server_over(store, tmp_path).post("/v0/evidence", json={"run_id": run_id})
+
+    assert answer.status_code == 202, answer.text
+    with zipfile.ZipFile(answer.json()["bundle_path"]) as zf:
+        exported = {
+            n.removeprefix("run-capsule/"): zf.read(n) for n in zf.namelist() if "run-capsule/" in n
+        }
+    assert exported == before
+    assert list(store.staging_dir.glob("materialized-*")) == []
+
+
+def test_an_export_of_a_changed_object_is_a_500_and_writes_no_bundle(
+    store: S3CapsuleStore, tmp_path: Path
+) -> None:
+    import hashlib
+
+    from novafabric.server.routes import evidence
+
+    evidence._BUNDLES.clear()
+    staged, run_id = _staged(tmp_path, "a", "one")
+    note = (staged / "logs" / "note.txt").read_bytes()  # publish removes the staged copy
+    store.publish(staged, run_id)
+    store._objects.put_object(
+        store._blob_key(run_id, hashlib.sha256(note).hexdigest()), b"changed in the bucket"
+    )
+    client = _server_over(store, tmp_path)
+
+    for answer in (
+        client.post("/v0/evidence", json={"run_id": run_id}),
+        client.post(f"/v0/seal/{run_id}/verify"),
+    ):
+        assert answer.status_code == 500, answer.text
+        assert answer.json()["error"]["code"] == "capsule_integrity_failed"
+    assert evidence._BUNDLES == {}
+    assert list(store.staging_dir.glob("materialized-*")) == []
+
+
+def test_a_bucket_without_object_lock_stops_a_store_that_requires_it(
+    store: S3CapsuleStore, tmp_path: Path
+) -> None:
+    """This bucket was made without Object Lock: the check must refuse, and write nothing."""
+    from novafabric.server.capsule_store import CapsuleStoreUnsupportedError
+
+    before = sorted(store._objects.list_keys(""))
+    strict = S3CapsuleStore(
+        store._objects,
+        prefix="t/strict",
+        staging_dir=tmp_path / "strict",
+        require_object_lock=True,
+    )
+
+    with pytest.raises((CapsuleStoreUnsupportedError, CapsuleStoreUnavailableError)) as raised:
+        strict.check()
+
+    print("object lock check on SeaweedFS:", type(raised.value).__name__, raised.value)
+    assert sorted(store._objects.list_keys("")) == before
+

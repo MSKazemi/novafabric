@@ -510,7 +510,7 @@ def _content_problem(
                 return "the capsule copy has no energy-receipts.jsonl"
             if hashlib.sha256(read(receipts)).hexdigest() not in digests:
                 return f"{receipts} does not hash to the signed subject"
-    except (KeyError, ValueError, OSError) as exc:
+    except (KeyError, ValueError, OSError, RecursionError) as exc:
         return f"cannot read the signed content ({type(exc).__name__}: {exc})"
     return ""
 
@@ -791,6 +791,19 @@ def _member_reader(zf: zipfile.ZipFile) -> Callable[[str], bytes]:
     return read
 
 
+def _check_member_offsets(zf: zipfile.ZipFile) -> None:
+    """Refuse an index that places a member outside the file.
+
+    Seeking there raises ``OSError`` or ``ValueError``, depending on the offset and on
+    what holds the archive, so it is checked before anything seeks.
+    """
+    for info in zf.infolist():
+        if not 0 <= info.header_offset < zf.start_dir:
+            raise BundleArchiveError(
+                f"the ZIP index places member {info.filename!r} outside the archive"
+            )
+
+
 def _check_declared_size(
     zf: zipfile.ZipFile, max_uncompressed_bytes: int | None, max_members: int | None
 ) -> None:
@@ -810,6 +823,26 @@ def _check_declared_size(
 #: inflate to hundreds of MB of whitespace; nothing reads the manifest whole.
 MAX_MANIFEST_BYTES = 64 * 1024 * 1024
 
+#: Upper bound on the nesting of ``manifest.json``, the browser verifier's too. Built
+#: manifests stay under ten. It has to be checked, not only caught: a value the parser
+#: accepts can still be too deep for ``json.dumps`` and ``repr`` later in the recipe.
+MAX_MANIFEST_DEPTH = 200
+
+
+def _nested_deeper_than(value: object, limit: int) -> bool:
+    """Whether *value* holds anything more than *limit* containers down, without recursing."""
+    level = [value]
+    for _ in range(limit + 1):
+        level = [
+            child
+            for node in level
+            if isinstance(node, (dict, list))
+            for child in (node.values() if isinstance(node, dict) else node)
+        ]
+        if not level:
+            return False
+    return True
+
 
 def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     """``manifest.json`` of an open bundle, parsed, never read past :data:`MAX_MANIFEST_BYTES`.
@@ -817,9 +850,11 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
     The one way the verifier and ``nova serve``'s list/detail routes read it.
 
     Raises:
-        BundleArchiveError: no ``manifest.json``, or it is not a JSON object.
+        BundleArchiveError: no ``manifest.json``, or it is not a JSON object, or the
+            ZIP index places a member outside the file.
         BundleTooLargeError: it declares, or inflates to, more than the bound.
     """
+    _check_member_offsets(zf)
     limit = MAX_MANIFEST_BYTES
     try:
         info = zf.getinfo("manifest.json")
@@ -838,10 +873,15 @@ def read_bundle_manifest(zf: zipfile.ZipFile) -> dict[str, Any]:
         raise BundleArchiveError(f"manifest.json is damaged: {type(exc).__name__}") from exc
     if len(raw) > limit:
         raise BundleTooLargeError(f"manifest.json is larger than {limit} bytes")
+    too_deep = "manifest.json is nested too deeply"
     try:
         manifest = json.loads(raw)
     except ValueError as exc:
         raise BundleArchiveError(f"manifest.json is not valid JSON: {exc}") from exc
+    except RecursionError as exc:
+        raise BundleArchiveError(too_deep) from exc
+    if _nested_deeper_than(manifest, MAX_MANIFEST_DEPTH):
+        raise BundleArchiveError(too_deep)
     if not isinstance(manifest, dict):
         raise BundleArchiveError("manifest.json is not a JSON object")
     return manifest
@@ -878,16 +918,17 @@ def verify_bundle_archive(
     bytes a recipient sees.
 
     Raises:
-        BundleArchiveError: no ``manifest.json``, or it is not a JSON object.
+        BundleArchiveError: no ``manifest.json``, or it is not a JSON object, or the
+            ZIP index places a member outside the file.
         BundleTooLargeError: the archive exceeds *max_uncompressed_bytes* (sum of
             declared member sizes) or *max_members*, or ``manifest.json`` exceeds
             :data:`MAX_MANIFEST_BYTES`.
     """
     _check_declared_size(zf, max_uncompressed_bytes, max_members)
+    manifest = read_bundle_manifest(zf)  # first: it refuses offsets nothing may seek to
     container_problems = layout_problems(zf)
     listed = zf.namelist()
     names = set(listed)
-    manifest = read_bundle_manifest(zf)
 
     raw_artifacts = _as_list(manifest.get("artifacts"))
     artifacts = [a for a in raw_artifacts if isinstance(a, dict)]

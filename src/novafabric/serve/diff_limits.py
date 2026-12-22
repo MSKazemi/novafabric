@@ -194,6 +194,20 @@ def whole_run_detail(
     )
 
 
+def whole_file_detail(measure: str, limit: int, name: str) -> str:
+    """What is said of one capsule file that is over a read limit."""
+    option, env = {
+        "bytes": ("--max-diff-bytes", ENV_MAX_DIFF_BYTES),
+        "values": ("--max-diff-values", ENV_MAX_DIFF_VALUES),
+        "depth": ("--max-diff-depth", ENV_MAX_DIFF_DEPTH),
+        "records": ("--max-diff-calls", ENV_MAX_DIFF_CALLS),
+    }[measure]
+    return (
+        f"{name} is over the API {measure} limit of {limit:,} "
+        f"(nova serve {option}, or {env}). The `nova` command line has no such limit."
+    )
+
+
 def too_large_detail(
     measure: str,
     limit: int,

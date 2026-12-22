@@ -60,7 +60,9 @@ from typing import Any, Final, Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
+from novafabric._bounded_yaml import YamlLimitError
 from novafabric.serve.capsule_loader import load_capsule_manifest
+from novafabric.serve.safe_errors import client_error_text
 
 #: Replay modes the dashboard can start, by the name the workspace uses. ``True``
 #: only for modes with a ``POST /api/runs/{run_id}/replay/<route>`` endpoint, none
@@ -401,7 +403,7 @@ def _calls(replay_dir: Path) -> tuple[list[CallProvenance], CallsState, int, str
         )
         return [], "over_limit", 0, message
     except Exception as exc:  # noqa: BLE001 -- unusable member: reported, never a 500
-        return [], "invalid", 0, _error_text(exc)
+        return [], "invalid", 0, _error_text(exc, "the replay's call streams")
     not_listed = max(0, len(rows) - MAX_CALL_ROWS) + unreadable
     return rows[:MAX_CALL_ROWS], "present", not_listed, None
 
@@ -496,7 +498,7 @@ def recorded_replays(run_id: str, roots: list[Path]) -> RecordedReplays:
             dirs_not_scanned=not_scanned,
         )
     except Exception as exc:  # noqa: BLE001 -- reported to the user, never a 500
-        return RecordedReplays(error=_error_text(exc))
+        return RecordedReplays(error=_error_text(exc, "the recorded replays"))
 
 
 class ReplayabilityResponse(BaseModel):
@@ -528,10 +530,14 @@ class ReplayabilityResponse(BaseModel):
     seal_reason: str | None = None
 
 
-def _error_text(exc: BaseException) -> str:
-    from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
-
-    return redact_secrets_in_text(f"{type(exc).__name__}: {exc}")[:_MAX_ERROR_CHARS]
+def _error_text(exc: BaseException, what: str) -> str:
+    # The text of an OSError or a parser names server files: it goes to the log only.
+    # A bounded-YAML refusal names no file and tells the user why nothing is listed.
+    return client_error_text(
+        exc,
+        where=f"reading {what}",
+        message=str(exc) if isinstance(exc, YamlLimitError) else None,
+    )
 
 
 def _read_member(cdir: Path, name: str) -> str | None:
@@ -606,7 +612,7 @@ def _current(cdir: Path) -> tuple[dict[str, Any] | None, str | None, OverLimit |
             info,
         )
     except Exception as exc:  # noqa: BLE001 -- reported to the user, never a 500
-        return None, _error_text(exc), None
+        return None, _error_text(exc, "the capsule for classification"), None
     return summary.as_dict(), None, None
 
 
@@ -627,7 +633,7 @@ def _recorded(cdir: Path) -> tuple[dict[str, Any] | None, RecordedState, str | N
     except _OverLimitError as over:
         return None, "invalid", f"{over.info.member} is over {over.info.max_bytes} bytes"
     except Exception as exc:  # noqa: BLE001 -- malformed or unusable member
-        return None, "invalid", _error_text(exc)
+        return None, "invalid", _error_text(exc, "the recorded replayability")
 
 
 def mode_access(held_scope: Any) -> dict[str, ModeAccess]:

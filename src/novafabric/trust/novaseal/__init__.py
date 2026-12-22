@@ -31,6 +31,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -394,6 +395,7 @@ class NovaSeal:
             "capsule_id": capsule_id,
             "keyid": _keyid_from_cert(self._cert_path),
             "has_tsr": bool(tsr_bytes),
+            **_run_identity(capsule_manifest),
         }
         try:
             log_entry = self._merkle.append(entry)
@@ -1240,6 +1242,35 @@ def _sealer_log_keyid(
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
+#: Most evidence digests one log entry records. ``log-entry.json`` is read up to
+#: ``_SEAL_LOG_ENTRY_MAX_BYTES``, so an unbounded list would fail a large capsule.
+_MAX_LOGGED_DIGESTS = 10_000
+_SHA256_DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def _run_identity(manifest: dict[str, object]) -> dict[str, object]:
+    """Optional log-entry members naming the sealed run: ``run_id``, ``evidence_sha256``.
+
+    The digests are those of ``evidence_digests``, sorted and without repeats. More
+    than ``_MAX_LOGGED_DIGESTS`` of them are left out whole: a partial list would
+    read as a complete one.
+    """
+    members: dict[str, object] = {}
+    run_id = manifest.get("run_id")
+    if isinstance(run_id, str) and run_id:
+        members["run_id"] = run_id
+    evidence = manifest.get("evidence_digests")
+    if isinstance(evidence, dict):
+        found: set[str] = set()
+        for item in evidence.values():
+            digest = item.get("sha256") if isinstance(item, dict) else None
+            if isinstance(digest, str) and _SHA256_DIGEST_RE.fullmatch(digest):
+                found.add(digest)
+        if 0 < len(found) <= _MAX_LOGGED_DIGESTS:
+            members["evidence_sha256"] = sorted(found)
+    return members
+
 
 def _keyid_from_cert(cert_path: Path) -> str:
     from cryptography.hazmat.primitives import serialization

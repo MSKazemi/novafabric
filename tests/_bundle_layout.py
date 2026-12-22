@@ -11,6 +11,8 @@ from collections.abc import Callable
 _OUTSIDE = "bundle has bytes outside its listed members"
 _COMMENT = "bundle has a ZIP comment"
 _DISAGREE = "bundle ZIP headers disagree"
+_NOT_A_FILE = "bundle marks a member as something other than a regular file"
+_SPECIAL_MODE = "bundle gives a member a setuid, setgid or sticky mode"
 # offset in the header in front of the data: what is stated there
 _LOCAL_FIELDS = {
     "version": 4, "flags": 6, "method": 8, "time": 10, "date": 12, "crc": 14,
@@ -83,6 +85,24 @@ def _zip64(data: bytes, *, saturate: bool = True, wrong: str | None = None) -> b
         stated[index] = values[index] + 1
     end = struct.pack("<4sHHHHIIH", b"PK\x05\x06", *stated, 0)
     return data[:at] + record + locator + end
+
+
+def _marked_as(data: bytes, kind: int) -> bytes:
+    """*data* with the first index entry giving its member the Unix file type *kind*.
+
+    One byte: the type is in the top four bits of the external attributes.
+    """
+    at = _directory(data) + 41
+    return data[:at] + bytes([data[at] & 0x0F | kind >> 8]) + data[at + 1 :]
+
+
+def _with_special_mode(data: bytes, bit: int) -> bytes:
+    """*data* with the first index entry's Unix mode also holding *bit* (setuid, setgid, sticky).
+
+    One byte: mode bits 8-15 are the top byte of the external attributes.
+    """
+    at = _directory(data) + 41
+    return data[:at] + bytes([data[at] | bit >> 8]) + data[at + 1 :]
 
 
 def _commented(data: bytes) -> bytes:

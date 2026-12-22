@@ -217,6 +217,7 @@ def export_blob_cmd(
         select_capsules,
     )
     from novafabric.query.indexer import first_ids
+    from novafabric.storage._s3_worm import WormLockUnverifiedError
 
     try:
         selection = select_capsules(
@@ -283,7 +284,7 @@ def export_blob_cmd(
     except StrictCoverageError as exc:
         err_console.print(f"[red]Export refused:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1)
-    except (CapsulePackError, DestinationError, OSError) as exc:
+    except (CapsulePackError, DestinationError, OSError, WormLockUnverifiedError) as exc:
         # Never blocks a user workload: report, exit non-zero, leave the
         # partial (manifest-less, resumable) state in place.
         err_console.print(f"[red]Export failed (resumable — re-run to finish):[/red] {exc}")

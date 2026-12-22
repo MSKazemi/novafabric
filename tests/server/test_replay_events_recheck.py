@@ -94,6 +94,7 @@ def _client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recheck: str) -> Te
         db_path=str(tmp_path / "registry.db"),
         offline_key_path=str(pem),
         scim=ScimConfig(enabled=True),
+        i_accept_shared_capsule_store=True,  # these tests create a second organization
     )
     config.scim_token = SCIM["Authorization"].removeprefix("Bearer ")
     return TestClient(create_app(config))

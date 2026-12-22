@@ -1141,6 +1141,23 @@ export async function mintRunStreamTicket(signal?: AbortSignal): Promise<string>
   return body.ticket;
 }
 
+/** A short-lived, read-only token for a topology viewer on another origin. */
+export interface TopologyCredential {
+  token: string;
+  scope: 'read';
+  /** When it stops working (ISO 8601). */
+  expires_at: string;
+  expires_in: number;
+}
+
+/**
+ * Ask the server for the credential a topology viewer on another origin receives in
+ * place of this dashboard's own token. Needs the server token or an admin token.
+ */
+export async function mintTopologyCredential(signal?: AbortSignal): Promise<TopologyCredential> {
+  return postJson<TopologyCredential>('/api/topology/credential', {}, signal);
+}
+
 export interface RunStreamHandle {
   /** Stop the stream and cancel any pending reconnect. */
   close(): void;

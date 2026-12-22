@@ -474,3 +474,38 @@ def test_synthesised_export_refuses_a_ledger_id_that_climbs(tmp_path: Path) -> N
     with pytest.raises(InspectLogError, match="cannot name a member"):
         export_eval_archive(capsule, tmp_path / "out.eval")
     assert not (tmp_path / "out.eval").exists()
+
+
+def _name_not_utf8(raw: bytes, *, header: bytes, flags_at: int, name_at: int) -> bytes:
+    """The first *header* claims its name is UTF-8 and it is not."""
+    at = raw.index(header)
+    out = bytearray(raw)
+    struct.pack_into("<H", out, at + flags_at, 0x800)
+    out[at + name_at] = 0xFF
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    "header, flags_at, name_at",
+    [(b"PK\x01\x02", 8, 46), (b"PK\x03\x04", 6, 30)],
+    ids=["directory", "local-header"],
+)
+def test_a_member_name_that_is_not_utf8_is_refused(
+    tmp_path: Path, header: bytes, flags_at: int, name_at: int
+) -> None:
+    src = _write(tmp_path / "a.eval", _members())
+    src.write_bytes(
+        _name_not_utf8(src.read_bytes(), header=header, flags_at=flags_at, name_at=name_at)
+    )
+
+    with pytest.raises(InspectLogError):
+        import_eval_archive(src, tmp_path / "cap")
+
+
+def test_a_damaged_zstandard_member_is_refused(tmp_path: Path) -> None:
+    """Python 3.14 reads method 93 itself and raises its own ``ZstdError``."""
+    src = tmp_path / "a.eval"
+    src.write_bytes(_zstd_zip("header.json", b"{}", b"not a zstandard frame"))
+
+    with pytest.raises(InspectLogError):
+        import_eval_archive(src, tmp_path / "cap")

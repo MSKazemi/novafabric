@@ -208,6 +208,20 @@ class NovaObjectStore:
         client = self._get_client()
         client.delete_object(Bucket=self.bucket, Key=key)
 
+    def get_object_retention(self, key: str) -> dict[str, Any]:
+        """The Object Lock retention S3 reports for *key*, read from its head.
+
+        ``mode`` is ``"COMPLIANCE"``, ``"GOVERNANCE"`` or None; ``retain_until`` is the
+        timezone-aware end of the retention or None. A missing key raises.
+        """
+        client = self._get_client()
+        resp = client.head_object(Bucket=self.bucket, Key=key)
+        return {
+            "key": key,
+            "mode": resp.get("ObjectLockMode"),
+            "retain_until": resp.get("ObjectLockRetainUntilDate"),
+        }
+
     def get_object_metadata(self, key: str) -> dict[str, Any]:
         """Get object metadata without downloading content."""
         client = self._get_client()

@@ -24,7 +24,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from novafabric.object_capsule_store.cas import sha256_to_base64
-from novafabric.object_capsule_store.exceptions import CASMismatchError
+from novafabric.object_capsule_store.exceptions import CASMismatchError, WormPolicyViolation
 from novafabric.object_capsule_store.worm.base import (
     ConditionalPutConflict,
     WormAdapter,
@@ -32,6 +32,25 @@ from novafabric.object_capsule_store.worm.base import (
 )
 
 log = logging.getLogger(__name__)
+
+#: Clock slack allowed when the store's lock date is compared with the one asked for.
+_LOCK_SLACK = timedelta(seconds=5)
+
+#: Answers that say the object or bucket has no Object Lock at all. Only these prove "no lock";
+#: any other read failure is not evidence either way.
+_NO_LOCK_CODES = frozenset(
+    {"NoSuchObjectLockConfiguration", "ObjectLockConfigurationNotFoundError"}
+)
+
+
+def _api_error_code(exc: BaseException) -> str:
+    """The S3 error code of a botocore-style error, or ``""``."""
+    response = getattr(exc, "response", None)
+    if isinstance(response, dict):
+        error = response.get("Error")
+        if isinstance(error, dict):
+            return str(error.get("Code") or "")
+    return ""
 
 
 class S3WormAdapter(WormAdapter):
@@ -88,11 +107,85 @@ class S3WormAdapter(WormAdapter):
                     key=key, expected=sha256_hex, observed="<backend_rejected>"
                 ) from exc
             raise
+        # The header is only a request. Read back the retention of the version this put wrote.
+        version_id = str(resp.get("VersionId") or "") or None
+        held_until = self._read_back_lock(key, locked_until, version_id)
         return WormPutResult(
             key=key,
             confirmation_token=resp.get("ETag", ""),
-            locked_until_ms=int(locked_until.timestamp() * 1000),
+            locked_until_ms=int(held_until.timestamp() * 1000),
+            lock_verified=True,
         )
+
+    def _read_back_lock(self, key: str, wanted: datetime, version_id: str | None) -> datetime:
+        """The COMPLIANCE retention the store holds on this version, lasting until *wanted*.
+
+        Raises :class:`WormPolicyViolation` otherwise, and the caller never reports the object
+        as stored. What is removed depends on what the answer proves:
+
+        * the read itself failed (throttled, denied, network error): nothing is proven, so
+          nothing is removed. The object stays as the put left it, unverified;
+        * the answer shows no lock, no retention, a weaker mode, or a shorter lock: that
+          version is removed by ``VersionId``. A delete without a ``VersionId`` is never used:
+          on a versioned bucket it only adds a delete marker and leaves the version in place.
+          A locked version refuses the delete, which is also safe;
+        * the put returned no ``VersionId``: the version cannot be named, so nothing is
+          removed and the object stays unverified.
+
+        A retry is a new put with its own read-back. Nothing here accepts an earlier answer.
+        """
+        if version_id is None:
+            raise WormPolicyViolation(
+                f"s3://{self._bucket}/{key}: the put returned no VersionId, so its lock cannot "
+                "be read back; nothing was removed"
+            )
+        target: dict[str, Any] = {"Bucket": self._bucket, "Key": key, "VersionId": version_id}
+        try:
+            resp = self._client.get_object_retention(**target) or {}
+        except Exception as exc:  # noqa: BLE001 -- a failed read proves nothing either way
+            if _api_error_code(exc) not in _NO_LOCK_CODES:
+                raise WormPolicyViolation(
+                    f"could not read back the Object Lock of s3://{self._bucket}/{key} "
+                    f"({_api_error_code(exc) or type(exc).__name__}); nothing was removed"
+                ) from exc
+            outcome = self._discard_version(target)
+            raise WormPolicyViolation(
+                f"s3://{self._bucket}/{key} has no Object Lock on this version; {outcome}"
+            ) from exc
+        retention = resp.get("Retention") or {}
+        mode = retention.get("Mode")
+        until = retention.get("RetainUntilDate")
+        if isinstance(until, datetime) and until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        if (
+            str(mode).upper() != "COMPLIANCE"
+            or not isinstance(until, datetime)
+            or until < wanted - _LOCK_SLACK
+        ):
+            outcome = self._discard_version(target)
+            raise WormPolicyViolation(
+                f"s3://{self._bucket}/{key} is not COMPLIANCE-locked until {wanted.isoformat()} "
+                f"(mode={mode!r}, until={until!r}); {outcome}"
+            )
+        return until
+
+    def _discard_version(self, target: dict[str, Any]) -> str:
+        """Best-effort removal of one unlocked version, named by its VersionId.
+
+        Returns what happened, for the error message.
+        """
+        try:
+            self._client.delete_object(**target)
+        except Exception as exc:  # noqa: BLE001 -- a locked version refuses the delete
+            log.warning(
+                "could not remove unconfirmed s3://%s/%s?versionId=%s: %s",
+                target["Bucket"],
+                target["Key"],
+                target["VersionId"],
+                _api_error_code(exc) or type(exc).__name__,
+            )
+            return "it could not be removed and may still be stored"
+        return "it was removed"
 
     def apply_identical(
         self,

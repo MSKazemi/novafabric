@@ -131,9 +131,9 @@ jobs:
     # Sized from measurement, not hope: the single job took 30.5-37.4 min on a
     # normal 4-CPU runner and ~57 min on a slow one (uniformly ~1.8x, not a
     # hang). A sixth of that plus install and collection is ~10 min, ~17 on a
-    # slow runner; 30 leaves room for that spread, and a shard that still hits
-    # it is a real stall.
-    timeout-minutes: 30
+    # slow runner. The suite has grown since: on 2026-12-22 one shard passed 99 %
+    # and was cancelled at 30 min with no failure, so the cap is 45.
+    timeout-minutes: 45
     env:
       # No daemon is broken infrastructure here, not a reason to skip (tests/conftest.py).
       NOVA_REQUIRE_DOCKER: "1"

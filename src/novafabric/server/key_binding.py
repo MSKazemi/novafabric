@@ -22,8 +22,12 @@ binding was attribution only (ADR-0208 metering). With
   phantom binding would otherwise attribute usage to an unbudgeted slug (an
   unreadable workspace store is not a missing workspace: 503);
 - the request declares a different workspace, via the
-  ``X-NovaFabric-Workspace`` header or the ``workspace`` query parameter
-  (``workspace_binding_mismatch``).
+  ``X-NovaFabric-Workspace`` header, the ``workspace`` query parameter or a
+  ``/v0/workspaces/{ws_id}`` path (``workspace_binding_mismatch``);
+- it asks for a credential not bound to the same workspace (API-key create or
+  rotate, service-account token; also ``workspace_binding_mismatch``);
+- it manages a webhook or API key outside its workspace, or one with no
+  workspace (listings show only its own; same code).
 
 Unbound keys and non-key credentials are untouched. Each refusal is audited to
 the house audit log, bounded to one entry per (subject, reason, requested) per
@@ -38,12 +42,13 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
 from novafabric.server.auth import AuthContext, registry_check
+from novafabric.server.rbac import WORKSPACE_PATH_PARAM
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +56,9 @@ __all__ = [
     "AUDIT_ACTION",
     "WORKSPACE_HEADER",
     "WorkspaceBindingError",
+    "bound_workspace",
+    "enforce_bound_credential",
+    "enforce_bound_target",
     "enforce_key_binding",
     "workspace_binding_handler",
 ]
@@ -176,10 +184,8 @@ def enforce_key_binding(request: Request, ctx: AuthContext) -> None:
         WorkspaceBindingError: binding unknown, or a declared workspace differs.
     """
     config = getattr(request.app.state, "config", None)
-    if config is None or not config.api_keys.enforce_workspace_binding:
-        return
-    binding = ctx.workspace
-    if not binding:
+    binding = bound_workspace(request, ctx)
+    if config is None or binding is None:
         return
     db_path = Path(config.db_path) if config.db_path else None
     if not _workspace_exists(binding, db_path):
@@ -200,11 +206,77 @@ def enforce_key_binding(request: Request, ctx: AuthContext) -> None:
         declared.append(("query", query.strip()))
     for source, requested in declared:
         if requested != binding:
-            details = {"binding": binding, "requested": requested, "source": source}
-            _audit_refusal(REASON_MISMATCH, details, ctx.subject)
-            raise WorkspaceBindingError(
-                REASON_MISMATCH,
-                f"API key is bound to workspace {binding!r} but the request targets "
-                f"{requested!r} ({source}) (ADR-0294)",
-                details,
-            )
+            _refuse_mismatch(ctx, binding, requested, source)
+    ws_id = request.path_params.get(WORKSPACE_PATH_PARAM)
+    if ws_id is not None and not _is_bound_workspace(str(ws_id), binding, db_path):
+        _refuse_mismatch(ctx, binding, str(ws_id), "path")
+
+
+def enforce_bound_credential(
+    request: Request, ctx: AuthContext, requested: str | None
+) -> None:
+    """Refuse a bound key asking for a credential not bound to its own workspace.
+
+    For the routes that hand out a credential (API-key create and rotate,
+    service-account token). *requested* is the binding the new credential would
+    carry; ``None`` means unbound. No-op unless enforcement is on.
+
+    Raises:
+        WorkspaceBindingError: *requested* is not the caller's binding.
+    """
+    enforce_bound_target(request, ctx, requested, "credential")
+
+
+def enforce_bound_target(
+    request: Request, ctx: AuthContext, requested: str | None, source: str
+) -> None:
+    """Refuse a bound key acting on anything outside its own workspace.
+
+    *requested* is the workspace the object has, or would get; ``None`` (no
+    workspace, or all of them) is outside every binding. No-op unless
+    enforcement is on.
+
+    Raises:
+        WorkspaceBindingError: *requested* is not the caller's binding.
+    """
+    binding = bound_workspace(request, ctx)
+    if binding is not None and requested != binding:
+        _refuse_mismatch(ctx, binding, requested, source)
+
+
+def bound_workspace(request: Request, ctx: AuthContext) -> str | None:
+    """The workspace this caller is held to, or None (unbound, or enforcement off)."""
+    config = getattr(request.app.state, "config", None)
+    if config is None or not config.api_keys.enforce_workspace_binding:
+        return None
+    return ctx.workspace or None
+
+
+def _refuse_mismatch(
+    ctx: AuthContext, binding: str, requested: str | None, source: str
+) -> NoReturn:
+    details = {"binding": binding, "requested": requested, "source": source}
+    _audit_refusal(REASON_MISMATCH, details, ctx.subject)
+    target = "no workspace" if requested is None else repr(requested)
+    raise WorkspaceBindingError(
+        REASON_MISMATCH,
+        f"API key is bound to workspace {binding!r} but the request targets "
+        f"{target} ({source}) (ADR-0294)",
+        details,
+    )
+
+
+def _is_bound_workspace(ws_id: str, binding: str, db_path: Path | None) -> bool:
+    """True iff *binding* names exactly one workspace and it is *ws_id*.
+
+    Slugs are unique only within an organization: a binding that names two
+    workspaces cannot say which is meant, so neither is reachable by id.
+
+    Raises:
+        RegistryUnavailableError: the workspace store could not be read.
+    """
+    from novafabric.server import workspace_store  # noqa: PLC0415
+
+    with registry_check("Workspace-binding check"):
+        workspaces = workspace_store.list_workspaces(db_path=db_path)
+    return [w["id"] for w in workspaces if w["slug"] == binding] == [ws_id]

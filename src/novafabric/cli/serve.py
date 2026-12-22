@@ -591,11 +591,16 @@ def serve_cmd(
     # X-Forwarded-* is believed only from the proxies listed here. uvicorn's own
     # default trusts 127.0.0.1, which every local process can connect from.
     trusted_proxies = os.environ.get("FORWARDED_ALLOW_IPS", "").strip()
+    # A client that stops reading would otherwise hold its response for good.
+    from novafabric.serve.send_deadline import send_deadline_protocol, send_timeout_seconds
+
+    send_timeout = send_timeout_seconds()
     try:
         uvicorn.run(
             app,
             host=host,
             port=port,
+            http=send_deadline_protocol(send_timeout) if send_timeout else "auto",
             log_level="warning",
             access_log=False,
             proxy_headers=bool(trusted_proxies),
@@ -639,7 +644,7 @@ def _end_sessions() -> None:
         raise typer.Exit(code=1) from None
     console.print(
         f"Ended every dashboard session and unused link of {safe(directory.parent)} "
-        f"and revoked {safe(revoked)} dashboard-link token(s). "
+        f"and revoked {safe(revoked)} dashboard-link and topology-viewer token(s). "
         "Other tokens stay valid; revoke one to end its access.",
         soft_wrap=True,
     )

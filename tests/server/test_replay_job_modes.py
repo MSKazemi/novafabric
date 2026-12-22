@@ -24,7 +24,7 @@ from novafabric.jobs import JobState, JobStore
 from novafabric.replay import ReplayEngine, ReplayFlags
 from novafabric.replay._errors import UnknownReplayModeError
 from novafabric.server.app import create_app
-from novafabric.server.config import ServerConfig
+from novafabric.server.config import ReplaysConfig, ServerConfig
 from novafabric.server.routes import replays
 
 RUN_ID = "01JZZZZZZZZZZZZZZZZZZZZZZZ"
@@ -58,7 +58,11 @@ def server(
 ) -> Iterator[TestClient]:
     monkeypatch.setenv("NOVAFABRIC_JOBS_DB", str(tmp_path / "jobs.db"))
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(capsule.parent))
-    config = ServerConfig(insecure_no_auth=True, db_path=str(tmp_path / "registry.db"))
+    config = ServerConfig(
+        insecure_no_auth=True,
+        db_path=str(tmp_path / "registry.db"),
+        replays=ReplaysConfig(allow_mocked=True),
+    )
     with TestClient(create_app(config)) as client:
         yield client
 

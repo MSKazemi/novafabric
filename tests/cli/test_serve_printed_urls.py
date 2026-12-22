@@ -299,7 +299,7 @@ def test_end_sessions_revokes_the_tokens_of_scoped_links_only(
     result = runner.invoke(app, ["serve", "--end-sessions"])
 
     assert result.exit_code == 0, result.output
-    assert "revoked 1 dashboard-link token" in " ".join(result.output.split())
+    assert "revoked 1 dashboard-link and topology-viewer token" in " ".join(result.output.split())
     states = {r["label"]: bool(r.get("revoked")) for r in token_store.load()}
     assert states == {"dashboard-link": True, "ci": False}
 

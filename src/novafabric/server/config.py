@@ -236,6 +236,18 @@ class ApiKeysConfig(BaseModel):
     enforce_workspace_binding: bool = False
 
 
+class ReplaysConfig(BaseModel):
+    """``server.replays`` block (experimental).
+
+    ``allow_mocked`` — a ``mocked`` replay runs the command recorded in the
+    capsule on the server host, with the server's environment. Capsules are
+    uploaded by writers, so it is refused unless this is set, and then needs the
+    ``admin`` role. ``forensic`` and ``dry_run`` run nothing.
+    """
+
+    allow_mocked: bool = False
+
+
 class IngestConfig(BaseModel):
     """``server.ingest`` block (ADR-0203 P1, experimental).
 
@@ -380,6 +392,10 @@ class CapsuleStoreConfig(BaseModel):
     #: ``allow_insecure_endpoint`` is set (a private network you trust).
     endpoint_url: str | None = None
     allow_insecure_endpoint: bool = False
+    #: s3 only. The server refuses to start unless the bucket's default retention is
+    #: Object Lock COMPLIANCE, and refuses a publish whose objects do not read back
+    #: locked. It sets no lock itself: the bucket's default retention does.
+    require_object_lock: bool = False
 
     @field_validator("prefix")
     @classmethod
@@ -392,6 +408,11 @@ class CapsuleStoreConfig(BaseModel):
     @model_validator(mode="after")
     def _complete(self) -> "CapsuleStoreConfig":
         if self.backend != "s3":
+            if self.require_object_lock:
+                raise ValueError(
+                    "capsule_store.require_object_lock applies to backend: s3; the "
+                    "filesystem store has no Object Lock"
+                )
             return self
         if not self.bucket:
             raise ValueError("capsule_store.bucket is required with backend: s3")
@@ -572,6 +593,8 @@ class ServerConfig(BaseModel):
     usage: UsageConfig = Field(default_factory=UsageConfig)
     # API-key policy (ADR-0294 D2, experimental) — binding enforcement off by default.
     api_keys: ApiKeysConfig = Field(default_factory=ApiKeysConfig)
+    # Which replay modes POST /v0/replays may run — command execution off by default.
+    replays: ReplaysConfig = Field(default_factory=ReplaysConfig)
     # Keyset-pagination cursor policy (ADR-0206, experimental).
     pagination: PaginationConfig = Field(default_factory=PaginationConfig)
 
@@ -704,6 +727,8 @@ class ServerConfig(BaseModel):
             self.api_keys.enforce_workspace_binding = val.lower() in (
                 "1", "true", "yes", "on",
             )
+        if val := os.environ.get("NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED"):
+            self.replays.allow_mocked = val.lower() in ("1", "true", "yes", "on")
         # ADR-0206 bulk-ops / pagination overrides
         if val := os.environ.get("NOVAFABRIC_SERVER_BULK_MAX_ITEMS"):
             # Route through the model so the 1–1000 bound holds for env too.
@@ -739,6 +764,8 @@ class ServerConfig(BaseModel):
         for field in ("backend", "bucket", "prefix", "endpoint_url"):
             if val := os.environ.get(f"NOVAFABRIC_SERVER_CAPSULE_STORE_{field.upper()}"):
                 setattr(self.capsule_store, field, val)
+        if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_REQUIRE_OBJECT_LOCK"):
+            self.capsule_store.require_object_lock = val.lower() in ("1", "true", "yes", "on")
         if val := os.environ.get("NOVAFABRIC_SERVER_CAPSULE_STORE_ALLOW_INSECURE_ENDPOINT"):
             self.capsule_store.allow_insecure_endpoint = val.lower() in (
                 "1", "true", "yes", "on",

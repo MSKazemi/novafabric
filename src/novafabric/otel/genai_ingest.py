@@ -77,11 +77,16 @@ OTLP/**protobuf** ingest is also supported (ADR-0177) via
 binary ``ExportTraceServiceRequest`` and reuse the JSON path — so both wire
 encodings converge on identical events. Protobuf decoding requires the ``otlp``
 extra (``pip install 'novafabric[otlp]'``, opentelemetry-proto, Apache-2.0).
+
+One request is one capsule, unless the server sets :data:`ENV_SPLIT_TRACES`
+(ADR-0344, experimental): then each trace gets its own
+(:func:`ingest_otlp_json_by_trace`).
 """
 
 from __future__ import annotations
 
 import math
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
@@ -129,6 +134,15 @@ CAPTURE_LEVEL = "ingested-otlp"
 #: the logs route applies (``logs_ingest.MAX_REQUEST_BYTES``, ADR-0293). Over it
 #: the route answers 413 before buffering the rest of the body.
 MAX_OTLP_TRACES_BYTES = 16 * 1024 * 1024
+
+#: Server setting (ADR-0344, experimental): ``1`` writes one capsule per trace of
+#: a request instead of one per request. Off by default, and read from the server's
+#: environment only: a client cannot change how evidence is grouped.
+ENV_SPLIT_TRACES = "NOVA_OTLP_SPLIT_TRACES"
+
+#: Most distinct trace ids a request may hold and still be split (ADR-0344). Each
+#: capsule costs one finalization (scan, seal, possibly a timestamp round trip).
+MAX_SPLIT_TRACES = 32
 
 #: Deepest attribute value accepted. Semantic conventions nest a few levels; the
 #: bound keeps a hostile value from exhausting the interpreter's stack.
@@ -871,7 +885,47 @@ def ingest_otlp_json(
     """
     mode = resolve_content_mode(content)
     spans = parse_otlp_json(payload)  # a malformed payload fails before the key is read
+    return _map_spans(spans, mode, resolve_digester(digest_key))
+
+
+def split_traces_enabled() -> bool:
+    """True when the server's :data:`ENV_SPLIT_TRACES` is ``1``."""
+    return os.environ.get(ENV_SPLIT_TRACES, "").strip() == "1"
+
+
+def ingest_otlp_json_by_trace(
+    payload: Any,
+    *,
+    content: ContentMode | str | None = None,
+    digest_key: bytes | None = None,
+) -> list[GenAIIngestResult]:
+    """:func:`ingest_otlp_json`, with one result per trace of the export (ADR-0344).
+
+    Spans are grouped by ``traceId``; spans without one (or with the all-zero id,
+    which OTel calls invalid) form one group. The results are in the order of each
+    group's first span, and each is what :func:`ingest_otlp_json` would return for
+    those spans alone, so status reasons are evaluated inside the trace. A result
+    whose ``genai_spans`` is 0 is still returned, so its spans can be counted.
+
+    An export with more than :data:`MAX_SPLIT_TRACES` trace ids is not split: the
+    single result covers all of it and names ``multiple_traces``.
+    """
+    mode = resolve_content_mode(content)
+    spans = parse_otlp_json(payload)
     digester = resolve_digester(digest_key)
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for span in spans:
+        trace_id = span["trace_id"] if span["trace_id"].strip("0") else ""
+        groups.setdefault(trace_id, []).append(span)
+    if sum(1 for trace_id in groups if trace_id) > MAX_SPLIT_TRACES:
+        return [_map_spans(spans, mode, digester)]
+    return [_map_spans(group, mode, digester) for group in groups.values()]
+
+
+def _map_spans(
+    spans: list[dict[str, Any]], mode: ContentMode, digester: ContentDigester
+) -> GenAIIngestResult:
+    """Map parsed *spans*, which become one capsule, to their capsule events."""
     result = GenAIIngestResult(
         content_mode=mode.value,
         content_key_id=digester.key_id,
@@ -1058,6 +1112,18 @@ def ingest_otlp_protobuf(
     the ``otlp`` extra (opentelemetry-proto).
     """
     return ingest_otlp_json(_protobuf_to_payload(data), content=content, digest_key=digest_key)
+
+
+def ingest_otlp_protobuf_by_trace(
+    data: bytes,
+    *,
+    content: ContentMode | str | None = None,
+    digest_key: bytes | None = None,
+) -> list[GenAIIngestResult]:
+    """Binary sibling of :func:`ingest_otlp_json_by_trace` (needs the ``otlp`` extra)."""
+    return ingest_otlp_json_by_trace(
+        _protobuf_to_payload(data), content=content, digest_key=digest_key
+    )
 
 
 # ── capsule writing ──────────────────────────────────────────────────────────

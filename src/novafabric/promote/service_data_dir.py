@@ -30,6 +30,34 @@ _BUNDLE_KINDS = ("proposal", "approval", "bypass")
 _warned = False
 
 
+def capsules_with_proposal(base_dir: Path) -> list[str]:
+    """Capsule ids under ``<base_dir>/promote`` that hold a proposal file, sorted.
+
+    Names only: never reads a file, never follows a link, never creates a directory, and
+    returns ``[]`` when the store is missing or unreadable.
+    """
+    found: list[str] = []
+    try:
+        with os.scandir(base_dir / "promote") as capsules:
+            for n, capsule in enumerate(capsules):
+                if n >= _SCAN_LIMIT:
+                    break
+                if not capsule.is_dir(follow_symlinks=False):
+                    continue
+                try:
+                    with os.scandir(os.path.join(capsule.path, "proposal")) as files:
+                        if any(
+                            f.name.endswith(".json") and f.is_file(follow_symlinks=False)
+                            for f in files
+                        ):
+                            found.append(capsule.name)
+                except OSError:
+                    continue
+    except OSError:
+        return []
+    return sorted(found)
+
+
 def store_holds_bundles(base_dir: Path) -> bool:
     """True when ``<base_dir>/promote`` holds a proposal, approval or bypass file.
 

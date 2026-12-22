@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import Result
+from evidence.test_bundle_has_one_reading import _build
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -217,3 +218,138 @@ def test_json_output_is_a_usage_error_for_every_bundle(
     assert "--json is supported for capsule directories" in " ".join(result.output.split())
     assert "README.md" not in result.output
     assert "Traceback" not in result.output
+
+
+def _directory_offset_past_its_start(raw: bytes) -> bytes:
+    """The end record places the index later than it is: every member offset goes negative."""
+    end = raw.rfind(b"PK\x05\x06")
+    out = bytearray(raw)
+    struct.pack_into("<I", out, end + 16, struct.unpack_from("<I", raw, end + 16)[0] + 1000)
+    return bytes(out)
+
+
+def _zip64_header_offset(raw: bytes, value: int) -> bytes:
+    """``README.md``'s header offset, deferred to a ZIP64 extra field holding *value*."""
+    at = _central_offset(raw, "README.md")
+    name_len, extra_len = struct.unpack_from("<HH", raw, at + 28)
+    extra = struct.pack("<HHQ", 1, 8, value)
+    out = bytearray(raw)
+    struct.pack_into("<H", out, at + 30, extra_len + len(extra))
+    struct.pack_into("<I", out, at + 42, 0xFFFFFFFF)
+    out[at + 46 + name_len : at + 46 + name_len] = extra
+    end = out.rfind(b"PK\x05\x06")
+    struct.pack_into("<I", out, end + 12, struct.unpack_from("<I", out, end + 12)[0] + len(extra))
+    return bytes(out)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        _directory_offset_past_its_start,
+        partial(_zip64_header_offset, value=2**62),
+        partial(_zip64_header_offset, value=2**64 - 1),
+    ],
+    ids=["negative", "past-the-end", "past-any-file"],
+)
+def test_a_member_placed_outside_the_archive_is_named_and_refused(
+    tmp_path: Path, damage: Callable[[bytes], bytes]
+) -> None:
+    result = _verify(tmp_path, damage(_intact(tmp_path)))
+
+    _assert_refused(result)
+    output = " ".join(result.output.split())
+    # A shifted index misplaces every member; the first one is named.
+    assert "places member '" in output and "outside the archive" in output
+
+
+@pytest.mark.parametrize("name", ["a[/red]", "a[bold]"])
+def test_a_member_name_that_looks_like_markup_is_printed_as_it_is(
+    tmp_path: Path, name: str
+) -> None:
+    added = io.BytesIO(_intact(tmp_path))
+    with zipfile.ZipFile(added, "a") as zf:
+        zf.writestr(name, "x")
+
+    result = _verify(tmp_path, added.getvalue())
+
+    _assert_refused(result)
+    assert f"not in manifest: {name}" in result.output
+
+
+@pytest.mark.parametrize(
+    "name, shown",
+    [
+        ("a\x1b[31mred", r"a\x1b[31mred"),
+        ("a\rforged", r"a\rforged"),
+        ("a\nforged line", r"a\nforged line"),
+        ("a\u202egpj.txt", r"a\u202egpj.txt"),
+    ],
+    ids=["escape", "carriage-return", "newline", "bidi-override"],
+)
+def test_control_characters_in_a_member_name_are_printed_as_escapes(
+    tmp_path: Path, name: str, shown: str
+) -> None:
+    added = io.BytesIO(_intact(tmp_path))
+    with zipfile.ZipFile(added, "a") as zf:
+        zf.writestr(name, "x")
+
+    result = _verify(tmp_path, added.getvalue())
+
+    _assert_refused(result)
+    assert f"not in manifest: {shown}" in result.output
+    # Nowhere in the report, the list of unsigned members included.
+    assert name not in result.output
+    assert not {"\x1b", "\r", "\u202e"} & set(result.output)
+
+
+def _with_member(raw: bytes, name: str, body: bytes) -> bytes:
+    """*raw* written again with *body* as the content of member *name*."""
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(raw)) as src, zipfile.ZipFile(out, "w") as dst:
+        assert name in src.namelist()
+        for info in src.infolist():
+            dst.writestr(info.filename, body if info.filename == name else src.read(info))
+    return out.getvalue()
+
+
+def _nested(depth: int) -> str:
+    return "[" * depth + "]" * depth
+
+
+# 250 is over the bound; 60,000 parses on 3.14 and is too deep to print; 1,000,000 does not parse
+@pytest.mark.parametrize("depth", [250, 60_000, 1_000_000])
+@pytest.mark.parametrize(
+    "manifest", ["%s", '{"run_id": %s}', '{"attestations": [%s]}'],
+    ids=["whole", "run-id", "attestation"],
+)
+def test_a_deeply_nested_manifest_is_refused(
+    tmp_path: Path, manifest: str, depth: int
+) -> None:
+    body = (manifest % _nested(depth)).encode()
+
+    result = _verify(tmp_path, _with_member(_intact(tmp_path), "manifest.json", body))
+
+    _assert_refused(result)
+    assert "manifest.json is nested too deeply" in " ".join(result.output.split())
+
+
+def test_a_manifest_nested_within_the_bound_is_still_judged(tmp_path: Path) -> None:
+    body = ('{"extra": %s}' % _nested(150)).encode()
+
+    result = _verify(tmp_path, _with_member(_intact(tmp_path), "manifest.json", body))
+
+    _assert_refused(result)
+    assert "Evidence Bundle verification FAILED" in result.output
+
+
+def test_a_deeply_nested_redaction_proof_is_reported(tmp_path: Path) -> None:
+    """Read for a signed redaction statement, whether or not its digest still matches."""
+    raw = _build(tmp_path).read_bytes()
+
+    result = _verify(
+        tmp_path,
+        _with_member(raw, "run-capsule/redaction-proof.json", _nested(1_000_000).encode()),
+    )
+
+    _assert_refused(result)
+    assert "cannot read the signed content (RecursionError" in " ".join(result.output.split())

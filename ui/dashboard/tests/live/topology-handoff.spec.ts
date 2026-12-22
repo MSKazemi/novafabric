@@ -2,9 +2,11 @@
  * The serve token handed to the topology viewer on ANOTHER origin, with two real
  * `nova serve` processes: A serves the dashboard, B serves `/topology/`.
  *
- * What only a browser can show: the token is in no request URL, the viewer asks
- * again after a reload because it keeps the token in memory only, and a page that
- * is not a dashboard cannot give the viewer a token of its own.
+ * What only a browser can show: the viewer works with a read-only credential the
+ * server minted for it (never the dashboard's own token), no token is in a request
+ * URL, the viewer asks again after a reload because it keeps the credential in
+ * memory only, and a page that is not a dashboard cannot give the viewer a token
+ * of its own.
  *
  * A must listen where B's CORS list lets a dashboard be (127.0.0.1:4321 or :4322).
  * `PW_PORT` picks one of them (default 4322); a port already in use fails the run
@@ -76,7 +78,7 @@ test.describe('topology viewer token hand-off across origins', () => {
     await dashboard?.stop();
   });
 
-  test('the viewer gets the token by message, again after a reload, and it is in no URL', async ({ context, page }) => {
+  test('the viewer gets a read-only credential by message, again after a reload, and no token is in a URL', async ({ context, page }) => {
     const a = dashboard!;
     const b = viewerServer!;
     const seen = record(context, b.base);
@@ -89,8 +91,10 @@ test.describe('topology viewer token hand-off across origins', () => {
       },
       { origin: a.base, token: b.token, base: b.base },
     );
-    const accepted = () =>
-      seen.answers.filter((x) => x.bearer === `Bearer ${b.token}` && x.status === 200).length;
+    // The viewer's requests: answered 200 under a bearer that is not the dashboard's own token.
+    const viewerBearer = (x: { bearer: string; status: number }) =>
+      x.status === 200 && x.bearer.startsWith('Bearer ') && x.bearer !== `Bearer ${b.token}`;
+    const accepted = () => seen.answers.filter(viewerBearer).length;
 
     await page.goto(`${a.base}/dashboard`);
     const button = page.getByRole('button', { name: /^Topology/ });
@@ -106,7 +110,7 @@ test.describe('topology viewer token hand-off across origins', () => {
     const beforeReload = seen.answers.length;
     await viewer.reload();
     await expect
-      .poll(() => seen.answers.slice(beforeReload).filter((x) => x.status === 200 && x.bearer === `Bearer ${b.token}`).length)
+      .poll(() => seen.answers.slice(beforeReload).filter(viewerBearer).length)
       .toBeGreaterThan(0);
     await expect(viewer.getByText(NO_TOKEN_TEXT)).toHaveCount(0);
     expect(await stored(viewer)).not.toContain(b.token);

@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -454,6 +455,33 @@ def test_added_bytes_fail_in_both_verifiers(built: dict[str, Any], name: str) ->
 
     assert result["verdict"] == "failed", result
     assert [p for p in result["problems"] if p.startswith((reason, "overlapping"))], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+def test_a_member_marked_as_a_link_fails_in_both_verifiers(built: dict[str, Any]) -> None:
+    bundle = built["root"] / "marked-as-link.zip"
+    bundle.write_bytes(one_reading._marked_as(built["corrected"].read_bytes(), stat.S_IFLNK))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith(one_reading._NOT_A_FILE)], result
+    assert _python(bundle, None)[0] == "failed"
+
+
+@pytest.mark.parametrize(
+    "bit", [stat.S_ISUID, stat.S_ISGID, stat.S_ISVTX], ids=["setuid", "setgid", "sticky"]
+)
+def test_a_member_with_a_special_mode_bit_fails_in_both_verifiers(
+    built: dict[str, Any], bit: int
+) -> None:
+    bundle = built["root"] / f"special-mode-{bit}.zip"
+    bundle.write_bytes(one_reading._with_special_mode(built["corrected"].read_bytes(), bit))
+
+    result = _browser(built, bundle)
+
+    assert result["verdict"] == "failed", result
+    assert [p for p in result["problems"] if p.startswith(one_reading._SPECIAL_MODE)], result
     assert _python(bundle, None)[0] == "failed"
 
 

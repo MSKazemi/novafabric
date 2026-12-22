@@ -3608,6 +3608,13 @@ export interface operations {
                     "application/json": unknown;
                 };
             };
+            /** @description Role too low, or `mocked` mode while `replays.allow_mocked` is off (`server_execution_disabled`). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Validation Error */
             422: {
                 headers: {

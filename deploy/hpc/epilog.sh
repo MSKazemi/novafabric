@@ -1,16 +1,22 @@
 #!/bin/sh
-# NovaFabric Slurm Epilog — records the per-job NATS stream's state and stops the
-# per-job leaf process. ALWAYS exits 0. Install: set Epilog=/path/to/epilog.sh in
-# slurm.conf
+# NovaFabric Slurm Epilog — drains the job's event spool into the evidence stream
+# (bounded), records the per-job NATS stream's state, and stops the per-job leaf
+# process. ALWAYS exits 0. Install: set Epilog=/path/to/epilog.sh in slurm.conf
 #
-# It drains nothing: the nats CLI has no flush command (it once called
-# `nats stream flush`, which natscli rejects with "expected command but got
-# flush"), and the leaf node that would hold undelivered events is started by
-# novafabric-hpc-hub, which is future design. What it does instead is ask
-# JetStream for the per-job stream's info (one `$JS.API.STREAM.INFO` request) and
-# write the answer to epilog.log. No NovaFabric component creates that stream
-# today, so the usual answer is JetStream's own "stream not found". The request
-# assumes no JetStream domain (the shipped leaf template sets none).
+# The drain runs novafabric-spool-forwarder --drain-until-empty on the job's
+# spool before the leaf is stopped. It forwards what is there, stops at a pass or
+# wall-clock limit, and never deletes the spool: events it did not forward stay in
+# it, and epilog.log says so. If the hub is unreachable the drain fails and the spool
+# is kept whole. If the forwarder binary is not installed the drain is skipped and
+# logged.
+#
+# The stream-info request is the other half. The nats CLI has no flush command (it once
+# called `nats stream flush`, which natscli rejects with "expected command but got
+# flush"), so the request only asks JetStream for the per-job stream's info
+# (one `$JS.API.STREAM.INFO` request) and writes the answer to epilog.log. No
+# NovaFabric component creates that stream today, so the usual answer is JetStream's
+# own "stream not found". The request assumes no JetStream domain (the shipped leaf
+# template sets none).
 #
 # Environment variables (all optional, with defaults):
 #   NOVAFABRIC_EPILOG_FLUSH_TIMEOUT  Wall-clock seconds the stream-info request may
@@ -21,12 +27,18 @@
 #   NOVAFABRIC_HPC_STORAGE           Set to "lustre" to use Lustre-based spool path
 #   LUSTRE_SPOOL_PATH                Lustre mount point (required if NOVAFABRIC_HPC_STORAGE=lustre)
 #   NOVAFABRIC_CLUSTER_ID            Cluster identifier string (default: local)
+#   NOVAFABRIC_EPILOG_DRAIN_TIMEOUT  Wall-clock seconds the spool drain may take (default: 40).
+#                                    The forwarder checks it between passes; a hard kill
+#                                    follows 10 s later.
+#   NOVAFABRIC_EPILOG_DRAIN_PASSES   Most drain passes (default: 100).
+#   NOVAFABRIC_SPOOL_FORWARDER       Forwarder binary (default: novafabric-spool-forwarder).
 #
 # Exit codes: ALWAYS 0. A non-zero epilog exit causes Slurm to mark the node
 # as failed (slurmctld drain), which is never the right response to a missing or
-# slow evidence stream. Keep NOVAFABRIC_EPILOG_FLUSH_TIMEOUT + 5 s below Slurm's
-# EpilogTimeout (or PrologEpilogTimeout): an epilog that times out drains the
-# node too.
+# slow evidence stream. The epilog can take up to NOVAFABRIC_EPILOG_FLUSH_TIMEOUT +
+# NOVAFABRIC_EPILOG_DRAIN_TIMEOUT + 15 s (105 s with the defaults), so keep that sum
+# below Slurm's EpilogTimeout (or PrologEpilogTimeout): an epilog that times out
+# drains the node too.
 
 FLUSH_TIMEOUT="${NOVAFABRIC_EPILOG_FLUSH_TIMEOUT:-50}"
 NOVAFABRIC_SPOOL_BASE="${NOVAFABRIC_SPOOL_BASE:-/tmp/novafabric}"
@@ -97,6 +109,33 @@ is_hub() {
     argv0=$(tr '\000' '\n' < "/proc/$1/cmdline" 2>/dev/null | head -n 1)
     [ "${argv0##*/}" = "novafabric-hpc-hub" ]
 }
+
+# Drain the job's spool into the evidence stream before the leaf is stopped below.
+# Bounded by passes and a wall-clock limit; the forwarder never deletes the spool.
+DRAIN_TIMEOUT="${NOVAFABRIC_EPILOG_DRAIN_TIMEOUT:-40}"
+DRAIN_PASSES="${NOVAFABRIC_EPILOG_DRAIN_PASSES:-100}"
+FORWARDER="${NOVAFABRIC_SPOOL_FORWARDER:-novafabric-spool-forwarder}"
+if [ -z "${SPOOL_OK}" ] || [ -z "${LOG_OK}" ]; then
+    :  # no usable spool, or no log to write to: the redirect below would never run
+elif ! command -v "${FORWARDER}" > /dev/null 2>&1; then
+    log "${FORWARDER} not found; the spool at ${SPOOL_DIR} was not drained (kept)"
+else
+    CAP=""
+    if command -v timeout > /dev/null 2>&1; then
+        CAP="timeout -k 5 $((DRAIN_TIMEOUT + 10))"
+    fi
+    # Its own stderr (slog) goes to epilog.log; the forwarder never deletes the spool.
+    { ${CAP} "${FORWARDER}" --spool "${SPOOL_DIR}" --drain-until-empty \
+        --max-passes "${DRAIN_PASSES}" --drain-timeout "${DRAIN_TIMEOUT}s" \
+        >> "${LOG_FILE}" 2>&1; } 2>/dev/null
+    rc=$?
+    case "${rc}" in
+        0) log "spool ${SPOOL_DIR} drained" ;;
+        3) log "spool ${SPOOL_DIR} not empty after the drain limits; kept for a later drain" ;;
+        124|143|137) log "spool drain gave up after ${DRAIN_TIMEOUT} s; spool ${SPOOL_DIR} kept" ;;
+        *) log "spool drain failed: exit ${rc}; spool ${SPOOL_DIR} kept" ;;
+    esac
+fi
 
 # Stop the hpc-hub leaf node using the PID file
 PID_FILE="${SPOOL_DIR}/hpc-hub.pid"

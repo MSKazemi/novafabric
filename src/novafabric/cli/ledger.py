@@ -89,6 +89,17 @@ def ledger_anchor_cmd(
     principal: Annotated[
         Optional[str], typer.Option("--principal", help="Principal (OIDC/RBAC subject)")
     ] = None,
+    root_pubkey: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--root-pubkey",
+            help=(
+                "Operator-held root public key (PEM) the attestation lines are checked "
+                "against. Without it the anchoring key is the root, which accepts a "
+                "self-made chain."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Build sidecar chains + sign a checkpoint for every ``.jsonl`` stream.
 
@@ -126,6 +137,12 @@ def ledger_anchor_cmd(
         raise typer.Exit(code=1) from exc
 
     try:
+        root_pem = root_pubkey.read_bytes() if root_pubkey is not None else None
+    except OSError as exc:
+        console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
+        raise typer.Exit(code=1) from exc
+
+    try:
         record = anchor_capsule(
             capsule_dir,
             signer,
@@ -133,8 +150,9 @@ def ledger_anchor_cmd(
             epoch=epoch,
             agent_id=agent_id,
             principal=principal,
+            root_public_pem=root_pem,
         )
-    except (SealedLedgerError, UnsignedAttestationLineError) as exc:
+    except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
     path = checkpoint_path(capsule_dir)

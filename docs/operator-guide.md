@@ -1403,15 +1403,38 @@ sizes, not a measurement). Other content, and longer runs, are not covered by th
 
 **A reverse proxy stays the recommended outer limit.** The setting bounds body bytes only.
 `nova serve` does not limit connections, or requests per client, and sets no time limit on receiving
-a body or sending a response. For any server reached beyond loopback, set those limits at the proxy;
+a body (for sending, see [stalled sends](#reports-not-yet-sent-and-stalled-sends-nova-serve)). For any server reached beyond loopback, set those limits at the proxy;
 the nginx starting point for [`nova server`](#connections-and-clients) applies unchanged (a
 `limit_conn` per client address, `client_max_body_size` at least the per-request cap,
 `client_header_timeout`, `client_body_timeout` and `send_timeout`). Keep `proxy_request_buffering on`,
 so that a body reaches `nova serve` only once it has arrived in full. With several proxies or a load
 balancer in front, limit by the real client address, not the last hop.
 
-Not bounded by this setting: responses that are built and not yet sent, and a send that makes no
-progress.
+Responses that are built and not yet sent, and sends that make no progress, are bounded apart: see
+the next section.
+
+### Reports not yet sent and stalled sends (`nova serve`)
+
+*Status: experimental.*
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `NOVA_SERVE_SEND_TIMEOUT_S` | `60`, on every server | Seconds a response may make no progress before the connection is reset. `0` switches it off |
+| `NOVA_SERVE_MAX_UNSENT_REPORTS` | `8` on a **shared** server and for a proxied request; no cap otherwise | Reports that are being built or waiting for their reader at once: `GET /api/diff`, `/api/reports/...` and the RO-Crate export together. `0` switches it off |
+
+- **A stalled send** is a connection with bytes waiting of which none have gone for the whole
+  timeout. A slow client, a large download and a quiet event stream or WebSocket are not stalled.
+- On Linux, "gone" includes what the client has acknowledged. On other systems only the server's own
+  buffer is seen: the kernel takes data from it in large steps, so a very slow client can be taken
+  for a stalled one, and over TLS a stalled send of one large body may not be noticed. Raise or
+  switch off the timeout there if that matters, and keep a proxy's `send_timeout`.
+- A browser download that is **paused** for longer than the timeout is closed too.
+- The timeout is set by `nova serve`. An application that embeds `create_app` in its own server has
+  the cap but not the timeout.
+- **Over the cap** the answer is **503** with `Retry-After: 5`, before anything is built. There is no
+  queue. This is separate from the comparison limit, which covers building only, so a few slow
+  readers do not keep others out until the larger cap is full.
+- Both are per server process. `nova server` has neither.
 
 ### Object store and paths
 
@@ -1459,6 +1482,7 @@ goes on.
 | `NOVAFABRIC_CAPTURE_SOCKET` | — | Capture daemon socket path override |
 | `NOVAFABRIC_FAST_EMIT` | off unless `1` | Fast-emit mode inside the captured process |
 | `NOVAFABRIC_CAPTURE_STRICT` | off | Truthy (`1`/`true`/`yes`/`on`): refuse a capture that would overlap another in the same process (`ConcurrentCaptureRefused`) instead of producing a contended capsule (ADR-0224 OQ-2, works today, opt-in) |
+| `NOVA_OTLP_SPLIT_TRACES` | off | Experimental (ADR-0344): `1` makes `POST /api/otlp/v1/traces` write one capsule per trace instead of one per request (up to 32 traces per request). Each capsule is finalized on its own, so a split request takes longer; see the user guide, "Seal an OTLP trace export as evidence" |
 | `NOVAFABRIC_OTLP_LOG_DIR` | `$NOVAFABRIC_HOME/otlp-logs` | Experimental (ADR-0293): sidecar store for `POST /api/otlp/v1/logs`; outside every capsule, not sealed evidence — back it up separately |
 | `NOVAFABRIC_OTLP_LOGS_STORE_BODY` | off | Experimental: also store OTLP log body text and attribute values (secret-redacted, truncated); default stores metadata and a keyed body digest only (HMAC-SHA-256 under `$NOVAFABRIC_HOME/content-digest.key`; records from earlier versions keep a plain `sha256`) |
 

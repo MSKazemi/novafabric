@@ -8,6 +8,11 @@ server therefore never opens the store: :class:`IsolatedKG` starts one
 A worker that dies, hangs, or cannot open the store disables the knowledge graph
 for the life of this object, with one log message saying how to recover. A store
 locked by another process is only busy, and is tried again next time.
+
+One failure is treated differently: a worker that dies *while closing* the store.
+By then its writes are committed to the store's log, so the graph is only paused,
+for a time that doubles with each crash in a row, and the next call after the pause
+tries again. A call that finishes cleanly ends the streak.
 """
 from __future__ import annotations
 
@@ -32,6 +37,10 @@ IDLE_TIMEOUT_S = 300.0
 WAIT_TIMEOUT_S = 30.0
 #: How long :meth:`IsolatedKG.stop` lets a worker finish before killing it.
 STOP_GRACE_S = 10.0
+#: The pause after a worker died while closing the store; doubled by each crash in a row.
+CLOSE_CRASH_RETRY_S = 60.0
+#: The longest that pause grows to.
+CLOSE_CRASH_RETRY_MAX_S = 3600.0
 
 
 class KGWorkerError(RuntimeError):
@@ -69,6 +78,8 @@ class IsolatedKG:
         idle_timeout: float = IDLE_TIMEOUT_S,
         wait_timeout: float = WAIT_TIMEOUT_S,
         stop_grace: float | None = None,
+        close_crash_retry_s: float | None = None,
+        close_crash_retry_max_s: float | None = None,
     ) -> None:
         self._command = command or WORKER_COMMAND
         self._idle_timeout = idle_timeout
@@ -77,7 +88,24 @@ class IsolatedKG:
         self._slot = threading.Lock()  # one worker, so one open store, at a time
         self._proc: subprocess.Popen[bytes] | None = None
         self._stopping = False
-        self.disabled_reason: str | None = None
+        self._close_retry = (
+            CLOSE_CRASH_RETRY_S if close_crash_retry_s is None else close_crash_retry_s
+        )
+        self._close_retry_max = (
+            CLOSE_CRASH_RETRY_MAX_S
+            if close_crash_retry_max_s is None
+            else close_crash_retry_max_s
+        )
+        self._reason: str | None = None
+        self._retry_at: float | None = None  # monotonic; set only for a pause, never a latch
+        self._close_crashes = 0
+
+    @property
+    def disabled_reason(self) -> str | None:
+        """Why the graph is off, or None: it works, or a pause is over and the next call retries."""
+        if self._retry_at is not None and time.monotonic() >= self._retry_at:
+            return None
+        return self._reason
 
     def start(self) -> None:
         """Accept operations again after :meth:`stop`."""
@@ -127,8 +155,9 @@ class IsolatedKG:
             self._slot.release()
 
     def _check_available(self) -> None:
-        if self.disabled_reason is not None:
-            raise KGUnavailableError(self.disabled_reason)
+        reason = self.disabled_reason
+        if reason is not None:
+            raise KGUnavailableError(reason)
         if self._stopping:
             raise KGBusyError("the server is shutting down")
 
@@ -196,6 +225,7 @@ class IsolatedKG:
                     pass
 
         if reply is not None and reply["type"] == "result":
+            self._reason, self._retry_at, self._close_crashes = None, None, 0
             return reply["value"]
         if reply is not None:
             error, detail = reply["kind"], reply["message"]
@@ -212,11 +242,33 @@ class IsolatedKG:
                 f"the worker did not respond for {self._idle_timeout:g}s{during} "
                 "and was stopped",
             )
+        if during == " while closing the store":
+            self._pause(db_path, f"the worker {_describe_exit(code)}{during}")
         self._disable(db_path, f"the worker {_describe_exit(code)}{during}")
+
+    def _pause(self, db_path: Path, why: str) -> NoReturn:
+        """Pause the knowledge graph for a growing time, say so, and raise."""
+        delay = min(self._close_retry * 2**self._close_crashes, self._close_retry_max)
+        self._close_crashes += 1
+        self._retry_at = time.monotonic() + delay
+        self._reason = (
+            f"Knowledge graph paused: {why}. It is tried again in {delay:g}s "
+            "without restarting the server."
+        )
+        logger.error(
+            "%s Crash %d in a row; the pause grows with each one. The server keeps running. "
+            "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
+            "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "
+            "`nova kg init --path %s` and start the server again to rebuild the graph from "
+            "your capsules.",
+            self._reason, self._close_crashes, db_path, db_path, db_path, db_path,
+        )
+        raise KGUnavailableError(self._reason)
 
     def _disable(self, db_path: Path, why: str, detail: str = "") -> NoReturn:
         """Latch the knowledge graph off, say so once, and raise."""
-        self.disabled_reason = (
+        self._retry_at = None
+        self._reason = (
             f"Knowledge graph disabled until the server restarts: {why}."
         )
         logger.error(
@@ -224,11 +276,11 @@ class IsolatedKG:
             "(do not delete) %s, %s.wal, %s.shadow and ingest_tracker.db* from the "
             "same folder somewhere safe, then run `nova kg init --path %s` and start "
             "the server again to rebuild the graph from your capsules.",
-            self.disabled_reason,
+            self._reason,
             f" Detail: {detail}." if detail else "",
             db_path, db_path, db_path, db_path,
         )
-        raise KGUnavailableError(self.disabled_reason)
+        raise KGUnavailableError(self._reason)
 
 
 def _relay(message: dict[str, Any]) -> None:

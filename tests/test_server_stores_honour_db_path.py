@@ -63,8 +63,10 @@ def test_every_store_call_passes_db_path() -> None:
     )
 
 
-def _client(db: Path) -> TestClient:
-    cfg = ServerConfig(db_path=str(db), local_token=TOKEN)
+def _client(db: Path, *, accept_shared_store: bool = False) -> TestClient:
+    cfg = ServerConfig(
+        db_path=str(db), local_token=TOKEN, i_accept_shared_capsule_store=accept_shared_store
+    )
     return TestClient(create_app(cfg), raise_server_exceptions=False)
 
 
@@ -73,7 +75,9 @@ def test_orgs_created_over_the_api_land_in_the_configured_registry(tmp_path: Pat
     from novafabric.server.config import UnpartitionedStoreError
 
     db = tmp_path / "configured.db"
-    with _client(db) as client:
+    # Creating a second organization over the API needs the acknowledgement; the restart
+    # below does not have it, so the start-up guard must count these organizations.
+    with _client(db, accept_shared_store=True) as client:
         for slug in ("acme", "globex"):
             resp = client.post("/v0/orgs", json={"slug": slug, "name": slug}, headers=ADMIN)
             assert resp.status_code == 201, resp.text

@@ -87,7 +87,7 @@ import json
 import re
 import secrets
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar, Union, cast
@@ -716,6 +716,38 @@ def _keyid_pattern(keyid: str) -> str:
     return f'%"keyid":"{keyid}"%'
 
 
+def _entries_where(entry_jsons: Iterable[str], member: str, value: str) -> list[dict[str, Any]]:
+    """Every parsed entry whose *member* equals the non-empty string *value* exactly."""
+    if not isinstance(value, str) or not value:
+        return []
+    found: list[dict[str, Any]] = []
+    for entry_json in entry_jsons:
+        try:
+            entry = json.loads(entry_json)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(entry, dict) and entry.get(member) == value:
+            found.append(entry)
+    return found
+
+
+def _any_entry_has(entry_jsons: Iterable[str], member: str, value: str) -> bool:
+    """True when a parsed entry's *member* equals the non-empty string *value*.
+
+    A generator passed here stops at the first match.
+    """
+    if not isinstance(value, str) or not value:
+        return False
+    for entry_json in entry_jsons:
+        try:
+            entry = json.loads(entry_json)
+        except (TypeError, ValueError):
+            continue
+        if isinstance(entry, dict) and entry.get(member) == value:
+            return True
+    return False
+
+
 def _resolve_log_root_version(
     recorded: str | None, has_leaves: bool, requested: int | None, where: str
 ) -> int:
@@ -906,16 +938,24 @@ class MerkleLog:
         ``entry_json`` let ``%``, ``_%`` or a signer's ``keyid`` match (attack A4,
         2026-10-23). A leaf whose entry is not a JSON object matches nothing.
         """
-        if not isinstance(capsule_id, str) or not capsule_id:
-            return False
+        return _any_entry_has(self._entry_jsons(), "capsule_id", capsule_id)
+
+    @_one_state
+    def has_entry_for_run_id(self, run_id: str) -> bool:
+        """True when a stored seal entry's ``run_id`` equals *run_id* exactly.
+
+        Entries written before ``run_id`` was recorded match no run.
+        """
+        return _any_entry_has(self._entry_jsons(), "run_id", run_id)
+
+    @_one_state
+    def run_entries(self, run_id: str) -> list[dict[str, Any]]:
+        """Every stored seal entry whose ``run_id`` equals *run_id* exactly."""
+        return _entries_where(self._entry_jsons(), "run_id", run_id)
+
+    def _entry_jsons(self) -> Iterator[str]:
         for (entry_json,) in self._conn.execute("SELECT entry_json FROM leaves"):
-            try:
-                entry = json.loads(entry_json)
-            except (TypeError, ValueError):
-                continue
-            if isinstance(entry, dict) and entry.get("capsule_id") == capsule_id:
-                return True
-        return False
+            yield entry_json
 
     def _init_root_version(self, requested: int | None) -> int:
         with self._conn:
@@ -1086,9 +1126,9 @@ class MerkleLog:
     def has_entries_for_keyid(self, keyid: str) -> bool:
         """True when the log holds a seal entry whose ``keyid`` is *keyid*.
 
-        Seal entries are canonical JSON (``{"capsule_id", "has_tsr", "keyid"}``,
-        sorted keys, no whitespace), so the ``"keyid":"<hex>"`` member is matched
-        exactly. *keyid* must be a SHA-256 hex digest (a certificate
+        Seal entries are canonical JSON (``capsule_id``, ``has_tsr``, ``keyid`` and
+        optional members; sorted keys, no whitespace), so the ``"keyid":"<hex>"``
+        member is matched exactly. *keyid* must be a SHA-256 hex digest (a certificate
         fingerprint); anything else returns False rather than reaching SQL as a
         pattern.
         """
@@ -1539,19 +1579,22 @@ class PostgresMerkleLog:
 
     def has_entry_for_capsule_id(self, capsule_id: str) -> bool:
         """Exact ``capsule_id`` match over parsed entries, never a pattern (see MerkleLog)."""
-        if not isinstance(capsule_id, str) or not capsule_id:
-            return False
+        return _any_entry_has(self._entry_jsons(), "capsule_id", capsule_id)
+
+    def has_entry_for_run_id(self, run_id: str) -> bool:
+        """Exact ``run_id`` match over parsed entries (see MerkleLog)."""
+        return _any_entry_has(self._entry_jsons(), "run_id", run_id)
+
+    def run_entries(self, run_id: str) -> list[dict[str, Any]]:
+        """Every stored seal entry whose ``run_id`` equals *run_id* exactly."""
+        return _entries_where(self._entry_jsons(), "run_id", run_id)
+
+    def _entry_jsons(self) -> Iterator[str]:
         self._ensure_connected()
         with self._conn.cursor() as cur:
             cur.execute("SELECT entry_json FROM nova_seal_leaves")
             for (entry_json,) in cur:
-                try:
-                    entry = json.loads(entry_json)
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(entry, dict) and entry.get("capsule_id") == capsule_id:
-                    return True
-        return False
+                yield entry_json
 
     def get_inclusion_proof(self, leaf_index: int) -> list[str]:
         version = self.root_version

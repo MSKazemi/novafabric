@@ -17,7 +17,15 @@ from fastapi import HTTPException
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
 from novafabric.capsule._manifest_write import sealed_capsule_containing
-from novafabric.serve.capsule_loader import list_run_summaries
+from novafabric.serve.aggregates import AggregateCondition, AggregateVerdict, refuse
+from novafabric.serve.capsule_loader import (
+    TooManyCapsulesError,
+    Truncation,
+    discover_capsule_dirs,
+    fallback_truncation,
+    list_run_summaries,
+    list_run_summaries_bounded,
+)
 from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -100,6 +108,41 @@ def _summaries_from_cache(
     finally:
         con.close()
 
+def _summaries_to_total(capsule_dir: Path) -> list[dict[str, Any]]:
+    """Every run summary, for a total made without the runs index.
+
+    Raises:
+        TooManyCapsulesError: more capsules than one request reads. None is read,
+            since a total over some of them is not the total.
+    """
+    cut = fallback_truncation(discover_capsule_dirs(capsule_dir))
+    if cut is not None:
+        raise TooManyCapsulesError(cut.on_disk, cut.read)
+    return list_run_summaries(capsule_dir)
+
+
+def cut_off_refusal(exc: TooManyCapsulesError) -> AggregateVerdict:
+    """The ADR-0234 refusal for a report that would total part of the store."""
+    return refuse(
+        AggregateCondition.TRUNCATED_SOURCE,
+        reason=(
+            f"there is no runs index, and the {exc.capsules} capsules on disk are "
+            f"more than the {exc.limit} read without one, so no total was computed"
+        ),
+        remedy=Truncation(read=exc.limit, on_disk=exc.capsules).as_dict()["remedy"],
+        on_disk=exc.capsules,
+    )
+
+
+def run_history_truncation(capsule_dir: Path, db_path: Path | None) -> Truncation | None:
+    """What run history leaves out: nothing when the runs index answers it."""
+    con = _cache_conn(db_path) if db_path is not None else None
+    if con is not None:
+        con.close()
+        return None
+    return fallback_truncation(discover_capsule_dirs(capsule_dir))
+
+
 def _ts_str(value: Any) -> str:
     """Normalise a timestamp value (str or datetime) to an ISO 8601 string."""
     if value is None:
@@ -153,7 +196,7 @@ def _run_history_raw(
     if cached is not None:
         rows = cached  # date + status already filtered in SQL
     else:
-        rows = list_run_summaries(capsule_dir)
+        rows, _cut = list_run_summaries_bounded(capsule_dir)
         rows = _filter_by_date(rows, from_ts, to_ts)
         if status and status != "all":
             rows = [r for r in rows if r.get("status") == status]
@@ -266,6 +309,15 @@ def iter_run_history_csv(
     # carries the seal column.
     columns = [*RUN_HISTORY_COLS, SEAL_INVALID_FIELD]
     seals = seals or SealListing()
+    con = _cache_conn(db_path) if db_path is not None else None
+    if con is None:
+        # Without the index there is no keyset to page by: one bounded read.
+        _cols, rows = report_run_history(
+            capsule_dir, from_ts, to_ts, status, agent, seals=seals
+        )
+        yield rows_to_csv(columns, rows)
+        return
+    con.close()
     while True:
         _cols, rows, after, _total = report_run_history_page(
             capsule_dir,
@@ -350,7 +402,7 @@ def report_cost_burn(
                 pass  # fall through to the filesystem scan
             finally:
                 con.close()
-    rows = list_run_summaries(capsule_dir)
+    rows = _summaries_to_total(capsule_dir)
     rows = _filter_by_date(rows, from_ts, to_ts)
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -402,7 +454,7 @@ def report_throughput(
                 pass  # fall through to the filesystem scan
             finally:
                 con.close()
-    rows = list_run_summaries(capsule_dir)
+    rows = _summaries_to_total(capsule_dir)
     rows = _filter_by_date(rows, from_ts, to_ts)
     buckets: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -456,7 +508,7 @@ def report_executive_summary(
             finally:
                 con.close()
     if totals is None:
-        rows = list_run_summaries(capsule_dir)
+        rows = _summaries_to_total(capsule_dir)
         rows = _filter_by_date(rows, from_ts, to_ts)
         total = len(rows)
         newest = sorted(rows, key=lambda r: _ts_str(r.get("created_at")), reverse=True)

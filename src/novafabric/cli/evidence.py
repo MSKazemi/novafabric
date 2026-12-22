@@ -24,6 +24,7 @@ from novafabric._paths import default_capsule_dir, default_replays_dir
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.cli._markup import safe
+from novafabric.cli.evidence_runai import runai_app
 from novafabric.compliance.export._seal_guard import (
     StrictCoverageError,
     refuse_uncovered,
@@ -66,6 +67,7 @@ evidence_app = typer.Typer(
     ),
     no_args_is_help=True,
 )
+evidence_app.add_typer(runai_app, name="runai")
 
 
 class AttestReplayMode(str, Enum):
@@ -112,22 +114,27 @@ def _require_covered(capsule_dir: Path) -> None:
         raise typer.Exit(code=1) from exc
 
 
-def _require_anchorable(capsule_dir: Path, signer: LocalSigner) -> None:
+def _require_anchorable(
+    capsule_dir: Path, signer: LocalSigner, root_public_pem: bytes | None = None
+) -> None:
     """Refuse, before anything is signed, an ``--anchor`` that could not be honest.
 
-    It would break the seal, or chain lines *signer* did not sign.
+    It would break the seal, or chain lines *signer* did not sign. The lines are checked
+    against the operator root (``--root-pubkey``) when one is given.
     """
     from novafabric.trust.ledger._anchor import (  # noqa: PLC0415
         SealedLedgerError,
         UnsignedAttestationLineError,
+        operator_root,
         refuse_rewriting_sealed_files,
         verify_attestation_lines,
     )
 
     try:
+        root = operator_root(root_public_pem, signer)
         refuse_rewriting_sealed_files(capsule_dir, appending=True)
-        verify_attestation_lines(capsule_dir, signer.public_pem)
-    except (SealedLedgerError, UnsignedAttestationLineError) as exc:
+        verify_attestation_lines(capsule_dir, root)
+    except (SealedLedgerError, UnsignedAttestationLineError, ValueError) as exc:
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         raise typer.Exit(code=1) from exc
 
@@ -298,6 +305,17 @@ def evidence_attest_replay_cmd(
             ),
         ),
     ] = False,
+    root_pubkey: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--root-pubkey",
+            help=(
+                "With --anchor: the operator-held root public key (PEM) the ledger's "
+                "attestation lines are checked against. Needed once the signing key has "
+                "been rotated. Without it the signing key is the root."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Replay the run and emit a signed re-performance attestation.
 
@@ -328,8 +346,15 @@ def evidence_attest_replay_cmd(
     capsule_dir = _resolve_capsule(capsule)
     _require_covered(capsule_dir)
     signer = _load_signer(key)
+    root_pem: bytes | None = None
+    if root_pubkey is not None:
+        try:
+            root_pem = root_pubkey.read_bytes()
+        except OSError as exc:
+            console.print(f"[red]Failed to read --root-pubkey:[/red] {safe(exc)}")
+            raise typer.Exit(code=1) from exc
     if anchor:
-        _require_anchorable(capsule_dir, signer)
+        _require_anchorable(capsule_dir, signer, root_pem)
     base = output_dir or default_replays_dir()
     flags = ReplayFlags(mode=mode.value, output_dir=base)
     result = ReplayEngine(capsule_dir=capsule_dir, flags=flags, base_dir=base).run()
@@ -356,7 +381,9 @@ def evidence_attest_replay_cmd(
         f"[green]✓[/green] Re-performance attestation: {safe(path)} "
         f"(mode={safe(attestation.replay_mode)}, match={safe(attestation.match)})"
     )
-    checkpoint = _anchor_attestation(capsule_dir, path, signer) if anchor else None
+    checkpoint = (
+        _anchor_attestation(capsule_dir, path, signer, root_pem) if anchor else None
+    )
     if anchor and sealed_capsule_containing(capsule_dir) is not None:
         typer.echo(
             "warning: attestations.jsonl and .ledger/ are not covered by the seal; "
@@ -372,7 +399,10 @@ def evidence_attest_replay_cmd(
 
 
 def _anchor_attestation(
-    capsule_dir: Path, attestation_path: Path, signer: LocalSigner
+    capsule_dir: Path,
+    attestation_path: Path,
+    signer: LocalSigner,
+    root_public_pem: bytes | None = None,
 ) -> "CheckpointRecord":
     """Seal the attestation digest via the ADR-0094 A local anchor path.
 
@@ -411,7 +441,7 @@ def _anchor_attestation(
             fh, line.encode("utf-8"), strict=True, name=stream_path.name, path=stream_path
         )
 
-    checkpoint = anchor_capsule(capsule_dir, signer)
+    checkpoint = anchor_capsule(capsule_dir, signer, root_public_pem=root_public_pem)
     console.print(
         f"[green]✓[/green] Anchored attestation digest into ledger "
         f"(checkpoint {safe(checkpoint.checkpoint_id)})"

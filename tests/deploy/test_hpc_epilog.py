@@ -4,7 +4,7 @@ It used to run ``nats stream flush``, a subcommand the nats CLI does not have
 (natscli 0.5.1: ``error: expected command but got "flush"``), so the promised
 bounded drain never happened. It now sends one JetStream API request for the
 per-job stream's info, capped by the wall clock, writes the answer to
-``epilog.log`` and says plainly that it drains nothing.
+``epilog.log``. Before the leaf stops it also runs a bounded spool drain.
 
 The fake ``nats`` below behaves like natscli 0.5.1 for what the epilog uses,
 checked against ``natsio/nats-box`` and a ``nats -js`` server: unknown
@@ -258,3 +258,52 @@ def test_a_symlinked_log_file_is_not_written_through(
     assert _run(node, shell).returncode == 0
     assert victim.read_text() == "untouched\n"
     assert not node["argv"].exists()
+
+
+FAKE_FORWARDER = r"""#!/bin/sh
+printf '%s\n' "$*" >> "$FWD_ARGV_LOG"
+exit "${FAKE_FWD_RC:-0}"
+"""
+
+
+def _forwarder(node: dict[str, Path]) -> Path:
+    """Install a fake novafabric-spool-forwarder that records its arguments and exits FAKE_FWD_RC."""
+    fwd = node["bin"] / "novafabric-spool-forwarder"
+    fwd.write_text(FAKE_FORWARDER)
+    fwd.chmod(0o755)
+    return node["argv"].with_name("fwd-argv.log")
+
+
+def test_the_drain_runs_the_forwarder_on_the_job_spool_with_its_limits(
+    node: dict[str, Path], shell: list[str]
+) -> None:
+    fwd_log = _forwarder(node)
+    assert _run(node, shell, FWD_ARGV_LOG=str(fwd_log)).returncode == 0
+    assert fwd_log.read_text().strip() == (
+        f"--spool {node['spool'] / '4242'} --drain-until-empty --max-passes 100 --drain-timeout 40s"
+    )
+    assert "spool " in _log(node) and "drained" in _log(node)
+    assert (node["spool"] / "4242").is_dir()  # the epilog never deletes the spool
+
+
+def test_a_drain_stopped_at_its_limit_keeps_the_spool(node: dict[str, Path], shell: list[str]) -> None:
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="3")
+    assert result.returncode == 0  # the node is never failed
+    assert "not empty after the drain limits" in _log(node)
+    assert (node["spool"] / "4242").is_dir()
+
+
+def test_a_failed_drain_is_logged_and_keeps_the_spool(node: dict[str, Path], shell: list[str]) -> None:
+    fwd_log = _forwarder(node)
+    result = _run(node, shell, FWD_ARGV_LOG=str(fwd_log), FAKE_FWD_RC="1")
+    assert result.returncode == 0
+    assert "spool drain failed: exit 1" in _log(node)
+    assert (node["spool"] / "4242").is_dir()
+
+
+def test_without_the_forwarder_the_drain_is_skipped_and_logged(
+    node: dict[str, Path], shell: list[str]
+) -> None:
+    assert _run(node, shell).returncode == 0
+    assert "was not drained (kept)" in _log(node)

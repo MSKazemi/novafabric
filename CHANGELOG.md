@@ -11,6 +11,14 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+### Added
+
+- **NovaSeal log entries record the run id and the sealed evidence digests.** New entries carry
+  `run_id` and `evidence_sha256` (left out above 10,000 digests), and the log answers an exact
+  `run_id` lookup (`has_entry_for_run_id`, SQLite and Postgres). Older entries and logs verify
+  unchanged; no migration. `nova verify` reads them to recognise a removed seal (see the Security
+  entry); audit does not read them yet.
+
 ## [0.120.0] - 2026-12-22
 
 A correctness and security minor release with behaviour changes; **read the upgrade notes.**

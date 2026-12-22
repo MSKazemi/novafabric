@@ -153,15 +153,15 @@ def make_tv5_router(
         stream_auth: StreamAuth | None = getattr(websocket.app.state, "stream_auth", None)
         ws_token = extract_bearer(websocket.headers.get("authorization"))
         release: Callable[[], None] = _nothing_to_release
+        stop_watch: Callable[[], None] = _nothing_to_release
         if stream_auth is not None:
             try:
-                release = stream_auth.reserve(
-                    stream_auth.open(
-                        "/api/tv5/ws",
-                        token=ws_token,
-                        ticket=websocket.query_params.get("ticket"),
-                    )
+                credential = stream_auth.open(
+                    "/api/tv5/ws",
+                    token=ws_token,
+                    ticket=websocket.query_params.get("ticket"),
                 )
+                release = stream_auth.reserve(credential)
             except TooManyStreamsError:
                 await websocket.close(code=4429)
                 return
@@ -176,6 +176,9 @@ def make_tv5_router(
         except BaseException:
             release()
             raise
+        if stream_auth is not None:
+            # An issued token that is revoked or expires closes this socket (4401).
+            stop_watch = stream_auth.watch_socket(websocket, credential)
         _ws_clients.append(websocket)
         try:
             while True:
@@ -193,6 +196,7 @@ def make_tv5_router(
             pass
         finally:
             release()
+            stop_watch()
             if websocket in _ws_clients:
                 _ws_clients.remove(websocket)
 

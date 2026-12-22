@@ -418,7 +418,7 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A model asked for a tool call and no tool span has that call id (without an id: that tool name) | Run: `tool_outcome_missing`. Tool spans that carry no call id give this too |
 | More requested tool calls in one attribute than ingest reads | Run: `tool_requests_truncated` |
 | The same span id twice | Both calls are recorded; nothing is removed. Run: `duplicate_span_id` |
-| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | Still **one** capsule holding all of them. Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
+| More than one trace id, or more than one `gen_ai.conversation.id` or `session.id` | **One** capsule holding all of them (by default; see "One capsule per trace" below). Run: `multiple_traces`, `multiple_sessions`. A collector that batches unrelated traces gives this |
 | A span with an end time and no status | `success`: OpenTelemetry leaves the status unset on a normal end. It does **not** show the operation did what it was meant to |
 | A span that is left out and that nothing else points at | Its call is absent. Nothing reports the gap |
 | An OpenInference `GUARDRAIL` span | Counted as not ingested; no model call is recorded for it |
@@ -426,6 +426,62 @@ lists the codes, comma separated; the codes hold no value from the export.
 | A token count that is text, negative or fractional | Not recorded as usage; kept under `otlp.unmapped` |
 | `NaN` or `Infinity` | The string `"NaN"`, `"Infinity"` or `"-Infinity"` |
 | An attribute value nested more than 32 levels, or a body that is not valid JSON or protobuf | The whole export is refused with HTTP 400; nothing is written |
+
+**One capsule per trace (experimental).** An OTLP request is a transport batch, not a run: a
+collector may put unrelated traces into one. Start the server with
+`NOVA_OTLP_SPLIT_TRACES=1` to give each trace its own capsule. It is off by default, the value
+must be `1`, and a request cannot change it.
+
+- Spans are grouped by `traceId`; spans without one (or with the all-zero id) form one group.
+  Each group with at least one GenAI span gets its own capsule, and the statuses and reasons in
+  the table above are evaluated inside the group.
+- Sessions do not split: a trace with two session ids keeps `multiple_sessions`.
+- A request with more than 32 trace ids is not split. It becomes one capsule, `partial` with
+  `multiple_traces`, as with the setting off. Nothing is refused or dropped.
+- A trace sent in two requests stays two capsules. Capsules are never appended to.
+- Resource attributes are not a split key: two tenants' traces in one request are kept apart
+  only if their trace ids differ.
+
+The response adds `capsules`, one entry per capsule in the order of each trace's first span.
+With the setting off it has one entry.
+
+```json
+"capsules": [
+  {"capsule_id": "01J...", "status": "success", "status_reasons": [],
+   "model_call_count": 1, "tool_call_count": 2, "sealed": true}
+]
+```
+
+The other fields cover the whole request: the counts are totals of what was written, `sealed`
+is true only if every capsule is sealed, and `finalization_error` is the first one.
+**`capsule_id` is only the first written capsule's**, so a client that reads nothing else sees
+one of several capsules. A response never names a capsule that was not written: a capsule that
+could not be written is an entry with `"capsule_id": null` and a `write_error`, and the server
+log names the id that was attempted. The request is still a 200 if at least one capsule was
+written, so that the exporter does not send the written ones again; if none was written it is
+a 500. **Check `write_error`: a 200 is not proof that every trace was stored.**
+
+Each capsule is scanned, sealed and, with a timestamp authority configured, timestamped on its
+own, one after another, before the request is answered. A split request therefore takes
+several times as long as the same spans in one capsule, and can exceed an exporter's timeout;
+the exporter's retry then makes the capsules a second time. Lower the exporter's batch size or
+raise its timeout.
+
+Measured on an AWS c7i.8xlarge (32 vCPU), one request at a time, four spans per trace, sealed
+with a local `nova seal init` key; median of 10 requests. The timestamp authority (TSA) was a
+local `openssl ts` one on the same machine, so a real authority adds a network round trip per
+capsule.
+
+| Traces in the request | 1 | 8 | 32 |
+|---|---|---|---|
+| Split on, no TSA | 0.35 s | 2.8 s | 11.6 s |
+| Split on, local TSA | 0.37 s | 3.0 s | 12.3 s |
+| Split off (one capsule), no TSA | 0.35 s | 0.43 s | 0.66 s |
+| Split off (one capsule), local TSA | 0.38 s | 0.45 s | 0.69 s |
+
+So a split request of 32 traces is already **over an OTLP exporter's default 10 s timeout**.
+A real remote TSA, concurrent requests, larger spans and slower hardware were not measured.
+Reproduce with `uv run python benchmarks/otlp_split_latency.py`.
 
 **Size and time.** Both OTLP routes refuse a body over 16 MiB. Measured on one 12-thread
 laptop (three runs per size, signing off): 1,000 spans (0.36 MiB) took 0.7 s; 10,000

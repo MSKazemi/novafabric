@@ -12,6 +12,7 @@ Covers three layers:
 """
 from __future__ import annotations
 
+import importlib.util
 import sys
 import textwrap
 from pathlib import Path
@@ -113,6 +114,43 @@ def test_one_shot_not_rewrapped_on_reimport(tmp_path: Path) -> None:
 
     assert count == [1]
     _forget(tmp_path, "fe_mod_d")
+
+
+def test_two_delegating_finders_do_not_recurse(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A second copy of ``_deferred`` leaves a second finder on ``sys.meta_path``.
+
+    Each asked the other for the spec until ``RecursionError``, so the workload's
+    import failed. Both callbacks must fire once and the import must succeed.
+    """
+    _make_module(tmp_path, "fe_mod_two", "VALUE = 2\n")
+    fired: list[str] = []
+    first, second = _deferred._PostImportFinder(), _deferred._PostImportFinder()
+    first.register("fe_mod_two", lambda m: fired.append("first"))
+    second.register("fe_mod_two", lambda m: fired.append("second"))
+    monkeypatch.setattr(sys, "meta_path", [first, second, *sys.meta_path])
+
+    import fe_mod_two
+
+    assert fe_mod_two.VALUE == 2
+    assert sorted(fired) == ["first", "second"]
+    _forget(tmp_path, "fe_mod_two")
+
+
+def test_find_spec_probe_does_not_consume_the_hook(tmp_path: Path) -> None:
+    """Asking whether an SDK is installed is not importing it: the hook must wait."""
+    _make_module(tmp_path, "fe_mod_probe", "VALUE = 4\n")
+    fired: list[int] = []
+    _deferred.register_post_import_hook("fe_mod_probe", lambda m: fired.append(m.VALUE))
+
+    assert importlib.util.find_spec("fe_mod_probe") is not None
+    assert fired == []
+
+    import fe_mod_probe  # noqa: F401
+
+    assert fired == [4]
+    _forget(tmp_path, "fe_mod_probe")
 
 
 def test_reset_for_testing_removes_finder(tmp_path: Path) -> None:

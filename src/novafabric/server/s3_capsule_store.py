@@ -35,6 +35,7 @@ import stat
 import tempfile
 from collections.abc import Iterator
 from contextlib import AbstractContextManager, contextmanager, suppress
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -56,7 +57,7 @@ from novafabric.server.capsule_store import (
     CapsuleStoreUnsupportedError,
 )
 from novafabric.server.config import CapsuleStoreConfig
-from novafabric.storage.nova_object_store import NovaObjectStore
+from novafabric.storage.nova_object_store import NovaObjectStore, ObjectLockNotSupportedError
 
 logger = logging.getLogger(__name__)
 
@@ -162,10 +163,18 @@ def _seal_problem(capsule_dir: Path) -> str | None:
 class S3CapsuleStore:
     """:class:`~novafabric.server.capsule_store.CapsuleStore` over an S3-compatible bucket."""
 
-    def __init__(self, objects: NovaObjectStore, *, prefix: str, staging_dir: Path) -> None:
+    def __init__(
+        self,
+        objects: NovaObjectStore,
+        *,
+        prefix: str,
+        staging_dir: Path,
+        require_object_lock: bool = False,
+    ) -> None:
         self._objects = objects
         self._prefix = f"{prefix}/" if prefix else ""
         self._staging_dir = staging_dir
+        self._require_lock = require_object_lock
 
     @property
     def staging_dir(self) -> Path:
@@ -174,12 +183,17 @@ class S3CapsuleStore:
     def check(self) -> None:
         """Refuse a store that cannot create an object only when it is absent.
 
-        Some S3-compatible servers ignore ``If-None-Match`` and overwrite.
+        Some S3-compatible servers ignore ``If-None-Match`` and overwrite. With
+        ``require_object_lock`` the bucket must also have COMPLIANCE default
+        retention, checked before anything is written.
 
         Raises:
-            CapsuleStoreUnsupportedError: the second create of one key succeeded.
+            CapsuleStoreUnsupportedError: the second create of one key succeeded, or
+                the bucket lacks the required Object Lock.
             CapsuleStoreUnavailableError: the store did not answer.
         """
+        if self._require_lock:
+            self._check_bucket_lock()
         key = f"{self._prefix}probe/{secrets.token_hex(16)}"
         with self._reaching("the start-up check"):
             first = self._objects.put_object_if_absent(key, b"first")
@@ -191,6 +205,35 @@ class S3CapsuleStore:
             raise CapsuleStoreUnsupportedError(
                 "the object store does not honour conditional create (If-None-Match: *), "
                 "so a stored capsule could be overwritten"
+            )
+
+    def _check_bucket_lock(self) -> None:
+        def _validate() -> None:
+            try:
+                self._objects.validate()
+            except ObjectLockNotSupportedError as exc:  # also its mode subclass
+                raise CapsuleStoreUnsupportedError(
+                    f"capsule_store.require_object_lock is set, but {exc}"
+                ) from exc
+
+        with self._reaching("the object lock check"):
+            _validate()
+
+    def _require_locked(self, key: str) -> None:
+        """Refuse unless S3 reports COMPLIANCE retention that has not ended for *key*."""
+        with self._reaching("a retention check"):
+            retention = self._objects.get_object_retention(key)
+        until = retention["retain_until"]
+        if (
+            retention["mode"] != "COMPLIANCE"
+            or not isinstance(until, datetime)
+            or until <= datetime.now(timezone.utc)
+        ):
+            logger.error(
+                "capsule_store_retention_unconfirmed key=%r mode=%r", key, retention["mode"]
+            )
+            raise CapsuleStoreUnavailableError(
+                "the capsule store did not confirm COMPLIANCE retention of what it wrote"
             )
 
     def exists(self, run_id: str) -> bool:
@@ -233,6 +276,8 @@ class S3CapsuleStore:
                 stored = self._digest(key, size)
             if stored != (sha256, size):
                 raise CapsuleStoreIntegrityError(f"{name!r} did not read back as written")
+            if self._require_lock:
+                self._require_locked(key)
             entries.append(_FileEntry(path=name, size=size, sha256=sha256))
 
         commit = _Commit(
@@ -244,6 +289,10 @@ class S3CapsuleStore:
         if len(commit) > _MAX_COMMIT_BYTES:
             raise CapsuleRejectedError("the capsule has too many entries")
         self._commit(run_id, commit)
+        if self._require_lock:
+            # The capsule is already committed: a failure here leaves it stored and
+            # visible, answers 503, and a retry is 409. Never a 201 without retention.
+            self._require_locked(self._commit_key(run_id))
         shutil.rmtree(staged, ignore_errors=True)
 
     def materialize(self, run_id: str) -> AbstractContextManager[Path]:
@@ -469,6 +518,11 @@ def build_s3_capsule_store(config: CapsuleStoreConfig, staging_dir: Path) -> S3C
     # The configured endpoint only: NOVA_S3_ENDPOINT_URL does not redirect a server.
     objects.endpoint_url = config.endpoint_url
     objects._get_client()  # a missing boto3 says so, not "store unavailable"
-    store = S3CapsuleStore(objects, prefix=config.prefix, staging_dir=staging_dir)
+    store = S3CapsuleStore(
+        objects,
+        prefix=config.prefix,
+        staging_dir=staging_dir,
+        require_object_lock=config.require_object_lock,
+    )
     store.check()
     return store

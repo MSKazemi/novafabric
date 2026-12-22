@@ -283,9 +283,12 @@ RestartSec=10
 WantedBy=multi-user.target
 ```
 
-With the prolog's per-job spools, nothing drains a spool that still holds events when its job
-ends. Run the forwarder on it again before the directory is cleared (`/tmp` is cleared on
-reboot); it is drained when no `*.jsonl` or `*.unreadable` file is left. An `.unreadable` file
+The epilog drains the job's spool before it stops the leaf: it runs the forwarder with
+`--drain-until-empty`, bounded by `NOVAFABRIC_EPILOG_DRAIN_PASSES` and
+`NOVAFABRIC_EPILOG_DRAIN_TIMEOUT`, and never deletes the spool. If the hub is unreachable or a
+limit is reached, the events stay in the spool, and `epilog.log` says so. Run the forwarder on it
+again before the directory is cleared (`/tmp` is cleared on reboot); it is drained when no
+`*.jsonl` or `*.unreadable` file is left. An `.unreadable` file
 holds events that were **not** sent (see §2e): do not clear it with the directory.
 
 ### 2e. What is guaranteed

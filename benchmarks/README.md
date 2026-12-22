@@ -41,6 +41,16 @@ ADR-0021 §6 sets these targets for the wire-level capture path:
 The benchmark prints the measured values; comparing them to the
 budgets is a manual exercise (deliberately — local hardware varies).
 
+## OTLP ingest, one capsule per trace (experimental)
+
+```bash
+uv run python benchmarks/otlp_split_latency.py
+```
+
+Times `POST /api/otlp/v1/traces` on a real `nova serve` for 1, 8 and 32 traces, sealed, with
+and without a timestamp authority, with `NOVA_OTLP_SPLIT_TRACES` on and off. The authority is
+a local `openssl ts` one, so a real authority adds its own round trip per capsule.
+
 ## When to update
 
 - After any change to `src/novafabric/capture/orchestrator.py` or

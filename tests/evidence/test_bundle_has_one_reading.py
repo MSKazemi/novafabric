@@ -10,6 +10,7 @@ from __future__ import annotations
 import io
 import json
 import random
+import stat
 import struct
 import zipfile
 from pathlib import Path
@@ -21,9 +22,11 @@ from _bundle_layout import (
     _DISAGREE,
     _END_FIELDS,
     _LOCAL_FIELDS,
+    _NOT_A_FILE,
     _OUTSIDE,
     _directory,
     _insert,
+    _marked_as,
     _second_member,
     _zip64,
 )
@@ -96,6 +99,40 @@ def test_a_member_header_that_differs_from_the_directory_is_refused(
     problems = _problems(bytes(data))
 
     assert [p for p in problems if p.startswith(_DISAGREE)], problems
+
+
+@pytest.mark.parametrize("kind", [stat.S_IFLNK, stat.S_IFIFO, stat.S_IFDIR, stat.S_IFCHR])
+def test_a_member_marked_as_not_a_regular_file_is_refused(bundle: Path, kind: int) -> None:
+    """Extraction tools follow the mark: ``unzip`` makes a link where the verifier read a file."""
+    problems = _problems(_marked_as(bundle.read_bytes(), kind))
+
+    assert [p for p in problems if p.startswith(_NOT_A_FILE)], problems
+
+
+# offset in an index entry of a field no header repeats, and another value for it
+_INDEX_ONLY_FIELDS = {
+    "made-by-version": (4, 63),
+    "made-by-system": (5, 0),
+    "disk-number-start": (34, 1),
+    "text-flag": (36, 1),
+    "dos-attributes": (38, 0x01),
+    "permissions": (40, 0xFF),
+}
+
+
+@pytest.mark.parametrize("field", list(_INDEX_ONLY_FIELDS))
+def test_an_index_only_field_that_changes_no_name_or_content_is_accepted(
+    bundle: Path, field: str
+) -> None:
+    """Pins the list in ``docs/browser-verifier/README.md``."""
+    offset, value = _INDEX_ONLY_FIELDS[field]
+    data = bytearray(bundle.read_bytes())
+    data[_directory(bytes(data)) + offset] = value
+
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as zf:
+        outcome = verify_bundle_archive(zf)
+
+    assert data != bundle.read_bytes() and outcome.ok, outcome.problems()
 
 
 def test_bytes_hidden_inside_a_compressed_stream_are_refused(bundle: Path) -> None:

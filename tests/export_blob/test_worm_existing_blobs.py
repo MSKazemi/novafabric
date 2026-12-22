@@ -23,6 +23,7 @@ from novafabric.export_blob.destinations import (
 )
 from novafabric.export_blob.models import MANIFEST_FILENAME, WormIntent
 from novafabric.export_blob.service import CapsuleSelection, ExportResult, export_batch
+from novafabric.storage._s3_worm import WormLockUnverifiedError
 
 _UNLOCKED_KEY = "dev.novafabric.worm_unlocked"
 
@@ -158,7 +159,9 @@ class _LockingS3Client(FakeS3Client):
             raise RuntimeError("AccessDenied: COMPLIANCE retention cannot be shortened")
         self.retention[Key] = Retention
 
-    def get_object_retention(self, *, Bucket: str, Key: str) -> dict[str, object]:
+    def get_object_retention(
+        self, *, Bucket: str, Key: str, VersionId: str | None = None
+    ) -> dict[str, object]:
         if Key not in self.retention:
             raise RuntimeError("NoSuchObjectLockConfiguration")
         return {"Retention": self.retention[Key]}
@@ -220,3 +223,66 @@ class TestS3:
 
         assert len(result.unlocked) == 1
         assert key not in client.retention
+
+    @pytest.mark.parametrize("answer", ["no-lock", "governance", "shorter", "read-failed"])
+    def test_accepted_request_without_a_confirmed_lock_is_refused(
+        self, capsule_root: Path, signer, answer: str
+    ) -> None:
+        soon = datetime.now(timezone.utc) + timedelta(days=1)
+        far = datetime.now(timezone.utc) + timedelta(days=900)
+
+        class Unconfirming(_LockingS3Client):
+            def get_object_retention(
+                self, *, Bucket: str, Key: str, VersionId: str | None = None
+            ) -> dict[str, object]:
+                if answer == "read-failed":
+                    raise RuntimeError("SlowDown")
+                held = {
+                    "no-lock": {},
+                    "governance": {"Mode": "GOVERNANCE", "RetainUntilDate": far},
+                    "shorter": {"Mode": "COMPLIANCE", "RetainUntilDate": soon},
+                }[answer]
+                return {"Retention": held}
+
+        client = Unconfirming()
+        _selection_, dest, key = self._plain(capsule_root, signer, client)
+        content_hash = "sha256:" + key.rsplit("/", 1)[-1]
+
+        # Asked of the blob alone: the locked manifest put would refuse on this double too.
+        with pytest.raises(WormLockUnverifiedError):
+            dest.lock_blob(content_hash)
+
+    @pytest.mark.parametrize("args_worm", ["new-blob", "existing-blob"])
+    def test_cli_reports_an_unconfirmed_lock_as_resumable(
+        self,
+        capsule_root: Path,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        args_worm: str,
+    ) -> None:
+        class Unconfirming(_LockingS3Client):
+            def get_object_retention(
+                self, *, Bucket: str, Key: str, VersionId: str | None = None
+            ) -> dict[str, object]:
+                raise RuntimeError("SlowDown")
+
+        client = Unconfirming()
+        dest = S3Destination("audit-bucket", "", "s3://audit-bucket", client=client)
+        monkeypatch.setattr(
+            "novafabric.export_blob.destinations.resolve_destination", lambda *a, **k: dest
+        )
+        capsule = make_capsule(capsule_root, "run-a")
+        priv, _pub = generate_keypair(tmp_path / "keys")
+        args = [
+            "export-blob", "--dest", "s3://audit-bucket", "-c", str(capsule), "--key", str(priv),
+        ]
+        runner = CliRunner()
+        if args_worm == "existing-blob":
+            assert runner.invoke(app, args).exit_code == 0
+
+        result = runner.invoke(app, [*args, "--worm"])
+
+        assert result.exit_code == 1, result.output
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert "Export failed (resumable" in result.output
+        assert "compliance until" not in result.output

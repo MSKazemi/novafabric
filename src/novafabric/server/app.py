@@ -446,7 +446,7 @@ def create_app(config: ServerConfig) -> FastAPI:
     app.include_router(capsules_router, prefix="/v0")
     app.include_router(lineage_router, prefix="/v0")
     app.include_router(replays_router, prefix="/v0", dependencies=local_capsules)
-    app.include_router(evidence_router, prefix="/v0", dependencies=local_capsules)
+    app.include_router(evidence_router, prefix="/v0")
     app.include_router(admin_router, prefix="/v0", dependencies=authority)
     app.include_router(roles_router, prefix="/v0", dependencies=authority)
     # The RFC 8628 device-grant demo flow is unauthenticated scaffolding whose

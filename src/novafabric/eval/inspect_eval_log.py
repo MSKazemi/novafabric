@@ -73,6 +73,7 @@ from novafabric.eval.inspect_interop import (
     import_inspect_data,
 )
 from novafabric.eval.scores import SCORES_FILENAME, append_score
+from novafabric.evidence.bundle_verify import ARCHIVE_OPEN_ERRORS, MEMBER_READ_ERRORS
 
 #: Version of the ``.eval`` archive ↔ capsule mapping implemented here.
 EVAL_ARCHIVE_MAPPING_VERSION = "1.0.0"
@@ -199,7 +200,7 @@ def _read_member(zf: zipfile.ZipFile, source: BinaryIO, info: zipfile.ZipInfo) -
     try:
         with zf.open(info) as handle:
             return handle.read(info.file_size + 1)
-    except (zipfile.BadZipFile, zlib.error, NotImplementedError, EOFError, OSError) as exc:
+    except MEMBER_READ_ERRORS as exc:
         raise InspectLogError(
             f"cannot read member {info.filename}: {type(exc).__name__}"
         ) from exc
@@ -274,7 +275,7 @@ def _import_archive(
     stream = io.BytesIO(blob)
     try:
         zf = zipfile.ZipFile(stream)
-    except (zipfile.BadZipFile, NotImplementedError) as exc:
+    except ARCHIVE_OPEN_ERRORS as exc:
         raise InspectLogError(f"{src} is not a .eval (ZIP) archive") from exc
 
     members: list[dict[str, Any]] = []

@@ -30,9 +30,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from novafabric.report.generator import PDF_LIBS_HINT
+from novafabric.serve.capsule_loader import TooManyCapsulesError
 from novafabric.serve.http_cache import conditional_json
 from novafabric.serve.report_registry import REPORTS, ReportSpec
-from novafabric.serve.reports import rows_to_csv
+from novafabric.serve.reports import cut_off_refusal, rows_to_csv, run_history_truncation
 from novafabric.serve.shown_paths import full_paths, shown_record
 from novafabric.viz.report_html import render_report_html
 
@@ -154,8 +155,18 @@ def build_report_export_router(
             verdict = await asyncio.to_thread(aggregate_guard, report_id)
             if verdict is not None:
                 return JSONResponse(status_code=409, content={"aggregate": verdict.as_dict()})
-        columns, rows = await asyncio.to_thread(spec.run, capsule_dir, db_path, filters)
+        try:
+            columns, rows = await asyncio.to_thread(spec.run, capsule_dir, db_path, filters)
+        except TooManyCapsulesError as exc:
+            return JSONResponse(
+                status_code=409, content={"aggregate": cut_off_refusal(exc).as_dict()}
+            )
         rows = _shown_rows(report_id, rows, request)
+        notes = spec.notes() if spec.notes else []
+        if report_id == "run-history":
+            cut = await asyncio.to_thread(run_history_truncation, capsule_dir, db_path)
+            if cut:
+                notes = [*notes, cut.as_dict()["reason"]]
         chart_svg = spec.chart.render(rows, filters) if spec.chart else None
         html = render_report_html(
             title=spec.title,
@@ -165,7 +176,7 @@ def build_report_export_router(
             chart_title=spec.chart.title if (spec.chart and chart_svg) else None,
             filters=filters,
             generated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            notes=spec.notes() if spec.notes else None,
+            notes=notes or None,
         )
         if format == "html":
             return HTMLResponse(

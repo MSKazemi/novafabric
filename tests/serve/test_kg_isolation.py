@@ -331,3 +331,43 @@ def test_worker_log_records_reach_the_server_log(
     caplog.set_level(logging.INFO)
     assert serve().post("/api/kg/init", headers=AUTH).json()["ok"] is True
     assert any("KG schema initialised" in r.getMessage() for r in caplog.records)
+
+
+def test_a_crash_while_closing_pauses_the_graph_and_the_server_recovers_by_itself(
+    paths: tuple[Path, Path],
+    serve: Callable[[], TestClient],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runs, kg = paths
+    monkeypatch.setenv("NOVA_KG_INGEST_INTERVAL", "3600")
+    kg.parent.mkdir(parents=True)
+    kg.touch()
+    monkeypatch.setattr("novafabric.kg.isolated.CLOSE_CRASH_RETRY_S", 0.5)
+    spawned_file = tmp_path / "spawned"
+    spawned = _fake_worker(
+        tmp_path,
+        monkeypatch,
+        f"first = len(open({str(spawned_file)!r}).read()) == 1\n"
+        "if first:\n"
+        "    print('{\"type\": \"closing\"}', flush=True)\n"
+        "    os.kill(os.getpid(), signal.SIGSEGV)\n"
+        "print('{\"type\": \"result\", \"value\": null}', flush=True)\n",
+    )
+    client = serve()
+
+    first = client.post("/api/kg/init", headers=AUTH)
+    assert first.status_code == 503, first.text
+    detail = first.json()["detail"]
+    assert "while closing the store" in detail and "tried again" in detail
+    assert client.get("/livez", headers=HOST).status_code == 200
+
+    deadline = time.monotonic() + 30
+    while True:
+        again = client.post("/api/kg/init", headers=AUTH)
+        if again.status_code != 503:
+            break
+        assert time.monotonic() < deadline, again.text
+        time.sleep(0.1)
+    assert again.status_code == 200, again.text
+    assert spawned() == 2

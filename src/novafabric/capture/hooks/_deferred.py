@@ -22,13 +22,22 @@ Safety invariants (never violated):
 * **Never block the workload.** A callback that raises is swallowed — a broken
   hook must not break the workload's own import of its SDK.
 * **One-shot.** Each target fires at most once; re-imports are not re-wrapped.
+  It is consumed when the module has executed, not when its spec is found: a
+  probe such as ``importlib.util.find_spec`` imports nothing.
 * **Already-imported is honored.** If the target is already in ``sys.modules``
   when registered (rare at sitecustomize time, but possible), the callback
   fires immediately so no import is missed.
+* **No recursion.** A finder asks the others for the spec, so it must not answer
+  again while it is asking: two finders that delegate would otherwise call each
+  other until ``RecursionError``. A second one appears when this module is
+  imported anew (evicted from ``sys.modules``, or reloaded) while the finder of
+  the first copy is still on ``sys.meta_path``.
 """
 from __future__ import annotations
 
+import functools
 import sys
+import threading
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
@@ -81,6 +90,8 @@ class _PostImportFinder:
 
     def __init__(self) -> None:
         self._callbacks: dict[str, PostImportCallback] = {}
+        # Per thread: another thread's lookup must still be answered.
+        self._looking_up = threading.local()
 
     def register(self, name: str, callback: PostImportCallback) -> None:
         self._callbacks[name] = callback
@@ -91,9 +102,23 @@ class _PostImportFinder:
         path: object = None,
         target: object = None,
     ) -> "ModuleSpec | None":
-        callback = self._callbacks.get(fullname)
-        if callback is None:
+        if fullname not in self._callbacks:
             return None
+        busy: set[str] = self._looking_up.__dict__.setdefault("names", set())
+        if fullname in busy:
+            return None
+        busy.add(fullname)
+        try:
+            return self._wrapped_spec(fullname, path, target)
+        finally:
+            busy.discard(fullname)
+
+    def _wrapped_spec(
+        self,
+        fullname: str,
+        path: object,
+        target: object,
+    ) -> "ModuleSpec | None":
         for finder in sys.meta_path:
             if finder is self:
                 continue
@@ -102,13 +127,17 @@ class _PostImportFinder:
                 continue
             spec: "ModuleSpec | None" = find(fullname, path, target)
             if spec is not None and spec.loader is not None:
-                # One-shot: drop before wrapping so a re-import is not re-wrapped
-                # and so the callback (which may import the SDK's submodules)
-                # cannot re-enter us for the same name.
-                self._callbacks.pop(fullname, None)
-                spec.loader = _PostImportLoader(spec.loader, callback)  # type: ignore[assignment]
+                fire = functools.partial(self._fire, fullname)
+                spec.loader = _PostImportLoader(spec.loader, fire)  # type: ignore[assignment]
                 return spec
         return None
+
+    def _fire(self, fullname: str, module: "ModuleType") -> None:
+        # Popped before the call, so the callback (which may import the SDK's
+        # submodules, or the SDK again) cannot fire a second time.
+        callback = self._callbacks.pop(fullname, None)
+        if callback is not None:
+            callback(module)
 
 
 _finder: _PostImportFinder | None = None

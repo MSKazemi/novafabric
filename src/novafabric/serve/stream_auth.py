@@ -11,12 +11,18 @@ two things that follow from that:
 * **Re-checking.** A Server-Sent Events stream opened by an issued token
   (ADR-0252) asks the token store again every :func:`recheck_seconds`, and at
   once when this server revokes a token, and ends when the token is no longer
-  active. The server token has no record and cannot be revoked; the two
-  WebSockets accept nothing else.
+  active, which includes a token whose lifetime is over. The server token has no
+  record and cannot be revoked.
+* **WebSockets.** The topology viewer's two WebSockets accept the server token or an
+  issued token that holds at least ``read``, such as the short-lived one
+  ``POST /api/topology/credential`` mints for a viewer on another origin. An open
+  socket is closed (4401) by the same re-check as an event stream, on revocation or
+  once the token's lifetime is over.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import logging
 import math
@@ -28,6 +34,7 @@ from typing import Final
 
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
+from starlette.websockets import WebSocket
 
 from novafabric.serve import authz, token_store
 from novafabric.serve.auth import token_fingerprint, token_matches
@@ -54,16 +61,16 @@ STREAM_PATHS: Final[dict[str, str]] = {
     "topology": "/topology/stream",
     "tv5": "/api/tv5/ws",
 }
-#: The streams that accept only the server token.
-SERVER_TOKEN_ONLY: Final = frozenset({"/topology/stream", "/api/tv5/ws"})
+#: The WebSockets: they open for an issued token only if it holds ``read`` or more.
+WEBSOCKET_PATHS: Final = frozenset({"/topology/stream", "/api/tv5/ws"})
 
 
 class StreamRefusedError(Exception):
     """The credential presented does not open this stream."""
 
 
-class ServerTokenRequiredError(StreamRefusedError):
-    """This stream accepts only the server token."""
+class ScopeRequiredError(StreamRefusedError):
+    """The token is known but holds no scope that opens this stream."""
 
 
 class TooManyStreamsError(StreamRefusedError):
@@ -135,8 +142,16 @@ class StreamCredential:
         record = token_store.find_by_digest(self.token_digest)
         return record is not None and authz.record_scope(record) is authz.Scope.admin
 
+    def holds_read(self) -> bool:
+        """True for the server token, or an issued token holding ``read`` or more."""
+        if self.token_digest is None:
+            return True
+        record = token_store.find_by_digest(self.token_digest)
+        held = authz.record_scope(record) if record is not None else None
+        return held is not None and authz.satisfies(held, authz.Scope.read)
+
     def is_active(self) -> bool:
-        """False once the issued token is revoked, or the store cannot be read."""
+        """False once the token is revoked or has expired, or the store cannot be read."""
         if self.token_digest is None:
             return True
         try:
@@ -182,8 +197,8 @@ class StreamAuth:
         """
         path = STREAM_PATHS[stream]
         credential = self.credential_for(token)
-        if path in SERVER_TOKEN_ONLY and credential.token_digest is not None:
-            raise ServerTokenRequiredError("this stream accepts only the server token")
+        if path in WEBSOCKET_PATHS and not credential.holds_read():
+            raise ScopeRequiredError("this token holds no scope that opens this stream")
         return self.tickets.mint(
             path, credential.subject, credential_digest=credential.token_digest
         )
@@ -212,8 +227,8 @@ class StreamAuth:
         """
         if token:
             credential = self.credential_for(token)
-            if path in SERVER_TOKEN_ONLY and credential.token_digest is not None:
-                raise ServerTokenRequiredError("this stream accepts only the server token")
+            if path in WEBSOCKET_PATHS and not credential.holds_read():
+                raise ScopeRequiredError("this token holds no scope that opens this stream")
             return credential
         if ticket:
             return self.redeem_ticket(ticket, path)
@@ -255,6 +270,34 @@ class StreamAuth:
     def token_revoked(self) -> None:
         """Make every open stream re-check now."""
         self._guard.wake()
+
+    def watch_socket(
+        self, websocket: WebSocket, credential: StreamCredential
+    ) -> Callable[[], None]:
+        """Close *websocket* (4401) once *credential* is no longer active.
+
+        The server token has no record and is never closed this way. Otherwise the socket
+        is re-checked every ``recheck_s`` seconds, and at once on a revocation, so one
+        whose token has been revoked or whose lifetime is over ends within that interval.
+        Returns the function that stops watching; call it when the socket is done.
+        """
+        if credential.token_digest is None:
+            return lambda: None
+
+        async def still_active() -> bool:
+            return credential.is_active()
+
+        async def close_when_inactive() -> None:
+            await self._guard.watch(still_active)
+            with contextlib.suppress(Exception):
+                await websocket.close(code=4401)
+
+        watcher = asyncio.ensure_future(close_when_inactive())
+
+        def stop() -> None:
+            watcher.cancel()
+
+        return stop
 
     async def guard(
         self, body: AsyncIterator[str], credential: StreamCredential

@@ -32,10 +32,11 @@ class DiffSlot:
     async def hold(self, work: Coroutine[Any, Any, T]) -> T:
         """Run *work* in this place and release it when the work has ended.
 
-        Sending what *work* returns takes no place: a client that reads slowly,
-        or not at all, does not keep others out. A cancelled request keeps the
-        place until *work* is done, because a thread it started goes on after
-        the cancellation.
+        Sending what *work* returns takes no place here: a client that reads
+        slowly, or not at all, does not keep others from being built (the larger
+        cap of :mod:`novafabric.serve.unsent` does count it). A cancelled request
+        keeps the place until *work* is done, because a thread it started goes on
+        after the cancellation.
         """
         task = asyncio.ensure_future(work)
         try:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import json
+import tempfile
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -35,7 +36,13 @@ from novafabric.promote.predicates import (
 from novafabric.promote.verifier import verify_sod
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.server.auth import AuthContext
-from novafabric.server.deps import get_capsule_dir, require_local_capsules
+from novafabric.server.capsule_lease import keeps_capsules_locally, lend_capsule
+from novafabric.server.capsule_store import (
+    CapsuleNotStoredError,
+    CapsuleStore,
+    FilesystemCapsuleStore,
+)
+from novafabric.server.deps import get_capsule_dir, get_capsule_store
 from novafabric.server.errors import BadRequestError, NotFoundError
 from novafabric.server.rbac import Role, require_role
 
@@ -233,23 +240,41 @@ _EXIT_CODE_TO_CHECK: dict[int, int] = {3: 0, 4: 1, 5: 2, 6: 3, 7: 4}
 @router.post(
     "/{capsule_id}/verify",
     response_model=VerifyResponse,
-    dependencies=[Depends(require_local_capsules)],
 )
 async def verify_seal_chain(
     capsule_id: str,
     _auth: Annotated[AuthContext, Depends(require_role(Role.reader))] = None,  # type: ignore[assignment]
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
+    store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
 ) -> VerifyResponse:
     """Run the five-check SoD verifier for a capsule's promote bundles.
 
     The proposal's signed capsule digest is recomputed from the server's capsule
     (review cli-b-01): content changed since the proposal, or a capsule the server
-    does not hold, fails with ``exit_code`` 10.
+    does not hold, fails with ``exit_code`` 10. With another capsule store the
+    capsule is lent as a checked temporary copy: 503 when the store does not
+    answer, 500 when what it holds fails a check, never the local directory.
     """
+    if store is None:  # called outside the app: the capsule directory is the store
+        store = FilesystemCapsuleStore(capsule_dir)
+    if keeps_capsules_locally(store):
+        try:
+            capsule_path = safe_child(capsule_dir, capsule_id, field="capsule_id")
+        except (UnsafePathSegmentError, PathEscapeError) as exc:
+            raise BadRequestError(path_refusal(exc, field="capsule_id")) from exc
+        return _verify_chain(capsule_id, capsule_path)
     try:
-        capsule_path = safe_child(capsule_dir, capsule_id, field="capsule_id")
-    except (UnsafePathSegmentError, PathEscapeError) as exc:
-        raise BadRequestError(path_refusal(exc, field="capsule_id")) from exc
+        lease = await lend_capsule(store, capsule_id, field="capsule_id")
+    except CapsuleNotStoredError:
+        # The same checks as for a capsule the filesystem store does not hold (the
+        # trust root first, then exit 10), on a path that cannot exist.
+        with tempfile.TemporaryDirectory(prefix="absent-") as empty:
+            return _verify_chain(capsule_id, Path(empty) / "none", held=False)
+    with lease as lent:
+        return _verify_chain(capsule_id, lent)
+
+
+def _verify_chain(capsule_id: str, capsule_path: Path, *, held: bool = True) -> VerifyResponse:
     data_dir = _data_dir()
     db_path = _merkle_db_path()
 
@@ -291,11 +316,14 @@ async def verify_seal_chain(
         if failed_check_idx == -1:
             check_results = []
 
+    message = result.message
+    if not held and result.exit_code == 10:
+        message = f"capsule {capsule_id!r} is not held by this server"
     return VerifyResponse(
         capsule_id=capsule_id,
         passed=result.passed,
         exit_code=result.exit_code,
-        message=result.message,
+        message=message,
         check_results=check_results,
         content_checked=result.content_checked,
     )

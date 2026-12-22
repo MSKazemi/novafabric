@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 
@@ -18,7 +19,19 @@ class FakeClientError(Exception):
 class FakeS3:
     """One bucket in a dict. ``fail`` raises before an operation; ``after`` runs after it."""
 
-    def __init__(self, *, page_size: int = 2, honours_if_none_match: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        page_size: int = 2,
+        honours_if_none_match: bool = True,
+        lock_mode: str | None = None,
+    ) -> None:
+        """*lock_mode*: None = Object Lock off; ``"COMPLIANCE"``, ``"GOVERNANCE"`` or
+        ``"none"`` (enabled, no default retention). Objects get that retention on write,
+        except the keys in ``unlocked`` and those in ``expired`` (retention already over)."""
+        self.lock_mode = lock_mode
+        self.unlocked: set[str] = set()
+        self.expired: set[str] = set()
         self.objects: dict[str, bytes] = {}
         self.page_size = page_size
         self.honours_if_none_match = honours_if_none_match
@@ -68,6 +81,28 @@ class FakeS3:
         }
         if answer["IsTruncated"]:
             answer["NextContinuationToken"] = page[-1]
+        return answer
+
+    def get_object_lock_configuration(self, *, Bucket: str) -> dict[str, Any]:
+        self._begin("lock-config", Bucket)
+        if self.lock_mode is None:
+            raise FakeClientError("ObjectLockConfigurationNotFoundError", 404)
+        config: dict[str, Any] = {"ObjectLockEnabled": "Enabled"}
+        if self.lock_mode != "none":
+            config["Rule"] = {"DefaultRetention": {"Mode": self.lock_mode, "Days": 365}}
+        return {"ObjectLockConfiguration": config}
+
+    def head_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        self._begin("head", Key)
+        if Key not in self.objects:
+            raise FakeClientError("404", 404)
+        answer: dict[str, Any] = {"ContentLength": len(self.objects[Key]), "ETag": '"fake"'}
+        if self.lock_mode in ("COMPLIANCE", "GOVERNANCE") and Key not in self.unlocked:
+            now = datetime.now(timezone.utc)
+            answer["ObjectLockMode"] = self.lock_mode
+            answer["ObjectLockRetainUntilDate"] = (
+                now - timedelta(days=1) if Key in self.expired else now + timedelta(days=365)
+            )
         return answer
 
     def delete_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:

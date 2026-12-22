@@ -16,8 +16,13 @@ from pydantic import BaseModel, Field
 from novafabric.serve import audit
 from novafabric.server import workspace_store
 from novafabric.server.auth import AuthContext
-from novafabric.server.deps import DbPath
-from novafabric.server.errors import ConflictError, NotFoundError
+from novafabric.server.config import ServerConfig
+from novafabric.server.deps import DbPath, get_config
+from novafabric.server.errors import (
+    ConflictError,
+    NotFoundError,
+    UnsupportedWithObjectStoreError,
+)
 from novafabric.server.rbac import Role, require_role
 
 router = APIRouter(prefix="/orgs", tags=["orgs"])
@@ -39,8 +44,34 @@ async def create_org(
     body: CreateOrgRequest,
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
     db_path: DbPath,
+    config: Annotated[ServerConfig, Depends(get_config)],
 ) -> dict[str, Any]:
-    """Create an organization (admin only)."""
+    """Create an organization (admin only).
+
+    The start-up check (``check_multi_org_shared_store``) refuses to serve more than one
+    organization from a capsule store that is not partitioned by organization. This
+    applies the same rule while running, so an organization created after the start
+    cannot make the server refuse its next restart:
+
+    * capsules in an object store: a single organization only (501);
+    * the filesystem store: a second organization needs
+      ``i_accept_shared_capsule_store`` (409 ``shared_capsule_store_not_acknowledged``).
+    """
+    if workspace_store.list_orgs(db_path=db_path):
+        if config.capsule_store.backend != "filesystem":
+            raise UnsupportedWithObjectStoreError(
+                "an organization already exists, and an object-store capsule store serves "
+                "a single organization only"
+            )
+        if not config.i_accept_shared_capsule_store:
+            raise ConflictError(
+                "an organization already exists, and the capsule store is not partitioned "
+                "by organization: every organization could list and fetch every other's "
+                "capsules. Start the server with --i-accept-shared-capsule-store "
+                "(or NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE=1) to allow more than "
+                "one, or keep a single organization.",
+                code="shared_capsule_store_not_acknowledged",
+            )
     try:
         org = workspace_store.create_org(body.slug, body.name, auth.subject, db_path=db_path)
     except workspace_store.SlugConflictError as exc:

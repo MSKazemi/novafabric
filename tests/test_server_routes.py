@@ -795,7 +795,7 @@ class TestReplays:
 
         schedule_resp = client.post(
             "/v0/replays",
-            json={"run_id": run_id, "mode": "mocked"},
+            json={"run_id": run_id, "mode": "forensic"},
         )
         replay_id = schedule_resp.json()["replay_id"]
 

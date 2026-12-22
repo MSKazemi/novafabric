@@ -239,6 +239,8 @@ source you trust, not from whoever sent you the bundle.</p>
   const OUTSIDE = "bundle has bytes outside its listed members" + AGAIN;
   const COMMENT = "bundle has a ZIP comment" + AGAIN;
   const DISAGREE = "bundle ZIP headers disagree" + AGAIN;
+  const NOT_A_FILE = "bundle marks a member as something other than a regular file" + AGAIN;
+  const SPECIAL_MODE = "bundle gives a member a setuid, setgid or sticky mode" + AGAIN;
 
   async function readZip(buf) {
     const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
@@ -286,6 +288,10 @@ source you trust, not from whoever sent you the bundle.</p>
         }
       }
       if (commentLen) throw new Invalid(COMMENT);
+      const mode = u32(at + 38) >>> 16;
+      const kind = mode & 0o170000; // Unix file type; 0 when none is recorded
+      if (kind && kind !== 0o100000) throw new Invalid(NOT_A_FILE);
+      if (mode & 0o7000) throw new Invalid(SPECIAL_MODE); // setuid, setgid, sticky
       const rawName = buf.subarray(at + 46, at + 46 + nameLen);
       if (!(flags & 0x800) && rawName.some((b) => b > 0x7f)) {
         throw new Unsupported("non-UTF-8 member names are not supported here");

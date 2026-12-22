@@ -30,7 +30,7 @@ from novafabric.safetycase.compiler import SafetyCaseCompiler
 from novafabric.safetycase.models import BackingState
 from novafabric.serve.app import create_app
 from novafabric.server.app import create_app as create_server
-from novafabric.server.config import ServerConfig
+from novafabric.server.config import ReplaysConfig, ServerConfig
 
 SCHEMA = Path(__file__).resolve().parents[2] / "schemas" / "replay-result.schema.json"
 TOKEN = "replay-seal-state-token-1234"
@@ -112,7 +112,11 @@ def server(store: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iter
     store.mkdir()
     monkeypatch.setenv("NOVAFABRIC_JOBS_DB", str(tmp_path / "jobs.db"))
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(store))
-    config = ServerConfig(insecure_no_auth=True, db_path=str(tmp_path / "registry.db"))
+    config = ServerConfig(
+        insecure_no_auth=True,
+        db_path=str(tmp_path / "registry.db"),
+        replays=ReplaysConfig(allow_mocked=True),
+    )
     with TestClient(create_server(config)) as c:
         yield c
 

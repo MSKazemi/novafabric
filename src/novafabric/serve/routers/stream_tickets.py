@@ -19,7 +19,7 @@ from pydantic import BaseModel
 
 from novafabric.serve.auth import extract_bearer
 from novafabric.serve.stream_auth import (
-    ServerTokenRequiredError,
+    ScopeRequiredError,
     StreamAuth,
     StreamRefusedError,
 )
@@ -61,12 +61,12 @@ def build_stream_tickets_router(
 
         Pass it as ``?ticket=`` to the stream: once, within ``expires_in``
         seconds. ``runs`` and ``metrics`` streams end when the issued token that
-        minted the ticket is revoked. ``topology`` and ``tv5`` need the server
-        token (403 otherwise).
+        minted the ticket is revoked or expires. ``topology`` and ``tv5`` need the
+        server token or an issued token that holds ``read`` (403 otherwise).
         """
         try:
             ticket = stream_auth.mint_ticket(body.stream, extract_bearer(authorization) or "")
-        except ServerTokenRequiredError as exc:
+        except ScopeRequiredError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from None
         except StreamRefusedError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from None

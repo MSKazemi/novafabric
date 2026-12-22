@@ -71,7 +71,9 @@ class ExportDestination(Protocol):
     def lock_blob(self, content_hash: str) -> str | None:
         """Apply WORM protection to an already-present blob after checking its bytes.
 
-        Returns ``None`` when the blob is protected, else why it is not.
+        Returns ``None`` when the blob is protected, else why it is not. A store
+        that accepts a lock request and then does not show the lock raises
+        ``WormLockUnverifiedError``.
         """
         ...
 
@@ -205,6 +207,8 @@ class S3Destination:
     def lock_blob(self, content_hash: str) -> str | None:
         target = {"Bucket": self._bucket, "Key": self._key(blob_key(content_hash))}
         until = datetime.now(tz=timezone.utc) + timedelta(days=self._retention_days)
+        until = until.replace(microsecond=0)  # a store need not keep sub-second digits
+        refused: Exception | None = None
         try:
             resp = self._client.get_object(**target)
             if "sha256:" + compute_sha256(bytes(resp["Body"].read())) != content_hash:
@@ -216,14 +220,43 @@ class S3Destination:
                     **target,
                     Retention={"Mode": "COMPLIANCE", "RetainUntilDate": until},
                 )
-            except Exception:
+            except Exception as exc:
                 # COMPLIANCE retention cannot be shortened: a longer one is refused.
-                current = self._client.get_object_retention(**target)["Retention"]
-                if current["Mode"] != "COMPLIANCE" or current["RetainUntilDate"] < until:
-                    raise
+                refused = exc
         except Exception as exc:
             return f"cannot apply Object Lock retention: {exc}"
+        from novafabric.storage._s3_worm import WormLockUnverifiedError
+
+        # An accepted request is not a lock; only what the store then shows is.
+        try:
+            self._confirm_lock(target, until)
+        except WormLockUnverifiedError:
+            if refused is None:
+                raise
+            return f"cannot apply Object Lock retention: {refused}"
         return None
+
+    def _confirm_lock(self, target: dict[str, str], until: datetime) -> None:
+        """Raise unless the store shows COMPLIANCE on *target* until at least *until*.
+
+        Nothing is removed: the object was there before this export.
+        """
+        from novafabric.storage._s3_worm import WormLockUnverifiedError
+
+        name = f"s3://{self._bucket}/{target['Key']}"
+        try:
+            held = self._client.get_object_retention(**target)["Retention"]
+            mode, held_until = held.get("Mode"), held.get("RetainUntilDate")
+            locked = mode == "COMPLIANCE" and held_until is not None and held_until >= until
+        except Exception as exc:
+            raise WormLockUnverifiedError(
+                f"could not read back the Object Lock of {name}: {exc}"
+            ) from exc
+        if not locked:
+            raise WormLockUnverifiedError(
+                f"{name} is not COMPLIANCE-locked until {until.isoformat()} "
+                f"(mode={mode!r}, until={held_until!r})"
+            )
 
     def put_manifest(self, name: str, data: bytes, *, worm: bool = False) -> None:
         self._put(self._key(name), data, worm=worm)

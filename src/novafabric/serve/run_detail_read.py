@@ -337,6 +337,54 @@ def check_run(capsule_dir: Path, limits: ReadLimits) -> None:
                 read.hold(handle, call_file=name in (_MODEL_CALLS, _TOOL_CALLS))
 
 
+def _refuse_oversize(handle: BinaryIO, name: str, limits: ReadLimits) -> None:
+    """Refuse an open file over the byte limit from its size, before reading it."""
+    size = os.fstat(handle.fileno()).st_size
+    if size > limits.max_bytes:
+        raise ComparisonTooLargeError("bytes", limits.max_bytes, size, file=name)
+
+
+def read_bounded_file(capsule_dir: Path, name: str, limits: ReadLimits) -> bytes:
+    """A capsule file that is parsed whole, within the byte, value and depth limits.
+
+    Raises:
+        FileNotFoundError: there is no such file.
+        CapsuleEntryError: it is a link or not a regular file.
+        ComparisonTooLargeError: it is over a limit.
+    """
+    most = limits.max_bytes
+    with open_capsule_file(capsule_dir, name, operation=_OPERATION) as handle:
+        _refuse_oversize(handle, name, limits)
+        # One byte more, as the file may still be growing.
+        data = handle.read(-1 if most == sys.maxsize else most + 1)
+    budget = _ReadBudget(limits)
+    budget.take_bytes(len(data))
+    budget.check_line(data)
+    return data
+
+
+def bounded_model_calls(capsule_dir: Path, limits: ReadLimits) -> list[dict[str, Any]]:
+    """Every record of the run's ``model-calls.jsonl``, held to *limits* as it is read.
+
+    A file that is absent, linked or unreadable has none.
+
+    Raises:
+        ComparisonTooLargeError: the file exceeds one of *limits*.
+    """
+    try:
+        with _record_file(capsule_dir, _MODEL_CALLS) as handle:
+            if handle is None:
+                return []
+            _refuse_oversize(handle, _MODEL_CALLS, limits)
+        return RunRead(limits, 0, None).records(capsule_dir, _MODEL_CALLS)[0]
+    except OSError as exc:
+        _log.warning(
+            "capsule_file_not_read",
+            extra={"capsule": str(capsule_dir), "file": _MODEL_CALLS, "reason": str(exc)},
+        )
+        return []
+
+
 def _check_only_appended(
     path: Path, handle: BinaryIO, first: os.stat_result, end: bytes
 ) -> None:

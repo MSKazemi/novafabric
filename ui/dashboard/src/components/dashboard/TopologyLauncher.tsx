@@ -16,7 +16,7 @@
  * See `openTopologyWindow()` for how the viewer gets the token.
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { getConnection } from '../../lib/api';
+import { getConnection, mintTopologyCredential } from '../../lib/api';
 import { isCookieSession } from '../../lib/bearer';
 import {
   FEATURE_CAPABILITY,
@@ -63,10 +63,15 @@ interface OpenViewer {
 const openViewers = new Set<OpenViewer>();
 
 /**
- * Answer a viewer's request for the token: only a tab this page opened, only while
+ * Answer a viewer's request for a token: only a tab this page opened, only while
  * it shows the origin it was opened at, and only to that origin. It asks again on
  * every reload, so the answer comes from the connection as it is then: nothing
  * once disconnected or connected to another server.
+ *
+ * What the viewer gets is never this page's own token: the server mints a read-only
+ * credential that ends after a few minutes (`mintTopologyCredential`). When it
+ * cannot (a server older than that route, or a token that may not mint) the viewer
+ * gets nothing and says its token is missing.
  */
 function onViewerMessage(e: MessageEvent): void {
   if ((e.data as { type?: unknown } | null)?.type !== TOPOLOGY_READY) return;
@@ -75,7 +80,15 @@ function onViewerMessage(e: MessageEvent): void {
     clearTimeout(entry.quiet);
     const { token, base } = getConnection();
     if (!token || serverOrigin(base, window.location.origin) !== entry.origin) continue;
-    entry.viewer.postMessage({ type: TOPOLOGY_TOKEN, token }, entry.origin);
+    void mintTopologyCredential()
+      .then(({ token: viewerToken }) => {
+        if (entry.viewer.closed) return;
+        // Still the server this viewer was opened for?
+        const now = getConnection();
+        if (!now.token || serverOrigin(now.base, window.location.origin) !== entry.origin) return;
+        entry.viewer.postMessage({ type: TOPOLOGY_TOKEN, token: viewerToken }, entry.origin);
+      })
+      .catch(() => undefined);
     return;
   }
 }
@@ -98,9 +111,11 @@ function handOverToken(viewer: Window, origin: string, onQuiet?: () => void): vo
  * A cookie session on the same origin as this page (the bundled case: `nova serve`
  * serves both): the viewer reads this dashboard's stored connection itself. Where it
  * cannot (another origin, or a token held in memory only), the viewer keeps a link
- * to this tab, asks it for the token and is answered by `postMessage`; the token is
- * never part of a URL, and the viewer keeps it in memory only, so this tab has to
- * stay open for a reload of that one to work.
+ * to this tab, asks it for a token and is answered by `postMessage` with a read-only
+ * credential that ends after minutes, never this page's own token; it is never part
+ * of a URL, and the viewer keeps it in memory only, so this tab has to stay open for a
+ * reload of that one to work (a reload asks again, which is also how it gets a new
+ * one once the first has ended).
  * `onQuiet` is called when such a viewer does not ask (its server is older than this
  * hand-off).
  */

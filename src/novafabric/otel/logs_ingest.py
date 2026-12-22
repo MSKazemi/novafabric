@@ -16,7 +16,7 @@
 
 ADR-0127 left standalone OTLP *logs* (``resourceLogs`` → ``scopeLogs`` →
 ``logRecords``) as future design because a span-less log record has nowhere to
-go: the trace ingest (:mod:`genai_ingest`) seals one capsule per export, sealed
+go: the trace ingest (:mod:`genai_ingest`) writes new capsules for each export, sealed
 capsules are never amended, and an open run already has its single writer.
 
 Decision (ADR-0293): log records land in a **sidecar store outside every

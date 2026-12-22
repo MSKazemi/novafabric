@@ -124,6 +124,24 @@ What a binding grants, when a credential's own roles fall short:
 - **SCIM:** a user who is `active: false` gets no role from any mapped group, even
   when the IdP adds them to one; reactivation restores the roles of their groups.
 
+### Replays that run the capsule's command
+
+**Status: experimental.** A `mocked` replay runs the command recorded in the
+capsule. Through `POST /v0/replays` that means on the server host, with the
+server process's environment, and any `writer` can upload a capsule. It is
+therefore refused with `403 server_execution_disabled` by default. To allow it:
+
+```yaml
+replays:
+  allow_mocked: true   # env NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED
+```
+
+With the setting on, `mocked` still needs the `admin` role (`403 forbidden`
+otherwise). Turn it on only where every capsule in the store is trusted to run
+on that host, with that environment: the setting adds no sandbox. `forensic` and
+`dry_run` run nothing and keep needing `writer`. To replay without giving the
+server this power, run `nova replay` where the command may run.
+
 ### Long-lived streams re-check the credential
 
 **Status: experimental.** `GET /v0/replays/{replay_id}/events` (Server-Sent Events)
@@ -180,6 +198,9 @@ registry-tier scoping only: it does not change the RLS key, and the capsule
 store is **not** partitioned by organization — `nova server start` refuses to
 run more than one organization unless you pass
 `--i-accept-shared-capsule-store` (`NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE=1`).
+A running server applies the same rule: without that flag, `POST /v0/orgs` for a
+second organization is refused with `409 shared_capsule_store_not_acknowledged`, so a
+server never gains an organization it would refuse to restart with.
 
 ## 5. Audit trails
 

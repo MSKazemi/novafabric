@@ -29,7 +29,13 @@ DATA_SHA = hashlib.sha256(DATA).hexdigest()
 
 def test_s3_put_sets_object_lock() -> None:
     client = MagicMock()
-    client.put_object.return_value = {"ETag": '"abc123"'}
+    client.put_object.return_value = {"ETag": '"abc123"', "VersionId": "v1"}
+    client.get_object_retention.return_value = {
+        "Retention": {
+            "Mode": "COMPLIANCE",
+            "RetainUntilDate": datetime.now(tz=timezone.utc) + timedelta(days=31),
+        }
+    }
     adapter = S3WormAdapter(bucket="test-bucket", client=client)
     receipt = adapter.put("cap1", b"data", retention_days=30)
     assert receipt.backend_type == "s3"
@@ -57,7 +63,13 @@ def test_s3_get_returns_body() -> None:
 
 def test_s3_put_stores_the_content_sha256_as_metadata() -> None:
     client = MagicMock()
-    client.put_object.return_value = {"ETag": '"e"'}
+    client.put_object.return_value = {"ETag": '"e"', "VersionId": "v1"}
+    client.get_object_retention.return_value = {
+        "Retention": {
+            "Mode": "COMPLIANCE",
+            "RetainUntilDate": datetime.now(tz=timezone.utc) + timedelta(days=2),
+        }
+    }
     S3WormAdapter(bucket="b", client=client).put("cap1", DATA, retention_days=1)
     assert client.put_object.call_args.kwargs["Metadata"] == {SHA256_METADATA_KEY: DATA_SHA}
 

@@ -834,24 +834,33 @@ the NovaFabric `/v0/` error model.
 - `active: false` (or `DELETE`) revokes **all** of the subject's
   `role_assignments` rows immediately — the same table `nova server
   assign-role` writes; the `userName` is the auth subject.
-- `active: false` also makes every offline token (`nova server issue-token`)
-  and every API key (`nova server api-key create`) whose subject or owner is
-  that `userName` fail with `401`, including credentials minted with their own
-  roles, which never read `role_assignments`. Re-activating the user
+- It also removes **all** of the subject's workspace and organization
+  memberships, each audited as `revoke_membership`. Reactivation does not put
+  them back; grant them again. (**Experimental.**)
+- De-provisioning matches an OIDC token when its `sub` equals the SCIM `userName`;
+  users deactivated before memberships were removed this way keep their old
+  memberships until you remove them.
+- `active: false` also makes every OIDC token whose `sub` is that `userName`,
+  every offline token (`nova server issue-token`) and every API key (`nova server
+  api-key create`) whose subject or owner is that `userName` fail with `401`,
+  including credentials minted with their own roles, which never read
+  `role_assignments`. The `sub` match is exact: if your IdP puts a value in
+  `sub` that differs from the SCIM `userName`, the server cannot link the two,
+  so disable the account at the IdP as well. Re-activating the user
   (`active: true`) makes them valid again until they expire; revoke them with
   `nova server revoke-token` or `nova server api-key revoke` if they should
   stay dead.
 - A hard `DELETE` blocks the subject the same way: it leaves a tombstone row
   (table `scim_user_tombstones`, created with the other SCIM tables), so the
-  deleted `userName`'s offline tokens and API keys keep failing with `401`.
+  deleted `userName`'s OIDC tokens, offline tokens and API keys keep failing with `401`.
   Creating a User with the same `userName` again clears the tombstone; the new
   user's `active` flag then decides.
   A user deleted by an older server left no tombstone: `nova server start` writes
   the missing ones from the `user.delete` audit events each time it starts (it
   logs a warning with the count). A delete whose audit event is not in the
   registry cannot be recovered; revoke that subject's keys and tokens yourself.
-- If the SCIM tables cannot be read, offline tokens and API keys are refused
-  (`401`) rather than let through. A registry that never used SCIM is not
+- If the SCIM tables cannot be read, OIDC tokens, offline tokens and API keys
+  are refused (`503`) rather than let through. A registry that never used SCIM is not
   touched: the check is read-only and creates no tables.
 - The ADR-0060 **last-admin lockout guard** applies: a SCIM deprovision that
   would remove the last admin (with no OIDC configured in the server YAML) is refused
@@ -946,7 +955,8 @@ acknowledgement flags `insecure_no_auth`, `i_know_this_is_public`,
 `NOVAFABRIC_SERVER_WEBHOOKS_*` families, `NOVAFABRIC_SERVER_STEP_UP_ENABLED`,
 `NOVAFABRIC_SERVER_INSECURE_NO_AUTH`, `NOVAFABRIC_SERVER_I_KNOW_THIS_IS_PUBLIC`,
 `NOVAFABRIC_SERVER_I_ACCEPT_SHARED_CAPSULE_STORE`,
-`NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT` (full list: `_apply_env_overrides` in
+`NOVAFABRIC_SERVER_DEMO_DEVICE_GRANT`,
+`NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED` (full list: `_apply_env_overrides` in
 `src/novafabric/server/config.py`).
 
 **Secrets come from the environment only:** `NOVAFABRIC_POSTGRES_DSN`,
@@ -975,6 +985,7 @@ capsule_store:
   prefix: nova                 # key prefix inside the bucket
   endpoint_url: https://s3.example.org   # omit for AWS S3
   allow_insecure_endpoint: false         # plain http is otherwise loopback only
+  require_object_lock: false             # true: refuse a bucket or a write without COMPLIANCE retention
 ```
 
 Env overrides: `NOVAFABRIC_SERVER_CAPSULE_STORE_BACKEND`, `_BUCKET`, `_PREFIX`,
@@ -997,15 +1008,52 @@ What changes with `backend: s3`:
   `unreadable`.
 - A store that does not answer is `503 capsule_store_unavailable`. Nothing is
   read from or written to the local capsule directory instead.
+- **Evidence export** (`POST /v0/evidence`) and **seal verification**
+  (`POST /v0/seal/{capsule_id}/verify`) work on the same temporary, checked copy
+  as a get, which is removed when the request ends, also on an error. Their
+  answer for a capsule equals the filesystem server's, apart from the bundle's
+  own id, time and signature. A store that does not answer is `503`, a stored
+  capsule that fails a check is `500 capsule_integrity_failed`, and no bundle is
+  written in either case. A capsule that is not stored is `404` for an export
+  and `exit_code` 10 for a verification, as on the filesystem. The whole capsule
+  is downloaded for each request.
 - **Refused with `501 unsupported_with_object_store`:** delete and bulk delete,
-  score submission, replay, evidence export, seal verification, registration
-  suggestions and usage reports.
+  score submission, replay, registration suggestions and usage reports.
 - The server refuses to start with storage quotas or usage metering configured,
-  or with more than one organization.
+  or with more than one organization. While running, `POST /v0/orgs` for a second
+  organization is refused with `501 unsupported_with_object_store`. The bucket is
+  not partitioned by organization, so this is the only isolation between tenants.
 - Capsules already in the capsule directory are **not** migrated and are not
   listed. Switching back to `filesystem` does not copy bucket capsules back.
 - The list index is a second SQLite file beside `db_path`. It is derived: you can
   delete it and it is rebuilt from the bucket.
+- **`require_object_lock: true`** (`NOVAFABRIC_SERVER_CAPSULE_STORE_REQUIRE_OBJECT_LOCK`)
+  makes the server check retention instead of assuming it. The server **sets no
+  lock itself**: create the bucket with Object Lock and a COMPLIANCE default
+  retention rule. At start-up the server refuses a bucket without Object Lock,
+  with GOVERNANCE or with no default retention, before it writes anything. On
+  each publish it reads back every file and the commit object: unless S3 reports
+  COMPLIANCE retention that has not ended, the answer is `503`, never `201`. A
+  file without retention is never committed. If only the commit object lacks it,
+  the capsule is already stored and visible, the answer is still `503`, and a
+  retry is `409`. The start-up probe object cannot be deleted from a locked
+  bucket and stays until its retention ends. Whether a given S3-compatible
+  service reports Object Lock correctly is **not assumed**: test yours. The
+  option is refused with `backend: filesystem`. It is not a legal retention
+  guarantee.
+- **IAM for the WORM writes.** The bucket needs Object Lock, and with it versioning:
+  a put that returns no `VersionId` cannot be read back and fails. After each put the adapter reads the retention of
+  that version back with **`s3:GetObjectRetention`**; a write is reported as locked
+  only when that read confirms a `COMPLIANCE` lock lasting at least as long as asked.
+  When the read proves that a version has no lock, or a weaker or shorter one, the
+  adapter removes that version by its `VersionId`, which needs
+  **`s3:DeleteObjectVersion`**, and the write fails; the error says whether the
+  version was removed. A failed read (throttling,
+  denied access, a network error) removes nothing and the write fails too. A
+  delete is never sent without a `VersionId`: on a versioned bucket that would only
+  add a delete marker and leave the version in place. Grant both actions to the
+  identity that writes capsules; without `s3:GetObjectRetention` every WORM write is
+  refused.
 - Back up the bucket yourself: `nova backup` does not read it.
 
 ---

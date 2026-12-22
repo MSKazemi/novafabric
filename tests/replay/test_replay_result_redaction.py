@@ -1,8 +1,11 @@
-"""Secret redaction of what a replay writes: check details, drift messages, scan-secrets."""
+"""Secret redaction of what a replay writes: check details, drift messages, the rest of
+the result file, scan-secrets."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -10,9 +13,11 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
+from novafabric.capture.file_effects import OBSERVED_OPERATIONS
 from novafabric.cli.main import app
 from novafabric.replay._engine import ReplayEngine
 from novafabric.replay._flags import ReplayFlags
+from novafabric.replay._result import ReplayResult, write_replay_result
 
 _runner = CliRunner()
 
@@ -277,3 +282,79 @@ def test_a_replay_result_refused_by_the_yaml_limits_is_not_counted_as_fully_scan
 
     assert findings == []
     assert incomplete is True
+
+
+# ── every other string of replay_result.yaml ─────────────────────────────────
+
+
+def test_the_result_file_masks_a_secret_in_any_field(tmp_path: Path) -> None:
+    shown = f"report-{_TOKEN}.txt"
+    result = ReplayResult(
+        replay_id="r", replay_of_run_id="o", mode="mocked", status="failure",
+        start_time="s", end_time="e", duration_ms=1, policy_flags_used=[],
+        env_warnings=[{"kind": "k", "message": shown}],
+        divergence_reason=shown,
+        error={"type": "ReplayLaunchError", "message": shown},
+        replay_contract={"tool_calls_live_by_tool": [{"tool_name": shown, "count": 1}]},
+        fidelity={"checks": [{
+            "name": "file_writes_not_recorded", "note": shown, "recorded": [_NAMED_KEY, _NAMED],
+            "differences": [{"path": shown, _NAMED_KEY: _NAMED}],
+        }]},
+    )
+
+    text = write_replay_result(result, tmp_path).read_text()
+
+    assert _TOKEN not in text and _NAMED not in text
+    assert "report-[REDACTED:github-token].txt" in text
+    assert result.divergence_reason == shown  # the caller's object is not rewritten
+
+
+def test_the_result_file_keeps_its_digests_ids_and_names(tmp_path: Path) -> None:
+    hex64 = hashlib.sha256(b"x").hexdigest()
+    checks = [{
+        "name": "stdout_sha256", "recorded": f"sha256:{hex64}", "replayed": hex64,
+        "note": f"digest {hex64}, commit {hex64[:40]}, id {hex64[:32]}",
+        "differences": [{"path": f"out/{hex64}.bin"}],
+    }]
+    result = ReplayResult(
+        replay_id="01JZZZZZZZZZZZZZZZZZZZZZZZ", replay_of_run_id=hex64[:32], mode="mocked",
+        status="success", start_time="s", end_time="e", duration_ms=1,
+        policy_flags_used=[], env_warnings=[], fidelity={"checks": checks},
+    )
+
+    written = yaml.safe_load(write_replay_result(result, tmp_path).read_text())
+
+    assert written == result.as_dict()
+
+
+def test_a_file_name_the_replay_writes_is_masked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = tmp_path / "work.py"  # the name is put together at run time
+    script.write_text(
+        "open('report-' + 'gh' + 'p_' + 'a1B2c3D4e5F6' * 3 + '.txt', 'w').write('x')\n"
+    )
+    capsule = tmp_path / "run-files"
+    capsule.mkdir()
+    effects = json.dumps({
+        "schema": "novafabric.file-effects/1", "observer": "python-open-audit-hook",
+        "complete": True, "files": [], "operations": list(OBSERVED_OPERATIONS),
+    }).encode()
+    (capsule / "file-effects.json").write_bytes(effects)
+    (capsule / "capsule.yaml").write_text(yaml.dump({
+        "run_id": "run-files", "capture_mode": "cli-wrapper", "exit_code": 0,
+        "command": [sys.executable, str(script)],
+        "evidence_digests": {"file-effects.json": {
+            "sha256": "sha256:" + hashlib.sha256(effects).hexdigest(),
+            "size_bytes": len(effects),
+        }},
+    }))
+    for name in ("model-calls.jsonl", "tool-calls.jsonl"):
+        (capsule / name).write_text("")
+    monkeypatch.chdir(tmp_path)
+
+    _result, result_dir = _replay(tmp_path, capsule, mode="mocked")
+
+    text = (result_dir / "replay_result.yaml").read_text()
+    assert "report-[REDACTED:github-token].txt" in text
+    assert _TOKEN not in text

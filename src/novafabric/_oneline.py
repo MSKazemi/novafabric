@@ -20,6 +20,19 @@ _ELLIPSIS = "…"
 _REPLACED = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 
 
+def visible(value: Any) -> str:
+    """``str(value)``, never cut, with each non-printable character spelled as its escape.
+
+    For names the reader has to tell apart: ``one_line`` would show every one as ``?``.
+    """
+    return "".join(
+        ch.encode("unicode_escape").decode("ascii")
+        if unicodedata.category(ch) in _REPLACED
+        else ch
+        for ch in str(value)
+    )
+
+
 def one_line(value: Any, limit: int = DEFAULT_LIMIT) -> str:
     """``str(value)`` on one line: non-printable characters become ``?``, capped at ``limit``."""
     text = str(value)[: limit + 1]  # bound the work done on a huge value

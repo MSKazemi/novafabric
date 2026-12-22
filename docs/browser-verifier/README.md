@@ -48,9 +48,17 @@ lineage subjects recomputed from the bundle's own files, the manifest's run clai
 signed members statement.
 
 A bundle must also have **exactly one reading**, in both verifiers: every byte belongs to a
-listed member or to the ZIP index, there is no ZIP comment, and each member's header agrees
-with that index. NovaFabric writes bundles this way. If another tool has rewritten one (for
-example by unzipping and zipping it again), verification fails: export the bundle again.
+listed member or to the ZIP index, there is no ZIP comment, each member's header agrees
+with that index, and the index marks no member as a link or another special file or gives it a setuid, setgid
+or sticky mode. NovaFabric
+writes bundles this way. If another tool has rewritten one (for example by unzipping and
+zipping it again), verification fails: export the bundle again.
+
+So a changed byte can leave a bundle verifying, when it changes no member's name, content or
+file type. That covers these index fields, which no header repeats: the version and system
+that wrote the archive, the disk number, the text-file flag, the DOS attributes and the file
+permissions (other than setuid, setgid and sticky). It also covers bits of a compressed stream that do not change what it unpacks
+to. Verification says nothing about any of these.
 
 It does **not** check RFC 3161 timestamps, Sigstore or Rekor entries, certificate chains or
 revocation, NovaSeal seals inside the capsule copy, custody or admissibility blocks, JSON
