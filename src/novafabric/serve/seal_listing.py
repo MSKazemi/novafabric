@@ -33,6 +33,8 @@ from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 from novafabric.trust.novaseal.config import load_signing_profile
 from novafabric.trust.novaseal.log_location import normalize_location
 
+#: The capsule file a run tree reads a node's parent and role from.
+MEMBERSHIP_FILE = "capsule.json"
 #: Additive optional field of a listed run: present (``true``) only when the
 #: capsule carries a seal that does not verify.
 SEAL_INVALID_FIELD = "seal_invalid"
@@ -111,7 +113,7 @@ class SealListing:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._kept: OrderedDict[str, tuple[str, float, bool]] = OrderedDict()
+        self._kept: OrderedDict[str, tuple[str, float, str]] = OrderedDict()
         self._lock = threading.Lock()
 
     def flag(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -123,17 +125,40 @@ class SealListing:
         ]
         if not sealed:
             return rows
-        try:
-            profile = load_signing_profile()
-            loader: Callable[[], Any] = lambda: profile  # noqa: E731
-            trust = _trust_state(profile)
-        except Exception:  # noqa: BLE001 — a profile that cannot be used verifies nothing
-            loader, trust = load_signing_profile, None
+        loader, trust = self._profile()
         for row, capsule_dir in sealed:
-            if self._invalid(capsule_dir, loader, trust):
+            if self._coverage(capsule_dir, loader, trust) == "invalid":
                 row.pop(SEALED_FIELD, None)
                 row[SEAL_INVALID_FIELD] = True
         return rows
+
+    def membership(self, capsule_paths: Iterable[object]) -> dict[str, bool]:
+        """Which sealed capsules' ``capsule.json`` a valid seal covers.
+
+        ``{path: True}`` when the seal verifies and names ``capsule.json`` (a valid
+        seal that leaves it out, an edit since sealing, a broken seal: ``False``).
+        A capsule with no seal is not in the answer: there is nothing to check.
+        """
+        sealed = [
+            Path(path)
+            for path in dict.fromkeys(capsule_paths)
+            if isinstance(path, str) and path and is_sealed(Path(path))
+        ]
+        if not sealed:
+            return {}
+        loader, trust = self._profile()
+        return {
+            str(capsule_dir): self._coverage(capsule_dir, loader, trust) == "bound"
+            for capsule_dir in sealed
+        }
+
+    @staticmethod
+    def _profile() -> tuple[Callable[[], Any], str | None]:
+        try:
+            profile = load_signing_profile()
+            return (lambda: profile), _trust_state(profile)
+        except Exception:  # noqa: BLE001 — a profile that cannot be used verifies nothing
+            return load_signing_profile, None
 
     def count(self, capsule_paths: Iterable[object]) -> SealCounts:
         """:meth:`invalid_among` as counts, for an answer that sums runs."""
@@ -164,9 +189,14 @@ class SealListing:
         invalid = [row["capsule_path"] for row in rows if row.get(SEAL_INVALID_FIELD)]
         return invalid, sealed[len(rows):]
 
-    def _invalid(
+    def _coverage(
         self, capsule_dir: Path, loader: Callable[[], Any], trust: str | None
-    ) -> bool:
+    ) -> str:
+        """``capsule_seal_verdict(...).coverage``, with ``capsule.json`` to be covered.
+
+        Only ``"invalid"`` is a broken seal; a valid seal that leaves ``capsule.json``
+        out is ``"unbound"``, which the run lists do not flag.
+        """
         key = str(capsule_dir)
         started_ns = time.time_ns()
         digest, settled = None, False
@@ -182,15 +212,15 @@ class SealListing:
                     kept = self._kept.get(key)
                 if kept is not None and kept[0] == digest and self._clock() < kept[1]:
                     return kept[2]
-        invalid = (
-            capsule_seal_verdict(capsule_dir, profile_loader=loader).coverage == "invalid"
-        )
+        coverage: str = capsule_seal_verdict(
+            capsule_dir, must_cover=(MEMBERSHIP_FILE,), profile_loader=loader
+        ).coverage
         with self._lock:
             if digest is not None and settled:
-                self._kept[key] = (digest, self._clock() + CACHE_TTL_S, invalid)
+                self._kept[key] = (digest, self._clock() + CACHE_TTL_S, coverage)
                 self._kept.move_to_end(key)
                 while len(self._kept) > CACHE_ENTRIES:
                     self._kept.popitem(last=False)
             else:
                 self._kept.pop(key, None)
-        return invalid
+        return coverage

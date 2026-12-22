@@ -1300,9 +1300,18 @@ Options:
 - `--run-id TEXT` — parent run_id (inferred from `capsule.json` if omitted)
 - `--with-children` — render the full child tree. With or without it, and in both output
   formats, the status of a sealed run comes from its signed manifest, not from `capsule.json`
-  (`unknown` when that manifest cannot be read). This does not check the signature; run
-  `nova verify <capsule_dir>` for that.
+  (`unknown` when that manifest cannot be read). Reading the status does not check the
+  signature; run `nova verify <capsule_dir>` for that.
 - `--output text|json` — output format (default: `text`)
+
+A capsule's parent and role are read from its `capsule.json`. A sealed capsule whose seal does
+not name that file with its current bytes (edited since sealing, added after it, or a seal that
+does not verify) is shown with `(unverified)`, and its `membership_verified` is `false` in
+`--output json`. It is `true` when a valid seal covers the file, and `null` for a capsule that
+is not sealed: there is nothing to check, so the file is read as before and nothing is claimed
+about it. When other capsules shown beside it are sealed, an unsealed one is marked `(unsealed)`
+in the text views (a tree with nothing sealed has no marks). The check verifies one seal per
+capsule shown, so a tree of sealed capsules takes longer to print than before.
 
 ### nova run lineage \<run-id\>
 

@@ -11099,6 +11099,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid run_id")
 
         invalid: set[str] = set()
+        members: dict[str, bool] = {}
 
         def _node_dict(n: CapsuleNode) -> dict[str, Any]:
             return {
@@ -11106,6 +11107,7 @@ def create_app(
                 "status": n.status,
                 "capsule_role": n.capsule_role,
                 "is_synthetic": n.is_synthetic,
+                "membership_verified": members.get(str(n.capsule_dir)),
                 "children": [_node_dict(c) for c in n.children],
                 **({SEAL_INVALID_FIELD: True} if str(n.capsule_dir) in invalid else {}),
             }
@@ -11120,6 +11122,11 @@ def create_app(
         for node in nodes:  # grows as it is walked: every descendant
             nodes.extend(node.children)
         invalid.update(await _seal_invalid_dirs(node.capsule_dir for node in nodes))
+        members.update(
+            await asyncio.to_thread(
+                _seal_listing.membership, [str(node.capsule_dir) for node in nodes]
+            )
+        )
         return {
             "ok": True,
             "root": _node_dict(tree.root),

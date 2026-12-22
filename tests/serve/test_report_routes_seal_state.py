@@ -366,7 +366,10 @@ def _shown_status(base: Path) -> tuple[str, str]:
     """The child's status as the text and the JSON output give it."""
     line = next(line for line in _run_show(base).splitlines() if BAD in line)
     children = json.loads(_run_show(base, "--output", "json"))
-    return line.split()[-1], children[0]["status"]
+    # The sealed child's capsule.json is added after sealing, so the line may end with
+    # the "(unverified)" mark; the status is the last word before it.
+    words = [word for word in line.split() if word != "(unverified)"]
+    return words[-1], children[0]["status"]
 
 
 def test_run_show_takes_a_sealed_status_from_the_signed_manifest(base: Path) -> None:
