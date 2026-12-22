@@ -91,6 +91,15 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.120.0
+
+- **Evidence Bundle verification** compares more of an archive's structure (member headers and the ZIP64 end
+  records), so one archive has one reading in `nova verify`, `nova serve` and the browser verifier.
+- **Sealed capsules**: more commands and directory variables leave a sealed capsule as it is.
+- **`nova serve` and `nova server`** tell a role below `admin` less: the file name of an evidence bundle, not its
+  path, and no library error text in an evidence verification answer. The redact route refuses a field it does not know.
+- Details: the CHANGELOG `[0.120.0]` section and the [release note](docs/releases/v0.120.0.md).
+
 ### 0.119.0
 
 - **The dashboard** no longer stores a pasted token in the browser, and its Content-Security-Policy no longer allows
