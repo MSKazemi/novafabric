@@ -1667,9 +1667,11 @@ info:
 
     route-by-route — it is not an endorsement of new serve/ endpoints.
 
-    Authentication: the shared dashboard token as a Bearer header (?token= only on
+    Authentication: the shared dashboard token as a Bearer header (?token= is refused
 
-    the SSE stream routes), loopback bind by default (ADR-0184).
+    on every route; the stream routes take a single-use ?ticket=), loopback bind by
+
+    default (ADR-0184).
 
     Operations marked x-nova-contract: pending are not yet annotated with an
 
