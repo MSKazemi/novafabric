@@ -9847,7 +9847,11 @@ paths:
 
         A client that falls more than 64 runs behind gets ``event: resync`` and
 
-        the stream ends: it must reconnect and reload its run list.
+        the stream ends: it must reconnect and reload its run list. While no run
+
+        arrives it sends ``event: heartbeat`` every 15 seconds (an ``EventSource``
+
+        ``onmessage`` handler never sees it).
 
         The token is validated inline (SSE cannot use streaming + Depends easily).
 
