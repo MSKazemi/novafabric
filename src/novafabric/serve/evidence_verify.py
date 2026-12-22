@@ -216,7 +216,8 @@ def _check_timestamp(
             return False, None, ["RFC 3161 TSR verification failed: hash mismatch"]
         chain_ok = tsa_chain_check(token, envelope)
     except Exception as exc:  # noqa: BLE001 — a hostile token is reported, never raised
-        return False, None, [f"TSR verification error: {type(exc).__name__}: {exc}"]
+        # The exception's text can name a file on the server (a configured TSA CA): type only.
+        return False, None, [f"RFC 3161 token could not be checked: {type(exc).__name__}"]
     if chain_ok is False:
         return True, False, ["RFC 3161 TSA chain does not reach tsa_ca_certs"]
     return True, chain_ok, []

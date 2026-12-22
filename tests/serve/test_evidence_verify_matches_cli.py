@@ -507,7 +507,8 @@ def test_a_token_check_that_raises_is_reported_not_raised(
     monkeypatch.setattr(timestamp, "verify_timestamp", boom)
     with _zip_with(tmp_path, {"manifest.dsse.tsr": b"tok", RUN_ATT: b"{}"}) as zf:
         ok, _chain, errors = evidence_verify._check_timestamp(zf, {}, _no_anchor)
-    assert ok is False and "hostile token" in errors[0]
+    # Reported with the exception type; its text can name a server file, so it is not shown.
+    assert ok is False and errors == ["RFC 3161 token could not be checked: ValueError"]
 
 
 def test_a_duplicate_member_fails_both_verifiers(
