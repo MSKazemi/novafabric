@@ -174,7 +174,7 @@ export function FailedRunsStrip({
                 onClick={() => onOpen(r)}
                 aria-current={selectedId === r.run_id ? 'true' : undefined}
                 className={clsx(
-                  'w-full flex items-center gap-2 rounded px-1.5 py-0.5 text-left text-[10px] min-w-0',
+                  'w-full min-h-6 flex items-center gap-2 rounded px-1.5 py-0.5 text-left text-[10px] min-w-0',
                   selectedId === r.run_id
                     ? 'bg-[color-mix(in_oklab,var(--color-accent)_12%,transparent)]'
                     : 'hover:bg-[var(--color-surface-hover)]',
