@@ -6460,6 +6460,11 @@ Options:
 Bundles stored at `$NOVAFABRIC_HOME/sigstore/<capsule_id>.bundle.json`.
 Verify with `nova verify --backend sigstore --capsule-id <id>`.
 
+A manifest file that sits in a capsule whose seal fails verification (for example,
+edited after sealing) is refused: the command exits `2`, says nothing was signed and
+contacts no one, as the dashboard's sign route does (`409`). A capsule with no seal is
+still signed.
+
 **Note:** The `sigstore` SDK looks for an ambient identity (GitHub Actions, GCP,
 Buildkite, GitLab, CircleCI) at sign time, and `nova seal sign` opens a browser
 sign-in when there is none. The dashboard server never does: its sign route needs
