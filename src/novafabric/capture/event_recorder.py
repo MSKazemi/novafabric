@@ -63,12 +63,6 @@ logger = logging.getLogger(__name__)
 # Known AI API host fragments — used by _is_ai_api()
 # ---------------------------------------------------------------------------
 _AI_API_HOSTS: tuple[str, ...] = (
-    "api.openai.com",
-    "api.anthropic.com",
-    "api.cohere.ai",
-    "api.together.xyz",
-    "api.mistral.ai",
-    "api.replicate.com",
     "bedrock-runtime.",
     "bedrock.",
     "generativelanguage.googleapis.com",
@@ -92,6 +86,14 @@ _AI_API_ANCHORED: tuple[re.Pattern[str], ...] = (
     ),
     # Vertex AI, global and regional (the Gemini API host is a substring entry above).
     re.compile(r"^https://([a-z0-9-]+-)?aiplatform\.googleapis\.com(:443)?/", re.IGNORECASE),
+    # The six providers the URL registry anchors (278070566): the host itself, not a
+    # look-alike that merely contains it. Same rule as the registry entries.
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.openai\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.anthropic\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.mistral\.ai\.?(:443)?(/|\?|$)", re.IGNORECASE),
+    re.compile(r"^https?://(?:[^/?#@]*@)?api\.replicate\.com\.?(:443)?(/|\?|$)", re.IGNORECASE),
 )
 
 
