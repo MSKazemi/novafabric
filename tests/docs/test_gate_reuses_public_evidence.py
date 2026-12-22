@@ -165,3 +165,32 @@ def test_only_private_only_paths_are_left_for_testing(dual, testsel, monkeypatch
 def test_an_unreadable_public_gitdir_keeps_every_path(dual, testsel, monkeypatch) -> None:
     monkeypatch.setattr(testsel, "REPO", dual["wt"])
     assert testsel.private_only_paths(["pub.txt"], str(dual["root"] / "missing")) is None
+
+
+def _gate_push(cwd: pathlib.Path, require: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(cwd / "scripts" / "test-gate.sh")],
+        cwd=cwd, capture_output=True, text=True, check=False,
+        env=_env() | {"NOVA_GATE_REQUIRE": require},
+    )
+
+
+def test_a_private_tag_push_reuses_a_full_pass_and_runs_nothing(dual) -> None:
+    ledger = dual["root"] / ".git" / "nova-gate-evidence"
+    ledger.write_text(f"{_public_digest(dual)} full abc 2026-12-22T00:00:00Z\n")
+    result = _gate_push(dual["wt"], "full")
+    assert result.returncode == 0, result.stderr
+    assert "the full suite is satisfied" in result.stderr
+
+
+def test_without_a_recorded_pass_a_private_tag_push_gets_no_shortcut(dual) -> None:
+    result = _gate_push(dual["wt"], "full")
+    assert "the full suite is satisfied" not in result.stderr
+    assert "running make test-fast" in result.stderr  # the normal full gate (it fails here: no Makefile)
+
+
+def test_the_public_side_never_takes_the_private_shortcut(dual) -> None:
+    ledger = dual["root"] / ".git" / "nova-gate-evidence"
+    ledger.write_text(f"{_digest(dual['root'])} full abc 2026-12-22T00:00:00Z\n")
+    result = _gate_push(dual["root"], "full")
+    assert "the full suite is satisfied" not in result.stderr
