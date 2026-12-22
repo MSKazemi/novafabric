@@ -527,7 +527,11 @@ edges read from such a capsule. The last two also carry `seal_status` and `seal_
 run asked about. `POST /api/lineage/import` still imports, and lists those capsules in
 `seal_invalid_runs`.
 `GET /api/runs/{run_id}/tree` takes the status of a sealed run from the signed manifest, not from
-`capsule.json`.
+`capsule.json`. Each of its nodes also carries `membership_verified` (additive; always present),
+about the node's parent and role, which are read from `capsule.json`: `true` when a valid seal names
+that file and it still matches, `false` when the capsule is sealed and the seal does not cover it
+(edited since sealing, added after it, or a seal that does not verify), `null` when the capsule is
+not sealed or is a placeholder for a missing run, so nothing signed exists to check.
 
 The reports and the analytics summary refuse nothing either. Each field below is present only when
 it applies:

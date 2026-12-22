@@ -1309,8 +1309,9 @@ not name that file with its current bytes (edited since sealing, added after it,
 does not verify) is shown with `(unverified)`, and its `membership_verified` is `false` in
 `--output json`. It is `true` when a valid seal covers the file, and `null` for a capsule that
 is not sealed: there is nothing to check, so the file is read as before and nothing is claimed
-about it. The check verifies one seal per capsule shown, so a tree of sealed capsules takes
-longer to print than before.
+about it. When other capsules shown beside it are sealed, an unsealed one is marked `(unsealed)`
+in the text views (a tree with nothing sealed has no marks). The check verifies one seal per
+capsule shown, so a tree of sealed capsules takes longer to print than before.
 
 ### nova run lineage \<run-id\>
 

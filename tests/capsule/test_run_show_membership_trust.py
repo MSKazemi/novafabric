@@ -144,3 +144,56 @@ def test_the_plain_child_listing_carries_the_same_field(spool: Path) -> None:
     assert child["membership_verified"] is False
     done = CliRunner().invoke(app, ["run", "show", str(spool / PARENT), "--output", "json"])
     assert [c["membership_verified"] for c in json.loads(done.stdout)] == [False]
+
+
+# -- an unsealed member of a tree that has sealed members ---------------------
+
+
+def _marked(output: str) -> dict[str, bool]:
+    """``{run_id: the line says "(unsealed)"}`` for each run in the text output."""
+    return {
+        next(word for word in line.split() if word.startswith("run-")): "(unsealed)" in line
+        for line in output.splitlines()
+        if "run-" in line and not line.startswith("Children of")
+    }
+
+
+def _show_text(spool: Path, *args: str) -> str:
+    done = CliRunner().invoke(app, ["run", "show", str(spool / PARENT), *args])
+    assert done.exit_code == 0, done.output
+    return done.output
+
+
+def test_an_unsealed_member_of_a_sealed_tree_is_marked(spool: Path) -> None:
+    _store(spool)
+    _capsule(spool, "run-good", parent=PARENT, role="CHILD")
+    _capsule(spool, "run-plain", parent=PARENT, role="CHILD", sealed=False)
+    assert _marked(_show_text(spool, "--with-children")) == {
+        PARENT: False, "run-good": False, "run-plain": True,
+    }
+
+
+def test_an_unsealed_member_is_marked_in_the_plain_listing_too(spool: Path) -> None:
+    _store(spool)
+    _capsule(spool, "run-good", parent=PARENT, role="CHILD")
+    _capsule(spool, "run-plain", parent=PARENT, role="CHILD", sealed=False)
+    assert _marked(_show_text(spool)) == {"run-good": False, "run-plain": True}
+
+
+def test_the_mark_follows_a_sealed_parent_alone(spool: Path) -> None:
+    _store(spool)
+    _capsule(spool, "run-plain", parent=PARENT, role="CHILD", sealed=False)
+    assert _marked(_show_text(spool))["run-plain"] is True
+
+
+def test_a_tree_with_nothing_sealed_has_no_marks(spool: Path) -> None:
+    _capsule(spool, PARENT, role="PARENT", sealed=False)
+    _capsule(spool, "run-plain", parent=PARENT, role="CHILD", sealed=False)
+    assert "(unsealed)" not in _show_text(spool, "--with-children")
+    assert "(unsealed)" not in _show_text(spool)
+
+
+def test_json_still_says_null_for_an_unsealed_member(spool: Path) -> None:
+    _store(spool)
+    _capsule(spool, "run-plain", parent=PARENT, role="CHILD", sealed=False)
+    assert _children(spool)["run-plain"]["membership_verified"] is None

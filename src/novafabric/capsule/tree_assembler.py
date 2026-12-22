@@ -171,6 +171,14 @@ class CapsuleTreeAssembler:
         coverage = capsule_seal_coverage(directory, must_cover=(_MEMBERSHIP_FILE,))
         return None if coverage == "absent" else coverage == "bound"
 
+    def is_sealed(self, run_id: str) -> bool:
+        """Whether the capsule of *run_id* carries a seal (not whether it verifies)."""
+        from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
+
+        self._scan_capsules()
+        directory = self._dirs.get(run_id)
+        return directory is not None and is_sealed(directory)
+
     def get_children(
         self, parent_run_id: str, *, verify_membership: bool = False
     ) -> list[dict[str, Any]]:

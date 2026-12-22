@@ -40,6 +40,18 @@ console = Console()
 #: Appended to a capsule whose parent and role no seal vouches for: it is sealed, and
 #: the seal does not cover its ``capsule.json`` (``nova run show``).
 _UNVERIFIED = " [yellow](unverified)[/yellow]"
+#: Appended to a capsule with no seal when others shown beside it are sealed: nothing
+#: signed vouches for its place in the tree. Not shown when nothing in the tree is sealed.
+_UNSEALED = " [yellow](unsealed)[/yellow]"
+
+
+def _trust_mark(verified: bool | None, *, sealed_tree: bool, synthetic: bool = False) -> str:
+    """The mark for a capsule whose parent and role rest on no signed content."""
+    if verified is False:
+        return _UNVERIFIED
+    if verified is None and sealed_tree and not synthetic:
+        return _UNSEALED
+    return ""
 
 capsule_phase3_app = typer.Typer(
     name="capsule-phase3",
@@ -236,11 +248,19 @@ def show_cmd(
                 }
             typer.echo(json.dumps(_node_dict(tree_result.root), indent=2))
         else:
+            shown = [tree_result.root, *tree_result.orphan_children]
+            for node in shown:  # grows as it is walked: every descendant
+                shown.extend(node.children)
+            sealed_tree = any(node.membership_verified is not None for node in shown)
             rich_tree = Tree(
                 f"[bold]{tree_result.root.run_id}[/bold] "
                 f"[dim]{tree_result.root.status}[/dim]"
                 + (" [yellow](synthetic)[/yellow]" if tree_result.root.is_synthetic else "")
-                + (_UNVERIFIED if tree_result.root.membership_verified is False else "")
+                + _trust_mark(
+                    tree_result.root.membership_verified,
+                    sealed_tree=sealed_tree,
+                    synthetic=tree_result.root.is_synthetic,
+                )
             )
 
             def _add_children(t: object, node: object) -> None:
@@ -254,7 +274,11 @@ def show_cmd(
                         f"[cyan]{child.capsule_role}[/cyan] "
                         f"{child.run_id} "
                         f"[dim]{child.status}[/dim]"
-                        + (_UNVERIFIED if child.membership_verified is False else "")
+                        + _trust_mark(
+                            child.membership_verified,
+                            sealed_tree=sealed_tree,
+                            synthetic=child.is_synthetic,
+                        )
                     )
                     subtree = t.add(label)
                     _add_children(subtree, child)
@@ -265,7 +289,11 @@ def show_cmd(
                 rich_tree.add(
                     f"[yellow]orphan[/yellow] {orphan.run_id} "
                     f"[dim]parent: unknown[/dim]"
-                    + (_UNVERIFIED if orphan.membership_verified is False else "")
+                    + _trust_mark(
+                        orphan.membership_verified,
+                        sealed_tree=sealed_tree,
+                        synthetic=orphan.is_synthetic,
+                    )
                 )
 
             console.print(rich_tree)
@@ -280,12 +308,15 @@ def show_cmd(
             console.print(f"[bold]Children of[/bold] {run_id}:")
             if not children:
                 console.print("  [dim](none)[/dim]")
+            sealed_tree = assembler.is_sealed(run_id) or any(
+                c.get("membership_verified") is not None for c in children
+            )
             for c in children:
                 console.print(
                     f"  [cyan]{c.get('capsule_role', '?')}[/cyan] "
                     f"{c.get('run_id')} "
                     f"[dim]{c.get('status')}[/dim]"
-                    + (_UNVERIFIED if c.get("membership_verified") is False else "")
+                    + _trust_mark(c.get("membership_verified"), sealed_tree=sealed_tree)
                 )
 
 
