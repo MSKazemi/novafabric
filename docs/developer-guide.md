@@ -317,6 +317,11 @@ count the Makefile, the scoped runner or the gate computed, which they mark with
 to be a hard-coded `.git/nova-test-gate-passed`, and in a worktree `.git` is a file, so every
 worktree push re-ran the whole suite inside the hook.
 
+**The hook never starts the full suite unasked.** When a push needs the full tier and no stamp or
+recorded full pass matches its files, the hook stops and says so: record a pass first (`make
+test-gate`, or the maintainers' CI-parity run on the exact commit), or set
+`NOVA_GATE_LAPTOP_FULL=1` for that push to run the suite inside the hook.
+
 **Run the push gate by hand, then push.** git opens the SSH connection to the remote *before*
 running `pre-push`, so a long in-hook gate can outlive it — measured 2026-09-04: a 34-minute
 gate run under load ended with GitHub closing the connection and a *green* gate failing to push
