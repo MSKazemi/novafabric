@@ -40,7 +40,10 @@ _GIT_ENV = {
 
 
 def _env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")} | _GIT_ENV
+    # these tests run inside the push hook too, which exports GIT_* and NOVA_GATE_*: drop both
+    return {
+        k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "NOVA_GATE_"))
+    } | _GIT_ENV
 
 
 def _git(cwd: pathlib.Path, *args: str) -> str:
@@ -53,7 +56,11 @@ def _git(cwd: pathlib.Path, *args: str) -> str:
 def _gate(cwd: pathlib.Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(cwd / "scripts" / "test-gate.sh"), *args],
-        cwd=cwd, capture_output=True, text=True, check=False, env=_env(),
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+        env=_env(),
     )
 
 
@@ -170,7 +177,10 @@ def test_an_unreadable_public_gitdir_keeps_every_path(dual, testsel, monkeypatch
 def _gate_push(cwd: pathlib.Path, require: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bash", str(cwd / "scripts" / "test-gate.sh")],
-        cwd=cwd, capture_output=True, text=True, check=False,
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
         env=_env() | {"NOVA_GATE_REQUIRE": require},
     )
 
@@ -186,7 +196,9 @@ def test_a_private_tag_push_reuses_a_full_pass_and_runs_nothing(dual) -> None:
 def test_without_a_recorded_pass_a_private_tag_push_gets_no_shortcut(dual) -> None:
     result = _gate_push(dual["wt"], "full")
     assert "the full suite is satisfied" not in result.stderr
-    assert "running make test-fast" in result.stderr  # the normal full gate (it fails here: no Makefile)
+    assert (
+        "running make test-fast" in result.stderr
+    )  # the normal full gate (it fails here: no Makefile)
 
 
 def test_the_public_side_never_takes_the_private_shortcut(dual) -> None:
@@ -199,13 +211,20 @@ def test_the_public_side_never_takes_the_private_shortcut(dual) -> None:
 def test_a_push_without_evidence_refuses_an_unasked_laptop_full_run(dual) -> None:
     env = _env() | {"NOVA_GATE_REQUIRE": "full", "NOVA_GATE_FROM_PUSH": "1"}
     gate = str(dual["wt"] / "scripts" / "test-gate.sh")
-    refused = subprocess.run(["bash", gate], cwd=dual["wt"], capture_output=True, text=True,
-                             check=False, env=env)
+    refused = subprocess.run(
+        ["bash", gate], cwd=dual["wt"], capture_output=True, text=True, check=False, env=env
+    )
     assert refused.returncode == 1
     assert "Run the AWS check" in refused.stderr
     assert "running make test-fast" not in refused.stderr
-    asked = subprocess.run(["bash", gate], cwd=dual["wt"], capture_output=True, text=True,
-                           check=False, env=env | {"NOVA_GATE_LAPTOP_FULL": "1"})
+    asked = subprocess.run(
+        ["bash", gate],
+        cwd=dual["wt"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env | {"NOVA_GATE_LAPTOP_FULL": "1"},
+    )
     assert "running make test-fast" in asked.stderr
 
 
