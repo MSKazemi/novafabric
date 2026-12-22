@@ -12,7 +12,7 @@ from rich.markup import escape
 from novafabric._paths import default_replays_dir
 from novafabric.cli._capsule_ref import CapsuleRefError, resolve_capsule_ref
 from novafabric.replay._engine import ReplayEngine
-from novafabric.replay._errors import ReplayOverrideUnenforceableError
+from novafabric.replay._errors import ReplayOverrideUnenforceableError, ReplayUndeclaredToolError
 from novafabric.replay._fidelity import REQUIRED_CHECKS, REQUIRED_WHEN_PRESENT
 from novafabric.replay._fidelity import VERDICT_FAILED as FIDELITY_FAILED
 from novafabric.replay._fidelity import VERDICT_FAITHFUL as FIDELITY_FAITHFUL
@@ -225,6 +225,20 @@ def replay_cmd(
             case_sensitive=False,
         ),
     ] = None,
+    refuse_undeclared: Annotated[
+        bool,
+        typer.Option(
+            "--refuse-undeclared",
+            help=(
+                "mocked mode only, experimental: refuse a recorded model reply that asks "
+                "for a function the capsule holds no result for, before the reply is "
+                "served, so that function never runs. Exit 2 (error.type "
+                "UndeclaredToolRefused, status aborted), naming the call. Covers model "
+                "calls over the OpenAI Chat Completions, OpenAI Responses and Anthropic "
+                "Messages SDKs. Default off: such a function runs live, as before."
+            ),
+        ),
+    ] = False,
 ) -> None:
     """Re-run a captured run against recorded or mocked LLM responses.
 
@@ -343,7 +357,9 @@ def replay_cmd(
          could not be launched: error.type ReplayLaunchError)
       2  --environment did not match the capsule's recorded environment, or
          a file the replay needs (capsule.yaml, replay.yaml, env.lock, a call
-         stream) is present but unusable (a link, FIFO, directory): nothing ran
+         stream) is present but unusable (a link, FIFO, directory): nothing ran;
+         or --refuse-undeclared refused a model reply that asks for an undeclared
+         function before it ran (error.type UndeclaredToolRefused, status aborted)
       3  mocked: refused to start (also under --dry-run) because a replay.yaml
          `allow: false` override names a tool recorded on a transport replay
          cannot intercept (error.type ToolOverrideUnenforceable); --permissive
@@ -429,6 +445,9 @@ def replay_cmd(
     if hermetic_backend is not None and not hermetic:
         console.print("[red]--hermetic-backend only applies with --hermetic[/red]")
         raise typer.Exit(code=1)
+    if refuse_undeclared and mode is not ReplayMode.mocked:
+        console.print("[red]--refuse-undeclared only applies to --mode mocked[/red]")
+        raise typer.Exit(code=1)
 
     flags = ReplayFlags(
         mode=mode.value,
@@ -442,6 +461,7 @@ def replay_cmd(
         required_environment=environment,
         permissive=permissive,
         allow_request_changes=allow_request_changes,
+        refuse_undeclared=refuse_undeclared,
         hermetic=hermetic,
         hermetic_backend=(hermetic_backend or HermeticBackend.auto).value,
     )
@@ -937,4 +957,6 @@ def _refusal_exit_code(error: dict[str, Any]) -> int:
         return ReplayOverrideUnenforceableError.exit_code
     if error.get("type") == HermeticUnavailableError.error_type:
         return HermeticUnavailableError.exit_code
+    if error.get("type") == ReplayUndeclaredToolError.error_type:
+        return ReplayUndeclaredToolError.exit_code
     return 1

@@ -45,7 +45,11 @@ from novafabric.replay._contract import (
     refused_surface,
     summarize,
 )
-from novafabric.replay._dispatcher import REPLAY_DISPATCHER_UNAVAILABLE_EXIT, TOOL_LADDER_ENV
+from novafabric.replay._dispatcher import (
+    REFUSE_UNDECLARED_ENV,
+    REPLAY_DISPATCHER_UNAVAILABLE_EXIT,
+    TOOL_LADDER_ENV,
+)
 from novafabric.replay._echo_recovery import recover_tool_results_from_echo
 from novafabric.replay._env_check import EnvironmentResolver
 from novafabric.replay._errors import (
@@ -53,6 +57,7 @@ from novafabric.replay._errors import (
     CapsuleSealError,
     ModelSurfaceNotServableError,
     ReplayOverrideUnenforceableError,
+    ReplayUndeclaredToolError,
     ToolSurfaceNotServedError,
     UnknownReplayModeError,
 )
@@ -1187,6 +1192,18 @@ class ReplayEngine:
                     "type": "ReplayDivergence",
                     "message": report.divergence_reason or "replay diverged",
                 }
+        # --refuse-undeclared: the reply was refused before an undeclared function
+        # ran; the replay stops there (aborted), whatever the workload then did.
+        undeclared_refusals = [
+            d for d in report.divergences
+            if d.get("kind") == ReplayUndeclaredToolError.kind
+        ]
+        if undeclared_refusals:
+            status = "aborted"
+            run_error = {
+                "type": ReplayUndeclaredToolError.error_type,
+                "message": str(undeclared_refusals[0].get("message", "undeclared tool refused")),
+            }
 
         # ADR-0321: the replay capsule `nova diff` compares with the original,
         # then the outcome-equivalence verdict over it.
@@ -1231,7 +1248,7 @@ class ReplayEngine:
                 capsule_seal=self._source_seal,
                 **_contract_fields(report),
             )
-            if status == "failure":
+            if status in ("failure", "aborted"):  # aborted: run_error is always set here
                 result.error = run_error or {
                     "type": "NonZeroExit",
                     "message": f"Replayed command exited with code {exit_code}",
@@ -1357,6 +1374,10 @@ class ReplayEngine:
             # changes what is sent on purpose.
             if flags.mode == "mocked" and not flags.allow_request_changes:
                 env[REQUEST_CHANGES_ENV] = REQUEST_CHANGES_FAIL
+            if flags.mode == "mocked" and flags.refuse_undeclared:
+                env[REFUSE_UNDECLARED_ENV] = "1"
+            else:  # an inherited value never switches the refusal on
+                env.pop(REFUSE_UNDECLARED_ENV, None)
             env.pop("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", None)
             env.pop(TOOL_POLICY_ENV, None)
             env.pop(INSTALL_REQUIRED_ENV, None)

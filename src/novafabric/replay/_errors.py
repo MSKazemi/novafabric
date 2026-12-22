@@ -357,6 +357,25 @@ class ReplayRecordedModelError(Exception):
         self.error_type = error_type
 
 
+class ReplayUndeclaredToolError(ReplayDivergenceError):
+    """A recorded model reply asked for a tool the capsule holds no result for,
+    and the replay was run with ``--refuse-undeclared``.
+
+    The function is an undeclared one (not ``record.tool``, MCP or a framework
+    tool replay serves), so replay would run it live. The refusal is raised when
+    the reply is served, before the workload receives the call, so the function
+    never runs. The engine records the replay as ``status: aborted`` with
+    ``error.type: UndeclaredToolRefused``; ``nova replay`` exits :attr:`exit_code`.
+    Without the flag nothing changes: the function runs live, as before.
+    """
+
+    kind = "undeclared_tool_refused"
+    #: Stable ``error.type`` written to ``replay_result.yaml``.
+    error_type = "UndeclaredToolRefused"
+    #: ``nova replay`` exit status for this refusal.
+    exit_code = 2
+
+
 class ReplayToolRecordNotServableError(ReplayDivergenceError):
     """A ``record.tool`` call matched a recorded call whose result cannot be
     served faithfully (ADR-0306 D7): payloads were not recorded, the result was

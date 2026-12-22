@@ -972,6 +972,19 @@ exit code or `--require-faithful` (a zero-call run that compared its stdout is s
 extra line, `recorded calls: none were served ...`, only when it is `false`. It is not part of
 the signed re-performance record, whose digest is unchanged.
 
+#### Undeclared functions (experimental)
+
+By default a function the model asks for that the capsule holds no result for runs live
+during a `mocked` replay (see `record.tool` above). With `--refuse-undeclared` the replay
+refuses that reply before it is served, so the workload never receives the call and the
+function's body does not run. The replay ends `status: aborted` with `error.type:
+UndeclaredToolRefused`, the divergence `undeclared_tool_refused` names the function, and
+`nova replay` exits `2`. The check covers the OpenAI Chat Completions, OpenAI Responses and
+Anthropic Messages SDKs, and applies whatever the divergence policy says: the flag is an
+explicit refusal. It does not refuse a function the workload calls directly with no model
+reply in between: the flag only sees calls the recorded model reply names. Nothing changes
+without the flag.
+
 #### Changed model requests (experimental)
 
 Served responses are chosen by position, so a workload whose prompt changed
@@ -1454,7 +1467,9 @@ These limits are stated so you can rely on the parts that do work:
   replayed; an undeclared function's result is only *compared* with the recorded
   one (the echo check, report-only). With the default capture level the records hold digests only and a
   strict replay refuses them with a re-capture hint. Concurrent identical calls
-  pair with records in an unspecified order.
+  pair with records in an unspecified order. By default such a function still runs
+  live; `--refuse-undeclared` refuses it instead, see
+  [undeclared functions](#undeclared-functions-experimental).
 - **The Agents SDK seam depends on private SDK internals** (experimental). It replaces
   `FunctionTool.on_invoke_tool` and re-exposes the SDK invoker's attributes by delegation;
   an SDK release that changes how tools are invoked, rebound or approved can bypass it
