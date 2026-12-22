@@ -11,6 +11,272 @@ longer forwards the submitting shell's environment (ADR-0270).
 
 ## [Unreleased]
 
+## [0.120.0] - 2026-12-22
+
+A correctness and security minor release with behaviour changes; **read the upgrade notes.**
+The redact route refuses a field it does not know, and `nova server` tells a role below `admin` a bundle's file name,
+not its path. More commands and variables leave a sealed capsule as it is, more `nova serve` answers say when a
+seal does not verify, Evidence Bundle verification compares more of the archive, and there are new experimental,
+opt-in pieces: a bucket-backed capsule store for the API server, `nova replay --refuse-undeclared`, an AWS EC2 example
+and a GKE values overlay.
+
+### Added
+
+- **AWS EC2 example: Session Manager role, Compose bootstrap, cost estimate and runbook
+  (experimental, not verified on AWS).** `enable_session_manager` (off by default) makes the
+  `aws-ec2` OpenTofu example create a role limited to Session Manager.
+  `deploy/iac/compose-bootstrap.sh` starts a verified Compose release bundle on the data volume.
+  `scripts/aws_ec2_cost_estimate.py` adds up rates you supply; it ships no price. See
+  [NovaFabric on one AWS EC2 instance](docs/ops/aws-ec2.md). Nothing was run against AWS.
+
+- **Optional GKE values overlay for the Helm chart, and IAM notes for the Compute Engine example
+  (experimental, not run on Google Cloud).** `deploy/helm/novafabric/values-gke.yaml` layers on
+  `values-production.yaml`: it names the `standard-rwo` disk class and keeps the Service
+  `ClusterIP` with no Ingress. The chart README gives install and cleanup commands, and the
+  Compute Engine example lists the roles for whoever applies it. Both are checked offline only.
+
+- **`nova replay --refuse-undeclared` (experimental, opt-in).** In a `mocked` replay, a recorded model reply that asks for a function the capsule holds no result for is refused before it is served, so that function's body does not run. The replay ends `status: aborted` with `error.type: UndeclaredToolRefused` and exits `2`, naming the call. The default is unchanged: such a function still runs live. See [undeclared functions](docs/architecture/replay-modes.md#undeclared-functions-experimental).
+
+- **The API server can keep capsules in an S3-compatible bucket (experimental, opt-in).**
+  `capsule_store.backend: s3` stores sealed capsules as content-addressed objects with a
+  create-once commit, and serves upload, get and list from the bucket with size, digest and
+  seal checks. An unreachable store answers 503 and nothing falls back to local disk. Delete,
+  scores, replay, evidence export, seal verification and usage reports answer 501 in this mode.
+  The default stays the filesystem, and no dependency is added.
+
+### Changed
+
+- **The air-gap bundle's CI job now runs the offline verifier with no network.** It checks
+  the good bundle and requires refusal of an extra, a missing and a corrupted member and
+  of the wrong key. [The air-gapped install guide](docs/ops/air-gapped-install.md) also
+  shows how to push the bundled Helm chart to a private OCI registry.
+
+- **Documented what `first_token_ms` times on the `messages.stream()` helper.** The user guide now names the helper and tool-call-only streams, and says a stream that ends early keeps its value. No recorded value changed.
+
+- **The push gate no longer starts a long run on the maintainer's machine unasked.** A push that needs the full
+  suite and has no recorded full pass for its files now stops and says how to get one (the CI-parity
+  run on the exact commit records it); setting `NOVA_GATE_LAPTOP_FULL=1` runs the suite locally instead.
+  Recorded passes now say where they came from.
+
+- **The push gate reuses a full pass for identical files.** A maintainer push from a second git that
+  shares this working tree (a superset of the published files) no longer reruns the whole fast suite
+  when every published file is byte-identical to a tree that already passed it in full. The gate digests
+  the published files alone, with the published repository's own ignore rules, and looks the digest up
+  in a local record of full passes; any difference falls back to the normal gate. Changed files outside
+  the published set still get their own tier.
+
+- **A tag from the superset git reuses the full pass too.** When the published files of a tagged commit
+  match a tree with a recorded full pass, the gate for that tag runs nothing: the full suite tests only
+  the published files. Without a recorded pass, the tag still runs the full suite.
+
+- **`nova replay --permissive` now says when a model call it cannot serve had its content
+  withheld.** For a record whose content the capsule does not store (a minimized record,
+  an internal, experimental format), the
+  `model_surface_not_servable` divergence states that the content was
+  withheld, besides saying that the call was not served from the capsule and how many calls
+  were counted live. The verdict and what runs live are unchanged.
+
+- **The run tree says which members' parent and role a seal vouches for.** `GET /api/runs/{run_id}/tree`
+  adds `membership_verified` to every node (`true`, `false` when the capsule is sealed and the seal does
+  not cover `capsule.json`, `null` when it is not sealed; an additive field). `nova run show` marks an
+  unsealed capsule `(unsealed)` when other capsules in the tree are sealed, beside the `(unverified)` mark
+  for a sealed one the seal does not cover.
+
+### Fixed
+
+- **The Evidence Bundle layout check accepts ZIP64 member fields.** It accepts the fields
+  Python's `zipfile` writes for a large member or a member far into the archive, and refuses
+  any other extra field. Rewriting a bundle to timestamp it no longer copies the old fields.
+  `nova verify` and `nova serve` still refuse a bundle whose members total more than 1 GiB
+  uncompressed, and the browser verifier reports ZIP64 member fields as not verified.
+
+- **The completeness assertion now reports a time window for model and tool-call records.** It read
+  only `started`, `timestamp` and similar keys, so captured capsules showed `time_window: null`. It
+  now also reads `started_at` and `finished_at`, and the window runs from the first start to the last
+  finish. When the manifest records no capture level, the assertion still says `unknown`, and the
+  field description now says that means "not recorded".
+
+- **The deploy skill, the serve request-path page and the dashboard API description no longer teach
+  `?token=` links.** The skill told a user to open `/dashboard?token=<token>`, which no longer signs in
+  and would put the token in history and logs; it now says to paste the token into the dashboard's
+  sign-in field. The request-path page, its diagram and the generated dashboard API description said the
+  stream routes still take `?token=`; they take a single-use `?ticket=`, and `?token=` is stripped before routing on
+  every route.
+
+- **The ISO 42001 audit-period export names the capsules it leaves out.** A capsule with no
+  usable `created_at` or manifest was dropped without a word. `iso42001-evidence.json` and
+  the server response now list every one in `omitted_capsules`, and one warning gives the
+  count.
+
+- **`nova export-blob` refuses a `file:` destination inside a sealed capsule cleanly.** It now exits
+  `2` with an "Export refused" message, where it ended in a traceback with exit `1`. With `--worm` it
+  also no longer changes the permissions of member blobs already in that directory before refusing.
+
+- **The failed-runs rows on the Runs tab are large enough to hit.** Each row's button was
+  19 px tall, below the 24 px minimum pointer target of WCAG 2.2 success criterion 2.5.8; it
+  is now at least 24 px. A new browser check turns on axe's `target-size` rule (off by
+  default) for the Runs view at 768 and 1024 px. It covers that one criterion on that view
+  only and is not a conformance claim.
+
+- **`novafabric-spool-forwarder --create-stream` refuses a stream that does not keep what it
+  acknowledges** (experimental). An existing stream with interest retention, a per-subject
+  message limit or memory storage could acknowledge an event and then not keep it, while the
+  forwarder deleted the event from its spool. The forwarder now exits `1` at start, leaves the
+  spool and the stream unchanged, and names the setting. To upgrade, use a stream with file
+  storage, limits retention and no per-subject limit. The check runs at start and only with
+  `--create-stream`: behind a leaf node the forwarder cannot read the stream's settings, so
+  confirm them with `nats stream info` ([HPC guide](deploy/hpc/README.md)).
+
+- **Knowledge-graph reads open an existing store read-only.** `nova kg status`, `nova kg query`, `nova kg audit` and the dashboard's knowledge-graph reads no longer checkpoint the store on close. If Kuzu refuses a read-only open for a reason other than a lock, they open it for writing as before. A store whose checkpoint crashes Kuzu can be read as long as Kuzu opens it read-only; ingesting into it still fails, and in `nova serve` an ingest that ends the worker still disables the knowledge graph, reads included, until restart.
+
+- **More commands now leave a sealed capsule as it is.** `nova mcp-proxy` and `nova api-proxy` refuse
+  to record into a sealed capsule, and the Python capsule writer refuses to reopen one.
+  `nova server scim-map-group --config`, `nova migrate-to-postgres --log` and the AI-BOM and migration
+  library functions no longer write over a file the seal covers. `nova collector rebuild --target`,
+  `nova diagnose --replay-dir` and `nova import --capsule-dir` refuse a directory inside a sealed
+  capsule. Each writes nothing when it refuses.
+
+- **The S3 Object Lock check calls the right operation.** `nova storage validate` and
+  `GET /api/storage/validate` called a method that boto3 does not have, so they failed with
+  `AttributeError` before reading the bucket. They now use `GetObjectLockConfiguration`.
+
+- **An Ollama `/api/generate` call records its system prompt once.** A request with a `system` and a `prompt` was captured with the system message twice. It is captured once now. Captures made before this fix still compare as the same request; a changed system prompt is still reported as a difference.
+
+- **The push gate tests what is pushed.** The pre-push hook now refuses a commit that is not checked
+  out, or uncommitted changes, and a change to a file's executable bit no longer reuses an earlier pass.
+
+- **A look-alike URL is no longer recorded as a model call to OpenAI, Anthropic, Cohere, Together, Mistral or Replicate.** The shipped URL registry matched these providers' host names anywhere in a URL. It now matches the provider's own host at the start of the URL, so a URL that only contains the name in its path, query, userinfo or fragment, or that continues it as a longer host name, is not classified. The same host in another spelling (upper case, a trailing dot, an explicit `:443`, plain `http`, or credentials before the host) is still classified. A call to the official host on another port is no longer classified; a custom base URL was never classified and still is not.
+
+- **`nova replay --dry-run` no longer prints `[LIVE]` for a model call that replay answers
+  itself.** A call recorded by the OpenAI or Anthropic SDK hooks whose reply cannot be served is
+  listed as `[intercepted, not served (no network)]` when replay is sure it stays off the
+  network. A call that would be sent, or one the capsule leaves in doubt, is still `[LIVE]`.
+- **The strict replay refusal now says when content was withheld.** For a record whose content
+  the capsule does not store (a minimized record, an internal, experimental format), the
+  `ModelSurfaceNotServable` message states that the content was withheld and that nothing ran
+  live.
+
+- **A permissive mocked replay no longer runs a minimized `messages.stream()` call live.** In a
+  minimized capsule (an internal, experimental format), an Anthropic `messages.stream()` call is
+  now answered without the network, including in capsules already written that name the dropped
+  marker among their withheld fields.
+
+- **`nova run show` no longer presents a sealed capsule's parent and role as fact when its seal does
+  not cover them.** They come from `capsule.json`, which a seal vouches for only when its digests name
+  the file and the bytes still match. A sealed capsule where that does not hold (edited since sealing,
+  added after it, or a seal that does not verify) is marked `(unverified)`, and `--output json` adds
+  `membership_verified` (`true`, `false`, or `null` for an unsealed capsule, which is read as before).
+  The check verifies one seal per capsule shown, so a tree of sealed capsules takes longer to print.
+
+- **The dashboard notices a run stream that stays open but stops delivering.** The server
+  now sends a named `heartbeat` event on `GET /api/runs/stream` while it has no run to send
+  (it was a comment, which a browser never reports). A dashboard that has seen one and then
+  hears nothing for 45 seconds drops the connection, reconnects and reloads the Runs list,
+  instead of showing "live" over stale data. A server without heartbeats is unaffected.
+
+- **A refused Runs live stream is no longer undone by a list answer that arrives after it.** When the
+  stream's ticket request was refused (HTTP 403) while the first list load was still in flight, the late
+  list answer put the runs back and left the "Access refused" text beside them, with no Retry button.
+  The refusal now stands, whichever answer arrives first, until you retry or a later load succeeds.
+
+- `nova eval score add` and `nova eval import-inspect` no longer add files to a sealed capsule.
+  `score add` refuses a `--scores-file` or `--capsule` path inside one (the capsule itself and its
+  own `scores.jsonl` still go to the score store). `import-inspect` puts the scores in the score
+  store and does not write the import record or dataset facet, which it says.
+
+- **`nova seal sign --backend sigstore` refuses a capsule whose seal fails.** A manifest
+  file inside a capsule edited after sealing was signed and logged publicly. The command
+  now exits `2`, signs nothing and contacts no one, as the dashboard's sign route does.
+
+- **The `nova serve` signing route now refuses a capsule whose seal does not verify, and the remaining reads say so.**
+  `POST /api/seal/sigstore/sign` answers 409 and signs nothing, as the export routes do.
+  Distributed validation, the live run stream, the topology seed and stream, and the server's
+  `POST /v0/capsules` (which still stores the capsule) and `GET /v0/capsules/{run_id}` flag it;
+  the experimental S3 capsule store refuses such a capsule instead.
+  All response fields are additive.
+
+- **The run tree and lineage answers now say when a capsule's seal does not verify.** The run
+  tree, child runs and run lineage edges flag each such run with `seal_invalid`, the last two
+  and the OpenLineage events add `seal_status` and `seal_reason` for the run asked about, and a
+  lineage import, which still imports, lists such capsules in `seal_invalid_runs`. The dashboard
+  shows it in each of these views.
+
+- **The run reports and the analytics summary now say when a capsule's seal does not verify.**
+  Run history and capsule compare flag the run. The executive summary and
+  `/api/analytics/summary` state with `seal_invalid_count` how many runs in their totals have
+  such a seal (the totals are unchanged), and with `seal_unchecked_count` how many sealed runs
+  were left unchecked beyond the newest 1,000. The dashboard shows both counts. The run tree
+  also takes a sealed run's status from the signed manifest, no longer from `capsule.json`.
+
+- **The cost burn and throughput reports now say when a capsule's seal does not verify, and
+  `nova run show` takes a sealed run's status from the signed manifest.** Both reports state
+  `seal_invalid_count`, and a `seal_invalid_runs` column says which agent or window holds those
+  runs (the totals are unchanged). Beyond the newest 1,000 sealed runs, `seal_unchecked_count`
+  and `seal_unchecked_runs` say how many were not checked. `nova run show` without
+  `--with-children` no longer takes the status of a sealed child run from `capsule.json`, in
+  text or JSON output; it shows `unknown` when the signed manifest cannot be read.
+
+- **`nova server` no longer writes a query-string credential to its access log.** The shared server
+  reads credentials from the `Authorization` header only, but its uvicorn access log is on, so a client
+  that sent `?token=` or `?access_token=` had the value written with the request line. Both launch
+  paths (`nova server start` and `--workers`) now redact every `…token=` and `ticket=` value from
+  uvicorn's request lines, as `nova serve` already did.
+
+- **The server's capsule list and a repeated knowledge-graph ingest now say when a capsule's
+  seal does not verify.** `GET /v0/capsules` flags the item with `seal_invalid: true`.
+  `/api/kg/ingest-all` names such capsules in `seal_invalid_runs`, including those an earlier
+  call already ingested; it checks the 1,000 most recently changed sealed capsules and states
+  the rest as `seal_unchecked_count`.
+
+- **One damaged capsule no longer fails queries over the whole store.** A capsule with no
+  `created_at`, or an unreadable manifest or record, is left out and named: `nova query`,
+  `nova view run` and `nova export-blob` warn on stderr, and query, filter and widget results
+  carry `unusable_capsules` (`total`, `capsule_ids`), which the dashboard shows. A `root` or
+  `tree` result is then reported as incomplete. `nova drift collect` still refuses such a store
+  for its window-based outputs.
+
+### Security
+
+- **Evidence Bundle verification compares more of each member header.** `nova verify`,
+  `nova serve` and the browser verifier now also refuse a bundle whose member header states a
+  different ZIP version or modification time than the ZIP index does.
+
+- **Evidence Bundle verification compares the ZIP64 end records with the rest of the
+  archive.** `nova verify`, `nova serve` and the browser verifier now refuse a bundle whose
+  ZIP64 records and end record state different things. `nova verify` also accepts a bundle
+  whose end record repeats the ZIP64 values, which it refused before; the browser verifier
+  reports any consistent ZIP64 bundle as not verified.
+
+- **Directories named by an environment variable add nothing to a sealed capsule.** When
+  `NOVAFABRIC_HOME`, `NOVAFABRIC_SESSION_DIR`, `NOVAFABRIC_EVIDENCE_DIR`,
+  `NOVAFABRIC_KEYRING_DIR`, `NOVAFABRIC_RATCHET_DIR` or `TV5_SNAPSHOT_DIR` points into one,
+  the sessions, keys, tokens, holds, dashboards and bundles that would be written there are
+  refused: a command exits 2 and the HTTP API answers 409. `NOVAFABRIC_SPOOL_DIR` and
+  `NOVAFABRIC_OTLP_LOG_DIR` are skipped with a warning, so the workload goes on. A new run
+  capsule under a sealed directory is still written, with a warning. The event rebuild and
+  orphan-placeholder library writers refuse the same way.
+
+- **A timestamp check that fails inside the Evidence Bundle verify answer no longer quotes the exception's text.**
+  The `errors` list of `POST /api/evidence/{bundle_id}/verify` and the list and detail verdicts now name the
+  exception type only, as the neighbouring timestamp messages do.
+
+- **`POST /api/runs/{run_id}/redact` refuses a field it does not know, and no longer holds up the server.**
+  An unknown field in the body, such as `dry_run`, is now refused with 422 and nothing is redacted; before, it was
+  ignored and the run was redacted in place. The scan now runs off the event loop, and a second request for a run
+  whose redaction is still running answers 409.
+  Migration: send only `confirmed`; a client that sent another field now gets 422 where it got a redaction.
+
+- **Audit records and run answers follow the same server-path rule.** Below `admin`,
+  `nova serve` now also shortens the paths in audit-trail and policy-decision answers (the
+  stored log is unchanged), in `capsule_path` of the run listings, run detail, live stream and
+  assurance check, and in the ledger, replayability, compliance-report, AI-BOM and
+  knowledge-graph answers. The dashboard's copyable commands keep a leading `~/` unquoted.
+
+- **`nova server` no longer tells a `writer` or `auditor` where it keeps evidence bundles.** `POST /v0/evidence`
+  and `GET /v0/evidence/{bundle_id}` answered `bundle_path` with an absolute directory on the server. Only an
+  `admin` now receives it; every other role is given the bundle's file name, and `/download` serves the same
+  bundle as before.
+
 ## [0.119.0] - 2026-12-20
 
 A security and correctness minor release with behaviour changes; **read the upgrade notes.** The dashboard no longer

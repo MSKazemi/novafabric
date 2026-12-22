@@ -498,6 +498,15 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.120.0 — more commands leave a sealed capsule alone
+
+Read the [release note](../releases/v0.120.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading.
+
+- **`POST /api/runs/{run_id}/redact`** takes only `confirmed`; a client that sent another field (such as `dry_run`) now gets 422.
+- **`nova server`:** below `admin`, `POST /v0/evidence` and `GET /v0/evidence/{bundle_id}` give the bundle's file name as `bundle_path`.
+- **Dashboard API contract is 1.7** (1.6 in 0.119.0); the dashboard that ships with the server is rebuilt for it, and a separately hosted older one reports "server newer" in its version diagnostics.
+
 ### v0.119.0 — say when the seal is broken
 
 Read the [release note](../releases/v0.119.0.md#behaviour-changes-and-upgrade-notes)

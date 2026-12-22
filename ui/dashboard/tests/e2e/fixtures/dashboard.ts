@@ -57,7 +57,7 @@ export const VERSION = {
   service: 'nova-serve',
   version: 'e2e-fixture',
   build_sha: 'unknown',
-  api_contract: '1.6',
+  api_contract: '1.7',
   capabilities: [
     'alerts', 'analytics', 'backup_status', 'dashboards', 'doctor_extras', 'evidence',
     'evidence_cart', 'forensics_timeline', 'holds', 'incidents', 'knowledge_graph', 'lineage',
