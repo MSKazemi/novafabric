@@ -1259,6 +1259,15 @@ export const RUN_STREAM_BACKOFF = {
 } as const;
 
 /**
+ * How long an open run stream may stay silent before it is treated as dropped.
+ * The server sends a `heartbeat` event every 15 s while it has no run to send, so
+ * this is three missed beats. It applies only to a connection that has already
+ * delivered a heartbeat: a server that sends none (an older one) is never judged
+ * by silence, because for it silence is normal.
+ */
+export const RUN_STREAM_SILENCE_MS = 45_000;
+
+/**
  * Pure backoff calculator. Given the number of consecutive failed attempts
  * (1 = first retry), returns the delay before the next attempt, capped at
  * `maxMs`. Deterministic and side-effect free so it can be unit-tested without
@@ -1314,6 +1323,11 @@ export function openManagedRunStream(
   let openedAt: number | null = null;
   let waitingForVisible = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  /** Fires when the open stream has been silent for RUN_STREAM_SILENCE_MS (see there). */
+  let silence: ReturnType<typeof setTimeout> | null = null;
+  const stopSilenceWatch = (): void => {
+    if (silence) { clearTimeout(silence); silence = null; }
+  };
   /** The reason the last handshake was refused (HTTP 403); null otherwise. */
   let refused: string | null = null;
   /** True while the server has no ticket route. */
@@ -1420,6 +1434,12 @@ export function openManagedRunStream(
     unsupported = false;
     const current = new EventSource(`${base}/api/runs/stream?ticket=${encodeURIComponent(ticket)}`);
     es = current;
+    /** True once this connection has delivered a heartbeat: only then is silence a fault. */
+    let beating = false;
+    const watchSilence = (): void => {
+      stopSilenceWatch();
+      silence = setTimeout(() => drop(), RUN_STREAM_SILENCE_MS);
+    };
     current.onopen = () => {
       if (closed || es !== current) return;
       openedAt = Date.now();
@@ -1431,10 +1451,22 @@ export function openManagedRunStream(
     current.onmessage = (ev) => {
       if (closed || es !== current) return;
       attempt = 0; // the server is delivering: healthy
+      if (beating) watchSilence();
       try { onRun(JSON.parse(ev.data) as RunSummary); } catch { /* ignore malformed event */ }
     };
-    current.onerror = () => {
+    // Named events are not seen by onmessage. Absent in minimal test doubles only.
+    if (typeof current.addEventListener === 'function') {
+      current.addEventListener('heartbeat', () => {
+        if (closed || es !== current) return;
+        beating = true;
+        watchSilence();
+      });
+    }
+    // An error, or a silence the heartbeat promised would not happen: the stream is
+    // dropped and the next open is a reconnect, which reloads the list.
+    const drop = (): void => {
       if (closed || es !== current) return;
+      stopSilenceWatch();
       // A handshake that never opened may have been refused. After a drop of an
       // open stream (the server ends it when the token is revoked), the next
       // ticket request says why.
@@ -1450,6 +1482,7 @@ export function openManagedRunStream(
       // clears it), a failed handshake is not probed again.
       if (neverOpened && refused === null) explainFailedHandshake(id);
     };
+    current.onerror = drop;
   }
 
   // A network that returns (a server on another host) brings a pending retry
@@ -1485,6 +1518,7 @@ export function openManagedRunStream(
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline);
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibility);
       if (timer) { clearTimeout(timer); timer = null; }
+      stopSilenceWatch();
       stopProbe();
       if (es) { es.close(); es = null; }
     },
