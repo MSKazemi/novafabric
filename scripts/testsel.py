@@ -583,6 +583,29 @@ def gate_changed_files(base_ref: str = "origin/main") -> list[str] | None:
     return sorted(p for p in paths if p)
 
 
+def private_only_paths(paths: list[str], public_gitdir: str) -> list[str] | None:
+    """The changed paths the public git's ignore rules exclude: the private-only ones.
+
+    Used when every public file already matches a tree with a recorded full pass
+    (scripts/test-gate.sh, ADR-0267 amendment 2026-12-22): only these still need tests.
+    None when the check cannot run, so the caller keeps every path (fail-safe).
+    """
+    if not paths:
+        return []
+    proc = subprocess.run(
+        ["git", f"--git-dir={public_gitdir}", f"--work-tree={REPO}",
+         "check-ignore", "--no-index", "--stdin", "-z"],
+        input="\0".join(paths) + "\0", capture_output=True, text=True,
+        env={k: v for k, v in os.environ.items()
+             if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")},
+        check=False,
+    )
+    if proc.returncode not in (0, 1):  # 1 = nothing ignored; 128 = error
+        return None
+    ignored = {p for p in proc.stdout.split("\0") if p}
+    return [p for p in paths if p in ignored]
+
+
 def main() -> int:
     args = sys.argv[1:]
     base = None
@@ -595,10 +618,23 @@ def main() -> int:
         (REPO / ".testsel-index.json").write_text(json.dumps(index))
         require = args[args.index("--require") + 1] if "--require" in args else "branch"
         changed = gate_changed_files(base or "origin/main")
+        covered_note = ""
+        if changed is not None and "--covered-public-gitdir" in args:
+            public_gitdir = args[args.index("--covered-public-gitdir") + 1]
+            private_only = private_only_paths(changed, public_gitdir)
+            if private_only is not None:
+                covered_note = (
+                    f"public files covered by a recorded full pass; "
+                    f"{len(private_only)} of {len(changed)} changed path(s) are private-only — "
+                )
+                changed = private_only
         if changed is None:
             tier, tests, reason = "full", [SENTINEL_ALL], "no merge base with the base ref"
+        elif covered_note and not changed:
+            tier, tests, reason = "none", [], covered_note + "nothing left to test"
         else:
             tier, tests, reason = select_gate(changed, index)
+            reason = covered_note + reason
         tier, tests, reason = apply_requirement(tier, tests, reason, require)
         print(reason, file=sys.stderr)
         print(tier)

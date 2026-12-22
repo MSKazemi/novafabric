@@ -91,19 +91,86 @@ case "$REQUIRE" in
      REQUIRE=full ;;
 esac
 
-_digest() {
+# `_digest_of LISTER [ARGS]` hashes the files LISTER prints (NUL-separated).
+_digest_of() {
   # Content alone misses a permission change: a script that lost or gained its
   # executable bit behaves differently, so the bit is part of the digest.
   {
-    _tree_files | xargs -0 sha256sum 2>/dev/null
-    _tree_files | while IFS= read -r -d '' f; do
+    "$@" | xargs -0 sha256sum 2>/dev/null
+    "$@" | while IFS= read -r -d '' f; do
       if [ -x "$f" ]; then printf 'x %s\n' "$f"; fi
     done
   } | sha256sum | cut -d' ' -f1
 }
+_digest() { _digest_of _tree_files; }
+
+# --- One tree, one test run, across the two histories (ADR-0267 amendment, 2026-12-22) ---
+# This folder carries two gits: .git (public) and .git-private (a superset). A private
+# push lists the PRIVATE files, so its digest never equals the public one even when every
+# public file is byte-identical to a tree that already passed; the product suite then ran
+# a second time for nothing.
+# A private push therefore also digests its PUBLIC files alone: those the public git's own
+# ignore rules (.gitignore + .git/info/exclude) do not exclude, plus any the public index
+# tracks. If a full pass is recorded for that digest, the product suite is satisfied, and
+# only the changed private-only paths are selected. Any mismatch falls back to the normal
+# gate: the shortcut can only save a run, never skip one that differs.
+_common_dir() {
+  env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+    git rev-parse --path-format=absolute --git-common-dir 2>/dev/null
+}
+# The public gitdir when this worktree belongs to .git-private, else nothing (exit 1).
+_public_gitdir() {
+  local c; c=$(_common_dir) || return 1
+  [ "$(basename "$c")" = ".git-private" ] && [ -d "$(dirname "$c")/.git" ] || return 1
+  echo "$(dirname "$c")/.git"
+}
+_public_files() {
+  local pub="$1" empty
+  empty=$(mktemp -u)   # a missing index file reads as an empty index: every file is "other"
+  {
+    env -u GIT_DIR -u GIT_WORK_TREE GIT_INDEX_FILE="$empty" \
+      git --git-dir="$pub" --work-tree=. ls-files -z --others --exclude-standard
+    env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git --git-dir="$pub" ls-files -z \
+      | while IFS= read -r -d '' f; do [ -e "$f" ] && printf '%s\0' "$f"; done
+  } 2>/dev/null | sort -zu
+}
+# Full passes, keyed by digest, in the PUBLIC gitdir (local; on no remote).
+_ledger_path() {
+  local c pub
+  if pub=$(_public_gitdir); then echo "$pub/nova-gate-evidence"; return 0; fi
+  c=$(_common_dir) || return 1
+  echo "$c/nova-gate-evidence"
+}
+_ledger_has_full() {
+  local l; l=$(_ledger_path) || return 1
+  [ -f "$l" ] && awk -v d="$1" '$1 == d && $2 == "full" { f = 1 } END { exit !f }' "$l"
+}
+_ledger_add_full() {
+  local l; l=$(_ledger_path) || return 0
+  printf '%s full %s %s\n' "$1" \
+    "$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git rev-parse HEAD 2>/dev/null || echo -)" \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$l" 2>/dev/null || true
+}
+
 if [ "${1:-}" = "--print-digest" ]; then
   _digest
   exit 0
+fi
+# `--print-public-digest` prints the digest of this worktree's public files (a private
+# worktree only), so the guard can prove it equals the public tree's own digest.
+if [ "${1:-}" = "--print-public-digest" ]; then
+  PUB=$(_public_gitdir) || { echo "test-gate: not a .git-private worktree" >&2; exit 2; }
+  _digest_of _public_files "$PUB"
+  exit 0
+fi
+if [ "${1:-}" = "--print-ledger-path" ]; then
+  _ledger_path
+  exit $?
+fi
+# `--ledger-has-full DIGEST` exits 0 only when a full pass is recorded for DIGEST.
+if [ "${1:-}" = "--ledger-has-full" ]; then
+  _ledger_has_full "${2:?--ledger-has-full needs a digest}"
+  exit $?
 fi
 DIGEST=$(_digest)
 STAMP=$(_stamp_path) || STAMP=""
@@ -125,12 +192,23 @@ PY=".venv/bin/python"
 PYTEST=".venv/bin/pytest"
 [ -x "$PYTEST" ] || PYTEST="uv run --all-extras pytest"
 
+PUB_GITDIR=""
+PUB_DIGEST=""
+COVERED=()
+if PUB_GITDIR=$(_public_gitdir); then
+  PUB_DIGEST=$(_digest_of _public_files "$PUB_GITDIR")
+  if [ "$REQUIRE" != "full" ] && _ledger_has_full "$PUB_DIGEST"; then
+    COVERED=(--covered-public-gitdir "$PUB_GITDIR")
+    echo "test-gate: the public files match a tree with a recorded full pass — selecting only private-only changes" >&2
+  fi
+fi
+
 TIER=full
 SELECTION=""
 if [ "$REQUIRE" != "full" ]; then
   SEL_ERR=$(mktemp)
   if SELECTION=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
-                 $PY scripts/testsel.py --mode gate --require "$REQUIRE" 2>"$SEL_ERR"); then
+                 $PY scripts/testsel.py --mode gate --require "$REQUIRE" "${COVERED[@]}" 2>"$SEL_ERR"); then
     TIER=$(head -n1 <<<"$SELECTION")
     echo "test-gate: selector — $(cat "$SEL_ERR")" >&2
   else
@@ -152,6 +230,10 @@ if [ "$STAMP_DIGEST" = "$DIGEST" ] && [ "$(_rank "$STAMP_TIER")" -ge "$(_rank "$
 fi
 
 _stamp() {
+  # A full pass is evidence for its tree: recorded so the other history can reuse it.
+  if [ "$TIER" = "full" ]; then
+    if [ -n "$PUB_GITDIR" ]; then _ledger_add_full "$PUB_DIGEST"; else _ledger_add_full "$DIGEST"; fi
+  fi
   if [ -n "$STAMP" ] && echo "$DIGEST $TIER" > "$STAMP" 2>/dev/null; then
     echo "test-gate: GREEN ($TIER) — stamped; the next push of this tree skips the re-run" >&2
   else
