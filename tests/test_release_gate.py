@@ -557,6 +557,51 @@ def test_on_a_tag_ref_the_cli_runs_the_release_gate(
     assert "::error title=Release blocked::" in capsys.readouterr().out
 
 
+# A run started by hand (workflow_dispatch) on a release tag is judged as the tag push is.
+# The publish workflows have no other path to the gate: GITHUB_EVENT_NAME is the only difference.
+
+
+def _dispatch(monkeypatch: pytest.MonkeyPatch, ref: str) -> list[str]:
+    monkeypatch.setenv("GITHUB_REF", ref)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    return ["--repo", CANON, "--sha", SHA, "--grace", "0"]
+
+
+def test_a_dispatch_on_a_tag_passes_only_when_the_tag_push_would(
+    cli: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args = _dispatch(monkeypatch, f"refs/tags/{TAG}")
+    assert gate.main(args) == 0
+    cli.runs["npm-audit"] = []  # a mandatory check with no evidence
+    assert gate.main(args) == 1
+
+
+def test_a_dispatch_on_a_tag_after_the_evidence_went_stale_publishes_nothing(
+    cli: Api, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A re-run days after the tag was pushed has no fresh evidence, and is refused."""
+    args = _dispatch(monkeypatch, f"refs/tags/{TAG}")
+    monkeypatch.setattr(gate, "_utcnow", lambda: NOW + timedelta(days=3))
+    assert gate.main(args) == 1
+    assert "::error title=Release blocked::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/task/x", f"refs/tags/{TAG}-rc1"])
+def test_a_dispatch_from_a_branch_or_a_non_release_tag_publishes_nothing(
+    cli: Api, monkeypatch: pytest.MonkeyPatch, ref: str
+) -> None:
+    assert gate.main(_dispatch(monkeypatch, ref)) == 1
+
+
+def test_a_dispatch_on_a_tag_that_points_elsewhere_than_the_run_sha_is_refused(
+    cli: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run's own commit must be the commit the tag names."""
+    args = _dispatch(monkeypatch, f"refs/tags/{TAG}")
+    args[args.index(SHA)] = "b" * 40
+    assert gate.main(args) == 1
+
+
 @pytest.mark.parametrize("ref", ["", "refs/heads/main", "refs/heads/task/x"])
 def test_without_a_tag_ref_nothing_may_publish(
     cli: Api, ref: str, monkeypatch: pytest.MonkeyPatch
