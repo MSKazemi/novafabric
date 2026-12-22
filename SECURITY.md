@@ -91,6 +91,16 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.121.0
+
+- **`nova server`** runs no recorded command unless the operator allows it, and enforces SCIM de-provisioning and
+  workspace-bound API keys on more routes.
+- **`nova verify`** reports a removed seal as tampering when the seal log holds the run, and Evidence Bundle
+  verification refuses more altered archives.
+- **`nova serve`** closes stalled responses, and a topology viewer on another origin receives a short-lived read-only
+  token. **`nova replay`** masks secret-shaped values in its terminal output.
+- Details: the CHANGELOG `[0.121.0]` section and the [release note](docs/releases/v0.121.0.md).
+
 ### 0.120.0
 
 - **Evidence Bundle verification** compares more of an archive's structure (member headers and the ZIP64 end

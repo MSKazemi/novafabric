@@ -74,7 +74,7 @@ may not have it yet. If the download finds no asset, use the newest release that
 `novafabric-compose-<version>.tar.gz`, and the same version in every command below.
 
 ```bash
-V=0.120.0   # the release you deploy
+V=0.121.0   # the release you deploy
 gh release download "v$V" --repo MSKazemi/novafabric \
   --pattern "novafabric-compose-$V.tar.gz" --pattern "novafabric-compose-$V.tar.gz.sigstore.json"
 cosign verify-blob "novafabric-compose-$V.tar.gz" \
@@ -95,7 +95,7 @@ in the `ubuntu` user's home directory, so become root first):
 sudo -i
 cloud-init status --wait
 cd /home/ubuntu
-bash compose-bootstrap.sh novafabric-compose-0.120.0.tar.gz <digest from your workstation>
+bash compose-bootstrap.sh novafabric-compose-0.121.0.tar.gz <digest from your workstation>
 ```
 
 The script stops, without changing the host, unless it runs as root, the

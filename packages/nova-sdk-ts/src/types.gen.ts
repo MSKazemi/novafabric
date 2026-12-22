@@ -752,6 +752,15 @@ export interface paths {
         /**
          * Create Org
          * @description Create an organization (admin only).
+         *
+         *     The start-up check (``check_multi_org_shared_store``) refuses to serve more than one
+         *     organization from a capsule store that is not partitioned by organization. This
+         *     applies the same rule while running, so an organization created after the start
+         *     cannot make the server refuse its next restart:
+         *
+         *     * capsules in an object store: a single organization only (501);
+         *     * the filesystem store: a second organization needs
+         *       ``i_accept_shared_capsule_store`` (409 ``shared_capsule_store_not_acknowledged``).
          */
         post: operations["create_org_v0_orgs_post"];
         delete?: never;
@@ -925,7 +934,9 @@ export interface paths {
          *
          *     The proposal's signed capsule digest is recomputed from the server's capsule
          *     (review cli-b-01): content changed since the proposal, or a capsule the server
-         *     does not hold, fails with ``exit_code`` 10.
+         *     does not hold, fails with ``exit_code`` 10. With another capsule store the
+         *     capsule is lent as a checked temporary copy: 503 when the store does not
+         *     answer, 500 when what it holds fails a check, never the local directory.
          */
         post: operations["verify_seal_chain_v0_seal__capsule_id__verify_post"];
         delete?: never;

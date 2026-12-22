@@ -11611,7 +11611,7 @@ nova serve --experimental --tv5 --port 8080
 - Authentication: the three HTTP routes are `read`-scope routes. They accept the session token or any active
   issued token whose scope satisfies `read` (`read`, `audit`, `operate`, `admin`), sent as
   `Authorization: Bearer …` (`?token=` is refused since v0.111.0). Up to v0.106.0 they accepted only the session token, so an issued read
-  token got 401. The WebSocket `WS /api/tv5/ws` accepted only the session token up to v0.120.0 (ADR-0228 OQ-2); *experimental*, planned for the release after it: it also takes an issued token that holds `read` or more, and closes when that token is revoked or expires.
+  token got 401. The WebSocket `WS /api/tv5/ws` accepted only the session token up to v0.120.0 (ADR-0228 OQ-2); *experimental*, since v0.121.0: it also takes an issued token that holds `read` or more, and closes when that token is revoked or expires.
 - TV-5 does NOT require `--topology`, but `--topology` automatically implies `--tv5`. Both flags may be passed together without conflict.
 
 **Environment variable:** `NOVA_DASHBOARD_DUCKDB_PATH` (default `~/.novafabric/dashboard.duckdb`) — path to the DuckDB database holding the cluster-layer topology.

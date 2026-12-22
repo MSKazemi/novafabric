@@ -498,6 +498,16 @@ set.
 server request limits and OTLP content capture also changed; see the release
 note.
 
+### v0.121.0 — stricter server authorization
+
+Read the [release note](../releases/v0.121.0.md#behaviour-changes-and-upgrade-notes)
+before upgrading.
+
+- **`POST /v0/replays` mode `mocked`** is off by default; set `replays.allow_mocked: true` to keep using it (`admin` role).
+- **SCIM and workspace-bound keys** are enforced on more routes; grant memberships again after reactivating a user.
+- **S3 WORM:** allow `s3:GetObjectRetention` and `s3:DeleteObjectVersion` for the writing identity.
+- **Slurm epilog** can take up to 105 s; keep that below `EpilogTimeout`.
+
 ### v0.120.0 — more commands leave a sealed capsule alone
 
 Read the [release note](../releases/v0.120.0.md#behaviour-changes-and-upgrade-notes)
