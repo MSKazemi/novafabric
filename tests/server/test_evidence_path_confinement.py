@@ -290,7 +290,7 @@ def _jwk(priv: Any) -> dict[str, Any]:
     return jwk
 
 
-def _writer_headers(priv: Any) -> dict[str, str]:
+def _writer_headers(priv: Any, role: str = "writer") -> dict[str, str]:
     now = int(time.time())
     token = jwt.encode(
         {
@@ -299,7 +299,7 @@ def _writer_headers(priv: Any) -> dict[str, str]:
             "iss": "https://oidc.example.com",
             "iat": now,
             "exp": now + 3600,
-            "nova_roles": ["writer"],
+            "nova_roles": [role],
         },
         priv,
         algorithm="RS256",
@@ -340,7 +340,9 @@ def test_a_writer_token_cannot_write_outside_the_evidence_dir(layout: dict[str, 
 
         ok = client.post("/v0/evidence", json={"run_id": RUN_ID}, headers=headers)
         assert ok.status_code == 202, ok.text
-        assert Path(ok.json()["bundle_path"]).parent == layout["evidence"]
+        # A writer is not told where the server keeps its bundles (see the tests below).
+        assert ok.json()["bundle_path"] == f"{RUN_ID}.zip"
+        assert (layout["evidence"] / f"{RUN_ID}.zip").read_bytes()[:4] == b"PK\x03\x04"
 
 
 # --------------------------------------------------------------------------- #
@@ -399,3 +401,85 @@ class TestSiblingRoutes:
         assert is_valid_run_id(RUN_ID)
         for bad in ("", "..", "a/b", "a\\b", "x\x00", "/etc"):
             assert not is_valid_run_id(bad), bad
+
+
+# --------------------------------------------------------------------------- #
+# What the export answers say about where the bundle is
+# --------------------------------------------------------------------------- #
+
+
+def _oidc_client(layout: dict[str, Path], priv: Any) -> TestClient:
+    import novafabric.server.auth as auth_mod
+
+    jwk = _jwk(priv)
+
+    def fake_fetch(self: JwksCache) -> None:
+        self._keys = {jwk["kid"]: jwk}
+        self._fetched_at = time.monotonic()
+
+    auth_mod._jwks_cache = None
+    cfg = ServerConfig(
+        db_path=str(layout["root"] / "server.db"),
+        oidc=OidcConfig(issuer_url="https://oidc.example.com", audience="nova-server"),
+    )
+    patcher = patch.object(JwksCache, "_fetch", fake_fetch)
+    patcher.start()
+    client = TestClient(_app(cfg, layout["store"]), raise_server_exceptions=False)
+    client.close = lambda *a, **k: patcher.stop()  # type: ignore[method-assign]
+    return client
+
+
+@pytest.mark.parametrize("role", ["writer", "auditor"])
+def test_a_non_admin_is_told_the_bundle_name_and_no_server_path(
+    layout: dict[str, Path], role: str
+) -> None:
+    priv = _rsa_key()
+    client = _oidc_client(layout, priv)
+    try:
+        writer = _writer_headers(priv, "writer")
+        created = client.post("/v0/evidence", json={"run_id": RUN_ID}, headers=writer)
+        assert created.status_code == 202, created.text
+        bundle_id = created.json()["bundle_id"]
+        answers = [created]
+        # the same bundle read back by the role under test (a writer reads its own; an auditor any)
+        read = client.get(f"/v0/evidence/{bundle_id}", headers=_writer_headers(priv, "auditor"))
+        assert read.status_code == 200, read.text
+        answers.append(read)
+        if role == "writer":
+            again = client.post("/v0/evidence", json={"run_id": RUN_ID}, headers=writer)
+            answers.append(again)
+        for answer in answers:
+            assert str(layout["root"]) not in answer.text, answer.text
+            assert answer.json()["bundle_path"] == f"{RUN_ID}.zip"
+    finally:
+        client.close()
+
+
+def test_the_bundle_a_non_admin_names_can_still_be_downloaded(layout: dict[str, Path]) -> None:
+    priv = _rsa_key()
+    client = _oidc_client(layout, priv)
+    try:
+        created = client.post(
+            "/v0/evidence", json={"run_id": RUN_ID}, headers=_writer_headers(priv, "writer")
+        )
+        bundle_id = created.json()["bundle_id"]
+        got = client.get(
+            f"/v0/evidence/{bundle_id}/download", headers=_writer_headers(priv, "auditor")
+        )
+        assert got.status_code == 200, got.text
+        assert got.content[:4] == b"PK\x03\x04"
+    finally:
+        client.close()
+
+
+def test_an_admin_keeps_the_full_path(layout: dict[str, Path]) -> None:
+    priv = _rsa_key()
+    client = _oidc_client(layout, priv)
+    try:
+        created = client.post(
+            "/v0/evidence", json={"run_id": RUN_ID}, headers=_writer_headers(priv, "admin")
+        )
+        assert created.status_code == 202, created.text
+        assert Path(created.json()["bundle_path"]) == layout["evidence"] / f"{RUN_ID}.zip"
+    finally:
+        client.close()
