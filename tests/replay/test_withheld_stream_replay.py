@@ -79,13 +79,14 @@ with client.messages.stream(
 """
 
 
-@pytest.mark.parametrize("marker", ["stored", "only-named-as-withheld"])
+@pytest.mark.parametrize("marker", ["stored", "only-named-as-withheld", "old-skeleton"])
 def test_permissive_replay_of_a_withheld_messages_stream_call_sends_nothing(
     env: dict[str, Path], monkeypatch: pytest.MonkeyPatch, server: _Server, tmp_path: Path,
     marker: str,
 ) -> None:
     """``only-named-as-withheld`` is a capsule minimized without the helper marker:
-    its content block still names the extension it dropped."""
+    its content block still names the extension it dropped. ``old-skeleton`` names
+    nothing at all; its call may go live and must be counted as live."""
     pytest.importorskip("anthropic")
     from replay.fidelity.test_fidelity_stream_chunks import _messages_events
 
@@ -108,6 +109,12 @@ def test_permissive_replay_of_a_withheld_messages_stream_call_sends_nothing(
             record["extensions"].pop(HELPER, None)
             block = record["extensions"][CONTENT_EXT]
             block["withheld"] = sorted({*block["withheld"], f"extensions.{HELPER}"})
+    if marker == "old-skeleton":
+        # A projection-failed record written before the skeleton kept the marker:
+        # it names no helper and lists no dropped field.
+        minimized = [_content_projection._skeleton(r, policy) for r in records]
+        for record in minimized:
+            record["extensions"].pop(HELPER, None)
     stream.write_text("".join(json.dumps(r) + "\n" for r in minimized))
 
     dry = runner.invoke(
@@ -118,8 +125,16 @@ def test_permissive_replay_of_a_withheld_messages_stream_call_sends_nothing(
         app, ["replay", str(capsule), "-o", str(env["replays"]), "--permissive"]
     )
 
+    live = _result(env)["replay_contract"]["model_calls_live"]
+    if marker == "old-skeleton":
+        # Nothing in the record says which helper made the call, so replay passes it
+        # through: --permissive may call live, but the report must say so.
+        assert live == server.hits - 1, f"a live call went unreported: {replay.output}"
+        assert live == 1
+        assert "[intercepted, not served (no network)]" not in dry.output
+        return
     assert server.hits == 1, f"the replay sent a request: {replay.output}"
-    assert _result(env)["replay_contract"]["model_calls_live"] == 0
+    assert live == 0
     assert "[intercepted, not served (no network)] model call (anthropic, " in dry.output
 
 
