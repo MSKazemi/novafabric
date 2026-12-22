@@ -8,6 +8,7 @@ import os
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated, Any, Optional
 
@@ -16,7 +17,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
-from novafabric._oneline import PATH_LIMIT, one_line
+from novafabric._oneline import PATH_LIMIT, one_line, visible
 
 console = Console()
 err_console = Console(stderr=True)
@@ -192,6 +193,19 @@ def verify_cmd(
             ),
         ),
     ] = False,
+    ledger_pubkey: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--ledger-pubkey",
+            help=(
+                "With --strict: PEM ed25519 public key of the accountability-ledger signer. "
+                "Lists .ledger/ as a verified post-seal attachment, not as uncovered, when "
+                "its checkpoint names this capsule's seal, the signature verifies with this "
+                "key and every file under .ledger/ is one the checkpoint names, unchanged."
+            ),
+            dir_okay=False,
+        ),
+    ] = None,
 ) -> None:
     """Verify a capsule's cryptographic seal, timestamp, and Merkle log inclusion.
 
@@ -240,6 +254,12 @@ def verify_cmd(
     the sealer's log. It also exits 1 on files-not-covered: a file the seal does
     not cover, or a seal that names no files (made before evidence_digests).
 
+    \b
+    .ledger/ (nova ledger anchor) is written after sealing, so --strict fails on it.
+    With --ledger-pubkey it is listed as a verified post-seal attachment instead,
+    when the checks in that option's help all pass; otherwise the report is the one
+    given without the option.
+
     A capsule whose capture stopped part way (nova capture killed, or a write that
     failed with the disk full) prints "incomplete capsule" and exits 1: it has no
     capsule.yaml, or one that still carries metadata.capture_incomplete.
@@ -273,6 +293,9 @@ def verify_cmd(
       # Fail unless signer, timestamp and log inclusion are all anchored
       nova verify --strict --ca-bundle ca.pem --tsa-ca-bundle tsa-ca.pem path/to/my-capsule/
 
+      # ... and accept the ledger anchored on the sealed capsule, checked with its signer's key
+      nova verify --strict --ca-bundle ca.pem --ledger-pubkey ledger.pub.pem path/to/my-capsule/
+
       # Verify a subject-proof report seal: the seal must cover exactly this report
       nova verify --check-redaction proof.seal.json proof.json
 
@@ -299,6 +322,18 @@ def verify_cmd(
                 "local backend only."
             )
             raise typer.Exit(code=2)
+    ledger_pem = None
+    if ledger_pubkey is not None:
+        ledger_pem = _read_ledger_pubkey(
+            ledger_pubkey,
+            strict=strict,
+            capsule_directory=(
+                check_redaction is None
+                and backend == "local"
+                and capsule_dir.suffix != ".zip"
+                and not capsule_dir.is_file()
+            ),
+        )
 
     # Handle --check-redaction standalone check
     if check_redaction is not None:
@@ -370,6 +405,7 @@ def verify_cmd(
                 raise typer.Exit(code=1)
             console.print(f"[red]✗[/red] {incomplete}", soft_wrap=True)
             raise typer.Exit(code=1)
+        _report_removed_seal(capsule_dir, json_out=json_out)
         _report_unsealed(capsule_dir, json_out=json_out)
         if json_out:
             _emit_json(
@@ -407,9 +443,36 @@ def verify_cmd(
                 tsa_ca_bundle=tsa_ca_bundle,
                 json_out=json_out,
                 strict=strict,
+                ledger_pem=ledger_pem,
             )
     finally:
         console.quiet = previous_quiet
+
+
+def _read_ledger_pubkey(path: Path, *, strict: bool, capsule_directory: bool) -> bytes:
+    """The ``--ledger-pubkey`` PEM, or exit 2 before anything is verified."""
+    from novafabric.evidence.signing import verify_with_pem  # noqa: PLC0415
+
+    problem = None
+    pem = b""
+    if not strict:
+        problem = "needs --strict"
+    elif not capsule_directory:
+        problem = "is supported for capsule directories with the local backend only"
+    else:
+        try:
+            pem = path.read_bytes()
+            verify_with_pem(pem, b"", b"")  # raises for a key that cannot verify anything
+        except OSError as exc:
+            problem = f"cannot be read: {exc}"
+        except ValueError:
+            problem = "is not an ed25519 public key in PEM format"
+    if problem is not None:
+        err_console.print(
+            f"[red]Error:[/red] --ledger-pubkey {escape(problem)}.", soft_wrap=True
+        )
+        raise typer.Exit(code=2)
+    return pem
 
 
 def _capture_incomplete_message(capsule_dir: Path) -> str | None:
@@ -427,6 +490,39 @@ def _capture_incomplete_message(capsule_dir: Path) -> str | None:
 
     kind = incomplete_capsule_kind(capsule_dir)
     return None if kind is None else incomplete_capsule_message(kind)
+
+
+def _report_removed_seal(capsule_dir: Path, *, json_out: bool) -> None:
+    """Exit 1 as tampered when the log says this run was sealed and no record explains it.
+
+    Only a seal deleted outright reads as tampering: no unseal record and no kept seal
+    directory. A removal the record explains (``nova redact --force-unseal``), or a kept
+    seal nothing names, is left to :func:`_report_unsealed`, which already says it is not
+    verified. Returns, without a word, when there is no such finding.
+    """
+    from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+        removed_seal_finding_here,
+    )
+
+    finding = removed_seal_finding_here(capsule_dir)
+    if finding is None:
+        return
+    if json_out:
+        _emit_json(
+            {
+                "capsule": capsule_dir.name,
+                "valid": False,
+                "sealed": False,
+                "tampered": True,
+                "identity_trust": "none",
+                "not_covered_by_seal": None,
+                "error": finding,
+                "completeness": "not_checked",
+            }
+        )
+    else:
+        console.print(f"✗ TAMPERED: {escape(finding)}", soft_wrap=True)
+    raise typer.Exit(code=1)
 
 
 def _report_unsealed(capsule_dir: Path, *, json_out: bool) -> None:
@@ -563,6 +659,7 @@ def _verify_capsule_dir(
     tsa_ca_bundle: Optional[Path],
     json_out: bool,
     strict: bool = False,
+    ledger_pem: bytes | None = None,
 ) -> None:
     """Verify one sealed capsule directory (local backend) and print the report."""
 
@@ -620,6 +717,17 @@ def _verify_capsule_dir(
         crl_strict=crl_strict,
         tsa_ca_bundle=tsa_ca_bundle,
     )
+    attached: tuple[str, ...] = ()
+    if ledger_pem is not None and report.valid:
+        from novafabric.trust.ledger._attachment import (  # noqa: PLC0415
+            verified_ledger_files,
+        )
+
+        verified = set(verified_ledger_files(capsule_dir, ledger_pem))
+        attached = tuple(rel for rel in report.binding.unlisted if rel in verified)
+        # Everything below (text, --strict claims, JSON) reads the binding.
+        unlisted = tuple(rel for rel in report.binding.unlisted if rel not in verified)
+        report = replace(report, binding=replace(report.binding, unlisted=unlisted))
     result = report.result
     binding = report.binding
     capsule_id = report.log_entry_capsule_id
@@ -654,6 +762,12 @@ def _verify_capsule_dir(
     _print_log_inclusion(result.log_inclusion, result.log_notes)
     _print_sealer_log(result.sealer_log)
     binding_ok = _print_capsule_binding(binding)
+    if attached:
+        console.print(
+            f"    [green]verified post-seal attachment[/green] (.ledger/, {len(attached)} "
+            "files): its checkpoint names this seal and is signed with --ledger-pubkey",
+            soft_wrap=True,
+        )
     # Issue #74: name the first evidence file the seal no longer matches. The
     # seal holds one digest per file, so a record index is claimed only for
     # records appended after the sealed bytes.
@@ -725,10 +839,14 @@ def _verify_capsule_dir(
     overall_ok = report.valid
     claims = report.strict_claims()
     if strict:
-        _print_strict(claims)
+        _print_strict(claims, attached=bool(attached))
     if json_out:
+        ledger_field = (
+            {} if ledger_pem is None else {"verified_post_seal_attachments": list(attached)}
+        )
         _emit_json(
             {
+                **ledger_field,
                 "capsule": capsule_dir.name,
                 "sealed": True,
                 "valid": overall_ok,
@@ -1112,15 +1230,18 @@ def _print_sealer_log(sealer_log: str) -> None:
         )
 
 
-def _print_strict(claims: list[str]) -> None:
+def _print_strict(claims: list[str], *, attached: bool = False) -> None:
     """Report the --strict verdict: the unanchored claims a pass would rest on,
     and whether the capsule holds files the seal does not cover."""
     from novafabric.trust.novaseal.capsule_verify import FILES_NOT_COVERED  # noqa: PLC0415
 
     if not claims:
+        covered = "is covered by the seal"
+        if attached:
+            covered += " or by the verified post-seal attachment"
         console.print(
-            "  [green]✓[/green] Strict: every passing claim is anchored and every file "
-            "is covered by the seal"
+            f"  [green]✓[/green] Strict: every passing claim is anchored and every file {covered}",
+            soft_wrap=attached,
         )
         return
     unanchored = [c for c in claims if c != FILES_NOT_COVERED]
@@ -1265,6 +1386,11 @@ def _verify_sigstore(
         raise typer.Exit(code=1)
 
 
+def _archive_text(value: object) -> str:
+    """An archive's own text for the report: controls spelled out, no console markup."""
+    return escape(visible(value))
+
+
 def _verify_evidence_bundle(
     bundle_path: Path,
     *,
@@ -1322,8 +1448,8 @@ def _verify_evidence_bundle(
             # which ``repr`` keeps printable.
             reason = f"member name {exc.object[:200]!r} is not valid UTF-8"
         console.print(
-            f"[red]Error:[/red] not a readable ZIP: {escape(str(bundle_path))} "
-            f"({escape(reason)})",
+            f"[red]Error:[/red] not a readable ZIP: {_archive_text(bundle_path)} "
+            f"({_archive_text(reason)})",
             soft_wrap=True,
         )
         raise typer.Exit(code=1) from exc
@@ -1339,7 +1465,9 @@ def _verify_evidence_bundle(
                 max_members=DEFAULT_MAX_MEMBERS,
             )
         except BundleArchiveError as exc:
-            console.print(f"[red]Error:[/red] {bundle_path}: {exc}")
+            console.print(
+                f"[red]Error:[/red] {_archive_text(f'{bundle_path}: {exc}')}", soft_wrap=True
+            )
             raise typer.Exit(code=1) from exc
         names = set(zf.namelist())
         tsa_check = (
@@ -1349,26 +1477,26 @@ def _verify_evidence_bundle(
         )
 
     signed = outcome.signatures
-    console.print(f"\nEvidence Bundle verification: {bundle_path.name}")
-    console.print(f"  bundle_id: {outcome.manifest.get('bundle_id', '(none)')}")
+    console.print(f"\nEvidence Bundle verification: {_archive_text(bundle_path.name)}")
+    console.print(f"  bundle_id: {_archive_text(outcome.manifest.get('bundle_id', '(none)'))}")
     console.print(f"  artifacts: {outcome.artifact_count}")
     _print_check(f"Artifact digests ({outcome.artifact_count} recomputed)", outcome.digests_ok)
     for rel in outcome.modified:
-        console.print(f"    [red]✗ modified:[/red] {rel}")
+        console.print(f"    [red]✗ modified:[/red] {_archive_text(rel)}")
     if outcome.missing:
         _print_check(f"All listed artifacts present ({len(outcome.missing)} missing)", False)
         for rel in outcome.missing:
-            console.print(f"    [red]✗ missing:[/red] {rel}")
+            console.print(f"    [red]✗ missing:[/red] {_archive_text(rel)}")
     else:
         _print_check("All listed artifacts present", True)
     if outcome.unlisted:
         _print_check(f"No unlisted files ({len(outcome.unlisted)} extra)", False)
         for rel in outcome.unlisted:
-            console.print(f"    [red]✗ not in manifest:[/red] {rel}")
+            console.print(f"    [red]✗ not in manifest:[/red] {_archive_text(rel)}")
     else:
         _print_check("No unlisted files", True)
     for rel in outcome.duplicate_members:
-        console.print(f"    [red]✗ duplicate archive member:[/red] {rel}")
+        console.print(f"    [red]✗ duplicate archive member:[/red] {_archive_text(rel)}")
     for reason in outcome.container_problems:
         _print_check(reason, False)
 
@@ -1378,17 +1506,17 @@ def _verify_evidence_bundle(
         signed.attestations_checked > 0 and not signed.bad_signatures and not signed.unsigned,
     )
     for rel in signed.bad_signatures:
-        console.print(f"    [red]✗ bad signature:[/red] {rel}")
+        console.print(f"    [red]✗ bad signature:[/red] {_archive_text(rel)}")
     for rel in signed.unsigned:
-        console.print(f"    [red]✗ unsigned attestation:[/red] {rel}")
+        console.print(f"    [red]✗ unsigned attestation:[/red] {_archive_text(rel)}")
     _print_check("Attestation subjects match the manifest", not signed.bad_subjects)
     for rel in signed.bad_subjects:
-        console.print(f"    [red]✗ subject:[/red] {rel}")
+        console.print(f"    [red]✗ subject:[/red] {_archive_text(rel)}")
     for err in signed.errors:
-        console.print(f"    [red]✗[/red] {err}")
+        console.print(f"    [red]✗[/red] {_archive_text(err)}")
     _print_members(outcome)
     for note in signed.seal_notes:
-        console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
+        console.print(f"  [yellow]![/yellow] {_archive_text(note)}", soft_wrap=True)
     if public_key is not None:
         _print_check("Signer is the --public-key", not signed.signer_not_trusted)
     elif signed.signer_fingerprints:
@@ -1430,7 +1558,7 @@ def _print_members(outcome: Any) -> None:
     if outcome.member_problems:
         _print_check("Every bundle member is covered by the signed members statement", False)
         for problem in outcome.member_problems:
-            console.print(f"    [red]✗ members:[/red] {problem}")
+            console.print(f"    [red]✗ members:[/red] {_archive_text(problem)}")
         return
     if outcome.members_signed:
         _print_check("Every bundle member is covered by the signed members statement", True)
@@ -1440,7 +1568,7 @@ def _print_members(outcome: Any) -> None:
     console.print(
         "  [yellow]![/yellow] signed content only: this bundle has no members statement "
         "(exported before it existed), so these members are not covered by any signature "
-        f"and are not verified: {shown}"
+        f"and are not verified: {_archive_text(shown)}"
     )
 
 

@@ -26,6 +26,7 @@ from novafabric.server import workspace_store
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import DbPath
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
+from novafabric.server.key_binding import enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,7 @@ async def create_service_account(
     """
     from novafabric.server.offline_tokens import generate_keypair, issue_token
 
+    enforce_bound_credential(request, auth, None)  # the token carries no binding
     key_path = _signing_key_path(request)
     if not key_path.exists():
         generate_keypair(key_path)

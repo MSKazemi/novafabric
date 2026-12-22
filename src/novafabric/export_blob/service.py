@@ -499,7 +499,8 @@ def export_batch(
 
     Under *worm*, a skipped blob is checked and locked in place. If any cannot
     be, they are returned in ``unlocked``, listed under the manifest's
-    ``extensions``, and the manifest records no ``worm`` intent.
+    ``extensions``, and the manifest records no ``worm`` intent. A store that
+    accepts a lock and does not show it raises ``WormLockUnverifiedError``.
 
     Mirrors the ``nova export-evidence`` redaction gate (THREAT_MODEL I-11): a
     member whose ``redaction-proof.json`` records ``unsafe_skips`` — or that has
@@ -626,7 +627,9 @@ def export_batch(
         json.dumps(manifest.to_json_dict(), indent=2, sort_keys=False) + "\n"
     ).encode("utf-8")
     # Written LAST — the manifest's presence means "this batch is complete".
-    dest.put_manifest(MANIFEST_FILENAME, manifest_bytes, worm=worm is not None)
+    # The manifest records worm=None when any blob is unlocked, so it is written without a lock
+    # request too: asking a store to lock what the manifest says is unlocked would fail the export.
+    dest.put_manifest(MANIFEST_FILENAME, manifest_bytes, worm=worm is not None and not unlocked)
     return ExportResult(
         manifest=manifest, written=written, skipped=skipped, unlocked=unlocked
     )

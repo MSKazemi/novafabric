@@ -51,6 +51,9 @@ Requirements on the connected build machine: ``uv`` on PATH (for
 interpreter running this script). By default the wheelhouse targets that
 Python's version and platform; ``--python-version`` / ``--platform`` are passed
 to ``pip download`` as-is (see docs/ops/air-gapped-install.md for the limits).
+With ``--wheelhouse DIR`` (experimental) the dependency wheels come from that
+directory only: ``uv export`` runs ``--offline``, pip consults no index and no
+pip configuration, and each wheel must still match its ``uv.lock`` hash.
 
 Usage:
     uv build --wheel
@@ -838,9 +841,9 @@ def install_text(
 # ── steps that run tools ───────────────────────────────────────────────────
 
 
-def _run(cmd: list[str], *, cwd: Path | None = None) -> str:
+def _run(cmd: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     try:
-        done = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, check=False)
+        done = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, check=False)
     except FileNotFoundError as exc:
         raise ClosureError(f"cannot run {cmd[0]}: {exc}") from exc
     if done.returncode != 0:
@@ -849,7 +852,9 @@ def _run(cmd: list[str], *, cwd: Path | None = None) -> str:
     return done.stdout
 
 
-def export_requirements(project_dir: Path, extras: list[str], uv: str) -> str:
+def export_requirements(
+    project_dir: Path, extras: list[str], uv: str, *, offline: bool = False
+) -> str:
     """Hashed pins for the dependency closure, straight from ``uv.lock``.
 
     ``--locked`` refuses a lock that no longer matches pyproject.toml, so the
@@ -859,6 +864,8 @@ def export_requirements(project_dir: Path, extras: list[str], uv: str) -> str:
         uv, "export", "--locked", "--no-dev", "--no-emit-project",
         "--format", "requirements-txt", "--no-header", "--quiet",
     ]  # fmt: skip
+    if offline:
+        cmd.append("--offline")
     for extra in extras:
         cmd += ["--extra", extra]
     text = _run(cmd, cwd=project_dir)
@@ -941,8 +948,12 @@ def download_wheels(
     dest: Path,
     python_version: str | None,
     platforms: list[str],
+    wheelhouse: Path | None = None,
 ) -> list[Path]:
-    """``pip download`` every pinned dependency as a wheel, hash-checked."""
+    """``pip download`` every pinned dependency as a wheel, hash-checked.
+
+    With *wheelhouse*, pip reads that directory and nothing else.
+    """
     cmd = [
         *pip_cmd, "download", "--disable-pip-version-check",
         "--only-binary=:all:", "--require-hashes", "--no-deps",
@@ -952,7 +963,14 @@ def download_wheels(
         cmd += ["--python-version", python_version]
     for platform in platforms:
         cmd += ["--platform", platform]
-    _run(cmd)
+    env = None
+    if wheelhouse is not None:
+        # --no-index alone is not enough: a find-links URL from PIP_* variables
+        # or a pip.conf would still be read. --isolated drops the variables and
+        # the user file; PIP_CONFIG_FILE=devnull drops every configuration file.
+        cmd += ["--isolated", "--no-index", "--find-links", str(wheelhouse.resolve())]
+        env = {**os.environ, "PIP_CONFIG_FILE": os.devnull}
+    _run(cmd, env=env)
     files = sorted(p for p in dest.iterdir())
     stray = [p.name for p in files if p.suffix != ".whl" or not p.is_file()]
     if stray:
@@ -984,6 +1002,7 @@ def build_closure(
     image_archive: Path | None = None,
     docs_site: Path | None = None,
     advisory_snapshot: Path | None = None,
+    wheelhouse: Path | None = None,
 ) -> tuple[dict[str, Path], str]:
     """Assemble the closure in *staging*; return ({arcname: file}, nova_version)."""
     name, version = parse_wheel_filename(wheel)
@@ -991,6 +1010,8 @@ def build_closure(
         raise ClosureError(f"--closure-wheel must be a {PROJECT_NAME} wheel, got {wheel.name}")
     if not wheel.is_file():
         raise ClosureError(f"--closure-wheel {wheel} is not a file")
+    if wheelhouse is not None and not wheelhouse.is_dir():
+        raise ClosureError(f"--wheelhouse {wheelhouse} is not a directory")
     # Checked first: a chart from another release fails before any download.
     chart_meta = None if helm_chart is None else check_chart(helm_chart, version)
     image_meta = None if image_archive is None else check_image(image_archive, version)
@@ -1010,14 +1031,16 @@ def build_closure(
     if image_meta is not None and image_archive is not None:
         check_image_architecture(image_archive, image_meta["architecture"], target)
 
-    deps = export_requirements(project_dir, extras, uv)
+    deps = export_requirements(project_dir, extras, uv, offline=wheelhouse is not None)
     # Before any download: a snapshot that misses a pin would fail after the slow part.
     coverage = None if snapshot is None else snapshot_coverage(snapshot, deps)
     deps_file = staging / "deps.txt"  # input to pip only; not a bundle member
     deps_file.write_text(deps, encoding="utf-8")
     wheels_dir = staging / WHEELS_DIR
     wheels_dir.mkdir()
-    dep_wheels = download_wheels(pip_cmd, deps_file, wheels_dir, python_version, platforms)
+    dep_wheels = download_wheels(
+        pip_cmd, deps_file, wheels_dir, python_version, platforms, wheelhouse
+    )
     bundled_wheel = wheels_dir / wheel.name
     if bundled_wheel.exists():
         raise ClosureError(f"{wheel.name} was also downloaded as a dependency")
@@ -1170,6 +1193,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     closure.add_argument("--project-dir", type=Path, default=REPO_ROOT)
     closure.add_argument(
+        "--wheelhouse",
+        type=Path,
+        help="(experimental) take the dependency wheels from this local directory instead "
+        "of a package index; each must match its uv.lock hash",
+    )
+    closure.add_argument(
         "--helm-chart",
         type=Path,
         help="the chart archive `helm package` wrote for this release (bundled under charts/)",
@@ -1211,6 +1240,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--docs-site needs --closure-wheel")
     if args.closure_wheel is None and args.advisory_snapshot is not None:
         parser.error("--advisory-snapshot needs --closure-wheel")
+    if args.closure_wheel is None and args.wheelhouse is not None:
+        parser.error("--wheelhouse needs --closure-wheel")
 
     from novafabric.export_blob.airgap import AirgapBundleError, build_bundle
 
@@ -1246,6 +1277,7 @@ def main(argv: list[str] | None = None) -> int:
                     image_archive=args.image_archive,
                     docs_site=args.docs_site,
                     advisory_snapshot=args.advisory_snapshot,
+                    wheelhouse=args.wheelhouse,
                 )
                 members.update(closure_members)
             out = build_bundle(

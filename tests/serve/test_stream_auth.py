@@ -313,13 +313,20 @@ def test_the_server_token_stream_stays_open(build: Any, path: str) -> None:
 
 
 @pytest.mark.parametrize("path", ["/topology/stream", "/api/tv5/ws"])
-def test_websockets_never_accept_a_revocable_token(build: Any, path: str) -> None:
-    """Only the server token opens a WebSocket, so there is nothing to revoke."""
+def test_websockets_accept_an_issued_read_token_and_refuse_an_unknown_one(
+    build: Any, path: str
+) -> None:
+    """An issued token that holds ``read`` opens a WebSocket (the topology viewer's
+    short-lived credential); a token the store does not know does not."""
     client = build().client
+    with client.websocket_connect(
+        path, headers=VIEWER_BEARER, subprotocols=["nova-tdp-v1"]
+    ):
+        pass
     with pytest.raises(WebSocketDisconnect) as refused:
         with client.websocket_connect(
             path,
-            headers={"host": HOST, "authorization": f"Bearer {VIEWER}"},
+            headers={"host": HOST, "authorization": "Bearer not-a-token-of-this-server"},
             subprotocols=["nova-tdp-v1"],
         ):
             pass
@@ -496,11 +503,25 @@ def test_a_ticket_opens_a_websocket_once(build: Any, name: str, path: str) -> No
 
 
 @pytest.mark.parametrize("name", ["topology", "tv5"])
-def test_an_issued_token_gets_no_websocket_ticket(build: Any, name: str) -> None:
+def test_an_issued_read_token_gets_a_websocket_ticket_and_one_without_read_does_not(
+    build: Any, name: str
+) -> None:
     client = build().client
     res = client.post("/api/stream-ticket", headers=VIEWER_BEARER, json={"stream": name})
-    assert res.status_code == 403, res.text
-    assert "ticket" not in res.json()
+    assert res.status_code == 200, res.text
+    assert res.json()["stream"] == name
+
+    token_store.issue("nothing", "stream-no-scope-token-abcdefghij", "audit")
+    token_store.tokens_path().write_text(
+        token_store.tokens_path().read_text().replace('"scope": "audit"', '"scope": "bogus"')
+    )
+    refused = client.post(
+        "/api/stream-ticket",
+        headers={"host": HOST, "authorization": "Bearer stream-no-scope-token-abcdefghij"},
+        json={"stream": name},
+    )
+    assert refused.status_code in (401, 403), refused.text
+    assert "ticket" not in refused.json()
 
 
 @pytest.mark.parametrize("path", ["/api/runs/stream", "/metrics/stream"])

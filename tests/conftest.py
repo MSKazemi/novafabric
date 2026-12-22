@@ -1,3 +1,4 @@
+import atexit
 import contextlib
 import os
 import shutil
@@ -89,7 +90,31 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
 
 
+def _isolate_the_process(config: pytest.Config) -> None:
+    """Point the data variables of the whole test process at a throwaway directory.
+
+    The fixtures below cover fixtures and tests, not test-module import, nor a thread or
+    exit handler that outlives the session: there their undo restores what was here before,
+    so this is never undone. An xdist controller runs no test and is left alone, so that its
+    workers still start from the shell's values, which the live-data guards are built from.
+    Guarded by ``tests/test_hermetic_process_env.py``.
+    """
+    if config.getoption("dist", "no") != "no" and not hasattr(config, "workerinput"):
+        return
+    home = tempfile.mkdtemp(prefix="nova-test-process-")
+    # Registered before any test module is imported, so it runs after their exit handlers.
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    # These configure live-service tests and are read at module level; no product code
+    # reads the ``SLURM`` ones, which the Slurm test bed sets for the live tests.
+    _apply_hermetic_env(
+        pytest.MonkeyPatch(),
+        Path(home),
+        keep=("NOVAFABRIC_TEST_", "NOVAFABRIC_AGE_TEST_", "NOVAFABRIC_SLURM_"),
+    )
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    _isolate_the_process(config)
     # Reuse the built click command across CliRunner.invoke calls (most of the CLI
     # tests' time was rebuilding an identical ~1,100-command tree). See the module.
     _cli_command_cache.install()
@@ -180,10 +205,15 @@ def pytest_collection_modifyitems(
             )
 
 
-def _apply_hermetic_env(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
-    """Strip every ``NOVAFABRIC_*`` var and point data home + audit log under *home*."""
+def _apply_hermetic_env(
+    monkeypatch: pytest.MonkeyPatch, home: Path, *, keep: tuple[str, ...] = ()
+) -> None:
+    """Strip every ``NOVAFABRIC_*`` var and point data home + audit log under *home*.
+
+    Names starting with one of *keep* are left in place.
+    """
     for key in list(os.environ):
-        if key.startswith("NOVAFABRIC_"):
+        if key.startswith("NOVAFABRIC_") and not key.startswith(keep):
             monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("NOVAFABRIC_HOME", str(home / ".nova-home-hermetic"))
     # Not a NOVAFABRIC_* name, so the loop above misses it: the compose bundle's data root

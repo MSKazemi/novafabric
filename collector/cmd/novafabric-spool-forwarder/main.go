@@ -61,6 +61,7 @@ Usage:
   novafabric-spool-forwarder --spool DIR [--nats URL] [--stream NAME] [--subject-prefix P]
                              [--nats-ca FILE] [--hub-domain D] [--create-stream]
                              [--interval D] [--max-events N]
+                             [--drain-until-empty [--max-passes N] [--drain-timeout D]]
 
 Each pass reads up to --max-events committed events, publishes each one to
 <subject-prefix>.<run_id> and waits for --stream to acknowledge it, then advances the
@@ -93,6 +94,8 @@ Environment (a flag given on the command line wins):
                             to it here, since only a spool write routes an event there
 
 Exit codes:
+  3  --drain-until-empty only: a pass or time limit stopped the drain with events
+     left; they stay in the spool for a later drain
   0  stopped cleanly on SIGINT/SIGTERM (also for -h)
   1  the spool could not be opened, NATS was unreachable, the stream could not be
      created or was refused (--create-stream), a spool read failed, or an event was not
@@ -129,6 +132,10 @@ type options struct {
 	interval  time.Duration
 	maxEvents int
 
+	drainUntilEmpty bool
+	maxPasses       int
+	drainTimeout    time.Duration
+
 	createStream bool
 	hubDomain    string
 	natsCA       string
@@ -150,6 +157,12 @@ func defineFlags(fs *flag.FlagSet) *options {
 		"JetStream subject prefix; each event goes to <prefix>.<run_id>, or <prefix>.unknown without a run_id (env NOVAFABRIC_SPOOL_SUBJECT)")
 	fs.DurationVar(&o.interval, "interval", 500*time.Millisecond, "Pause between drain passes (Go duration, e.g. 500ms, 2s)")
 	fs.IntVar(&o.maxEvents, "max-events", 1000, "Max events read and published per drain pass")
+	fs.BoolVar(&o.drainUntilEmpty, "drain-until-empty", false,
+		"Job-end mode: drain passes until the spool is empty, then exit 0. Stops early at --max-passes or "+
+			"--drain-timeout, keeps what is left (exit 3), and never deletes the spool. Does not run as a resident process")
+	fs.IntVar(&o.maxPasses, "max-passes", 100, "Job-end mode only: most drain passes")
+	fs.DurationVar(&o.drainTimeout, "drain-timeout", 60*time.Second,
+		"Job-end mode only: wall-clock limit for the whole drain (Go duration, e.g. 45s); checked between passes")
 	createStream, _ := strconv.ParseBool(os.Getenv("NOVAFABRIC_SPOOL_CREATE_STREAM"))
 	fs.BoolVar(&o.createStream, "create-stream", createStream,
 		"Create --stream on the --nats server, or add <subject-prefix>.> to an existing one (its limits are kept; change them with `nats stream edit`). Only for a single server "+
@@ -273,6 +286,10 @@ func run(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	if opts.drainUntilEmpty {
+		return runJobEndDrain(ctx, opts, store, pub)
+	}
+
 	slog.Info("novafabric-spool-forwarder: draining",
 		"spool", opts.spoolDir, "nats", forwarder.RedactURL(opts.natsURL), "stream", opts.stream,
 		"subject_prefix", opts.prefix, "hub_domain", domain, "create_stream", opts.createStream)
@@ -289,10 +306,33 @@ func run(args []string, stderr io.Writer) int {
 	return 0
 }
 
+// runJobEndDrain is the --drain-until-empty mode: one bounded drain, then exit.
+// The time limit is --drain-timeout counted from here, under the signal context.
+// Exit 0 means the spool was found empty; exit 3 means a limit stopped the drain
+// with events left, and they stay in the spool; exit 1 is a drain failure.
+func runJobEndDrain(ctx context.Context, opts *options, store *hpc.SpoolStore, pub forwarder.Publisher) int {
+	dctx, cancel := context.WithTimeout(ctx, opts.drainTimeout)
+	defer cancel()
+	forwarded, drained, err := forwarder.New(store, pub, opts.prefix).
+		DrainUntilEmpty(dctx, opts.maxEvents, opts.maxPasses)
+	if err != nil {
+		slog.Error("job-end drain failed; the spool is kept", "error", err, "forwarded", forwarded)
+		return exitCodeForRunError(err)
+	}
+	if !drained {
+		slog.Warn("job-end drain stopped before the spool was empty; the spool is kept",
+			"forwarded", forwarded, "max_passes", opts.maxPasses, "drain_timeout", opts.drainTimeout)
+		return exitIncomplete
+	}
+	slog.Info("novafabric-spool-forwarder: spool drained", "forwarded", forwarded)
+	return 0
+}
+
 // Exit codes beyond 0 (clean stop).
 const (
-	exitFailure = 1 // drain, spool or NATS failure: a restart re-reads the batch
-	exitUsage   = 2 // usage error: a restart cannot help
+	exitFailure    = 1 // drain, spool or NATS failure: a restart re-reads the batch
+	exitUsage      = 2 // usage error: a restart cannot help
+	exitIncomplete = 3 // --drain-until-empty stopped at a limit with events left; the spool is kept
 )
 
 // checkOptions validates the drain options after flag parsing. On a bad value it
@@ -300,6 +340,12 @@ const (
 // set's output and returns the error, which wraps forwarder.ErrInvalidOptions.
 func checkOptions(o *options, fs *flag.FlagSet) error {
 	if err := forwarder.ValidateOptions(o.interval, o.maxEvents); err != nil {
+		_, _ = fmt.Fprintf(fs.Output(), "error: %v\n\n", err)
+		usage(fs)
+		return err
+	}
+	if o.drainUntilEmpty && (o.maxPasses <= 0 || o.drainTimeout <= 0) {
+		err := fmt.Errorf("%w: --max-passes and --drain-timeout must be positive", forwarder.ErrInvalidOptions)
 		_, _ = fmt.Fprintf(fs.Output(), "error: %v\n\n", err)
 		usage(fs)
 		return err

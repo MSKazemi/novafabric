@@ -138,6 +138,23 @@ def sign_attestation_line(record: dict[str, Any], signer: _PemSigner) -> dict[st
     return {**record, "signature": {"keyid": signer.keyid, "sig": signature}}
 
 
+#: Record type of a key-rotation line: its ``incoming_public_pem`` becomes trusted once the
+#: line verifies under a key already trusted. Covered by the signature, like every field.
+KEY_ROTATION_TYPE = "key_rotation"
+
+
+def sign_key_rotation(
+    outgoing: _PemSigner, incoming_public_pem: bytes, *, run_id: str
+) -> dict[str, Any]:
+    """A rotation line, signed by *outgoing*, that vouches for *incoming_public_pem*."""
+    record = {
+        "run_id": run_id,
+        "type": KEY_ROTATION_TYPE,
+        "incoming_public_pem": incoming_public_pem.decode("ascii"),
+    }
+    return sign_attestation_line(record, outgoing)
+
+
 def _run_ids(capsule_dir: Path) -> set[str]:
     """The names a line of this capsule may carry: its directory and its ``run_id``."""
     names = {capsule_dir.resolve().name}
@@ -150,6 +167,23 @@ def _run_ids(capsule_dir: Path) -> set[str]:
     if isinstance(manifest, dict) and isinstance(manifest.get("run_id"), str):
         names.add(manifest["run_id"])
     return names
+
+
+def operator_root(root_public_pem: bytes | None, signer: _PemSigner) -> bytes:
+    """The root the attestation lines are checked against.
+
+    An explicit root is used as given. None means the anchoring key is the root (the old
+    behaviour, which accepts a self-made chain). An empty explicit root is refused: it
+    must not fall back to the anchoring key.
+
+    Raises:
+        ValueError: the explicit root holds no key.
+    """
+    if root_public_pem is None:
+        return signer.public_pem
+    if not root_public_pem.strip():
+        raise ValueError("the operator root is empty: --root-pubkey names a file with no key")
+    return root_public_pem
 
 
 def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> None:
@@ -169,6 +203,11 @@ def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> None:
     except FileNotFoundError:
         return
     run_ids = _run_ids(capsule_dir)
+    # Keys the root has vouched for, in order. A rotation line adds its incoming key only
+    # after it verifies under one of them, so a stranger's rotation vouches for nothing.
+    trusted: list[bytes] = [public_pem]
+    # A rotation retires the key that signed it: a later line from that key is refused,
+    # while the lines it signed before the rotation stay valid.
     # The same split the chain uses: every line it would hash is checked here.
     for number, line in enumerate(data.splitlines(), start=1):
         if not line.strip():
@@ -176,13 +215,16 @@ def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> None:
         try:
             record = json.loads(line)
             signature = base64.b64decode(record["signature"]["sig"], validate=True)
-            signed = verify_with_pem(public_pem, _line_bytes(record), signature)
+            body = _line_bytes(record)
             keyid = str(record["signature"].get("keyid", "unknown"))[:80]
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError) as exc:
             raise UnsignedAttestationLineError(
                 number, "carries no signature", _UNSIGNED_REMEDY
             ) from exc
-        if not signed:
+        signer_index = next(
+            (i for i, key in enumerate(trusted) if verify_with_pem(key, body, signature)), None
+        )
+        if signer_index is None:
             raise UnsignedAttestationLineError(
                 number,
                 f"is not signed by this key (its signature names keyid {keyid})",
@@ -192,6 +234,14 @@ def verify_attestation_lines(capsule_dir: Path, public_pem: bytes) -> None:
             raise UnsignedAttestationLineError(
                 number, "was signed for another capsule", "Anchor that capsule instead."
             )
+        if record.get("type") == KEY_ROTATION_TYPE:
+            incoming = record.get("incoming_public_pem")
+            if not isinstance(incoming, str) or not incoming:
+                raise UnsignedAttestationLineError(
+                    number, "is a key rotation that names no incoming key", _OTHER_KEY_REMEDY
+                )
+            trusted.pop(signer_index)
+            trusted.append(incoming.encode("ascii"))
 
 
 def anchor_output_names(capsule_dir: Path) -> frozenset[str]:
@@ -238,8 +288,14 @@ def anchor_capsule(
     epoch: int = 0,
     agent_id: str | None = None,
     principal: str | None = None,
+    root_public_pem: bytes | None = None,
 ) -> CheckpointRecord:
     """Run the local finalize anchor path over every ``.jsonl`` stream.
+
+    *root_public_pem* is the operator-held root the ``attestations.jsonl`` lines are
+    checked against (ADR draft, key rotation). It is never read from the capsule. When
+    it is ``None`` the anchoring key is the root, as before: that lets a self-made chain
+    in, so an operator who has a root should pass it.
 
     Writes ``<capsule>/.ledger/<stream>.chain.json`` per stream and a signed
     ``<capsule>/.ledger/checkpoint.json`` with a local finalize anchor.
@@ -253,8 +309,9 @@ def anchor_capsule(
     streams = discover_jsonl_streams(capsule_dir)
     if not streams:
         raise ValueError(f"no .jsonl evidence streams under {capsule_dir}")
+    root = operator_root(root_public_pem, signer)
     refuse_rewriting_sealed_files(capsule_dir)
-    verify_attestation_lines(capsule_dir, signer.public_pem)
+    verify_attestation_lines(capsule_dir, root)
 
     for stream in streams:
         write_chain(capsule_dir, stream)
@@ -267,6 +324,16 @@ def anchor_capsule(
         agent_id=agent_id,
         principal=principal,
     )
+    # A sealed capsule's seal does not cover .ledger/: the checkpoint names the seal
+    # it sits beside, so the directory cannot be moved to another capsule unnoticed.
+    from novafabric.trust.ledger._seal_binding import (  # noqa: PLC0415
+        SEAL_BINDING_KEY,
+        current_seal_id,
+    )
+
+    seal_id = current_seal_id(capsule_dir)
+    if seal_id is not None:
+        record.extensions = {**(record.extensions or {}), SEAL_BINDING_KEY: seal_id}
     sign_checkpoint(record, signer, capsule_dir=capsule_dir, persist=False)
 
     # Local finalize anchor: bind the signature digest (offline-safe; no TSA).

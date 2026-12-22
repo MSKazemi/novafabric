@@ -465,6 +465,12 @@
     "tab": "evidence",
     "api": "/api/evidence/completeness/"
   },
+  "nova evidence runai import": {
+    "status": "builder-only"
+  },
+  "nova evidence runai verify": {
+    "status": "builder-only"
+  },
   "nova experiment compare": {
     "status": "builder-only"
   },

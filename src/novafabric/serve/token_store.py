@@ -46,7 +46,7 @@ import hmac
 import json
 import os
 import stat
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -105,7 +105,30 @@ def load() -> list[dict[str, Any]]:
     return records
 
 
-def issue(label: str, token: str, scope: str = "admin") -> dict[str, Any]:
+def _now() -> datetime:
+    return datetime.now(tz=timezone.utc)
+
+
+def _expired(record: dict[str, Any]) -> bool:
+    """Whether *record* has a lifetime and it is over.
+
+    A record with no ``expires_at`` never expires. One whose value cannot be read as
+    a time counts as expired: a damaged end must not keep a credential alive.
+    """
+    if "expires_at" not in record:
+        return False
+    try:
+        end = datetime.fromisoformat(str(record["expires_at"]))
+    except ValueError:
+        return True
+    if end.tzinfo is None:
+        return True
+    return _now() >= end
+
+
+def issue(
+    label: str, token: str, scope: str = "admin", *, ttl_s: float | None = None
+) -> dict[str, Any]:
     """Append a hash-only record for *token* and return it.
 
     The returned record is what the API may echo: it carries no secret.
@@ -117,7 +140,15 @@ def issue(label: str, token: str, scope: str = "admin") -> dict[str, Any]:
     byte-identical. An unrecognised value is rejected here, at the one place a
     scope enters the store, rather than being quietly downgraded on every later
     read.
+
+    *ttl_s*, when given, is how many seconds the token lives: the record carries
+    ``expires_at`` and the store stops finding the token once that time has come.
+    Without it the token lives until revoked, as before.
     """
+    if ttl_s is not None and (
+        isinstance(ttl_s, bool) or not isinstance(ttl_s, int | float) or not 0 < ttl_s < 1e9
+    ):
+        raise ValueError(f"ttl_s must be a positive, finite number of seconds; not {ttl_s!r}")
     from novafabric.serve.authz import Scope, grantable_scopes
 
     try:
@@ -132,14 +163,17 @@ def issue(label: str, token: str, scope: str = "admin") -> dict[str, Any]:
             f"scope {scope!r} is a route classification, not a grantable scope; "
             f"expected one of {sorted(s.value for s in grantable_scopes())}"
         )
-    record = {
+    created = _now()
+    record: dict[str, Any] = {
         "label": label,
         "fingerprint": fingerprint(token),
         "token_digest": digest(token),
         "scope": parsed.value,
-        "created_at": datetime.now(tz=timezone.utc).isoformat(),
+        "created_at": created.isoformat(),
         "revoked": False,
     }
+    if ttl_s is not None:
+        record["expires_at"] = (created + timedelta(seconds=ttl_s)).isoformat()
     path = tokens_path()
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
@@ -190,7 +224,7 @@ def find_active(candidate: str) -> dict[str, Any] | None:
     harden()
     wanted = digest(candidate).encode()
     for record in load():
-        if record.get("revoked"):
+        if record.get("revoked") or _expired(record):
             continue
         stored = record.get("token_digest")
         if isinstance(stored, str) and hmac.compare_digest(stored.encode(), wanted):
@@ -219,7 +253,7 @@ def find_by_digest(token_digest: str) -> dict[str, Any] | None:
         return None
     wanted = token_digest.encode()
     for record in load():
-        if record.get("revoked"):
+        if record.get("revoked") or _expired(record):
             continue
         stored = record.get("token_digest")
         if isinstance(stored, str) and hmac.compare_digest(stored.encode(), wanted):

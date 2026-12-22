@@ -8,12 +8,12 @@
 
 **Implementation status.** An **experimental**, opt-in S3-compatible capsule store exists
 (`server/s3_capsule_store.py`, `backend: s3`): upload, get and list for one organization, sealed
-capsules only, no Object Lock, no high availability
+capsules only, no Object Lock, no high availability; evidence export and seal verification read a checked
+temporary copy
 ([what it does and refuses](../ops/server-deployment.md#s3-capsule-store-experimental)). It is built
 on the S3 helper `storage/nova_object_store.py`, not on the Object Capsule Store (OCS). The
 filesystem stays the default. **Everything else below is future design**: the capsule fingerprint,
-the idempotent 200 retry, read-through for replay, evidence export and seal checks, Object Lock
-enforcement, a capability report and the other backends. Accepting this RFC would not by itself
+the idempotent 200 retry, read-through for replay, Object Lock enforcement, a capability report and the other backends. Accepting this RFC would not by itself
 change a default, a schema or a CLI flag. This revision (2026-12-22) re-checked each statement
 against the code on `main`; nothing was executed or load-tested for it. The earlier draft was a source
 review at v0.110.0.
@@ -25,8 +25,9 @@ existing experimental `S3CapsuleStore`, behind the existing `CapsuleStore` inter
 building a second storage engine, routing the server through the OCS chain, or putting capsule bytes
 in a database. The first slice covers one configured tenant and one primary storage authority. A
 capsule becomes visible only after a conditional, create-once commit object that pins the exact
-stored bytes. Failures are explicit. Replay, export and seal checks are meant to read the same
-immutable bytes through a verified, read-only materialization (**future design**: today they refuse).
+stored bytes. Failures are explicit. Evidence export and seal verification read the same
+immutable bytes through a verified temporary copy (**works today**, experimental); replay is
+**future design** and refuses.
 A bounded spike against a real, Apache-2.0 S3-compatible service must pass before the store is
 called anything beyond experimental. This RFC does not claim high availability, stateless server
 replicas, multi-tenant object storage or a legal retention guarantee.
@@ -44,8 +45,8 @@ Evidence from the source review (the paths are the public ones):
   is **experimental** and used by backup, export, import, rebuild and sovereignty checks. No server code imports it.
 - The server has its own experimental store, `S3CapsuleStore`. Its tests run against an in-memory
   fake and against a real SeaweedFS S3 gateway (round trip, two concurrent writers, a changed
-  object, rejected credentials). It does not set Object Lock, does not serve replay, evidence export
-  or seal checks, and has no failure-injection or retention test. The OCS integration test against
+  object, rejected credentials). It does not set Object Lock, does not serve replay, and has no failure-injection or retention
+  test. Evidence export and seal verification are tested against the in-process bucket. The OCS integration test against
   MinIO is a skipped placeholder.
 - Postgres and Helm work (#223, #224, both closed) hardened the metadata path. They do not make the
   capsule bytes durable: a Postgres-backed server with a local capsule directory is still
@@ -65,13 +66,14 @@ All of this is **future design**. Names are proposals.
 Three tiers, as in ADR-0022: bounded local staging, then filesystem **or** opt-in object storage
 as the authority for finalized bytes and publication records, then rebuildable metadata, search and
 lineage indexes. The local filesystem remains the default. **Works today (experimental):** final
-capsule ingest, get and list. **Planned for the first slice, not built:** read-only verified
-materialization for Evidence Bundle export and seal checks. Server upload stays distinct from the
+capsule ingest, get, list, Evidence Bundle export and seal verification (the last two read a
+temporary copy that `CapsuleStore.materialize` checks file by file and removes when the request
+ends; an unreachable store is `503`, a capsule that fails a check is `500`, and no bundle is written
+in either case). Server upload stays distinct from the
 non-blocking workload capture path, which never does cloud IO.
 
 Refused in object mode today with `501 unsupported_with_object_store`: governed delete and bulk
-delete, score submission, replay, evidence export, seal verification, registration suggestions and
-usage reports. Replay and score append need their own design, because they write. Retention
+delete, score submission, replay, registration suggestions and usage reports. Replay and score append need their own design, because they write. Retention
 transitions and in-place rewrite are out of scope. There is no silent fallback to a directory. No
 new top-level artifact is introduced: the only formats stay Run Capsule and Evidence Bundle.
 
@@ -259,7 +261,8 @@ decision stays visible:
    below).
 4. **Still open:** direct path consumers, unscoped listings and the score-append route are
    integration gates, not solved by adding an endpoint. The routes listed under Decision and scope refuse
-   object mode today; each needs a read-through design before it can work.
+   object mode today; each needs its own design before it can work. Evidence export and seal
+   verification now read through `materialize()`, which downloads the whole capsule per request.
 
 ### Bounded spike (go/no-go gate for #237; partly covered)
 
@@ -269,9 +272,11 @@ deterministically and rebuild its index. A mocked test is not sufficient. Budget
 loopback endpoint on a pinned SeaweedFS image, one server, SQLite, two independent writers, at most
 20 small synthetic capsules, no real data or accounts, and no scale benchmark. **Already tested
 against SeaweedFS:** a sealed round trip, two writers racing on one run id (one wins), a changed
-object refused, rejected credentials reported as unavailable. **Not yet tested:** export, fault
-injection before and after each put, index loss, retention and lock readback, isolation, and any
-route beyond upload, get and list.
+object refused, rejected credentials reported as unavailable, an evidence export through the server
+that returns the stored capsule file for file, and a changed object refused by export and seal
+verification (`500`, no bundle). **Not yet tested:** fault injection before and after each put,
+index loss, retention and lock readback, isolation, and any route beyond upload, get, list,
+evidence export and seal verification.
 
 | Check | Independent oracle | Pass condition |
 |---|---|---|
@@ -294,8 +299,8 @@ HA, managed cloud, multi-tenant use or a legal WORM claim.
 1. This RFC accepted, with golden fingerprint vectors added.
 2. Spike and capability preflight (above).
 3. #237: **partly done.** The adapter exists behind an explicit opt-in with the filesystem unchanged,
-   and has a SeaweedFS test in `tests/server`. Remaining: read-through for evidence export and seal
-   checks, then Object Lock enforcement with readback, then credential-rotation and fault-injection
+   and has a SeaweedFS test in `tests/server`; evidence export and seal verification read through
+   `materialize()`. Remaining: Object Lock enforcement with readback, then credential-rotation and fault-injection
    tests.
 4. Later and separately: other backends, multi-tenant object mode, lifecycle and deletion, and
    `docs/architecture/deployment-topologies.md` updates once something ships.

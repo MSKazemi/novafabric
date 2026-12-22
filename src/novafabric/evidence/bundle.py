@@ -1000,6 +1000,9 @@ class EvidenceBundleBuilder:
                 with zipfile.ZipFile(handle, "w", zipfile.ZIP_DEFLATED) as zf:
                     for path in sorted(staging.rglob("*")):
                         if path.is_file():
+                            # The capsule copy keeps the source's mode, and verification
+                            # refuses a member with setuid, setgid or sticky.
+                            path.chmod(path.stat().st_mode & 0o777)
                             zf.write(path, path.relative_to(staging).as_posix())
                 handle.flush()
                 os.fsync(handle.fileno())

@@ -72,15 +72,63 @@ func New(drainer Drainer, pub Publisher, prefix string) *Forwarder {
 // maxEvents must be positive: the spool reads nothing for zero or less, so such
 // a pass would "succeed" while forwarding nothing, forever.
 func (f *Forwarder) DrainBatch(maxEvents int) error {
+	_, err := f.drainPass(maxEvents)
+	return err
+}
+
+// drainPass is DrainBatch that also reports how many events the committed
+// batch held.
+func (f *Forwarder) drainPass(maxEvents int) (int, error) {
 	if maxEvents <= 0 {
-		return fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
+		return 0, fmt.Errorf("%w: max events per pass must be positive, got %d", ErrInvalidOptions, maxEvents)
 	}
-	return f.drainer.Drain(maxEvents, func(ev []byte) error {
+	forwarded := 0
+	err := f.drainer.Drain(maxEvents, func(ev []byte) error {
 		if err := f.pub.Publish(f.subjectFor(ev), ev); err != nil {
 			return fmt.Errorf("forwarder: publish: %w", err)
 		}
+		forwarded++
 		return nil
 	})
+	if err != nil {
+		return 0, err
+	}
+	return forwarded, nil
+}
+
+// DrainUntilEmpty is the job-end drain. It drains the spool in passes of
+// at most maxEvents, for at most maxPasses passes, and stops early when a pass
+// finds nothing to forward or when ctx is done (the time limit). It returns how
+// many events were forwarded and committed, and whether the spool was found
+// empty (drained). An unfinished drain is not an error: the events it did not
+// forward stay in the spool for a later drain.
+//
+// The spool is never deleted here. A publish failure is returned at once and
+// leaves the failed batch uncommitted, exactly as in DrainBatch: the caller
+// must not drain the same open spool again, only a reopened one. ctx is checked
+// between passes only: a pass already running finishes, so a publisher's own
+// timeout bounds it.
+//
+// maxEvents and maxPasses must be positive: a non-positive pass limit would
+// forward nothing and look like success.
+func (f *Forwarder) DrainUntilEmpty(ctx context.Context, maxEvents, maxPasses int) (forwarded int, drained bool, err error) {
+	if maxPasses <= 0 {
+		return 0, false, fmt.Errorf("%w: max passes must be positive, got %d", ErrInvalidOptions, maxPasses)
+	}
+	for pass := 0; pass < maxPasses; pass++ {
+		if ctx.Err() != nil {
+			return forwarded, false, nil
+		}
+		n, err := f.drainPass(maxEvents)
+		if err != nil {
+			return forwarded, false, err
+		}
+		forwarded += n
+		if n == 0 {
+			return forwarded, true, nil
+		}
+	}
+	return forwarded, false, nil
 }
 
 // Run is the resident drain loop: it drains the spool every interval until ctx

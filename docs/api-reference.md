@@ -7,7 +7,7 @@ the [Deprecation register](#deprecation-register-adr-0188)). The tables come fro
 `tests/docs/test_api_reference_matches_routes.py` fails CI when a row names a route the app does
 not mount, or a mounted route has no row.
 
-The `nova serve` dashboard server exposes **230 HTTP routes** and **2 WebSocket routes**: 210 in
+The `nova serve` dashboard server exposes **231 HTTP routes** and **2 WebSocket routes**: 211 in
 the generated tables, 15 in the hand-maintained
 [dashboards section](#dashboards-saved-views-filter-bar-evidence-cart-and-replay-workspace-experimental),
 2 in [Browser sessions](#browser-sessions-the-dashboard-link-and-its-cookie), and the 3 TV-5 HTTP routes plus both WebSockets in
@@ -15,7 +15,7 @@ the generated tables, 15 in the hand-maintained
 `nova serve` can mount across its flags. Some are conditional: `GET /` exists only when no dashboard
 is mounted; `--topology` adds `/api/topology/*`, `/topology/*`, `GET /metrics/stream` and
 `WS /topology/stream`; `--topology` or `--tv5` adds `/api/tv5/*`. The authorization table
-classifies all 230 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
+classifies all 231 HTTP routes. All require a valid auth token except the eight `public` routes: `POST` and `DELETE /api/session` (they check the link ticket, token or cookie themselves), the probes `GET /api/health`, `GET /livez` and `GET /readyz`, the API docs `GET /api/docs` and `GET /api/openapi.json`, and `GET /` (the placeholder served when no dashboard is mounted). Two of them say less without a token: see [What a caller without a token gets](#what-a-caller-without-a-token-gets). The multi-tenant `nova server` API is specified separately in `api/openapi.yaml`.
 
 ## Authorization (ADR-0228, experimental)
 
@@ -177,11 +177,12 @@ Then connect with `?ticket=<ticket>` (`/api/runs/stream?ticket=…`). A ticket w
 stream it names, within 30 seconds, on the server process that issued it (tickets are held in
 memory, and `nova serve` runs one process); a used, expired or unknown ticket is **401** (WebSocket close
 `4401`). Ask for a new one before every reconnect. `runs` and `metrics` need a `read` token.
-`topology` and `tv5` need the server token: an issued token gets **403**. A script that can set
-headers can still open the two event streams with `Authorization: Bearer`.
+`topology` and `tv5` take the server token or an issued token that holds `read` or more (*experimental*,
+planned for the release after v0.120.0; before it they took the server token only and an issued token got
+**403**). A script that can set headers can still open the two event streams with `Authorization: Bearer`.
 
-The server re-checks the issued token behind an open event stream every 15 seconds and ends the
-stream when the token is no longer active. A revocation through
+The server re-checks the issued token behind an open event stream or WebSocket every 15 seconds and
+ends it when the token is no longer active: revoked, or past its `expires_at` (WebSockets close with `4401`). A revocation through
 `DELETE /api/admin/tokens/{fingerprint}` on the same server ends it at once. Set the interval with
 `NOVA_SERVE_STREAM_RECHECK_SECONDS` (more than 0, at most 30). The server token has no record in
 the token store and lasts as long as the server does.
@@ -340,6 +341,11 @@ before the body is read; a chunked body is read no further than the cap. The OTL
 take the total past `NOVA_SERVE_MAX_INFLIGHT_BODY_BYTES` (default 64 MiB on a shared server, off on
 one only this machine reaches) is answered **503** with `Retry-After: 5`. See
 [request bodies in hand](operator-guide.md#request-bodies-in-hand-nova-serve).
+
+A shared server also caps the reports that are built and not yet sent (`GET /api/diff`,
+`/api/reports/...`, the RO-Crate export; **503** with `Retry-After: 5` over the cap), and `nova serve`
+resets a connection whose response makes no progress (**experimental**). See
+[reports not yet sent and stalled sends](operator-guide.md#reports-not-yet-sent-and-stalled-sends-nova-serve).
 
 `nova serve` and `nova server` check the credential first: with a body within the size limit, a
 missing or invalid credential is answered **401** whatever the body holds, and a body with a declared
@@ -594,7 +600,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/doctor` | Run diagnostic checks on the NovaFabric installation (nova doctor). |
 | `GET` | `/api/health` | health |
 | `GET` | `/api/openapi.json` | openapi |
-| `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope; `topology` and `tv5` need the server token). See [Live streams](#live-streams-tickets-and-token-re-checks). |
+| `POST` | `/api/stream-ticket` | Mint a single-use ticket for one live stream (`read` scope). See [Live streams](#live-streams-tickets-and-token-re-checks). |
 | `GET` | `/api/stats` | Aggregate counts for the HomeTab. `incomplete_run_count` (additive, experimental, #273): runs whose capsule still carries `metadata.capture_incomplete` (the run list's `capture_incomplete`), also counted by recorded status. It is `null` when the run counts are refused (the runs index is behind the disk, or there is no index and the store is over the [no-index limit](#reads-with-no-runs-index)), and while a large store is being checked: each refresh reads at most 2,000 manifests or 64 MiB, so a store of N capsules reaches a number after about N / 2,000 refreshes (the stats refresh every few seconds). Absent on older servers. |
 | `POST` | `/api/validate-spec` | Validate an asset YAML spec without registering — mirrors `nova validate <spec>`. |
 | `GET` | `/api/version` | Server `version`, `build_sha` and `build_sha_source` (`stamp`: the commit a release build was stamped with, or `NOVA_BUILD_SHA`; `git`: a source checkout's commit, not a release build; `unknown`: an installed wheel without a stamp), dashboard API contract (`api_contract`, `MAJOR.MINOR`) and the `capabilities` it serves, read off the mounted routes (flag-dependent ones listed in `flag_dependent`). `read` scope. Experimental (#263); see "Version diagnostics" in [dashboard.md](dashboard.md). |
@@ -604,7 +610,7 @@ and counts the records as rejected (`partialSuccess`).
 | Method | Path | Summary |
 |---|---|---|
 | `POST` | `/api/capsule-migrate` | Migrate a v0.1.x capsule directory to v1.0.0 format (ADR-0034 §6). `source` must be under a read root and `output` under a write root (see [Paths in requests](#paths-in-requests)). |
-| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). |
+| `POST` | `/api/otlp/v1/traces` | Ingest OTLP OTel GenAI spans into a run capsule (NF-034, experimental). The response lists the written capsules in `capsules`. With the server's `NOVA_OTLP_SPLIT_TRACES=1` (experimental) each trace gets its own capsule, up to 32 per request, and `capsule_id` is only the first written: see "One capsule per trace" in [user-guide.md](user-guide.md#seal-an-otlp-trace-export-as-evidence-experimental). |
 | `POST` | `/api/otlp/v1/logs` | Ingest OTLP log records into the sidecar log store, never into a capsule (ADR-0293, experimental). The body is read bounded: over 16 MiB is a 413 before it is buffered. |
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
@@ -636,7 +642,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/{run_id}/trust-radar` | Trust guarantees for one capsule (ADR-0173). |
 | `POST` | `/api/runs/{run_id}/validate` | Validate a capsule's schema and required files. 413 when `lineage.jsonl` is over 16,000,000 bytes (`nova validate` has no such limit). |
 | `POST` | `/api/runs/{run_id}/validate-distributed` | Check a distributed parent capsule's own child counts; worker capsules are not opened (nova run validate-distributed). |
-| `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`, `not_covered_by_seal` (the capsule-relative paths of files added that the seal does not cover; they never fail `valid`; `[]` when every file is covered, `null` when that was not checked), `redaction_proof` (`present`, `usable`, `sha256`, `findings_total`, `unsafe_skips`), `recorded_inputs` (`input_files`, `asset_records`) and `capture_incomplete` (why the capture did not finish, or `null`): counts and one digest, never content. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule (except `not_covered_by_seal`, which is `null`), for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). A capsule whose seal was removed with `nova redact --force-unseal` returns `sealed: false`, `unsealed: true` and `unseal` (the latest record entry); where no record explains a kept seal it returns `inconsistent: true`, `kept_seals` and `unseal: null`. |
+| `POST` | `/api/runs/{run_id}/verify` | Verify DSSE signature + RFC 3161 timestamp + Merkle log inclusion + the ADR-0251 capsule binding with the same function as `nova verify <capsule-dir>`. A [seal removed without a record](architecture/sealing-and-verification.md#a-removed-seal) answers `sealed: false, tampered: true`. Without a `novaseal.yaml` on the host it verifies from the capsule alone, as `nova verify` does, and returns every check with `configured: false` (up to v0.106.0 it returned only `configured: false` and verified nothing). An unusable `novaseal.yaml` is `valid: false`. Opens configured logs read-only; creates nothing. Additive per-check fields (#271), named as in `nova verify --json` where it has them: `capsule_id_ok`, `manifest_file`, `manifest_present`, `manifest_ok`, `unsealed_manifests`, `unsealed_refs`, `evidence_digests_present`, `evidence_digests_ok`, `binding_errors`, `ca_chain_checked`, `ca_chain_ok`, `ca_chain_reason`, `ca_chain_validated_at` (ADR-0327: the trusted timestamp the chain was validated at, `null` = now), `tsa_chain_checked`, `tsa_chain_ok`, `tsa_chain_reason`, `identity_statement`, `pae_encoding`, `signing_intent`, `signing_intent_status`, `timestamp_present`, `timestamp_strict`, `log_notes`, `capture_tampered`, `special_entries`, `not_covered_by_seal` (the capsule-relative paths of files added that the seal does not cover; they never fail `valid`; `[]` when every file is covered, `null` when that was not checked), `redaction_proof` (`present`, `usable`, `sha256`, `findings_total`, `unsafe_skips`), `recorded_inputs` (`input_files`, `asset_records`) and `capture_incomplete` (why the capture did not finish, or `null`): counts and one digest, never content. `*_present: false` means that half of the binding did not run (not a pass); `*_chain_ok` is `null` when no anchor was configured. Omitted for an unsealed capsule (except `not_covered_by_seal`, which is `null`), for an unusable `novaseal.yaml`, and when `verify_capsule` raises (the route then returns `valid: false`, and `errors` names the failure and a server-log reference, see [Error text in responses](#error-text-in-responses-works-today)). A capsule whose seal was removed with `nova redact --force-unseal` returns `sealed: false`, `unsealed: true` and `unseal` (the latest record entry); where no record explains a kept seal it returns `inconsistent: true`, `kept_seals` and `unseal: null`. |
 
 ### Runs whose capture stopped part way (works today)
 
@@ -666,6 +672,8 @@ One request reads at most 2,000 of them.
 |---|---|
 | `/api/runs`, `/api/runs/search` | the 2,000 last by directory name (for run ids, the newest) are read. The response adds `truncation: {read, on_disk, reason, remedy}`; `total` and `total_approx` count only what was read, and filters and search do not see the other runs |
 | `/api/stats` | no manifest is read; the run counts are `null` and `aggregate.condition` is `truncated_source` |
+| `/api/reports/run-history` and its export | the report covers only the capsules read and says so: the JSON adds `truncation` and `notes`, and the CSV is named `run-history-partial.csv` |
+| `/api/reports/{cost-burn,throughput,executive-summary}` and their exports | no total is computed: `aggregate.condition` is `truncated_source` in JSON, and an export answers `409` |
 | `/api/cost/report` | only capsules whose `model-calls.jsonl` was written inside the `days` window are read. If those are still over the limit, `totals` is `null`, `by_model` is empty and `aggregate.condition` is `truncated_source`. A `run_id` query reads that run only |
 
 Rebuild the index (`POST /api/admin/reindex-runs`) to list and count every run.
@@ -750,6 +758,14 @@ or use the `nova` command line, which has none. With `"all": true`, `POST /api/a
 such a run as failed and goes on. The check reads the files as they stand, so records that a running
 capture appends afterwards are not counted. It does not bound the size of `outputs/` or `inputs/`,
 and other routes are not covered by it.
+
+**A redaction proof and model calls** *(works today)*. On a shared server, or a local one with any
+`--max-diff-*` limit set, `GET /api/runs/{run_id}/redaction-proof` and `/scan-secrets` answer **413**
+for a `redaction-proof.json` over the byte or value limit (422 when it is nested too deeply), and `POST /api/runs/{run_id}/verify`
+reports that proof as unusable. `GET /api/cost/report` and `POST /api/topology/seed` hold each run's
+`model-calls.jsonl` to the record limits: when it reads the capsule files, the cost report then
+computes no total and says which limit, and the seed leaves out that run's model calls and names it
+in `errors`.
 
 **Routes that look through every run** *(works today)*. `GET /api/runs/{run_id}/children` and
 `/run-lineage` read the `lineage.jsonl` of each run a line at a time. A line that is not a JSON object
@@ -1087,13 +1103,14 @@ caller-supplied numbers isn't a mutating or boundary-crossing action).
 |---|---|---|
 | `GET` | `/api/schema/list` | List the CapsuleEventType values + meta (DB-SCH-1, cap-001 / ADR-0066; extended span taxonomy ADR-0082). |
 
-## Topology (live)  (5)
+## Topology (live)  (6)
 
 Mounted only when `nova serve` is started with `--topology`.
 
 | Method | Path | Summary |
 |---|---|---|
 | `POST` | `/api/topology/seed` | Seed the live topology store from capsules already on disk. |
+| `POST` | `/api/topology/credential` | *Experimental, planned for the release after v0.120.0; needs `--topology`.* Mint a read-only token for a topology viewer on another origin. `admin` scope or the server token only: a token it minted cannot mint another. Returns `token` (once), `scope` (`read`), `expires_at` and `expires_in` (900 s); `Cache-Control: no-store`. |
 | `GET` | `/api/topology/snapshot` | Return current topology counts for the SPA status bar. |
 | `GET` | `/topology/cluster-edges` | Return inter-cluster edge aggregates for drawing edges between super-nodes. |
 | `GET` | `/topology/cluster-list` | Return clusters as plain JSON rows (largest first) for the Table/Treemap views. |

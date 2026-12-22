@@ -24,6 +24,7 @@ from pydantic import BaseModel, FailFast, Field
 from novafabric.server import api_keys
 from novafabric.server.auth import AuthContext
 from novafabric.server.errors import BadRequestError, NotFoundError
+from novafabric.server.key_binding import bound_workspace, enforce_bound_credential
 from novafabric.server.rbac import Role, require_role
 
 router = APIRouter(prefix="/api-keys", tags=["api-keys"])
@@ -50,6 +51,16 @@ def _with_status(row: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _enforce_bound_key(request: Request, auth: AuthContext, key_id: str) -> None:
+    """Refuse a workspace-bound key another key outside its workspace."""
+    target = next(
+        (r for r in api_keys.list_keys(db_path=_db_path(request)) if r["key_id"] == key_id),
+        None,
+    )
+    if target is not None:  # an unknown id is the caller's 404
+        enforce_bound_credential(request, auth, target["workspace"])
+
+
 @router.post("", status_code=201)
 async def create_api_key(
     body: CreateApiKeyRequest,
@@ -57,6 +68,7 @@ async def create_api_key(
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """Create an API key (admin only). The key is returned ONCE and never stored."""
+    enforce_bound_credential(request, auth, body.workspace)
     try:
         key, record = api_keys.create_key(
             body.owner,
@@ -79,10 +91,15 @@ async def create_api_key(
 @router.get("")
 async def list_api_keys(
     request: Request,
-    _auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
+    auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """List API keys (admin only) — metadata only, never secrets or hashes."""
-    rows = [_with_status(r) for r in api_keys.list_keys(db_path=_db_path(request))]
+    binding = bound_workspace(request, auth)
+    rows = [
+        _with_status(r)
+        for r in api_keys.list_keys(db_path=_db_path(request))
+        if binding is None or r["workspace"] == binding
+    ]
     return {"api_keys": rows, "total": len(rows)}
 
 
@@ -93,6 +110,7 @@ async def revoke_api_key(
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """Revoke an API key by key_id (admin only) — effective on the next request."""
+    _enforce_bound_key(request, auth, key_id)
     try:
         api_keys.revoke_key(key_id, actor=auth.subject, db_path=_db_path(request))
     except api_keys.UnknownKeyError as exc:
@@ -111,6 +129,7 @@ async def rotate_api_key(
     Both keys stay valid for the bounded overlap window; the predecessor
     auto-revokes at verify time once the window elapses (ADR-0193 D3).
     """
+    _enforce_bound_key(request, auth, key_id)
     try:
         key, record = api_keys.rotate_key(
             key_id, actor=auth.subject, db_path=_db_path(request)

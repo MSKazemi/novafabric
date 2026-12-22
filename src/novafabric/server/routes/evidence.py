@@ -29,7 +29,13 @@ from novafabric._safe_path import (
 from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
-from novafabric.server.deps import get_capsule_dir, get_db_path
+from novafabric.server.capsule_lease import keeps_capsules_locally, lend_capsule
+from novafabric.server.capsule_store import (
+    CapsuleNotStoredError,
+    CapsuleStore,
+    FilesystemCapsuleStore,
+)
+from novafabric.server.deps import get_capsule_dir, get_capsule_store, get_db_path
 from novafabric.server.errors import (
     BadRequestError,
     ConflictError,
@@ -90,9 +96,30 @@ async def export_evidence(
     body: dict[str, Any],
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
+    store: Annotated[CapsuleStore, Depends(get_capsule_store)] = None,  # type: ignore[assignment]
     auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
-    run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
+    if store is None:  # called outside the app: the capsule directory is the store
+        store = FilesystemCapsuleStore(capsule_dir)
+    if keeps_capsules_locally(store):
+        run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
+        return _export_bundle(body, run_id, capsule_path, out_path, auth)
+    # Another store: the capsule is lent as a checked temporary copy (503 when the
+    # store does not answer, 500 when what it holds fails a check), never read
+    # from the local capsule directory.
+    run_id, out_path = _export_names(body)
+    try:
+        lease = await lend_capsule(store, run_id)
+    except CapsuleNotStoredError as exc:
+        raise NotFoundError(f"Capsule '{run_id}' not found.") from exc
+    with lease as lent:
+        return _export_bundle(body, run_id, lent, out_path, auth)
+
+
+def _export_bundle(
+    body: dict[str, Any], run_id: str, capsule_path: Path, out_path: Path, auth: AuthContext
+) -> dict[str, Any]:
+    """Build the bundle of the capsule at *capsule_path* and register it."""
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
 
     check_export_directory(out_path.parent)
@@ -284,6 +311,27 @@ def _bool_flag(body: dict[str, Any], key: str) -> bool:
     if not isinstance(value, bool):
         raise BadRequestError(f"{key} must be a JSON boolean (true or false), got {value!r}")
     return value
+
+
+def _export_names(body: dict[str, Any]) -> tuple[str, Path]:
+    """Validate an export request; return ``(run_id, bundle_path)`` without touching a capsule.
+
+    The same checks as :func:`_export_paths`, for a store that has no capsule directory.
+    """
+    if body.get("output_path") is not None:
+        raise BadRequestError(
+            "output_path is not accepted: the server writes the bundle to its own "
+            "evidence directory and returns the path as bundle_path"
+        )
+    raw = body.get("run_id")
+    if raw is None or raw == "":
+        raise BadRequestError("run_id is required")
+    try:
+        run_id = require_path_segment(raw, "run_id")
+        out_path = safe_child(_evidence_dir(), run_id, field="run_id", suffix=".zip")
+    except (UnsafePathSegmentError, PathEscapeError) as exc:
+        raise BadRequestError(path_refusal(exc, field="run_id")) from exc
+    return run_id, out_path
 
 
 def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, Path]:

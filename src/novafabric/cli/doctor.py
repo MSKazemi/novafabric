@@ -8,6 +8,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from novafabric._paths import nova_home, seal_data_dir
 from novafabric.capsule.env_contract import SchedulerEnvDiagnosis, diagnose_scheduler_env
 from novafabric.cli._extras import (
     declared_extras,
@@ -15,6 +16,7 @@ from novafabric.cli._extras import (
     missing_requirements,
     rich_install_command,
 )
+from novafabric.promote.service_data_dir import capsules_with_proposal
 from novafabric.storage import StorageInfo, get_backend
 
 console = Console()
@@ -206,6 +208,9 @@ def doctor_cmd(
         raise typer.BadParameter(
             "--advisory-snapshot is only read by --check-cves", param_hint="--advisory-snapshot"
         )
+    # Always reported, before the hint below returns: a proposal stranded in the other
+    # state location is exactly what a plain `nova doctor` should surface.
+    _print_other_state_root_report()
     if not any(
         (check_storage, check_scheduler, check_extras, check_tokens, check_server, check_cves)
     ):
@@ -592,6 +597,43 @@ def _legacy_token_count() -> tuple[int | None, str]:
         return legacy_plaintext_count(), ""
     except Exception as exc:  # noqa: BLE001 — a diagnostic must not break the command
         return None, str(exc) or type(exc).__name__
+
+
+def _print_other_state_root_report() -> None:
+    """Name seal proposals kept in the other state location (first slice).
+
+    The seal commands and the server read ``seal_data_dir()``; proposals written under
+    ``nova_home()`` before they were unified are invisible to them. This only lists them
+    and says what would move them. It reads no proposal and moves nothing. Prints nothing
+    when the two locations are the same or no proposal is found there.
+    """
+    current = seal_data_dir()
+    other = nova_home()
+    if other == current:
+        return
+    capsules = capsules_with_proposal(other)
+    if not capsules:
+        return
+    console.print()
+    console.print("[bold]Seal proposals[/bold]")
+    console.print(
+        f"{len(capsules)} capsule(s) have a proposal under another state location, {other}; "
+        f"the seal commands and the server read {current}.",
+        markup=False,
+        soft_wrap=True,
+    )
+    for capsule in capsules[:20]:
+        console.print(f"  {capsule}", markup=False)
+    if len(capsules) > 20:
+        console.print(f"  ... and {len(capsules) - 20} more", markup=False)
+    console.print()
+    console.print("[bold]To move one[/bold] (nothing is moved automatically)")
+    example = capsules[0]
+    console.print(
+        f"mv {other / 'promote' / example} {current / 'promote'}/",
+        markup=False,
+        soft_wrap=True,
+    )
 
 
 def _print_legacy_token_report(*, explicit: bool) -> int | None:

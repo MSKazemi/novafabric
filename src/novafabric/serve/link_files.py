@@ -36,6 +36,8 @@ LINK_TICKET_TTL_S: Final = 600.0
 LINK_SCOPES: Final = ("read", "operate")
 #: The label of the issued token behind a scoped link.
 SCOPED_LINK_LABEL: Final = "dashboard-link"
+#: The label of the short-lived token minted for a topology viewer on another origin.
+TOPOLOGY_VIEWER_LABEL: Final = "topology-viewer"
 
 _SCOPED_SUFFIX: Final = ".scoped"
 _SCOPED_DOMAIN: Final = b"novafabric/serve/scoped-link/v1\x00"
@@ -155,7 +157,8 @@ def read_end_mark(directory: Path) -> bytes | None:
 def end_all_sessions(directory: Path) -> int:
     """End every session and unused link of the server that reads *directory*.
 
-    Also revokes the tokens issued to back scoped links, which have no other use.
+    Also revokes the tokens issued to back scoped links, which have no other use, and
+    the ones minted for topology viewers on another origin.
 
     Returns:
         How many of those tokens were revoked.
@@ -171,4 +174,6 @@ def end_all_sessions(directory: Path) -> int:
     if directory.is_dir():
         for entry in directory.iterdir():
             entry.unlink(missing_ok=True)
-    return token_store.revoke_label(SCOPED_LINK_LABEL)
+    return token_store.revoke_label(SCOPED_LINK_LABEL) + token_store.revoke_label(
+        TOPOLOGY_VIEWER_LABEL
+    )

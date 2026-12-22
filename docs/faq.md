@@ -193,7 +193,9 @@ and exits with the workload's own code.
 
 ### `nova verify` says "No .seal/ directory found"
 
-Sealing is opt-in, so a default capture is unsealed and `nova verify` exits `1` on it.
+Sealing is opt-in, so a default capture is unsealed and `nova verify` exits `1` on it. (A
+capsule that *was* sealed and lost its `.seal/` reads `TAMPERED` instead: see
+[a removed seal](architecture/sealing-and-verification.md#a-removed-seal).)
 Run `nova seal init` once (it creates a local, self-asserted ECDSA P-256 identity and
 a `novaseal.yaml` with no network access), then capture again. Sealing never blocks
 a capture: if it fails, `nova capture` prints `✗ Capsule not sealed: …` and keeps the

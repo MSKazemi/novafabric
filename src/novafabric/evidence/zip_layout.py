@@ -3,13 +3,16 @@
 ZIP states most member facts twice (the header in front of the data and the central
 directory) and lets an archive carry bytes a given reader skips. A bundle may do neither:
 every byte belongs to the header or data of a listed member, to the central directory or
-to the end record, and the two statements about a member agree. This is what the
-NovaFabric builders write; the browser verifier applies the same rules, except that it
-reports a member with ZIP64 fields as not verified.
+to the end record, and the two statements about a member agree. Nor may the directory mark
+a member as a link or another special file, or give it a setuid, setgid or sticky mode,
+because extraction tools act on those marks.
+This is what the NovaFabric builders write; the browser verifier applies the same rules,
+except that it reports a member with ZIP64 fields as not verified.
 """
 
 from __future__ import annotations
 
+import stat
 import struct
 import zipfile
 import zlib
@@ -20,6 +23,9 @@ OUTSIDE: Final = "bundle has bytes outside its listed members" + _AGAIN
 COMMENT: Final = "bundle has a ZIP comment" + _AGAIN
 DISAGREE: Final = "bundle ZIP headers disagree" + _AGAIN
 METHOD: Final = "bundle uses a compression method no builder writes" + _AGAIN
+NOT_A_FILE: Final = "bundle marks a member as something other than a regular file" + _AGAIN
+SPECIAL_MODE: Final = "bundle gives a member a setuid, setgid or sticky mode" + _AGAIN
+_SPECIAL_BITS: Final = stat.S_ISUID | stat.S_ISGID | stat.S_ISVTX
 
 _LOCAL: Final = struct.Struct("<4sHHHIIIIHH")
 _CENTRAL_SIZE: Final = 46
@@ -128,6 +134,12 @@ def _member_end(handle: IO[bytes], info: zipfile.ZipInfo, found: list[str]) -> i
         found.append(DISAGREE)
     if info.comment:
         found.append(COMMENT)
+    # the Unix file type; 0 when the writer recorded none
+    mode = info.external_attr >> 16
+    if stat.S_IFMT(mode) not in (0, stat.S_IFREG):
+        found.append(NOT_A_FILE)
+    if mode & _SPECIAL_BITS:
+        found.append(SPECIAL_MODE)
     start = info.header_offset + _LOCAL.size + name_len + extra_len
     if not info.flag_bits & 0x1:  # an encrypted member is already unreadable
         handle.seek(start)

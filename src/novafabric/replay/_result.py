@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -132,9 +132,24 @@ class ReplayResult:
 
 def write_replay_result(result: ReplayResult, output_dir: Path) -> Path:
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+    from novafabric.capture.secrets import redact_identifiers  # noqa: PLC0415
 
     check_export_target(output_dir / "replay_result.yaml")
     output_dir.mkdir(parents=True, exist_ok=True)
     path = output_dir / "replay_result.yaml"
-    path.write_text(yaml.dump(result.as_dict(), allow_unicode=True))
+    # File and tool names and error text come from the run, not from a scanned
+    # capsule. Not the bare-hex rules: they would mask the file's own digests.
+    path.write_text(yaml.dump(redact_identifiers(result.as_dict()), allow_unicode=True))
     return path
+
+
+def masked_for_display(result: ReplayResult) -> ReplayResult:
+    """*result* with the masking :func:`write_replay_result` applies to the file.
+
+    What a terminal shows is what ``replay_result.yaml`` holds: names and error text
+    come from the run, and a secret-shaped value in them is masked in both.
+    """
+    from novafabric.capture.secrets import redact_identifiers  # noqa: PLC0415
+
+    shown = redact_identifiers({f.name: getattr(result, f.name) for f in fields(result)})
+    return replace(result, **shown)

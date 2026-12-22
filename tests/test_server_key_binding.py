@@ -32,7 +32,7 @@ pytest.importorskip("httpx")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
-from novafabric.server import api_keys, key_binding, workspace_store  # noqa: E402
+from novafabric.server import api_keys, key_binding, webhooks, workspace_store  # noqa: E402
 from novafabric.server.app import create_app  # noqa: E402
 from novafabric.server.config import ApiKeysConfig, ServerConfig  # noqa: E402
 
@@ -198,3 +198,161 @@ class TestAuditWindow:
         assert window.should_emit(("a",))
         now[0] = 11.0
         assert window.should_emit(("b",)) or window.should_emit(("c",))
+
+
+_HOOK_URL = "https://hooks.example.com/nova"
+
+
+def _admin(db_path: Path, workspace: str | None) -> dict[str, str]:
+    key, _ = api_keys.create_key(
+        "adm", ["admin"], actor="t", workspace=workspace, db_path=db_path
+    )
+    return {"Authorization": f"Bearer {key}"}
+
+
+def _hook(db_path: Path, workspace: str | None) -> str:
+    _, record = webhooks.create_webhook(
+        _HOOK_URL, actor="t", workspace=workspace, db_path=db_path
+    )
+    return record["hook_id"]
+
+
+def _assert_mismatch(resp) -> None:
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["error"]["code"] == "workspace_binding_mismatch"
+
+
+class TestBoundWebhooks:
+    @pytest.mark.parametrize("body", [{}, {"workspace": None}, {"workspace": "default"}])
+    def test_create_outside_binding_refused(
+        self, db_path: Path, audit_file: Path, body: dict
+    ) -> None:
+        client = _client(db_path, enforce=True)
+        resp = client.post(
+            "/v0/webhooks", json={"url": _HOOK_URL, **body}, headers=_admin(db_path, "ml")
+        )
+        _assert_mismatch(resp)
+        assert webhooks.list_webhooks(db_path=db_path) == []
+
+    def test_own_workspace_create_patch_delete(self, db_path: Path, audit_file: Path) -> None:
+        client = _client(db_path, enforce=True)
+        headers = _admin(db_path, "ml")
+        resp = client.post(
+            "/v0/webhooks", json={"url": _HOOK_URL, "workspace": "ml"}, headers=headers
+        )
+        assert resp.status_code == 201, resp.text
+        path = f"/v0/webhooks/{resp.json()['webhook']['hook_id']}"
+        assert client.get(path, headers=headers).status_code == 200
+        assert client.get(f"{path}/deliveries", headers=headers).status_code == 200
+        for patch in ({"disabled": True}, {"workspace": "ml"}):
+            assert client.patch(path, json=patch, headers=headers).status_code == 200
+        assert client.delete(path, headers=headers).status_code == 200
+
+    @pytest.mark.parametrize("target", [None, "default"])
+    def test_patch_cannot_move_own_hook_out(
+        self, db_path: Path, audit_file: Path, target: str | None
+    ) -> None:
+        client = _client(db_path, enforce=True)
+        hook_id = _hook(db_path, "ml")
+        resp = client.patch(
+            f"/v0/webhooks/{hook_id}",
+            json={"workspace": target},
+            headers=_admin(db_path, "ml"),
+        )
+        _assert_mismatch(resp)
+        assert webhooks.get_webhook(hook_id, db_path=db_path)["workspace"] == "ml"
+
+    @pytest.mark.parametrize("owner", [None, "default"])
+    @pytest.mark.parametrize(
+        ("method", "suffix", "body"),
+        [
+            ("GET", "", None),
+            ("PATCH", "", {"disabled": True}),
+            ("PATCH", "", {"workspace": "ml"}),
+            ("DELETE", "", None),
+            ("GET", "/deliveries", None),
+            ("POST", "/ping", None),
+            ("POST", "/deliveries/d1/redeliver", None),
+        ],
+    )
+    def test_foreign_hook_refused(
+        self,
+        db_path: Path,
+        audit_file: Path,
+        owner: str | None,
+        method: str,
+        suffix: str,
+        body: dict | None,
+    ) -> None:
+        client = _client(db_path, enforce=True)
+        hook_id = _hook(db_path, owner)
+        resp = client.request(
+            method,
+            f"/v0/webhooks/{hook_id}{suffix}",
+            json=body,
+            headers=_admin(db_path, "ml"),
+        )
+        _assert_mismatch(resp)
+        record = webhooks.get_webhook(hook_id, db_path=db_path)
+        assert (record["workspace"], record["disabled"]) == (owner, False)
+
+    def test_unknown_hook_is_still_404(self, db_path: Path, audit_file: Path) -> None:
+        client = _client(db_path, enforce=True)
+        resp = client.get("/v0/webhooks/nope", headers=_admin(db_path, "ml"))
+        assert resp.status_code == 404
+
+    def test_list_shows_only_own_hooks(self, db_path: Path, audit_file: Path) -> None:
+        client = _client(db_path, enforce=True)
+        mine = _hook(db_path, "ml")
+        _hook(db_path, None)
+        _hook(db_path, "default")
+        resp = client.get("/v0/webhooks", headers=_admin(db_path, "ml"))
+        assert [h["hook_id"] for h in resp.json()["webhooks"]] == [mine]
+        assert resp.json()["total"] == 1
+
+    @pytest.mark.parametrize(("enforce", "binding"), [(True, None), (False, "ml")])
+    def test_unheld_callers_unaffected(
+        self, db_path: Path, audit_file: Path, enforce: bool, binding: str | None
+    ) -> None:
+        client = _client(db_path, enforce=enforce)
+        headers = _admin(db_path, binding)
+        hook_id = _hook(db_path, "default")
+        assert client.get("/v0/webhooks", headers=headers).json()["total"] == 1
+        assert client.delete(f"/v0/webhooks/{hook_id}", headers=headers).status_code == 200
+
+
+class TestBoundApiKeys:
+    def test_list_shows_only_own_keys(self, db_path: Path, audit_file: Path) -> None:
+        client = _client(db_path, enforce=True)
+        headers = _admin(db_path, "ml")
+        _key(db_path, None, owner="unbound")
+        _key(db_path, "default", owner="elsewhere")
+        resp = client.get("/v0/api-keys", headers=headers)
+        assert [k["owner"] for k in resp.json()["api_keys"]] == ["adm"]
+        assert resp.json()["total"] == 1
+
+    @pytest.mark.parametrize("workspace", [None, "default"])
+    def test_revoke_foreign_key_refused(
+        self, db_path: Path, audit_file: Path, workspace: str | None
+    ) -> None:
+        client = _client(db_path, enforce=True)
+        _, record = api_keys.create_key(
+            "other", ["reader"], actor="t", workspace=workspace, db_path=db_path
+        )
+        resp = client.delete(
+            f"/v0/api-keys/{record['key_id']}", headers=_admin(db_path, "ml")
+        )
+        _assert_mismatch(resp)
+        rows = {r["key_id"]: r for r in api_keys.list_keys(db_path=db_path)}
+        assert rows[record["key_id"]]["revoked_at"] is None
+
+    def test_revoke_own_key_and_unknown_id(self, db_path: Path, audit_file: Path) -> None:
+        client = _client(db_path, enforce=True)
+        headers = _admin(db_path, "ml")
+        _, record = api_keys.create_key(
+            "mine", ["reader"], actor="t", workspace="ml", db_path=db_path
+        )
+        assert client.delete(
+            f"/v0/api-keys/{record['key_id']}", headers=headers
+        ).status_code == 200
+        assert client.delete("/v0/api-keys/nope", headers=headers).status_code == 404

@@ -31,6 +31,7 @@ from pydantic import BaseModel, FailFast, Field
 from novafabric.server import webhooks as store
 from novafabric.server.auth import AuthContext
 from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
+from novafabric.server.key_binding import bound_workspace, enforce_bound_target
 from novafabric.server.pagination import (
     InvalidCursorError,
     clamp_limit,
@@ -97,6 +98,17 @@ def _served(record: dict[str, Any]) -> dict[str, Any]:
     return {**record, "url": store.mask_url(record["url"])}
 
 
+def _enforce_bound_hook(request: Request, auth: AuthContext, hook_id: str) -> None:
+    """Refuse a workspace-bound key a hook outside its workspace (unknown → 404)."""
+    if bound_workspace(request, auth) is None:
+        return
+    try:
+        record = store.get_webhook(hook_id, db_path=_db_path(request))
+    except store.UnknownWebhookError as exc:
+        raise NotFoundError(f"webhook {hook_id!r} not found") from exc
+    enforce_bound_target(request, auth, record["workspace"], "webhook")
+
+
 @router.post("", status_code=201)
 async def create_webhook(
     body: CreateWebhookRequest,
@@ -104,6 +116,7 @@ async def create_webhook(
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """Create a subscription (admin only). The signing secret is returned ONCE."""
+    enforce_bound_target(request, auth, body.workspace, "body")
     try:
         secret, record = store.create_webhook(
             body.url,
@@ -130,10 +143,15 @@ async def create_webhook(
 @router.get("")
 async def list_webhooks(
     request: Request,
-    _auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
+    auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
 ) -> dict[str, Any]:
     """List subscriptions (admin, auditor) — metadata only, never secrets."""
-    rows = [_served(row) for row in store.list_webhooks(db_path=_db_path(request))]
+    binding = bound_workspace(request, auth)
+    rows = [
+        _served(row)
+        for row in store.list_webhooks(db_path=_db_path(request))
+        if binding is None or row["workspace"] == binding
+    ]
     return {"webhooks": rows, "total": len(rows)}
 
 
@@ -141,9 +159,10 @@ async def list_webhooks(
 async def get_webhook(
     hook_id: str,
     request: Request,
-    _auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
+    auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
 ) -> dict[str, Any]:
     """Get one subscription (admin, auditor); unknown → 404."""
+    _enforce_bound_hook(request, auth, hook_id)
     try:
         return {"webhook": _served(store.get_webhook(hook_id, db_path=_db_path(request)))}
     except store.UnknownWebhookError as exc:
@@ -161,6 +180,9 @@ async def update_webhook(
 
     The signing secret is NOT updatable (400) — rotate is P2 (ADR-0205 D2).
     """
+    _enforce_bound_hook(request, auth, hook_id)
+    if "workspace" in body.model_fields_set:
+        enforce_bound_target(request, auth, body.workspace, "body")
     if "secret" in body.model_fields_set:
         raise BadRequestError(
             "the signing secret is not updatable; secret rotation with an "
@@ -205,6 +227,7 @@ async def delete_webhook(
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """Delete a subscription (admin only); delivery rows remain until pruned."""
+    _enforce_bound_hook(request, auth, hook_id)
     try:
         store.delete_webhook(hook_id, actor=auth.subject, db_path=_db_path(request))
     except store.UnknownWebhookError as exc:
@@ -219,6 +242,7 @@ async def ping_webhook(
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """Send a synthetic ``webhook.ping`` through the full delivery path (admin)."""
+    _enforce_bound_hook(request, auth, hook_id)
     dispatcher = _dispatcher(request)
     try:
         delivery_id = dispatcher.ping(hook_id, requested_by=auth.subject)
@@ -231,7 +255,7 @@ async def ping_webhook(
 async def list_deliveries(
     hook_id: str,
     request: Request,
-    _auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
+    auth: Annotated[AuthContext, Depends(require_role(Role.auditor))],
     status: str | None = None,
     cursor: str | None = None,
     limit: int = 50,
@@ -243,6 +267,7 @@ async def list_deliveries(
     offset 0, and a negative offset returned the log's tail with a
     ``next_cursor`` that skipped every row before it.
     """
+    _enforce_bound_hook(request, auth, hook_id)
     try:
         parsed = parse_cursor(cursor)
     except InvalidCursorError as exc:
@@ -270,6 +295,7 @@ async def redeliver(
     auth: Annotated[AuthContext, Depends(require_role(Role.admin))],
 ) -> dict[str, Any]:
     """Re-enqueue a terminal-failed delivery (admin). Non-terminal → 409."""
+    _enforce_bound_hook(request, auth, hook_id)
     dispatcher = _dispatcher(request)
     try:
         store.get_webhook(hook_id, db_path=_db_path(request))

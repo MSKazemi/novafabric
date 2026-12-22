@@ -963,7 +963,7 @@ computable — instead of returning a zero or a partial total.
 | `GET /api/analytics/summary` | no runs index while capsules exist (`source_unavailable`); the index holds fewer runs than the capsules on disk (`truncated_source`); the caller passes a filter-bar text `f`, a status other than `all`, or a search `q` it cannot apply (`unpushable_filter`) | `totals: null`, no buckets |
 | `GET /api/stats` | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | `run_count`, `failed_run_count`, `passed_run_count`: `null` (asset counts unaffected) |
 | `GET /api/cost/report` | the store did not answer (`source_unavailable`); **every** call in the window is unpriced (`absent_contributor`); reading the capsules, more than 2,000 were written in the window (`truncated_source`) | `totals: null`, or `cost_usd: null` with the exact token counts kept |
-| `GET /api/reports/{cost-burn,throughput,executive-summary}` and their `/export` artifacts | the runs index is behind the disk (`truncated_source`) | JSON: no rows; CSV and HTML/PDF export: **409** with the verdict, so no downloaded file carries the numbers without the refusal |
+| `GET /api/reports/{cost-burn,throughput,executive-summary}` and their `/export` artifacts | the runs index is behind the disk, or there is no index and the store is over 2,000 capsules (`truncated_source`) | JSON: no rows; CSV and HTML/PDF export: **409** with the verdict, so no downloaded file carries the numbers without the refusal |
 | `GET /api/runs/cost-summary` | (unchanged — the first consumer of the rule) | |
 
 - **A measured zero stays zero.** An empty window over a complete index is a computable `0`;
@@ -1142,8 +1142,14 @@ takes the answer only from the window that opened it and only from a dashboard o
 `localhost` or `127.0.0.1` on port 4321 or 4322 (the origins `nova serve` accepts a
 cross-origin dashboard from), or its own. Another page that opens `/topology/` cannot
 give it a token. A page you serve on one of those two ports is trusted as a dashboard.
-The token received this way is held in memory only, never in browser storage, so a
-reload asks the dashboard again: keep the dashboard tab open. If it is closed, reloaded
+What the dashboard answers with is not its own token: it asks the server for a
+read-only credential that ends after 15 minutes (`POST /api/topology/credential`, *experimental*,
+planned for the release after v0.120.0) and passes that on, so a viewer on another origin can
+read the topology but change nothing, and what it holds stops working by itself. A server without
+that route gives the dashboard nothing to pass on, and the viewer says its token is missing; update
+the server. The credential received this way is held in memory only, never in browser storage, so a
+reload asks the dashboard again, which is also how the viewer gets a new one once 15 minutes have
+passed: keep the dashboard tab open. If it is closed, reloaded
 or connected to another server, the viewer says to open Topology from the dashboard
 again. A viewer served by a server older than this does not ask; the dashboard says so
 after 15 seconds, and Topology is opened from that server's own dashboard instead. A
@@ -1164,6 +1170,14 @@ with no token in the URL. A browser cannot set a header on the WebSocket
 `/metrics/stream`, so the viewer asks for a single-use
 [stream ticket](api-reference.md#live-streams-tickets-and-token-re-checks) before each
 connection and puts that in the URL.
+
+**The risk of the kept link.** The dashboard cannot open that tab with `noopener`, because
+the hand-over needs the link. A cross-origin viewer therefore holds `window.opener`: it
+cannot read the dashboard's page or storage, but the page the connected server sends could
+navigate the dashboard tab to another address, for example one that imitates the
+dashboard's connect screen and asks for a token. A same-origin viewer that needs the
+hand-over (a token held in memory only) is not isolated from the dashboard at all. Where the
+viewer reads the stored connection itself, the tab is opened with `noopener`.
 
 Connect the dashboard only to a server you trust to serve the topology view.
 
@@ -1430,9 +1444,28 @@ example a locally rebuilt bundle or a cached copy. It is a digest of the inputs,
 files, so it cannot prove which bytes the browser loaded. It contains no credential. A build that
 could not compute it shows "frontend build digest not recorded".
 
-Not in this slice: a compatibility test matrix across
-releases (old dashboard with new server and the reverse are **not** tested, only the comparison logic
-is), and a written policy for when the contract version changes.
+### Compatibility matrix *(experimental)*
+
+What the dashboard does for each pairing, and the test that pins the row. The tests exercise the
+comparison logic and the server's answers; no test runs an older or newer dashboard build against a
+real server of another release, so none of these rows is a promise about a pairing across releases.
+The supported deployment is the bundled one: the dashboard and the server come from the same wheel.
+
+| Pairing | What the dashboard does | Pinned by |
+|---|---|---|
+| Same wheel (contract and capabilities equal) | Compatible, no notice | `diagnoseContract` "a matching server is compatible and gets no notice" |
+| This dashboard, older server (fewer capabilities, or a lower contract minor) | Names what differs and what still works; a view whose capability is absent shows "not available here" and makes no call | "a missing capability makes the server older and names it", "a lower minor contract is older even with every capability" |
+| Older dashboard, newer server (a higher minor, or a capability this build does not know) | Says the server is newer; nothing is blocked | "a higher minor contract or an unknown capability is newer" |
+| Different contract major | Says it is incompatible; nothing is blocked | "a different major contract is incompatible" |
+| Server without `GET /api/version` (404) | Unreported: an upgrade hint, every view behaves as before and calls its own route | "a server without /api/version is unreported, and noticed" |
+| `/api/version` unreadable, denied, failed or malformed | Says nothing, retries a bounded number of times, a 404 is final | "a failed read or a malformed body says nothing", "a failed read is retried with a bounded backoff" |
+| A flag-dependent capability left off (`topology` without `--topology`) | Configuration, not a version difference: names the flag | "a flag left off is configuration, not a version difference" |
+| Topology viewer | Ships in the same wheel and is served by the same server; it makes no version comparison of its own. A viewer opened on another origin receives a read-only credential from the server (`POST /api/topology/credential`, planned for the release after v0.120.0); a server without that route gives it nothing and the viewer says its token is missing | `test_topology_viewer_credential.py`, `topology-launcher-url.test.ts` |
+| A browser holding an old page after an upgrade | The server answers every HTML page with `Cache-Control: no-cache` (planned for the release after v0.120.0), so the browser asks again before using it; the hashed files under `/_astro/` and `/topology/assets/` are left to the browser, and a new build names them differently | `test_static_html_is_revalidated.py` |
+
+**Not supported and not tested:** the dashboard served from one release against a server of another
+(a standalone UI with a remote backend), and any N/N-1 promise between releases. A written policy for
+when the contract version changes is still to do.
 
 ---
 

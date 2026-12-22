@@ -20,6 +20,7 @@ from novafabric.replay._flags import ReplayFlags
 from novafabric.replay._hermetic import HermeticUnavailableError
 from novafabric.replay._intervention import InterventionError
 from novafabric.replay._request_compare import TIME_ONLY_NOTE
+from novafabric.replay._result import masked_for_display
 from novafabric.replay._servability import describe_by_system, served_surface_help_items
 from novafabric.replay.environment_gate import (
     EXIT_ENVIRONMENT_MISMATCH,
@@ -469,7 +470,7 @@ def replay_cmd(
     base = output_dir or default_replays_dir()
     engine = ReplayEngine(capsule_dir=capsule, flags=flags, base_dir=base)
     try:
-        result = engine.run()
+        result = masked_for_display(engine.run())
     except ReplayEnvironmentMismatchError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=EXIT_ENVIRONMENT_MISMATCH) from exc

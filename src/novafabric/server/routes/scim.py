@@ -35,8 +35,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
+from novafabric.serve import audit
 from novafabric.serve.safe_errors import client_error_text
-from novafabric.server import rbac_store, scim_store
+from novafabric.server import rbac_store, scim_store, workspace_store
 from novafabric.server.config import ServerConfig
 from novafabric.server.deps import DbPath
 from novafabric.server.rbac_store import LastAdminError
@@ -243,6 +244,26 @@ def _revoke_all_roles(
         except LastAdminError as exc:
             raise _ScimError(409, str(exc), "mutability") from exc
     return roles_before, sorted(rbac_store.get_roles(user_name, db_path=db_path))
+
+
+def _remove_memberships(user_name: str, actor: str, *, db_path: Path | None) -> None:
+    """Revoke the subject's workspace and org bindings, one audit record each.
+
+    Run after :func:`_revoke_all_roles`, so a de-provision the last-admin guard
+    refuses changes nothing. Reactivation does not restore them.
+    """
+    for row in workspace_store.remove_principal_memberships(user_name, db_path=db_path):
+        audit.append(
+            action="revoke_membership",
+            args={
+                "principal": user_name,
+                "scope_type": row["scope_type"],
+                "scope_id": row["scope_id"],
+                "role": row["role"],
+            },
+            cli_equivalent="n/a (SCIM de-provisioning, ADR-0139)",
+            actor_token_fp=actor,
+        )
 
 
 def _get_user_or_404(user_id: str, *, db_path: Path | None) -> ScimUser:
@@ -531,6 +552,7 @@ async def patch_user(
         roles_before, roles_after = _revoke_all_roles(
             user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
         )
+        _remove_memberships(user.user_name, actor, db_path=db_path)
         operation = "user.deactivate"
     else:
         roles_before = sorted(rbac_store.get_roles(user.user_name, db_path=db_path))
@@ -571,6 +593,7 @@ async def delete_user(user_id: str, request: Request, actor: _Actor, db_path: Db
     roles_before, roles_after = _revoke_all_roles(
         user.user_name, oidc_configured=_oidc_configured(request), db_path=db_path
     )
+    _remove_memberships(user.user_name, actor, db_path=db_path)
     # The store writes a tombstone in the same transaction as the deletion:
     # without it nothing would match the subject any more, and its offline
     # tokens and API keys (which carry their own roles) would keep working.

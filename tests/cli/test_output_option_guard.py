@@ -312,19 +312,19 @@ _OTHER_PATHS = frozenset(
     """
     --also-capsule --attestation --audit-log --baseline --bundle --ca-bundle --candidate
     --capsule --capsule-dir --capsule-root --capsules --capsules-dir --card --cert --chain
-    --check-redaction --config --corpus --cost-db --crl-dir --data-dir --dataset --db
+    --check-redaction --root-pubkey --config --corpus --cost-db --crl-dir --data-dir --dataset --db
     --db-path --delegation --env --exclusions --experiments-dir --facet --facts --fields
     --file --findings --from-capsule --from-schema --home --input --intervention-file --key
-    --key-path --lineage-db --log --manifest --map --masking-config --migrated-artifact
+    --key-path --ledger-pubkey --lineage-db --log --manifest --map --masking-config --migrated-artifact
     --new-schema --objects --ocs-data-dir --path --pin --policy --policy-ref --pubkey
     --public-key --query-file --randomization --registry --replay --replay-dir
     --replay-pubkey --root --run --runs-dir --schema --scores-file --seal-config
     --server-config --session-dir --signals --sla --source --spec --spool-dir --target
     --tls-cert --tls-key --trusted-key --tsa-ca-bundle --views-dir --wal-db --window
-    --worm-db --worm-receipts
+    --worm-db --worm-receipts --workloads --audit
     baseline_path block_file bom_file bundle candidate_path capsule capsule_dir capsule_path
     card_file case_file chain delegation document envelope evidence log manifest parquet
-    path set_path source spec_file target totals vectors_dir verification
+    path set_path source spec_file statement target totals vectors_dir verification
     """.split()
 )
 

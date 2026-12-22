@@ -98,7 +98,8 @@ signing key can re-seal an edited capsule, so the digests detect an edit made wi
 re-sealing. The one exception is `attestations.jsonl`: each line carries its own `signature`
 (the signer's `keyid` and `sig`) over the DSSE pre-authentication encoding of the line
 with payload type `application/vnd.novafabric.attestation-line+json`, and `nova ledger
-anchor` accepts only lines the anchoring key signed. A line written before lines were signed
+anchor` accepts only lines the anchoring key signed, or, with `--root-pubkey`, lines
+signed by that operator root or by a key it rotated to. A line written before lines were signed
 cannot be re-anchored.
 
 ## RFC 3161 timestamp
@@ -153,8 +154,13 @@ prints `UNANCHORED` with the claimed `genTime` and TSA name, never `OK`, and
 `trust/novaseal/merkle.py` keeps an **append-only log of seal events**. It is
 not a tree over the files of one capsule.
 
-- Each leaf is the canonical JSON of `{capsule_id, keyid, has_tsr}`. Key
-  rotations are logged as leaves too.
+- Each leaf is the canonical JSON of `{capsule_id, keyid, has_tsr}`. A new
+  entry also records the run's `run_id` and, as `evidence_sha256`, the digests
+  from the sealed `evidence_digests` (left out when there are more than 10,000).
+  Both are optional: older entries lack them and
+  verify unchanged. `nova verify` uses them to recognise a
+  [removed seal](#a-removed-seal); `nova audit` does not act on them yet. Key rotations are logged as leaves
+  too.
 - Hashing is SHA-256 with domain separation: `leaf = H(0x00 ‖ entry)` and
   `node = H(0x01 ‖ left ‖ right)`.
 - The tree head is stored in a local SQLite database, by default
@@ -249,6 +255,16 @@ hardening flags are experimental:
   covered by the seal (`files-not-covered`). A pass under `--strict` needs
   `--ca-bundle`, a TSA anchor (or no token), the sealer's log, and every file
   covered.
+
+<a id="a-removed-seal"></a>**A removed seal (experimental, planned for the release after v0.120.0).** A capsule
+with no `.seal/` and no record explaining the removal is reported as `TAMPERED`, exit `1`,
+when the configured NovaSeal log holds a seal for its `run_id`. `--json` gives
+`"valid": false, "sealed": false, "tampered": true`, and `POST /api/runs/{run_id}/verify`
+answers `"sealed": false, "tampered": true`. The match is on `run_id` alone, so a copy of a
+sealed capsule made without its `.seal/` reads the same way. A removal recorded by
+`nova redact --force-unseal` still reads as `UNSEALED`. The check needs the log on this host
+and an entry that records `run_id`: a capsule sealed by an earlier release, or verified where
+no log is configured, still reads as not sealed.
 
 **What the sealer's log check can and cannot decide (`sealer_log`).** The record's
 `root_version` lives in `log-entry.json`, which whoever wrote the capsule controls,

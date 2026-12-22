@@ -1,0 +1,340 @@
+# Copyright 2024 NovaFabric Contributors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Opt-in export of one capsule to an OTLP/HTTP JSON traces endpoint (experimental).
+
+:func:`export_capsule` sends one ``ExportTraceServiceRequest`` to the URL the
+caller names, with the headers the caller gives. Nothing else calls it, and no
+environment variable turns it on or names a destination. Langfuse is one such
+receiver; nothing here is specific to it.
+
+Only call metadata is sent, at every capture level: the attributes in
+:data:`_STRING_KEYS`, :data:`_COUNT_KEYS` and the finish reasons, plus span
+names, ids, times and the recorded outcome word. Message content, tool arguments
+and results are never read into the request. The capsule is only read.
+
+The spans are a projection of the capsule, not evidence: the receiver can change
+or drop them, and an ``accepted`` result says only that it replied with success.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final, Literal
+from urllib.parse import urlsplit
+
+import httpx
+
+from novafabric import __version__
+from novafabric._capsule_fs import CapsuleEntryError
+from novafabric._capsule_manifest import CapsuleManifestError, read_capsule_manifest
+from novafabric.otel.content_bridge import redact_text
+from novafabric.otel.content_gate import MAX_LABEL_CHARS, bound_name
+from novafabric.otel.genai_emitter import emit_spans
+
+#: Most spans one request may hold; there is no batching.
+MAX_SPANS = 10_000
+#: Largest request body sent.
+MAX_REQUEST_BYTES = 4 * 1024 * 1024
+_MAX_REPLY_BYTES: Final = 64 * 1024
+_MAX_FINISH_REASONS: Final = 64
+#: The record files the spans are built from, besides the manifest.
+_RECORD_STREAMS: Final = ("model-calls.jsonl", "tool-calls.jsonl")
+
+#: Attributes sent when their value is a string.
+_STRING_KEYS: Final = (
+    "gen_ai.system",
+    "gen_ai.operation.name",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.agent.id",
+    "gen_ai.agent.name",
+    "gen_ai.tool.name",
+    "novafabric.mapping_version",
+    "novafabric.semconv_maturity",
+    "novafabric.severity_text",
+    "novafabric.outcome",
+)
+#: Attributes sent when their value is a non-negative integer.
+_COUNT_KEYS: Final = (
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "novafabric.severity_number",
+)
+_FINISH_REASONS_KEY: Final = "gen_ai.response.finish_reasons"
+#: The attribute that names the thing a span is about, in order of preference.
+_SUBJECT_KEYS: Final = ("gen_ai.tool.name", "gen_ai.agent.name", "gen_ai.request.model")
+
+# OTLP/JSON writes enum fields as integers, not as their names.
+_SPAN_KINDS: Final = {"SPAN_KIND_INTERNAL": 1, "SPAN_KIND_CLIENT": 3}
+_STATUS_ERROR: Final = 2
+
+_RETRYABLE: Final = frozenset({429, 502, 503, 504})
+_HEADER_NAME: Final = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_HEADER_VALUE: Final = re.compile(r"[\t\x20-\x7e]*")
+_LOOPBACK: Final = re.compile(r"localhost|::1|127(\.\d{1,3}){3}")
+
+ExportStatus = Literal[
+    "accepted", "partial", "rejected", "retryable", "unreachable", "unconfirmed"
+]
+
+
+class OtlpExportError(Exception):
+    """The export cannot be attempted: unusable capsule, endpoint, header or size."""
+
+
+@dataclass(frozen=True)
+class OtlpExportResult:
+    """What happened to one request. Nothing is retried and nothing is written."""
+
+    status: ExportStatus
+    http_status: int | None
+    spans_sent: int
+    rejected_spans: int
+    capsule_run_id: str
+    seal_status: Literal["absent", "valid"]
+
+
+def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"]]:
+    """``(run id, seal status)``; refuses a broken or unreadable capsule."""
+    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
+        capsule_seal_status,
+    )
+
+    try:
+        manifest = read_capsule_manifest(capsule_dir, operation="otlp-export")
+        if manifest is None:
+            raise OtlpExportError(f"{capsule_dir} is not a capsule: no manifest")
+        # A seal that verifies but does not bind a stream read here would label
+        # unsealed bytes "valid".
+        present = [
+            name
+            for name in _RECORD_STREAMS
+            if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
+        ]
+        seal = capsule_seal_status(capsule_dir, must_cover=present)
+    except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
+        raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
+    if seal == "invalid":
+        raise OtlpExportError(
+            "the capsule seal does not verify or does not cover its records; not exporting it"
+        )
+    return str(manifest.data.get("run_id", capsule_dir.name)), seal
+
+
+def _label(value: str) -> str:
+    return bound_name(redact_text(value))
+
+
+def _metadata(attributes: Mapping[str, Any]) -> dict[str, Any]:
+    """The allowlisted attributes whose values have the expected type.
+
+    Capsule records are untrusted, so a map or list where an identifier belongs
+    is dropped rather than serialised: it could hold message content.
+    """
+    kept: dict[str, Any] = {}
+    for key in _STRING_KEYS:
+        if isinstance(value := attributes.get(key), str):
+            kept[key] = _label(value)
+    for key in _COUNT_KEYS:
+        value = attributes.get(key)
+        if type(value) is int and 0 <= value < 2**63:
+            kept[key] = value
+    reasons = attributes.get(_FINISH_REASONS_KEY)
+    if (
+        isinstance(reasons, list)
+        and len(reasons) <= _MAX_FINISH_REASONS
+        and all(isinstance(r, str) and len(r) <= MAX_LABEL_CHARS for r in reasons)
+    ):
+        kept[_FINISH_REASONS_KEY] = [redact_text(r) for r in reasons]
+    return kept
+
+
+def _any_value(value: str | int | list[str]) -> dict[str, Any]:
+    if isinstance(value, str):
+        return {"stringValue": value}
+    if isinstance(value, int):
+        return {"intValue": str(value)}
+    return {"arrayValue": {"values": [{"stringValue": item} for item in value]}}
+
+
+def _key_values(attributes: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [{"key": key, "value": _any_value(value)} for key, value in attributes.items()]
+
+
+def _wire_span(span: Mapping[str, Any]) -> dict[str, Any]:
+    attributes = _metadata(span["attributes"])
+    # Rebuilt from the filtered attributes: the emitter's name can embed a raw value.
+    name = attributes.get("gen_ai.operation.name", "span")
+    subject = next((attributes[k] for k in _SUBJECT_KEYS if k in attributes), None)
+    wire: dict[str, Any] = {
+        "traceId": span["traceId"],
+        "spanId": span["spanId"],
+        "name": bound_name(f"{name} {subject}" if subject else name),
+        "kind": _SPAN_KINDS[span["kind"]],
+        "attributes": _key_values(attributes),
+    }
+    if "parentSpanId" in span:
+        wire["parentSpanId"] = span["parentSpanId"]
+    # The emitter uses 0 for a time that was not recorded.
+    for key in ("startTimeUnixNano", "endTimeUnixNano"):
+        if span[key] > 0:
+            wire[key] = str(span[key])
+    if "status" in span:
+        wire["status"] = {"code": _STATUS_ERROR, "message": span["status"]["message"]}
+    return wire
+
+
+def _request_for(capsule_dir: Path) -> dict[str, Any]:
+    spans = emit_spans(capsule_dir, capture_content=False)
+    if len(spans) > MAX_SPANS:
+        raise OtlpExportError(f"{len(spans)} spans is over the limit of {MAX_SPANS}")
+    return {
+        "resourceSpans": [
+            {
+                "resource": {"attributes": _key_values({"service.name": "novafabric"})},
+                "scopeSpans": [
+                    {
+                        "scope": {"name": "novafabric", "version": __version__},
+                        "spans": [_wire_span(span) for span in spans],
+                    }
+                ],
+            }
+        ]
+    }
+
+
+def build_trace_request(capsule_dir: str | Path) -> dict[str, Any]:
+    """The request :func:`export_capsule` would send, for inspection. No network.
+
+    Raises:
+        OtlpExportError: not a capsule, a seal that fails or does not cover the records, or too
+            many spans.
+    """
+    directory = Path(capsule_dir)
+    _capsule_identity(directory)
+    return _request_for(directory)
+
+
+def _check_endpoint(endpoint: str) -> None:
+    """Refuse a URL that would send in clear off this machine or carry a secret."""
+    try:
+        parts = urlsplit(endpoint)
+        host = parts.hostname
+        _ = parts.port  # raises ValueError for a port that is not a number
+    except ValueError as exc:
+        raise OtlpExportError("the endpoint is not a valid URL") from exc
+    if parts.scheme not in ("http", "https") or not host:
+        raise OtlpExportError("the endpoint must be an http or https URL with a host")
+    if "@" in parts.netloc or parts.query or parts.fragment:
+        raise OtlpExportError(
+            "the endpoint must not hold credentials, a query or a fragment; pass headers"
+        )
+    if parts.scheme == "http" and not _LOOPBACK.fullmatch(host):
+        raise OtlpExportError("the endpoint must use https unless it is on this machine")
+
+
+def _check_headers(headers: Mapping[str, str]) -> None:
+    for name, value in headers.items():
+        if not _HEADER_NAME.fullmatch(name):
+            raise OtlpExportError("a header name is not valid")
+        # The value is often a secret, so it is never part of the message.
+        if not _HEADER_VALUE.fullmatch(value):
+            raise OtlpExportError(f"the value of header {name} cannot be sent")
+
+
+def _read_reply(reply: bytes) -> tuple[ExportStatus, int]:
+    """Status and rejected-span count for the body of a 200 reply."""
+    try:
+        body = json.loads(reply)
+        partial = body.get("partialSuccess") or {}
+        rejected = int(partial.get("rejectedSpans", 0))
+    except (ValueError, TypeError, AttributeError, ArithmeticError, RecursionError):
+        return "unconfirmed", 0
+    return ("partial" if rejected > 0 else "accepted"), rejected
+
+
+def _post(
+    endpoint: str, headers: Mapping[str, str], body: bytes, timeout_s: float
+) -> tuple[ExportStatus, int | None, int]:
+    """Send once. No redirects, proxies or netrc: the caller's host is the only one."""
+    merged = httpx.Headers(dict(headers))
+    merged["content-type"] = "application/json"
+    merged["accept-encoding"] = "identity"
+    status: int | None = None
+    try:
+        with (
+            httpx.Client(trust_env=False, follow_redirects=False, timeout=timeout_s) as client,
+            client.stream("POST", endpoint, content=body, headers=merged) as response,
+        ):
+            status = response.status_code
+            if status in _RETRYABLE:
+                return "retryable", status, 0
+            if status != 200:
+                return "rejected", status, 0
+            reply = b""
+            for chunk in response.iter_raw():
+                reply += chunk
+                if len(reply) > _MAX_REPLY_BYTES:
+                    return "unconfirmed", status, 0
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        return "unreachable", None, 0
+    except (httpx.HTTPError, httpx.InvalidURL):
+        # Sent or partly sent, with no usable answer: delivery is unknown.
+        return "unconfirmed", status, 0
+    outcome, rejected = _read_reply(reply)
+    return outcome, status, rejected
+
+
+def export_capsule(
+    capsule_dir: str | Path,
+    endpoint: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout_s: float = 10.0,
+) -> OtlpExportResult:
+    """Send the capsule's call metadata to *endpoint*, once.
+
+    *endpoint* is the full traces URL; no path is appended. A delivery failure is
+    reported in ``status``, not raised.
+
+    Raises:
+        OtlpExportError: not a capsule, a seal that fails or does not cover the
+            records, unsafe endpoint or header, or a request over :data:`MAX_SPANS`
+            or :data:`MAX_REQUEST_BYTES`.
+            Nothing has been sent.
+    """
+    _check_endpoint(endpoint)
+    _check_headers(headers or {})
+    directory = Path(capsule_dir)
+    run_id, seal = _capsule_identity(directory)
+    request = _request_for(directory)
+    body = json.dumps(request, separators=(",", ":")).encode("utf-8")
+    if len(body) > MAX_REQUEST_BYTES:
+        raise OtlpExportError(
+            f"the request is {len(body)} bytes, over the limit of {MAX_REQUEST_BYTES}"
+        )
+    status, http_status, rejected = _post(endpoint, headers or {}, body, timeout_s)
+    return OtlpExportResult(
+        status=status,
+        http_status=http_status,
+        spans_sent=len(request["resourceSpans"][0]["scopeSpans"][0]["spans"]),
+        rejected_spans=rejected,
+        capsule_run_id=run_id,
+        seal_status=seal,
+    )

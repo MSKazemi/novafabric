@@ -284,13 +284,39 @@ Wilson interval is computed from them — and the receipt lists what it does **n
 moving dataset revision, items that produced no score, a small sample, an unpinned harness, or a model
 declared rather than resolved.
 
-**The receipt is unsigned and held in memory only.** `build_eval_receipt` returns a Python object.
-NovaFabric does not sign it, does not save it, and does not attach it to a capsule, a registry
-entry or an Evidence Bundle, so it is gone when your process ends. To keep it, serialise it
-yourself (`receipt.model_dump_json()`); the file you get is unsigned, and anyone can edit it. The
-experiment's content hash inside it is a digest, not a signature. `write_eval_results` below writes
-a `.eval_results` file with selected values from the receipt, not the receipt itself, and that file
-is unsigned too.
+**Saving and signing a receipt** (*experimental, Python API only*). `build_eval_receipt` returns a
+Python object and saves nothing. `write_signed_eval_receipt` writes it to a local file you name, in a
+DSSE envelope signed with your ed25519 key; `read_signed_eval_receipt` returns it, offline, only if the
+signature verifies against the public key you pass, and raises `EvalReceiptError` otherwise.
+
+```python
+from pathlib import Path
+
+from novafabric.eval.hf_receipt import read_signed_eval_receipt, write_signed_eval_receipt
+from novafabric.evidence.signing import LocalSigner, ensure_signing_key, public_key_path_for
+
+key = ensure_signing_key(Path("keys/eval.pem"))  # or a key you already have
+write_signed_eval_receipt(receipt, LocalSigner(key), Path("out/receipt.dsse.json"))
+public_pem = public_key_path_for(key).read_bytes()
+receipt = read_signed_eval_receipt(Path("out/receipt.dsse.json"), public_pem)
+```
+
+(`receipt` comes from the example below.)
+
+- **Item capsules.** `build_eval_receipt(..., item_capsules=True)` adds the Merkle root of every item's
+  Run Capsule to `evidence_refs`, and raises if a capsule is missing or unreadable. The root is taken
+  when the receipt is built, so a file added to a capsule later changes it. Off by default.
+- **`content_hash`.** Building recomputes the experiment's `content_hash`. Loading does so when you
+  pass the experiment (`read_signed_eval_receipt(path, public_pem, experiment=experiment)`), and then
+  refuses a receipt of another experiment. Without it, the hash in the receipt is only what was signed.
+
+The signature shows that the file holds what the holder of
+that key signed. It does not show that the claims inside are true, who holds the key, or when it was
+signed (there is no timestamp or transparency-log entry), and a reader has to get the public key from
+you by a route they trust. NovaFabric does not attach the receipt to a capsule, a registry entry or an
+Evidence Bundle, no `nova` command reads it, and `nova verify` does not check it. A receipt serialised
+any other way (`receipt.model_dump_json()`) is unsigned, and so is the `.eval_results` file that
+`write_eval_results` writes below.
 
 ```python
 from novafabric.eval.experiment import load_experiment

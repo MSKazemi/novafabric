@@ -383,13 +383,21 @@ workspace binding gets `403`:
 - `workspace_binding_invalid` — the bound workspace does not exist (or the
   workspace store cannot be read: fail closed);
 - `workspace_binding_mismatch` — the request declares another workspace via
-  the `X-NovaFabric-Workspace` header or the `workspace` query parameter
-  (`details: {binding, requested, source}`).
+  the `X-NovaFabric-Workspace` header, the `workspace` query parameter or a
+  `/v0/workspaces/{ws_id}` path, or asks for a credential not bound to the key's
+  own workspace (`details: {binding, requested, source}`).
+
+A bound key can create or rotate only API keys bound to the same workspace, and
+cannot create service accounts (their tokens carry no binding). It can list and
+revoke only those keys, and can create, read, change, ping or delete only webhooks
+scoped to its workspace (not unscoped ones). Slugs are unique
+only within an organization: a binding that names two workspaces reaches neither
+by id.
 
 Unbound keys and non-key credentials are unaffected. Each refusal is written
 to the audit log as `api_key.binding_refused` (refs only, never the key),
-at most once per (subject, reason, requested workspace) per 60 s. List
-results are **not** narrowed to the bound workspace — the capsule store is
+at most once per (subject, reason, requested workspace) per 60 s. Other list
+results (usage, capsules) are **not** narrowed to the bound workspace — the capsule store is
 not partitioned (ADR-0178).
 
 Env overrides: `NOVAFABRIC_SERVER_USAGE_{METERING_ENABLED,FLUSH_INTERVAL_S,`

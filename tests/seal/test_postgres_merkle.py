@@ -160,6 +160,18 @@ class TestPostgresMerkleLogIntegration:
         assert leaf["capsule_id"] == "cap-pg-001"
         log.close()
 
+    def test_run_id_lookup_is_exact(self):
+        from novafabric.trust.novaseal.merkle import PostgresMerkleLog
+
+        log = PostgresMerkleLog(PG_DSN)
+        log.append({"capsule_id": "cap-pg-old", "has_tsr": False})
+        log.append({"capsule_id": "cap-pg-new", "has_tsr": False, "run_id": "run-pg-1"})
+
+        assert log.has_entry_for_run_id("run-pg-1")
+        for other in ("", "run-pg-", "%", "cap-pg-new"):
+            assert not log.has_entry_for_run_id(other), other
+        log.close()
+
     def test_tree_size(self):
         from novafabric.trust.novaseal.merkle import PostgresMerkleLog
 

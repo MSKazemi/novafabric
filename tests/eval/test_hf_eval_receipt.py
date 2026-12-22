@@ -7,6 +7,7 @@ no network, no Hugging Face client; the Hub references are built offline with a 
 
 from __future__ import annotations
 
+import base64
 import json
 import socket
 import sys
@@ -18,7 +19,12 @@ from typing import Any
 import pytest
 import yaml
 
-from novafabric.eval.experiment import Experiment, ExperimentTarget, TargetKind
+from novafabric.eval.experiment import (
+    Experiment,
+    ExperimentTarget,
+    TargetKind,
+    experiment_content_hash,
+)
 from novafabric.eval.experiment_compare import compare_experiments
 from novafabric.eval.experiment_dataset import load_dataset
 from novafabric.eval.experiment_runner import run_experiment
@@ -32,13 +38,18 @@ from novafabric.eval.hf_receipt import (
     append_card_backlink,
     build_eval_receipt,
     compare_receipts,
+    read_signed_eval_receipt,
     render_card_backlink,
     render_eval_results_yaml,
     to_eval_results,
     validate_eval_results,
     write_eval_results,
+    write_signed_eval_receipt,
 )
 from novafabric.eval.significance import wilson_interval
+from novafabric.evidence.intoto import dsse_sign_payload
+from novafabric.evidence.merkle import capsule_merkle_root
+from novafabric.evidence.signing import LocalSigner, generate_keypair
 from novafabric.interop.hf_hub import declare_reference, resolve_reference
 
 SHA = "c" * 40
@@ -71,6 +82,12 @@ def _resolved(
     return resolve_reference(
         ref, api=_Api(sha, repo_id), clock=lambda: "2026-10-28T00:00:00Z", environ={}
     )
+
+
+def _rehashed(experiment: Experiment, **update: Any) -> Experiment:
+    """An edited copy that is still consistent with its own content_hash."""
+    changed = experiment.model_copy(update=update)
+    return changed.model_copy(update={"content_hash": experiment_content_hash(changed)})
 
 
 def _command(variant: str) -> list[str]:
@@ -420,6 +437,128 @@ def test_writing_invalid_entries_leaves_no_file(tmp_path: Path) -> None:
     assert not target.exists()
 
 
+# ── signed, saved receipt ────────────────────────────────────────────────────
+
+
+def _key(directory: Path) -> tuple[LocalSigner, bytes]:
+    private, public = generate_keypair(directory)
+    return LocalSigner(private), public.read_bytes()
+
+
+def test_a_signed_receipt_is_saved_and_read_back_offline(
+    runs: dict[str, Experiment], dataset_ref: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    signer, public = _key(tmp_path / "keys")
+    receipt = build_eval_receipt(runs["rev2"], dataset_ref)
+
+    def deny(*a: Any, **k: Any) -> None:
+        raise AssertionError("network used")
+
+    monkeypatch.setattr(socket.socket, "connect", deny)
+    target = tmp_path / "out" / "receipt.dsse.json"
+    assert write_signed_eval_receipt(receipt, signer, target) == target
+    assert read_signed_eval_receipt(target, public) == receipt
+    with pytest.raises(EvalReceiptError, match="exists"):
+        write_signed_eval_receipt(receipt, signer, target)
+    write_signed_eval_receipt(receipt, signer, target, overwrite=True)
+
+
+@pytest.mark.parametrize("change", ["value", "signature", "payload_type", "no_signature"])
+def test_a_tampered_receipt_is_refused(
+    runs: dict[str, Experiment], dataset_ref: Any, tmp_path: Path, change: str
+) -> None:
+    signer, public = _key(tmp_path / "keys")
+    target = tmp_path / "receipt.dsse.json"
+    write_signed_eval_receipt(build_eval_receipt(runs["rev2"], dataset_ref), signer, target)
+    envelope = json.loads(target.read_text())
+    if change == "value":
+        body = json.loads(base64.b64decode(envelope["payload"]))
+        body["metrics"][0]["value"] = 1.0
+        envelope["payload"] = base64.b64encode(json.dumps(body).encode()).decode()
+    elif change == "signature":
+        envelope["signatures"][0]["sig"] = base64.b64encode(bytes(64)).decode()
+    elif change == "payload_type":
+        envelope["payloadType"] = "application/vnd.in-toto+json"
+    else:
+        envelope["signatures"] = []
+    target.write_text(json.dumps(envelope))
+    with pytest.raises(EvalReceiptError):
+        read_signed_eval_receipt(target, public)
+
+
+def test_a_receipt_that_cannot_be_trusted_or_read_is_refused(
+    runs: dict[str, Experiment], dataset_ref: Any, tmp_path: Path
+) -> None:
+    signer, public = _key(tmp_path / "keys")
+    _, other = _key(tmp_path / "other-keys")
+    target = tmp_path / "receipt.dsse.json"
+    write_signed_eval_receipt(build_eval_receipt(runs["rev1"], dataset_ref), signer, target)
+    with pytest.raises(EvalReceiptError, match="does not verify"):
+        read_signed_eval_receipt(target, other)
+    with pytest.raises(EvalReceiptError, match="does not verify"):
+        read_signed_eval_receipt(target, b"not a key")
+
+    with pytest.raises(EvalReceiptError, match="cannot read"):
+        read_signed_eval_receipt(tmp_path / "absent.json", public)
+    with pytest.raises(EvalReceiptError, match="not a regular file"):
+        read_signed_eval_receipt(tmp_path, public)
+    for junk in ("", "not json", "[]", "{}", "[" * 100_000):
+        target.write_text(junk)
+        with pytest.raises(EvalReceiptError):
+            read_signed_eval_receipt(target, public)
+
+    # Validly signed, but not a receipt.
+    envelope = dsse_sign_payload(
+        b'{"value": 1}', "application/vnd.novafabric.eval-receipt+json", signer
+    )
+    target.write_text(json.dumps(envelope))
+    with pytest.raises(EvalReceiptError, match="does not verify"):
+        read_signed_eval_receipt(target, public)
+
+
+def test_a_receipt_references_every_item_capsule(
+    runs: dict[str, Experiment], dataset_ref: Any, tmp_path: Path
+) -> None:
+    exp = runs["rev2"]  # one item failed; its capsule is still evidence
+    receipt = build_eval_receipt(exp, dataset_ref, evidence_refs=[DIGEST], item_capsules=True)
+    assert receipt.evidence_refs == [DIGEST] + [
+        capsule_merkle_root(Path(run.capsule_ref)) for run in exp.runs
+    ]
+    assert build_eval_receipt(exp, dataset_ref).evidence_refs == []
+
+
+def test_a_missing_item_capsule_is_an_error_and_a_never_run_item_has_none(
+    runs: dict[str, Experiment], dataset_ref: Any, tmp_path: Path
+) -> None:
+    def moved(ref: str) -> Experiment:
+        first, *rest = runs["rev1"].runs
+        return _rehashed(runs["rev1"], runs=[first.model_copy(update={"capsule_ref": ref}), *rest])
+
+    with pytest.raises(EvalReceiptError, match="not on disk"):
+        build_eval_receipt(moved(str(tmp_path / "gone")), dataset_ref, item_capsules=True)
+    never_ran = build_eval_receipt(moved("unavailable"), dataset_ref, item_capsules=True)
+    assert len(never_ran.evidence_refs) == len(ITEMS) - 1
+
+
+def test_the_content_hash_is_checked_on_build_and_on_load(
+    runs: dict[str, Experiment], dataset_ref: Any, tmp_path: Path
+) -> None:
+    signer, public = _key(tmp_path / "keys")
+    exp = runs["rev1"]
+    changed = exp.model_copy(update={"labels": {"edited": "yes"}})  # keeps the old hash
+    with pytest.raises(EvalReceiptError, match="content_hash"):
+        build_eval_receipt(changed, dataset_ref)
+
+    target = tmp_path / "receipt.dsse.json"
+    receipt = build_eval_receipt(exp, dataset_ref)
+    write_signed_eval_receipt(receipt, signer, target)
+    assert read_signed_eval_receipt(target, public, experiment=exp) == receipt
+    with pytest.raises(EvalReceiptError, match="content_hash"):
+        read_signed_eval_receipt(target, public, experiment=changed)
+    with pytest.raises(EvalReceiptError, match="not a receipt of this experiment"):
+        read_signed_eval_receipt(target, public, experiment=runs["rev2"])
+
+
 # ── card backlink: append-only ───────────────────────────────────────────────
 
 CARD = "---\nlicense: apache-2.0\ntags: [a]\n---\n# My model\n\nHand-written text.\n"
@@ -646,7 +785,7 @@ def test_a_stored_interval_that_is_not_95_percent_is_refused_not_relabelled(
 ) -> None:
     exp = runs["rev1"]
     agg = exp.aggregate[0].model_copy(update={"wilson": wilson_interval(3, 5, confidence=0.99)})
-    forged = exp.model_copy(update={"aggregate": [agg]})
+    forged = _rehashed(exp, aggregate=[agg])
     with pytest.raises(EvalReceiptError):
         build_eval_receipt(forged, dataset_ref)
 
@@ -657,7 +796,7 @@ def test_a_boolean_aggregate_that_is_not_a_pass_rate_is_refused_cleanly(
     exp = runs["rev1"]
     agg = exp.aggregate[0].model_copy(update={"value": 0.333, "n": 4, "wilson": None})
     with pytest.raises(EvalReceiptError):
-        build_eval_receipt(exp.model_copy(update={"aggregate": [agg]}), dataset_ref)
+        build_eval_receipt(_rehashed(exp, aggregate=[agg]), dataset_ref)
 
 
 def test_limitations_cover_every_metric_not_only_the_first(
@@ -666,5 +805,5 @@ def test_limitations_cover_every_metric_not_only_the_first(
     exp = runs["rev1"]
     first = exp.aggregate[0]
     second = first.model_copy(update={"metric": "z_second", "n": 1, "value": 1.0, "wilson": None})
-    receipt = build_eval_receipt(exp.model_copy(update={"aggregate": [first, second]}), dataset_ref)
+    receipt = build_eval_receipt(_rehashed(exp, aggregate=[first, second]), dataset_ref)
     assert "Small sample (n=1)" in _limits(receipt)

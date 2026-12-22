@@ -299,6 +299,26 @@ uv run python scripts/build_airgap_bundle.py \
     --advisory-snapshot dist/osv-snapshot.json
 ```
 
+**From a local wheelhouse (experimental).** By default `pip download` fetches the
+dependency wheels from your package index. `--wheelhouse DIR` takes them from a
+directory you already have instead, for a build host without an index or one
+that may only use reviewed wheels. Fill it on any host that matches the target:
+
+```bash
+# Add --extra <name> for each extra you will pass to --extras.
+uv export --locked --no-dev --no-emit-project --format requirements-txt --no-header \
+    --quiet > dist/pins.txt
+python3 -m pip download --only-binary=:all: --require-hashes --no-deps \
+    -d wheelhouse -r dist/pins.txt
+```
+
+then add `--wheelhouse wheelhouse` to the builder command above. The builder runs
+`uv export` with `--offline`, and pip with `--isolated --no-index` and no
+configuration file, so neither contacts a package index and `PIP_*` variables and
+`pip.conf` are ignored. Each pinned dependency must be in the directory with the
+bytes `uv.lock` records: a missing or changed wheel fails the build and nothing is
+written. Other files in the directory are not bundled.
+
 `--helm-chart` takes the archive `helm package` wrote. The builder reads its
 `Chart.yaml` from the archive without extracting anything, and refuses a chart
 whose `name` is not `novafabric` or whose `version` or `appVersion` is not the

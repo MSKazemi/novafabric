@@ -449,9 +449,9 @@ def _refuse_if_deprovisioned(subject: str, *, credential: str, db_path: Path | N
 
     SCIM spec ("Deactivation semantics"): a credential issued to a subject SCIM
     de-provisioned MUST fail validation. De-provisioning revokes the subject's
-    role rows, but an offline token minted with roles and an API key both carry
-    their whole grant and never read those rows, so without this check they kept
-    working. Covers ``active: false`` and a hard DELETE (tombstone). An
+    role rows, but an OIDC token, an offline token minted with roles and an API
+    key all carry their grant and never read those rows, so without this check
+    they kept working. Covers ``active: false`` and a hard DELETE (tombstone). An
     unreadable identity store fails closed (503).
     """
     from novafabric.server import scim_store
@@ -623,6 +623,13 @@ async def verify_token(request: Request) -> AuthContext:
 
     subject, auth_time = _oidc_identity_claims(payload)
     # Support both "roles" and "nova_roles" claim names
+    # The IdP keeps a token it issued valid until ``exp``; SCIM de-provisioning
+    # has to be enforced here (ADR-0139).
+    _refuse_if_deprovisioned(
+        subject,
+        credential="OIDC token",
+        db_path=Path(config.db_path) if config.db_path else None,
+    )
     raw_roles: Any = payload.get("nova_roles") or payload.get("roles") or []
     roles: list[str] = list(raw_roles) if isinstance(raw_roles, list) else []
 

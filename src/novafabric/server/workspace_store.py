@@ -392,6 +392,21 @@ def remove_membership(
         conn.close()
 
 
+def remove_principal_memberships(
+    principal: str, *, db_path: Path | None = None
+) -> list[dict[str, Any]]:
+    """Revoke every org and workspace binding of *principal*; return the rows removed."""
+    conn = _get_conn(db_path)
+    try:
+        rows = conn.execute(
+            "DELETE FROM memberships WHERE principal = ? RETURNING *", (principal,)
+        ).fetchall()
+        conn.commit()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
 def list_memberships(
     *,
     scope_type: str | None = None,

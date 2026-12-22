@@ -509,8 +509,6 @@ def test_a_broken_seal_is_refused_here_not_stored_and_flagged(
         ("POST", "/v0/capsules/bulk-delete", {"run_ids": ["local-run"]}),
         ("POST", "/v0/capsules/local-run/scores", {}),
         ("POST", "/v0/replays", {"run_id": "local-run"}),
-        ("POST", "/v0/evidence", {"run_id": "local-run"}),
-        ("POST", "/v0/seal/local-run/verify", None),
         ("GET", "/v0/runs/suggest-register", None),
         ("GET", "/v0/usage", None),
     ],

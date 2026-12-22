@@ -14,6 +14,10 @@ What a receipt establishes, and what it does not (the ``limitations`` list says 
 * NovaFabric-recorded evidence is **not** a Hugging Face "verified" score and says nothing about
   contamination of the benchmark.
 
+A receipt can be saved signed (:func:`write_signed_eval_receipt`) in the DSSE envelope NovaFabric
+already writes. The signature shows the saved bytes are the ones the key holder signed; it does
+not make any claim inside them true.
+
 Hub output is opt-in and local: :func:`write_eval_results` writes a file you name; nothing here
 opens a connection or touches a model repo. The ``.eval_results`` format is a Hub work in
 progress (https://huggingface.co/docs/hub/eval-results, checked 2026-10-28) and defines no
@@ -22,9 +26,12 @@ scale for ``value``, so the scale is stated in ``notes`` and ``verifyToken`` is 
 
 from __future__ import annotations
 
+import base64
+import json
 import math
 import os
 import re
+import stat
 from collections.abc import Sequence
 from datetime import date, datetime
 from pathlib import Path
@@ -34,14 +41,26 @@ from urllib.parse import urlparse
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._capsule_fs import CapsuleEntryError
 from novafabric._safe_path import atomic_write_bytes, fsync_dir
 from novafabric.capture.secrets import scan_text_rule_ids
-from novafabric.eval.experiment import Experiment, ItemRunStatus, MetricAggregate
+from novafabric.eval.experiment import (
+    Experiment,
+    ItemRunStatus,
+    MetricAggregate,
+    experiment_content_hash,
+)
 from novafabric.eval.experiment_compare import ExperimentComparison
 from novafabric.eval.significance import wilson_interval
+from novafabric.evidence.intoto import dsse_sign_payload, dsse_verify
+from novafabric.evidence.merkle import capsule_merkle_root
+from novafabric.evidence.signing import verify_with_pem
 from novafabric.interop.hf_hub import HubReference
 
 SCHEMA_VERSION = "0.1.0"
+#: DSSE ``payloadType`` of a saved receipt, so no other signed artifact reads as one.
+RECEIPT_PAYLOAD_TYPE = "application/vnd.novafabric.eval-receipt+json"
+_MAX_RECEIPT_BYTES = 8 * 1024 * 1024
 CARD_BLOCK_BEGIN = "<!-- novafabric-evidence:begin -->"
 CARD_BLOCK_END = "<!-- novafabric-evidence:end -->"
 #: Below this many scored items the report says the interval is wide. A reading aid, not a test.
@@ -246,6 +265,31 @@ def _limitations(
     return out
 
 
+def _check_content_hash(experiment: Experiment) -> None:
+    """Recompute: a record changed in memory after it was validated still carries the old hash."""
+    if experiment_content_hash(experiment) != experiment.content_hash:
+        raise EvalReceiptError("the experiment does not match its content_hash")
+
+
+def _item_capsule_roots(experiment: Experiment) -> list[str]:
+    """The Merkle root of each item's Run Capsule, as it is on disk now."""
+    roots: list[str] = []
+    for run in experiment.runs:
+        if run.capsule_ref == "unavailable":  # the runner's marker: the item never ran
+            continue
+        capsule_dir = Path(run.capsule_ref)
+        try:
+            # The root of a missing directory is a valid digest of nothing: refuse first.
+            if not (capsule_dir / "capsule.yaml").is_file():
+                raise EvalReceiptError(f"item {run.item_id!r}: its Run Capsule is not on disk")
+            roots.append(capsule_merkle_root(capsule_dir))
+        except (CapsuleEntryError, OSError):
+            raise EvalReceiptError(
+                f"item {run.item_id!r}: its Run Capsule cannot be read"
+            ) from None
+    return roots
+
+
 def build_eval_receipt(
     experiment: Experiment,
     dataset: HubReference,
@@ -256,15 +300,19 @@ def build_eval_receipt(
     harness: HarnessRef | None = None,
     template_digest: str | None = None,
     evidence_refs: Sequence[str] = (),
+    item_capsules: bool = False,
 ) -> EvalReceipt:
     """Bind a finalized *experiment* to a dataset (and optionally model) Hub reference.
 
     Raises :class:`EvalReceiptError` for an unfinalized experiment, a reference of the wrong
     type, a malformed digest, or a *metric* the experiment does not hold -- there is no path that
-    yields a value the experiment did not compute.
+    yields a value the experiment did not compute. The experiment's ``content_hash`` is
+    recomputed. With *item_capsules*, ``evidence_refs`` also gets the Merkle root of every item's
+    Run Capsule, and a capsule that is missing or unreadable is an error.
     """
     if experiment.status != "finalized" or not experiment.content_hash:
         raise EvalReceiptError("only a finalized experiment can be receipted")
+    _check_content_hash(experiment)
     if dataset.repo_type != "dataset":
         raise EvalReceiptError("the dataset reference must have repo_type 'dataset'")
     if model is not None and model.repo_type != "model":
@@ -291,7 +339,8 @@ def build_eval_receipt(
         scorer_ref=experiment.score_config_ref,
         scorer_config_digest=experiment.score_config_digest,
         template_digest=_digest(template_digest, "template_digest"),
-        evidence_refs=[_digest(ref, "evidence_ref") or "" for ref in evidence_refs],
+        evidence_refs=[_digest(ref, "evidence_ref") or "" for ref in evidence_refs]
+        + (_item_capsule_roots(experiment) if item_capsules else []),
         counts=counts,
         metrics=[_report(a) for a in aggregates],
         limitations=_limitations(
@@ -551,8 +600,12 @@ def write_eval_results(
     text = render_eval_results_yaml(entries)
     if target.parent.is_symlink():
         raise EvalReceiptError("the .eval_results folder must not be a symlink")
+    return _write_local(target, text.encode("utf-8"), overwrite=overwrite)
+
+
+def _write_local(target: Path, data: bytes, *, overwrite: bool) -> Path:
+    """Write *data* to *target* without following a link; replace only when *overwrite*."""
     target.parent.mkdir(parents=True, exist_ok=True)
-    data = text.encode("utf-8")
     if not overwrite:
         # O_EXCL|O_NOFOLLOW: a dangling link or a file that appears now is refused, never followed.
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -571,6 +624,73 @@ def write_eval_results(
     if target.is_symlink():
         raise EvalReceiptError(f"{target} is a symlink; refusing to write through it")
     return atomic_write_bytes(target, data)
+
+
+# ── Signed, saved receipt ────────────────────────────────────────────────────
+
+
+def write_signed_eval_receipt(
+    receipt: EvalReceipt, signer: Any, path: Path, *, overwrite: bool = False
+) -> Path:
+    """Sign *receipt* and write the DSSE envelope to the local file *path*.
+
+    *signer* exposes ``sign(bytes) -> bytes`` and ``keyid``, such as
+    :class:`~novafabric.evidence.signing.LocalSigner`. Refuses to replace a file unless
+    *overwrite*, and to write one a capsule seal covers. Nothing is uploaded.
+    """
+    from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
+
+    check_export_target(path)
+    payload = json.dumps(
+        receipt.model_dump(mode="json"), sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    envelope = dsse_sign_payload(payload, RECEIPT_PAYLOAD_TYPE, signer)
+    data = (json.dumps(envelope, sort_keys=True) + "\n").encode("utf-8")
+    if len(data) > _MAX_RECEIPT_BYTES:
+        raise EvalReceiptError("the signed receipt is too large to be read back")
+    return _write_local(Path(path), data, overwrite=overwrite)
+
+
+def read_signed_eval_receipt(
+    path: Path, public_pem: bytes, *, experiment: Experiment | None = None
+) -> EvalReceipt:
+    """The receipt saved at *path*, only if its signature verifies against *public_pem*.
+
+    Offline. Raises :class:`EvalReceiptError` for anything else: an unreadable or malformed
+    file, another payload type, a changed payload, another key, or signed content that is not
+    a receipt. No part of an unverified file is returned. With *experiment*, its
+    ``content_hash`` is recomputed and must be the one the receipt names.
+    """
+    try:
+        # O_NONBLOCK: a FIFO at the path is refused below instead of blocking the open.
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            # Checked on the descriptor: os.fdopen itself fails on a directory and keeps it open.
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise EvalReceiptError(f"{path} is not a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as fh:
+                data = fh.read(_MAX_RECEIPT_BYTES + 1)
+        finally:
+            os.close(fd)
+    except OSError:
+        raise EvalReceiptError(f"cannot read {path}") from None
+    if len(data) > _MAX_RECEIPT_BYTES:
+        raise EvalReceiptError(f"{path} is too large to be a signed receipt")
+    try:
+        envelope = json.loads(data)
+        if envelope["payloadType"] != RECEIPT_PAYLOAD_TYPE:
+            raise EvalReceiptError(f"{path} is not a signed evaluation receipt")
+        dsse_verify(envelope, lambda pae, sig: verify_with_pem(public_pem, pae, sig))
+        receipt = EvalReceipt.model_validate_json(base64.b64decode(envelope["payload"]))
+    except EvalReceiptError:
+        raise
+    except (KeyError, IndexError, TypeError, ValueError, RecursionError) as exc:
+        raise EvalReceiptError(f"{path} does not verify ({type(exc).__name__})") from None
+    if experiment is not None:
+        _check_content_hash(experiment)
+        if receipt.experiment_content_hash != experiment.content_hash:
+            raise EvalReceiptError(f"{path} is not a receipt of this experiment")
+    return receipt
 
 
 # ── Model / Dataset Card backlink (append-only, pure text) -------------------

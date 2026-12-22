@@ -39,15 +39,18 @@ runs after the key is resolved and refuses with **403**:
 | Code | When |
 |---|---|
 | `workspace_binding_invalid` | The bound workspace does not exist, or the workspace store cannot be read (fails closed). |
-| `workspace_binding_mismatch` | The request names a different workspace, in the `X-NovaFabric-Workspace` header or the `workspace` query parameter. `details` carries `binding`, `requested` and `source`. |
+| `workspace_binding_mismatch` | The request names a different workspace, in the `X-NovaFabric-Workspace` header, the `workspace` query parameter or a `/v0/workspaces/{ws_id}` path; or it asks for a credential not bound to the key's workspace (API-key create or rotate, service-account token); or it manages an API key or webhook outside the key's workspace. `details` carries `binding`, `requested` and `source`. |
 
 Unbound keys and non-key credentials are untouched. Each refusal is written to the
 audit log as `api_key.binding_refused`, with references only and never the key,
 at most once per (subject, reason, requested workspace) per 60 seconds, so a
 misconfigured client cannot flood the log.
 
-**What this is not.** The binding limits which workspace a key may *name*. It does
-not narrow list results: the capsule store is not partitioned by workspace
+**What this is not.** The binding limits which workspace a key may *name*, which
+credentials it may obtain, and which API keys and webhooks it may see or change. It does
+not limit other server-wide `admin` routes (roles, organizations, service-account list and
+disable, workspace list and create), and it does not narrow other list results (usage
+without a `workspace` parameter still covers every workspace): the capsule store is not partitioned by workspace
 (ADR-0178), so a bound key listing capsules still sees every capsule its role
 allows.
 

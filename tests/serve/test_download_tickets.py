@@ -606,3 +606,28 @@ def test_support_bundle_and_audit_redaction_drop_ticket_values() -> None:
         f"GET http://127.0.0.1:4321/api/evidence/b1/download?ticket={REDACTED}&x=1"
     )
     assert secret not in str(redact_value({"url": f"/api/evidence/b1/download?ticket={secret}"}))
+
+
+def test_a_token_that_ends_between_the_check_and_the_lookup_gets_no_ticket(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Treating "no longer found" as the server token gave a ticket nothing could revoke."""
+    import sys
+
+    from novafabric.serve import token_store
+
+    token_store.issue("ends", "ends-between-check-and-lookup-0123456789", "read", ttl_s=600)
+    real = token_store.find_active
+
+    def ends_after_the_auth_check(candidate: str) -> Any:
+        # The auth check sees the token; the later digest lookup finds it gone.
+        if sys._getframe(1).f_code.co_name == "_issued_credential_digest":
+            return None
+        return real(candidate)
+
+    monkeypatch.setattr(token_store, "find_active", ends_after_the_auth_check)
+    headers = {**LOCAL, "authorization": "Bearer ends-between-check-and-lookup-0123456789"}
+    r = client.post(f"/api/evidence/{BUNDLE}/download-ticket", headers=headers)
+
+    assert r.status_code == 401, r.text
+    assert "ticket" not in r.json()

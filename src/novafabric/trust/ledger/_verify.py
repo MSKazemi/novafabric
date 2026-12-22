@@ -440,6 +440,12 @@ def verify_ledger(
             reasons=["checkpoint DSSE signature did not verify"],
         )
 
+    from novafabric.trust.ledger._seal_binding import binding_failure  # noqa: PLC0415
+
+    unbound = binding_failure(capsule_dir, checkpoint)
+    if unbound is not None:
+        return LedgerVerdict(ok=False, exit=LedgerExit.TAMPER, reasons=[unbound])
+
     try:
         epoch = int(checkpoint.get("identity", {}).get("epoch", 0))
     except (AttributeError, TypeError, ValueError, OverflowError):

@@ -2605,6 +2605,9 @@ paths:
             application/json:
               schema: {}
           description: Successful Response
+        '403':
+          description: Role too low, or `mocked` mode while `replays.allow_mocked`
+            is off (`server_execution_disabled`).
         '422':
           content:
             application/json:

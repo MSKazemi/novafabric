@@ -143,6 +143,7 @@ NO_CAPSULE = (
     "dashboard validate",
     "eval card verify",
     "eval dataset-version verify",
+    "evidence runai verify",
     "export-accessibility-claim",
     "export-citizen-explanation",
     "export-compliance gpai53",

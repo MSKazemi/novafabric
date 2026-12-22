@@ -36,12 +36,27 @@ class FakeS3Client:
     def __init__(self) -> None:
         self.objects: dict[str, bytes] = {}
         self.put_kwargs: dict[str, dict[str, object]] = {}
+        #: Retention the store holds, as a put with the Object Lock headers sets it.
+        self.retention: dict[str, dict[str, object]] = {}
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, **kwargs: object) -> dict[str, str]:
         assert Bucket == "audit-bucket"
         self.objects[Key] = bytes(Body)
         self.put_kwargs[Key] = kwargs
-        return {"ETag": "fake-etag"}
+        if "ObjectLockRetainUntilDate" in kwargs:
+            self.retention[Key] = {
+                "Mode": kwargs["ObjectLockMode"],
+                "RetainUntilDate": kwargs["ObjectLockRetainUntilDate"],
+            }
+        # A versioned Object Lock bucket names the version it wrote; the adapter reads it back.
+        return {"ETag": "fake-etag", "VersionId": "v-" + Key.rsplit("/", 1)[-1]}
+
+    def get_object_retention(
+        self, *, Bucket: str, Key: str, VersionId: str | None = None
+    ) -> dict[str, object]:
+        if Key not in self.retention:
+            raise RuntimeError("NoSuchObjectLockConfiguration")
+        return {"Retention": self.retention[Key]}
 
     def head_object(self, *, Bucket: str, Key: str) -> dict[str, object]:
         if Key not in self.objects:

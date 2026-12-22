@@ -82,6 +82,79 @@ def test_a_crash_while_closing_does_not_blame_the_last_capsule(tmp_path: Path) -
     assert "01CAPSULE" not in str(raised.value)
 
 
+def _crash_while_closing_first(spawned: Path) -> str:
+    """A worker that dies closing the store the first time it runs, then behaves."""
+    return (
+        f"first = len(open({str(spawned)!r}).read()) == 1\n"
+        "if first:\n"
+        f"    print({json.dumps(json.dumps({'type': 'closing'}))}, flush=True)\n"
+        "    os.kill(os.getpid(), signal.SIGSEGV)\n"
+        + _reply({"type": "result", "value": "ok"})
+    )
+
+
+def test_a_crash_while_closing_pauses_the_graph_and_it_comes_back_by_itself(
+    tmp_path: Path,
+) -> None:
+    spawned = tmp_path / "spawned"
+    kg, _ = _fake(tmp_path, _crash_while_closing_first(spawned), close_crash_retry_s=0.4)
+    path = tmp_path / "g.kuzu"
+
+    with pytest.raises(KGUnavailableError, match="while closing the store") as raised:
+        kg.call(path, "status")
+    assert "SIGSEGV" in str(raised.value)
+    assert "tried again" in str(raised.value)  # the server says what happens next
+    assert kg.disabled_reason is not None
+
+    with pytest.raises(KGUnavailableError, match="tried again"):
+        kg.call(path, "status")  # inside the pause: no new worker
+    assert spawned.read_text() == "x"
+
+    deadline = time.monotonic() + 30
+    while kg.disabled_reason is not None:
+        assert time.monotonic() < deadline, "the pause never ended"
+        time.sleep(0.05)
+    assert kg.call(path, "status") == "ok"  # no restart of the server needed
+    assert spawned.read_text() == "xx"
+    assert kg.disabled_reason is None
+
+
+def test_repeated_close_crashes_back_off_up_to_a_limit_and_a_success_resets_it(
+    tmp_path: Path,
+) -> None:
+    body = _reply({"type": "closing"}) + "os.kill(os.getpid(), signal.SIGSEGV)\n"
+    kg, _ = _fake(
+        tmp_path, body, close_crash_retry_s=0.2, close_crash_retry_max_s=0.5
+    )
+    path = tmp_path / "g.kuzu"
+    seen = []
+    for _ in range(4):
+        while kg.disabled_reason is not None:
+            time.sleep(0.02)
+        with pytest.raises(KGUnavailableError) as raised:
+            kg.call(path, "status")
+        seen.append(str(raised.value))
+
+    assert "in 0.2s" in seen[0]
+    assert "in 0.4s" in seen[1]
+    assert "in 0.5s" in seen[2]  # capped
+    assert "in 0.5s" in seen[3]
+
+
+def test_a_crash_outside_closing_still_disables_until_restart(tmp_path: Path) -> None:
+    body = _reply({"type": "progress", "item": "01CAPSULE"}) + (
+        "os.kill(os.getpid(), signal.SIGSEGV)\n"
+    )
+    kg, spawned = _fake(tmp_path, body, close_crash_retry_s=0.05)
+    with pytest.raises(KGUnavailableError, match="01CAPSULE"):
+        kg.call(tmp_path / "g.kuzu", "ingest", {"dirs": []})
+    time.sleep(0.3)  # far longer than the close-crash pause
+    assert kg.disabled_reason is not None
+    with pytest.raises(KGUnavailableError, match="until the server restarts"):
+        kg.call(tmp_path / "g.kuzu", "status")
+    assert spawned.read_text() == "x"
+
+
 def test_a_silent_child_is_stopped_after_the_idle_timeout(tmp_path: Path) -> None:
     kg, _ = _fake(tmp_path, "time.sleep(120)\n", idle_timeout=1.0)
     started = time.monotonic()

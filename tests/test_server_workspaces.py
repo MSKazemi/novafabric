@@ -36,6 +36,8 @@ TEST_TOKEN = "test-local-token-adr0178"
 
 
 def _client(tmp_path: Path, **cfg_kwargs: object) -> TestClient:
+    # Tests create several organizations over the API, which needs the acknowledgement.
+    cfg_kwargs.setdefault("i_accept_shared_capsule_store", True)
     cfg = ServerConfig(db_path=str(tmp_path / "test.db"), **cfg_kwargs)  # type: ignore[arg-type]
     return TestClient(create_app(cfg), raise_server_exceptions=False)
 

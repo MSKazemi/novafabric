@@ -40,8 +40,13 @@ from novafabric.serve.refusal_text import path_refusal
 from novafabric.serve.safe_errors import client_error_text
 from novafabric.server.auth import AuthContext
 from novafabric.server.deps import get_capsule_dir, get_db_path
-from novafabric.server.errors import BadRequestError, ConflictError, NotFoundError
-from novafabric.server.rbac import Role, require_role
+from novafabric.server.errors import (
+    BadRequestError,
+    ConflictError,
+    ForbiddenError,
+    NotFoundError,
+)
+from novafabric.server.rbac import Role, check_role, require_role
 from novafabric.server.stream_recheck import guard_stream
 
 router = APIRouter(prefix="/replays", tags=["replays"])
@@ -107,11 +112,34 @@ def _get_job(replay_id: str) -> Job:
     return job
 
 
+def _require_server_execution(request: Request, auth: AuthContext) -> None:
+    """Gate the one mode that runs the capsule's recorded command on this host."""
+    if not request.app.state.config.replays.allow_mocked:
+        raise ForbiddenError(
+            "mocked replay runs the command recorded in the capsule on the server host "
+            "and is off. Set replays.allow_mocked (NOVAFABRIC_SERVER_REPLAYS_ALLOW_MOCKED) "
+            "to allow it, or run `nova replay` where the command may run.",
+            code="server_execution_disabled",
+        )
+    check_role(request, auth, Role.admin)
+
+
 # ---------- schedule ----------
 
 
-@router.post("", status_code=202, response_model=None)
+@router.post(
+    "",
+    status_code=202,
+    response_model=None,
+    responses={
+        403: {
+            "description": "Role too low, or `mocked` mode while `replays.allow_mocked` is "
+            "off (`server_execution_disabled`)."
+        }
+    },
+)
 async def schedule_replay(
+    request: Request,
     body: dict[str, Any],
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
@@ -126,6 +154,8 @@ async def schedule_replay(
     valid_modes = {"forensic", "mocked", "dry_run"}
     if not isinstance(mode, str) or mode not in valid_modes:
         raise BadRequestError(f"mode must be one of {sorted(valid_modes)}")
+    if mode == "mocked":
+        _require_server_execution(request, _auth)
 
     # Verify the capsule exists. run_id must be one safe path segment: an
     # absolute or ``..`` value once named a directory outside the store.

@@ -36,6 +36,15 @@ class StreamGuard:
             if not await still_active():
                 return
 
+    async def watch(self, still_active: Callable[[], Awaitable[bool]]) -> None:
+        """Return once *still_active* answers False; re-checked on the interval and on a wake."""
+        wake = asyncio.Event()
+        self._wakes.add(wake)
+        try:
+            await self._until_inactive(still_active, wake)
+        finally:
+            self._wakes.discard(wake)
+
     async def guard(
         self, body: AsyncIterator[str], still_active: Callable[[], Awaitable[bool]]
     ) -> AsyncGenerator[str, None]:

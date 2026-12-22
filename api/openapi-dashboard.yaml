@@ -8100,6 +8100,23 @@ paths:
         was written).
 
 
+        A request is one capsule. With the server''s ``NOVA_OTLP_SPLIT_TRACES=1``
+
+        (experimental; a request cannot change this) each trace with GenAI spans
+
+        gets its own, up to 32 traces; above that the request stays one capsule.
+
+        ``capsules`` has one entry per capsule, and the other fields cover the whole
+
+        request: ``capsule_id`` is the first written capsule''s, ``sealed`` is true
+
+        only if every capsule is sealed. A capsule that could not be written is an
+
+        entry with a null ``capsule_id`` and ``write_error``: a response never names
+
+        a capsule that was not written. The request is a 500 if none was written.
+
+
         By default, OTLP ingest keeps span structure and keyed digests and
 
         withholds message content (``content: "digest"``; the withheld fields are
@@ -12135,9 +12152,9 @@ paths:
 
         seconds. ``runs`` and ``metrics`` streams end when the issued token that
 
-        minted the ticket is revoked. ``topology`` and ``tv5`` need the server
+        minted the ticket is revoked or expires. ``topology`` and ``tv5`` need the
 
-        token (403 otherwise).'
+        server token or an issued token that holds ``read`` (403 otherwise).'
       operationId: dashboardMintStreamTicket
       parameters:
       - in: query
