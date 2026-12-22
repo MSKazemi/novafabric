@@ -58,6 +58,7 @@ NON_PERMISSION_FIELDS = {
     "permissive",
     "hermetic",  # ADR-0322: restricts the replay (sandbox), permits nothing
     "hermetic_backend",  # ADR-0322 amendment: which sandbox, permits nothing
+    "refuse_undeclared",  # refuses an undeclared function before it runs, permits nothing
 }
 
 _WRITE_CLASSES = {"idempotent-write", "non-idempotent-write", "external-side-effect", "unknown"}
