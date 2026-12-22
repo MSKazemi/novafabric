@@ -274,3 +274,128 @@ def test_ollama_value_runs_from_the_response_headers_to_the_first_object(
         hook.uninstall()
     (record,) = records(writer)
     assert record["nova.streaming"]["first_token_ms"] == first_object_at - STREAM_RETURNED
+
+
+# --- the Anthropic messages.stream() helper, early ends and non-text streams ---
+
+
+class _HelperStream:
+    """What ``MessageStreamManager.__enter__`` returns: the event stream is ``_raw_stream``."""
+
+    def __init__(self, raw: TimedStream) -> None:
+        self._raw_stream = raw
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._raw_stream)
+
+    def __aiter__(self) -> Any:
+        return self._raw_stream.__aiter__()
+
+
+class _HelperManager:
+    """A sync and async manager that opens its stream when it is entered."""
+
+    def __init__(self, clock: Clock, raw: TimedStream) -> None:
+        self._clock = clock
+        self._raw = raw
+
+    def __enter__(self) -> _HelperStream:
+        self._clock.at(STREAM_RETURNED)
+        return _HelperStream(self._raw)
+
+    def __exit__(self, *exc: Any) -> None:
+        return None
+
+    async def __aenter__(self) -> _HelperStream:
+        return self.__enter__()
+
+    async def __aexit__(self, *exc: Any) -> None:
+        return None
+
+
+def _run_helper(
+    mode: str, writer: CapsuleWriter, clock: Clock, raw: TimedStream, *, created_at: int = 0,
+    enter_at: int = 0,
+) -> None:
+    hook = AnthropicHook(writer=writer, parent_span_id="0" * 16)
+    kwargs: dict[str, Any] = {"model": "m", "messages": []}
+    clock.at(created_at)
+    if mode == "sync":
+        manager = _anthropic._RecordingManager(_HelperManager(clock, raw), hook, kwargs)
+        clock.at(enter_at)
+        with manager as stream:
+            list(stream)
+        return
+
+    async def go() -> None:
+        manager = _anthropic._AsyncRecordingManager(_HelperManager(clock, raw), hook, kwargs)
+        clock.at(enter_at)
+        async with manager as stream:
+            async for _ in stream:
+                pass
+
+    asyncio.run(go())
+
+
+@MODES
+def test_helper_value_runs_from_the_opened_stream_to_the_first_event_of_any_kind(
+    mode: str, writer: CapsuleWriter, clock: Clock
+) -> None:
+    _run_helper(mode, writer, clock, TimedStream(clock, EVENTS["anthropic"]))
+    (record,) = records(writer)
+    assert record["nova.streaming"]["first_token_ms"] == METADATA_EVENT - STREAM_RETURNED
+    assert record["duration_ms"] == STREAM_END - REQUEST_START
+
+
+@MODES
+def test_helper_value_does_not_count_the_time_before_the_manager_is_entered(
+    mode: str, writer: CapsuleWriter, clock: Clock
+) -> None:
+    # The manager exists at 0 and is entered at 50: the request goes out at 50, and the
+    # stream is open at 100. Neither earlier moment is part of the value.
+    _run_helper(mode, writer, clock, TimedStream(clock, EVENTS["anthropic"]),
+                created_at=0, enter_at=50)
+    (record,) = records(writer)
+    assert record["nova.streaming"]["first_token_ms"] == METADATA_EVENT - STREAM_RETURNED
+
+
+def test_a_stream_of_tool_call_deltas_only_still_gets_a_value(
+    writer: CapsuleWriter, clock: Clock
+) -> None:
+    """Any first event counts: the value times an item, not text."""
+    tool_call = _chat({"tool_calls": [{"index": 0, "id": "t", "type": "function",
+                                       "function": {"name": "f", "arguments": "{}"}}]})
+    events = [(FIRST_OUTPUT, tool_call), (STREAM_END, _chat({}, "tool_calls"))]
+    run_stream("openai-chat", "sync", writer, clock, TimedStream(clock, events))
+    (record,) = records(writer)
+    assert record["nova.streaming"]["first_token_ms"] == FIRST_OUTPUT - STREAM_RETURNED
+
+
+def test_a_stream_closed_after_its_first_event_keeps_the_value_and_is_incomplete(
+    writer: CapsuleWriter, clock: Clock
+) -> None:
+    def create(**_kw: Any) -> TimedStream:
+        clock.at(STREAM_RETURNED)
+        return TimedStream(clock, EVENTS["openai-chat"])
+
+    stream = OpenAIHook(writer=writer, parent_span_id="0" * 16)._intercept_surface(
+        "chat", create, "", {"model": "m", "messages": [], "stream": True})
+    clock.at(STREAM_RETURNED)
+    next(stream)
+    stream.close()
+    (record,) = records(writer)
+    assert record["nova.streaming"]["first_token_ms"] == METADATA_EVENT - STREAM_RETURNED
+    assert record["nova.streaming"]["chunk_count"] == 1
+    assert record["extensions"]["io.novafabric.stream_complete"] is False
+
+
+@MODES
+def test_an_error_after_the_first_event_keeps_the_value(
+    mode: str, writer: CapsuleWriter, clock: Clock
+) -> None:
+    inner = TimedStream(clock, EVENTS["openai-chat"][:2], error=ConnectionError("dropped"))
+    with pytest.raises(ConnectionError):
+        run_stream("openai-chat", mode, writer, clock, inner)
+    (record,) = records(writer)
+    assert record["nova.streaming"]["first_token_ms"] == METADATA_EVENT - STREAM_RETURNED
+    assert record["nova.streaming"]["chunk_count"] == 2
