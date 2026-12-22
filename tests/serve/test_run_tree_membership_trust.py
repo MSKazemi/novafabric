@@ -18,8 +18,9 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from _sealed_capsule import seal_home  # noqa: E402
+from _sealed_capsule import pin_signer_ca, seal_home  # noqa: E402
 from assurance_challenge import corpus  # noqa: E402
+from seal._x509_pki import make_pki  # noqa: E402
 
 from novafabric.serve.app import create_app  # noqa: E402
 
@@ -110,3 +111,28 @@ def test_a_synthetic_placeholder_claims_nothing(base: Path, tmp_path: Path) -> N
     body = _tree(base, tmp_path)
     assert body["root"]["is_synthetic"] is True
     assert body["root"]["membership_verified"] is None
+
+
+def test_a_seal_the_pinned_ca_did_not_issue_is_not_verified(
+    base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valid signature and digests, signed by a key outside the pinned chain."""
+    pki = make_pki("pinned")
+    pin_signer_ca(tmp_path, monkeypatch, signer=make_pki("other").leaf, trusted=pki)
+    _capsule(base, PARENT, role="PARENT")
+    _capsule(base, "run-good", parent=PARENT, role="CHILD")
+    body = _tree(base, tmp_path)
+    assert body["root"]["membership_verified"] is False
+    assert _members(body)["run-good"]["membership_verified"] is False
+
+
+def test_a_seal_the_pinned_ca_issued_is_verified(
+    base: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pki = make_pki("pinned")
+    pin_signer_ca(tmp_path, monkeypatch, signer=pki.leaf, trusted=pki)
+    _capsule(base, PARENT, role="PARENT")
+    _capsule(base, "run-good", parent=PARENT, role="CHILD")
+    body = _tree(base, tmp_path)
+    assert body["root"]["membership_verified"] is True
+    assert _members(body)["run-good"]["membership_verified"] is True

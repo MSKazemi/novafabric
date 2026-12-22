@@ -25,8 +25,9 @@ from typer.testing import CliRunner
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from _sealed_capsule import seal_home  # noqa: E402
+from _sealed_capsule import pin_signer_ca, seal_home  # noqa: E402
 from assurance_challenge import corpus  # noqa: E402
+from seal._x509_pki import make_pki  # noqa: E402
 
 from novafabric.capsule.tree_assembler import CapsuleTreeAssembler  # noqa: E402
 from novafabric.cli.main import app  # noqa: E402
@@ -197,3 +198,35 @@ def test_json_still_says_null_for_an_unsealed_member(spool: Path) -> None:
     _store(spool)
     _capsule(spool, "run-plain", parent=PARENT, role="CHILD", sealed=False)
     assert _children(spool)["run-plain"]["membership_verified"] is None
+
+
+# -- the signer the profile pins ----------------------------------------------
+
+
+def _pinned_tree(spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, signer: str) -> None:
+    pki = make_pki("pinned")
+    pin_signer_ca(
+        tmp_path,
+        monkeypatch,
+        signer=pki.leaf if signer == "pinned" else make_pki("other").leaf,
+        trusted=pki,
+    )
+    _store(spool)
+    _capsule(spool, "run-good", parent=PARENT, role="CHILD")
+
+
+def test_a_seal_the_pinned_ca_did_not_issue_is_not_verified(
+    spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Valid signature and digests, signed by a key outside the pinned chain."""
+    _pinned_tree(spool, tmp_path, monkeypatch, signer="other")
+    assert _tree(spool)["membership_verified"] is False
+    assert _children(spool)["run-good"]["membership_verified"] is False
+
+
+def test_a_seal_the_pinned_ca_issued_is_verified(
+    spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pinned_tree(spool, tmp_path, monkeypatch, signer="pinned")
+    assert _tree(spool)["membership_verified"] is True
+    assert _children(spool)["run-good"]["membership_verified"] is True

@@ -166,9 +166,14 @@ class CapsuleTreeAssembler:
         directory = self._dirs.get(run_id)
         if directory is None:
             return None  # a synthetic placeholder: no capsule on disk
-        from novafabric.trust.novaseal.capsule_verify import capsule_seal_coverage  # noqa: PLC0415
+        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
+        from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
 
-        coverage = capsule_seal_coverage(directory, must_cover=(_MEMBERSHIP_FILE,))
+        # The profile `nova verify` loads, so a pinned signer CA applies: a seal from
+        # a signer the profile does not trust vouches for nothing.
+        coverage = capsule_seal_verdict(
+            directory, must_cover=(_MEMBERSHIP_FILE,), profile_loader=load_signing_profile
+        ).coverage
         return None if coverage == "absent" else coverage == "bound"
 
     def is_sealed(self, run_id: str) -> bool:
