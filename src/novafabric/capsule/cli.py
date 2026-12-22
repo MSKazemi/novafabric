@@ -37,6 +37,10 @@ from novafabric.capsule.ulid_util import new_ulid
 
 console = Console()
 
+#: Appended to a capsule whose parent and role no seal vouches for: it is sealed, and
+#: the seal does not cover its ``capsule.json`` (``nova run show``).
+_UNVERIFIED = " [yellow](unverified)[/yellow]"
+
 capsule_phase3_app = typer.Typer(
     name="capsule-phase3",
     help="Phase 3 parent/child capsule operations",
@@ -214,7 +218,7 @@ def show_cmd(
         )
 
         try:
-            tree_result = assembler.assemble_tree(run_id)
+            tree_result = assembler.assemble_tree(run_id, verify_membership=True)
         except (CyclicLineageError, TreeDepthExceededError) as exc:
             console.print(f"[red]x[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
@@ -227,6 +231,7 @@ def show_cmd(
                     "status": n.status,
                     "capsule_role": n.capsule_role,
                     "is_synthetic": n.is_synthetic,
+                    "membership_verified": n.membership_verified,
                     "children": [_node_dict(c) for c in n.children],
                 }
             typer.echo(json.dumps(_node_dict(tree_result.root), indent=2))
@@ -235,6 +240,7 @@ def show_cmd(
                 f"[bold]{tree_result.root.run_id}[/bold] "
                 f"[dim]{tree_result.root.status}[/dim]"
                 + (" [yellow](synthetic)[/yellow]" if tree_result.root.is_synthetic else "")
+                + (_UNVERIFIED if tree_result.root.membership_verified is False else "")
             )
 
             def _add_children(t: object, node: object) -> None:
@@ -248,6 +254,7 @@ def show_cmd(
                         f"[cyan]{child.capsule_role}[/cyan] "
                         f"{child.run_id} "
                         f"[dim]{child.status}[/dim]"
+                        + (_UNVERIFIED if child.membership_verified is False else "")
                     )
                     subtree = t.add(label)
                     _add_children(subtree, child)
@@ -258,6 +265,7 @@ def show_cmd(
                 rich_tree.add(
                     f"[yellow]orphan[/yellow] {orphan.run_id} "
                     f"[dim]parent: unknown[/dim]"
+                    + (_UNVERIFIED if orphan.membership_verified is False else "")
                 )
 
             console.print(rich_tree)
@@ -265,7 +273,7 @@ def show_cmd(
                 f"  Total: [bold]{tree_result.total_nodes}[/bold] nodes"
             )
     else:
-        children = assembler.get_children(run_id)
+        children = assembler.get_children(run_id, verify_membership=True)
         if output == "json":
             typer.echo(json.dumps(children, indent=2))
         else:
@@ -277,6 +285,7 @@ def show_cmd(
                     f"  [cyan]{c.get('capsule_role', '?')}[/cyan] "
                     f"{c.get('run_id')} "
                     f"[dim]{c.get('status')}[/dim]"
+                    + (_UNVERIFIED if c.get("membership_verified") is False else "")
                 )
 
 
