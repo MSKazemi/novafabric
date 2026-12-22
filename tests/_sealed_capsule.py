@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 import yaml
 from assurance_challenge import corpus
+from seal._x509_pki import Node, Pki
 from typer.testing import CliRunner
 
 from novafabric.cli.main import app
@@ -18,6 +19,23 @@ def seal_home(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NOVAFABRIC_HOME", str(root))
     done = CliRunner().invoke(app, ["seal", "init", "--home", str(root)])
     assert done.exit_code == 0, done.output
+
+
+def pin_signer_ca(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, signer: Node, trusted: Pki
+) -> None:
+    """Sign with *signer* from now on, under a profile that pins *trusted*'s CA chain."""
+    work = tmp_path / "pki"
+    work.mkdir(exist_ok=True)
+    (work / "seal.key").write_bytes(signer.key_pem)
+    (work / "seal.crt").write_bytes(signer.cert_pem)
+    (work / "ca.pem").write_bytes(trusted.intermediate.cert_pem + trusted.root.cert_pem)
+    config = work / "novaseal.yaml"
+    config.write_text(
+        f"profile: local\nkey_path: {work / 'seal.key'}\ncert_path: {work / 'seal.crt'}\n"
+        f"tsa_url:\nmerkle_db: {work / 'merkle.db'}\nca_bundle: {work / 'ca.pem'}\n"
+    )
+    monkeypatch.setenv("NOVAFABRIC_SEAL_CONFIG", str(config))
 
 
 def sealed_capsule(

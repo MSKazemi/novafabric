@@ -587,3 +587,35 @@ def test_uvicorn_logs_carry_no_token_or_ticket(
     assert any("/api/tv5/ws" in line for line in lines), json.dumps(lines)
     for secret in (TOKEN, ticket):
         assert not [line for line in lines if secret in line], lines
+
+
+# ---------------------------------------------------------------------------
+# 3. The run stream says it is alive in a way a browser can see
+# ---------------------------------------------------------------------------
+
+
+def test_the_run_stream_sends_a_named_heartbeat_event(
+    build: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An SSE comment is invisible to ``EventSource``: a stream that went quiet could
+    never be told from a stream with nothing to say. A named event is delivered."""
+    monkeypatch.setattr(app_module, "RUN_STREAM_HEARTBEAT_SECONDS", 0.05)
+    built = build()
+
+    async def scenario() -> bytes:
+        stream = Stream(built.app, "/api/runs/stream", headers=BEARER)
+        try:
+            assert await stream.started() == 200
+            async with asyncio.timeout(WAIT_S):
+                while b"event: heartbeat" not in stream.body:
+                    await asyncio.sleep(0.02)
+            return stream.body
+        finally:
+            await stream.close()
+
+    body = asyncio.run(scenario())
+    assert b"event: heartbeat\ndata: {}\n\n" in body
+    # It is not a run: an old client's onmessage never sees it.
+    assert not any(
+        line.startswith(b"data: ") and line != b"data: {}" for line in body.split(b"\n")
+    )

@@ -114,6 +114,30 @@ def _promote_trust(ca_bundle: Path | None, insecure_self_signed: bool) -> Promot
         raise typer.Exit(code=2) from exc
 
 
+def _refuse_broken_seal(manifest_path: Path) -> None:
+    """Exit 2, signing nothing, when *manifest_path* sits in a capsule whose seal fails."""
+    capsule_dir = manifest_path.parent
+    if not manifest_path.is_file() or not (capsule_dir / ".seal").exists():
+        return
+    from novafabric.compliance.export._seal_guard import (
+        CapsuleSealInvalidError,
+        seal_is_valid_or_refuse,
+    )
+
+    try:
+        seal_is_valid_or_refuse(capsule_dir)
+    except CapsuleSealInvalidError as exc:
+        err_console.print(
+            f"Refused: the seal of {capsule_dir.name} failed verification "
+            f"(reason: {exc.reason}); nothing was signed. "
+            f"Run `nova verify {capsule_dir}` to list the problem.",
+            markup=False,
+            highlight=False,
+            soft_wrap=True,
+        )
+        raise typer.Exit(code=2) from None
+
+
 @seal_app.command("sign")
 def seal_sign_cmd(
     capsule_manifest: str = typer.Argument(
@@ -147,7 +171,9 @@ def seal_sign_cmd(
 
     With ``--backend sigstore``, performs Sigstore keyless signing via OIDC.
     Requires: pip install 'novafabric\\[sigstore]'.  The resulting Sigstore
-    bundle is stored under ``<home>/sigstore/<capsule_id>.bundle.json``.
+    bundle is stored under ``<home>/sigstore/<capsule_id>.bundle.json``. A manifest
+    that sits in a capsule whose seal fails verification is refused (exit 2) before
+    any signing or network step.
 
     Scope: single capsule.
 
@@ -204,6 +230,9 @@ def seal_sign_cmd(
         raise typer.Exit(code=2)
 
     elif backend == "sigstore":
+        # A Sigstore entry is public and cannot be taken back: refuse, before any
+        # token or network step, a manifest of a capsule whose own seal fails.
+        _refuse_broken_seal(manifest_path)
         try:
             from novafabric.trust.novaseal.sigstore_signer import (
                 AirGappedError,

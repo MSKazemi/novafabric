@@ -167,7 +167,7 @@ whose start and stop points depend on how the call was captured:
 
 | Capture path | Timer starts | Timer stops when your code reads |
 |---|---|---|
-| `openai` and `anthropic` SDK hooks (sync and async) | when the SDK has returned the stream object | the first stream item of any kind, including metadata-only ones (`response.created`, `message_start`, a role-only chat chunk) |
+| `openai` and `anthropic` SDK hooks (sync and async), including the `messages.stream()` helper | when the SDK has returned the stream object (for `messages.stream()`: when the `with` block has been entered and the stream is open) | the first stream item of any kind, including metadata-only ones (`response.created`, `message_start`, a role-only chat chunk) and tool-call-only ones |
 | Ollama over `httpx` / `httpx2` | when the response headers have arrived | the first complete NDJSON object |
 | Bedrock `converse-stream` over `urllib3` | when the HTTP request starts | the first non-empty body bytes |
 
@@ -177,7 +177,8 @@ whose start and stop points depend on how the call was captured:
 - On every path it includes any time your code spends before it reads. It is not
   when the data reached your machine, not server-side time to first token, and
   not the time to the first visible text.
-- `null` means it was not timed, for example because nothing was delivered.
+- `null` means it was not timed, for example because nothing was delivered. A stream that is
+  closed or breaks after its first item keeps its value.
 - `duration_ms` on the same record starts when the request does, so do not
   subtract one from the other. Do not compare the value across capture paths.
 

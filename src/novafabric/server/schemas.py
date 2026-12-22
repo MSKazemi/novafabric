@@ -278,8 +278,9 @@ class EvidenceExportRequest(BaseModel):
         description=(
             "The capsule run_id to export as evidence: one path segment (no '/', "
             "'\\', '..', NUL or absolute path), else 400. The server writes the "
-            "bundle to <evidence dir>/<run_id>.zip and returns that path as "
-            "bundle_path; a request naming an output_path is refused with 400."
+            "bundle to <evidence dir>/<run_id>.zip and returns the file name as "
+            "bundle_path (the full path only to an admin); a request naming an "
+            "output_path is refused with 400."
         )
     )
     allow_unsafe_skips: bool = False

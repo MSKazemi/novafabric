@@ -1142,6 +1142,8 @@ components:
       title: RecordedReplay
       type: object
     RedactRequest:
+      additionalProperties: false
+      description: Confirm a redaction. A field the route does not know is refused with 422.
       properties:
         confirmed:
           default: false
@@ -1667,9 +1669,11 @@ info:
 
     route-by-route — it is not an endorsement of new serve/ endpoints.
 
-    Authentication: the shared dashboard token as a Bearer header (?token= only on
+    Authentication: the shared dashboard token as a Bearer header (?token= is refused
 
-    the SSE stream routes), loopback bind by default (ADR-0184).
+    on every route; the stream routes take a single-use ?ticket=), loopback bind by
+
+    default (ADR-0184).
 
     Operations marked x-nova-contract: pending are not yet annotated with an
 
@@ -9843,7 +9847,11 @@ paths:
 
         A client that falls more than 64 runs behind gets ``event: resync`` and
 
-        the stream ends: it must reconnect and reload its run list.
+        the stream ends: it must reconnect and reload its run list. While no run
+
+        arrives it sends ``event: heartbeat`` every 15 seconds (an ``EventSource``
+
+        ``onmessage`` handler never sees it).
 
         The token is validated inline (SSE cannot use streaming + Depends easily).
 

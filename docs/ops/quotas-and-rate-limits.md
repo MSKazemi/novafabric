@@ -149,6 +149,12 @@ to reconcile — and cached with a short monotonic TTL (5 s) so hot ingest paths
 don't re-count the store per request. The recount runs on a worker thread, one
 at a time (requests arriving mid-recount use the previous value), and examines
 at most 1 000 000 entries, past which it enforces against a logged lower bound.
+The [score store](../cli-reference.md#score-store-experimental), where scores for a
+sealed capsule are kept under the data directory, is not counted: it sits outside
+the capsule store, and a byte count that no workspace's ingest was metered for
+would show as drift that cannot be attributed (ADR-0208). Each score is one small
+JSON line; a deployment that takes many scores should watch the data directory's
+disk use itself.
 Quota audit events carry no key hash: this global
 track is **per-deployment**; per-workspace budgets are a separate additive
 track (ADR-0208, §3 below, **experimental**) that reads metered counters

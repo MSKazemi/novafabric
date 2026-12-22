@@ -782,6 +782,7 @@ that diverged, instead of fabricating a reply or reaching the network (except
 | `recorded_error_unreconstructable` | the recorded call failed, and replay cannot raise that failure faithfully (`error_type`, `reason` reported); under `--permissive` a `ReplayRecordedModelError` stand-in with the recorded type and message is raised instead |
 | `tool_call_unmatched` | an MCP `call_tool` or `record.tool` call with no unconsumed recorded result, or an MCP `tools/call` sent with `send_request` instead of `call_tool` (never served: capture records `call_tool` only) — **the live tool is not run** |
 | `tool_result_not_servable` | a `record.tool` call matched a record whose result cannot be served, or has an argument that is not JSON-representable; `reason` names the cause (payloads not recorded, tuple/object result, size cap, the parameter) — **the function body is not run**. Counted as a tool divergence |
+| `undeclared_tool_refused` | `--refuse-undeclared` only (experimental): a recorded model reply asks for a function the capsule holds no result for. The reply is not served, so **that function never runs**; the replay ends `status: aborted`, `error.type: UndeclaredToolRefused`, exit 2 ([undeclared functions](#undeclared-functions-experimental)) |
 | `override_unenforceable` | `--permissive` only (a strict replay refuses to start instead): a `replay.yaml` `allow: false` override names a tool recorded on a transport replay cannot intercept, so it ran live (`tool_name`, `transports` reported; experimental, ADR-0306) |
 | `model_calls_unconsumed` / `tool_calls_unconsumed` | (after the run) recorded responses that were never requested |
 | `dispatcher_install_failed`, `multiple_interpreters` | the dispatcher could not be installed (the process is stopped, exit 86, before the workload runs), or several Python processes each consumed the queue |
@@ -971,6 +972,19 @@ exit code or `--require-faithful` (a zero-call run that compared its stdout is s
 `faithful`, and a run with an extra live call is still not), and `nova replay` prints one
 extra line, `recorded calls: none were served ...`, only when it is `false`. It is not part of
 the signed re-performance record, whose digest is unchanged.
+
+#### Undeclared functions (experimental)
+
+By default a function the model asks for that the capsule holds no result for runs live
+during a `mocked` replay (see `record.tool` above). With `--refuse-undeclared` the replay
+refuses that reply before it is served, so the workload never receives the call and the
+function's body does not run. The replay ends `status: aborted` with `error.type:
+UndeclaredToolRefused`, the divergence `undeclared_tool_refused` names the function, and
+`nova replay` exits `2`. The check covers the OpenAI Chat Completions, OpenAI Responses and
+Anthropic Messages SDKs, and applies whatever the divergence policy says: the flag is an
+explicit refusal. It does not refuse a function the workload calls directly with no model
+reply in between: the flag only sees calls the recorded model reply names. Nothing changes
+without the flag.
 
 #### Changed model requests (experimental)
 
@@ -1454,7 +1468,9 @@ These limits are stated so you can rely on the parts that do work:
   replayed; an undeclared function's result is only *compared* with the recorded
   one (the echo check, report-only). With the default capture level the records hold digests only and a
   strict replay refuses them with a re-capture hint. Concurrent identical calls
-  pair with records in an unspecified order.
+  pair with records in an unspecified order. By default such a function still runs
+  live; `--refuse-undeclared` refuses it instead, see
+  [undeclared functions](#undeclared-functions-experimental).
 - **The Agents SDK seam depends on private SDK internals** (experimental). It replaces
   `FunctionTool.on_invoke_tool` and re-exposes the SDK invoker's attributes by delegation;
   an SDK release that changes how tools are invoked, rebound or approved can bypass it

@@ -13,24 +13,30 @@
 # deferred to v0.6 with a dedicated ADR.
 schema_version: "0.1.0"
 patterns:
-  - match: "api.openai.com"
+  - match: '^https?://(?:[^/?#@]*@)?api\.openai\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
     gen_ai_system: "openai"
     transport: "http"
     notes: "OpenAI chat completions, embeddings, assistants, responses APIs."
-  - match: "api.anthropic.com"
+  - match: '^https?://(?:[^/?#@]*@)?api\.anthropic\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
     gen_ai_system: "anthropic"
     transport: "http"
     notes: "Anthropic Messages API."
-  - match: "api.cohere.ai"
+  - match: '^https?://(?:[^/?#@]*@)?api\.cohere\.ai\.?(:443)?(/|\?|$)'
+    match_kind: regex
     gen_ai_system: "cohere"
     transport: "http"
-  - match: "api.together.xyz"
+  - match: '^https?://(?:[^/?#@]*@)?api\.together\.xyz\.?(:443)?(/|\?|$)'
+    match_kind: regex
     gen_ai_system: "together"
     transport: "http"
-  - match: "api.mistral.ai"
+  - match: '^https?://(?:[^/?#@]*@)?api\.mistral\.ai\.?(:443)?(/|\?|$)'
+    match_kind: regex
     gen_ai_system: "mistral"
     transport: "http"
-  - match: "api.replicate.com"
+  - match: '^https?://(?:[^/?#@]*@)?api\.replicate\.com\.?(:443)?(/|\?|$)'
+    match_kind: regex
     gen_ai_system: "replicate"
     transport: "http"
   # Hugging Face -- added 2026-10-28 (HF-02). Deliberately NOT a bare "huggingface.co":

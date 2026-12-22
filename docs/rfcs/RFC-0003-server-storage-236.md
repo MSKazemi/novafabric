@@ -6,25 +6,30 @@
 **Comment window:** not started
 **Related:** issue [#236](https://github.com/MSKazemi/novafabric/issues/236) (this decision), issue [#237](https://github.com/MSKazemi/novafabric/issues/237) (implementation, blocked on this RFC), epic [#228](https://github.com/MSKazemi/novafabric/issues/228), [ADR-0022](../decisions.md)
 
-**Implementation status of everything below: future design**, except that an **experimental**,
-opt-in S3 store for upload, get and list has since been added without the Object Capsule Store
-([what it does and refuses](../ops/server-deployment.md#s3-capsule-store-experimental)). No server
-code uses the Object Capsule Store today. The server stores capsules on the filesystem, and that stays the default. Nothing in
-this RFC is implemented, and accepting it would not by itself change a default, a schema or a CLI
-flag. The whole document is a design baseline from a source review on public `main` at v0.110.0;
-no part of it was executed or load-tested.
+**Implementation status.** An **experimental**, opt-in S3-compatible capsule store exists
+(`server/s3_capsule_store.py`, `backend: s3`): upload, get and list for one organization, sealed
+capsules only, no Object Lock, no high availability
+([what it does and refuses](../ops/server-deployment.md#s3-capsule-store-experimental)). It is built
+on the S3 helper `storage/nova_object_store.py`, not on the Object Capsule Store (OCS). The
+filesystem stays the default. **Everything else below is future design**: the capsule fingerprint,
+the idempotent 200 retry, read-through for replay, evidence export and seal checks, Object Lock
+enforcement, a capability report and the other backends. Accepting this RFC would not by itself
+change a default, a schema or a CLI flag. This revision (2026-12-22) re-checked each statement
+against the code on `main`; nothing was executed or load-tested for it. The earlier draft was a source
+review at v0.110.0.
 
 ## Summary
 
-Keep the filesystem as the default server capsule store. Add an **opt-in** object-storage mode that
-reuses the existing Object Capsule Store (OCS) through one narrow server-facing adapter, instead of
-building a second storage engine or putting capsule bytes in a database. The first slice covers one
-configured tenant and one primary storage authority. A capsule becomes visible only after a
-conditional, create-once commit that pins the exact stored bytes. Failures are explicit. Replay,
-export and seal read the same immutable bytes through a verified, read-only materialization. Before
-any #237 code, a bounded local spike against a real S3-compatible service must pass. This RFC does
-not claim high availability, stateless server replicas, multi-tenant object storage or a legal
-retention guarantee.
+Keep the filesystem as the default server capsule store. Keep one **opt-in** object-storage mode, the
+existing experimental `S3CapsuleStore`, behind the existing `CapsuleStore` interface, instead of
+building a second storage engine, routing the server through the OCS chain, or putting capsule bytes
+in a database. The first slice covers one configured tenant and one primary storage authority. A
+capsule becomes visible only after a conditional, create-once commit object that pins the exact
+stored bytes. Failures are explicit. Replay, export and seal checks are meant to read the same
+immutable bytes through a verified, read-only materialization (**future design**: today they refuse).
+A bounded spike against a real, Apache-2.0 S3-compatible service must pass before the store is
+called anything beyond experimental. This RFC does not claim high availability, stateless server
+replicas, multi-tenant object storage or a legal retention guarantee.
 
 ## Motivation
 
@@ -34,12 +39,14 @@ Evidence from the source review (the paths are the public ones):
   (`server/ingest.py`, `server/routes/capsules.py`, `replays.py`, `evidence.py`, `seal.py`). A
   second server replica, or a replaced node, cannot see a capsule another worker wrote unless they
   share a filesystem. That blocks managed-runtime and stateless deployment guides.
-- `object_capsule_store/` already has a content-addressed put protocol, a hash-linked manifest
-  chain, S3, MinIO, Ceph, Azure and GCS adapters, an opt-in envelope-encryption wrapper and a
-  rebuild path. It is **experimental** and used by auxiliary workflows. No server route calls it.
-- The OCS integration test against MinIO is a skipped placeholder. The environment-gated tests
-  that exist exercise a conditional write of the chain log, not a complete server ingest or a
-  retention check.
+- `object_capsule_store/` has a content-addressed put protocol, a hash-linked manifest chain, S3,
+  MinIO, Ceph, Azure and GCS adapters, an opt-in envelope-encryption wrapper and a rebuild path. It
+  is **experimental** and used by backup, export, import, rebuild and sovereignty checks. No server code imports it.
+- The server has its own experimental store, `S3CapsuleStore`. Its tests run against an in-memory
+  fake and against a real SeaweedFS S3 gateway (round trip, two concurrent writers, a changed
+  object, rejected credentials). It does not set Object Lock, does not serve replay, evidence export
+  or seal checks, and has no failure-injection or retention test. The OCS integration test against
+  MinIO is a skipped placeholder.
 - Postgres and Helm work (#223, #224, both closed) hardened the metadata path. They do not make the
   capsule bytes durable: a Postgres-backed server with a local capsule directory is still
   single-node for evidence.
@@ -57,18 +64,27 @@ All of this is **future design**. Names are proposals.
 
 Three tiers, as in ADR-0022: bounded local staging, then filesystem **or** opt-in object storage
 as the authority for finalized bytes and publication records, then rebuildable metadata, search and
-lineage indexes. The local filesystem remains the default. In scope for the first slice: final
-capsule ingest, get, list, read-only verified materialization and Evidence Bundle export. Server
-upload stays distinct from the non-blocking workload capture path, which never does cloud IO.
+lineage indexes. The local filesystem remains the default. **Works today (experimental):** final
+capsule ingest, get and list. **Planned for the first slice, not built:** read-only verified
+materialization for Evidence Bundle export and seal checks. Server upload stays distinct from the
+non-blocking workload capture path, which never does cloud IO.
 
-Out of scope and refused in object mode until separately designed: score append, delete and
-retention transitions, in-place rewrite, and any route that reads a directory path directly. These
-return a typed "unsupported in object mode" error. There is no silent fallback to a directory. No
+Refused in object mode today with `501 unsupported_with_object_store`: governed delete and bulk
+delete, score submission, replay, evidence export, seal verification, registration suggestions and
+usage reports. Replay and score append need their own design, because they write. Retention
+transitions and in-place rewrite are out of scope. There is no silent fallback to a directory. No
 new top-level artifact is introduced: the only formats stay Run Capsule and Evidence Bundle.
+
+**One interface, one object backend.** The server reaches storage only through `CapsuleStore`
+(`server/capsule_store.py`). `S3CapsuleStore` is the single object backend, on the S3 helper
+`NovaObjectStore`. The OCS is **not** in the server's write path (see Alternatives considered).
 
 ### Identities
 
-Three identities are kept apart:
+Three identities are kept apart. **Today** the commit object holds the run id, a random `publish_id`
+(it tells one writer's commit from another writer's equal one) and a SHA-256 and size per file and
+directory entry; there is no capsule-level fingerprint and no OCS digest. The capsule-level
+fingerprint below is **future design**.
 
 1. **Logical key:** (tenant, original run id). The tenant comes from the authenticated server
    context or the single configured tenant, never from a manifest or a request URI.
@@ -87,6 +103,16 @@ source capsule's seal.
 
 ### Publication, idempotency and concurrency
 
+**Works today (experimental), checked against `s3_capsule_store.py`:** reject an unsafe run id, a
+link, a special file or an unsealed or broken-seal capsule before any remote write; write each file
+as a content-addressed blob and read it back by SHA-256 and size; create the commit object last with
+`If-None-Match: *`; settle an unclear answer to the commit by reading it back (the same bytes mean
+success, other bytes mean "already stored", nothing means "unavailable"); the second upload of a
+stored run id is `409`, also with identical content. Start-up writes a probe key twice and refuses a
+service that overwrites. The upload route does **not** check a redaction proof, and a failed upload
+can leave orphan blobs under the run prefix (no commit, so no visible capsule; the store does not
+remove them). The numbered design below is the target, not the current behavior.
+
 1. Authorize, reserve quota, spool into restricted local staging, guard the archive, validate the
    manifest, the redaction proof and the existing seal. Reject before any remote write. An already
    sealed capsule is never silently redacted, because that would change its identity.
@@ -103,9 +129,10 @@ source capsule's seal.
 6. Index, audit and usage events are derived from a successful commit only, deduplicated by
    (tenant, run, fingerprint, event id), and recovered by reconciliation. An index failure does not
    undo a commit.
-7. API shape (opt-in object mode only): 201 after commit and readback, 200 with the original
-   receipt for a same-fingerprint retry, 409 for a different fingerprint. The default filesystem
-   mode keeps today's duplicate-upload 409 unchanged. No 202 until a durable status endpoint exists.
+7. API shape (opt-in object mode only): 201 after commit and readback (**works today**), 409 for a
+   different fingerprint (today: 409 for any second upload), and **future design**: 200 with the
+   original receipt for a same-fingerprint retry. The default filesystem mode keeps today's
+   duplicate-upload 409 unchanged. No 202 until a durable status endpoint exists.
 
 The filesystem path keeps its existing atomic publish. A local no-replace or lock-based publish is
 only claimed for a filesystem that has been tested; shared or network filesystems and object FUSE
@@ -117,107 +144,134 @@ mounts are not assumed to provide it.
   explicit integrity or availability failure, never a 404 caused by a lagging index. Resolution is
   by exact-key read, not by a LIST or a database row. There is no failover, async replica or
   cross-region read in the first slice.
-- Reads materialize into an owner-only, request-owned temporary directory after bounded retrieval,
-  integrity and decryption checks, and safe extraction. Jobs store a logical locator, not a local
+- Reads materialize into an owner-only, request-owned temporary directory after bounded retrieval
+  and integrity checks (**works today** for get: every size and digest, the run id and the seal are
+  checked, and a failure is `500 capsule_integrity_failed`; decryption is future design). Jobs store a logical locator, not a local
   path, and no cache is keyed by run id alone. Replay safety modes are unchanged.
 - Metadata, search and lineage are derived and rebuildable from committed records. The run id
   mapping to existing typed ids must be stable and tenant-qualified, not a fresh random id per
   retry. SQLite stays the single-process default; Postgres is not required for local mode.
-- Listing keeps the current ordering and keyset pagination, and reports index freshness (degraded
-  or lagging) instead of an empty or falsely complete page.
+- Listing keeps the current ordering and keyset pagination. **Works today:** the index is a separate,
+  derived SQLite file, rebuilt from the commit objects, and a damaged capsule is listed as
+  `unreadable`; an unreachable store is `503`, not an empty list. **Future design:** an explicit
+  index-freshness report (degraded or lagging).
 - A rebuild writes a separate index, compares it with an independent inventory, then publishes it.
   Without an independently held expected head or receipt, a missing tail cannot be told apart from a
   shorter history, so completeness is reported as **unknown**, not verified.
 
-### Proposed interface (illustrative, not code)
+### Interface and configuration
 
-A server-facing `CapsuleStore` protocol with `publish`, `resolve`, `materialize` (a context
-manager yielding a read-only path), `scan_committed` and `reconcile` (dry-run by default). Deletion
-is a separate lifecycle operation, not a generic `delete(key)`. A capability report states, per
-backend, observed / unsupported / unknown for: conditional create, exact version pin and readback,
-read and list consistency, lock readback, pagination, encryption and lifecycle. The adapter refuses
-to start when a mandatory capability is missing; it never discovers capabilities by writing to
-production. It reuses `WormAdapter` and OCS and adds only the narrow conditional-put, versioned-get
-and retention-read operations, wrapped in bounded workers with timeouts and typed errors
-(`InvalidCapsule`, `Conflict`, `NotFound`, `AccessDenied`, `IntegrityError`, `Unavailable`,
-`OutcomeUnknown`, `PolicyViolation`, `UnsupportedOperation`).
+**Works today.** `CapsuleStore` has `staging_dir`, `exists`, `has_capsule`, `publish`, `materialize`
+(a context manager yielding a read-only path), `open_index`, `index_published`, `sync_index` and
+`scan_manifests`. Its typed errors are `CapsuleAlreadyStoredError`, `CapsuleNotStoredError`,
+`CapsuleNotSealedError`, `CapsuleRejectedError`, `CapsuleStoreUnavailableError` (`503`),
+`CapsuleStoreIntegrityError` (`500`) and `CapsuleStoreUnsupportedError`. Any failure of the object
+store becomes "unavailable", never "absent". Configuration, opt-in only and never activated by
+`NOVA_S3_*` variables:
 
-Proposed config, opt-in only and never activated by `NOVA_S3_*` variables alone:
+```yaml
+capsule_store:
+  backend: s3             # default: filesystem
+  bucket: nova-capsules   # required with s3
+  prefix: nova
+  endpoint_url: https://s3.example.org   # omit for AWS S3
+  allow_insecure_endpoint: false         # plain http is otherwise loopback only
+```
+
+**Future design.** A capability report states, per backend, observed / unsupported / unknown for:
+conditional create, exact version pin and readback, read and list consistency, lock readback,
+pagination, encryption and lifecycle; `resolve` and `reconcile` (dry-run by default) operations;
+deletion as a separate lifecycle operation, not a generic `delete(key)`; and these proposed keys:
 
 ```yaml
 capsule_storage:
-  kind: filesystem        # default; "object" is explicit opt-in
-  # object_backend: minio
-  # profile: <operator-owned endpoint/bucket/region/key refs>
-  # require_valid_seal: true
-  # require_worm: true
+  require_valid_seal: true   # today the s3 store always requires a valid seal
+  require_worm: true         # not implemented: no Object Lock is set or read back
 ```
 
-Endpoints are chosen by the operator, never by a client. Credentials come from the operator's secret
-mechanism. A local install imports no cloud SDK and makes no network call.
+Endpoints are chosen by the operator, never by a client (**works today**: credentials come from the
+AWS environment, files or instance role, never from the config file). A local install imports no
+cloud SDK and makes no network call (**works today**: `boto3` is imported only when the store is
+configured; extras `worm-s3` or `scale`).
 
 ### Tenancy, encryption, retention, placement, recovery
 
 Future design, stated as constraints on the first slice:
 
-- **Tenancy:** one configured tenant. Object mode refuses multi-organization configurations. The
-  existing shared-store acknowledgment is not treated as isolation. A multi-tenant launch needs
+- **Tenancy:** one configured tenant. **Works today:** the server refuses to start with the s3 store
+  when more than one organization exists, even if the shared-store acknowledgment is given; the
+  acknowledgment is not treated as isolation. A multi-tenant launch needs
   isolation tests across every route, the database policies, caches and background workers.
-- **Encryption:** TLS, provider encryption and the existing opt-in envelope wrapper. Key material
-  never lives in a capsule or a public log. If encryption is required and unavailable, publishing
+- **Encryption:** TLS and provider encryption are the operator's. The s3 store applies **no**
+  NovaFabric envelope encryption today; the OCS has an opt-in wrapper that the server does not use,
+  so wiring it in is future design. Key material never lives in a capsule or a public log. If encryption is required and unavailable, publishing
   fails; there is no plaintext fallback. An unreadable key is "undecryptable", not an invalid seal.
-- **Retention:** an operator-approved policy before any remote upload, with no hard-coded retention
+- **Retention:** today the s3 store sets no Object Lock and `nova backup` does not read the bucket.
+  Future design: an operator-approved policy before any remote upload, with no hard-coded retention
   period and no legal claim. Versioning alone is not WORM. The effective lock mode, until-time and
   version are read back from the backend and recorded, and `require_worm` never falls back to an
   unlocked write. The OCS chain log is not WORM today, so tamper detection is limited and is not a
   regulatory immutability claim.
-- **Placement:** reuse the existing jurisdiction router. A missing mapping refuses the publish. A
+- **Placement:** reuse the existing jurisdiction router (future design; the s3 store does not call it). A missing mapping refuses the publish. A
   signed site declaration is not a proof of physical location.
 - **Recovery:** the committed records are inventoried separately from the derived index, backups
-  and keys. A lost index is rebuildable. A lost authoritative object, key, commit history or trust
+  and keys. A lost index is rebuildable (**works today**: delete the index file and the next list
+  rebuilds it from the commit objects). A lost authoritative object, key, commit history or trust
   anchor may be unrecoverable. Vendor durability figures are not NovaFabric RPO or RTO.
 
 ### Failure behavior
 
-Every failure below blocks the commit and returns a typed error: an invalid archive, redaction proof
-or seal; a checksum or digest mismatch; a failed or partial upload; a signer failure; unenforced
-retention; a wrong tenant, parent or region. A lost response after a commit resolves to the original
+Every failure below blocks the commit and returns a typed error. **Works today:** an invalid archive
+or seal, a link or special file, a digest or size mismatch on readback, a failed or partial upload,
+an unreachable store. **Future design:** an invalid redaction proof, a signer failure, unenforced
+retention, a wrong tenant, parent or region. A lost response after a commit resolves to the original
 receipt on retry. An index failure after a commit leaves GET working and list degraded until
 reconciliation. A row whose object is missing or corrupt is "unavailable", never "empty".
 
 ### Backend scope
 
-| Backend | First-slice status |
+| Backend | Status |
 |---|---|
 | Local filesystem | default, unchanged |
-| Local MinIO / S3-compatible | first spike target, a pinned release, after a licence and provenance check |
-| AWS S3 | later; the same contract, no cloud account needed to review this RFC |
+| SeaweedFS (Apache-2.0) | the tested S3-compatible backend: a pinned image (by digest) in the nightly scale gate and in `tests/server/test_s3_capsule_store_seaweedfs.py`; the spike target |
+| AWS S3 | later; the same contract, no cloud account needed to review this RFC; the start-up check for conditional create applies to any backend |
+| MinIO | not used: its AGPL-3.0 licence is outside the project's dependency policy for a default dependency or test backend. An operator's own MinIO is an ordinary S3-compatible service, untested here |
 | Ceph RGW | later; separate conformance, no assumed S3 or lock equivalence |
-| Azure Blob, GCS | later; an adapter exists, so each needs its own conformance first. This RFC adds no Azure activity |
+| Azure Blob, GCS | later; OCS adapters exist, but the server store has none, so each needs its own conformance first. This RFC adds no Azure activity |
 | SQL BLOB, object FUSE mount | not recommended |
 
-### Source-level gates to reproduce before the spike
+### Source-level gates
 
-These are hypotheses from reading the source, **not confirmed defects**:
+The first three were hypotheses about the OCS put path. The server store does not use that path, so
+they now apply to the OCS only, unless the server is ever routed through it. They are kept so that
+decision stays visible:
 
-1. The OCS content-address digest and the S3 native `ChecksumSHA256` are different hash domains; a
-   strict backend is expected to reject the mismatch. Transport checksum must be computed
-   independently without changing the existing digest identity.
-2. The data put checks existence and then writes without a conditional-create header, and the GCS
-   path locks in a second step. Each immutable object needs a conditional create.
-3. The chain log is not WORM and hash links alone do not prove the latest tail. Tombstones must be
-   resolved explicitly before an ordinary read or list.
-4. Direct path consumers, unscoped listings and the score-append route are integration gates, not
-   solved by adding an endpoint.
+1. The OCS content-address digest and the S3 native `ChecksumSHA256` are different hash domains. The
+   server store keeps its own SHA-256 and size per file and reads each object back, so it does not
+   depend on a provider checksum.
+2. The OCS data put checks existence and then writes without a conditional-create header. The server
+   store creates its commit object with `If-None-Match: *` and refuses to start on a service that
+   ignores it. Blobs are written unconditionally under a content-addressed key inside the run
+   prefix; a second writer of the same run writes the same bytes to the same key.
+3. The OCS chain log is not WORM and hash links alone do not prove the latest tail. The server store
+   has no chain: a deleted commit object reads as "not stored", a deleted blob as "damaged", and a
+   rollback of the whole bucket cannot be told apart from a shorter history (still **unknown**, see
+   below).
+4. **Still open:** direct path consumers, unscoped listings and the score-append route are
+   integration gates, not solved by adding an endpoint. The routes listed under Decision and scope refuse
+   object mode today; each needs a read-through design before it can work.
 
-### Bounded spike (go/no-go gate for #237)
+### Bounded spike (go/no-go gate for #237; partly covered)
 
 Hypothesis: one server instance can accept a valid sealed capsule and return and export the original
 bytes through a real local S3-compatible service, expose no incomplete evidence, retry
-deterministically and rebuild its index. A mocked test, or a conditional put of the log alone, is
-not sufficient. Budget: one isolated loopback endpoint on a pinned image, one server, SQLite, two
-independent writers, at most 20 small synthetic capsules, no real data or accounts, and no scale
-benchmark.
+deterministically and rebuild its index. A mocked test is not sufficient. Budget: one isolated
+loopback endpoint on a pinned SeaweedFS image, one server, SQLite, two independent writers, at most
+20 small synthetic capsules, no real data or accounts, and no scale benchmark. **Already tested
+against SeaweedFS:** a sealed round trip, two writers racing on one run id (one wins), a changed
+object refused, rejected credentials reported as unavailable. **Not yet tested:** export, fault
+injection before and after each put, index loss, retention and lock readback, isolation, and any
+route beyond upload, get and list.
 
 | Check | Independent oracle | Pass condition |
 |---|---|---|
@@ -239,8 +293,10 @@ HA, managed cloud, multi-tenant use or a legal WORM claim.
 
 1. This RFC accepted, with golden fingerprint vectors added.
 2. Spike and capability preflight (above).
-3. #237: the adapter behind an explicit opt-in, filesystem unchanged, with a MinIO integration test
-   in `tests/integration`.
+3. #237: **partly done.** The adapter exists behind an explicit opt-in with the filesystem unchanged,
+   and has a SeaweedFS test in `tests/server`. Remaining: read-through for evidence export and seal
+   checks, then Object Lock enforcement with readback, then credential-rotation and fault-injection
+   tests.
 4. Later and separately: other backends, multi-tenant object mode, lifecycle and deletion, and
    `docs/architecture/deployment-topologies.md` updates once something ships.
 
@@ -262,8 +318,13 @@ HA, managed cloud, multi-tenant use or a legal WORM claim.
 - **Object FUSE or network mounts under the existing directory code:** hides object semantics
   behind rename and fsync assumptions that are not guaranteed; rejected.
 - **Dual-write with last-writer-wins:** no single authority; rejected.
-- **Generic OCS append as the commit:** allocates the next version on retry, so it cannot give
-  create-once identity by itself; a strict first-slot create is proposed instead.
+- **Routing the server through the OCS (hash-linked chain log and WORM adapters):** rejected. Its
+  generic append allocates the next version on retry, so it cannot give create-once identity by
+  itself; its chain log is not WORM; and it would add a second commit protocol beside the one the
+  server store already has. A per-run commit object created with `If-None-Match: *` is the
+  linearization point instead.
+- **MinIO as the reference backend:** rejected on licence (AGPL-3.0); SeaweedFS is the tested
+  backend.
 
 ## Prior art
 
@@ -279,7 +340,8 @@ are not integration proof; each is a conformance item in the spike.
 2. Where the independently held expected head or receipt lives, and who holds it.
 3. Whether unsigned capsules are ever admitted in object mode.
 4. The additive chain-record fields, versus a new namespace marker for strict commits.
-5. Which MinIO release or alternative S3-compatible service passes the spike, after a licence check.
+5. Whether Object Lock (COMPLIANCE mode, readback of mode and until-time) works on SeaweedFS, or
+   needs another Apache-2.0 or cloud-provider conformance target. The spike must answer this.
 6. The acceptance criteria for tenant isolation before multi-tenant object mode.
 
 ## Adoption / migration plan
@@ -302,3 +364,4 @@ tenant. Detailed threat analysis stays outside this document.
 | Date | Author | Note |
 |---|---|---|
 | 2026-12-11 | @MSKazemi | Initial draft from the #236 proposal packet; status Draft, window not started |
+| 2026-12-22 | @MSKazemi | Aligned with the code on `main`: the experimental `S3CapsuleStore` exists and is built on `NovaObjectStore`, not the OCS; MinIO replaced by SeaweedFS in the spike; implemented and future statements labelled. Status unchanged: Draft, window not started |

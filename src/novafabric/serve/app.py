@@ -44,7 +44,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, FailFast, Field
+from pydantic import BaseModel, ConfigDict, FailFast, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._bounded_yaml import YamlLimitError
@@ -445,6 +445,12 @@ _decode_cursor = decode_keyset
 
 # ---------- SSE event bus (B-3) ----------
 
+#: Seconds of silence after which ``/api/runs/stream`` sends a ``heartbeat`` event.
+#: The page treats a stream that has sent one before, and then goes quiet for several
+#: of these, as dropped (``ui/dashboard/src/lib/api.ts``).
+RUN_STREAM_HEARTBEAT_SECONDS = 15.0
+
+
 class _RunEventBus:
     """Thread-safe in-memory broadcast bus for new-run SSE events.
 
@@ -766,6 +772,10 @@ class ExactReplayRequest(BaseModel):
 
 
 class RedactRequest(BaseModel):
+    """Confirm a redaction. A field the route does not know is refused with 422."""
+
+    model_config = ConfigDict(extra="forbid")
+
     confirmed: bool = False
 
 
@@ -1486,6 +1496,9 @@ def create_app(
     # Likewise for verification, apart, so a signing that hangs does not stop it.
     sigstore_verifiers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-v")
     sigstore_verifying: asyncio.Future[SigstoreVerificationResult] | None = None
+    # Capsules a redaction is running on (``POST /api/runs/{run_id}/redact``).
+    _redactions_running: set[str] = set()
+    _redactions_lock = threading.Lock()
     # One trust root fetch at a time; whoever needs it meanwhile waits for that one.
     sigstore_fetchers = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nova-sigstore-f")
     sigstore_fetching: asyncio.Future[None] | None = None
@@ -2608,7 +2621,9 @@ def create_app(
 
         Emits ``data: <run_json>\\n\\n`` whenever a new run capsule is detected.
         A client that falls more than 64 runs behind gets ``event: resync`` and
-        the stream ends: it must reconnect and reload its run list.
+        the stream ends: it must reconnect and reload its run list. While no run
+        arrives it sends ``event: heartbeat`` every 15 seconds (an ``EventSource``
+        ``onmessage`` handler never sees it).
         The token is validated inline (SSE cannot use streaming + Depends easily).
 
         ``?ticket=`` from ``POST /api/stream-ticket`` opens it without the token
@@ -2636,7 +2651,9 @@ def create_app(
             try:
                 while True:
                     try:
-                        run = await asyncio.wait_for(q.get(), timeout=15.0)
+                        run = await asyncio.wait_for(
+                            q.get(), timeout=RUN_STREAM_HEARTBEAT_SECONDS
+                        )
                         if run is None:  # events were lost for this client
                             yield "event: resync\ndata: {}\n\n"
                             return
@@ -2646,8 +2663,9 @@ def create_app(
                         payload = json.dumps(row, separators=(",", ":"))
                         yield f"data: {payload}\n\n"
                     except asyncio.TimeoutError:
-                        # Heartbeat to keep the connection alive
-                        yield ": heartbeat\n\n"
+                        # Keeps the connection alive, and is a named event (not a
+                        # comment) so the page can tell a quiet stream from a dead one.
+                        yield "event: heartbeat\ndata: {}\n\n"
             finally:
                 _run_bus.unsubscribe(q)
 
@@ -5470,31 +5488,70 @@ def create_app(
             proof_run_id = run_id
 
         proof_path = cdir / "redaction-proof.json"
-        # A prior proof is read before the scan: if it cannot be used, nothing is
-        # written, so what it recorded (unsafe_skips included) is not dropped.
-        prior: dict[str, Any] = {}
-        if os.path.lexists(proof_path):
-            try:
-                prior = _read_proof(proof_path)
-            except Exception as e:  # noqa: BLE001 — typer.Exit from the CLI helper
-                detail = (
-                    "redaction-proof.json cannot be used: expected a regular file "
-                    "holding a redaction proof with a findings list"
-                )
-                audit.append(
-                    action="redact",
-                    args={"run_id": run_id},
-                    cli_equivalent=f"nova redact {cdir}",
-                    actor_token_fp=actor_fp,
-                    result="error",
-                    error=repr(e),
-                )
-                raise HTTPException(status_code=409, detail=detail)
-        try:
+
+        class _PriorProofUnusableError(Exception):
+            """The capsule's earlier proof cannot be used; the scan did not start."""
+
+        def _redact_and_write() -> dict[str, Any]:
+            # A prior proof is read before the scan: if it cannot be used, nothing is
+            # written, so what it recorded (unsafe_skips included) is not dropped.
+            prior: dict[str, Any] = {}
+            if os.path.lexists(proof_path):
+                try:
+                    prior = _read_proof(proof_path)
+                except Exception as e:  # noqa: BLE001 — typer.Exit from the CLI helper
+                    raise _PriorProofUnusableError(repr(e)) from e
             scanner = SecretScannerV0(
                 capsule_dir=cdir, run_id=proof_run_id, strategy_overrides=None
             )
             proof = scanner.scan_and_redact()
+            # Preserve any prior unsafe_skips
+            if prior.get("unsafe_skips"):
+                proof["unsafe_skips"] = prior["unsafe_skips"]
+            _write_proof(proof_path, proof)
+            return proof
+
+        # The scan reads and rewrites every file of the run: one at a time per capsule,
+        # held from the read of the prior proof to the write of the new one, and off the
+        # event loop so a large run does not hold every other request.
+        capsule_key = str(cdir.resolve())
+        with _redactions_lock:
+            if capsule_key in _redactions_running:
+                busy = True
+            else:
+                busy = False
+                _redactions_running.add(capsule_key)
+        if busy:
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error="refused: a redaction of this capsule is already running",
+            )
+            raise HTTPException(
+                status_code=409,
+                detail="a redaction of this run is already running; try again when it has ended",
+            )
+        try:
+            proof = await asyncio.to_thread(_redact_and_write)
+        except _PriorProofUnusableError as e:
+            audit.append(
+                action="redact",
+                args={"run_id": run_id},
+                cli_equivalent=f"nova redact {cdir}",
+                actor_token_fp=actor_fp,
+                result="error",
+                error=str(e),
+            )
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "redaction-proof.json cannot be used: expected a regular file "
+                    "holding a redaction proof with a findings list"
+                ),
+            ) from e
         except Exception as e:  # noqa: BLE001
             audit.append(
                 action="redact",
@@ -5504,12 +5561,12 @@ def create_app(
                 result="error",
                 error=repr(e),
             )
-            raise HTTPException(status_code=500, detail=client_error_text(e, where="redaction"))
-
-        # Preserve any prior unsafe_skips
-        if prior.get("unsafe_skips"):
-            proof["unsafe_skips"] = prior["unsafe_skips"]
-        _write_proof(proof_path, proof)
+            raise HTTPException(
+                status_code=500, detail=client_error_text(e, where="redaction")
+            ) from e
+        finally:
+            with _redactions_lock:
+                _redactions_running.discard(capsule_key)
 
         findings = len(proof.get("findings", []))
         audit.append(
@@ -11099,6 +11156,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="invalid run_id")
 
         invalid: set[str] = set()
+        members: dict[str, bool] = {}
 
         def _node_dict(n: CapsuleNode) -> dict[str, Any]:
             return {
@@ -11106,6 +11164,7 @@ def create_app(
                 "status": n.status,
                 "capsule_role": n.capsule_role,
                 "is_synthetic": n.is_synthetic,
+                "membership_verified": members.get(str(n.capsule_dir)),
                 "children": [_node_dict(c) for c in n.children],
                 **({SEAL_INVALID_FIELD: True} if str(n.capsule_dir) in invalid else {}),
             }
@@ -11120,6 +11179,11 @@ def create_app(
         for node in nodes:  # grows as it is walked: every descendant
             nodes.extend(node.children)
         invalid.update(await _seal_invalid_dirs(node.capsule_dir for node in nodes))
+        members.update(
+            await asyncio.to_thread(
+                _seal_listing.membership, [str(node.capsule_dir) for node in nodes]
+            )
+        )
         return {
             "ok": True,
             "root": _node_dict(tree.root),

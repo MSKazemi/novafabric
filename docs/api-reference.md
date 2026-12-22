@@ -323,6 +323,11 @@ is checked against the allowed roots keeps its **400**.
 `POST /api/runs/{run_id}/redact` answers **409** and writes nothing when the capsule already holds a
 `redaction-proof.json` that is not a regular file holding a redaction proof with a findings list.
 
+`POST /api/runs/{run_id}/redact` rewrites the capsule in place, so its body takes `confirmed` and nothing
+else: a field it does not know (`dry_run`, say) is refused with **422** and nothing is redacted. The scan
+runs off the event loop, one at a time per run: a second request for a run whose redaction is still
+running answers **409** and scans nothing.
+
 ### Request body size (works today)
 
 `nova serve` answers **413** `request body exceeds N bytes` for a request body over
@@ -527,7 +532,11 @@ edges read from such a capsule. The last two also carry `seal_status` and `seal_
 run asked about. `POST /api/lineage/import` still imports, and lists those capsules in
 `seal_invalid_runs`.
 `GET /api/runs/{run_id}/tree` takes the status of a sealed run from the signed manifest, not from
-`capsule.json`.
+`capsule.json`. Each of its nodes also carries `membership_verified` (additive; always present),
+about the node's parent and role, which are read from `capsule.json`: `true` when a valid seal names
+that file and it still matches, `false` when the capsule is sealed and the seal does not cover it
+(edited since sealing, added after it, or a seal that does not verify), `null` when the capsule is
+not sealed or is a placeholder for a missing run, so nothing signed exists to check.
 
 The reports and the analytics summary refuse nothing either. Each field below is present only when
 it applies:
@@ -600,7 +609,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs` | list runs. With no runs index it can be partial: see [reads with no runs index](#reads-with-no-runs-index). |
 | `GET` | `/api/runs/cost-summary` | Return per-run token and cost totals from ClickHouse. |
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
-| `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. |
+| `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. While no run arrives it sends `event: heartbeat` (`data: {}`) every 15 seconds; the dashboard treats a stream that has sent one and then stays silent for 45 seconds as dropped, reconnects and reloads the list. |
 | `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
 | `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals and `deletion_mode: prohibited` in any registry's retention policy (409; the retention window is not applied here). |
 | `GET` | `/api/runs/{run_id}` | get run |

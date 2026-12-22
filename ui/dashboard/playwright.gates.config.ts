@@ -29,6 +29,8 @@ export default defineConfig({
     'dashboard-a11y.spec.ts',
     // #280: 200 % and 400 % zoom reflow of the same views (no sideways page scroll, axe).
     'dashboard-reflow.spec.ts',
+    // #813: WCAG 2.2 target size on the Runs view.
+    'dashboard-target-size.spec.ts',
     'dashboard-runs.spec.ts',
     'dashboard-shell.spec.ts',
     // #400, second batch: sidebar layout (with the hint-over-badge fix),

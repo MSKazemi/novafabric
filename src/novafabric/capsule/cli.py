@@ -37,6 +37,22 @@ from novafabric.capsule.ulid_util import new_ulid
 
 console = Console()
 
+#: Appended to a capsule whose parent and role no seal vouches for: it is sealed, and
+#: the seal does not cover its ``capsule.json`` (``nova run show``).
+_UNVERIFIED = " [yellow](unverified)[/yellow]"
+#: Appended to a capsule with no seal when others shown beside it are sealed: nothing
+#: signed vouches for its place in the tree. Not shown when nothing in the tree is sealed.
+_UNSEALED = " [yellow](unsealed)[/yellow]"
+
+
+def _trust_mark(verified: bool | None, *, sealed_tree: bool, synthetic: bool = False) -> str:
+    """The mark for a capsule whose parent and role rest on no signed content."""
+    if verified is False:
+        return _UNVERIFIED
+    if verified is None and sealed_tree and not synthetic:
+        return _UNSEALED
+    return ""
+
 capsule_phase3_app = typer.Typer(
     name="capsule-phase3",
     help="Phase 3 parent/child capsule operations",
@@ -214,7 +230,7 @@ def show_cmd(
         )
 
         try:
-            tree_result = assembler.assemble_tree(run_id)
+            tree_result = assembler.assemble_tree(run_id, verify_membership=True)
         except (CyclicLineageError, TreeDepthExceededError) as exc:
             console.print(f"[red]x[/red] {escape(str(exc))}")
             raise typer.Exit(code=1) from exc
@@ -227,14 +243,24 @@ def show_cmd(
                     "status": n.status,
                     "capsule_role": n.capsule_role,
                     "is_synthetic": n.is_synthetic,
+                    "membership_verified": n.membership_verified,
                     "children": [_node_dict(c) for c in n.children],
                 }
             typer.echo(json.dumps(_node_dict(tree_result.root), indent=2))
         else:
+            shown = [tree_result.root, *tree_result.orphan_children]
+            for node in shown:  # grows as it is walked: every descendant
+                shown.extend(node.children)
+            sealed_tree = any(node.membership_verified is not None for node in shown)
             rich_tree = Tree(
                 f"[bold]{tree_result.root.run_id}[/bold] "
                 f"[dim]{tree_result.root.status}[/dim]"
                 + (" [yellow](synthetic)[/yellow]" if tree_result.root.is_synthetic else "")
+                + _trust_mark(
+                    tree_result.root.membership_verified,
+                    sealed_tree=sealed_tree,
+                    synthetic=tree_result.root.is_synthetic,
+                )
             )
 
             def _add_children(t: object, node: object) -> None:
@@ -248,6 +274,11 @@ def show_cmd(
                         f"[cyan]{child.capsule_role}[/cyan] "
                         f"{child.run_id} "
                         f"[dim]{child.status}[/dim]"
+                        + _trust_mark(
+                            child.membership_verified,
+                            sealed_tree=sealed_tree,
+                            synthetic=child.is_synthetic,
+                        )
                     )
                     subtree = t.add(label)
                     _add_children(subtree, child)
@@ -258,6 +289,11 @@ def show_cmd(
                 rich_tree.add(
                     f"[yellow]orphan[/yellow] {orphan.run_id} "
                     f"[dim]parent: unknown[/dim]"
+                    + _trust_mark(
+                        orphan.membership_verified,
+                        sealed_tree=sealed_tree,
+                        synthetic=orphan.is_synthetic,
+                    )
                 )
 
             console.print(rich_tree)
@@ -265,18 +301,22 @@ def show_cmd(
                 f"  Total: [bold]{tree_result.total_nodes}[/bold] nodes"
             )
     else:
-        children = assembler.get_children(run_id)
+        children = assembler.get_children(run_id, verify_membership=True)
         if output == "json":
             typer.echo(json.dumps(children, indent=2))
         else:
             console.print(f"[bold]Children of[/bold] {run_id}:")
             if not children:
                 console.print("  [dim](none)[/dim]")
+            sealed_tree = assembler.is_sealed(run_id) or any(
+                c.get("membership_verified") is not None for c in children
+            )
             for c in children:
                 console.print(
                     f"  [cyan]{c.get('capsule_role', '?')}[/cyan] "
                     f"{c.get('run_id')} "
                     f"[dim]{c.get('status')}[/dim]"
+                    + _trust_mark(c.get("membership_verified"), sealed_tree=sealed_tree)
                 )
 
 

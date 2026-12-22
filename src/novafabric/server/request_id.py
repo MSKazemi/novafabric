@@ -99,6 +99,8 @@ class JsonLogFormatter(logging.Formatter):
 def configure_logging(log_format: str | None = None) -> None:
     """Configure the root logger's format and attach the request-id filter.
 
+    Also redacts ``…token=`` / ``ticket=`` values from uvicorn's request lines.
+
     ``log_format`` (or ``NOVAFABRIC_SERVER_LOG_FORMAT``): ``json`` for structured
     logs, anything else for the plain text format. Idempotent — reconfigures the
     root handler in place so single-worker and factory (multi-worker) paths agree.
@@ -118,6 +120,13 @@ def configure_logging(log_format: str | None = None) -> None:
         formatter = logging.Formatter(
             "%(asctime)s %(levelname)s %(name)s [%(request_id)s] %(message)s"
         )
+
+    # The server authenticates with ``Authorization`` only, but its uvicorn access log is on:
+    # a client that sends ``?token=`` / ``?access_token=`` must not have the value logged.
+    # Both launch paths (``nova server start`` and the ``--workers`` factory) come through here.
+    from novafabric.serve.log_redaction import install_token_redaction  # noqa: PLC0415
+
+    install_token_redaction()
 
     id_filter = RequestIdFilter()
     for handler in root.handlers:

@@ -136,6 +136,7 @@ from novafabric.replay._errors import (
     ReplayStreamMismatchError,
     ReplayToolRecordNotServableError,
     ReplayToolUnmatchedError,
+    ReplayUndeclaredToolError,
     ReplayUnsupportedSurfaceError,
     ReplayWireRequestMismatchError,
 )
@@ -216,6 +217,28 @@ logger = logging.getLogger(__name__)
 #: process is stopped before the workload runs, because running it would send
 #: every model call to the network under a "mocked" label.
 REPLAY_DISPATCHER_UNAVAILABLE_EXIT = 86
+
+#: Set to ``1`` by the engine for ``--refuse-undeclared``: a served model reply that
+#: asks for a tool the capsule holds no result for is refused when it is served.
+REFUSE_UNDECLARED_ENV = "NOVAFABRIC_REPLAY_REFUSE_UNDECLARED"
+
+
+def undeclared_tool_names(stored: dict[str, Any], recorded: frozenset[str]) -> list[str]:
+    """Names of the tool calls in a recorded model reply that *recorded* lacks.
+
+    The reply is in the stored (provider-neutral) form every served surface is
+    built from: ``gen_ai.response.choices[].message.tool_calls[].name``.
+    """
+    names: list[str] = []
+    for choice in _choices(stored):
+        message = choice.get("message")
+        refs = message.get("tool_calls") if isinstance(message, dict) else None
+        for ref in refs if isinstance(refs, list) else []:
+            if not isinstance(ref, dict) or not isinstance(ref.get("name"), str):
+                continue
+            if ref["name"] and ref["name"] not in recorded and ref["name"] not in names:
+                names.append(ref["name"])
+    return names
 
 #: Provider-finish-reason extension written at capture (issue #12).
 _PROVIDER_FINISH_REASONS_EXT = "io.novafabric.provider_finish_reasons"
@@ -1206,8 +1229,12 @@ class MockModelDispatcher:
         *,
         divergence_policy: str = "fail",
         events: ReplayEventLog | None = None,
+        refuse_undeclared_tools: frozenset[str] | None = None,
     ) -> None:
         self._queues = model_queues(model_calls)
+        #: ``--refuse-undeclared``: the tool names the capsule recorded. ``None`` keeps
+        #: the default, where an undeclared call runs live as before.
+        self._refuse_undeclared = refuse_undeclared_tools
         self._order = recorded_provider_order(model_calls)
         #: A capsule captured before ADR-0304 never recorded its async or
         #: streamed calls; serving one from the queue would hand it another
@@ -2057,6 +2084,8 @@ class MockModelDispatcher:
         record, error = self._take(
             queue, stream=stream, asynchronous=asynchronous, request=kwargs
         )
+        if record and self._refuse_undeclared is not None:
+            self._refuse_undeclared_reply(queue, record)
         plan = StreamPlan(record) if stream and record else None
         response = build_served_response(
             queue, record, stream=stream, asynchronous=asynchronous, kwargs=kwargs,
@@ -2068,6 +2097,27 @@ class MockModelDispatcher:
                 model_call_id=record.get("model_call_id"),
             )
         return response
+
+    def _refuse_undeclared_reply(self, queue: str, record: dict[str, Any]) -> None:
+        """Raise, before the reply is served, if it asks for an undeclared tool.
+
+        The workload gets no tool call, so the function never runs. Raised whatever
+        the divergence policy: the flag is an explicit refusal.
+        """
+        assert self._refuse_undeclared is not None
+        names = undeclared_tool_names(record, self._refuse_undeclared)
+        if not names:
+            return
+        error = ReplayUndeclaredToolError(
+            f"the recorded {QUEUE_PROVIDER[queue]} reply asks for "
+            f"{', '.join(repr(n) for n in names)}, which the capsule holds no recorded "
+            "result for; the function was not run (--refuse-undeclared)",
+            tool_names=names,
+            provider=QUEUE_PROVIDER[queue],
+            model_call_id=record.get("model_call_id"),
+        )
+        self._events.emit("divergence", policy=self._policy, **error.as_dict())
+        raise error
 
     def _next_response(self, queue: str) -> Any:
         """Serve the next recorded response, non-streaming (pre-ADR-0304 entry)."""
@@ -2968,12 +3018,21 @@ def install_from_env() -> None:
     install_required = policy != "warn" or os.environ.get(INSTALL_REQUIRED_ENV) == "1"
     try:
         model_calls = json.loads(Path(model_path).read_text())
+        tool_path = os.environ.get("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", "")
+        refuse_undeclared: frozenset[str] | None = None
+        if os.environ.get(REFUSE_UNDECLARED_ENV) == "1":
+            recorded_tools = json.loads(Path(tool_path).read_text()) if tool_path else []
+            refuse_undeclared = frozenset(
+                str(r["tool_name"])
+                for r in recorded_tools
+                if isinstance(r, dict) and r.get("tool_name")
+            )
         model_dispatcher = MockModelDispatcher(
-            model_calls, divergence_policy=policy, events=events
+            model_calls, divergence_policy=policy, events=events,
+            refuse_undeclared_tools=refuse_undeclared,
         )
         model_dispatcher.install()
         surfaces = list(model_dispatcher.installed_surfaces)
-        tool_path = os.environ.get("NOVAFABRIC_REPLAY_TOOL_QUEUE_PATH", "")
         if tool_path:
             tool_dispatcher = MockToolDispatcher(
                 json.loads(Path(tool_path).read_text()),

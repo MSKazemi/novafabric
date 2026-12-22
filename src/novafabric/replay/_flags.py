@@ -85,6 +85,10 @@ class ReplayFlags:
     # recorded one is reported (advisory) and does not diverge. Grants no tool
     # permission.
     allow_request_changes: bool = False
+    # Opt-in, `mocked` only: a recorded model reply that asks for a tool the capsule
+    # holds no result for is refused before the reply is served, so the undeclared
+    # function never runs. Grants no tool permission and changes nothing by default.
+    refuse_undeclared: bool = False
 
     @property
     def divergence_policy(self) -> Literal["fail", "warn"]:
@@ -143,6 +147,8 @@ class ReplayFlags:
             flags.append("--permissive")
         if self.allow_request_changes:
             flags.append("--allow-request-changes")
+        if self.refuse_undeclared:
+            flags.append("--refuse-undeclared")
         if self.hermetic:
             flags.append("--hermetic")
             if self.hermetic_backend != "auto":

@@ -43,6 +43,10 @@ logger = logging.getLogger(__name__)
 
 _ORPHAN_LABEL = "unknown"
 
+#: The file a capsule's parent and role are read from. A seal vouches for them only
+#: when its digests name this file and the bytes still match.
+_MEMBERSHIP_FILE = "capsule.json"
+
 #: Upper bound on one capsule.json read during a spool scan (same cap as the
 #: other capsule manifest readers, e.g. ``_capsule_manifest.py``).
 _MAX_MANIFEST_BYTES = 16 * 1024 * 1024
@@ -77,6 +81,11 @@ class CapsuleNode:
     capsule_dir: Path
     children: list["CapsuleNode"] = field(default_factory=list)
     is_synthetic: bool = False
+    #: Whether ``parent_run_id`` and ``capsule_role`` rest on signed content: True when
+    #: a valid seal names ``capsule.json`` and the file still matches it, False when the
+    #: capsule is sealed and the seal does not cover it (edited, added after sealing, or
+    #: a broken seal), None when not asked, or the capsule is unsealed (nothing to check).
+    membership_verified: bool | None = None
 
 
 @dataclass
@@ -149,27 +158,64 @@ class CapsuleTreeAssembler:
                 return str(sealed.data.get("status", "unknown"))
         return str(manifest.get("status", "unknown"))
 
-    def get_children(self, parent_run_id: str) -> list[dict[str, Any]]:
+    def _membership_verified(self, run_id: str) -> bool | None:
+        """Whether a seal vouches for the capsule's ``capsule.json`` (see :class:`CapsuleNode`).
+
+        Verifies the seal, so it is asked for only the capsules a caller presents.
+        """
+        directory = self._dirs.get(run_id)
+        if directory is None:
+            return None  # a synthetic placeholder: no capsule on disk
+        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict  # noqa: PLC0415
+        from novafabric.trust.novaseal.config import load_signing_profile  # noqa: PLC0415
+
+        # The profile `nova verify` loads, so a pinned signer CA applies: a seal from
+        # a signer the profile does not trust vouches for nothing.
+        coverage = capsule_seal_verdict(
+            directory, must_cover=(_MEMBERSHIP_FILE,), profile_loader=load_signing_profile
+        ).coverage
+        return None if coverage == "absent" else coverage == "bound"
+
+    def is_sealed(self, run_id: str) -> bool:
+        """Whether the capsule of *run_id* carries a seal (not whether it verifies)."""
+        from novafabric.capsule._manifest_write import is_sealed  # noqa: PLC0415
+
+        self._scan_capsules()
+        directory = self._dirs.get(run_id)
+        return directory is not None and is_sealed(directory)
+
+    def get_children(
+        self, parent_run_id: str, *, verify_membership: bool = False
+    ) -> list[dict[str, Any]]:
         """Return all capsule manifests whose parent_run_id matches (FR-13).
 
         ``status`` is the signed one for a sealed run, as in :meth:`assemble_tree`.
+        With ``verify_membership`` each carries ``membership_verified``
+        (see :class:`CapsuleNode`).
         """
         all_manifests = self._scan_capsules()
-        return [
+        children = [
             {**m, "status": self._status(m)} for m in all_manifests.values()
             if m.get("parent_run_id") == parent_run_id
         ]
+        if verify_membership:
+            for child in children:
+                child["membership_verified"] = self._membership_verified(child["run_id"])
+        return children
 
     def assemble_tree(
         self,
         root_run_id: str,
         *,
         include_orphans: bool = True,
+        verify_membership: bool = False,
     ) -> AssembledTree:
         """Assemble a capsule tree starting from root_run_id (FR-13).
 
         Orphan children (whose parent_run_id is set but parent not in spool)
         are included with parent label 'unknown' when include_orphans=True.
+        With ``verify_membership`` every node carries ``membership_verified``
+        (see :class:`CapsuleNode`); this verifies one seal per node.
         """
         all_manifests = self._scan_capsules()
 
@@ -216,6 +262,7 @@ class CapsuleTreeAssembler:
                 status=self._status(m),
                 capsule_dir=self._dirs.get(rid, self._spool / rid),
                 is_synthetic=bool(m.get("is_synthetic", False)),
+                membership_verified=self._membership_verified(rid) if verify_membership else None,
             )
             for child_m in children_by_parent.get(rid, []):
                 node.children.append(_build_node(child_m))
@@ -236,6 +283,11 @@ class CapsuleTreeAssembler:
                         capsule_role=child_m.get("capsule_role", "CHILD"),
                         status=self._status(child_m),
                         capsule_dir=self._dirs[child_m["run_id"]],
+                        membership_verified=(
+                            self._membership_verified(child_m["run_id"])
+                            if verify_membership
+                            else None
+                        ),
                     )
                 )
 

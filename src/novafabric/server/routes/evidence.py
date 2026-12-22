@@ -90,7 +90,7 @@ async def export_evidence(
     body: dict[str, Any],
     capsule_dir: Annotated[Path, Depends(get_capsule_dir)] = None,  # type: ignore[assignment]
     db_path: Annotated[Path | None, Depends(get_db_path)] = None,
-    _auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
+    auth: Annotated[AuthContext, Depends(require_role(Role.writer))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     run_id, capsule_path, out_path = _export_paths(body, capsule_dir)
     from novafabric.capsule._manifest_write import check_export_directory  # noqa: PLC0415
@@ -104,7 +104,7 @@ async def export_evidence(
     with _BUNDLES_LOCK:
         for existing in _BUNDLES.values():
             if existing["run_id"] == run_id and existing.get("bundle_path"):  # pragma: no cover
-                return _bundle_summary(existing)
+                return _bundle_summary(existing, auth)
 
     bundle_meta: dict[str, Any] = {
         "bundle_id": bundle_id,
@@ -207,7 +207,7 @@ async def export_evidence(
     with _BUNDLES_LOCK:
         meta = dict(_BUNDLES[bundle_id])
 
-    return _bundle_summary(meta)
+    return _bundle_summary(meta, auth)
 
 
 # ---------- get bundle metadata ----------
@@ -225,13 +225,13 @@ async def export_evidence(
 )
 async def get_evidence_bundle(
     bundle_id: str,
-    _auth: Annotated[AuthContext, Depends(require_role(Role.auditor))] = None,  # type: ignore[assignment]
+    auth: Annotated[AuthContext, Depends(require_role(Role.auditor))] = None,  # type: ignore[assignment]
 ) -> dict[str, Any]:
     with _BUNDLES_LOCK:
         meta = _BUNDLES.get(bundle_id)
     if not meta:
         raise NotFoundError(f"Evidence bundle '{bundle_id}' not found.")
-    return _bundle_summary(meta)
+    return _bundle_summary(meta, auth)
 
 
 # ---------- download ----------
@@ -318,12 +318,20 @@ def _export_paths(body: dict[str, Any], capsule_dir: Path) -> tuple[str, Path, P
     return run_id, capsule_path, out_path
 
 
-def _bundle_summary(meta: dict[str, Any]) -> dict[str, Any]:
+def _bundle_summary(meta: dict[str, Any], auth: AuthContext) -> dict[str, Any]:
+    """The bundle's metadata as answered to *auth*.
+
+    ``bundle_path`` is where the server keeps the bundle, so it is given in full to an admin
+    only; any other role is told the file's name (what ``/download`` serves), never a directory.
+    """
+    path = meta.get("bundle_path")
+    if path and not auth.has_role("admin"):
+        path = Path(path).name
     return {
         "bundle_id": meta["bundle_id"],
         "run_id": meta["run_id"],
         "created_at": meta["created_at"],
         "size_bytes": meta.get("size_bytes", 0),
-        "bundle_path": meta.get("bundle_path"),
+        "bundle_path": path,
         "seal_notes": meta.get("seal_notes", []),
     }
