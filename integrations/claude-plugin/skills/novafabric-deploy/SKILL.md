@@ -101,7 +101,8 @@ this behind TLS and an authenticating proxy, and explain the trade-off to the us
 setting the flag. The token is not in `kubectl logs`: a pod's stdout is not a terminal, so
 `nova serve` logs only the token's fingerprint and the file. Ask the user to read it in their
 own terminal (`kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'`)
-and to open `/dashboard?token=<token>`; never print it here.
+and to paste it into the dashboard's sign-in field (a `?token=` link no longer signs in, and a
+token in a URL lands in history and logs); never print it here.
 
 ## Docker (single host, evaluation)
 

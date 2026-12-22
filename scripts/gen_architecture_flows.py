@@ -285,7 +285,7 @@ SERVE = Flow(
               "unsafe: runs_cache · knowledge_graph · lineage_store",
               "posture reported by GET /api/doctor → tenancy_posture"), "seal"),
         Node("client", 22, 230, 130, 104, "Client",
-             ("Bearer header", "(SSE: ?token=)", "browser / curl"), "cap"),
+             ("Bearer header", "(SSE: ?ticket=)", "browser / curl"), "cap"),
         Node("host", 182, 230, 140, 104, "Host guard",
              ("middleware", "Host: loopback", "or listed"), "rep"),
         Node("resolve", 352, 230, 176, 104, "resolve_scope",
