@@ -90,6 +90,17 @@ Because `redaction-proof.json` is one of the digested files, the signature
 covers the redaction proof. A capsule cannot be re-redacted after sealing without
 breaking verification.
 
+**What is not signed line by line.** A stream such as `model-calls.jsonl` or
+`tool-calls.jsonl` has no signature of its own on each line. Its lines are covered
+through the file's entry in `evidence_digests`: change one line and the file's
+SHA-256 no longer matches, which step 5 of `nova verify` reports. A holder of the
+signing key can re-seal an edited capsule, so the digests detect an edit made without
+re-sealing. The one exception is `attestations.jsonl`: each line carries its own `signature`
+(the signer's `keyid` and `sig`) over the DSSE pre-authentication encoding of the line
+with payload type `application/vnd.novafabric.attestation-line+json`, and `nova ledger
+anchor` accepts only lines the anchoring key signed. A line written before lines were signed
+cannot be re-anchored.
+
 ## RFC 3161 timestamp
 
 `trust/novaseal/timestamp.py` and `trust/_rfc3161.py` request a timestamp token
