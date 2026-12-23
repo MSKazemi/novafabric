@@ -38,8 +38,8 @@ from pydantic import ValidationError
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import (
+    CapsuleEntryError,
     CapsuleLinkError,
-    CapsuleSpecialFileError,
     read_capsule_file,
     refuse_capsule_links,
 )
@@ -415,6 +415,7 @@ def _bind_capsule(capsule_dir: Path) -> BoundCapsule:
     :class:`RunAISourceError` when the directory cannot be read as a capsule.
     """
     from novafabric.compliance.export._seal_guard import (  # noqa: PLC0415
+        CapsuleSealInvalidError,
         files_outside_seal,
         seal_is_valid_or_refuse,
     )
@@ -434,9 +435,11 @@ def _bind_capsule(capsule_dir: Path) -> BoundCapsule:
         root = capsule_root(
             capsule_dir, exclude=lambda p: p.relative_to(capsule_dir).as_posix() in outside
         )
+    except (CapsuleSealInvalidError, RunAISourceError):
+        raise  # both are ValueErrors and already say what is wrong
     except CapsuleLinkError as exc:
         raise RunAISourceError(str(exc)) from exc
-    except (OSError, CapsuleSpecialFileError, yaml.YAMLError, RecursionError) as exc:
+    except (OSError, ValueError, CapsuleEntryError, yaml.YAMLError, RecursionError) as exc:
         raise RunAISourceError(f"capsule {name} cannot be read ({type(exc).__name__})") from exc
     return BoundCapsule(run_id=run_id, capsule_hash=root)
 

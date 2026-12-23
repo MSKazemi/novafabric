@@ -255,7 +255,17 @@ def test_a_capsule_holding_a_link_is_refused(case: _Case) -> None:
         case.derive(capsule)
 
 
-@pytest.mark.parametrize("manifest", [None, "[]\n", "schema_version: '0.1'\n", ": :\n"])
+@pytest.mark.parametrize(
+    "manifest",
+    [
+        None,
+        "[]\n",
+        "schema_version: '0.1'\n",
+        ": :\n",
+        "run_id: 5\n",
+        pytest.param("run_id: r\n# " + "x" * (4 * 1024 * 1024), id="oversized"),
+    ],
+)
 def test_a_directory_without_a_usable_run_id_is_refused(
     case: _Case, manifest: str | None
 ) -> None:
@@ -266,6 +276,15 @@ def test_a_directory_without_a_usable_run_id_is_refused(
 
     with pytest.raises(RunAISourceError, match="capsule"):
         case.derive(capsule)
+    # The same directory at verify time is uncheckable, not a crash.
+    bound = case.derive(case.capsule())
+    assert case.verify(bound, capsule_dir=capsule) == ("UNKNOWN", ["capsule_unreadable"])
+
+
+def test_a_file_that_is_no_bundle_is_unknown(case: _Case) -> None:
+    envelope = case.derive(case.capsule())
+
+    assert case.verify(envelope, bundle=case.workloads) == ("UNKNOWN", ["bundle_unreadable"])
 
 
 # ── command line ─────────────────────────────────────────────────────────────
