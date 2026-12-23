@@ -1568,6 +1568,31 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
     "generated": true
   },
   {
+    "id": "nova-capsule-import-temporal",
+    "name": "nova capsule import-temporal",
+    "journey": "infra",
+    "description": "Import a Temporal event history as a run capsule (experimental, offline).",
+    "fields": [
+      {
+        "key": "source",
+        "label": "source",
+        "type": "text",
+        "hint": "Positional argument <source>.",
+        "positional": true,
+        "required": true
+      },
+      {
+        "key": "capsule-dir",
+        "label": "--capsule-dir",
+        "type": "text",
+        "hint": "Capsule store root (default: where `nova capture` puts capsules).",
+        "flag": "--capsule-dir"
+      }
+    ],
+    "docsPath": "/docs/cli-reference/",
+    "generated": true
+  },
+  {
     "id": "nova-capture",
     "name": "nova capture",
     "journey": "debug",

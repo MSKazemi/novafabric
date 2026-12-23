@@ -11487,6 +11487,38 @@ warning, and a truncated one was silently recreated empty, so the delete went ah
 Before this release the command printed "Deleted capsule", exited 0 and audited
 `capsule.delete` without removing anything, and `--force` also skipped the hold check.
 
+### nova capsule import-temporal \<source\> (experimental)
+
+Turns an exported [Temporal event history](https://docs.temporal.io/workflow-execution/event)
+JSON file into a Run Capsule, offline. It reads the file only: it does not contact a Temporal
+service, and nothing is executed or replayed.
+
+```bash
+temporal workflow show --workflow-id <id> --output json > history.json
+nova capsule import-temporal history.json
+nova capsule import-temporal history.json --capsule-dir ./capsules
+```
+
+| In the history | In the capsule |
+|---|---|
+| Each scheduled activity | One record in `tool-calls.jsonl`; `retries` is the attempt number minus one |
+| Payloads and failure messages | A keyed digest and size. Values are stored only at `NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`, and payloads only when they are `json/plain`, `json/protobuf` or `binary/null`. Stack traces are never stored |
+| Activity with no outcome event | `error`, type `TemporalOutcomeUnknown`: its effect may or may not have happened |
+| Failed, timed-out or unfinished workflow, continue-as-new, missing event ids | The run `status`, with codes in `metadata["temporal.status_reasons"]` |
+| Child workflows, local-activity markers, Nexus operations, external signals and cancellations | Counted in `metadata["temporal.operations_not_imported"]`, not imported; the run is never `success` |
+
+Workflow type, activity type, activity id and task queue names are stored as they are. Headers,
+memo, search attributes and worker identities are never read. The history holds only the last
+attempt of an activity, so earlier attempts are a count. The capsule is `capture_mode: manual`
+with `capture_level: imported-temporal-history`, is not re-executable, and is sealed only when a
+signing profile exists. A seal shows that the capsule did not change after import, not that the
+history was true.
+
+The file is refused (exit code 2, no capsule) when it is over 64 MiB or 51,200 events, is not
+JSON, repeats a key or an event id, or records two outcomes for one activity.
+
+Restate and DBOS journals are **planned**, not supported.
+
 ---
 
 ## Retention scheduler (ADR-0134)

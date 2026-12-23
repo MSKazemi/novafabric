@@ -267,3 +267,43 @@ def capsule_delete(
             f"leftover bytes at {outcome.residue} are removed by a later delete.",
             soft_wrap=True,
         )
+
+
+@app.command("import-temporal")
+def capsule_import_temporal(
+    source: Path = typer.Argument(..., help="Exported Temporal event history (JSON file)"),
+    capsule_dir: Optional[Path] = typer.Option(  # noqa: UP045
+        None,
+        "--capsule-dir",
+        help="Capsule store root (default: where `nova capture` puts capsules).",
+    ),
+) -> None:
+    """Import a Temporal event history as a run capsule (experimental, offline).
+
+    Payloads and failure messages are kept as keyed digests; the values are
+    stored only at NOVA_CAPTURE_LEVEL=forensic or air_gapped. Exit code 2 means
+    the history was refused and no capsule was made.
+    """
+    from novafabric.journal_import.temporal import (
+        JournalImportError,
+        read_history,
+        write_temporal_capsule,
+    )
+
+    try:
+        history = read_history(source)
+    except JournalImportError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
+    path, finalized = write_temporal_capsule(
+        history, capsule_dir or _nf_paths.default_capsule_dir()
+    )
+    typer.echo(f"Capsule: {path}")
+    typer.echo(
+        f"Status: {history.status}; activities: {len(history.activities)}; "
+        f"sealed: {'yes' if finalized.sealed else 'no'}"
+    )
+    if history.status_reasons:
+        typer.echo(f"Status reasons: {', '.join(history.status_reasons)}")
+    if finalized.unsealed_reason:
+        typer.echo(f"warning: not sealed: {finalized.unsealed_reason}", err=True)
