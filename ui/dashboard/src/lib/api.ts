@@ -21,6 +21,7 @@ import type {
   WidgetDataResponse,
   UnusableCapsules,
 } from './dashboardTypes';
+import type { FilterRunsResponse } from './apiTypes.gen';
 import { isCookieSession, queryString, withBearer } from './bearer';
 
 /** The stored connection. The topology viewer reads the same keys (packages/nova-dashboard/src/auth/serveToken.ts). */
@@ -207,20 +208,11 @@ export interface FilterParseResult {
   cli_equivalent: string;
 }
 
-export interface FilterRunsResult {
-  filter: string;
+/** The wire shape is generated; the server declares `scope` and `items` loosely. */
+export interface FilterRunsResult extends Omit<FilterRunsResponse, 'scope' | 'items'> {
   scope: 'node' | 'root' | 'tree';
-  where: string;
-  cli_equivalent: string;
-  /** Capsules the filter + scope selected before `limit` applied. */
-  matched: number;
-  truncated: boolean;
-  /** False whenever the list is not the whole answer (ADR-0234 D2). */
-  complete: boolean;
-  incomplete_reasons: string[];
-  since: string;
-  until: string;
   items: RunSummary[];
+  /** Sent only when some capsules could not be read; not in the OpenAPI schema. */
   unusable_capsules?: UnusableCapsules;
 }
 
@@ -1865,13 +1857,16 @@ export const api = {
 
   // Filter bar (ADR-0232 D1/D3, ADR-0233) — same predicates as `nova query --where`.
   parseFilter: (f: string) => request<FilterParseResult>('/api/filter/parse', { f }),
-  filterRuns: (q: { f: string; scope?: string; since?: string; until?: string; limit?: number }) => {
+  filterRuns: (
+    q: { f: string; scope?: string; since?: string; until?: string; limit?: number },
+    signal?: AbortSignal,
+  ) => {
     const params: Record<string, unknown> = { f: q.f };
     if (q.scope && q.scope !== 'node') params.scope = q.scope;
     if (q.since) params.since = q.since;
     if (q.until) params.until = q.until;
     if (q.limit) params.limit = q.limit;
-    return request<FilterRunsResult>('/api/filter/runs', params);
+    return request<FilterRunsResult>('/api/filter/runs', params, signal);
   },
   suggestFilterValues: (dimension: string) =>
     request<FilterSuggestResult>('/api/filter/suggest', { dimension }),
