@@ -43,6 +43,10 @@ jobs:
             package: mlflow
             path: tests/interop/test_mlflow_sync.py
             select: against_a_real_local_mlflow
+          - suite: mlflow-lookup
+            package: mlflow
+            path: tests/adapters/test_mlflow_run_lookup.py
+            select: real
           - suite: smolagents
             package: smolagents
             path: tests/adapters/test_smolagents.py
