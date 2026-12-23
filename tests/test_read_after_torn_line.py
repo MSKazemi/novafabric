@@ -108,7 +108,7 @@ def test_token_issued_after_a_torn_line_works(
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(TORN)
 
-    token_store.add("t" + "ok-1", ["read"])
+    token_store.issue("after-torn-line", "t" + "ok-1", "read")
 
     assert len(token_store.load()) == 1
     assert path.read_bytes().startswith(TORN + b"\n")

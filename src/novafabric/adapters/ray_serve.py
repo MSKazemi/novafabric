@@ -39,6 +39,7 @@ from typing import Any, TypeVar
 
 from novafabric.adapters._capsule import AdapterCapture, _now, resolve_data_dir
 from novafabric.adapters._streaming import ABANDONED, CANCELLED
+from novafabric.capture._locks import CaptureLock
 from novafabric.capture._ulid import new_span_id, new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._lifecycle import guarded
@@ -71,7 +72,7 @@ class _Receipt:
 
 
 _PENDING: queue.Queue[_Receipt] = queue.Queue(maxsize=MAX_PENDING)
-_START = threading.Lock()
+_START = CaptureLock()
 _worker: threading.Thread | None = None
 
 
@@ -162,7 +163,9 @@ def _start_worker() -> None:
     global _worker
     if _worker is not None and _worker.is_alive():
         return
-    with _START:
+    with _START as held:
+        if not held:
+            return  # another thread is starting the writer; the receipt is queued
         if _worker is not None and _worker.is_alive():
             return
         worker = threading.Thread(target=_drain, name="novafabric-ray-serve", daemon=True)

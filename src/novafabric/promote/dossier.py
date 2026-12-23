@@ -17,6 +17,7 @@ from typing import Any
 
 import yaml
 
+from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
 from novafabric.diff import DiffEngine
 from novafabric.promote.bundle_store import PromoteBundleStore
@@ -128,7 +129,7 @@ def build_dossier(
 
 def _run_id(capsule: Path) -> str | None:
     try:
-        manifest = yaml.safe_load(
+        manifest = _bounded_yaml.safe_load(
             read_capsule_file(
                 capsule, "capsule.yaml", operation="nova seal", max_bytes=_MAX_MANIFEST_BYTES
             )
