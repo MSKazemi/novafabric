@@ -8609,6 +8609,8 @@ from a sealed capsule (`--capsule <run_id>`) is **planned**, not implemented.
 
 ### nova eval inter-rater
 
+A damaged `capsule.yaml` exits `2` (works today).
+
 Report how far the human raters of each score criterion agree (ADR-0154 D4, NF-224,
 **experimental**).
 
@@ -8889,6 +8891,8 @@ records the digest and `nova experiment compare` reports comparability keyed by 
 (experimental, ADR-0117 P4 — see the `nova experiment` section).
 
 ### nova eval contamination-check (experimental)
+
+A damaged capsule, or a directory with no manifest and no dataset facet, exits `2` (works today).
 
 > **Experimental — NF-028, [ADR-0108](./decisions.md).** Flags a capsule that
 > was run against a *contaminated* or *superseded* benchmark version (contamination silently inflates eval
@@ -13857,6 +13861,9 @@ To run the dashboard without the graph and leave the store untouched, point
 
 ### nova kg build-provenance
 
+A missing, empty or damaged capsule exits `2` and writes nothing; the same holds for
+`kg build`, and `kg detect` refuses a missing or damaged target or `--baseline` (works today).
+
 **Experimental** (SPKG, [ADR-0111](./decisions.md); requires
 `pip install novafabric[spkg]`). Map a capsule's `lineage.jsonl` to a W3C **PROV-O** RDF graph — the
 canonical semantic layer of the Security & Provenance Knowledge Graph — and SHACL-validate it on the way
@@ -15003,6 +15010,8 @@ Options: `--rapl-base PATH` — read RAPL counters from this sysfs base instead 
 `/sys/class/powercap` (for testing, or hosts without Linux RAPL).
 
 ### nova energy attest
+
+A missing, empty or damaged capsule exits `2` and writes nothing (works today).
 
 Write one `EnergyReceipt` per action into `energy-receipts.jsonl` for a captured capsule.
 The degrade-safe default emits honest `unavailable` receipts; Slurm `sacct ConsumedEnergyRaw`

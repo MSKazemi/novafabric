@@ -30,6 +30,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe as escape
 from novafabric.cli._output import emit_json
 
@@ -80,6 +81,7 @@ def contamination_check_cmd(
     import json as _json
 
     from novafabric.eval.dataset_provenance import (
+        FACET_DIRNAME,
         ContaminationRegistry,
         as_dicts,
         check_contamination,
@@ -99,6 +101,13 @@ def contamination_check_cmd(
             raise typer.BadParameter(f"could not parse registry: {exc}") from exc
 
     results = check_contamination(capsule, reg)
+    if not results:  # a flagged facet keeps its exit 4, even beside a damaged manifest
+        require_readable_capsule(
+            capsule,
+            "nova eval contamination-check",
+            code=2,
+            records=(FACET_DIRNAME.as_posix(),),
+        )
 
     if as_json:
         emit_json(_json.dumps(as_dicts(results)))

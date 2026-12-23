@@ -93,6 +93,15 @@ def attest(
     A sealed capsule takes no new file: give --output a path outside it.
     ``energy verify`` and ``energy report`` read only the file in the capsule.
     """
+    if not capsule_dir.is_dir():
+        typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
+        raise typer.Exit(code=2)
+    require_readable_capsule(
+        capsule_dir,
+        "nova energy attest",
+        code=2,
+        records=("model-calls.jsonl", "tool-calls.jsonl", "energy-samples.jsonl"),
+    )
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, "energy-receipts.jsonl")
     base = rapl_base or Path("/sys/class/powercap")

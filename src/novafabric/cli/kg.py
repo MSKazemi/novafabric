@@ -20,6 +20,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._extras import rich_install_command
 from novafabric.cli._markup import safe as escape
 
@@ -961,6 +962,22 @@ def kg_queue_stats_cmd(
 # ---------------------------------------------------------------------------
 
 
+def _require_lineage_capsule(
+    capsule_dir: Path, command: str, *, manifest_optional: bool = False
+) -> None:
+    """Exit 2 instead of reporting "0 triples" or "no edges" about nothing."""
+    if not capsule_dir.is_dir():
+        typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
+        raise typer.Exit(code=2)
+    require_readable_capsule(
+        capsule_dir,
+        command,
+        code=2,
+        records=("lineage.jsonl",),
+        manifest_optional=manifest_optional,
+    )
+
+
 @kg_app.command("build-provenance")
 def kg_build_provenance_cmd(
     capsule_dir: Annotated[
@@ -996,6 +1013,7 @@ def kg_build_provenance_cmd(
       nova kg build-provenance path/to/capsule/ -o prov.ttl --format turtle
       nova kg build-provenance path/to/capsule/ --no-validate
     """
+    _require_lineage_capsule(capsule_dir, "nova kg build-provenance")
     try:
         from novafabric.kg.spkg.provo_mapping import (
             capsule_lineage_to_provo,
@@ -1081,6 +1099,7 @@ def kg_build_cmd(
       nova kg build path/to/capsule/ --path .nova/kg/spkg.kuzu
       nova kg build path/to/capsule/ --no-validate
     """
+    _require_lineage_capsule(capsule_dir, "nova kg build")
     try:
         from novafabric.kg.spkg.build import SpkgValidationError, build_spkg
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
@@ -1154,6 +1173,9 @@ def kg_detect_cmd(
       nova kg detect path/to/capsule/ --baseline normal1/ --baseline normal2/ -k 10
       nova kg detect path/to/capsule/ --json -o findings.json
     """
+    for directory in (capsule_dir, *baseline):
+        # A bare directory has its own answer here ("No lineage edges").
+        _require_lineage_capsule(directory, "nova kg detect", manifest_optional=True)
     from novafabric.kg.spkg.detect import StructuralAnomalyDetector, to_findings
     from novafabric.kg.spkg.provo_mapping import read_lineage_edges
 
