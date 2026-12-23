@@ -307,7 +307,6 @@ def read_worm_receipts(path: Path) -> dict[str, WormFacts]:
             confirmation=r.backend_confirmation_token,
         )
         for r in receipts
-        if r.locked_until is not None  # no lock is no evidence of retention
     }
 
 
@@ -451,8 +450,8 @@ def collect_bundle_facts(
     *worm_db* is one operator-named database (absent = no lock); *worm_dbs* are discovered
     ``worm.db`` entries (:func:`registry_worm_dbs`), each of which must be readable. Across
     local databases the latest ``locked_until`` wins per run. A supplied cloud receipt wins over
-    a local-adapter entry for the same run (the receipt is the stronger evidence); all are
-    read-only.
+    a local-adapter entry for the same run (the receipt is the stronger evidence), unless it
+    records no lock; all are read-only.
     """
     read = [(p, *read_bundle(p)) for p in bundles]
     run_ids = [run_id for _, _, run_id, _ in read]
@@ -462,10 +461,17 @@ def collect_bundle_facts(
     for path, required in local:
         for run_id, fact in read_local_worm(path, run_ids, required=required).items():
             current = worm.get(run_id)
-            if current is None or fact.locked_until > current.locked_until:
+            # Local rows always carry a date.
+            if current is None or (
+                fact.locked_until and current.locked_until
+                and fact.locked_until > current.locked_until
+            ):
                 worm[run_id] = fact
     if worm_receipts is not None:
-        worm.update(read_worm_receipts(worm_receipts))
+        for run_id, fact in read_worm_receipts(worm_receipts).items():
+            # A receipt that records no lock never hides a lock found locally.
+            if fact.locked_until is not None or run_id not in worm:
+                worm[run_id] = fact
     index = AuditIndex(audit_log) if audit_log.exists() else None
     facts: list[BundleFacts] = []
     for path, bundle_id, run_id, ts in read:
