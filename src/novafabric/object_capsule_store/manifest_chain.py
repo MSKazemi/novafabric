@@ -272,9 +272,12 @@ class ManifestChainWriter:
             verify_integrity: If True (default), enforce OQ-027 integrity checks:
                 - Version contiguity: versions must be 1, 2, ..., N with no gaps
                   or duplicates.
-                - Hash-chain linkage: when ``prev_commit_hash`` is present in a
-                  commit, verify it equals SHA-256 of the previous commit's
-                  canonical JSON.  Old commits without the field are skipped.
+                - Hash-chain linkage: ``prev_commit_hash`` must equal SHA-256
+                  of the previous commit's canonical JSON, and version 1 must
+                  not name a predecessor.  Only commits from before the field
+                  existed (no ``prev_commit_hash`` key, with no commit before
+                  them carrying one) are accepted unlinked; a ``null`` after
+                  version 1 is refused.
                 - Ownership: every commit names this ``tenant`` and ``run_id``.
                   A commit file of another chain copied in beside this
                   chain's commits is refused.
@@ -341,15 +344,23 @@ def _verify_chain_integrity(
 ) -> None:
     """Verify version contiguity and hash-chain linkage for a sorted commit list.
 
+    Old commits are told apart by the JSON key, not the value: the writer that
+    predates linking had no ``prev_commit_hash`` field, while every later one
+    serializes it (``null`` only at version 1). The check cannot catch someone
+    who can rewrite commit files and drops the key from all of them or
+    recomputes the hashes: commits are not signed.
+
     Args:
         tenant:  Tenant identifier (for error messages).
         run_id:  Run identifier (for error messages).
         commits: Sorted list of ``ManifestCommit`` objects (version ascending).
 
     Raises:
-        ChainIntegrityError: on version gap, duplicate, or hash-chain break.
+        ChainIntegrityError: on version gap, duplicate, or a broken or missing
+            hash-chain link.
     """
     prev_bytes: bytes | None = None
+    linking_started = False
     for i, commit in enumerate(commits):
         if commit.tenant != tenant or commit.run_id != run_id:
             raise ChainIntegrityError(
@@ -371,8 +382,28 @@ def _verify_chain_integrity(
                     f"expected version {expected_version}, got {commit.version}"
                 ),
             )
-        # Hash-chain check — only when prev_commit_hash is present (new commits)
-        if commit.prev_commit_hash is not None and prev_bytes is not None:
+        has_link_field = "prev_commit_hash" in commit.model_fields_set
+        if commit.prev_commit_hash is None:
+            if commit.version > 1 and (has_link_field or linking_started):
+                raise ChainIntegrityError(
+                    tenant=tenant,
+                    run_id=run_id,
+                    reason=(
+                        f"Hash-chain link missing at version {commit.version}: "
+                        "no prev_commit_hash, but this is not a commit from "
+                        "before hash linking"
+                    ),
+                )
+        elif prev_bytes is None:
+            raise ChainIntegrityError(
+                tenant=tenant,
+                run_id=run_id,
+                reason=(
+                    f"Hash-chain break at version {commit.version}: the first "
+                    "commit names a predecessor"
+                ),
+            )
+        else:
             expected_hash = hashlib.sha256(prev_bytes).hexdigest()
             if commit.prev_commit_hash != expected_hash:
                 raise ChainIntegrityError(
@@ -384,4 +415,5 @@ def _verify_chain_integrity(
                         f"got {commit.prev_commit_hash!r}"
                     ),
                 )
+        linking_started = linking_started or has_link_field
         prev_bytes = commit.model_dump_json().encode("utf-8")

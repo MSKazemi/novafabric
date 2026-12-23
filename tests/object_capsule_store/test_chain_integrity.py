@@ -152,15 +152,109 @@ def test_old_commits_without_prev_commit_hash_accepted() -> None:
             capsule_sha256=sha,
             run_id="r",
             tenant="t",
-            prev_commit_hash=None,  # no hash chain — old style
         )
+        # The old model had no such field, so the key is absent, not null.
         adapter.put_log_object(
             _version_key("t", "r", i),
-            commit.model_dump_json().encode("utf-8"),
+            commit.model_dump_json(exclude={"prev_commit_hash"}).encode("utf-8"),
         )
 
     commits = writer.read_chain("t", "r")  # must not raise
     assert len(commits) == 3
+
+
+def test_old_chain_stays_valid_after_new_commits_are_appended() -> None:
+    """An upgraded writer links its first commit onto an unlinked old chain."""
+    adapter = InMemoryWormAdapter()
+    for i in range(1, 3):
+        _put_unlinked(adapter, i)
+
+    writer = ManifestChainWriter(adapter)
+    for i in (3, 4):
+        writer.append("t", "r", f"capsules/t/x/{i:064x}/data.zst", f"{i:064x}")
+
+    commits = writer.read_chain("t", "r")
+    assert [c.prev_commit_hash is None for c in commits] == [True, True, False, False]
+
+
+# ---------------------------------------------------------------------------
+# Error path: a missing link is not a pass
+# ---------------------------------------------------------------------------
+
+def _put_unlinked(adapter: InMemoryWormAdapter, version: int) -> None:
+    sha = f"{version:064x}"
+    commit = ManifestCommit(
+        version=version,
+        timestamp_ms=version,
+        operation="put",
+        capsule_uri=f"capsules/t/x/{sha}/data.zst",
+        capsule_sha256=sha,
+        run_id="r",
+        tenant="t",
+    )
+    adapter.put_log_object(
+        _version_key("t", "r", version),
+        commit.model_dump_json(exclude={"prev_commit_hash"}).encode("utf-8"),
+    )
+
+
+def _rewrite_chain(
+    adapter: InMemoryWormAdapter,
+    moves: list[tuple[int, int, dict[str, object]]],
+) -> None:
+    """Replace the chain with (old version, new version, field changes) copies."""
+    commits = []
+    for old, new_version, changes in moves:
+        raw = adapter.get_object(_version_key("t", "r", old))
+        commit = ManifestCommit.model_validate_json(raw)
+        commits.append(commit.model_copy(update={"version": new_version, **changes}))
+    adapter._store.clear()  # type: ignore[attr-defined]
+    for commit in commits:
+        adapter.put_log_object(
+            _version_key("t", "r", commit.version),
+            commit.model_dump_json().encode("utf-8"),
+        )
+
+
+_UNLINK: dict[str, object] = {"prev_commit_hash": None}
+
+
+@pytest.mark.parametrize(
+    "moves",
+    [
+        pytest.param([(1, 1, {}), (3, 2, _UNLINK), (4, 3, _UNLINK)], id="removed"),
+        pytest.param(
+            [(1, 1, {}), (2, 2, {}), (4, 3, _UNLINK), (3, 4, _UNLINK)], id="reordered"
+        ),
+        pytest.param([(1, 1, {}), (2, 2, {}), (3, 3, {}), (4, 4, _UNLINK)], id="newest"),
+    ],
+)
+def test_null_link_after_genesis_is_refused(
+    moves: list[tuple[int, int, dict[str, object]]],
+) -> None:
+    adapter, writer = _make_chain(4)
+    _rewrite_chain(adapter, moves)
+
+    with pytest.raises(ChainIntegrityError, match="Hash-chain link missing"):
+        writer.read_chain("t", "r")
+
+
+def test_commit_without_link_field_after_a_linked_commit_is_refused() -> None:
+    """Deleting the key must not turn a commit back into an old-style one."""
+    adapter, writer = _make_chain(2)
+    _put_unlinked(adapter, 3)
+
+    with pytest.raises(ChainIntegrityError, match="Hash-chain link missing"):
+        writer.read_chain("t", "r")
+
+
+def test_genesis_that_names_a_predecessor_is_refused() -> None:
+    """Version 2 renumbered to 1 after the real first commit was removed."""
+    adapter, writer = _make_chain(2)
+    _rewrite_chain(adapter, [(2, 1, {})])
+
+    with pytest.raises(ChainIntegrityError, match="names a predecessor"):
+        writer.read_chain("t", "r")
 
 
 # ---------------------------------------------------------------------------
