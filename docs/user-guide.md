@@ -465,7 +465,8 @@ ingest span, never the exported parent), and on tool calls `tool_version`, `tool
 does not report is left out, never filled with a guess. Tool records always lack
 `arguments`, `result`, `transport` and `mutates`; model records lack
 `gen_ai.request.messages` and `gen_ai.response.choices` in the default content mode. An
-operation name the schema does not list (`generate_content`, say) is kept as sent.
+operation name the schema does not list (`general`, say) is kept as sent. The schema lists
+OpenTelemetry's `generate_content`; releases before this change reject that name.
 `nova validate` does not check these records.
 
 **Recorded by NovaFabric at ingest:**
