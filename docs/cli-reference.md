@@ -1995,6 +1995,15 @@ nova diff cap-a/ cap-b/ --assert-same-shape
 nova diff my-agent@v1.0 my-agent@v1.1 --output-format json
 ```
 
+**Recorded asset versions** *(experimental)*. When the two capsules' `assets.jsonl` differ, the
+report lists each asset (for example a prompt recorded with
+[`record.asset`](python-api.md#recordassetref)) that was added, removed, or recorded at another
+version or content hash, and counts it as a change, so `--assert-no-regressions` exits 1. The
+`json` report adds `sections.assets`. The label is not compared: a label moved between two runs
+that used the same version is not a change. An asset whose version is `unknown` on either side is
+listed in `assets_not_comparable`, not reported as equal. This compares what each run recorded; it
+does not show that the recorded text reached the model or that a file was read.
+
 Environment gating, as run against a temporary `NOVAFABRIC_HOME` (capsule A captured with
 `--environment production`, B with `--environment staging`):
 

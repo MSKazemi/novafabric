@@ -358,6 +358,8 @@ does not change the capsule, and `lineage.jsonl` gets a `consumed` edge to the
 version (`triage@1`), never to the label. Only identifiers and the hash are
 written, at every capture level; the asset's content is not.
 
+- [`nova diff`](cli-reference.md#nova-diff-capsule-a-capsule-b) compares what two runs
+  recorded here: another version or content hash is a change.
 - A reference that does not resolve (no such asset or label, or no registry) is
   recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
   call returns `None`. A string that is not a reference is not recorded.

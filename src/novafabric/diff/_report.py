@@ -14,6 +14,11 @@ class DiffReport:
     model_call_pairs: list[dict[str, Any]] = field(default_factory=list)
     tool_call_pairs: list[dict[str, Any]] = field(default_factory=list)
     output_changes: list[dict[str, Any]] = field(default_factory=list)
+    #: Recorded assets (``assets.jsonl``) added, removed or at another version
+    #: or content hash (``diff._assets``).
+    asset_changes: list[dict[str, Any]] = field(default_factory=list)
+    #: Assets both runs recorded with a version unresolved on either side.
+    assets_not_comparable: list[str] = field(default_factory=list)
     #: Non-blank record lines the engine could not read (not UTF-8, not JSON, or
     #: not a JSON object), per side (``a``/``b``) and per record file. They take
     #: no part in the comparison, so a non-zero count means it is incomplete.
@@ -40,6 +45,7 @@ class DiffReport:
         count += sum(1 for p in self.model_call_pairs if p.get("changed"))
         count += sum(1 for p in self.tool_call_pairs if p.get("changed"))
         count += len(self.output_changes)
+        count += len(self.asset_changes)
         return count
 
     @property
@@ -117,7 +123,9 @@ class DiffReport:
         if self.malformed_line_count or self.approximate_without_changes:
             return False
         return self.has_changes or not (
-            self.content_not_comparable_count or self.incomplete_captures
+            self.content_not_comparable_count
+            or self.assets_not_comparable
+            or self.incomplete_captures
         )
 
     def as_dict(self) -> dict[str, Any]:
@@ -174,6 +182,10 @@ class DiffReport:
         # so an absent key means the alignment is exact.
         if self.approximate_alignment:
             document["approximate_alignment"] = list(self.approximate_alignment)
+        if self.asset_changes:
+            document["sections"]["assets"] = {"changes": self.asset_changes}
+        if self.assets_not_comparable:
+            document["assets_not_comparable"] = list(self.assets_not_comparable)
         if self.incomplete_captures:
             document["incomplete_captures"] = list(self.incomplete_captures)
         return document
