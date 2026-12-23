@@ -58,13 +58,13 @@ def _setup(
     return capsule
 
 
-def _apply(*extra: str) -> dict[str, Any]:
+def _apply(*extra: str, code: int = 0) -> dict[str, Any]:
     result = CliRunner().invoke(
         app,
         ["retention", "apply", "-r", "prod", "--yes", "--json", *extra],
         catch_exceptions=False,
     )
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == code, result.output
     return dict(json.loads(result.stdout))
 
 
@@ -142,7 +142,7 @@ def test_a_purge_keeps_the_capsule_when_its_index_cannot_be_cleared(
     capsule = _setup(tmp_path, monkeypatch, _PURGE)
     (tmp_path / "home" / "registry.db").write_text("not a database " * 100)
 
-    out = _apply()
+    out = _apply(code=1)
 
     assert capsule.is_dir()
     assert [r["outcome"] for r in out["held"]] == ["error"]

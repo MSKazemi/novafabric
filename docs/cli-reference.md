@@ -12062,11 +12062,13 @@ unexpired `retention_days` (`retention_window`) or unreadable policy or `worm.db
 
 It then deletes as they do: the capsule is moved to `<capsule-dir>/../.deleting/`, its index
 rows are dropped, then its bytes. A failure to drop the rows puts the capsule back. If the
-bytes cannot be removed, the record is `error` and names where they are. A purge killed
+bytes cannot be removed, the record is `error` and names where they are. A failed purge
+exits with code 1. A purge killed
 midway leaves the capsule in `.deleting/`, where the sweep no longer lists it: `apply` warns
 with the path, and `nova capsule delete <id> --registry <name>` finishes it (capsules with a
-`capsule.yaml`). Because of the move, `.deleting/` must be on the same filesystem as the
-capsule directory.
+`capsule.yaml`). When the capsule directory is its own mount, the move stays inside
+it, in `<capsule-dir>/.deleting/`. A purge run by the sweep does not clear older leftovers
+there; a later `nova capsule delete` or server delete does.
 
 ```bash
 nova retention apply --registry my-registry --dry-run          # preview

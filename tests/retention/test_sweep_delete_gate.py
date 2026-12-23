@@ -8,7 +8,10 @@ The governed index delete (``delete_runs``) checked no retention policy at all.
 
 from __future__ import annotations
 
+import base64
+import errno
 import json
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +22,8 @@ from typer.testing import CliRunner
 
 from novafabric.cli.main import app
 from novafabric.metadata_store.run_delete import check_runs_deletable
+from novafabric.registry.runs_cache import ensure_runs_cache
+from novafabric.registry.store import get_connection, init_schema
 from novafabric.server import capsule_delete
 from novafabric.storage._local_worm import LocalWormAdapter
 
@@ -69,13 +74,13 @@ def _other_worm(capsule: Path) -> None:
     LocalWormAdapter(registry / "worm.db").put(capsule.name, b"x", retention_days=30)
 
 
-def _apply(*extra: str) -> dict[str, Any]:
+def _apply(*extra: str, code: int = 0) -> dict[str, Any]:
     result = CliRunner().invoke(
         app,
         ["retention", "apply", "-r", "prod", "--yes", "--json", *extra],
         catch_exceptions=False,
     )
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == code, result.output
     return dict(json.loads(result.stdout))
 
 
@@ -147,7 +152,7 @@ def test_a_failed_removal_keeps_the_capsule(
 
     monkeypatch.setattr("novafabric.retention.actions.drop_derived_rows", cannot_drop)
 
-    out = _apply()
+    out = _apply(code=1)
 
     assert capsule.is_dir()
     assert [r["outcome"] for r in out["held"]] == ["error"]
@@ -170,6 +175,62 @@ def test_a_killed_purge_is_reported_by_the_next_sweep(
     assert str(tomb) in result.stderr.replace("\n", "")
     assert capsule_delete.unfinished_tombstones(capsule.parent) == [tomb]
     assert tomb.is_dir()
+
+
+def test_a_purge_erases_no_other_capsules_tombstone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch)
+    # Markerless and old, as left by a delete killed under an earlier release.
+    other = capsule.parent.parent / ".deleting" / "cap-other.1.abcd"
+    other.mkdir(parents=True)
+    (other / "capsule.yaml").write_text("run_id: cap-other\n")
+    conn = get_connection()
+    init_schema(conn)
+    ensure_runs_cache(conn)
+
+    _apply()
+
+    assert not capsule.exists()
+    assert (other / "capsule.yaml").is_file()
+
+
+def test_a_purge_works_when_the_capsule_directory_is_its_own_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch)
+    store = capsule.parent
+    real_rename = os.rename
+
+    def rename(src: Any, dst: Any) -> None:
+        if str(store) in str(src) and str(store) not in str(dst):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        real_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+
+    out = _apply()
+
+    assert [r["outcome"] for r in out["due"]] == ["applied"]
+    assert not capsule.exists()
+    assert not (store / ".deleting").exists()
+    assert not capsule_delete.is_valid_run_id(".deleting")
+
+
+def test_an_unreadable_sealed_manifest_counts_as_age_zero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _setup(tmp_path, monkeypatch)
+    (capsule / ".seal").mkdir()
+    payload = base64.b64encode(b"not a manifest").decode()
+    (capsule / ".seal" / "manifest.dsse").write_text(
+        json.dumps({"payload": payload, "payloadType": "x", "signatures": []})
+    )
+
+    out = _apply("--include-sealed")
+
+    assert capsule.is_dir()
+    assert [r["reason"] for r in out["held"]] == ["retention_window"]
 
 
 @pytest.mark.parametrize(

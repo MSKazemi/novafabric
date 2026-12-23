@@ -649,6 +649,9 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
+    Exit code 1: a purge failed (outcome `error`); the capsule, or bytes of it,
+    are still on disk.
+
     Exit code 4: something was purged while a PostgreSQL metadata store is
     configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
     so the erasure is incomplete; the records name it under `not_erased`.
@@ -779,6 +782,16 @@ def apply_cmd(
             "Delete them there yourself.",
             err=True,
         )
+    # A failed purge must fail the cron job, ahead of the "incomplete" code.
+    if any(
+        r.action is RetentionAction.PURGE
+        and r.outcome is SweepOutcome.ERROR
+        and (r.reason or "").startswith("backend_error")
+        for r in records
+    ):
+        typer.echo("Error: a purge failed; see the records with outcome error.", err=True)
+        raise typer.Exit(code=1)
+    if left:
         raise typer.Exit(code=EXIT_INCOMPLETE)
 
 
