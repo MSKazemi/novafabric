@@ -11,7 +11,7 @@ from typing import Any
 
 from airflow.sdk import BaseOperator  # type: ignore[import-not-found,unused-ignore]
 
-from novafabric_airflow import evidence
+from novafabric_airflow import evidence, receipts
 
 XCOM_KEY = "nova_evidence"
 
@@ -38,6 +38,8 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
     *command* is never templated, so a DAG run's parameters cannot choose the
     program. *arguments* are templated and appended, each as one argv element.
     Capture problems do not fail the task; add :class:`NovaVerifyOperator` for that.
+    With *receipt_root*, a detached correlation receipt is written for the capsule;
+    a failure to write it does not fail the task.
     """
 
     template_fields: Sequence[str] = ("arguments",)
@@ -49,6 +51,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         capsule_root: str,
         arguments: Sequence[str] = (),
         nova_executable: str | None = None,
+        receipt_root: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -58,6 +61,7 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
         self.arguments = arguments
         self.capsule_root = capsule_root
         self.nova_executable = nova_executable
+        self.receipt_root = receipt_root
 
     def execute(self, context: Any) -> dict[str, object]:
         ti = context["ti"]
@@ -70,6 +74,10 @@ class NovaCaptureOperator(BaseOperator):  # type: ignore[misc,unused-ignore]
             attempt,
             nova=self.nova_executable,
         )
+        if self.receipt_root and outcome.capsule_dir:
+            receipts.record(
+                attempt, outcome.capsule_dir, self.capsule_root, self.receipt_root
+            )
         reference = outcome.reference(attempt)
         # Pushed before raising, so a failed command still leaves its reference.
         ti.xcom_push(key=XCOM_KEY, value=reference)
