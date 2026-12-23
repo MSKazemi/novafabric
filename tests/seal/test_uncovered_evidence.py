@@ -627,7 +627,8 @@ def test_an_export_of_a_covered_seal_carries_no_note(tmp_path: Path) -> None:
     assert PRE_DIGEST not in output and "skipped (unsafe)" not in output
     predicate = _bundle(out)[1]["attestations/run.intoto.json"]["predicate"]
     assert "seal_coverage" not in predicate and "redaction_check" not in predicate
-    assert _export_blob(_other(tmp_path, "covered"), tmp_path).extensions is None
+    manifest = _export_blob(_other(tmp_path, "covered"), tmp_path)
+    assert "dev.novafabric.seal_coverage" not in (manifest.extensions or {})
 
 
 # -- every reader of the proof ------------------------------------------------

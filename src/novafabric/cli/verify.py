@@ -1314,7 +1314,7 @@ def _verify_export_manifest_cli(
         console.print(f"  [yellow]![/yellow] {escape(note)}", soft_wrap=True)
     if report.unsealed:
         console.print(
-            f"  [yellow]![/yellow] {report.unsealed} of {report.members_total} members carry "
+            f"  [yellow]![/yellow] {safe(report.unsealed)} of {safe(report.members_total)} members carry "
             "no seal: their content was not checked against one",
             soft_wrap=True,
         )
