@@ -168,12 +168,11 @@ def test_a_killed_purge_is_reported_by_the_next_sweep(
     capsule.rename(tomb)
     (tombs / f"{tomb.name}.unfinished").touch()
 
-    result = CliRunner().invoke(
-        app, ["retention", "apply", "-r", "prod", "--yes"], catch_exceptions=False
-    )
+    result = CliRunner().invoke(app, ["retention", "apply", "-r", "prod", "--yes"])
 
+    assert result.exit_code == 1
     assert str(tomb) in result.stderr.replace("\n", "")
-    assert capsule_delete.unfinished_tombstones(capsule.parent) == [tomb]
+    assert capsule_delete.leftover_tombstones(capsule.parent) == [tomb]
     assert tomb.is_dir()
 
 
@@ -189,7 +188,7 @@ def test_a_purge_erases_no_other_capsules_tombstone(
     init_schema(conn)
     ensure_runs_cache(conn)
 
-    _apply()
+    _apply(code=1)  # the leftover is reported, not erased
 
     assert not capsule.exists()
     assert (other / "capsule.yaml").is_file()
@@ -213,8 +212,7 @@ def test_a_purge_works_when_the_capsule_directory_is_its_own_mount(
 
     assert [r["outcome"] for r in out["due"]] == ["applied"]
     assert not capsule.exists()
-    assert not (store / ".deleting").exists()
-    assert not capsule_delete.is_valid_run_id(".deleting")
+    assert not (store / ".novafabric").exists()
 
 
 def test_an_unreadable_sealed_manifest_counts_as_age_zero(
@@ -230,7 +228,7 @@ def test_an_unreadable_sealed_manifest_counts_as_age_zero(
     out = _apply("--include-sealed")
 
     assert capsule.is_dir()
-    assert [r["reason"] for r in out["held"]] == ["retention_window"]
+    assert [r["reason"] for r in out["held"]] == ["window_not_due_by_signed_date"]
 
 
 @pytest.mark.parametrize(

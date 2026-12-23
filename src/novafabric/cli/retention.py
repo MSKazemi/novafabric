@@ -649,8 +649,8 @@ def apply_cmd(
     (`skipped: sealed_capsule`) unless --include-sealed; a sealed capsule purged
     on that opt-in records the sealed manifest's `seal_root_digest`.
 
-    Exit code 1: a purge failed (outcome `error`); the capsule, or bytes of it,
-    are still on disk.
+    Exit code 1: a purge failed (outcome `error`), or an earlier delete left
+    capsule data behind (warned with its path); the data is still on disk.
 
     Exit code 4: something was purged while a PostgreSQL metadata store is
     configured (NOVAFABRIC_METADATA_BACKEND=postgres). That store is not cleared,
@@ -747,13 +747,15 @@ def apply_cmd(
         if dek_store is not None:
             dek_store.close()
 
-    from novafabric.server.capsule_delete import unfinished_tombstones
+    from novafabric.server.capsule_delete import leftover_tombstones
 
     # The sweep cannot see these, so say that they were not erased.
-    for tomb in unfinished_tombstones(resolved_dir):
+    leftovers = leftover_tombstones(resolved_dir)
+    for tomb in leftovers:
         typer.echo(
-            f"Warning: a delete did not finish; the capsule is still at {tomb}. "
-            "Finish it with `nova capsule delete <id> --registry <name>`.",
+            f"Warning: a delete did not finish; capsule data is still at {tomb}. "
+            "Finish it with `nova capsule delete <id> --registry <name>`, or remove "
+            "the directory once you are sure.",
             err=True,
         )
     for failure in executor.scrub_failures:
@@ -790,6 +792,8 @@ def apply_cmd(
         for r in records
     ):
         typer.echo("Error: a purge failed; see the records with outcome error.", err=True)
+        raise typer.Exit(code=1)
+    if leftovers and not dry_run:
         raise typer.Exit(code=1)
     if left:
         raise typer.Exit(code=EXIT_INCOMPLETE)

@@ -32,6 +32,8 @@ from novafabric.trust.novaseal.removed_seal import CANNOT_TELL_SEALED
 if TYPE_CHECKING:
     from novafabric.trust.novaseal.capsule_verify import SealCoverage, SealVerdict
 
+from novafabric._safe_path import is_reserved_store_name
+
 from .models import (
     AuditFinding,
     AuditReport,
@@ -470,6 +472,7 @@ class AuditEngine:
         dirs = sorted(
             p for p in capsules_root.iterdir()
             if p.is_dir() and not p.is_symlink()  # a scan never lists a linked entry
+            and not is_reserved_store_name(p.name)
         )
         return dirs
 

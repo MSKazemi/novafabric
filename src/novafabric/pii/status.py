@@ -45,6 +45,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 
 from novafabric import _paths as _nf_paths
+from novafabric._safe_path import in_store_tombstones
 from novafabric.compliance.pii.manifest import RedactionManifest
 from novafabric.pii.dek import DEKStore, DEKSubjectRecord
 
@@ -204,6 +205,8 @@ def _resolve_capsule(
 
     if capsule_dir.is_dir():
         for manifest_path in sorted(capsule_dir.rglob(_MANIFEST_FILENAME)):
+            if in_store_tombstones(manifest_path.relative_to(capsule_dir)):
+                continue
             # Any file of that name under the store is scanned, a workload's own
             # output included: one that is not a UTF-8 JSON object is skipped, never
             # a traceback that hides every other capsule.

@@ -259,6 +259,8 @@ def _envelope_subject_refs(capsule_dir: Path) -> list[str]:
     return sorted(refs)
 
 
+#: Plan / record reason for a binding not yet due by the sealed capsule's signed date.
+SIGNED_WINDOW = "window_not_due_by_signed_date"
 #: Plan / record reason for a capsule whose manifest names another run.
 IDENTITY_MISMATCH = "identity_mismatch"
 #: Plan / record reason for a NovaSeal-sealed capsule a purge leaves alone.
@@ -278,6 +280,27 @@ def _identity_error(data: Mapping[str, object], item_dir: Path) -> str | None:
         return None
     shown = str(raw)[:120]
     return f"{IDENTITY_MISMATCH}: manifest run_id {shown!r} is not the directory {item_dir.name!r}"
+
+
+def _signed_created_at(item_dir: Path) -> datetime | None:
+    """``created_at`` of the signed manifest, or now when it cannot be read."""
+    from novafabric._capsule_manifest import (  # noqa: PLC0415
+        SEALED_ENVELOPE,
+        CapsuleManifestError,
+        read_capsule_manifest,
+    )
+
+    if not os.path.lexists(item_dir / SEALED_ENVELOPE):
+        return None
+    try:
+        manifest = read_capsule_manifest(item_dir, operation="a retention sweep")
+        if manifest is not None:
+            return _parse_created_at(manifest.data["created_at"])
+    except (
+        CapsuleManifestError, CapsuleEntryError, OSError, KeyError, TypeError, ValueError
+    ) as exc:
+        log.warning("retention: no signed date for %s: %s", item_dir, exc)
+    return datetime.now(tz=timezone.utc)
 
 
 def is_sealed(item_dir: Path) -> bool:
@@ -422,6 +445,7 @@ def scan_capsules(capsule_dir: Path) -> CapsuleInventory:
                 identity_error=_identity_error(data, item_dir),
                 sealed=is_sealed(item_dir),
                 created_at=created_at,
+                signed_created_at=_signed_created_at(item_dir),
                 path=item_dir,
                 manifest=manifest,
                 deployment_environment=str(env) if env is not None else None,
@@ -617,6 +641,14 @@ def plan_sweep(
         if locked_until is not None and locked_until > now:
             decisions.append(_make(Decision.HELD, "worm_hold", locked_until))
             continue
+        # The date on disk is not signed: the binding must be due by the signed one too.
+        if item.signed_created_at is not None and item.signed_created_at > item.created_at:
+            signed = item.model_copy(update={"created_at": item.signed_created_at})
+            if not matches(primary, signed, now) or now < compute_due_at(
+                primary.window, signed.created_at
+            ):
+                decisions.append(_make(Decision.HELD, SIGNED_WINDOW))
+                continue
         if action is RetentionAction.PURGE and holds.deletion_mode == "prohibited":
             decisions.append(_make(Decision.HELD, "deletion_prohibited"))
             continue
