@@ -211,3 +211,73 @@ def test_the_handover_says_who_signed_each_bundle_and_applies_the_trust_list(
         result = _handover(incident_id, key, refused, bundle)
         assert result.exit_code == 1, result.output
         assert not refused.exists()
+
+
+def _linked_handover(incident_id: str, key: Path, out: Path, bundle: Path, *links: str) -> Result:
+    args = ["incident", "handover", incident_id, "--key", str(key), "--output", str(out)]
+    args += ["--bundle", str(bundle)]
+    for link in links:
+        args += ["--link", link]
+    return runner.invoke(app, args)
+
+
+def test_links_are_signed_as_claims_and_verification_says_so(tmp_path: Path) -> None:
+    key, pub = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key)
+    incident_id = _open_incident(run_id)
+    out = tmp_path / "handover.json"
+    refs = {
+        "decision": "ADR-12",
+        "approval": "CHG-4411",
+        "investigation": "https://tracker.example/INC-7#note-2",
+        "pull_request": "https://git.example/org/repo/pull/9",
+        "retest": "run-after-fix",
+    }
+
+    # Without --link the statement is what it was before the field existed.
+    assert _handover(incident_id, key, out, bundle).exit_code == 0
+    assert "links" not in _statement(out)["predicate"]
+
+    result = _linked_handover(
+        incident_id, key, out, bundle, *(f"{kind}={ref}" for kind, ref in refs.items())
+    )
+
+    assert result.exit_code == 0, result.output
+    assert _statement(out)["predicate"]["links"] == [
+        {"kind": kind, "ref": ref, "source": "operator_asserted"} for kind, ref in refs.items()
+    ]
+    verified = runner.invoke(app, ["verify-envelope", str(out), "--key", str(pub)])
+    assert verified.exit_code == 0, verified.output
+    for ref in refs.values():
+        assert ref in verified.output
+    assert "claims" in verified.output and "not checked" in verified.output
+
+    envelope = json.loads(out.read_text())
+    statement = _statement(out)
+    statement["predicate"]["links"][1]["ref"] = "CHG-0000"
+    envelope["payload"] = base64.b64encode(json.dumps(statement).encode()).decode()
+    out.write_text(json.dumps(envelope))
+    assert runner.invoke(app, ["verify-envelope", str(out), "--key", str(pub)]).exit_code == 1
+
+
+def test_a_link_that_is_malformed_or_holds_a_secret_is_refused(tmp_path: Path) -> None:
+    key, _ = _key(tmp_path)
+    bundle, run_id = _bundle(tmp_path, key)
+    incident_id = _open_incident(run_id)
+    out = tmp_path / "handover.json"
+    secret = "AKIA" + "Q7ZLM2XW3RTB4KDN"
+    for link in (
+        "ADR-12",  # no kind
+        "cause=ADR-12",  # unknown kind
+        "decision=",
+        "decision=two words",
+        "decision=" + "x" * 2049,
+        "pull_request=https://user:pw@git.example/pull/9",
+        "pull_request=https://git.example/pull/9?t=abc",
+        f"approval={secret}",
+    ):
+        result = _linked_handover(incident_id, key, out, bundle, link)
+
+        assert result.exit_code == 1, (link[:40], result.output)
+        assert not out.exists(), link[:40]
+        assert secret not in result.output and "user:pw" not in result.output

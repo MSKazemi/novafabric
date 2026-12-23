@@ -34,6 +34,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from rich.console import Console
 
 from novafabric.cli._markup import safe
+from novafabric.compliance.incident.handover import PREDICATE_HANDOVER
 from novafabric.evidence.intoto import binds_empty_input, dsse_verify
 from novafabric.evidence.signing import signing_key_id
 
@@ -81,6 +82,27 @@ def _shape_error(env: object) -> str | None:
     ):
         return "not a DSSE envelope: signatures[0] must be an object with a 'sig' string"
     return None
+
+
+def _print_handover_links(statement: object) -> None:
+    """Show an incident handover's links, worded so a pass is not read as covering them."""
+    if not isinstance(statement, dict) or statement.get("predicateType") != PREDICATE_HANDOVER:
+        return
+    predicate = statement.get("predicate")
+    links = predicate.get("links") if isinstance(predicate, dict) else None
+    if not isinstance(links, list) or not links:
+        return
+    console.print(
+        "  links are the signer's claims: the signature covers their text; "
+        "their targets were not checked",
+        soft_wrap=True,
+    )
+    for link in links:
+        if isinstance(link, dict):
+            console.print(
+                f"    {safe(str(link.get('kind')))}: {safe(str(link.get('ref')))}",
+                soft_wrap=True,
+            )
 
 
 def verify_envelope_cmd(
@@ -158,3 +180,4 @@ def verify_envelope_cmd(
             f"  signer key id matches the expected id {safe(expected_key_id.lower())}",
             soft_wrap=True,
         )
+    _print_handover_links(statement)

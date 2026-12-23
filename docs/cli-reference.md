@@ -5100,6 +5100,23 @@ cover. The command warns when there are any.
 names, is refused (exit 1, nothing written), as are an unknown incident, an unusable key and
 an `--output` that is one of the inputs. The incident's status is not changed.
 
+`--link KIND=REF` (repeatable, at most 100) signs a reference alongside the evidence. `KIND` is
+`decision`, `approval`, `investigation`, `pull_request` or `retest`:
+
+```bash
+nova incident handover inc-0123abcd4567 --bundle evidence.zip --key signing_key.pem \
+  --link approval=CHG-4411 --link pull_request=https://git.example/org/repo/pull/9 \
+  --output handover.json
+```
+
+Each link is written to `links` as `kind`, `ref` and `source: operator_asserted`. **A link is a
+claim, not evidence.** The signature shows that the key holder wrote that text; nothing fetches
+it, and nothing shows that the target exists, that an approval was given, or that a retest
+passed. `nova verify-envelope` prints the links with that limit. `REF` is one word of at most
+2048 printable ASCII characters; a URL with a query string or a user name, and a value the
+secret scanner matches, are refused (the scanner does not catch every secret). Without
+`--link` there is no `links` field.
+
 The recipient needs no incident database and no network:
 
 ```bash

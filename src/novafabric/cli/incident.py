@@ -24,6 +24,7 @@ import enum
 import json
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Optional
 
 import typer
 
@@ -277,6 +278,12 @@ def incident_handover_cmd(
         dir_okay=False,
         help="Evidence Bundle ZIP of a linked run (repeatable)",
     ),
+    links: Optional[list[str]] = typer.Option(
+        None,
+        "--link",
+        help="KIND=REF, signed as your claim and not checked (repeatable). KIND: "
+        "decision, approval, investigation, pull_request or retest",
+    ),
     key: Path = typer.Option(
         ...,
         "--key",
@@ -302,6 +309,10 @@ def incident_handover_cmd(
     The recipient checks it with `nova verify-envelope`, compares each bundle's
     SHA-256 and runs `nova verify` on the bundle.
 
+    --link adds a reference such as approval=CHG-4411 or retest=RUN_ID. The signature
+    covers the text you typed; nothing is fetched and nothing shows that the target
+    exists or says what the link implies.
+
     Scope: local incident store under NOVAFABRIC_HOME; writes one JSON file.
 
     \b
@@ -320,7 +331,9 @@ def incident_handover_cmd(
         raise typer.Exit(1)
     try:
         signer = LocalSigner(key)
-        envelope = build_handover(incident, bundles, signer, now=datetime.now(timezone.utc))
+        envelope = build_handover(
+            incident, bundles, signer, now=datetime.now(timezone.utc), links=links or ()
+        )
     except (OSError, ValueError) as exc:  # HandoverError is a ValueError
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from exc
@@ -345,4 +358,6 @@ def incident_handover_cmd(
     notes = sum(len(entry["seal_notes"]) for entry in predicate["bundles"])
     if notes:
         typer.echo(f"Warning: {notes} seal note(s) are recorded in the handover.", err=True)
+    if links:
+        typer.echo(f"{len(links)} link(s) signed as your claims; none was fetched or checked.")
     typer.echo("The signature does not show a cause, or that the record is true or complete.")
