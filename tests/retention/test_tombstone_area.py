@@ -279,7 +279,8 @@ def test_the_same_names_deeper_in_a_capsule_are_ordinary_data(
     wanted = "kept/inputs/.novafabric/deleting/data.txt"
 
     assert wanted in _copy_capsules(store, tmp_path / "stage", "capsules")
-    assert wanted in [p.relative_to(store).as_posix() for p in _walk_no_follow(store)]
+    walked = [p.relative_to(store).as_posix() for p in _walk_no_follow(store)]
+    assert wanted.rsplit("/", 1)[0] in walked  # the walk yields directories
     assert _find_capsule_ids_for_subject("someone", store) == ["kept"]
 
 
