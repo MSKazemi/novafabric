@@ -345,6 +345,32 @@ def test_collect_held_row_wins_over_later_unheld_copy(tmp_path: Path) -> None:
     assert worm.locked_until == rc.HELD_INDEFINITELY
 
 
+@pytest.mark.parametrize("local_lock", [False, True], ids=["receipt-only", "with-local-lock"])
+def test_a_receipt_without_a_lock_is_reported_as_found(tmp_path: Path, local_lock: bool) -> None:
+    receipts = tmp_path / "receipts.json"
+    receipts.write_text(json.dumps({
+        "capsule_id": "run-1",
+        "backend_type": "gcs",
+        "locked_until": None,
+        "backend_confirmation_token": "1",
+    }))
+    db = tmp_path / "worm.db"
+    if local_lock:
+        LocalWormAdapter(db).put("run-1", b"c", retention_days=3650)
+    [facts] = rc.collect_bundle_facts(
+        [_bundle(tmp_path)],
+        worm_db=db,
+        worm_receipts=receipts,
+        audit_log=tmp_path / "absent-audit.jsonl",
+    )
+    row = worm_row("run-1", facts.worm, as_of=NOW)
+    if local_lock:
+        assert facts.worm is not None and facts.worm.backend_type == "local"
+    else:
+        assert row.status == "missing"
+        assert "was found but records no lock" in (row.reason or "")
+
+
 def test_read_worm_receipts(tmp_path: Path) -> None:
     receipt = {
         "capsule_id": "run-1",

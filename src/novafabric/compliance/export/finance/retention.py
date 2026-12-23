@@ -93,7 +93,7 @@ class WormFacts(BaseModel):
 
     ref: str
     backend_type: str  # "s3" | "azure" | "gcs" | "local"
-    locked_until: AwareDatetime
+    locked_until: AwareDatetime | None  # None: a supplied receipt that records no lock
     confirmation: str | None = None
     integrity_ok: bool | None = None  # local adapter only: sha256 re-check
     hold_ids: list[str] = []  # local adapter only: legal holds on the row (no expiry)
@@ -234,6 +234,13 @@ def worm_row(run_id: str, worm: WormFacts | None, *, as_of: datetime) -> Retenti
             "worm_lock",
             "missing",
             reason=f"no WORM receipt found for run {run_id!r} (local worm.db or supplied receipt)",
+        )
+    if worm.locked_until is None:
+        return _row(
+            "worm_lock",
+            "missing",
+            refs=[worm.ref],
+            reason=f"a WORM receipt for run {run_id!r} was found but records no lock",
         )
     facts = {
         "backend_type": worm.backend_type,
