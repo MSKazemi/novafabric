@@ -50,7 +50,7 @@ from pydantic import BaseModel, Field
 
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import atomic_write_bytes
-from novafabric._sqlite_util import refuse_database_in_sealed_capsule
+from novafabric._sqlite_util import ensure_wal, refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.capture._ulid import new_ulid
 from novafabric.pii._private_sqlite import prepare_private_database
@@ -291,7 +291,7 @@ class ErasureQueue:
         db_path.parent.mkdir(parents=True, exist_ok=True)
         prepare_private_database(db_path)  # 0600 before SQLite writes a byte
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, timeout=30)
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        ensure_wal(self._conn, what="erasure queue")
         self._conn.execute("PRAGMA synchronous=FULL")
         self._conn.executescript(_DDL)
         self._conn.commit()

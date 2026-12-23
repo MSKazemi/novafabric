@@ -110,6 +110,25 @@ def connect_sqlite(
     return conn
 
 
+def add_column_if_missing(
+    conn: sqlite3.Connection, table: str, column: str, declaration: str
+) -> None:
+    """``ALTER TABLE ADD COLUMN`` that accepts a concurrent opener winning.
+
+    Reading ``PRAGMA table_info`` and then altering is a check-then-write: two
+    processes upgrading one database both see the column missing, and the second
+    ``ALTER`` raises ``duplicate column name``. The column is there, which is all
+    the caller wanted. Every other failure propagates.
+
+    The arguments are identifiers from the calling module, never input.
+    """
+    try:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+    except sqlite3.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
+
+
 def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
     """Put *conn*'s database into WAL, tolerating a concurrent cold start.
 
@@ -153,7 +172,8 @@ def ensure_wal(conn: sqlite3.Connection, *, what: str = "database") -> None:
             # while another connection is mid journal-mode change, so it belongs
             # inside the retry too.
             row = conn.execute("PRAGMA journal_mode").fetchone()
-            if row is not None and str(row[0]).lower() == "wal":
+            # An in-memory database reports "memory" and can have no WAL.
+            if row is not None and str(row[0]).lower() in ("wal", "memory"):
                 return
             # ``PRAGMA journal_mode=WAL`` does NOT raise when it cannot switch.
             # It returns the journal mode that is still in effect, so the result

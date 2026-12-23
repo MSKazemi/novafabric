@@ -47,6 +47,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from novafabric._sqlite_util import add_column_if_missing
+
 if TYPE_CHECKING:
     # Annotation only. novafabric.server.auth imports PyJWT, which ships with the
     # `server` extra; verify_key imports it at call time, so listing and counting
@@ -130,7 +132,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(api_keys)")}
     for name, col_type in _SLICE2_COLUMNS.items():
         if name not in existing:
-            conn.execute(f"ALTER TABLE api_keys ADD COLUMN {name} {col_type}")
+            add_column_if_missing(conn, "api_keys", name, col_type)
     conn.commit()
 
 
