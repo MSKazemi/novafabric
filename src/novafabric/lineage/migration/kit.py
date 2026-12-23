@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING, Any
 
 import pyarrow.parquet as pq
 
+from novafabric.diff._shape import TooDeepError, TooManyValuesError, scan_json_line
+from novafabric.evidence.bundle_verify import open_member
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.migration.validate import validate_stores
 from novafabric.lineage.store import AbstractLineageStore
@@ -34,6 +36,13 @@ if TYPE_CHECKING:
     from novafabric.object_capsule_store.client import ObjectCapsuleStore
 
 log = logging.getLogger(__name__)
+
+#: Bounds on one capsule's ``lineage.jsonl``, which a small archive can inflate without
+#: limit. An edge is some 300 bytes and 30 values, so these are far above a real run.
+MAX_LINEAGE_BYTES = 64 * 1024 * 1024
+MAX_LINEAGE_EDGES = 250_000
+MAX_LINEAGE_LINE_VALUES = 100_000
+MAX_LINEAGE_LINE_DEPTH = 200
 
 
 class MigrationDivergenceError(Exception):
@@ -88,15 +97,19 @@ def _parse_lineage_jsonl(
     not an object, is skipped like a line that is not JSON. It used to raise
     ``AttributeError`` out of the loop and lose the capsule's other edges too.
     """
-    if isinstance(data, bytes):
-        data = data.decode("utf-8", errors="replace")
+    if isinstance(data, str):
+        data = data.encode("utf-8", errors="replace")
     edges: list[LineageEdge] = []
     skipped = 0
-    for lineno, line in enumerate(data.splitlines(), start=1):
-        line = line.strip()
+    # One line at a time: a list of every line costs more than the file.
+    for lineno, raw_line in enumerate(io.BytesIO(data), start=1):
+        line = raw_line.decode("utf-8", errors="replace").strip()
         if not line:
             continue
         try:
+            scan_json_line(
+                line.encode("utf-8"), MAX_LINEAGE_LINE_VALUES, MAX_LINEAGE_LINE_DEPTH
+            )
             record = json.loads(line)
             if not isinstance(record, dict):
                 raise TypeError(f"a JSON {type(record).__name__}, not an object")
@@ -114,7 +127,9 @@ def _parse_lineage_jsonl(
                 created_at=str(record.get("created_at", "")),
             )
             edges.append(edge)
-        except (ValueError, KeyError, TypeError, RecursionError) as exc:
+        except (
+            ValueError, KeyError, TypeError, RecursionError, TooManyValuesError, TooDeepError
+        ) as exc:
             skipped += 1
             log.warning(
                 "lineage.jsonl line %d in capsule %r skipped: %s",
@@ -158,7 +173,13 @@ def _read_capsule_lineage(
             if not matches:
                 return [], 0, True
             # Use the first match (there should only be one)
-            raw = zf.read(matches[0])
+            # A sized read of a stored or deflated member stops there.
+            with open_member(zf, matches[0]) as member:
+                raw = member.read(MAX_LINEAGE_BYTES + 1)
+        if len(raw) > MAX_LINEAGE_BYTES:
+            raise ValueError(f"lineage.jsonl is larger than {MAX_LINEAGE_BYTES} bytes")
+        if raw.count(b"\n") > MAX_LINEAGE_EDGES:
+            raise ValueError(f"lineage.jsonl holds more than {MAX_LINEAGE_EDGES} lines")
     except zipfile.BadZipFile:
         log.warning(
             "Capsule %r is not a valid ZIP archive — skipping lineage extraction",

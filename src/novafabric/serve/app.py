@@ -3743,6 +3743,7 @@ def create_app(
             MEMBER_READ_ERRORS,
             BundleArchiveError,
             BundleTooLargeError,
+            check_json_size,
             read_bundle_manifest,
         )
 
@@ -3788,6 +3789,7 @@ def create_app(
                 if dsse_path in names:
                     raw = _bounded_member(zf, dsse_path, _EVIDENCE_MEMBER_MAX_BYTES)
                     try:
+                        check_json_size(raw)
                         envelope_raw = _json.loads(raw)
                     except (ValueError, RecursionError):
                         envelope_raw = None  # the verdict already says unverified
@@ -3797,7 +3799,9 @@ def create_app(
                     payload_b64 = dsse_envelope.get("payload", "")
                     if payload_b64:
                         try:
-                            decoded = _json.loads(base64.b64decode(payload_b64 + "=="))
+                            payload = base64.b64decode(payload_b64 + "==")
+                            check_json_size(payload)
+                            decoded = _json.loads(payload)
                         except Exception:  # noqa: BLE001
                             decoded = None
                         dsse_statement = decoded if isinstance(decoded, dict) else {}

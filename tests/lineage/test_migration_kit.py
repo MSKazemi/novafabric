@@ -13,6 +13,7 @@ import pytest
 
 from novafabric.lineage._types import LineageEdge
 from novafabric.lineage.backends.sqlite import SqliteLineageStore
+from novafabric.lineage.migration import kit
 from novafabric.lineage.migration.kit import (
     MigrationDivergenceError,
     _edges_from_capsule_bytes,
@@ -434,3 +435,22 @@ class TestMigrateFromOcs:
         )
         assert result["diverged"] == 0
         assert result["committed"] is True
+
+
+@pytest.mark.parametrize(("limit", "value"), [("MAX_LINEAGE_BYTES", 10), ("MAX_LINEAGE_EDGES", 1)])
+def test_lineage_over_a_limit_is_unreadable_not_loaded(
+    monkeypatch: pytest.MonkeyPatch, limit: str, value: int
+) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("lineage.jsonl", "{}\n{}\n")
+    assert kit._read_capsule_lineage(buf.getvalue(), "r")[2] is True
+    monkeypatch.setattr(kit, limit, value)
+    assert kit._read_capsule_lineage(buf.getvalue(), "r") == ([], 0, False)
+
+
+def test_a_lineage_line_with_too_many_values_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(kit, "MAX_LINEAGE_LINE_VALUES", 5)
+    line = '{"source": {"a": [1, 2, 3, 4, 5]}}\n{}\n'
+    edges, skipped = kit._parse_lineage_jsonl(line, "r")
+    assert (len(edges), skipped) == (1, 1)

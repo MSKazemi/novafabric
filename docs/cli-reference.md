@@ -4795,6 +4795,14 @@ one or more Ed25519 `PUBLIC KEY` PEM blocks; a file that holds none, or a block 
 key, exits 1 with `cannot use --public-key`. `POST /api/evidence/{bundle_id}/verify` in `nova serve` runs
 this same verifier, with the operator's trust list in place of `--public-key`.
 
+**Parse limits (works today).** JSON is measured before it is parsed, because a small archive can
+inflate into far more memory than its size. One attestation envelope or statement, redaction proof or
+signed manifest of a capsule copy may hold 64 MiB and 2,000,000 values (a list or object counts two, a
+comma or colon one); a bundle's envelopes together 256 MiB and 4,000,000; `manifest.json` 4,000,000.
+Over a limit the bundle fails. The largest document NovaFabric writes, the statement listing every
+member, is about 30 MB and 200,000 values for 100,000 members, and the totals leave room for some
+5,000 runs.
+
 **Every member is signed (works today; review r8).** A bundle carries a members statement,
 `attestations/bundle.intoto.json`, signed by the same key: the SHA-256 of every member except
 `manifest.json` and the statement's own three files, and the hash of the manifest's fields.
