@@ -64,6 +64,7 @@ from novafabric._dsn import libpq_args
 from novafabric._safe_path import fsync_dir
 from novafabric._sqlite_util import read_database, refuse_database_in_sealed_capsule
 from novafabric.backup.coverage import (
+    AUDIT_ARC,
     CAPSULE_DIR_ARC,
     CAPSULE_DIR_ORIGIN,
     ERASURE_QUEUE_DB,
@@ -542,6 +543,10 @@ def _dest_for(
     member: BackupMember, home: Path, roots: dict[str, Optional[Path]]
 ) -> Path:
     """Destination path for a member, honoring its origin (ADR-0216 D1)."""
+    if member.origin == "audit" and member.path == AUDIT_ARC:
+        # The configured log file itself, not the archive's name in its directory:
+        # NOVAFABRIC_AUDIT_LOG_PATH may name any file, and the shred replay reads it.
+        return roots.get("audit_log_path") or default_audit_log_path()
     root = resolve_origin_root(
         member.origin,
         home,
