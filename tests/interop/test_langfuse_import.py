@@ -18,8 +18,8 @@ from typing import Any
 
 import httpx
 import pytest
-import yaml
 
+from novafabric._capsule_manifest import read_capsule_manifest
 from novafabric.interop import langfuse_import as lf
 from novafabric.interop.langfuse_import import (
     LangfuseImportError,
@@ -609,7 +609,9 @@ def test_the_capsule_of_an_incomplete_read_is_partial_and_holds_no_content(
     )
 
     assert finalized.unsealed_reason is None
-    manifest = yaml.safe_load((capsule / "manifest.yaml").read_text(encoding="utf-8"))
+    read_back = read_capsule_manifest(capsule)
+    assert read_back is not None
+    manifest = read_back.data
     assert "finalization_error" not in manifest["metadata"]
     assert manifest["status"] == "partial"
     assert manifest["capture_mode"] == "otel-import"
