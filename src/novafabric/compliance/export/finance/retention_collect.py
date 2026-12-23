@@ -311,16 +311,20 @@ def _read_member(zf: zipfile.ZipFile, name: str, limit: int) -> bytes:
     """Read ``name`` from ``zf``, refusing members larger than ``limit`` bytes.
 
     Checks the declared size first, then reads at most ``limit + 1`` bytes so a member whose
-    header understates its size still cannot exhaust memory.
+    header understates its size still cannot exhaust memory. Only stored and deflated
+    members are opened: other methods are not inflated in bounded steps.
 
     Raises:
         KeyError: ``name`` is not in the archive.
         CorruptEvidenceError: the member exceeds ``limit``.
+        NotImplementedError: another compression method.
     """
+    from novafabric.evidence.bundle_verify import open_member  # noqa: PLC0415
+
     info = zf.getinfo(name)
     if info.file_size > limit:
         raise CorruptEvidenceError(f"{name} is {info.file_size} bytes, over the {limit}-byte limit")
-    with zf.open(info) as fh:
+    with open_member(zf, info) as fh:
         data = fh.read(limit + 1)
     if len(data) > limit:
         raise CorruptEvidenceError(f"{name} exceeds the {limit}-byte limit")
@@ -361,6 +365,11 @@ def read_bundle(path: Path) -> tuple[str | None, str, TimestampFacts]:
         CorruptEvidenceError: not a ZIP, no/invalid/oversized ``manifest.json``, an oversized
             ``manifest.dsse.tsr``, or no ``subject.run_id``.
     """
+    from novafabric.evidence.bundle_verify import MEMBER_READ_ERRORS  # noqa: PLC0415
+
+    unreadable: tuple[type[BaseException], ...] = (
+        CorruptEvidenceError, KeyError, ValueError, AttributeError, *MEMBER_READ_ERRORS,
+    )  # fmt: skip
     try:
         with zipfile.ZipFile(path) as zf:
             manifest = json.loads(_read_member(zf, _MANIFEST, _MANIFEST_MAX_BYTES))
@@ -370,14 +379,7 @@ def read_bundle(path: Path) -> tuple[str | None, str, TimestampFacts]:
             if not run_id:
                 raise ValueError("manifest.json carries no subject.run_id")
             ts = _tsr_facts(zf, manifest)
-    except (
-        CorruptEvidenceError,
-        OSError,
-        KeyError,
-        ValueError,
-        AttributeError,
-        zipfile.BadZipFile,
-    ) as exc:
+    except unreadable as exc:
         raise CorruptEvidenceError(f"unreadable evidence bundle {path}: {exc}") from exc
     bundle_id = manifest.get("bundle_id")
     return (str(bundle_id) if bundle_id else None), str(run_id), ts
