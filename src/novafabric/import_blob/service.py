@@ -56,6 +56,7 @@ from novafabric.export_blob.digest import compute_batch_digest
 from novafabric.export_blob.models import MANIFEST_FILENAME, ExportManifest
 from novafabric.export_blob.packing import CapsulePackError, pack_capsule
 from novafabric.export_blob.service import VerifyStatus, verify_export_manifest
+from novafabric.import_blob import staging
 from novafabric.import_blob.models import (
     CollisionDetail,
     ImportCounts,
@@ -67,6 +68,7 @@ from novafabric.import_blob.models import (
 )
 from novafabric.import_blob.unpack import UnpackError, safe_extract_tar
 from novafabric.object_capsule_store.cas import compute_sha256
+from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict
 
 log = logging.getLogger(__name__)
 
@@ -465,6 +467,8 @@ def import_batch(
         if src_dir is None:
             return _refuse("INVALID", [layout_problem or "unreadable source"], EXIT_INVALID)
         _guard_source_not_in_store(src_dir, resolved_root)
+        if not dry_run:
+            staging.sweep(resolved_root)
 
         # Step 1 — source layout: manifest present and parses.
         manifest_path = src_dir / MANIFEST_FILENAME
@@ -560,10 +564,16 @@ def import_batch(
         member_by_id = {m.capsule_id: m for m in manifest.members}
         imported_dirs: list[Path] = []
 
-        # Step 7 — hardened staged unpack, atomic move (wet runs only, D3).
-        if not dry_run and to_import:
+        # Step 7 — hardened staged unpack and member checks, then atomic move (D3).
+        # A dry run unpacks and checks the same way, outside the store, and moves nothing.
+        if to_import:
             source_dest = LocalDirDestination(src_dir)
-            staging_root = resolved_root / ".import-staging" / import_id
+            scratch = tempfile.TemporaryDirectory(prefix="nova-import-dry-") if dry_run else None
+            lock: int | None = None
+            if scratch is None:
+                staging_root, lock = staging.claim(resolved_root, import_id)
+            else:
+                staging_root = Path(scratch.name)
             try:
                 staged: list[str] = []
                 parent_of: dict[str, str | None] = {}
@@ -596,6 +606,16 @@ def import_batch(
                         record.detail = "not a Run Capsule: no capsule.yaml"
                         shutil.rmtree(staged_dir, ignore_errors=True)
                         continue
+                    # Export hashes prove the bytes left the exporter unchanged, not
+                    # that they are the bytes that were sealed. Unsealed is allowed.
+                    seal = capsule_seal_verdict(staged_dir)
+                    if seal.coverage == "invalid":
+                        record.action = "failed"
+                        record.detail = f"broken seal: {seal.reason}" + (
+                            f" ({seal.detail})" if seal.detail else ""
+                        )
+                        shutil.rmtree(staged_dir, ignore_errors=True)
+                        continue
                     try:
                         parent_of[capsule_id] = _staged_parent_run_id(staged_dir)
                     except _bounded_yaml.YamlLimitError as exc:
@@ -603,7 +623,10 @@ def import_batch(
                         # the receipt says that readers will refuse it.
                         parent_of[capsule_id] = None
                         record.detail = f"capsule.yaml: {exc}"
-                    staged.append(capsule_id)
+                    if dry_run:
+                        shutil.rmtree(staged_dir, ignore_errors=True)  # bound scratch use
+                    else:
+                        staged.append(capsule_id)
 
                 # Atomic renames, parents before children (spec §Edge cases).
                 for capsule_id in _parents_first(staged, parent_of):
@@ -631,10 +654,10 @@ def import_batch(
                             f"orphan parent_run_id: {parent} (in neither the batch nor the store)"
                         )
             finally:
-                shutil.rmtree(staging_root, ignore_errors=True)
-                staging_parent = resolved_root / ".import-staging"
-                if staging_parent.is_dir() and not any(staging_parent.iterdir()):
-                    staging_parent.rmdir()
+                if scratch is None:
+                    staging.discard(resolved_root, import_id, lock)
+                else:
+                    scratch.cleanup()
 
         # Step 8 — reindex what is persistent (D6); the in-memory query index
         # self-scans and is intentionally untouched.
