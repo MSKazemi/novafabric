@@ -16,7 +16,7 @@ import functools
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._entry_points import set_method, wrap_entry_points
+from novafabric.adapters._entry_points import bind_to, set_method, wrap_entry_points
 
 #: Set while a captured call runs, so a call it makes records into its capsule.
 _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -93,10 +93,13 @@ def _patch(crew: Any, run_name: str, data_dir: Path | None) -> None:
     if not callable(original_copy):
         return
 
-    @functools.wraps(original_copy)
-    def copy(*args: Any, **kwargs: Any) -> Any:
-        clone = original_copy(*args, **kwargs)
-        _patch(clone, run_name, data_dir)
-        return clone
+    def make(original: Any) -> Any:
+        @functools.wraps(original)
+        def copy(*args: Any, **kwargs: Any) -> Any:
+            clone = original(*args, **kwargs)
+            _patch(clone, run_name, data_dir)
+            return clone
 
-    set_method(crew, "copy", copy)
+        return copy
+
+    set_method(crew, "copy", bind_to(crew, original_copy, make))

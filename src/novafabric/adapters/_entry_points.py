@@ -25,6 +25,7 @@ import functools
 import inspect
 from collections.abc import Callable, Iterable
 from pathlib import Path
+from types import MethodType
 from typing import Any
 
 from novafabric.adapters._capsule import begin_capture, leave
@@ -40,6 +41,35 @@ def set_method(target: Any, name: str, fn: Callable[..., Any]) -> None:
         setattr(target, name, fn)
     except (AttributeError, TypeError, ValueError):  # pydantic: no such field
         object.__setattr__(target, name, fn)
+
+
+def bind_to(
+    target: Any, original: Callable[..., Any], make: Callable[[Any], Any]
+) -> Callable[..., Any]:
+    """``make(original)``, still a method of *target* when *original* was one.
+
+    A plain closure stored on the instance is copied by reference: ``copy.deepcopy`` of a
+    wrapped object (a DSPy optimizer copies the program) would then run the object it was
+    copied *from*. A bound method is re-bound to the copy, which stays captured.
+    """
+    if not (inspect.ismethod(original) and original.__self__ is target):
+        wrapper: Callable[..., Any] = make(original)
+        return wrapper
+    func: Callable[..., Any] = original.__func__
+
+    if inspect.iscoroutinefunction(original):
+
+        @functools.wraps(func)
+        async def async_method(self: Any, *args: Any, **kwargs: Any) -> Any:
+            return await make(MethodType(func, self))(*args, **kwargs)
+
+        return MethodType(async_method, target)
+
+    @functools.wraps(func)
+    def method(self: Any, *args: Any, **kwargs: Any) -> Any:
+        return make(MethodType(func, self))(*args, **kwargs)
+
+    return MethodType(method, target)
 
 
 def wrap_entry_points(
@@ -62,11 +92,16 @@ def wrap_entry_points(
         original = getattr(target, name, None)
         if not callable(original):
             continue
-        set_method(
-            target,
-            name,
-            _wrapper(original, name, framework, run_name, data_dir, in_flight, bypass),
+        make = functools.partial(
+            _wrapper,
+            entry_point=name,
+            framework=framework,
+            run_name=run_name,
+            data_dir=data_dir,
+            in_flight=in_flight,
+            bypass=bypass,
         )
+        set_method(target, name, bind_to(target, original, make))
         wrapped.append(name)
     return wrapped
 

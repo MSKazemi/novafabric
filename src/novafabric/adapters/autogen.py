@@ -18,7 +18,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-from novafabric.adapters._entry_points import set_method, wrap_entry_points
+from novafabric.adapters._entry_points import bind_to, set_method, wrap_entry_points
 
 #: Set while a captured call runs, so a call it makes records into its capsule.
 _in_flight: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -97,13 +97,16 @@ def _patch_executor_factory(agent: Any, run_name: str, data_dir: Path | None) ->
     if not callable(original):
         return
 
-    @contextlib.contextmanager
-    def factory(*args: Any, **kwargs: Any) -> Iterator[Any]:
-        with original(*args, **kwargs) as executor:
-            # The executor is cached on the agent: wrap it once, not per run.
-            if not getattr(executor, "__dict__", {}).get(_WRAPPED):
-                _patch_chat(executor, run_name, data_dir)
-                object.__setattr__(executor, _WRAPPED, True)
-            yield executor
+    def make(create: Any) -> Any:
+        @contextlib.contextmanager
+        def factory(*args: Any, **kwargs: Any) -> Iterator[Any]:
+            with create(*args, **kwargs) as executor:
+                # The executor is cached on the agent: wrap it once, not per run.
+                if not getattr(executor, "__dict__", {}).get(_WRAPPED):
+                    _patch_chat(executor, run_name, data_dir)
+                    object.__setattr__(executor, _WRAPPED, True)
+                yield executor
 
-    set_method(agent, "_create_or_get_executor", functools.wraps(original)(factory))
+        return functools.wraps(create)(factory)
+
+    set_method(agent, "_create_or_get_executor", bind_to(agent, original, make))
