@@ -61,6 +61,7 @@ from novafabric._capsule_fs import (
     read_capsule_text_or_none,
     read_required_capsule_text,
 )
+from novafabric._lines import split_lines
 from novafabric._safe_path import is_safe_path_segment
 from novafabric._sqlite_util import read_database
 from novafabric._time_bounds import lower_bound, upper_bound
@@ -4058,13 +4059,14 @@ def create_app(
         # time_travel may not be implemented on all backends; catch AttributeError.
         # The SQLite backend supports a limited temporal query: returns edges whose
         # created_at <= `at`.  Pass `at` as the `asof` argument.
+        stored = store.resolve_ref(ref)
         try:
             limit = 5000
-            rows = store.time_travel(ref, asof=at, depth=depth, limit=limit + 1)
+            rows = store.time_travel(stored, asof=at, depth=depth, limit=limit + 1)
             ancestors = rows[:limit]
             # Cut by the edge limit, or else by the depth limit.
             truncated = len(rows) > limit or len(
-                store.time_travel(ref, asof=at, depth=depth + 1, limit=limit + 1)
+                store.time_travel(stored, asof=at, depth=depth + 1, limit=limit + 1)
             ) > len(rows)
         except AttributeError:
             ancestors = None  # backend doesn't support it
@@ -4078,6 +4080,8 @@ def create_app(
             "at": at,
             "depth": depth,
             "supported": ancestors is not None,
+            # An empty list means "no edges yet" only when the graph knows the ref.
+            "known": bool(ancestors) or store.has_node(stored),
             "ancestors": ancestors or [],
             "truncated": truncated,
         }
@@ -13481,7 +13485,7 @@ def _file_response(filepath: str, handle: BinaryIO, cap: int) -> dict[str, Any]:
     head = head[:cap]
     if filepath.endswith(".jsonl"):
         text = head.decode("utf-8", errors="replace")
-        raw_lines = text.splitlines()
+        raw_lines = split_lines(text)
         if truncated and raw_lines and not text.endswith("\n"):
             raw_lines = raw_lines[:-1]  # a cut-off last line is dropped, never half-parsed
         lines: list[Any] = []

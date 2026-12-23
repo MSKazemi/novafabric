@@ -32,6 +32,7 @@ from rich.console import Console
 from rich.tree import Tree
 
 from novafabric._capsule_fs import read_capsule_member_or_none, read_required_capsule_member
+from novafabric._lines import split_lines
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.cli._markup import safe
 from novafabric.cli._markup import safe as escape
@@ -383,7 +384,7 @@ def lineage_cmd(
             capsule_text = (
                 read_capsule_member_or_none(lineage_path, operation="nova capsule") or ""
             )
-            for line in capsule_text.splitlines():
+            for line in split_lines(capsule_text):
                 line = line.strip()
                 if not line:
                     continue

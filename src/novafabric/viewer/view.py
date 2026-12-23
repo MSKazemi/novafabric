@@ -27,6 +27,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_text
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.eval.score_store import broken_seal_message, score_store, stored_score_keys
 from novafabric.eval.scores import SCORES_FILENAME
@@ -94,7 +95,7 @@ def _read_jsonl(capsule_dir: Path, filename: str) -> list[dict[str, Any]]:
         return []
     records: list[dict[str, Any]] = []
     path = capsule_dir / filename
-    for line_no, raw in enumerate(text.splitlines(), start=1):
+    for line_no, raw in enumerate(split_lines(text), start=1):
         line = raw.strip()
         if not line:
             continue

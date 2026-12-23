@@ -53,6 +53,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._lines import split_lines
 from novafabric.capture.log_level import InvalidLogLevelError, to_otel_severity
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.otel.content_bridge import bridge_messages
@@ -105,7 +106,7 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     if text is None:
         return []
     out: list[dict[str, Any]] = []
-    for line in text.splitlines():
+    for line in split_lines(text):
         line = line.strip()
         if not line:
             continue

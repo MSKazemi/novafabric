@@ -33,6 +33,7 @@ from novafabric._capsule_fs import (
     read_required_capsule_member,
 )
 from novafabric._capsule_incomplete import incomplete_capsule_kind
+from novafabric._lines import split_lines
 from novafabric.capture.streams import CAPSULE_STREAMS
 from novafabric.compliance.capture_coverage import TOOL_PERMISSION_EVENTS_FILE
 from novafabric.evidence.intoto import (
@@ -149,12 +150,12 @@ _MANIFEST_COUNTS = {
 
 
 def _count_lines(capsule_text: str) -> int:
-    return sum(1 for line in capsule_text.splitlines() if line.strip())
+    return sum(1 for line in split_lines(capsule_text) if line.strip())
 
 
 def _probe_timestamps(capsule_text: str) -> list[str]:
     stamps: list[str] = []
-    lines = capsule_text.splitlines()
+    lines = split_lines(capsule_text)
     for line in lines:
         line = line.strip()
         if not line:
@@ -273,7 +274,7 @@ def compute_completeness(capsule_dir: Path, run_id: str) -> CompletenessAssertio
 def _count_records(capsule_text: str) -> tuple[int, int]:
     """``(readable, unreadable)`` non-blank lines of a JSON Lines stream."""
     readable = unreadable = 0
-    for line in capsule_text.splitlines():
+    for line in split_lines(capsule_text):
         if not line.strip():
             continue
         try:

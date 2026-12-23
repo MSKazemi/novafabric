@@ -66,6 +66,7 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     replace_capsule_file,
 )
+from novafabric._lines import split_lines
 from novafabric.capture import secrets as _secrets
 from novafabric.capture.file_effects import FILE_EFFECTS_REF
 from novafabric.compliance.pii.detector import PIIDetector, PIISpan, RegexDetector
@@ -454,7 +455,7 @@ class SubjectEnvelopeStage:
         raw = data.decode("utf-8")
         out: list[str] = []
         changed_any = False
-        for lineno, line in enumerate(raw.splitlines(keepends=True), start=1):
+        for lineno, line in enumerate(split_lines(raw, keepends=True), start=1):
             stripped = line.strip()
             if not stripped:
                 out.append(line)
@@ -498,7 +499,7 @@ class SubjectEnvelopeStage:
         text, encoding = decoded
         out: list[str] = []
         changed = False
-        for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
+        for lineno, line in enumerate(split_lines(text, keepends=True), start=1):
             body = line.rstrip("\r\n")
             new = self._protect(body, f"{filename}#L{lineno}", run_id, errors,
                                 mask_only=mask_only)

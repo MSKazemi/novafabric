@@ -54,6 +54,7 @@ from novafabric._capsule_fs import (
     CapsuleRequiredFileError,
     read_required_capsule_member,
 )
+from novafabric._lines import split_lines
 from novafabric._paths import promote_signers_path
 from novafabric.eval.annotation_queue import (
     AnnotationError,
@@ -402,7 +403,7 @@ def _capsule_facts(capsule_dir: Path) -> tuple[str, list[str], list[str]]:
         capsule_dir / "tool-calls.jsonl", operation="annotations"
     )
     if capsule_text is not None:
-        for line in capsule_text.splitlines():
+        for line in split_lines(capsule_text):
             line = line.strip()
             if not line:
                 continue

@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._lines import split_lines
 from novafabric.compliance.export._seal_guard import sealed_export
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 
@@ -152,7 +153,7 @@ class SystemCardGenerator:
         ) or ""
         models: list[str] = []
         providers: list[str] = []
-        for line in text.splitlines():
+        for line in split_lines(text):
             if not line.strip():
                 continue
             try:
@@ -202,4 +203,4 @@ class SystemCardGenerator:
         capsule_text = read_required_capsule_member(
             capsule_dir / "lineage.jsonl", operation="compliance export"
         ) or ""
-        return sum(1 for line in capsule_text.splitlines() if line.strip())
+        return sum(1 for line in split_lines(capsule_text) if line.strip())

@@ -8,6 +8,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import read_required_capsule_member, replace_capsule_file
+from novafabric._lines import split_lines
 from novafabric.lineage._facets import attach_column_facets, facets_from_tool_calls
 from novafabric.lineage._types import (
     LineageEdge,
@@ -68,7 +69,7 @@ def _source_records(text: str, name: str, run_id: str) -> list[dict[str, Any]]:
     """The JSON objects of *text*, warning once with the count of lines that are not."""
     records: list[dict[str, Any]] = []
     unusable = 0
-    for line in text.splitlines():
+    for line in split_lines(text):
         if not line.strip():
             continue
         record = _json_object(line)

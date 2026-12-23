@@ -15,6 +15,7 @@ from typing import Any
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import iter_capsule_dirs, read_capsule_text_or_none
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import read_logical_model_calls
 
 _SEMVER_RE = re.compile(
@@ -40,7 +41,7 @@ def _refuse_damaged_model_calls(capsule_dir: Path) -> None:
     read as "nothing to register".
     """
     text = _read_stream(capsule_dir, "model-calls.jsonl")
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(split_lines(text), 1):
         if line.strip() and not isinstance(json.loads(line), dict):
             raise ValueError(f"model-calls.jsonl line {number} is not a JSON object")
 
@@ -178,7 +179,7 @@ class SuggestionEngine:
             return []
 
         info: dict[str, dict[str, Any]] = {}
-        for line in _read_stream(capsule_dir, "tool-calls.jsonl").splitlines():
+        for line in split_lines(_read_stream(capsule_dir, "tool-calls.jsonl")):
             if not line.strip():
                 continue
             try:
@@ -281,7 +282,7 @@ class SuggestionEngine:
         if not path.exists():
             return []
         names: set[str] = set()
-        for line in _read_stream(capsule_dir, "tool-calls.jsonl").splitlines():
+        for line in split_lines(_read_stream(capsule_dir, "tool-calls.jsonl")):
             if not line.strip():
                 continue
             try:

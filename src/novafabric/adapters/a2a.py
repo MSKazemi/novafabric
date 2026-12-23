@@ -29,6 +29,7 @@ from typing import Any
 import yaml
 
 from novafabric._capsule_version import CAPSULE_SCHEMA_VERSION
+from novafabric._lines import split_lines
 from novafabric._paths import current_dir, recorded_working_directory
 from novafabric.capture import _tool_codec as codec
 from novafabric.capture._content_policy import allows_unkeyed_digests
@@ -185,7 +186,7 @@ class _Call:
 def _count_jsonl(path: Path) -> int:
     if not path.exists():
         return 0
-    return sum(1 for line in path.read_text().splitlines() if line.strip())
+    return sum(1 for line in split_lines(path.read_text()) if line.strip())
 
 
 class NovaA2AInterceptor:

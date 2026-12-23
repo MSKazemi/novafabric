@@ -45,6 +45,7 @@ from novafabric._capsule_fs import (
     read_capsule_file,
     read_capsule_text_or_none,
 )
+from novafabric._lines import split_lines
 from novafabric.capture._tool_codec import is_withheld_tool_record
 
 VALIDATOR_ID = "jsonschema/2020-12"
@@ -372,7 +373,7 @@ def _read_tool_calls_counted(capsule_dir: Path) -> tuple[list[dict[str, Any]], i
     )
     if text is None:
         return records, unparseable
-    for line in text.splitlines():
+    for line in split_lines(text):
         line = line.strip()
         if not line:
             continue
@@ -461,7 +462,7 @@ def write_back_verdicts(capsule_dir: Path) -> int:
         return 0
     annotated = 0
     lines: list[str] = []
-    for line in text.splitlines():
+    for line in split_lines(text):
         try:
             record = json.loads(line) if line.strip() else None
         except (json.JSONDecodeError, RecursionError):

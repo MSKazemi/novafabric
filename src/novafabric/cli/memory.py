@@ -12,6 +12,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric._lines import split_lines
 from novafabric.capture.events import MemoryOperationEvent
 from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
@@ -59,7 +60,7 @@ def _load_events(capsule: Path) -> list[MemoryOperationEvent]:
         return []
     events: list[MemoryOperationEvent] = []
     skipped = 0
-    for line in path.read_text().splitlines():
+    for line in split_lines(path.read_text()):
         line = line.strip()
         if not line:
             continue

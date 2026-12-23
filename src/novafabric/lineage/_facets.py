@@ -25,6 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator
 
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._lines import split_lines
 
 #: namespaced key inside ``LineageEdge.facets``
 COLUMN_FACET_KEY = "columns"
@@ -182,7 +183,7 @@ def facets_from_tool_calls(capsule_dir: Path) -> list[ColumnFacet]:
     facets: list[ColumnFacet] = []
     seen: set[tuple[str, str, tuple[str, ...]]] = set()
     try:
-        lines = (read_capsule_member_or_none(path, operation="lineage facets") or "").splitlines()
+        lines = split_lines(read_capsule_member_or_none(path, operation="lineage facets") or "")
     except OSError:
         return []
     for line in lines:

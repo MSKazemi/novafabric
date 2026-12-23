@@ -94,6 +94,7 @@ from novafabric._capsule_manifest import (
     read_capsule_manifest,
     signed_payload,
 )
+from novafabric._lines import split_lines
 from novafabric._safe_path import (
     PathEscapeError,
     UnsafePathSegmentError,
@@ -800,7 +801,7 @@ def _replay_records(directory: Path, name: str) -> list[dict[str, Any]]:
     """The records of one call stream. An unparseable line is passed over, as
     ``nova replay`` does; a line that is JSON but no object is unusable."""
     records: list[dict[str, Any]] = []
-    for line in (_replay_file(directory, name) or "").splitlines():
+    for line in split_lines(_replay_file(directory, name) or ""):
         if not line.strip():
             continue
         try:

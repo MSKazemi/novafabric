@@ -36,6 +36,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import open_capsule_file, read_capsule_text, replace_capsule_file
+from novafabric._lines import split_lines
 from novafabric.capture import secrets as _secrets
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.file_effects import FILE_EFFECTS_REF
@@ -259,7 +260,7 @@ class MaskingPipeline:
         out_lines: list[str] = []
         changed_any = False
         byte_pos = 0
-        for lineno, line in enumerate(raw.splitlines(keepends=True), start=1):
+        for lineno, line in enumerate(split_lines(raw, keepends=True), start=1):
             line_start = byte_pos
             byte_pos += len(line.encode("utf-8"))
             stripped = line.strip()
@@ -357,7 +358,7 @@ class MaskingPipeline:
         out: list[str] = []
         changed = False
         byte_pos = 0
-        for lineno, line in enumerate(data.decode("utf-8").splitlines(keepends=True), start=1):
+        for lineno, line in enumerate(split_lines(data.decode("utf-8"), keepends=True), start=1):
             line_start = byte_pos
             byte_pos += len(line.encode("utf-8"))
             body = line.rstrip("\r\n")

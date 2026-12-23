@@ -59,6 +59,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from pydantic import BaseModel, ConfigDict, Field
 
+from novafabric._lines import split_lines
 from novafabric.pii.dek.store import DataSubjectDEK, DEKStore
 
 ENVELOPE_VERSION = 1
@@ -430,7 +431,7 @@ def read_capsule_file(
     mode = _walk_mode(rel)
     if mode == "jsonl":
         records: list[Any] = []
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        for lineno, line in enumerate(split_lines(path.read_text(encoding="utf-8")), start=1):
             if not line.strip():
                 continue
             try:
@@ -450,7 +451,7 @@ def read_capsule_file(
     decoded = decode_text(path.read_bytes())
     text = decoded[0] if decoded is not None else path.read_text(encoding="utf-8")
     out: list[str] = []
-    for lineno, line in enumerate(text.splitlines(keepends=True), start=1):
+    for lineno, line in enumerate(split_lines(text, keepends=True), start=1):
         body = line.rstrip("\r\n")
         out.append(
             render_value(body, keyring=keyring, run_id=run_id, field_path=f"{rel}#L{lineno}")

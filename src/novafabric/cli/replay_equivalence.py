@@ -32,6 +32,7 @@ import typer
 from rich.console import Console
 
 from novafabric._capsule_fs import read_required_capsule_member
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
@@ -223,7 +224,7 @@ def regime(
     capsule_text = (
         read_required_capsule_member(calls_file, operation="nova replay-equivalence") or ""
     )
-    for lineno, line in enumerate(capsule_text.splitlines(), start=1):
+    for lineno, line in enumerate(split_lines(capsule_text), start=1):
         if not line.strip():
             continue
         try:

@@ -22,6 +22,7 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_capsule_text_or_none,
 )
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import (
     as_counted,
     classify_model_calls,
@@ -143,7 +144,7 @@ class CapsuleEventConsumer:
             non_counting_model_call_ids(jsonl_path)
             if jsonl_path.name == "model-calls.jsonl" else set()
         )
-        for line in text.splitlines():
+        for line in split_lines(text):
             line = line.strip()
             if not line:
                 continue

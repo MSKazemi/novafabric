@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any
 
 from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._lines import split_lines
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.cost.pricing_catalog import usage_incomplete
 
@@ -82,7 +83,7 @@ def _read_jsonl(path: Path) -> tuple[list[dict[str, Any]], bool]:
         return [], True
     records: list[dict[str, Any]] = []
     complete = True
-    for line in text.splitlines():
+    for line in split_lines(text):
         stripped = line.strip()
         if not stripped:
             continue

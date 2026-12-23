@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from novafabric._lines import split_lines
 from novafabric.capture import _tool_codec
 from novafabric.capture._tool_codec import normalized_arg_hash as normalized_arg_hash
 from novafabric.capture.hooks._bedrock import (
@@ -1158,7 +1159,7 @@ def read_events(path: Path) -> list[dict[str, Any]]:
     except (CapsuleEntryError, OSError):  # a link stands where the log was
         raw = b""
         events.append(unreadable_log_entry())
-    for line in raw.decode("utf-8", errors="replace").splitlines():
+    for line in split_lines(raw.decode("utf-8", errors="replace")):
         if not line.strip():
             continue
         try:

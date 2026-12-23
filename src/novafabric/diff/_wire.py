@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from novafabric._lines import split_lines
 from novafabric.capture.hooks._sdk_streams import API_SURFACE_EXT
 from novafabric.capture.hooks._wire_body import (
     GENERIC_WIRE_SURFACE,
@@ -72,7 +73,7 @@ def _sse_events(text: str) -> list[Any] | None:
     recorded reply is a server's bytes, and one deep event must not crash ``nova diff``.
     """
     events: list[Any] = []
-    for line in text.splitlines():
+    for line in split_lines(text):
         if not line.startswith("data:"):
             continue
         payload = line[len("data:") :].strip()

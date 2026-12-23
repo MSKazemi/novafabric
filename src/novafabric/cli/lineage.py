@@ -130,19 +130,8 @@ def _get_store() -> LineageStore:
 
 
 def _resolve_ref(store: LineageStore, ref: str, kind: str | None) -> str:
-    """Return the stored ref for *ref*, mapping a bare ``name@version`` to ``local:``.
-
-    Asset nodes are keyed ``<registry>:<name>@<version>``; a bare ``my-agent@v1.0``
-    (the form every asset command takes) resolves to the local registry when that
-    node exists. Anything else is returned unchanged.
-    """
-    if store.has_node(ref, kind):
-        return ref
-    if _is_bare_asset_ref(ref) and kind in (None, "asset"):
-        candidate = node_ref_for_asset("local", ref)
-        if store.has_node(candidate, kind):
-            return candidate
-    return ref
+    """The stored ref for *ref* (see :meth:`LineageStore.resolve_ref`)."""
+    return store.resolve_ref(ref, kind)
 
 
 def _is_bare_asset_ref(ref: str) -> bool:

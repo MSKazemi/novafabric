@@ -33,6 +33,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
+from novafabric._lines import split_lines
 from novafabric.capture._jsonable import to_jsonable
 from novafabric.capture._tool_codec import echo_digest, redact_for_digest
 from novafabric.capture.hooks._ollama import OLLAMA_GENERATE_SURFACE
@@ -363,7 +364,7 @@ def rewritten_at_capture(record: Mapping[str, Any]) -> tuple[bool, bool]:
 def masked_sides(model_calls_text: str, proof: Mapping[str, Any]) -> dict[str, set[str]]:
     """``model_call_id`` -> the sides of its record a masker rewrote, from the
     findings and errors of ``redaction-proof.json``."""
-    lines = model_calls_text.splitlines()
+    lines = split_lines(model_calls_text)
     out: dict[str, set[str]] = {}
     for key in ("masker_findings", "masker_errors"):
         entries = proof.get(key)
