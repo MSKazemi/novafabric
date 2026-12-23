@@ -287,3 +287,24 @@ print(check_score_receipt(receipt, tracking_uri="http://127.0.0.1:5000").state)
   example, another installation's digest key). It never updates the receipt.
 - The receipt is unsigned and returned to you, not written anywhere. It does not show that the trace
   and the capsule describe the same execution.
+
+## Sending MLflow traces to NovaFabric
+
+**Status: experimental.** Not tested against a running MLflow. What follows comes from the
+MLflow 3.19.0 source and from tests on payloads written by hand to that mapping.
+
+`nova serve` accepts OTLP traces at `/api/otlp/v1/traces`, and imports only spans that carry
+`gen_ai.*` attributes. MLflow writes `mlflow.*` attributes unless you ask for the GenAI ones:
+
+| Variable | Value |
+|---|---|
+| `MLFLOW_ENABLE_OTEL_GENAI_SEMCONV` | `true` |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | the full URL of `/api/otlp/v1/traces` |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | `http/protobuf` (the server needs the `otlp` extra) |
+| `MLFLOW_TRACE_ENABLE_OTLP_DUAL_EXPORT` | `true` to keep the trace in MLflow as well |
+
+Without the first variable there is no `gen_ai.*` attribute, so no capsule is written and the
+response says `no OTel GenAI spans in payload`. NovaFabric does not turn `mlflow.*` attributes
+into model calls. With it, chain, retriever and untyped spans are counted as skipped: they
+carry an operation name but are neither a model call nor a tool call. A capsule imported this
+way is what MLflow reported, not a capture of the run.
