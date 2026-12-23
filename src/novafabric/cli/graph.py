@@ -23,6 +23,7 @@ from novafabric.agent_graph import (
     to_dot,
     to_mermaid,
 )
+from novafabric.cli._capsule_check import require_readable_capsule
 
 graph_app = typer.Typer(no_args_is_help=True)
 
@@ -81,6 +82,9 @@ def agent_cmd(
         )
     if digest and stats:
         _fail("--digest and --stats are mutually exclusive", code=2)
+
+    # The builder refuses a directory with nothing in it; a damaged manifest it reads past.
+    require_readable_capsule(capsule_dir, "nova graph agent", manifest_optional=True)
 
     try:
         graph = build_agent_graph(capsule_dir)

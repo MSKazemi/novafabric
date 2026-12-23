@@ -16,6 +16,7 @@ from rich.markup import escape
 from novafabric import _bounded_yaml
 from novafabric import _paths as _nf_paths
 from novafabric._safe_path import fsync_dir, fsync_file
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.evidence.bundle import (
@@ -730,6 +731,7 @@ def export_nis2_cmd(
         )
         raise typer.Exit(code=1) from exc
 
+    require_readable_capsule(capsule_dir, "nova export-nis2")
     exporter = NIS2Exporter(cap006_available=False)
     try:
         report = exporter.build_nis2_report(
@@ -805,6 +807,7 @@ def export_ropa_cmd(
     if controller_contact:
         cfg["controller_contact"] = controller_contact
 
+    require_readable_capsule(capsule_dir, "nova export-ropa")
     exporter = GDPRRoPAExporter(operator_config=cfg)
     try:
         entry = exporter.build_ropa_entry(capsule_dir)
@@ -866,6 +869,7 @@ def export_aibom_cmd(
     """
     from novafabric.compliance.export.aibom import AIBOMExporter
 
+    require_readable_capsule(capsule_dir, "nova export-aibom")
     out_path = output if output is not None else capsule_dir / "aibom.json"
     if output is None:  # a named --output is checked for every command
         refuse_default_in_sealed_capsule(capsule_dir, out_path.name)
@@ -1010,6 +1014,7 @@ def export_nist_rmf_cmd(
     """
     from novafabric.compliance.export.nist_rmf import NISTAIRMFReporter
 
+    require_readable_capsule(capsule_dir, "nova export-nist-rmf")
     reporter = NISTAIRMFReporter()
     try:
         report = reporter.build_report(capsule_dir)

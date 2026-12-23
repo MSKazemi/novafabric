@@ -10,6 +10,8 @@ from typing import Any, Optional
 
 import typer
 
+from novafabric.cli._capsule_check import require_readable_capsule
+
 app = typer.Typer(
     help="Report LLM cost attribution per run.",
     no_args_is_help=True,
@@ -214,6 +216,9 @@ def cost_estimate_cmd(
     if is_unfinished_capture(capsule_dir):
         typer.echo(f"Error: {unredacted_capsule_message('nova cost estimate')}", err=True)
         raise SystemExit(1)
+    require_readable_capsule(
+        capsule_dir, "nova cost estimate", records=("model-calls.jsonl",)
+    )
     if pricing_catalog is not None:
         try:
             load_catalog_file(pricing_catalog)

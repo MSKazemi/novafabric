@@ -321,6 +321,28 @@ your browser's find, or jump to
 
 ---
 
+### Empty or damaged capsules (works today)
+
+These commands write or print nothing and exit non-zero, with one `error:` line, when
+`capsule.yaml` cannot be read as a manifest (damaged or blank), or when the directory has no
+`capsule.yaml` and none of the records the command reads:
+
+| Command | Exit code | Read without a `capsule.yaml` |
+|---|---|---|
+| `export-rocrate`, `export-aibom`, `export-nis2`, `export-nist-rmf`, `export-ropa`, `aibom generate` | 1 | nothing |
+| `evidence completeness`, `evidence bind-custody` | 1 | nothing |
+| `lineage export-prov` | 1 | `lineage.jsonl` |
+| `graph agent` | 1 | the record streams |
+| `cost estimate` | 1 | `model-calls.jsonl` |
+| `memory lineage`, `memory trace` | 2 | `memory_operations.jsonl` |
+| `energy report`, `energy verify` | 2 | `energy-receipts.jsonl` |
+| `eval export-inspect` | 2 | `scores.jsonl` or an Inspect import record |
+| `media list` | 2 | nothing |
+
+`pii status` exits 1 on a damaged manifest only; with no `capsule.yaml` it reports that it found
+no manifest and exits 0. `evidence completeness --coverage` reports what is missing, so it still
+runs on a damaged capsule. A sealed capsule is judged by the seal check, not by this one.
+
 ## Setup (v0.38)
 
 ### nova init

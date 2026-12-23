@@ -49,6 +49,7 @@ def _rec(
 def capsule(tmp_path: Path) -> Path:
     d = tmp_path / "capsule"
     d.mkdir()
+    (d / "capsule.yaml").write_text("run_id: caps\n")
     return d
 
 

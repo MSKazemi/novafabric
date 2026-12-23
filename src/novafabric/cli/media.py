@@ -10,6 +10,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
@@ -51,6 +52,8 @@ def list_cmd(
             f"[red]✗[/red] not a capsule directory (no capsule.yaml): {safe(capsule_dir)}"
         )
         raise typer.Exit(code=2)
+
+    require_readable_capsule(capsule_dir, "nova media list", code=2)
 
     from novafabric.capture.media import iter_media_parts
 

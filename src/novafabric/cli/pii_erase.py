@@ -34,6 +34,7 @@ from rich.console import Console
 from rich.markup import escape
 
 from novafabric import _paths as _nf_paths
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli.pii_erasure_queue import app as erasure_queue_app
 from novafabric.pii.dek import (
     ErasureDeferredReceipt,
@@ -337,6 +338,11 @@ def status_cmd(
     except PIIStatusError as exc:
         console.print(f"[red]✗[/red] {exc}")
         raise typer.Exit(code=1) from exc
+
+    if report.capsule_dir:
+        require_readable_capsule(
+            Path(report.capsule_dir), "nova pii status", manifest_optional=True
+        )
 
     if json_output:
         sys.stdout.write(report.model_dump_json(indent=2) + "\n")
