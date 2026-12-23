@@ -46,7 +46,7 @@ from novafabric.retention.holds import (
     WORM_DB_FILENAME,
     RegistryStateUnreadableError,
     canonical_registry_file,
-    capsule_base_holds_root,
+    capsule_base_holds_roots,
     preferred_registry_file,
     retention_policy_paths,
     warn_legacy_registry_file,
@@ -141,7 +141,7 @@ def _resolve_registry_files(
 ) -> _RegistryFiles:
     from novafabric.retention.holds import InvalidRegistryNameError
 
-    extra = (capsule_base_holds_root(capsule_dir),)
+    extra = capsule_base_holds_roots(capsule_dir)
     try:
         policy = preferred_registry_file(registry, RETENTION_POLICY_FILENAME)
         policies = tuple(retention_policy_paths(registry, extra_roots=extra))
@@ -184,7 +184,7 @@ def _discover_worm_dbs(
     """
     if worm_db is not None:
         return (worm_db,), (worm_db,)
-    extra = (capsule_base_holds_root(capsule_dir),)
+    extra = capsule_base_holds_roots(capsule_dir)
     return tuple(worm_db_paths(registry, extra_roots=extra)), ()
 
 
@@ -240,12 +240,12 @@ def _read_active_hold_ids(registry: Optional[str], capsule_dir: Path) -> list[st
     from novafabric.retention.holds import (
         InvalidRegistryNameError,
         active_hold_ids,
-        capsule_base_holds_root,
+        capsule_base_holds_roots,
     )
 
     try:
         return active_hold_ids(
-            registry, extra_roots=(capsule_base_holds_root(capsule_dir),)
+            registry, extra_roots=capsule_base_holds_roots(capsule_dir)
         )
     except InvalidRegistryNameError as exc:
         console.print(f"[red]✗[/red] {exc}")
@@ -269,7 +269,7 @@ def _apply_time_hold_check(
     """
     from novafabric.retention.holds import active_hold_ids
 
-    extra = (capsule_base_holds_root(capsule_dir),)
+    extra = capsule_base_holds_roots(capsule_dir)
 
     def check(decision: PlannedDecision) -> Optional[str]:  # noqa: UP045
         scope = None if decision.action is RetentionAction.PURGE else registry
@@ -761,7 +761,7 @@ def apply_cmd(
             receipt_dir=_nova_home() / "evidence" / "erasure",
             retention_months=retention_months,
             hold_check=_apply_time_hold_check(registry, resolved_dir, worm_db),
-            hold_roots=(capsule_base_holds_root(resolved_dir),),
+            hold_roots=capsule_base_holds_roots(resolved_dir),
             pepper=_pii_pepper(),
             include_sealed=include_sealed,
         )

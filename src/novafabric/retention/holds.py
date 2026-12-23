@@ -130,10 +130,20 @@ def legacy_cli_holds_root() -> Path:
     return Path.cwd() / ".novafabric" / "registries"
 
 
-def capsule_base_holds_root(capsule_dir: Path) -> Path:
-    """Where ``POST /api/holds`` wrote before unification: ``<capsule_dir>/../registries``."""
-    # abspath first: ``Path(".").parent`` is ``.``, not the directory above the store.
-    return Path(os.path.abspath(capsule_dir)).parent / "registries"
+def capsule_base_holds_roots(capsule_dir: Path) -> tuple[Path, ...]:
+    """Where ``POST /api/holds`` wrote before unification: beside the capsule store.
+
+    A store can be spelled so that "beside" means different directories (``.``,
+    ``..`` after a link), and a protection missed lets a delete through, so
+    every reading is searched: as written, as text, and as the filesystem
+    resolves it.
+    """
+    stores = [capsule_dir, Path(os.path.abspath(capsule_dir))]
+    try:
+        stores.append(capsule_dir.resolve())
+    except (OSError, RuntimeError):  # a link loop: the two readings above remain
+        pass
+    return tuple(dict.fromkeys(store.parent / "registries" for store in stores))
 
 
 def hold_roots(extra_roots: Iterable[Path] = ()) -> list[Path]:

@@ -200,7 +200,7 @@ def erase_cmd(
         raise typer.Exit(code=1) from exc
 
     from novafabric.pii.erasure_queue import retention_months_from_env
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.retention.holds import capsule_base_holds_roots
 
     if retention_months is None:
         try:
@@ -215,7 +215,7 @@ def erase_cmd(
             subject_id=subject_id,
             capsule_ids=capsule_ids,
             retention_months=retention_months,
-            hold_roots=(capsule_base_holds_root(capsule_dir),),
+            hold_roots=capsule_base_holds_roots(capsule_dir),
         )
     except KeyError as exc:
         err_console.print(f"[red]✗[/red] {exc}")

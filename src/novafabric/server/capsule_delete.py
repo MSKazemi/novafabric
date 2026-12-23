@@ -254,9 +254,9 @@ def active_hold_ids(capsule_dir: Path) -> list[str]:
     ``__corrupt__:<registry>`` hold, so a damaged ledger refuses deletion.
     """
     from novafabric.retention.holds import active_hold_ids as _store_active_hold_ids
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.retention.holds import capsule_base_holds_roots
 
-    return _store_active_hold_ids(extra_roots=(capsule_base_holds_root(capsule_dir),))
+    return _store_active_hold_ids(extra_roots=capsule_base_holds_roots(capsule_dir))
 
 
 def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
@@ -271,7 +271,7 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
         DeleteBlockedError: ``worm_state_unavailable`` — a configured WORM database
             cannot be read, so unknown retention state never reads as "unlocked".
     """
-    from novafabric.retention.holds import capsule_base_holds_root
+    from novafabric.retention.holds import capsule_base_holds_roots
     from novafabric.retention.worm_state import (
         WormStateUnavailableError,
         read_worm_locks,
@@ -280,7 +280,7 @@ def worm_locked_until(capsule_dir: Path, run_id: str) -> datetime | None:
 
     try:
         locks = read_worm_locks(
-            worm_db_paths(None, extra_roots=(capsule_base_holds_root(capsule_dir),))
+            worm_db_paths(None, extra_roots=capsule_base_holds_roots(capsule_dir))
         )
     except WormStateUnavailableError as exc:
         raise DeleteBlockedError(
@@ -363,7 +363,7 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
         RETENTION_POLICY_FILENAME,
         UNRESOLVED_LINK_REASON,
         RegistryStateUnreadableError,
-        capsule_base_holds_root,
+        capsule_base_holds_roots,
         entry_present,
         hold_roots,
         link_does_not_resolve,
@@ -379,7 +379,7 @@ def registry_policies(capsule_dir: Path) -> list[tuple[Path, RetentionPolicy]]:
         )
 
     found: list[tuple[Path, RetentionPolicy]] = []
-    for root in hold_roots((capsule_base_holds_root(capsule_dir),)):
+    for root in hold_roots(capsule_base_holds_roots(capsule_dir)):
         # A location behind a link to unmounted storage is unreadable, not absent.
         broken = unresolved_link_on_path(root)
         if broken is not None:

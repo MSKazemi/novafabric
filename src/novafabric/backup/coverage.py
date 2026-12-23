@@ -29,7 +29,7 @@ from novafabric._sqlite_util import refuse_database_in_sealed_capsule
 from novafabric.audit import resolve_audit_log_path
 from novafabric.backup.models import BackupMember, CoverageEntry, MemberOrigin
 from novafabric.capsule._manifest_write import SealedCapsuleError
-from novafabric.retention.holds import capsule_base_holds_root, legacy_cli_holds_root
+from novafabric.retention.holds import capsule_base_holds_roots, legacy_cli_holds_root
 
 
 def default_audit_log_path() -> Path:
@@ -503,7 +503,7 @@ def _report_legacy_holds(home: Path) -> CollectedComponent:
         str(root)
         for root in (
             legacy_cli_holds_root(),
-            capsule_base_holds_root(capsule_dir_for_home(home)),
+            *capsule_base_holds_roots(capsule_dir_for_home(home)),
         )
         if root.is_dir() and root.resolve() != canonical
     ]

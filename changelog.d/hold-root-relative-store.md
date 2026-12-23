@@ -2,5 +2,6 @@
 section: Security
 ---
 
-- **Holds and WORM locks beside the capsule store are found when the store is given as `.`.**
-  Before, retention, erasure and delete did not see them from inside the store.
+- **Holds and WORM locks beside the capsule store are found however the store path is written.**
+  Before, retention, erasure and delete could miss them when the store was given as `.` or through a
+  link followed by `..`.

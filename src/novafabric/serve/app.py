@@ -8285,13 +8285,13 @@ def create_app(
                     reason=body.reason,
                     requested_by=actor_fp,
                 )
-            from novafabric.retention.holds import capsule_base_holds_root
+            from novafabric.retention.holds import capsule_base_holds_roots
 
             record = eq.execute_request(
                 queue,
                 record,
                 home=home,
-                hold_roots=(capsule_base_holds_root(capsule_dir),),
+                hold_roots=capsule_base_holds_roots(capsule_dir),
             )
         finally:
             queue.close()
@@ -11096,13 +11096,13 @@ def create_app(
             ) from exc
         try:
             from novafabric.pii.dek.store import ErasureHeldReceipt  # noqa: PLC0415
-            from novafabric.retention.holds import capsule_base_holds_root  # noqa: PLC0415
+            from novafabric.retention.holds import capsule_base_holds_roots  # noqa: PLC0415
 
             receipt = open_dek_store().erase_subject(
                 subject_id,
                 capsule_ids,
                 retention_months,
-                hold_roots=(capsule_base_holds_root(capsule_dir),),
+                hold_roots=capsule_base_holds_roots(capsule_dir),
             )
             # Every outcome is recorded, as `nova pii erase` does (review serve-04).
             # The DEK may already be gone, so a failed append is reported, not raised.
