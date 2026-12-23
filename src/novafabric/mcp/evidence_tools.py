@@ -75,7 +75,6 @@ from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
     CapsuleLinkError,
     is_capsule_regular_file,
-    iter_capsule_dirs,
     open_capsule_file,
     read_capsule_file,
 )
@@ -300,6 +299,7 @@ CAPSULE_UNREADABLE: Final[str] = "capsule_unreadable"
 BUNDLE_NOT_FOUND: Final[str] = "bundle_not_found"
 AMBIGUOUS_BUNDLE: Final[str] = "ambiguous_bundle"
 BUNDLE_UNREADABLE: Final[str] = "bundle_unreadable"
+SCOPE_UNREADABLE: Final[str] = "scope_unreadable"
 
 #: Every ``EvidenceToolError.code`` (the server adds ``response_too_large`` and
 #: ``internal_error``).
@@ -312,6 +312,7 @@ ERROR_CODES: Final[tuple[str, ...]] = (
     BUNDLE_NOT_FOUND,
     AMBIGUOUS_BUNDLE,
     BUNDLE_UNREADABLE,
+    SCOPE_UNREADABLE,
 )
 
 _OPERATION: Final[str] = "the MCP evidence server"
@@ -955,6 +956,40 @@ def _replay_modes(directory: Path, seal_invalid: bool) -> dict[str, Any]:
     return modes
 
 
+def _scope_directories(root: Path, index: int) -> list[Path]:
+    """The real directories directly under scope *root*, sorted.
+
+    Raises ``scope_unreadable`` when the scope cannot be listed or its entries
+    cannot be examined: an empty answer would read as "no capsules".
+    """
+    found: list[Path] = []
+    try:
+        for entry in sorted(root.iterdir()):
+            try:
+                mode = entry.lstat().st_mode
+            except FileNotFoundError:
+                continue  # removed since it was listed
+            if stat.S_ISDIR(mode):
+                found.append(entry)
+    except OSError as exc:  # the type only: the text holds the host path
+        raise EvidenceToolError(
+            SCOPE_UNREADABLE, f"scope {index} cannot be read ({type(exc).__name__})"
+        ) from None
+    return found
+
+
+def _marker_unreadable(directory: Path) -> bool:
+    """True when a capsule marker cannot be examined, so "not a capsule" is unknown."""
+    for marker in CAPSULE_MARKERS:
+        try:
+            (directory / marker).lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def _int_arg(name: str, value: object, *, default: int, low: int, high: int) -> int:
     if value is None:
         return default
@@ -1094,6 +1129,9 @@ class EvidenceScope:
         not be named either, and a cursor built from the masked text would
         resume the next page at the wrong place, skipping or repeating
         capsules.
+
+        A directory whose markers cannot be examined is counted in
+        ``skipped_unreadable``; a scope that cannot be read is an error.
         """
         from novafabric.capture.secrets import redact_secrets_in_text  # noqa: PLC0415
 
@@ -1103,12 +1141,16 @@ class EvidenceScope:
         items: list[dict[str, Any]] = []
         next_cursor: str | None = None
         skipped = 0
+        unreadable = 0
         for index in indices:
             if index < start_index:
                 continue
-            for directory in iter_capsule_dirs(self.roots[index], markers=CAPSULE_MARKERS):
+            for directory in _scope_directories(self.roots[index], index):
                 name = directory.name
                 if index == start_index and after is not None and name <= after:
+                    continue
+                if not self._is_capsule(directory):
+                    unreadable += _marker_unreadable(directory)
                     continue
                 if not is_safe_path_segment(name) or redact_secrets_in_text(name) != name:
                     skipped += 1
@@ -1134,6 +1176,7 @@ class EvidenceScope:
                 "count": len(items),
                 "next_cursor": next_cursor,
                 "skipped_unaddressable": skipped,
+                "skipped_unreadable": unreadable,
             }
         )
 
@@ -1427,8 +1470,11 @@ class EvidenceScope:
             seal = read_capsule_seal(directory).as_dict()
         flags: dict[str, bool] = {}
         try:
+            # Read first: another file being unusable must not drop these flags.
+            manifest = _replay_mapping(directory, "capsule.yaml")
+            if manifest is not None:
+                flags = _capture_flags(manifest)
             modes = _replay_modes(directory, seal["state"] == "invalid")
-            flags = _capture_flags(_replay_mapping(directory, "capsule.yaml") or {})
         except _ReplayInput as exc:
             status = "unknown" if exc.code == "input_too_large" else "blocked"
             modes = {

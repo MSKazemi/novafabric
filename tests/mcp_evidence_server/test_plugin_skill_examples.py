@@ -102,6 +102,7 @@ NOT_RESULT_FIELDS = frozenset(
         "ambiguous_bundle",
         "bundle_not_found",
         "bundle_unreadable",
+        "scope_unreadable",
         "capsule",
         "capsule_a",
         "capsule_b",

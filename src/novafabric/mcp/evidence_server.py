@@ -211,7 +211,8 @@ TOOLS: Final[list[dict[str, Any]]] = [
         "description": (
             "List the Run Capsule directories directly under the server's scope "
             "directories, one page at a time. Returns scope index, capsule name and "
-            "whether a seal is present (not whether it verifies)."
+            "whether a seal is present (not whether it verifies). skipped_unreadable "
+            "counts directories that could not be examined."
         ),
         "inputSchema": {
             "type": "object",

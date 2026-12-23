@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
+import pytest
+
 from novafabric.mcp.evidence_server import EvidenceServer
-from novafabric.mcp.evidence_tools import HUGE_NUMBER, EvidenceScope
+from novafabric.mcp.evidence_tools import HUGE_NUMBER, EvidenceScope, EvidenceToolError
 
 from .conftest import write_capsule
 
@@ -39,6 +42,40 @@ def test_a_number_too_long_to_print_does_not_fail_the_call(tmp_path: Path) -> No
     json.dumps(result)
     assert "duration_ms" in scope.diff_capsules("c", "plain")["fields"]["different"]
     assert scope.get_capsule_summary("plain")["fields"]["duration_ms"] == 5
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs enforced file permissions"
+)
+def test_what_cannot_be_read_is_not_reported_as_absent(tmp_path: Path) -> None:
+    write_capsule(tmp_path, "open")
+    closed = write_capsule(tmp_path, "shut")
+    scope = EvidenceScope.from_paths([tmp_path])
+    assert scope.list_capsules()["skipped_unreadable"] == 0
+    try:
+        closed.chmod(0)
+        listed = scope.list_capsules()
+        assert (listed["count"], listed["skipped_unreadable"]) == (1, 1)
+        tmp_path.chmod(0)
+        with pytest.raises(EvidenceToolError) as caught:
+            scope.list_capsules()
+        assert caught.value.code == "scope_unreadable"
+        assert str(tmp_path) not in caught.value.message
+    finally:
+        tmp_path.chmod(0o700)
+        closed.chmod(0o700)
+
+
+def test_replay_support_keeps_capture_flags_when_a_file_is_unusable(tmp_path: Path) -> None:
+    marked = write_capsule(tmp_path, "marked", metadata={"capture_incomplete": "x"})
+    whole = write_capsule(tmp_path, "whole")
+    for capsule in (marked, whole):
+        (capsule / "model-calls.jsonl").write_text("3\n")
+    scope = EvidenceScope.from_paths([tmp_path])
+    for name, incomplete in (("marked", True), ("whole", False)):
+        result = scope.replay_support(name)
+        assert result["capture_incomplete"] is incomplete
+        assert result["modes"]["forensic"]["status"] == "blocked"
 
 
 def test_replay_support_reads_a_model_call_id_that_is_not_text(tmp_path: Path) -> None:
