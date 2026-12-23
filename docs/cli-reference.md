@@ -3286,7 +3286,10 @@ Subcommands:
 - `bind` — discover manifests and bind them to media hashes (NF-161/163). Writes nothing
   without `--write`
 - `show` — print the `media_provenance` facet a capsule already carries
-- `verify` — per-entry `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok`
+- `verify` — per-entry `active_manifest_ok` / `hard_binding_ok` / `cert_chain_ok`, compared
+  again from the capsule (the stored verdict is not repeated). An entry whose media or manifest
+  is missing or changed is not established; pass `--manifest` again for a manifest that was
+  bound from outside the capsule
 - `output` — the NF-163 per-artifact output receipts and their NF-094 cross-link
 - `watermark show` — the NF-162 presence claims; `--bind` reads them from the manifests
 

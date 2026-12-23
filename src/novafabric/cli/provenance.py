@@ -330,8 +330,23 @@ def verify(
     json_out: Annotated[
         bool, typer.Option("--json", help="Emit the verdicts as JSON.")
     ] = False,
+    manifest: Annotated[
+        list[Path] | None,
+        typer.Option(
+            "--manifest",
+            help=(
+                "Manifest that was bound with bind --manifest, named "
+                "<sha256-hex>.c2pa.json. Repeatable."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Report ``active_manifest_ok`` / ``hard_binding_ok`` / ``cert_chain_ok`` per entry.
+
+    Each binding is compared again against the capsule's media and manifest; the
+    verdict stored in ``capsule.yaml`` is not repeated. An entry that cannot be
+    compared (for example its manifest is not in the capsule and not given with
+    ``--manifest``) counts as not established.
 
     ``cert_chain_ok`` is reported as ``unknown`` for every entry: no offline X.509 chain
     verifier ships with NovaFabric, and it is never inferred from a signature being
@@ -344,6 +359,7 @@ def verify(
     """
     from novafabric.trust.provenance.c2pa_bind import (
         facet_from_capsule,
+        recheck_facet,
         unverified_bindings,
     )
 
@@ -358,6 +374,9 @@ def verify(
             console.print(f"[dim]{safe(HONESTY_LINE)}[/dim]")
         raise typer.Exit(0)
 
+    facet, not_rechecked = recheck_facet(
+        capsule_dir, facet, manifests=_load_manifest_documents(manifest)
+    )
     unestablished = unverified_bindings(facet)
     if json_out:
         print(
@@ -370,9 +389,10 @@ def verify(
                             "bound_content_hash": e.bound_content_hash,
                             "direction": e.direction,
                             "bound_against": e.bound_against,
+                            "not_rechecked": why,
                             **e.verified.model_dump(mode="json"),
                         }
-                        for e in facet.entries
+                        for e, why in zip(facet.entries, not_rechecked, strict=True)
                     ],
                     "honesty": HONESTY_LINE,
                 },
@@ -381,13 +401,15 @@ def verify(
         )
         raise typer.Exit(1 if (strict and unestablished) else 0)
 
-    for entry in facet.entries:
+    for entry, why in zip(facet.entries, not_rechecked, strict=True):
         hard = entry.verified.hard_binding_ok
         label = (
             "[green]ok[/green]"
             if hard is True
             else ("[red]FAILED[/red]" if hard is False else "[yellow]not claimed[/yellow]")
         )
+        if why is not None:
+            label = f"[yellow]not re-checked: {safe(why)}[/yellow]"
         console.print(
             f"  {safe(entry.direction):6} {safe(entry.bound_content_hash[:19])}… "
             f"active_manifest_ok={entry.verified.active_manifest_ok} "
