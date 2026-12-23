@@ -41,6 +41,7 @@ from novafabric.energy._receipt import (
     MeasurementSource,
     _now_iso,
     unavailable_receipt,
+    without_enclosing_totals,
 )
 from novafabric.energy._sampler import SAMPLES_FILE
 
@@ -154,6 +155,9 @@ def _integrate_node_joules(capsule_dir: Path) -> tuple[float, CounterName] | Non
     recorded) cannot be integrated honestly: the result is ``None``, the
     "no node total" signal that triggers the unavailable fallback — never a guess
     (an earlier version added 2**63 µJ, ~9.2 TJ, per wrap; review misc-3-01).
+    A domain missing from one sample is bridged from its last reading. One that
+    is missing from the first or the last sample has an unknown share of the run,
+    so there is no node total either.
     Returns ``(joules, counter)`` or ``None`` when no usable pair exists.
 
     Raises:
@@ -183,19 +187,23 @@ def _integrate_node_joules(capsule_dir: Path) -> tuple[float, CounterName] | Non
             readings.append((counters, ranges))
     if len(readings) < 2:
         return None
-    total_uj = 0
-    for (prev, _), (cur, ranges) in zip(readings, readings[1:]):
-        for domain, start in prev.items():
-            if domain not in cur:
-                continue
-            delta = cur[domain] - start
-            if delta < 0:
-                wrap = ranges.get(domain)
-                if not wrap or wrap <= 0:
-                    return None
-                delta += wrap
-            total_uj += delta
     start_domains = readings[0][0]
+    seen = set().union(*(counters for counters, _ in readings))
+    if seen - set(start_domains) or seen - set(readings[-1][0]):
+        return None
+    total_uj = 0
+    last: dict[str, int] = {}
+    for counters, ranges in readings:
+        for domain, value in counters.items():
+            if domain in last:
+                delta = value - last[domain]
+                if delta < 0:
+                    wrap = ranges.get(domain)
+                    if not wrap or wrap <= 0:
+                        return None
+                    delta += wrap
+                total_uj += delta
+            last[domain] = value
     counter = (
         CounterName.RAPL_DRAM
         if all("dram" in d.lower() for d in start_domains)
@@ -508,6 +516,9 @@ def split_receipts_by_agent(
 ) -> AgentEnergySplit:
     """Group ADR-0093 receipts into per-agent millijoules (NF-141).
 
+    A job or run total recorded beside measured actions is left out, since it
+    already contains them (:func:`without_enclosing_totals`).
+
     ``agent_of`` maps a receipt to the agent that performed its action; the
     mapping lives with the caller because receipts carry an ``action_ref``,
     not an ``agent_id``, and only the team graph knows which agent ran which
@@ -529,7 +540,7 @@ def split_receipts_by_agent(
     total = 0
     estimated = 0
     all_measured = True
-    for receipt in receipts:
+    for receipt in without_enclosing_totals(receipts):
         if receipt.measured_joules is None:
             continue
         milli = joules_to_millijoules(receipt.measured_joules)

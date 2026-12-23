@@ -6,7 +6,10 @@ running workload:
 
 - **cost** — ``nova.cost`` blocks on ``model-calls.jsonl`` records (ADR-0066);
 - **energy** — ``measured_joules`` on ``energy-receipts.jsonl`` records
-  (ADR-0093), rolled up to kWh;
+  (ADR-0093), rolled up to kWh. A job or run total already contains the
+  per-action shares, so when one is recorded from a counter only that level is
+  summed. A ``declared`` estimate is not a measurement and leaves energy
+  unmeasured;
 - **tokens** — ``gen_ai.usage.input_tokens`` / ``gen_ai.usage.output_tokens``
   on ``model-calls.jsonl`` records; ``total_tokens`` also counts Anthropic cache
   reads and writes, and a larger provider total in ``nova.usage``. A ``0``/``0``
@@ -53,6 +56,9 @@ MODEL_CALLS_FILE = "model-calls.jsonl"
 ENERGY_RECEIPTS_FILE = "energy-receipts.jsonl"
 
 _JOULES_PER_KWH = 3.6e6
+
+#: receipt kinds that total a whole job or run, widest first
+_TOTAL_KINDS = ("run", "job_step")
 
 
 class _UnusableQuantityError(ValueError):
@@ -142,16 +148,46 @@ def _rollup_cost(model_calls: list[dict[str, Any]]) -> tuple[dict[str, Any] | No
     return {"currency": next(iter(currencies)), "amount": total}, True
 
 
+def _receipt_kind(receipt: dict[str, Any]) -> Any:
+    ref = receipt.get("action_ref")
+    return ref.get("kind") if isinstance(ref, dict) else None
+
+
+def _is_estimate(receipt: dict[str, Any]) -> bool:
+    """True when the receipt says its figure was not read from a counter."""
+    return receipt.get("confidence") in ("declared", "unknown") or str(
+        receipt.get("measurement_source", "")
+    ).startswith("declared_")
+
+
+def _non_overlapping(receipts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The receipts whose figures add up without counting a joule twice.
+
+    A run total contains its job steps, and a job total contains its actions.
+    A total with no counter figure (``unavailable``, or an estimate) does not
+    stand in for the actions under it.
+    """
+    for kind in _TOTAL_KINDS:
+        level = [r for r in receipts if _receipt_kind(r) == kind]
+        if any(r.get("measured_joules") is not None and not _is_estimate(r) for r in level):
+            return level
+    actions = [r for r in receipts if _receipt_kind(r) not in _TOTAL_KINDS]
+    return actions or receipts
+
+
 def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
-    """Sum ``measured_joules`` to kWh; ``(None, False)`` unless every receipt has a figure."""
+    """Sum ``measured_joules`` to kWh over :func:`_non_overlapping` receipts.
+
+    ``(None, False)`` unless each of them has a figure read from a counter.
+    """
     joules: list[float] = []
-    for receipt in receipts:
+    for receipt in _non_overlapping(receipts):
         try:
             value = _number(receipt.get("measured_joules"))
         except _UnusableQuantityError:
             return None, False
-        if value is None:
-            return None, False  # no figure for this action: the rest is a lower bound
+        if value is None or _is_estimate(receipt):
+            return None, False  # no measurement for this action: not a measured total
         joules.append(value)
     if not joules:
         return None, False

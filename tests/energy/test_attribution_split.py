@@ -191,3 +191,25 @@ def test_split_feeds_a_conserving_cost_attribution_facet() -> None:
     energy = next(c for c in facet.conservation if c.dimension == "millijoules")
     assert energy.attributed == energy.total == 2000
     assert energy.unattributed == 0
+
+
+def test_job_total_is_not_added_to_the_actions_under_it() -> None:
+    from novafabric.energy._conservation import compute_conservation
+    from novafabric.energy._sacct import sacct_job_receipt
+
+    job = sacct_job_receipt(
+        job_id="7", run_id="r", capsule_id="c", node_id="n", consumed_joules=10.0
+    )
+    action = job.model_copy(
+        update={
+            "action_ref": ActionRef(kind=ActionKind.MODEL_CALL, id="call-1"),
+            "confidence": Confidence.APPORTIONED,
+        }
+    )
+
+    split = split_receipts_by_agent([job, action], agent_of=lambda _r: "a")
+    assert split.total_millijoules == 10_000
+    check = compute_conservation([job, action], run_id="r", node_measured_joules=10.0)
+    assert check.status == "balanced"
+    # alone, the job total is still the figure
+    assert split_receipts_by_agent([job], agent_of=lambda _r: None).total_millijoules == 10_000
