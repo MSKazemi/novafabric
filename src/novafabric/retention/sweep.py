@@ -30,7 +30,7 @@ import json
 import logging
 import os
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal, Mapping
 
@@ -76,6 +76,8 @@ class HoldContext(BaseModel):
     active_hold_ids: list[str] = Field(default_factory=list)
     deletion_mode: Literal["defensible", "prohibited"] = "defensible"
     worm_locks: Mapping[str, datetime] = Field(default_factory=dict)
+    #: The longest ``retention_days`` of the registry's policy copies: no purge before it.
+    retention_days: int = 0
 
 
 def load_bindings(policy_path: Path) -> list[RetentionBinding]:
@@ -461,6 +463,15 @@ def capture_exclusion_notice(
     )
 
 
+def within_retention(created_at: datetime, retention_days: int, now: datetime) -> bool:
+    """True while an item is younger than the policy's ``retention_days``.
+
+    Whole days, as ``nova capsule delete`` counts them; compared as integers so a
+    "keep forever" number cannot overflow.
+    """
+    return (now - created_at) // timedelta(days=1) < retention_days
+
+
 def _as_list(value: str | list[str] | None) -> list[str]:
     if value is None:
         return []
@@ -589,7 +600,9 @@ def plan_sweep(
             continue
 
         # --- D4: holds always win, in fixed precedence -------------------
-        if holds.active_hold_ids or primary.legal_hold:
+        # Any matched binding's hold, not only the primary's: otherwise the order
+        # of the bindings, or a hold window that has not passed, decides it.
+        if holds.active_hold_ids or any(b.legal_hold for b in matched):
             decisions.append(_make(Decision.HELD, "legal_hold_active"))
             continue
         locked_until = holds.worm_locks.get(item.item_id)
@@ -598,6 +611,11 @@ def plan_sweep(
             continue
         if action is RetentionAction.PURGE and holds.deletion_mode == "prohibited":
             decisions.append(_make(Decision.HELD, "deletion_prohibited"))
+            continue
+        if action is RetentionAction.PURGE and within_retention(
+            item.created_at, holds.retention_days, now
+        ):
+            decisions.append(_make(Decision.HELD, "retention_window"))
             continue
         if action is RetentionAction.PURGE and item.sealed and not include_sealed:
             decisions.append(_make(Decision.HELD, SEALED_SKIPPED))

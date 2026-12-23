@@ -34,6 +34,7 @@ from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 
+from novafabric._paths import registry_db_path
 from novafabric._safe_path import safe_child
 from novafabric.audit import AuditEventType, AuditLog
 from novafabric.eval.score_store import keys_removed_with, remove_stored_scores
@@ -43,6 +44,8 @@ from novafabric.pii.dek import (
     ErasureHeldReceipt,
     ErasureReceipt,
 )
+from novafabric.registry.runs_cache import ensure_runs_cache
+from novafabric.registry.store import get_connection
 from novafabric.retention.models import (
     Decision,
     PlannedDecision,
@@ -57,6 +60,7 @@ from novafabric.retention.sweep import (
     is_sealed,
     read_seal_root_digest,
 )
+from novafabric.server import capsule_index
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +83,24 @@ def bounded_names(names: list[str]) -> str:
 def inventory_incomplete_reason(unknown: list[str]) -> str:
     """``inventory_incomplete: <first 20 capsules> … and N more`` (bounded)."""
     return "inventory_incomplete: " + bounded_names(unknown)
+
+
+def _drop_index_rows(run_id: str) -> None:
+    """Remove the run's derived registry rows: runs cache and search index.
+
+    The same rows ``nova capsule delete`` removes. No registry database means no
+    index to clear.
+    """
+    db_path = registry_db_path()
+    if not db_path.exists():
+        return
+    conn = get_connection(db_path)
+    try:
+        ensure_runs_cache(conn)
+        capsule_index.remove_run(conn, run_id)
+        conn.commit()
+    finally:
+        conn.close()
 
 
 class SweepExecutor:
@@ -346,6 +368,9 @@ class SweepExecutor:
                     decision, SweepOutcome.SKIPPED, reason="seal_root_digest_unavailable"
                 )
         score_keys = keys_removed_with(path)
+        # Before the bytes: a failure here keeps the capsule for the next sweep
+        # instead of leaving its text in the search index.
+        _drop_index_rows(decision.item.item_id)
         shutil.rmtree(path)
         remove_stored_scores(score_keys)
         return self._record(decision, SweepOutcome.APPLIED, seal_root_digest=seal_digest)

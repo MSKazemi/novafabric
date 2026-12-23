@@ -11679,7 +11679,11 @@ Safety invariants (fixed, not configurable): a **WORM/legal hold always wins**
 (recorded `skipped: worm_hold`), and an active legal hold on the registry — placed with
 `nova hold` **or** through `POST /api/holds`, read from the shared hold store — holds every
 item (`legal_hold_active`); `purge` is refused under
-`deletion_mode: prohibited`; a crypto-shred inside the Art.17(3)(b) window is
+`deletion_mode: prohibited`; a `purge` of a capsule younger than the policy's `retention_days`
+(the longest of the copies found) is held (`retention_window`), as `nova capsule delete` refuses
+it; any matching binding with `legal_hold: true` holds the item, whatever its order or window; a
+purge removes the capsule's runs-cache and content-search rows before its files (if that fails,
+the capsule is kept and recorded `error`); a crypto-shred inside the Art.17(3)(b) window is
 `deferred`. Every decision — including every skip — appends one hash-chained
 `retention.action` audit entry (`schemas/retention-action-record.schema.json`):
 deletion is itself evidence.
