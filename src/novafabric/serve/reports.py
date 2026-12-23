@@ -28,6 +28,7 @@ from novafabric.serve.capsule_loader import (
     list_run_summaries_bounded,
 )
 from novafabric.serve.seal_listing import SEAL_INVALID_FIELD, SealListing
+from novafabric.server.usage_export import safe_cell
 
 if TYPE_CHECKING:
     from novafabric.serve.evidence_verify import BundleVerdictCache
@@ -207,7 +208,11 @@ def rows_to_csv(columns: list[str], rows: list[dict[str, Any]]) -> str:
     buf = io.StringIO()
     w = csv.DictWriter(buf, fieldnames=columns, extrasaction="ignore", lineterminator="\r\n")
     w.writeheader()
-    w.writerows(rows)
+    # Agent, tool and model names come from capsules: a text cell must not run as
+    # a spreadsheet formula.
+    w.writerows(
+        {k: safe_cell(v) if isinstance(v, str) else v for k, v in row.items()} for row in rows
+    )
     return buf.getvalue()
 
 
