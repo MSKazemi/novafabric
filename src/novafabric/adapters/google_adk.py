@@ -29,7 +29,7 @@ from novafabric.capture._locks import CaptureLock
 from novafabric.capture.env import capture_environment, host_info
 from novafabric.capture.finalize import finalize_in_process_capsule
 from novafabric.capture.hooks import ConcurrentCaptureRefused
-from novafabric.capture.hooks._fail_open import note_capture_failure
+from novafabric.capture.hooks._fail_open import exception_text, note_capture_failure
 from novafabric.capture.hooks._lifecycle import finaliser_safe
 from novafabric.capture.process_invocation import attach_facet, begin_adapter_run
 from novafabric.capture.record import _error_message
@@ -344,7 +344,7 @@ class NovaAdkPlugin:
         if error is not None:
             manifest["error"] = {
                 "type": type(error).__name__,
-                "message": _error_message(cut_after_redaction(str(error), 500), writer),
+                "message": _error_message(cut_after_redaction(exception_text(error), 500), writer),
                 "traceback_ref": None,
             }
         attach_facet(manifest, run.invocation)
