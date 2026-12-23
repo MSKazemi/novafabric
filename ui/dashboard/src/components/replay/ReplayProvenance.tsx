@@ -385,6 +385,12 @@ export default function ReplayProvenance({ view, loading, capsuleRef, runId = ''
         required comparison reads not_compared; nothing is re-run.
       </p>
       {loading && <p className="text-xs text-[var(--color-text-muted)]">Looking for recorded replays…</p>}
+      {/* A failed read (server unreachable after a reload, refused) must not look like "none". */}
+      {!loading && !view && (
+        <p className="text-xs text-[var(--color-text-muted)]">
+          The report could not be read, so whether any replay of this run was recorded is unknown.
+        </p>
+      )}
       {!loading && view && replays === undefined && (
         <p className="text-xs text-[var(--color-text-muted)]">This server does not report recorded replays.</p>
       )}

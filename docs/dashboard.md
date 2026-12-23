@@ -532,6 +532,10 @@ URL (`view=replay-modes`), so a link opens on the same report.
 - **Mocked — permissive** follows `nova replay --help`: a model call with no recorded
   response gets an empty reply, unsupported model surfaces run live. The report's
   *not servable* count covers both cases and does not split them, so the card names both.
+- **Reload and Back** — a replay result shown after a run action is held by the open page
+  only: a reload, or leaving the page and coming back, does not restore it or start the
+  replay again. If the workspace cannot read its report, it says that recorded replays are
+  unknown, not that there are none.
 - **Recorded replays** — replay results already written for this run, newest first (up to
   10; older ones are counted), from the same read: each `replay_result.yaml` whose
   `replay_of_run_id` is this run, in the top-level directories of
