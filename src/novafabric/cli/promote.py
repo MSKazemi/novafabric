@@ -480,7 +480,12 @@ def promote_approve_cmd(
     except SelfApprovalError as exc:
         console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=EXIT_SELF_APPROVAL) from None
-    except (AssetNotFoundError, SoDViolationError, PromotionBlockedError) as exc:
+    except (
+        AssetNotFoundError,
+        InvalidLifecycleTransitionError,  # the status moved on since the proposal
+        SoDViolationError,
+        PromotionBlockedError,
+    ) as exc:
         console.print(f"[red]{escape(str(exc))}[/red]", soft_wrap=True)
         raise typer.Exit(code=1)
 

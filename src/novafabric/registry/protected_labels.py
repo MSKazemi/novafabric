@@ -249,6 +249,16 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _lock_for_write(conn: sqlite3.Connection) -> None:
+    """Take the write lock before reading the state a decision is made from.
+
+    Without it two writers both judge the old state and the later one overwrites
+    the earlier: an approval applied a move another checker had just rejected.
+    Closing without a commit rolls back.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+
+
 def _open(db_path: Path | None) -> sqlite3.Connection:
     conn = _labels._open(db_path)
     ensure_protected_schema(conn)
@@ -426,6 +436,7 @@ def protect_label(
         raise ValueError("required_approvals must be >= 1")
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         current = _protection_row(conn, asset_name, label)
         if is_protection_relaxation(
             current,
@@ -669,6 +680,7 @@ def propose_protection_change(
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         current = _protection_row(conn, asset_name, label)
         if current is None or not current["protected"]:
             raise NotProtectedError(
@@ -847,6 +859,7 @@ def approve_protection_change(
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         row = _get_change_row(conn, asset_name, change_id)
         if row is None or row["label"] != label:
             raise ProtectionChangeNotFoundError(
@@ -1060,6 +1073,7 @@ def propose_move(
     trust = trust_list or load_signer_trust_list()
     conn = _open(db_path)
     try:
+        _lock_for_write(conn)
         config_row = _protection_row(conn, asset_name, label)
         if config_row is None or not config_row["protected"]:
             raise NotProtectedError(
@@ -1404,8 +1418,10 @@ def approve_move(
             raise PendingMoveNotFoundError(
                 f"No move '{move_id}' found for label '{label}' on '{asset_name}'."
             )
+        _lock_for_write(conn)
         _expire_stale_moves(conn, asset_name, label)
-        conn.commit()
+        conn.commit()  # an expiry stands even when this decision is refused below
+        _lock_for_write(conn)
         row = _get_move_row(conn, asset_name, move_id)
         assert row is not None  # no_delete trigger guarantees the row remains
         if row["state"] in TERMINAL_MOVE_STATES:
