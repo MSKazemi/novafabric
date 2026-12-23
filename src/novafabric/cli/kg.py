@@ -399,7 +399,12 @@ def kg_ingest_cmd(
 
     if source == "nats":
         try:
-            from novafabric.kg.consumer import CapsuleEventConsumer  # noqa: PLC0415
+            import nats  # noqa: F401, PLC0415 — without it the drain yields nothing
+
+            from novafabric.kg.consumer import (  # noqa: PLC0415
+                CapsuleEventConsumer,
+                NatsIngestError,
+            )
         except ImportError as exc:
             console.print(f"[red]Error:[/red] {exc}", highlight=False)
             raise typer.Exit(1)
@@ -427,11 +432,18 @@ def kg_ingest_cmd(
                 batch += 1
             return stored
 
-        ingested = _run_async(_run_nats())
+        failure: str | None = None
+        try:
+            ingested = _run_async(_run_nats())
+        except NatsIngestError as exc:
+            failure, ingested = str(exc), stored
         console.print(
             f"Ingested [cyan]{ingested}[/cyan] NATS events → "
             f"wrote [green]{written}[/green] KG edge updates to {path}"
         )
+        if failure is not None:
+            console.print("NATS ingest failed: " + failure, style="red", markup=False)
+            raise typer.Exit(1)
         if unstored:
             console.print(
                 "[red]Error:[/red] a batch could not be written to the KG; its "
