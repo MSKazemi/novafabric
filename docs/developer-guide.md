@@ -2389,9 +2389,9 @@ masking:
         prefix: "ACME-CASE"
 ```
 
-**Scope: maskers run only in `nova capture`.** Capsules written any other way (framework
-adapters, `@agent`, OTLP ingest, replay capsules, `novacap`, `nova experiment run`) get the
-built-in secret rules but not your masker, even with `.novafabric/masking.yaml` present. See
+**Scope.** Maskers run in `nova capture`, `novacap`, `nova experiment run` and the capsules of
+mocked and intervention replays. Framework adapters, `@agent` and OTLP ingest get the built-in
+secret rules but not your masker, even with `.novafabric/masking.yaml` present. See
 [`--masking-config`](cli-reference.md#nova-capture-cmd).
 
 Failure semantics (the contract your masker lives under):
@@ -2412,12 +2412,14 @@ Failure semantics (the contract your masker lives under):
 - **Built-ins last, too.** After every masker has run, a final built-in pass
   rescans the finished capsule. A masker whose output looks like a key cannot leak
   it: the pass redacts it and records it in `residual_check`.
-- **Fail-closed on secrets.** If your masker raises, times out, exceeds the input cap,
+- **Fail-closed on secrets.** If your masker raises (a `sys.exit()` counts), times out, exceeds the input cap,
   returns a non-string, or returns output still containing the raw value, the field is
   redacted (or dropped, per `on_error`) and the failure is recorded in the proof's
   `masker_errors[]`. The raw value is never written.
 - **Fail-safe for the workload.** A masker failure never crashes or blocks the captured
-  command; capture continues. A masker that cannot be *loaded*, however, aborts capture
+  command; capture continues. If the masking step itself fails, the files it was to mask
+  are withheld, never stored unmasked. A capture whose writing fails before the masking step, and `nova doctor --recover`, run no
+masker: where maskers apply they withhold every file the maskers read. A masker that cannot be *loaded*, however, aborts capture
   before the workload starts — expected masking is never silently skipped. The error
   names the cause: "not found" only when the configured module itself does not exist;
   a module that exists but fails to import (a missing dependency, a syntax error) is

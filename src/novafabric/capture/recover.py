@@ -16,7 +16,8 @@ What it promises, each pinned by ``tests/capture/test_unfinished_capsule_recover
   finalize, a binary file that holds a secret is dropped, not rewritten.
 * **No file is kept on the built-in rules alone where maskers apply.** Recovery runs no
   masker: where the run had maskers or ``--pii-subject`` (it left a ``.capture.masked``
-  record beside the capsule), every file they read is withheld instead.
+  record beside the capsule), or this project has maskers or a masking config that cannot
+  be read, every file they read is withheld instead.
 * **A raw file is replaced only by a redacted one that is already on disk.** The scanner writes
   each file through ``replace_capsule_file``: a temporary file, ``fsync``, then an atomic
   rename. A failure at any step leaves the raw file as it was, and is reported.
@@ -189,8 +190,13 @@ def redact_after_failed_finalise(
 
 
 def _masked(store: Path, run_id: str) -> bool:
-    """Whether maskers apply to an unfinished run."""
-    return _run_lock.is_masked(store, run_id)
+    """Whether maskers apply to a run: it had them, or this project does.
+
+    The second covers a run that left no record of its own.
+    """
+    from novafabric.masking._project import project_maskers_configured  # noqa: PLC0415
+
+    return _run_lock.is_masked(store, run_id) or project_maskers_configured()
 
 
 def _redact_capsule(

@@ -1,8 +1,8 @@
 """Maskers, ``--pii-subject`` and a capture that did not finish (ADR-0135, ADR-0314).
 
-The finalise guard and ``nova doctor --recover`` run no masker. A run that had maskers
-or ``--pii-subject`` therefore keeps no file on the built-in rules alone: every file
-they read is withheld.
+The finalise guard and ``nova doctor --recover`` run no masker. Where maskers or
+``--pii-subject`` apply, no file is kept on the built-in rules alone: every file they
+read is withheld.
 
 Failures are injected inside real ``nova`` processes.
 """
@@ -19,7 +19,11 @@ from pathlib import Path
 import pytest
 from jsonschema import Draft202012Validator
 
-from novafabric.capture import _run_lock, recover
+from novafabric.capture import _run_lock, finalize, recover
+from novafabric.capture.orchestrator import CaptureOrchestrator
+from novafabric.masking._project import project_maskers_configured
+from novafabric.replay._engine import ReplayEngine
+from novafabric.replay._flags import ReplayFlags
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals and flock")
 
@@ -38,6 +42,7 @@ _PROOF_SCHEMA = (
 _ENV = {"NOVA_PII_PEPPER": "test-" + "pepper"}
 _FLAGS = {
     "capture-config": [],
+    "experiment": [],
     "capture-flag": ["--masker", MASKER],
     "pii-subject": ["--pii-subject", "user-42"],
     "no-maskers": [],
@@ -109,11 +114,19 @@ def _project(root: Path, config: str | None) -> Path:
 def _capture(
     tmp_path: Path, mode: str, how: str, flags: list[str] | None = None
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
-    """``nova capture`` with *mode* injected; its capsule store."""
-    project = _project(tmp_path / "project", CONFIG if how == "capture-config" else None)
+    """``nova capture`` or ``nova experiment run`` with *mode* injected; its store."""
+    from_config = how in ("capture-config", "experiment")
+    project = _project(tmp_path / "project", CONFIG if from_config else None)
     runs = tmp_path / "runs"
-    args = ["capture", "--no-daemon", "-o", str(runs), *(_FLAGS[how] if flags is None else flags),
-            "--", sys.executable, "workload.py"]
+    workload = [sys.executable, "workload.py"]
+    if how == "experiment":
+        (tmp_path / "items.jsonl").write_text(json.dumps({"item_id": "a", "input": "x"}) + "\n")
+        args = ["experiment", "run", "--dataset", str(tmp_path / "items.jsonl"),
+                "--target", "stub@1.0.0", "--runs-dir", str(runs),
+                "--experiments-dir", str(tmp_path / "exp"), "--", *workload]
+    else:
+        args = ["capture", "--no-daemon", "-o", str(runs),
+                *(_FLAGS[how] if flags is None else flags), "--", *workload]
     path = os.pathsep.join(p for p in (str(project), os.environ.get("PYTHONPATH")) if p)
     done = subprocess.run(
         [sys.executable, "-c", DRIVER, mode, *args],
@@ -145,7 +158,7 @@ def _assert_withheld(capsule: Path, *, finished: bool = False) -> None:
         assert not (capsule / "capsule.yaml").exists()  # still reads as incomplete
 
 
-@pytest.mark.parametrize("how", ["capture-config", "capture-flag", "pii-subject"])
+@pytest.mark.parametrize("how", ["capture-config", "capture-flag", "pii-subject", "experiment"])
 @pytest.mark.parametrize("mode", ["ctrl-c", "disk", "disk-no-room"])
 def test_a_capture_that_fails_before_masking_withholds_the_files(
     tmp_path: Path, mode: str, how: str
@@ -157,7 +170,7 @@ def test_a_capture_that_fails_before_masking_withholds_the_files(
     assert "were withheld" in text
     assert "were redacted" not in text
     _assert_withheld(_capsule(runs))
-    if mode != "ctrl-c":
+    if how != "experiment" and mode != "ctrl-c":
         assert done.returncode == 7, done.stderr  # the failed workload keeps its status
 
 
@@ -257,3 +270,86 @@ def test_a_failed_recovery_keeps_the_record_that_maskers_applied(
     (again,) = recover.recover_capsules(runs, legacy=True)
     assert (again.status, again.withheld) == ("recovered", True)
     assert not _run_lock.is_masked(runs, capsule.name)
+
+
+@pytest.mark.parametrize("config", [CONFIG, "masking: [unclosed\n", None],
+                         ids=["maskers", "invalid-yaml", "directory"])
+def test_recovery_from_a_project_with_maskers_withholds_a_run_with_no_record(
+    tmp_path: Path, config: str | None
+) -> None:
+    runs = tmp_path / "runs"
+    capsule = runs / "01HZZZZZZZZZZZZZZZZZZZZZZZ"
+    (capsule / "outputs").mkdir(parents=True)
+    (capsule / "outputs" / "stdout.txt").write_text(EMAIL + "\n")
+    (capsule / "tool-calls.jsonl").write_text(json.dumps({"to": EMAIL}) + "\n")
+    here = _project(tmp_path / "here", config)
+    if config is None:  # a config that cannot be read as one
+        (here / ".novafabric" / "masking.yaml").mkdir(parents=True)
+
+    output = _doctor(here, runs, "--legacy")
+
+    assert "file(s) withheld" in output
+    assert _holding(runs) == []
+    _assert_withheld(capsule)
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (None, False),
+        ("masking:\n  enabled: false\n  maskers: []\n", False),
+        ("masking:\n  enabled: true\n  maskers: []\n", False),
+        ("masking:\n  enabled: true\n", True),  # not a config capture would accept
+        (CONFIG, True),
+        ("masking:\n  enabled: true\n  maskers:\n    - id: no_such_package:Nope\n", True),
+        ("masking: [unclosed\n", True),
+    ],
+    ids=["absent", "disabled", "empty", "no-maskers-key", "configured", "unloadable", "unreadable"],
+)
+def test_what_counts_as_configured_maskers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config: str | None, expected: bool
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    if config is not None:
+        (project / ".novafabric").mkdir()
+        (project / ".novafabric" / "masking.yaml").write_text(config)
+
+    assert project_maskers_configured() is expected
+
+
+@pytest.mark.parametrize("mode", ["mocked", "intervention"])
+def test_a_masked_replay_capsule_is_recorded_as_one_until_it_is_finished(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    source = CaptureOrchestrator(base_dir=tmp_path / "source").run(
+        command=[sys.executable, "-c", "print('x')"]
+    ).capsule_dir
+    spec = tmp_path / "intervention.yaml"
+    if mode == "intervention":  # a mocked replay would refuse a call with no content
+        (source / "model-calls.jsonl").write_text(
+            json.dumps({"model_call_id": "m1", "model": "m", "status": "ok"}) + "\n"
+        )
+    spec.write_text(
+        "target: {stream: model-calls, event_index: 0}\nmutate_payload: {model: other}\n"
+    )
+    monkeypatch.chdir(_project(tmp_path / "here", CONFIG))
+    seen: list[bool] = []
+    real = finalize.finalize_in_process_capsule
+
+    def look(capsule_dir: Path, *args: object, **kwargs: object) -> object:
+        seen.append(_run_lock.is_masked(capsule_dir.parent, capsule_dir.name))
+        return real(capsule_dir, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(finalize, "finalize_in_process_capsule", look)
+    flags: dict[str, object] = {"mode": mode}
+    if mode == "intervention":
+        flags["intervention_file"] = spec
+
+    result = ReplayEngine(
+        capsule_dir=source, flags=ReplayFlags(**flags), base_dir=tmp_path / "replays"
+    ).run()
+
+    assert seen == [True]
+    assert not _run_lock.is_masked(tmp_path / "replays", result.replay_id)

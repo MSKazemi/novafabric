@@ -109,8 +109,9 @@ ingest (`otel/genai_ingest.py`) call the same two steps through
 `finalize_in_process_capsule`, after writing `env.lock` and `replay.yaml` and
 running the step-5 scan (since v0.105.0). Their capsules
 therefore get the residual pass, `lineage.jsonl`, `evidence_digests` and, when a
-signing profile exists, a seal. Configured maskers are a `nova capture` option
-and do not run there. A finalization failure in that path never fails the wrapped
+signing profile exists, a seal. Configured maskers do not run in those writers.
+Mocked and intervention replay capsules go through the same function and do run
+the maskers of the project's `.novafabric/masking.yaml`. A finalization failure in that path never fails the wrapped
 call (or, for OTLP ingest, drop the ingested data): the capsule is left unsealed
 and `metadata.finalization_error` says why.
 See [Run Capsule anatomy](run-capsule.md#capsules-written-inside-a-framework-call).

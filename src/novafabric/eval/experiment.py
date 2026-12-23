@@ -131,9 +131,14 @@ class ItemRun(BaseModel):
     capsule_ref: str = Field(min_length=1)
     score_ids: list[str] = Field(default_factory=list)
     status: ItemRunStatus = ItemRunStatus.OK
+    #: Why an item with an ``expected`` value got no score (``masked_output``).
+    #: Additive and optional: absent from every record without it.
+    not_scored: str | None = Field(default=None, min_length=1)
 
     @model_validator(mode="after")
     def _check(self) -> ItemRun:
+        if self.not_scored is not None and self.score_ids:
+            raise ValueError("a run that is not scored must not carry score_ids")
         for score_id in self.score_ids:
             if not _ULID_RE.match(score_id):
                 raise ValueError(f"score_ids entry is not a valid ULID: {score_id!r}")

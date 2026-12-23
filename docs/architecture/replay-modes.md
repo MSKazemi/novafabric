@@ -129,11 +129,41 @@ created on first use), and the CLI and the dashboard show the same withheld valu
   why. A key file is never replaced.
 - Digests compare only on the same installation and under the same `key_id`.
 - **Not covered:** the replay capsule's and the intervention capsule's call streams
-  follow capture's own rules (operator maskers, a `nova capture` option, run on neither
-  capsule, so what the replayed program prints and an intervention substitution are stored
-  with only the built-in secret rules applied); tool names, check names, field paths, error text, the
-  `replay_contract` block and the SHA-256 digests of output streams and file contents
-  are written as before. Results written by earlier releases are unchanged.
+  follow capture's own rules, so without project maskers what the replayed program prints
+  and an intervention substitution are stored with only the built-in secret rules applied;
+  tool names, check names, field paths, error text, the `replay_contract` block and the
+  SHA-256 digests of output streams and file contents are not part of this rule and are
+  written as before. Results written by earlier releases are unchanged.
+- **Project maskers** (experimental, ADR-0135): when `.novafabric/masking.yaml` is in the
+  directory `nova replay` runs in, a `mocked` or `intervention` replay runs its maskers
+  over the replay capsule and over the run-derived text of `replay_result.yaml`
+  (messages, notes, names, paths). Values NovaFabric defines itself, such as the verdict,
+  the check names, `error.type` and the network coverage, are never rewritten, so a
+  failing masker cannot change what a replay is judged to be. A config that cannot be
+  loaded refuses the replay before the command runs, and so does one that is present but
+  unusable (a directory, a dangling or looping link, an unreadable `.novafabric/`).
+- **Nothing is loaded from the capsule:** a config or masker module inside the capsule
+  being replayed, or a capsule directory on the process's import path, refuses the replay.
+  The same holds for what a masker imports: a module found inside the capsule (through a
+  link too, or a capsule directory that shares the module's name with `PYTHONPATH=.`) is
+  not imported. While the maskers load, that refuses the replay; inside `mask()`, the
+  masker has failed, so what it would have seen is withheld.
+  This checks imports, not other ways a masker may read or run a file.
+- **One refused import stops masking for the whole process.** A masker may have carried on
+  without the module and kept that choice for later, so after a refusal no masker is loaded
+  or called again in that process: every later replay that has project maskers is refused,
+  and what a masker already loaded would have seen is withheld. In a long-running process
+  (`nova serve`) one such capsule stops those replays until you restart it.
+- **That protects the maskers from the capsule, not from the command.** Without
+  `--hermetic` the replayed command runs with your permissions and has full power over the
+  project's `.novafabric/`, the masker modules and the helpers they import: it can change
+  what a helper imported inside `mask()` does in this replay, and what every later run
+  loads. Replay a capsule you did not record only with `--hermetic`.
+- **What masking does not cover in a replay:** the replayed command's raw output streams
+  are written first and masked while the capsule is finalized. Ctrl-C in between removes
+  them; a replay process that is killed outright (`SIGKILL`, a power cut) leaves them
+  unmasked in the replay directory: delete that directory. The `stdout_sha256` and `stderr_sha256` checks in `replay_result.yaml` are
+  digests of the raw streams, so a short, guessable output can be recovered from them.
 
 ## The modes
 
@@ -1333,7 +1363,7 @@ is not empty. A capsule that carries ADR-0251 `evidence_digests` binds every
 file it holds, so an absent stream there was empty; in an older capsule an
 absent file cannot be told apart from an unrecorded one, and the check is
 `null` (`not_compared`). A stream that no longer matches its evidence digest,
-one operator maskers (ADR-0135) changed, or one the secret scanner redacted
+one operator maskers (ADR-0135) changed at capture or in the replay capsule, or one the secret scanner redacted
 under a different rule pack than the replay's is not compared either. The
 replayed streams go through the same built-in secret scanner before they are
 stored, so a secret the scanner redacted at capture compares equal.
@@ -1807,6 +1837,12 @@ outputs, replay without `--hermetic`.
   workspace`, exit 5): run the replay from a directory that holds only the workload. A
   dry run does not measure the directory.
 - A server replay makes no copy: its job already has a new, empty directory.
+- **Project maskers** (ADR-0135): the replayed command cannot change what masks this replay,
+  or what a later run in the directory loads. Its `.novafabric/`, the masker modules and the
+  modules they import are copied with the rest, so a masker that imports a module only while
+  it masks still gets the original. Under Landlock this covers content and names only: the
+  command can still change the permissions, ownership and timestamps of the originals (see
+  below), for example so that a later run can no longer read them.
 
 **Under Landlock** every TCP connect and bind is denied, loopback included (so a
 server the workload starts inside is not reachable either), and seccomp denies UDP,

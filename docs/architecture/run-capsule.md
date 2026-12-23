@@ -612,7 +612,7 @@ Python process:
   written once; `evidence_digests` binds every file; the final manifest is gated;
   and the capsule is **sealed when a signing profile exists** (opt-in, as for
   `nova capture`), so `nova verify` checks it the same way. Configured maskers
-  (ADR-0135) are a `nova capture` option and do not run here.
+  (ADR-0135) do not run here.
 - Finalization never fails the wrapped call. If it raises, if the manifest gate
   finds a secret, or if a configured seal fails, the capsule is left unsealed (any
   partial `.seal/` is removed), the reason is written to

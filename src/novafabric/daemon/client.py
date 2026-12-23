@@ -5,6 +5,10 @@ STDLIB ONLY — importing this module must not pull in the ``novafabric`` packag
 carries its own copies of the frame helpers. Console-script entry point:
 ``novacap``.
 
+A directory with a ``.novafabric/masking.yaml`` is never sent to the daemon: the
+client runs it through ``nova capture --no-daemon``, which applies the maskers
+(ADR-0135).
+
 Never-block contract (ADR-0092): whenever the daemon cannot take a run — no
 socket, unreachable, or it *refuses* the run (``busy``, ``bad-op``,
 ``uid-denied``) — the client runs the workload directly via
@@ -51,6 +55,27 @@ def resolve_socket_path() -> str:
         os.path.expanduser("~"), ".novafabric"
     )
     return os.path.join(home, "run", "capture.sock")
+
+
+def has_project_masking_config() -> bool:
+    """Whether this directory has the masking config ``nova capture`` would read.
+
+    The daemon's workers run no maskers, so such a run goes to ``nova capture``.
+    Only "no such entry" is absent. A link that leads nowhere, a directory or a
+    failed lookup counts as present: ``nova capture`` then stops the run, rather
+    than it going out unmasked (the rule of ``masking/_project.py``, repeated here
+    so that this client stays stdlib-only).
+    """
+    try:
+        for entry in (".novafabric", os.path.join(".novafabric", "masking.yaml")):
+            try:
+                os.lstat(entry)
+            except (FileNotFoundError, NotADirectoryError):
+                return False
+            os.stat(entry)
+    except OSError:
+        return True
+    return True
 
 
 def build_fallback_argv(command: list[str]) -> list[str]:
@@ -212,6 +237,8 @@ def main(argv: list[str] | None = None) -> int:
     if not command:
         sys.stderr.write("novacap: usage: novacap <command> [args...]\n")
         return 2
+    if has_project_masking_config():
+        os.execvp("nova", build_fallback_argv(command))
     sock = try_connect()
     if sock is None:
         os.execvp("nova", build_fallback_argv(command))  # pragma: no cover

@@ -441,8 +441,7 @@ def recorded_stream(
             f"{rel} is absent and the capsule predates ADR-0251 evidence digests, so "
             "an empty stream cannot be told apart from an unrecorded one",
         )
-    masked = rel in _finding_refs(proof, "masker_findings")
-    if masked:
+    if masker_touched(proof, rel):
         return StreamDigest(
             None,
             f"operator maskers (ADR-0135) changed {rel} at capture; replay cannot "
@@ -469,6 +468,12 @@ def replayed_stream(
         if raw:
             return StreamDigest(None, f"{rel} was not written to the replay capsule")
         return _digests(b"")
+    if masker_touched(proof, rel):
+        return StreamDigest(
+            None,
+            f"operator maskers (ADR-0135) changed {rel} in the replay capsule, so the "
+            "streams are not compared",
+        )
     return _digests(data or b"", redacted=rel in _finding_refs(proof, "findings"))
 
 
@@ -479,6 +484,15 @@ def _finding_refs(proof: dict[str, Any] | None, key: str) -> set[str]:
     if not isinstance(items, list):
         return set()
     return {str(f.get("target_ref")) for f in items if isinstance(f, dict)}
+
+
+def masker_touched(proof: dict[str, Any] | None, rel: str) -> bool:
+    """Whether a masker rewrote or withheld anything in the stream *rel*.
+
+    A finding names the line (``outputs/stdout.txt#L3``), a pipeline failure the file.
+    """
+    refs = _finding_refs(proof, "masker_findings") | _finding_refs(proof, "masker_errors")
+    return any(ref == rel or ref.startswith(f"{rel}#") for ref in refs)
 
 
 def _rules_hash(proof: dict[str, Any] | None) -> Any:

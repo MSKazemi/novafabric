@@ -70,6 +70,14 @@ def _print_summary(experiment: Experiment) -> None:
         f"({experiment.dataset_ref.dataset_hash[:19]}…)"
     )
     console.print(f"  items: {ok}/{len(experiment.runs)} ok")
+    not_scored = sum(1 for r in experiment.runs if r.not_scored is not None)
+    if not_scored:
+        console.print(
+            f"  not scored: {not_scored} (a masker changed the output; "
+            "neither pass nor fail)",
+            style="yellow",
+            markup=False,
+        )
     if experiment.score_config_digest is not None:
         console.print(
             f"  score config: {experiment.score_config_ref} ({experiment.score_config_digest})"
@@ -244,6 +252,7 @@ def experiment_run_cmd(
     from novafabric.eval.experiment_dataset import DatasetError, load_dataset
     from novafabric.eval.experiment_runner import run_experiment
     from novafabric.eval.score_config_pin import ScoreConfigPinError
+    from novafabric.masking import MaskerRegistrationError, MaskingConfigError
 
     full_command = list(command) + list(ctx.args)
     if not target.strip():
@@ -286,6 +295,9 @@ def experiment_run_cmd(
         _fail(str(exc))
     except CapsuleDirectoryError as exc:
         _fail(escape(str(exc)))
+    except (MaskingConfigError, MaskerRegistrationError) as exc:
+        console.print(f"[red]Masking pipeline error (fail-closed):[/red] {escape(str(exc))}")
+        raise typer.Exit(code=2) from exc
     try:
         path = save_experiment(experiment, experiments_dir)
     except SealedCapsuleError as exc:  # the store became a sealed capsule while the items ran
@@ -381,6 +393,8 @@ def experiment_show_cmd(
     _print_summary(experiment)
     for run in experiment.runs:
         console.print(f"  {run.item_id}: {run.status.value}  capsule={run.capsule_ref}")
+        if run.not_scored is not None:
+            console.print(f"    not scored: {run.not_scored}", style="yellow", markup=False)
 
 
 @experiment_app.command("compare")
