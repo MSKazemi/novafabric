@@ -31,7 +31,11 @@ from typing import Any, NoReturn
 logger = logging.getLogger(__name__)
 
 #: ``-P``: the current directory is not an import location for the worker.
-WORKER_COMMAND: tuple[str, ...] = (sys.executable, "-P", "-m", "novafabric.kg.worker")
+#: ``faulthandler``: a segmentation fault writes the Python stack to stderr, which
+#: the worker shares with the server, so a crash says which call it was in.
+WORKER_COMMAND: tuple[str, ...] = (
+    sys.executable, "-P", "-X", "faulthandler", "-m", "novafabric.kg.worker",
+)
 
 #: A worker silent for this long (no capsule finished, no reply) is stopped.
 IDLE_TIMEOUT_S = 300.0
@@ -70,6 +74,18 @@ def _describe_exit(code: int) -> str:
         except ValueError:
             return f"was killed by signal {-code}"
     return f"exited with status {code} without a result"
+
+
+def _describe_store(db_path: Path) -> str:
+    """The sizes of the store's files, to record the conditions of a failure."""
+    sizes = []
+    for suffix in ("", ".wal", ".shadow"):
+        path = db_path.with_name(db_path.name + suffix)
+        try:
+            sizes.append(f"{path.name} {path.stat().st_size} bytes")
+        except OSError:
+            continue  # absent, or not readable: leave it out, never fail the report
+    return ", ".join(sizes) or "none"
 
 
 class IsolatedKG:
@@ -261,6 +277,8 @@ class IsolatedKG:
         """
         delay = min(self._close_retry * 2**self._failures, self._close_retry_max)
         self._failures += 1
+        logger.error("Knowledge graph store files after the failure: %s.",
+                     _describe_store(db_path))
         recovery = (
             "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
             "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "

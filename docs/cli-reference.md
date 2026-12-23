@@ -13270,6 +13270,11 @@ The cause of a crash while closing the store in the Kuzu library is not establis
 worker wrote was committed to the store's log before it closed. If failures keep
 happening, recover the store as described below.
 
+To report such a crash, send the server's log and, if you can, the store files. The
+log holds the sizes of the store files after each failure and, for a segmentation
+fault, the worker's Python stack (written to the server's standard error, so keep
+that too). The stack names files, functions and line numbers, not data.
+
 **On 0.114.0, moving the store aside does not fix the crash.** That release opens
 the store twice in one process, so a new store can crash the server too. Until you
 upgrade, only the `NOVA_KG_PATH` setting at the end of this section avoids it.
