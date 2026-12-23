@@ -14,11 +14,11 @@ stand-in, not Langfuse.
 What was tested about privacy, separate projects, reliability and performance, and what was not, is
 in [the test matrix](langfuse-test-matrix.md).
 
-The other direction, reading a trace from Langfuse, is [Langfuse import](langfuse-import.md).
-
 Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, so a run captured
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no
 setting or environment variable that turns it on.
+
+The other direction, reading a trace from Langfuse, is [Langfuse import](langfuse-import.md).
 
 ```python
 import base64
