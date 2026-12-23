@@ -275,8 +275,26 @@ Run the bootstrap script once, from the repository root, before the first
 ```bash
 python3 scripts/compose_bootstrap.py          # or: make compose-bootstrap
 python3 scripts/compose_bootstrap.py --check  # exit 0 = every secret set, file is 0600
+DATA="${NOVA_DATA_DIR:-$HOME/novafabric-data}"
+mkdir -p "$DATA/capsules" "$DATA/nova"        # before the first up, or Docker creates them as root
+# only if `id -u` is not 1000:  sudo chown -R 1000:1000 "$DATA/capsules" "$DATA/nova"
 make dev-up                                   # or: make prod-up / make age-up
 ```
+
+The containers run as uid 1000. Without the two directories, Docker creates them
+owned by root, `nova` restarts with `Permission denied` on `/data/nova`, and
+`make dev-up` fails.
+
+To record a first run that the dashboard shows, write it to the capsule
+directory the dashboard reads:
+
+```bash
+docker compose -f deploy/docker/docker-compose.yml exec -T nova \
+  nova capture -o /data/capsules python -c 'print(1)'
+```
+
+Without `-o /data/capsules`, a capture inside the container goes to
+`/data/nova/capsules`, which the dashboard does not list.
 
 What the script does:
 

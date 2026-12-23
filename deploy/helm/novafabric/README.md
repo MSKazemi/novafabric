@@ -51,8 +51,12 @@ every render.
 password the database already has, which is `nova` if you never changed it:
 
 ```bash
-helm upgrade nova deploy/helm/novafabric -f <your values file> --set postgres.auth.password=nova
+helm upgrade nova deploy/helm/novafabric -f <your values file> \
+  --set postgres.auth.password=nova --set upgradeAcknowledged=true
 ```
+
+Every `helm upgrade` of this chart needs `upgradeAcknowledged: true`, here or in your values file.
+Without it the render stops with `Refusing to upgrade`.
 
 Postgres applies `POSTGRES_PASSWORD` only when it first creates its data directory. A new value
 in the chart changes the Secret but not the database, and the server can then no longer log in.
