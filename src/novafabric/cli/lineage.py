@@ -13,6 +13,7 @@ from rich.markup import escape
 from rich.tree import Tree
 
 from novafabric.capsule._manifest_write import sealed_capsule_containing
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.lineage._importer import (
     ImportResult,
@@ -455,6 +456,10 @@ def export_prov_cmd(
             f"[red]x[/red] Unknown --format {fmt!r}; choose 'prov-json' or 'prov-n'."
         )
         raise typer.Exit(code=2)
+
+    require_readable_capsule(
+        capsule_dir, "nova lineage export-prov", records=("lineage.jsonl",)
+    )
 
     try:
         if fmt_norm == "prov-n":

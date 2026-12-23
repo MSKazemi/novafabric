@@ -30,6 +30,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 from novafabric.cli._output import emit_json
 
@@ -166,7 +167,8 @@ def export_inspect_cmd(
 ) -> None:
     """Export a capsule's scores.jsonl as an Inspect-compatible JSON log (NF-024).
 
-    A capsule without scores exports a valid empty log. If the capsule was
+    A capsule without scores exports a valid empty log; an empty directory or a
+    damaged capsule.yaml exits 2. If the capsule was
     itself imported from Inspect, the preserved header (task/model/run id)
     is restored.
 
@@ -174,11 +176,17 @@ def export_inspect_cmd(
     Examples:
       nova eval export-inspect ./my-capsule -o inspect-log.json
     """
-    from novafabric.eval.inspect_interop import export_inspect_log
+    from novafabric.eval.inspect_interop import IMPORT_RECORD_PATH, export_inspect_log
 
     if not capsule.is_dir():
         raise typer.BadParameter(f"not a capsule directory: {capsule}")
 
+    require_readable_capsule(
+        capsule,
+        "nova eval export-inspect",
+        code=2,
+        records=("scores.jsonl", str(IMPORT_RECORD_PATH)),
+    )
     log = export_inspect_log(capsule)
     payload = json.dumps(log, indent=2)
     if output is not None:

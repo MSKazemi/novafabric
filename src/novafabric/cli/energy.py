@@ -18,6 +18,7 @@ import typer
 
 from novafabric._capsule_fs import CapsuleEntryError
 from novafabric.capsule._manifest_write import SealedCapsuleError
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._sealed_output import refuse_default_in_sealed_capsule
 from novafabric.energy._attribution import (
     EnergySamplesError,
@@ -121,11 +122,14 @@ def attest(
     typer.echo(f"wrote {len(receipts)} energy receipt(s) to {path}")
 
 
-def _read_all_receipts(capsule_dir: Path) -> list[EnergyReceipt]:
+def _read_all_receipts(capsule_dir: Path, command: str) -> list[EnergyReceipt]:
     """The capsule's receipts for ``verify`` and ``report``; exits when any is unreadable."""
     if not capsule_dir.is_dir():
         typer.echo(f"error: not a capsule directory: {capsule_dir}", err=True)
         raise typer.Exit(code=2)
+    require_readable_capsule(
+        capsule_dir, command, code=2, records=("energy-receipts.jsonl",)
+    )
     try:
         return load_receipts_strict(capsule_dir)
     except (ValueError, CapsuleEntryError) as exc:
@@ -143,7 +147,7 @@ def verify(
     Every non-blank line of energy-receipts.jsonl must be a readable receipt, or
     the check fails (exit 3). A path that is not a directory exits 2.
     """
-    receipts = _read_all_receipts(capsule_dir)
+    receipts = _read_all_receipts(capsule_dir, "nova energy verify")
     if not receipts:
         typer.echo("no energy-receipts.jsonl found")
         raise typer.Exit(_EXIT_OK)
@@ -180,7 +184,7 @@ def report(
 
     Exits 3 when a line cannot be read, so the listing is never partial.
     """
-    receipts = _read_all_receipts(capsule_dir)
+    receipts = _read_all_receipts(capsule_dir, "nova energy report")
     if output_format == "json":
         typer.echo(json.dumps([r.to_record() for r in receipts], indent=2))
         return

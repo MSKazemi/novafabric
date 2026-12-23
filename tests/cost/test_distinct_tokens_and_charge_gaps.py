@@ -170,6 +170,7 @@ def test_one_unknown_call_makes_the_total_unknown(tmp_path: Path) -> None:
 def test_no_calls_is_unknown_not_zero(tmp_path: Path) -> None:
     capsule = tmp_path / "empty"
     capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: no-calls\n", encoding="utf-8")
     assert _estimate(capsule)["distinct_tokens"]["total"] is None
 
 

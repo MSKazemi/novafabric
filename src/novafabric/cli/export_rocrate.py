@@ -6,6 +6,7 @@ from typing import Annotated, Optional
 import typer
 from rich.console import Console
 
+from novafabric.cli._capsule_check import require_readable_capsule
 from novafabric.cli._markup import safe
 
 console = Console()
@@ -47,6 +48,7 @@ def export_rocrate_cmd(
 
     out_path = Path(output) if output else capsule_dir.parent / f"{capsule_dir.name}.rocrate.zip"
 
+    require_readable_capsule(capsule_dir, "nova export-rocrate")
     try:
         written = export_ro_crate(capsule_dir, out_path)
     except (

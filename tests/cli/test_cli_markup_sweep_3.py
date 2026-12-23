@@ -110,6 +110,7 @@ def test_provenance_show_on_a_markup_shaped_missing_capsule(tmp_path: Path) -> N
 def test_memory_trace_prints_a_markup_shaped_key_literally(tmp_path: Path) -> None:
     capsule = tmp_path / "cap"
     capsule.mkdir()
+    (capsule / "capsule.yaml").write_text("run_id: cap\n")
 
     for key in (CLOSE_TAG, LINK_TAG):
         result = runner.invoke(app, ["memory", "trace", str(capsule), "--key", key])

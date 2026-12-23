@@ -256,6 +256,7 @@ def test_export_inspect_to_file_roundtrip(tmp_path: Path) -> None:
 def test_export_inspect_capsule_without_scores(tmp_path: Path) -> None:
     cap = tmp_path / "empty"
     cap.mkdir()
+    (cap / "capsule.yaml").write_text("run_id: no-scores\n", encoding="utf-8")
     result = runner.invoke(app, ["eval", "export-inspect", str(cap)])
     assert result.exit_code == 0, result.output
     assert '"total_samples": 0' in result.output
