@@ -173,6 +173,7 @@ def test_migrate_schema_explicit_flag_wins(
 ) -> None:
     monkeypatch.setenv("NOVAFABRIC_CAPSULE_DIR", str(env_store))
     flag = tmp_path / "flag"
+    flag.mkdir()
     assert _migrate_walks(monkeypatch, "--capsule-dir", str(flag)) == flag
 
 
