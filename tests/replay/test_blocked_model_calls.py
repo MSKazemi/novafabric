@@ -91,3 +91,4 @@ def test_a_landlock_replay_reports_a_let_through_call_as_blocked(
     said = " ".join(replayed.output.split())
     assert "blocked by --hermetic (--permissive): 1 model call" in said
     assert "sent live" not in said
+    assert "observed, and blocked by --hermetic" in said

@@ -616,7 +616,9 @@ def replay_cmd(
                 f"{echo.get('not_checked', 0)} not checked",
                 markup=False,
             )
-        _print_network(contract)
+        _print_network(
+            contract, blocked=(result.hermetic or {}).get("mechanism") == "landlock"
+        )
         if result.hermetic is not None:
             _print_hermetic(result.hermetic)
     if result.error and (
@@ -765,10 +767,11 @@ def _print_model_calls(
         console.print(f"    {message}", markup=False, highlight=False)
 
 
-def _print_network(contract: dict[str, Any]) -> None:
+def _print_network(contract: dict[str, Any], *, blocked: bool = False) -> None:
     """The network line and, when children were started, what was observed of them.
 
-    ADR-0304: observed, never blocked. ADR-0319: the count covers the
+    ADR-0304: observed, never blocked by the observer (*blocked*: the Landlock sandbox
+    lets no connection out, and the line says so). ADR-0319: the count covers the
     processes that reported in; a child that did not is named as unobserved and the
     count is then a lower bound -- never a bare "0". Only ``socket.socket.connect`` /
     ``connect_ex`` on IPv4/IPv6 is counted, so the line says so; a contract with
@@ -793,7 +796,9 @@ def _print_network(contract: dict[str, Any]) -> None:
             + (f" and {_plural(observed, 'observed child process', 'observed child processes')}"
                if observed else "")
             + (f" ({where})" if where else "")
-            + " — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets "
+            + (" — observed, and blocked by --hermetic" if blocked
+               else " — observed, not blocked")
+            + "; counted: IPv4/IPv6 connect() on Python sockets "
             "and datagrams sent with sendto/sendmsg (also on a direct _socket), not native "
             "code (grpcio, uvloop), Unix sockets or DNS lookups"
         )

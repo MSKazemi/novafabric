@@ -1791,7 +1791,9 @@ class MockModelDispatcher:
         if self._refuses_live:
             _report_divergence(self._events, "fail", ReplayUnrecordedModelCallError(
                 f"a call to {MODEL_SURFACES[queue]} has no recorded answer in the "
-                "capsule and was refused and not sent; pass --permissive to send it",
+                "capsule and was refused and not sent; "
+                + ("--permissive lets the workload go on, but --hermetic still blocks the call"
+                   if self._sends_blocked else "pass --permissive to send it"),
                 provider=QUEUE_PROVIDER[queue],
                 surface=MODEL_SURFACES[queue],
             ))

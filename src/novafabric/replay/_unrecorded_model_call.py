@@ -245,7 +245,10 @@ def unrecorded_model_call_divergence(
         else "to a model host of a provider the capsule recorded calls to"
     )
     if divergence_policy != "warn":
-        outcome = "was refused and not sent; pass --permissive to send it"
+        outcome = "was refused and not sent; " + (
+            "--permissive lets the workload go on, but --hermetic still blocks the call"
+            if blocked else "pass --permissive to send it"
+        )
     elif blocked:
         outcome = "was let through (--permissive) but blocked by --hermetic"
     else:

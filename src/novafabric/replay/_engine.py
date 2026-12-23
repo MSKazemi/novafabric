@@ -1454,7 +1454,7 @@ class ReplayEngine:
                     f"from the capsule ({describe_by_system(not_servable)}): "
                     "a call replay intercepts gets no recorded response "
                     "and does not reach the network; a call it does not intercept reaches "
-                    "its server; "
+                    "its server unless --hermetic blocks it; "
                     f"{describe_live_count(report.model_calls_live)}"
                 ),
                 "by_system": {k: dict(v) for k, v in not_servable.items()},
