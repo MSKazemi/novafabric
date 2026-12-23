@@ -156,9 +156,9 @@ class JurisdictionRoutingAdapter(WormAdapter):
         backend_b = self._backend_for_key(key_b)
         if backend_a is not backend_b:
             raise JurisdictionRoutingError(
-                "apply_identical spans two jurisdictions "
-                f"({key_a!r} vs {key_b!r}) — an identical-WORM pair must live in "
-                "one region"
+                "apply_identical spans two configured backends "
+                f"({key_a!r} vs {key_b!r}) — an identical-WORM pair must be written "
+                "to one backend"
             )
         return backend_a.apply_identical(
             key_a, data_a, sha256_a, key_b, data_b, sha256_b, retention_days
