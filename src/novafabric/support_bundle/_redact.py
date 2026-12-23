@@ -37,7 +37,9 @@ from typing import Any
 #: (``--token <x>``) and the secret path of a Slack or Discord webhook URL.
 #: v10 adds a token alone in an http(s) URL (``https://<token>@host``).
 #: v11 adds Groq and Perplexity keys as value patterns.
-REDACTION_RULESET_VERSION = "v11"
+#: v12 adds a ``code`` URL query value of 16 characters or more (an OAuth code, an
+#: Azure Functions key).
+REDACTION_RULESET_VERSION = "v12"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -121,10 +123,12 @@ _HEADER_SECRET_RE = re.compile(
 #: v6 adds ``ticket`` (``nova serve``'s single-use download ticket).
 #: Only after ``?``, ``&`` or ``;``, so prose like "sig=" in a sentence is kept;
 #: the value runs to the next ``&``, ``#``, space or quote, so the other
-#: parameters stay readable.
+#: parameters stay readable. ``code`` (v12) counts from 16 characters only: shorter
+#: ones are status, country or error codes.
 _QUERY_SECRET_RE = re.compile(
     r"([?&;](?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|"
-    r"x-goog-credential|sig|signature|access_token|token|ticket)=)[^&#\s\"']+",
+    r"x-goog-credential|sig|signature|access_token|token|ticket|code(?==[^&#\s\"']{16}))=)"
+    r"[^&#\s\"']+",
     re.IGNORECASE,
 )
 

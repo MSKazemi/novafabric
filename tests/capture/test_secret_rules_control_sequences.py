@@ -382,6 +382,7 @@ _SAMPLES = {
     "stripe-live-key": ("", "sk_" + "live_" + ALNUM40[:28]),
     "bearer-token": ("Authorization: Bearer ", "Zx9" + ALNUM40[:28]),
     "url-access-token": ("https://h/cb?access_token=", ALNUM40[:28]),
+    "url-credential": ("https://h/cb?api-key=", ALNUM40[:28]),
 }
 
 # SGR, erase, cursor, two-byte, charset, strings (OSC/DCS), shift-in, 8-bit CSI.
