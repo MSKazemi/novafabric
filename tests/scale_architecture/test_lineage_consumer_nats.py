@@ -109,6 +109,7 @@ def _run_until_fetch(
     fake_errors_mod: types.ModuleType,
     fetch_side_effect=None,
     fake_kuzu_mod: types.ModuleType | None = None,
+    flush_interval_s: float = 15.0,
 ) -> None:
     """Run run_from_nats until it attempts the first fetch, then break out.
 
@@ -131,7 +132,7 @@ def _run_until_fetch(
         {"nats": fake_nats_mod, "nats.errors": fake_errors_mod, "kuzu": fake_kuzu_mod},
     ):
         with pytest.raises(_StopLoop):
-            _run(consumer.run_from_nats(fetch_timeout=0.01))
+            _run(consumer.run_from_nats(fetch_timeout=0.01, flush_interval_s=flush_interval_s))
 
 
 # ---------------------------------------------------------------------------
@@ -432,9 +433,16 @@ class TestPoisonMessageAndFetchBackoff:
         fake_js.find_stream_name_by_subject = AsyncMock(return_value="novafabric-lineage")
         fake_nats_mod, fake_errors_mod = _build_fake_nats(fake_js)
         consumer = LineageConsumer(nats_url="nats://mocked:4222")
-        _run_until_fetch(
-            consumer, fake_js, fake_nats_mod, fake_errors_mod, fetch_side_effect=fetch
-        )
+        # The good event is acked once flushed: an interval of 0 flushes at once.
+        with patch.object(consumer, "bulk_insert_edges"):
+            _run_until_fetch(
+                consumer,
+                fake_js,
+                fake_nats_mod,
+                fake_errors_mod,
+                fetch_side_effect=fetch,
+                flush_interval_s=0.0,
+            )
         assert sorted(acked) == ["good", "poison"]  # the poison one must not be redelivered forever
         assert consumer.malformed_events == 1
 

@@ -42,7 +42,7 @@ HEADERS = {"host": "127.0.0.1:4321", "authorization": f"Bearer {TOKEN}"}
 
 KINDS = [
     "valid", "absent", "tampered_member", "tampered_manifest",
-    "corrupt_envelope", "seal_symlink", "seal_regular_file",
+    "corrupt_envelope", "seal_symlink", "seal_regular_file", "seal_renamed",
 ]
 INVALID_KINDS = [k for k in KINDS if k not in ("valid", "absent")]
 # POST /api/kg/ingest already refuses a capsule that holds a top-level link (a .seal link
@@ -130,6 +130,11 @@ def _make(store: Path, kind: str, work: Path, name: str = "cap") -> Path:
             child.unlink()
         seal.rmdir()
         seal.write_text("not a directory")
+    elif kind == "seal_renamed":
+        # No .seal left, but a kept one nothing records: not "never sealed".
+        seal.rename(capsule / ".seal.unsealed-x")
+        with (capsule / "model-calls.jsonl").open("a") as fh:
+            fh.write(json.dumps({**CALL, "model_call_id": "m2"}) + "\n")
     return capsule
 
 

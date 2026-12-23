@@ -17,6 +17,8 @@ interface RegistryBrowserProps {
   detailStatus?: { asset: string; state: 'loading' | 'error' | 'ready'; error?: string };
   /** Called with the shown asset, first and on every change. Must be stable. */
   onSelectionChange?: (name: string, version: string) => void;
+  /** An asset to show, asked for from outside (a deep link or the command palette). */
+  requested?: { name: string; version: string };
 }
 
 const TYPE_ICON: Record<AssetRecord['asset_type'], string> = {
@@ -45,6 +47,7 @@ export default function RegistryBrowser({
   emptyMessage = 'No assets registered yet. Try `nova register <spec.yaml>`.',
   detailStatus,
   onSelectionChange,
+  requested,
 }: RegistryBrowserProps = {}) {
   const assetsList = assetsInput ?? fixtureRegistry.assets;
   const evalResultsList = evalResultsInput ?? fixtureRegistry.eval_results;
@@ -72,6 +75,14 @@ export default function RegistryBrowser({
     if (!current) { setSelected(initial); return; }
     if (current !== selected) setSelected(current);
   }, [assetsList, initial, selected]);
+
+  // After the effect above, so the asked-for asset wins over the default.
+  const requestedName = requested?.name;
+  const requestedVersion = requested?.version;
+  useEffect(() => {
+    const asked = assetsList.find((a) => a.name === requestedName && a.version === requestedVersion);
+    if (asked) setSelected(asked);
+  }, [assetsList, requestedName, requestedVersion]);
 
   const selectedName = selected?.name;
   const selectedVersion = selected?.version;

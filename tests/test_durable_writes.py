@@ -74,7 +74,7 @@ def test_token_store_rewrite_is_durable_private_and_never_follows_a_planted_temp
     victim.write_text("untouched")
     (tmp_path / "tokens.tmp").symlink_to(victim)  # the old fixed temp name
 
-    token_store._write_all(path, [{"fingerprint": "abc"}])
+    token_store._write_lines(path, ['{"fingerprint": "abc"}'])
 
     durability.assert_durable(path)
     assert _mode(path) == 0o600

@@ -202,24 +202,6 @@ def test_a_member_name_that_is_not_utf8_is_named_and_refused(tmp_path: Path) -> 
     assert r"member name b'\xffEADME.md' is not valid UTF-8" in " ".join(result.output.split())
 
 
-@pytest.mark.parametrize("damage", [None, "encrypted", "name-not-utf8"])
-def test_json_output_is_a_usage_error_for_every_bundle(
-    tmp_path: Path, damage: str | None
-) -> None:
-    """Recorded behaviour: ``--json`` covers capsule directories only, so no bundle
-    is opened and no member can be named."""
-    raw = _intact(tmp_path)
-    if damage is not None:
-        raw = DAMAGE[damage](raw, "README.md")
-
-    result = _verify(tmp_path, raw, "--json")
-
-    assert result.exit_code == 2, result.output
-    assert "--json is supported for capsule directories" in " ".join(result.output.split())
-    assert "README.md" not in result.output
-    assert "Traceback" not in result.output
-
-
 def _directory_offset_past_its_start(raw: bytes) -> bytes:
     """The end record places the index later than it is: every member offset goes negative."""
     end = raw.rfind(b"PK\x05\x06")

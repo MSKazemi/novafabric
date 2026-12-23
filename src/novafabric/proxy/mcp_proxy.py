@@ -45,13 +45,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import IO, TYPE_CHECKING, Any, TypeGuard
-from urllib.parse import urlsplit, urlunsplit
 
 from novafabric.capture._ulid import new_ulid
 from novafabric.capture.hooks._fail_open import note_capture_failure
 from novafabric.capture.hooks._mcp import mcp_tool_error
 from novafabric.mcp.exchanges import ExchangeTracker
 from novafabric.proxy._relay import HandlerSink, ResponseSink, read_request_body
+from novafabric.proxy._url import redacted_url, upstream_url_error
 from novafabric.proxy.api_proxy import _filter_forwarded_headers, _filter_response_headers
 
 _log = logging.getLogger(__name__)
@@ -436,14 +436,6 @@ def _is_initialize(msg: Any) -> bool:
     return isinstance(msg, dict) and msg.get("method") == "initialize"
 
 
-def _redacted(url: str) -> str:
-    """*url* without userinfo, query or fragment, which may carry a secret."""
-    parts = urlsplit(url)
-    host = parts.hostname or ""
-    netloc = f"{host}:{parts.port}" if parts.port else host
-    return urlunsplit((parts.scheme, netloc, parts.path, "", ""))
-
-
 def _is_tools_call(msg: Any) -> bool:
     return (
         isinstance(msg, dict)
@@ -647,10 +639,8 @@ class MCPHttpProxy:
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
     ) -> None:
-        if not upstream_url.startswith(("http://", "https://")):
-            raise ValueError(
-                f"upstream_url must start with http:// or https://, got {upstream_url!r}"
-            )
+        if (problem := upstream_url_error(upstream_url)) is not None:
+            raise ValueError(f"upstream_url {problem}")
         self._listen_host = listen_host
         self._listen_port = listen_port
         self._upstream_url = upstream_url.rstrip("/")
@@ -781,7 +771,7 @@ class MCPHttpProxy:
             failure = exc
         except Exception as exc:  # noqa: BLE001 - recorded and logged, never silent
             failure = exc
-            _log.warning("mcp-proxy: relay to %s failed: %r", _redacted(self._upstream_url), exc)
+            _log.warning("mcp-proxy: relay to %s failed: %r", redacted_url(self._upstream_url), exc)
         failure_text = (str(failure) or type(failure).__name__) if failure is not None else None
 
         if failure is not None and not streaming:

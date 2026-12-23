@@ -48,6 +48,7 @@ from novafabric.capture.record_roles import count_logical_model_calls_in_file
 from novafabric.capture.replay import minimal_replay_policy
 from novafabric.capture.secrets import (
     SecretScannerV0,
+    mask_secret_flag_values,
     recompute_chain_hash,
     redact_secrets_in_text,
 )
@@ -544,7 +545,9 @@ class CaptureOrchestrator:
             if is_configured():
                 from novafabric.lineage._openlineage import build_start_event
                 emit_if_configured([build_start_event(
-                    run_id, [redact_secrets_in_text(a) for a in command], created_at
+                    run_id,
+                    [redact_secrets_in_text(a) for a in mask_secret_flag_values(command)],
+                    created_at,
                 )])
         except Exception as _ol_exc:
             import sys as _sys
@@ -655,7 +658,11 @@ class CaptureOrchestrator:
             "finished_at": finished_at,
             "duration_ms": duration_ms,
             "status": "ok" if exit_code == 0 else "error",
-            "attributes": {"command": command, "exit_code": exit_code},
+            # The recorded copy: the manifest is masked where it is written, and the
+            # pack scans this file, but only the flag says a password is one.
+            "attributes": {
+                "command": mask_secret_flag_values(command), "exit_code": exit_code,
+            },
         })
 
         # Block on the parallel env-lock capture (started above). For a

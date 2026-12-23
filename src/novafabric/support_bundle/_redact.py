@@ -29,7 +29,8 @@ from typing import Any
 #: Web Token, and the body of a PEM private-key block.
 #: v6 adds the ``ticket`` query parameter (the single-use evidence-download ticket
 #: of ``nova serve``) to the URL-query credentials.
-REDACTION_RULESET_VERSION = "v6"
+#: v7 adds Google API keys, GitLab tokens and Stripe live keys as value patterns.
+REDACTION_RULESET_VERSION = "v7"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -177,7 +178,7 @@ _PEM_ORPHAN_BODY_RE = re.compile(
 #: Scope: the **prefixed** rules of the capsule secret pack
 #: (``novafabric.capture.secrets``, gitleaks-core-v0), whose distinctive
 #: prefixes make a false positive nearly impossible (since pack 0.7.0 that
-#: includes GitHub and AWS), plus Slack, which the pack does not carry. The
+#: includes GitHub and AWS, and since 0.9.0 Slack, Google, GitLab and Stripe). The
 #: AWS secret access key has no prefix and is matched only when its key name
 #: anchors it, as in the pack.
 #:
@@ -209,6 +210,12 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
         r"(?:[\s\\\"']*[:=]+[\s\\\"']*|\s+)[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])",
     ),
     ("slack-token", r"xox[baprs]-[A-Za-z0-9\-]{10,80}"),
+    ("google-api-key", r"(?<![A-Za-z0-9_\-])AIza[A-Za-z0-9_\-]{35}(?![A-Za-z0-9_\-])"),
+    (
+        "gitlab-token",
+        r"(?<![A-Za-z0-9])gl(?:pat|dt|rt|ptt|ft|soat|cbt|imt|oas|agent)-[A-Za-z0-9_\-]{20,}",
+    ),
+    ("stripe-live-key", r"(?<![A-Za-z0-9_])(?:sk|rk)_live_[A-Za-z0-9]{16,}"),
 )
 
 _VALUE_SECRET_RE = re.compile(

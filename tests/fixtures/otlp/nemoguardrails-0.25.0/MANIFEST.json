@@ -1,0 +1,14 @@
+{
+ "producer": {
+  "license": "Apache-2.0",
+  "name": "nemoguardrails",
+  "version": "0.25.0",
+  "wheel_sha256": "sha256:a138e8770d2d8889d4c0c0d989dc9801a3687e285924f5fa6a4ff0c8c8b6100e"
+ },
+ "sha256": {
+  "iorails-allowed.pb": "sha256:a0bad17b8d05bda270a23ee576e13aed27a5dcccbad18c775fb523d244b40aa3",
+  "llmrails-allowed.pb": "sha256:4cf9df7bc2dc03ef24a4f2b712b8978c770cd97b97ea4a4f3f9def1784478783",
+  "llmrails-content.pb": "sha256:2bdc4236efc2b18483abcd13ca1341592f7535bd53b4f990af53dc39789636c1",
+  "llmrails-refused.pb": "sha256:7f216c9fb0db243ffeaf41821f4182b04664884b6d7f1bc201127e24a4fd1577"
+ }
+}

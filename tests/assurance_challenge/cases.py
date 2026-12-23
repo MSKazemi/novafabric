@@ -26,6 +26,9 @@ from assurance_challenge import corpus
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "golden-capsule" / "v0.109.0-evidence-lab"
 #: Signer of the golden capsule, recorded by an earlier independent verification.
 GOLDEN_PIN = "f1a78f9fc29cedd75675ac70f631b8a2a492b7400f83c3bdacf786e0da3281ea"
+#: A recorded TSA response over bytes that are no envelope of this kit.
+FOREIGN_TOKEN = Path(__file__).parents[1] / "fixtures" / "rfc3161" / "freetsa-response.tsr"
+OTHER_RUN = "01SOMEOTHERRUN"
 ACTION = "sha256:" + hashlib.sha256(b"synthetic action").hexdigest()
 
 
@@ -85,7 +88,7 @@ class Kit:
 def ledger(*, tool_calls: int = 3, model_calls: int = 2, **extra: Any) -> dict[str, Any]:
     events = [{"surface": "model_call", "id": f"m{n}"} for n in range(1, model_calls + 1)]
     events += [{"surface": "tool_call", "id": f"t{n}"} for n in range(1, tool_calls + 1)]
-    return {"events": events, **extra}
+    return {"run_id": corpus.RUN, "events": events, **extra}
 
 
 def _attempt(disposition: str, **extra: Any) -> dict[str, Any]:
@@ -194,6 +197,26 @@ def build(kit: Kit, cid: str, claim_scope: list[str], case: Path) -> Path:
         extra = "not a record\n" if cid == "C05" else corpus.jsonl({"tool_call_id": "t1"})
         content["tool-calls.jsonl"] += extra
         _capsule(kit, case, content=content)
+    elif cid == "I06":
+        path = _capsule(kit, case) / "tool-calls.jsonl"
+        first, second, *rest = path.read_text().splitlines(keepends=True)
+        path.write_text("".join([second, first, *rest]))
+    elif cid == "TS01":
+        (_capsule(kit, case) / ".seal" / "manifest.dsse.tsr").write_bytes(b"not a token")
+    elif cid == "TS02":
+        shutil.copyfile(FOREIGN_TOKEN, _capsule(kit, case) / ".seal" / "manifest.dsse.tsr")
+    elif cid == "L01":
+        path = _capsule(kit, case) / ".seal" / "log-entry.json"
+        logged = json.loads(path.read_text())
+        assert logged["entry"]["capsule_id"]  # change the field that is there, add none
+        logged["entry"]["capsule_id"] = "0" * 64
+        path.write_text(json.dumps(logged))
+    elif cid == "W01":
+        content = corpus.files()
+        content["redaction-proof.json"] = content["redaction-proof.json"].replace(
+            corpus.RUN, OTHER_RUN
+        )
+        _capsule(kit, case, content=content, fields=corpus.manifest(run_id=OTHER_RUN))
     elif cid == "S01":
         _envelope(
             _capsule(kit, case),
@@ -241,7 +264,7 @@ def build(kit: Kit, cid: str, claim_scope: list[str], case: Path) -> Path:
             _approval(
                 kit,
                 case,
-                run_id="01SOMEOTHERRUN" if cid == "A02" else corpus.RUN,
+                run_id=OTHER_RUN if cid == "A02" else corpus.RUN,
                 signer="someone-else" if cid == "A04" else "approver",
             )
         else:
@@ -334,6 +357,10 @@ def build_bundle(
         return case
     elif cid == "B07":
         duplicate = "run-capsule/trace.jsonl"
+    elif cid == "B08":
+        edges = "lineage-subgraph/edges.jsonl"
+        data[edges] = data[edges] + corpus.jsonl({"from": "01SOMEOTHERRUN"}).encode()
+        _restate(data, edges)
     else:
         raise KeyError(cid)
     _write(bundle, data, duplicate)

@@ -33,26 +33,14 @@ UNDETECTED: dict[str, tuple[str, str]] = {
         "bare 40-character AWS secret access key",
     ),
     "pinecone-legacy-uuid": ("3f2504e0-4f89-11d3-" + "9a0c-0305e82c3301", "bare UUID"),
-    "pem-private-key": (
-        "-----BEGIN " + "RSA PRIVATE KEY-----\nMIIEow" + "IBAAKCAQEA" * 5,
-        "PEM",
-    ),
-    "jwt": (
-        "eyJhbGciOiJIUzI1NiJ9"
-        + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0"
-        + ".dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U",
-        "JWTs",
-    ),
-    "bearer-header": ("Authorization: Bearer " + "abcDEF123456ghiJKL789012mnoPQR", "Bearer"),
     "password-assignment": ("password=" + "hunter2Correct!", "password=…"),
     "keyword-connection-string": (
         "host=db.example.com user=admin password=" + "S3cretPassw0rd",
         "host=… password=…",
     ),
     "url-user-only": ("https://" + "S3cretPassw0rd" + "@git.example.com/r.git", "https://token@host"),
-    "slack-bot-token": ("xox" + "b-123456789012-1234567890123-" + "AbCdEfGhIjKlMnOpQrStUvWx", "Slack"),
-    "stripe-live-key": ("sk_" + "live_" + "4eC39HqLyjWDarjtT1zdp7dc", "Stripe"),
-    "google-api-key": ("AIza" + "SyD-9tSrke72PouQMnMX-a7eZSW0jkFMBWY", "Google"),
+    "stripe-test-key": ("sk_" + "test_" + "4eC39HqLyjWDarjtT1zdp7dc", "Stripe test"),
+    "bearer-without-a-digit": ("Bearer " + "abcdefGHIJKLmnopqrSTUVwx", "without a digit"),
     "azure-openai-hex32": ("0123456789abcdef" * 2, "Azure"),
     "email-address": ("jane.doe" + "@example.com", "email addresses"),
     # A key split by a control sequence the scanner does not read. Each is the first

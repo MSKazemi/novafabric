@@ -1,13 +1,14 @@
-"""The server and the dashboard warn once when seal bundles are left under ``~/.novafabric``.
+"""The server and the dashboard warn once about seal bundles only under ``~/.novafabric``.
 
-They used ``nova_home()`` for the promote bundle store; they now use the directory ``nova seal``
-uses. With ``NOVAFABRIC_HOME`` unset the two differ, and bundles kept under the old one are no
-longer found. The service logs one warning naming both places. It never reads or moves them.
+They used ``nova_home()`` for the promote bundle store; they now write to the directory ``nova
+seal`` uses and still read the old one. While it holds a bundle that has not been copied, the
+service logs one warning naming both places. The warning reads and moves nothing.
 """
 
 from __future__ import annotations
 
 import logging
+import shutil
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,8 @@ import pytest
 from novafabric import _paths
 from novafabric.promote import service_data_dir
 from novafabric.promote.bundle_store import PromoteBundleStore
-from novafabric.promote.service_data_dir import service_seal_data_dir, store_holds_bundles
+from novafabric.promote.service_data_dir import service_seal_data_dir
+from novafabric.promote.state_migration import uncopied_capsules
 
 LOGGER = "novafabric.promote.service_data_dir"
 
@@ -60,7 +62,7 @@ def test_bundles_under_the_old_directory_warn_once_naming_both_paths(
     (message,) = _warnings(caplog)
     assert str(_old(home)) in message
     assert str(_new(home)) in message
-    assert "NOVAFABRIC_HOME" in message
+    assert "nova seal migrate-bundles" in message
 
 
 @pytest.mark.parametrize("kind", ["proposal", "approval", "bypass"])
@@ -119,7 +121,7 @@ def test_no_warning_when_both_resolve_to_the_same_directory(
     assert _warnings(caplog) == []
 
 
-def test_the_old_data_is_neither_read_nor_moved(
+def test_the_warning_moves_nothing(
     home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     _put_proposal(_old(home))
@@ -139,16 +141,26 @@ def test_a_linked_capsule_directory_is_not_followed(
     promote = _old(home) / "promote"
     promote.mkdir(parents=True)
     (promote / "cap-1").symlink_to(elsewhere.parent, target_is_directory=True)
-    assert store_holds_bundles(_old(home)) is False
+    assert uncopied_capsules(_new(home), _old(home)) == []
     with caplog.at_level(logging.WARNING, logger=LOGGER):
         service_seal_data_dir()
     assert _warnings(caplog) == []
 
 
 def test_a_store_that_cannot_be_listed_is_not_a_store(tmp_path: Path) -> None:
-    assert store_holds_bundles(tmp_path / "missing") is False
+    assert uncopied_capsules(tmp_path / "new", tmp_path / "missing") == []
     (tmp_path / "file").write_text("x")
-    assert store_holds_bundles(tmp_path / "file") is False
+    assert uncopied_capsules(tmp_path / "new", tmp_path / "file") == []
+
+
+def test_no_warning_once_the_old_bundles_are_copied(
+    home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _put_proposal(_old(home))
+    shutil.copytree(_old(home) / "promote", _new(home) / "promote")
+    with caplog.at_level(logging.WARNING, logger=LOGGER):
+        service_seal_data_dir()
+    assert _warnings(caplog) == []
 
 
 # The latch is module state: a test that leaves it set must not decide the next test's result.

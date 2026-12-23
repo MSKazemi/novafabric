@@ -24,6 +24,7 @@ err_console = Console(stderr=True)
 
 
 def verify_cmd(
+    ctx: typer.Context,
     capsule_dir: Annotated[
         Path,
         typer.Argument(
@@ -168,9 +169,10 @@ def verify_cmd(
         typer.Option(
             "--json",
             help=(
-                "Print one JSON object instead of the text report (capsule directories, "
-                "local backend). Carries identity_trust and timestamp_ok (null when the "
-                "capsule has no RFC 3161 token) — ADR-0301, timestamp_trust "
+                "Print one JSON object instead of the text report (capsule directories "
+                "and Evidence Bundle ZIPs, local backend). Carries identity_trust and "
+                "timestamp_ok (null when the capsule has no RFC 3161 token) — ADR-0301, "
+                "timestamp_trust "
                 "(anchored|unanchored|absent|invalid), sealer_log and unanchored_claims. "
                 "Exit code is unchanged."
             ),
@@ -309,13 +311,31 @@ def verify_cmd(
       nova verify --public-key signer.pub.pem path/to/evidence-bundle.zip
     """
     export_manifest = capsule_dir.is_file() and _is_export_manifest(capsule_dir)
+    # NOVAFABRIC_SEAL_CONFIG configures the host; only the flag asks something of a bundle.
+    # Compared by name: typer vendors its own click, whose ParameterSource is not click's.
+    seal_config_source = ctx.get_parameter_source("seal_config")
+    seal_config_flag = getattr(seal_config_source, "name", None) == "COMMANDLINE"
+    # --json also reports an Evidence Bundle; options that only a capsule directory
+    # takes still refuse it there.
+    json_on_bundle = (
+        capsule_dir.suffix == ".zip"
+        and check_redaction is None
+        and backend == "local"
+        and ca_bundle is None
+        and not seal_config_flag
+    )
     for flag, given in (("--json", json_out), ("--strict", strict)):
         # --strict also reads an export manifest: it fails on what a member's seal omits.
-        if given and not (flag == "--strict" and export_manifest) and (
-            check_redaction is not None
-            or backend != "local"
-            or capsule_dir.suffix == ".zip"
-            or capsule_dir.is_file()
+        if (
+            given
+            and not (flag == "--strict" and export_manifest)
+            and not (flag == "--json" and json_on_bundle)
+            and (
+                check_redaction is not None
+                or backend != "local"
+                or capsule_dir.suffix == ".zip"
+                or capsule_dir.is_file()
+            )
         ):
             err_console.print(
                 f"[red]Error:[/red] {flag} is supported for capsule directories with the "
@@ -348,8 +368,19 @@ def verify_cmd(
     # recomputed them, so the guarantee shipped as written instructions in the
     # bundle README and every check had to be done by hand.
     if capsule_dir.suffix == ".zip":
+        _refuse_flags_a_bundle_ignores(
+            ca_bundle=ca_bundle,
+            crl_dir=crl_dir,
+            crl_strict=crl_strict,
+            tsa_ca_bundle=tsa_ca_bundle,
+            seal_config_flag=seal_config_flag,
+            backend=backend,
+        )
         if not capsule_dir.is_file():
-            console.print(f"[red]Error:[/red] bundle not found: {capsule_dir}")
+            if json_out:
+                _emit_json(_bundle_refusal(f"bundle not found: {capsule_dir.name}"))
+            else:
+                console.print(f"[red]Error:[/red] bundle not found: {capsule_dir}")
             raise typer.Exit(code=1)
         _verify_evidence_bundle(
             capsule_dir,
@@ -357,6 +388,7 @@ def verify_cmd(
             crl_dir=crl_dir,
             crl_strict=crl_strict,
             public_key=public_key,
+            json_out=json_out,
         )
         return
 
@@ -447,6 +479,38 @@ def verify_cmd(
             )
     finally:
         console.quiet = previous_quiet
+
+
+def _refuse_flags_a_bundle_ignores(
+    *,
+    ca_bundle: Path | None,
+    crl_dir: Path | None,
+    crl_strict: bool,
+    tsa_ca_bundle: Path | None,
+    seal_config_flag: bool,
+    backend: str,
+) -> None:
+    """Exit 2 for a flag the Evidence Bundle check would drop.
+
+    It validates no signer chain, consults CRLs only for the TSA chain, reads no
+    ``novaseal.yaml`` and has one backend. A dropped flag followed by PASSED reads as
+    the requested check having passed.
+    """
+    ignored = ["--ca-bundle"] if ca_bundle is not None else []
+    if tsa_ca_bundle is None:
+        ignored += ["--crl-dir"] if crl_dir is not None else []
+        ignored += ["--crl-strict"] if crl_strict else []
+    ignored += ["--seal-config"] if seal_config_flag else []
+    ignored += [f"--backend {escape(visible(backend))}"] if backend != "local" else []
+    if not ignored:
+        return
+    err_console.print(
+        f"[red]Error:[/red] {', '.join(ignored)} does not apply to an Evidence Bundle ZIP: "
+        "it has no signer chain check, reads no novaseal.yaml and has one backend, and CRLs "
+        "apply only to the timestamp chain (--tsa-ca-bundle). Pin the signer with --public-key.",
+        soft_wrap=True,
+    )
+    raise typer.Exit(code=2)
 
 
 def _read_ledger_pubkey(path: Path, *, strict: bool, capsule_directory: bool) -> bytes:
@@ -1296,7 +1360,7 @@ def _verify_sigstore(
     """
     # Check sigstore package is installed
     try:
-        import sigstore  # noqa: F401  # type: ignore[import-not-found]
+        import sigstore  # noqa: F401  # type: ignore[import-not-found,unused-ignore]
     except ImportError:
         err_console.print(
             "[red]Error:[/red] Sigstore backend requires: "
@@ -1398,6 +1462,7 @@ def _verify_evidence_bundle(
     crl_dir: Path | None = None,
     crl_strict: bool = False,
     public_key: Path | None = None,
+    json_out: bool = False,
 ) -> None:
     """Run the bundle's verification recipe: digests, manifest_hash, signatures, subjects.
 
@@ -1414,6 +1479,9 @@ def _verify_evidence_bundle(
     ships, and its subject is checked against the manifest
     (:func:`novafabric.evidence.bundle_verify.verify_bundle_signatures`); with
     ``public_key`` the signer must also be that key. Exits 1 on any failure.
+
+    With ``json_out`` one JSON object is printed instead of the text report (see
+    :func:`_bundle_report`); the exit codes are the same.
     """
     import zipfile
 
@@ -1435,23 +1503,36 @@ def _verify_evidence_bundle(
         try:
             trusted_pems = load_trusted_public_keys(public_key)
         except TrustedKeysError as exc:
-            console.print(
-                f"[red]Error:[/red] cannot use --public-key: {escape(str(exc))}", soft_wrap=True
-            )
+            if json_out:
+                _emit_json(_bundle_refusal(f"cannot use --public-key: {exc}"))
+            else:
+                console.print(
+                    f"[red]Error:[/red] cannot use --public-key: {escape(str(exc))}",
+                    soft_wrap=True,
+                )
             raise typer.Exit(code=1) from None
     try:
         zf = zipfile.ZipFile(bundle_path)
     except ARCHIVE_OPEN_ERRORS as exc:
         reason = str(exc)
+        member = None
         if isinstance(exc, UnicodeDecodeError):
             # The one open error that carries the member's name: its raw bytes,
             # which ``repr`` keeps printable.
             reason = f"member name {exc.object[:200]!r} is not valid UTF-8"
-        console.print(
-            f"[red]Error:[/red] not a readable ZIP: {_archive_text(bundle_path)} "
-            f"({_archive_text(reason)})",
-            soft_wrap=True,
-        )
+        elif isinstance(exc, NotImplementedError):
+            # ``zipfile`` raises before it attaches the entry's name: read it from
+            # the central directory.
+            member = _newer_version_member(bundle_path)
+        if json_out:
+            _emit_json(_bundle_refusal(f"not a readable ZIP ({reason})", member=member))
+        else:
+            named = f"; member {member}" if member is not None else ""
+            console.print(
+                f"[red]Error:[/red] not a readable ZIP: {_archive_text(bundle_path)} "
+                f"({_archive_text(reason + named)})",
+                soft_wrap=True,
+            )
         raise typer.Exit(code=1) from exc
 
     # One verifier for the CLI and `POST /api/evidence/{bundle_id}/verify`, so the two
@@ -1465,9 +1546,13 @@ def _verify_evidence_bundle(
                 max_members=DEFAULT_MAX_MEMBERS,
             )
         except BundleArchiveError as exc:
-            console.print(
-                f"[red]Error:[/red] {_archive_text(f'{bundle_path}: {exc}')}", soft_wrap=True
-            )
+            if json_out:
+                _emit_json(_bundle_refusal(f"{bundle_path.name}: {exc}"))
+            else:
+                console.print(
+                    f"[red]Error:[/red] {_archive_text(f'{bundle_path}: {exc}')}",
+                    soft_wrap=True,
+                )
             raise typer.Exit(code=1) from exc
         names = set(zf.namelist())
         tsa_check = (
@@ -1475,6 +1560,12 @@ def _verify_evidence_bundle(
             if tsa_ca_bundle is not None
             else None
         )
+
+    if json_out:
+        _emit_json(_bundle_report(outcome, tsa_check, public_key_given=public_key is not None))
+        if not (outcome.ok and (tsa_check is None or tsa_check[0])):
+            raise typer.Exit(code=1)
+        return
 
     signed = outcome.signatures
     console.print(f"\nEvidence Bundle verification: {_archive_text(bundle_path.name)}")
@@ -1551,6 +1642,88 @@ def _verify_evidence_bundle(
         )
         return
     console.print("[green]Evidence Bundle verification PASSED[/green]")
+
+
+def _bundle_refusal(error: str, *, member: str | None = None) -> dict[str, Any]:
+    """The ``--json`` object for a bundle that could not be verified at all."""
+    return {"kind": "evidence_bundle", "valid": False, "error": error, "member": member}
+
+
+def _bundle_report(
+    outcome: Any, tsa_check: tuple[bool, str, list[str]] | None, *, public_key_given: bool
+) -> dict[str, Any]:
+    """The ``--json`` object for a verified bundle: the same facts as the text report."""
+    signed = outcome.signatures
+    tsa_ok = tsa_check is None or tsa_check[0]
+    return {
+        "kind": "evidence_bundle",
+        "valid": bool(outcome.ok and tsa_ok),
+        "bundle_id": outcome.manifest.get("bundle_id"),
+        "artifacts": outcome.artifact_count,
+        "artifacts_ok": outcome.digests_ok,
+        "complete": outcome.complete,
+        "no_extras": outcome.no_extras,
+        "modified": list(outcome.modified),
+        "missing": list(outcome.missing),
+        "unlisted": list(outcome.unlisted),
+        "duplicate_members": list(outcome.duplicate_members),
+        "container_problems": list(outcome.container_problems),
+        "manifest_hash_ok": signed.manifest_hash_ok,
+        "attestations_checked": signed.attestations_checked,
+        "bad_signatures": list(signed.bad_signatures),
+        "unsigned": list(signed.unsigned),
+        "bad_subjects": list(signed.bad_subjects),
+        "signature_errors": list(signed.errors),
+        "seal_notes": list(signed.seal_notes),
+        "members_signed": outcome.members_signed,
+        "unsigned_members": list(outcome.unsigned_members),
+        "member_problems": list(outcome.member_problems),
+        "signer_fingerprints": list(signed.signer_fingerprints),
+        "signer_pinned": public_key_given,
+        "signer_trusted": not signed.signer_not_trusted if public_key_given else None,
+        "timestamp": {
+            "present": outcome.has_timestamp_token,
+            "chain_checked": tsa_check is not None,
+            "chain_ok": tsa_check[0] if tsa_check is not None else None,
+        },
+    }
+
+
+def _newer_version_member(path: Path) -> str | None:
+    """The first entry that asks for a newer ZIP version than ``zipfile`` reads.
+
+    ``zipfile`` refuses such an archive before it attaches the name, so this reads the
+    central directory itself (bounded, no ZIP64). None when it cannot tell.
+    """
+    import struct
+
+    try:
+        with path.open("rb") as handle:
+            handle.seek(0, 2)
+            size = handle.tell()
+            handle.seek(max(0, size - 65557))
+            tail = handle.read()
+            at = tail.rfind(b"PK\x05\x06")
+            if at < 0 or len(tail) - at < 22:
+                return None
+            _disk, _cd_disk, _on_disk, _total, cd_size, cd_offset, _comment = struct.unpack_from(
+                "<HHHHIIH", tail, at + 4
+            )
+            if cd_offset == 0xFFFFFFFF or cd_size > 16 << 20:
+                return None
+            handle.seek(cd_offset)
+            directory = handle.read(cd_size)
+    except OSError:
+        return None
+    pos = 0
+    while pos + 46 <= len(directory) and directory[pos : pos + 4] == b"PK\x01\x02":
+        flags = struct.unpack_from("<H", directory, pos + 8)[0]
+        name_len, extra_len, comment_len = struct.unpack_from("<HHH", directory, pos + 28)
+        if directory[pos + 6] > 63:  # zipfile.MAX_EXTRACT_VERSION
+            raw = directory[pos + 46 : pos + 46 + name_len]
+            return raw.decode("utf-8" if flags & 0x800 else "cp437", errors="replace")
+        pos += 46 + name_len + extra_len + comment_len
+    return None
 
 
 def _print_members(outcome: Any) -> None:

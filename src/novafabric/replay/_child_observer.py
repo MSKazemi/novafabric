@@ -427,6 +427,11 @@ class ConnectCounter:
         self._count = 0
         self._unserved_after_cap = False
 
+    @property
+    def events(self) -> Any:
+        """The log this counter writes to (the path observer shares it)."""
+        return self._events
+
     def seen(self, sock: Any, address: Any) -> bool:
         """Log one attempt; ``True`` when its ``network_live`` event was written
         (an attempt past the cap logs no outcome)."""
@@ -503,12 +508,115 @@ def observe_connect(original: Any, counter: ConnectCounter) -> Any:
     return observed
 
 
+#: Ways a process reaches a peer that no ``connect`` wrapper sees and that are not an IP
+#: destination to count. A closed set, named in ``network_observation_gaps``.
+UNOBSERVED_PATHS: tuple[str, ...] = ("unix_socket",)
+#: The event naming one such path a process used, once per process and path.
+UNOBSERVED_PATH_EVENT = "network_path_unobserved"
+#: Audit events the path observer reads (``sys.addaudithook``; they are raised in C, so they
+#: also fire for ``_socket.socket`` used directly and for UDP sent without ``connect``).
+_SOCKET_AUDIT_EVENTS = frozenset({"socket.connect", "socket.sendto", "socket.sendmsg"})
+#: Most (socket, destination) pairs the path observer remembers to count a datagram once.
+_DATAGRAM_MEMORY = 1024
+
+
+class SocketPathObserver:
+    """Report -- never block -- the socket paths the ``connect`` wrapper does not see.
+
+    The wrapper patches ``socket.socket.connect`` / ``connect_ex``, so it misses a datagram
+    sent with ``sendto`` / ``sendmsg`` and no ``connect``, a ``_socket.socket`` used
+    directly, and an AF_UNIX connection. CPython raises the audit events ``socket.connect``,
+    ``socket.sendto`` and ``socket.sendmsg`` for all of them, from C. This reads those:
+
+    * an IPv4/IPv6 datagram, and a connect on a socket that is not a ``socket.socket``
+      (so the wrapper never saw it), is counted like any other attempt, through the shared
+      :class:`ConnectCounter`; a datagram is counted once per socket and destination while
+      the memory lasts;
+    * an AF_UNIX connect, or a datagram sent to an address, is not an IP destination: it is
+      reported once per process as :data:`UNOBSERVED_PATH_EVENT` (``unix_socket``) and the
+      coverage reads ``partial``. Past :data:`_DATAGRAM_MEMORY` pairs a datagram is still
+      counted, only no longer de-duplicated.
+
+    The hook cannot be removed; ``uninstall`` makes it inert. Stdlib only: this module is
+    copied into replayed children.
+    """
+
+    def __init__(self, counter: ConnectCounter) -> None:
+        self._counter = counter
+        self._active = False
+        self._installed = False
+        self._datagrams: set[tuple[int, str, int]] = set()
+        self._reported: set[str] = set()
+        self._lock = threading.Lock()
+
+    def install(self) -> bool:
+        try:
+            if not self._installed:
+                sys.addaudithook(self._hook)
+                self._installed = True
+            self._active = True
+        except Exception:  # noqa: BLE001 -- observation must never break the workload
+            return False
+        return True
+
+    def uninstall(self) -> None:
+        self._active = False
+
+    def _hook(self, event: str, args: tuple[Any, ...]) -> None:
+        if not self._active or event not in _SOCKET_AUDIT_EVENTS:
+            return
+        try:
+            self._seen(event, args)
+        except Exception:  # noqa: BLE001 -- observation must never break the workload
+            pass
+
+    def _seen(self, event: str, args: tuple[Any, ...]) -> None:
+        import socket
+
+        sock, address = (list(args) + [None, None])[:2]
+        family = getattr(sock, "family", None)
+        if family == getattr(socket, "AF_UNIX", object()):
+            # A connect, or a datagram sent to an address with no connect: either reaches a
+            # local peer (a proxy that forwards to a provider). A send with no address uses
+            # the socket's existing peer, which was named when it was connected.
+            if event == "socket.connect" or address is not None:
+                self._report("unix_socket")
+            return
+        if family not in (socket.AF_INET, socket.AF_INET6):
+            return
+        if not isinstance(address, tuple) or len(address) < 2:
+            return
+        if event == "socket.connect":
+            # A ``socket.socket`` reaches the wrapper, which counts it and its outcome.
+            if not isinstance(sock, socket.socket):
+                self._counter.seen(sock, address)
+            return
+        key = (id(sock), str(address[0]), int(address[1]))
+        with self._lock:
+            if key in self._datagrams:
+                return
+            # Past the memory, stop de-duplicating but keep counting: a datagram that is
+            # counted twice is a cosmetic error, one that is not counted can leave the
+            # coverage reading complete. The counter bounds what it logs.
+            if len(self._datagrams) < _DATAGRAM_MEMORY:
+                self._datagrams.add(key)
+        self._counter.seen(sock, address)
+
+    def _report(self, path: str) -> None:
+        with self._lock:
+            if path in self._reported:
+                return
+            self._reported.add(path)
+        self._counter.events.emit(UNOBSERVED_PATH_EVENT, path=path)
+
+
 class SocketObserver:
     """Report -- never block -- IPv4/IPv6 connection attempts of this process,
     and how each ended (:func:`observe_connect`)."""
 
     def __init__(self, events: Any, *, cap: int = NETWORK_EVENT_CAP) -> None:
         self._counter = ConnectCounter(events, cap=cap)
+        self._paths = SocketPathObserver(self._counter)
 
     def install(self) -> bool:
         try:
@@ -519,6 +627,7 @@ class SocketObserver:
                 setattr(socket.socket, name, self._wrap(original))
         except Exception:  # noqa: BLE001 -- observation must never break the workload
             return False
+        self._paths.install()
         return True
 
     def _wrap(self, original: Any) -> Any:

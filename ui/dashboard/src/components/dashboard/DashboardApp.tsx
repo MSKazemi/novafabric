@@ -79,6 +79,9 @@ function writeTabParam(t: Tab): void {
     // Sub-navigation belongs to the tab that opened it — carrying ?sub= across
     // a tab switch would deep-link a group the new tab does not have.
     p.delete('sub');
+    // So do the entity a palette entry chose in Registry or Incidents.
+    p.delete('asset');
+    p.delete('incident');
     // Same rule for the Runs view's state (ADR-0232 D2): it describes the Runs
     // tab, and a link to another tab must not carry it along.
     if (t !== 'runs') stripRunsViewParams(p);
@@ -361,6 +364,15 @@ function DashboardInner() {
     writeTabParam(t);
   }, []);
 
+  // A palette entry for an asset or incident: its tab selects the id named in the URL.
+  const handleOpenEntity = useCallback((t: 'registry' | 'incidents', id: string) => {
+    handleTabChange(t);
+    const p = new URLSearchParams(window.location.search);
+    p.set(t === 'registry' ? 'asset' : 'incident', id);
+    window.history.replaceState({}, '', `${window.location.pathname}?${p.toString()}${window.location.hash}`);
+    notifyUrlStateChanged();
+  }, [handleTabChange]);
+
   // #255 — open a view of the shared investigation context (selected run + event).
   // Run search must select the exact entity, not only navigate to the Runs tab.
   // Keep the existing replaceState semantics of run selection (ADR-0232 D2), unless
@@ -438,8 +450,8 @@ function DashboardInner() {
   // Live entity search for the palette: jump to any run / asset / incident by id.
   // Rebuilt on each opening, so what it has read lasts no longer than the palette.
   const paletteSearch = useMemo(
-    () => createPaletteSearch(handleOpenRun, handleTabChange),
-    [showPalette, handleOpenRun, handleTabChange],
+    () => createPaletteSearch(handleOpenRun, handleOpenEntity),
+    [showPalette, handleOpenRun, handleOpenEntity],
   );
 
   if (!connected) {

@@ -54,7 +54,7 @@ import zipfile
 import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 API = "https://api.github.com"
@@ -68,6 +68,8 @@ class Verdict:
 
     state: str
     message: str
+    #: A release pass only: a publishing job must refuse after this.
+    publish_before: datetime | None = None
 
 
 def verdict(runs: list[dict[str, Any]], *, waited: float, grace: float) -> Verdict:
@@ -157,6 +159,8 @@ _SEVERITY = {"PASS": 0, "PENDING": 1, "FAIL": 2, "BLOCK": 3, "INVALID": 4}
 _RELEASE_TAG = re.compile(r"v\d+\.\d+\.\d+")
 #: Evidence older than this is not evidence for a release.
 _DAY = 24 * 3600
+#: How long the jobs after a passed gate may take to publish, however old its evidence.
+_PIPELINE_ALLOWANCE = timedelta(hours=3)
 
 
 class EvidenceError(Exception):
@@ -590,11 +594,16 @@ def _evaluate(
         )
     if jobs is None:
         return fail, f"{spec.key}: jobs of run {latest['id']} were not retrieved"
-    by_name = {j["name"]: j for j in jobs}
-    problems = [f"required job {n!r} is missing" for n in spec.required_jobs if n not in by_name]
-    for name, j in by_name.items():
-        if (name in spec.required_jobs or spec.all_jobs_must_pass) and j["conclusion"] != "success":
-            problems.append(f"job {name!r} concluded {j['conclusion']!r}")
+    present = {j["name"] for j in jobs}
+    problems = [f"required job {n!r} is missing" for n in spec.required_jobs if n not in present]
+    # Every job, not one per name: a second job of the same name must not hide a failed one.
+    for j in jobs:
+        if j["name"] not in spec.required_jobs and not spec.all_jobs_must_pass:
+            continue
+        if j["status"] != "completed":  # conclusion=success beside this contradicts itself
+            problems.append(f"job {j['name']!r} is {j['status']!r}")
+        elif j["conclusion"] != "success":
+            problems.append(f"job {j['name']!r} concluded {j['conclusion']!r}")
     if problems:
         return fail, f"{spec.key}: run {latest['id']}: " + "; ".join(problems)
     return "PASS", f"{spec.key}: run {latest['id']} passed"
@@ -1054,6 +1063,31 @@ def _still_running(spec: CheckSpec, ev: Evidence, req: ReleaseRequest, now: date
     return run is not None and run["status"] != "completed"
 
 
+def publish_deadline(
+    required: tuple[CheckSpec, ...],
+    evidence: Mapping[str, Evidence | EvidenceError],
+    req: ReleaseRequest,
+    decided: datetime,
+) -> datetime:
+    """Until when a pass decided at *decided* may be published from.
+
+    GitHub's "Re-run failed jobs" keeps the passed gate job, so the freshness rule is not
+    asked again: the publishing jobs compare the clock with this instead. It is when the
+    oldest evidence goes stale, but never before the pipeline has had its allowance.
+    """
+    expiries = []
+    for spec in required:
+        ev = evidence[spec.key]
+        if spec.max_age_s is None or isinstance(ev, EvidenceError):
+            continue
+        runs = [r for r in ev.runs if r["event"] in spec.events]
+        run, _ = _deciding_run(spec, runs, decided, req.tagged_at)
+        if run is not None:
+            expiries.append(run["created"] + timedelta(seconds=spec.max_age_s))
+    floor = decided + _PIPELINE_ALLOWANCE
+    return max(min(expiries, default=floor), floor)
+
+
 def wait_for_release(
     fetch: Fetch,
     repo: str,
@@ -1096,7 +1130,11 @@ def wait_for_release(
             return Verdict("fail", report)
         waiting = tuple(s for s, state, _ in results if state == "PENDING")
         if not waiting:
-            return Verdict("pass", f"every enforced check passed on {sha}\n{report}")
+            return Verdict(
+                "pass",
+                f"every enforced check passed on {sha}\n{report}",
+                publish_deadline(required, evidence, req, moment),
+            )
         absent = [
             s
             for s in waiting
@@ -1243,6 +1281,11 @@ def main(argv: list[str] | None = None) -> int:
         )
     if result.state == "pass":
         print(f"require-green-ci: {result.message}")
+        output = os.environ.get("GITHUB_OUTPUT")
+        if output and result.publish_before is not None:
+            # Not guarded: a deadline that cannot be recorded fails the gate.
+            with open(output, "a", encoding="utf-8") as fh:
+                fh.write(f"publish-before={int(result.publish_before.timestamp())}\n")
         return 0
     print(f"::error title=Release blocked::{result.message}".replace("\n", "%0A"))
     return 1

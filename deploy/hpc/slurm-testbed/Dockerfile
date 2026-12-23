@@ -10,7 +10,7 @@
 # The same uv as deploy/docker/Dockerfile (and CI's setup-uv steps). A named
 # stage, so Dependabot reads its tag; scripts/sync_uv_pins.py keeps it equal to
 # the runtime image's uv (tag and digest) after a Dependabot bump there.
-FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS node
 

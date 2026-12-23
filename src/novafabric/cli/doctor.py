@@ -8,7 +8,7 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from novafabric._paths import nova_home, seal_data_dir
+from novafabric._paths import seal_data_dir, seal_fallback_data_dirs
 from novafabric.capsule.env_contract import SchedulerEnvDiagnosis, diagnose_scheduler_env
 from novafabric.cli._extras import (
     declared_extras,
@@ -16,7 +16,7 @@ from novafabric.cli._extras import (
     missing_requirements,
     rich_install_command,
 )
-from novafabric.promote.service_data_dir import capsules_with_proposal
+from novafabric.promote.state_migration import uncopied_capsules
 from novafabric.storage import StorageInfo, get_backend
 
 console = Console()
@@ -600,40 +600,32 @@ def _legacy_token_count() -> tuple[int | None, str]:
 
 
 def _print_other_state_root_report() -> None:
-    """Name seal proposals kept in the other state location (first slice).
+    """Name seal bundles that are only in an older state location.
 
-    The seal commands and the server read ``seal_data_dir()``; proposals written under
-    ``nova_home()`` before they were unified are invisible to them. This only lists them
-    and says what would move them. It reads no proposal and moves nothing. Prints nothing
-    when the two locations are the same or no proposal is found there.
+    The seal commands, the server and the dashboard write ``seal_data_dir()`` and still
+    read the older places. This lists the capsules with a bundle not yet copied and names
+    the command that copies it. It reads no bundle and moves nothing. Prints nothing when
+    there is no older location or nothing is left there.
     """
     current = seal_data_dir()
-    other = nova_home()
-    if other == current:
-        return
-    capsules = capsules_with_proposal(other)
-    if not capsules:
-        return
-    console.print()
-    console.print("[bold]Seal proposals[/bold]")
-    console.print(
-        f"{len(capsules)} capsule(s) have a proposal under another state location, {other}; "
-        f"the seal commands and the server read {current}.",
-        markup=False,
-        soft_wrap=True,
-    )
-    for capsule in capsules[:20]:
-        console.print(f"  {capsule}", markup=False)
-    if len(capsules) > 20:
-        console.print(f"  ... and {len(capsules) - 20} more", markup=False)
-    console.print()
-    console.print("[bold]To move one[/bold] (nothing is moved automatically)")
-    example = capsules[0]
-    console.print(
-        f"mv {other / 'promote' / example} {current / 'promote'}/",
-        markup=False,
-        soft_wrap=True,
-    )
+    for other in seal_fallback_data_dirs(current):
+        capsules = uncopied_capsules(current, other)
+        if not capsules:
+            continue
+        console.print()
+        console.print("[bold]Seal bundles[/bold]")
+        console.print(
+            f"{len(capsules)} capsule(s) have a seal bundle only in another state location, "
+            f"{other}; it is read from there, and new bundles are written to {current}.",
+            markup=False,
+            soft_wrap=True,
+        )
+        for capsule in capsules[:20]:
+            console.print(f"  {capsule}", markup=False)
+        if len(capsules) > 20:
+            console.print(f"  ... and {len(capsules) - 20} more", markup=False)
+        console.print("To see what would be copied (nothing is written without --apply):")
+        console.print("  nova seal migrate-bundles", markup=False)
 
 
 def _print_legacy_token_report(*, explicit: bool) -> int | None:

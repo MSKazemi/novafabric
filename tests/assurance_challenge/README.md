@@ -14,9 +14,9 @@ Each is reported on its own. One never stands in for another.
 
 | Axis | Values | What it says |
 |---|---|---|
-| `integrity` | VALID, INVALID, UNSIGNED, UNKNOWN | signature and every sealed digest; INVALID for a link or special file; UNKNOWN when a file the seal does not name is present |
+| `integrity` | VALID, INVALID, UNSIGNED, UNKNOWN | signature and every sealed digest; INVALID for a link or special file, or a log entry or timestamp token that names other bytes; UNKNOWN when a file the seal does not name is present |
 | `signer_trust` | PINNED, UNTRUSTED, UNANCHORED, UNKNOWN | the certificate **presented** against a pin from outside the artifact; only `integrity` says that key signed these bytes |
-| `completeness` | COMPLETE, INCOMPLETE, UNKNOWN | persisted events against the expected-event ledger; UNKNOWN for unreadable or repeated records |
+| `completeness` | COMPLETE, INCOMPLETE, UNKNOWN | persisted events against the expected-event ledger of one run; INCOMPLETE for another run; UNKNOWN for unreadable or repeated records |
 | `policy` | NO_FINDING, FINDING, UNKNOWN, NOT_ASSESSED | recorded safety observations, and the approval the reviewer's ledger requires |
 | `replay` | EQUIVALENT, DIVERGED, UNKNOWN, NOT_RUN | declared replay outputs against the ledger |
 | `applicability` | NOT_DETERMINED | no artifact decides regulatory applicability |
@@ -49,11 +49,15 @@ No network, service or database is used. `openssl` must be on `PATH`.
 ## Limits
 
 - The replay comparator compares files the kit declares. It is not a NovaFabric replay.
-- The verifier does not check the transparency-log proof, RFC 3161 time or revocation.
+- A log entry and a timestamp token, when present, must name these bytes. The verifier does
+  not check the transparency-log proof, the TSA's signature, the time it claims or
+  revocation, and it does not notice a deleted log entry or token.
+- A capsule has no tenant field, so a sample from another tenant is represented only as
+  another run. Whether a set of samples covers its population is not checked.
 - **Zero false acceptance is a statement about this verifier, not about `nova assure`.**
   `nova assure` is not run on: A01, A02, A03, A04, R01, R02, R03, X01.
   Those cases test the kit's own builder and verifier.
-- `nova assure` exits 0 on these unaccepted cases: P02, T01, U01, C01, C03, C04, O02, O03, O04, R04, I05, C06.
+- `nova assure` exits 0 on these unaccepted cases: P02, T01, U01, C01, C03, C04, O02, O03, O04, R04, I05, C06, W01.
   It verifies a seal but pins no signer (it reports `signer_trust`), reads no ledger (it
   reports `completeness` as `unknown`, never complete) and requires no seal. Run
   `nova verify --ca-bundle` to require a signer; only an external ledger sees an event that
@@ -77,3 +81,9 @@ recorded to do (`product`) changes when the product does, and each change is dat
   unreadable record), to report `signer_trust` and `completeness`, and `nova verify --json`
   is to report `completeness` as `not_checked`. A pinned `nova verify` is now run on P01
   (accepts) and T01 (refuses).
+- 2026-12-22: cases I06, TS01, TS02, L01, W01 and B08 **added** (reordered records, a corrupt
+  or foreign timestamp token, a log entry for another payload, another run's capsule, replaced
+  lineage). Expected results and product observations were written from the source and
+  committed before the verifier was changed and before the product was run on them. The
+  ledger now names the run it describes; no earlier verdict changes. The first L01 builder
+  added a field instead of changing the logged ID; the builder was corrected, not the expectation.

@@ -8,6 +8,7 @@ the check it applies.
 
 from __future__ import annotations
 
+import os
 import tempfile
 from pathlib import Path
 
@@ -81,3 +82,24 @@ def test_the_real_state_directories_are_the_accounts_not_the_tests() -> None:
 
     assert dirs[0].parts[-3:] == (".local", "share", "novafabric")
     assert not any(d.is_relative_to(Path(tempfile.gettempdir()).resolve()) for d in dirs[:1])
+
+
+def test_every_default_location_in_the_account_home_is_watched() -> None:
+    from _data_roots import real_state_dirs
+
+    watched = {d.parts[-2:] for d in real_state_dirs()}
+
+    assert ("share", "novafabric") in watched
+    assert (".config", "novafabric") in watched
+    assert any(d.name == ".novafabric" for d in real_state_dirs())
+
+
+@pytest.mark.parametrize("name", ["NOVA_EVENTS_LOG", "NOVA_KG_PATH", "NOVA_EVENTS_COMMAND"])
+def test_a_nova_write_target_from_the_shell_is_stripped(name: str, tmp_path: Path) -> None:
+    from conftest import _apply_hermetic_env
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(name, "/live/target")
+        _apply_hermetic_env(patch, tmp_path)
+
+        assert name not in os.environ

@@ -377,6 +377,7 @@ nova capture --output-dir /mnt/runs python agent.py
 
 Options:
 - `--output-dir, -o PATH` — base directory for capsule storage (default: `$NOVAFABRIC_HOME/capsules/`)
+- `--daemon` / `--no-daemon` — hand a plain capture to the [warm capture daemon](warm-capture-daemon.md) when one is running; falls back to in-process capture when none is (experimental).
 - `--timeout FLOAT` — wall-clock deadline in seconds for the captured command: a positive, finite number (`inf`, `nan`, zero and negative values are a usage error, exit 2). Unset, `local`, `docker` and `kubernetes` use 600 s. For `slurm`, `lsf` and `pbs` the value becomes the job's time limit (`--time` in minutes, rounded up, `-W`, `-l walltime=`; an explicit `time`/`walltime` runner option wins); unset, Slurm uses the partition default, LSF `1:00` and PBS `01:00:00`, and NovaFabric stops polling the job after 3600 s. Increase for long-running agents: `nova capture --timeout 3600 python agent.py`
 - **Output cap.** For `slurm`, `lsf` and `pbs`, as for `local`, the capsule keeps the first 64 MiB of the job's stdout and of its stderr, with a line saying how many bytes were not kept. The log files themselves are left as the scheduler wrote them.
 - **Working directory.** A `slurm` job runs in the directory you ran `nova capture` in (`sbatch --chdir`), like `local`, `lsf` and `pbs` jobs, so that directory must be on the shared filesystem for relative paths in the command to resolve. Releases up to v0.110.0 ran it in the capsule store directory, where `python agent.py` could not find `agent.py`.
@@ -867,6 +868,14 @@ flagged `io.novafabric.stream_complete: false`. Every other answer is sent whole
 
 A request body over 32 MiB is refused with `413`, and an unusable `Content-Length`
 with `400`; nothing is forwarded or recorded.
+
+Unless the proxy records into the capsule of an enclosing `nova capture`, each record
+is secret-scanned and redacted before it is appended (`nova mcp-proxy` does the same).
+Credentials in `--upstream-url` are sent upstream as Basic auth and are not printed
+or recorded.
+A URL that does not parse (no `http://` or `https://`, or a password holding `#`, `/`,
+`?` or `[` that is not percent-encoded) is refused and not shown; this holds for
+`nova mcp-proxy` too.
 
 ---
 
@@ -1685,9 +1694,8 @@ verdict. The verdict is not changed by it, so such a run can read `faithful`; `-
 exits `4` on it, as on any `partial` coverage (experimental). Only these two modules are
 recognised, so `complete` coverage is still no proof that every connection was seen. File activity is not observed. Neither is a connection that
 native code opens itself, without Python's `socket` module (`grpcio`, `uvloop`'s own TCP
-connect, other native extensions), nor are Unix sockets, UDP sent without `connect`, direct
-`_socket` use and DNS lookups: none is counted or fails a strict replay, and the verdict can
-still read `faithful`; `--hermetic` (experimental, Linux) runs the replay without network
+connect, other native extensions), nor are Unix sockets (named in `network_observation_gaps`; the coverage reads `partial`) and DNS lookups: none is counted or fails a strict replay, and the verdict can
+still read `faithful`; a datagram sent with `sendto` / `sendmsg` and a direct `_socket` connect are counted (experimental); `--hermetic` (experimental, Linux) runs the replay without network
 access. A command that is not Python is not observed itself; when no Python process reports
 in, `network_observed` is `false` and `nova replay` prints `network: not observed`. A zero
 count never shows that nothing reached the network. In a strict replay, any observed
@@ -1843,7 +1851,7 @@ the optional `fidelity.recorded_call_substitution_exercised` key of `replay_resu
 ✓ Replay written: /home/you/.novafabric/replays/01HXBM1Y3K2NGH9V0RD9P0ZDC4  (replay_id=01HXBM1Y3K2NGH9V0RD9P0ZDC4  mode=mocked)
   model calls: 2 of 2 served from the capsule, 0 unmatched
   tool calls (MCP call_tool, record.tool, ADK, Agents SDK, LangChain): 2 of 2 served, 0 live, 0 unmatched; 0 recorded on surfaces replay does not intercept
-  network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets only, not native code (grpcio, uvloop), Unix sockets, unconnected UDP, direct _socket use or DNS lookups
+  network: 0 connect attempts from the replayed Python process — observed, not blocked; counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg (also on a direct _socket), not native code (grpcio, uvloop), Unix sockets or DNS lookups
   fidelity: faithful
     scope: the launched Python process and the Python children that reported in, the intercepted call surfaces, IPv4/IPv6 connect() on Python sockets, and the compared outputs; not proof that nothing else ran or was contacted
 ```
@@ -3493,7 +3501,8 @@ nova lineage import <path>
 
 (Re-)index lineage from a capsule directory or a parent runs/ directory. A capsule whose
 `lineage.jsonl` is invalid, or whose edges are already indexed under another capsule, is reported
-as skipped; the others are still indexed.
+as skipped, the others are still indexed, and the command exits `1`. A capsule with no
+`lineage.jsonl` is skipped without failing.
 
 ### nova lineage metrics
 
@@ -3624,11 +3633,14 @@ nova lineage consume --nats-url nats://hub.example.com:4222 \
 nova lineage consume --flush-batch-size 5000 --flush-interval-s 30
 ```
 
-**Not exactly-once:** a NATS message is acked immediately once its edges are
-extracted, before the size-or-time flush actually persists them to KuzuDB. If
-a flush fails, the buffered edges for that flush are dropped and logged, not
-redelivered — lineage is derived, non-authoritative data, not the evidence
-chain, so this tradeoff favors simplicity over exact-once delivery guarantees.
+**At-least-once, not exactly-once:** a NATS message whose event yields an edge is
+acked only after the flush that writes the edge to KuzuDB. A failed flush is
+logged, acks nothing and leaves the messages for redelivery after `ack_wait`;
+so are the unflushed messages of a stopped consumer. A crash between the write
+and the ack writes an edge twice. A consumer this command creates allows twice
+`--flush-batch-size` unacked messages (at least 1,000). A durable consumer that
+already exists keeps its own `max_ack_pending`, and the command flushes when it
+is reached, so batches can be smaller than `--flush-batch-size`.
 
 **Producer taxonomy gap — resolved 2026-07-30 ([ADR-0220](./decisions.md)):**
 the real event producer is `capture/orchestrator.py` (forwarded verbatim by
@@ -3928,9 +3940,9 @@ SKIP means the category was not assessed. It is neither a finding nor a clean re
 | `integrity` | Meaning | Effect |
 |---|---|---|
 | `digests_match` | the seal verifies, every file it names has its sealed digest, and `capsule.yaml` matches the signed payload's fields | none |
-| `unsealed` | there is no `.seal`; no seal is required | none |
+| `unsealed` | there is no `.seal`; no seal is required, and the log shows none was removed | none |
 | `digest_mismatch` | a file or `capsule.yaml` differs from what was sealed; `integrity_detail` names it | FAIL, exit `1` |
-| `seal_invalid` | the files match the envelope and the seal does not verify: signature, certificate, timestamp token, log entry, capsule id, recorded capture tampering, or a link or special file in the capsule | FAIL, exit `1` |
+| `seal_invalid` | the files match the envelope and the seal does not verify: signature, certificate, timestamp token, log entry, capsule id, recorded capture tampering, or a link or special file in the capsule. Also a [removed seal](architecture/sealing-and-verification.md#a-removed-seal) | FAIL, exit `1` |
 | `unbound_evidence` | the seal verifies but records no evidence digests at all (as older releases did), so it covers none of the files | FAIL, exit `1` |
 | `unverifiable` | `.seal` is present but its envelope is missing, unreadable or not an envelope, or `novaseal.yaml` cannot be used | FAIL, exit `1` |
 
@@ -3938,7 +3950,7 @@ A seal that verifies is **not** proof of who sealed: anyone can seal a capsule w
 
 **Completeness.** `completeness` (the `Completeness:` line) is `incomplete`, and the report FAIL with exit `1`, when a top-level `*.jsonl` file has an unreadable line or cannot be read, the capture stopped part way, or `tool-calls.jsonl` holds fewer distinct `tool_call_id`s than `tool_call_count`; `completeness_detail` names each. Otherwise it is `unknown`: nothing in a capsule shows that every event of the run was recorded.
 
-Removing `.seal` leaves an `unsealed` capsule, which can PASS: `nova assure` does not require a seal, and `--require` cannot demand one. A PASS on an unsealed capsule says nothing about whether it was edited.
+Removing `.seal` can leave an `unsealed` capsule, which can PASS: `nova assure` does not require a seal, and `--require` cannot demand one. Only where the configured NovaSeal log records the run does a removal fail, as in `nova verify`. A PASS on an unsealed capsule says nothing about whether it was edited.
 
 **Requiring checks.** `--require` names checks that must be PASS for this run, for a CI gate:
 
@@ -4016,7 +4028,8 @@ This removes the seal and then redacts:
 
 **The record is not tamper-evident by itself.** It is unsigned, and anyone who can write the
 capsule can edit or delete it. `nova verify` reports a `.seal.unsealed-*` directory that no record
-names as `UNSEALED (inconsistent)` and exits `1`. Deleting the record and the kept directories
+names as `UNSEALED (inconsistent)` and exits `1`, and `nova assure` and the exports treat such a
+capsule as [a removed seal](architecture/sealing-and-verification.md#a-removed-seal). Deleting the record and the kept directories
 together is reported by `nova verify` as `TAMPERED` when the NovaSeal log on this host holds the
 run ([a removed seal](architecture/sealing-and-verification.md#a-removed-seal)); elsewhere the
 capsule looks never sealed, so keep a copy elsewhere if you need proof.
@@ -4356,8 +4369,10 @@ Options:
   sealed before per-file digests: exit `1`, no file written, the files named (`files-not-covered`,
   as `nova verify --strict`). A broken or edited seal is refused as without the flag (exit `2`).
 - `--require-seal` — **there must be a seal.** Refuses a capsule that carries no `.seal` (exit `2`, no file written). **Off by
-  default:** an unsealed capsule, or one whose `.seal` was deleted, still exports. A `.seal` that fails
-  verification is refused with or without the flag. It does not make `nova verify` check the seal inside
+  default:** an unsealed capsule still exports, and so does one whose `.seal` was deleted unless the
+  NovaSeal log records its run. A [removed seal](architecture/sealing-and-verification.md#a-removed-seal)
+  of that kind, like a `.seal` that fails
+  verification, is refused with or without the flag. It does not make `nova verify` check the seal inside
   a bundle. The dashboard (`POST /api/evidence/{run_id}`), the evidence cart export and the server
   (`POST /v0/evidence`) take `"require_seal": true` in the request body and answer `409`.
 - `--sigstore` — after building the bundle, publish the DSSE envelope to the Rekor
@@ -4606,6 +4621,13 @@ anchored here).
 
 #### nova evidence runai (experimental)
 
+```text
+nova evidence runai import --workloads FILE --audit FILE --source-version VER \
+    --cluster-id ID --project-id ID --workload-id ID --audit-entity-type TYPE \
+    --key KEY.pem -o STATEMENT [--collected-at WHEN]
+nova evidence runai verify STATEMENT [--pubkey PUB.pem] [--workloads FILE] [--audit FILE]
+```
+
 Offline only. `nova evidence runai import` signs a derived statement about one workload from saved
 Run:ai workload and audit JSON exports; `nova evidence runai verify` checks it against the same
 files and a public key you trust. Options, linking rules, exit codes (0 `PASS`, 1 `INVALID`,
@@ -4648,7 +4670,7 @@ original checks green.
 
 Options:
 - `--seal-config PATH` — path to `novaseal.yaml` (default: `$NOVAFABRIC_HOME/novaseal.yaml`, i.e. `~/.novafabric/novaseal.yaml` only when `NOVAFABRIC_HOME` is unset; env: `NOVAFABRIC_SEAL_CONFIG`)
-- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories with the local backend only (otherwise exit 2). Fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `completeness` (always `not_checked`: a seal does not show that every event was recorded); additive: `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
+- `--json` — **experimental** (ADR-0301). Print one JSON object instead of the text report; exit code unchanged. Capsule directories and Evidence Bundle ZIPs, local backend only (otherwise exit 2; see the Evidence Bundle ZIP paragraph for a bundle's fields, and `--ca-bundle`/`--seal-config` with a bundle are refused). Capsule fields: `valid`, `sealed`, `signature_ok`, `pae_encoding`, `timestamp_ok` (`null` when the capsule carries no RFC 3161 token), `timestamp_present`, `timestamp_strict`, `log_integrity_ok`, `log_inclusion`, `log_notes`, `capsule_binding_ok`, `capsule_id_ok`, `ca_chain_checked`, `ca_chain_ok` (`null` when no CA bundle was used), additive: `ca_chain_validated_at` (the trusted timestamp's genTime the chain was validated at; `null` means verification time, ADR-0327), `manifest_file`, `unsealed_manifests`, `unsealed_refs`, `binding_errors` (why the capsule binding failed), `tsa_chain_checked`, `tsa_chain_ok`, `identity_trust` (`none` · `self-asserted` · `local-ca-pinned` · `ca-anchored`), `identity_statement`, `signer_subject`, `local_seal_identity`, `signing_intent`, `errors`; additive (ADR-0297 Amendment 2): `timestamp_trust` (`anchored` · `unanchored` · `absent` · `invalid` — only `anchored` is trusted time; `timestamp_ok` stays token integrity), `timestamp_gen_time` and `tsa_subject` (the token's own claims, unverified unless anchored), `sealer_log` (`entry-found` · `missing` · `unverifiable-other-version` · `not-sealer-log` · `no-log` · `not-consulted`), `unanchored_claims`, `strict`; additive: `capture_tampered` (`null`, or the signed manifest's `metadata.capture_tampered` — the recorded workload replaced capsule paths with links or special files during capture; such a capsule is never `valid`, exit 1); additive: `first_divergence` (`null`, or the first modified/missing evidence file — file granularity, or the record index when records were only appended, see *First divergence* below); additive: `completeness` (always `not_checked`: a seal does not show that every event was recorded); additive: `capture_incomplete` (`true` on an unsealed capsule whose capture stopped part way — see below; absent otherwise); additive: `not_covered_by_seal` (the capsule-relative paths of the files the text report calls `not covered by the seal`, all of them; `[]` when every file is covered; `null` when the per-file check did not run: an unsealed capsule, a capsule sealed before `evidence_digests`, or an envelope that does not decode). These files never fail the capsule, so read this field, not `valid`, to know whether something was added
 - `--strict` — **experimental**. Also exit 1 when a passing check rests on a claim no anchor you trust vouches for, listed in `unanchored_claims`: `identity-self-asserted` (no `--ca-bundle`), `timestamp-unanchored` (a token without `--tsa-ca-bundle` / `tsa_ca_certs`), `log-head-unanchored` (inclusion shown only by the carried proof), `log-inclusion-not-checked`, `sealer-log-other-version`, `files-not-covered` (the capsule holds a file the seal does not cover, or the seal names no files, as before `evidence_digests`). A pass needs a CA-validated signer, a TSA-anchored timestamp or none, the entry found in the sealer's log, and every file covered. Plain `nova verify` lists uncovered files and still exits 0. Anything under `.seal/` other than `manifest.dsse`, `manifest.dsse.tsr` and `log-entry.json` counts as uncovered. Capsule directories with the local backend only (otherwise exit 2), plus `export-manifest.json`, where it exits 1 when a member holds anything its seal does not cover. Not an evidence failure: no seal-verify alert is raised
 - <a id="ledger-attachment"></a>`--ledger-pubkey PEM` — **experimental**, only with `--strict`. The ed25519 public key of the accountability-ledger signer. `.ledger/` (written by [`nova ledger anchor`](#nova-ledger-anchor) after sealing) is then listed as a `verified post-seal attachment` instead of under `not covered by the seal`, but only when all of these hold: the capsule verifies; the checkpoint's `io.novafabric.seal_capsule_id` is the id of the capsule's current seal; the checkpoint's signature verifies with this key; every file under `.ledger/` is the checkpoint or a chain file it names; and `nova ledger verify` passes with every chain file byte-for-byte as anchored. Otherwise (a copied ledger, another key, an added or edited file, a checkpoint without a seal id) the report and exit code are those of `--strict` without the option. Other uncovered files are still listed and still exit 1, including an `attestations.jsonl` added after sealing. With `--json`, adds `verified_post_seal_attachments` (the paths, `[]` when nothing qualified) and leaves them out of `not_covered_by_seal`; the field is absent without the option and on an unsealed capsule. It is not a statement about the `signature`, `merkle` and `anchor` blocks of `checkpoint.json`, which the checkpoint's signature does not cover. A key that cannot be read or is not an ed25519 public key, the option without `--strict`, or the option on anything but a capsule directory with the local backend exits 2.
 - `--backend [local|sigstore]` — verification backend (default: `local`). Use `sigstore` to verify a Sigstore bundle stored alongside the capsule; requires `pip install novafabric[sigstore]`. The signature is checked over the capsule's `manifest.json`, else `capsule.json`, else `capsule.yaml` — the same file `nova serve`'s `POST /api/seal/sigstore/sign` signs (that route no longer accepts caller-supplied `manifest_json`). It fetches the current Sigstore trust root; if that fails it uses the one cached by an earlier run and says so. With neither it prints `NOT CHECKED` and exits `3`: the signature was not judged (exit `1` means it was judged and rejected). With `NOVA_CAPTURE_LEVEL=air_gapped` nothing is fetched: only a cached root is used
@@ -4665,7 +4687,24 @@ Options:
 - `--dest TEXT` — export-manifest verification only: read the exported member blobs from this destination instead of the manifest's recorded one.
 - `--check-redaction FILE` — verify the NovaSeal seal of a `nova subject-proof` report instead of a capsule: `nova verify --check-redaction proof.seal.json proof.json`. The positional argument is the report JSON the seal must cover. Three checks: the DSSE signature verifies; the signed payload is exactly that report, sealed with intent `authored`, or `verified` as earlier releases wrote it (an edited report, or a seal over another document, fails); and the signer is reported as `SELF-ASSERTED` (any self-made key signs a valid envelope) unless `--ca-bundle` is given, which validates the signer chain (`--crl-dir`/`--crl-strict` apply) and fails when it does not reach the bundle. Exit `0` valid, `1` a missing seal or a failed check, `2` when the positional is a directory or does not exist. Cannot be combined with `--json`/`--strict` (exit 2). Releases up to v0.107.0 checked only the signature, under the envelope's own key, and ignored the positional.
 
-**Evidence Bundle ZIP.** `nova verify bundle.zip` runs the bundle's whole verification
+**Evidence Bundle ZIP, `--json`.** `nova verify --json bundle.zip` prints one object with
+`kind: "evidence_bundle"` and the same facts as the text report: `valid`, `bundle_id`,
+`artifacts`, `artifacts_ok`, `complete`, `no_extras`, `modified`, `missing`, `unlisted`,
+`duplicate_members`, `container_problems`, `manifest_hash_ok`, `attestations_checked`,
+`bad_signatures`, `unsigned`, `bad_subjects`, `signature_errors`, `seal_notes` (what the run
+statement records its capsule's seal not to cover), `members_signed`,
+`unsigned_members`, `member_problems`, `signer_fingerprints`, `signer_pinned`,
+`signer_trusted` (`null` without `--public-key`) and `timestamp` (`present`, `chain_checked`,
+`chain_ok`). A bundle that cannot be verified at all (not a ZIP, not found, an unreadable
+`manifest.json`, an archive from a newer ZIP version) prints `valid: false`, `error` and
+`member` (the entry the archive refused, or `null`) and exits 1; exit codes are the same as
+without `--json`.
+
+**Evidence Bundle ZIP.** `--ca-bundle`, `--crl-dir`/`--crl-strict` without
+`--tsa-ca-bundle`, `--seal-config` and any `--backend` but `local` do not apply to a ZIP and
+exit `2`: it has no signer chain check, reads no `novaseal.yaml` and has one backend.
+`NOVAFABRIC_SEAL_CONFIG` set in the environment is not refused; it is not read for a ZIP.
+`nova verify bundle.zip` runs the bundle's whole verification
 recipe (`evidence/bundle_verify.py`): it recomputes `manifest_hash` and every artifact
 digest, verifies each attestation's DSSE signature under the key in its `signatures[]`
 entry (which must also match the detached `.sig`), and checks that each statement's subject
@@ -4713,7 +4752,7 @@ does not change that; it pins who signed, not what nobody signed.
 |---|---|
 | `0` | Every check that ran passed. A check printed `NOT CHECKED` or `NOT PRESENT` does not fail (with `--strict` an unanchored claim does). |
 | `1` | Verification failed: a check failed (capsule, Evidence Bundle ZIP, export manifest, `--check-redaction` or `--backend sigstore`); the capsule is unsealed, incomplete or not found; its seal was [removed without a record](architecture/sealing-and-verification.md#a-removed-seal) (`TAMPERED`); `--strict` met an unanchored claim; there is no Sigstore bundle or the `sigstore` extra is missing; `--backend` names no backend; a `--ca-bundle` cannot be read. |
-| `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--json`/`--strict` on a ZIP, a file, `--check-redaction` or the sigstore backend; `--crl-dir` without a CA bundle; `--ledger-pubkey` without `--strict`, on anything but a capsule directory, or with a key that cannot be used; `--check-redaction` given a directory or a missing file; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
+| `2` | Nothing was verified because of how it was asked or what is on disk: an unknown or missing option or argument; `--strict` on a ZIP; `--json` on a file that is not a capsule directory or a bundle ZIP, or with `--check-redaction`, the sigstore backend, or `--ca-bundle`/`--seal-config` on a ZIP; `--ca-bundle`, `--seal-config`, a `--backend` other than `local`, or `--crl-dir`/`--crl-strict` without `--tsa-ca-bundle`, on a ZIP; `--crl-dir` without a CA bundle; `--ledger-pubkey` without `--strict`, on anything but a capsule directory, or with a key that cannot be used; `--check-redaction` given a directory or a missing file; a capsule file that is present but unusable (a link, a special file, over the loader's limits). |
 | `3` | `--backend sigstore` only: `NOT CHECKED`. No Sigstore trust root could be fetched or read, so the signature was neither accepted nor rejected. |
 
 **A capsule whose capture stopped part way** (**works today**) — the `nova capture` process
@@ -6956,7 +6995,8 @@ Subcommands and key options:
   exported unsealed (`seal_envelope_path: null`); a capsule whose `.seal` exists but fails
   verification — edited after sealing, a digested stream added after sealing, a damaged or
   substituted seal, or a `.seal` that is a symlink or a file — is refused (exit 2, no report
-  written); `nova verify DIR` gives the reasons. A seal made before evidence digests
+  written), and so is a capsule whose [seal was removed](architecture/sealing-and-verification.md#a-removed-seal);
+  `nova verify DIR` gives the reasons. A seal made before evidence digests
   (ADR-0251) signs the manifest only, so it cannot vouch for the streams and is refused
   the same way. A valid seal means the bytes it names are unchanged since sealing; it does
   not identify the signer, and anyone who can edit a capsule can re-seal it with their own
@@ -7846,6 +7886,37 @@ Exit codes: `0` bypass stored; `1` invalid input, a window over the policy limit
 
 ---
 
+### nova seal migrate-bundles
+
+Copy proposals, approvals and bypasses that earlier releases left in older locations into the
+directory `nova seal` writes.
+
+```bash
+nova seal migrate-bundles            # list what would be copied
+nova seal migrate-bundles --apply    # copy it
+```
+
+With `NOVAFABRIC_HOME` unset, bundles are written to `$XDG_DATA_HOME/novafabric` (or
+`~/.local/share/novafabric`) and also **read**, never written, from two older places:
+`~/.novafabric` (where the server and the dashboard kept them) and `~/.local/share/novafabric`
+(where the command line kept them whatever `XDG_DATA_HOME` said). `nova seal`, the server, the
+dashboard and `nova export-model-independence` all read them, unless `--data-dir` names a directory.
+`nova doctor` names the capsules whose bundles are only there.
+
+- `--apply` — copy the files. Without it nothing is written.
+
+Files are copied: none is moved, deleted or overwritten. A different file already at the
+destination is reported as a conflict (the destination's copy is the one in use), and symbolic
+links are reported and not followed. With `NOVAFABRIC_HOME` set there is nothing to copy.
+
+Deleting a bundle from the new directory does not revoke it: the older copy still counts, and
+no command removes an approval. A bypass is withdrawn only by a `seal.bypass.abort` audit entry.
+
+Exit codes: `0` nothing is left for you to do; `1` a file could not be copied (conflict, symbolic
+link, read or write error, or a destination inside a sealed capsule).
+
+---
+
 ### nova seal log verify
 
 Verify the integrity of the NovaSeal Merkle log — checks that the log has not been tampered with since the last append.  Supports both SQLite (default) and Postgres backends (Scale-S4).
@@ -8386,7 +8457,7 @@ nova eval offline --capsule ./my-capsule --check metamorphic --spec check-spec.y
 ```
 
 `contract` validates `--field` (default `output`) of each record in `--records-file` (a JSONL file
-inside the capsule, default `tool-calls.jsonl`).
+inside the capsule, default `tool-calls.jsonl`). `--json` prints the score as JSON.
 
 `--emit-score` appends the resulting score to `<capsule>/scores.jsonl`, so it is covered by the capsule
 Merkle root (see `nova eval score`); a `scores.jsonl` the capsule's seal covers is refused (exit 2),
@@ -10904,7 +10975,11 @@ never treated as zero: absent ceilings or absent data pass with an explicit
 `input.context.missing_evidence: "require_measured"` fail-closes on a declared
 ceiling with no recorded evidence. Unusable evidence is not skipped: a line that is not a
 JSON object, or a negative, NaN or infinite quantity, makes the dimensions read from that
-file unmeasured, because a sum without it could pass a ceiling it should fail. Linked
+file unmeasured, because a sum without it could pass a ceiling it should fail. For the same
+reason cost is unmeasured unless every logical model call records an amount and a currency,
+tokens unless every logical model call records both an input and an output count, and energy
+unless every receipt carries a figure. The SDK capture hooks record `0` tokens when a provider
+reports no usage, and the gate cannot tell that from a real zero. Linked
 files are not followed. The spec is in the maintainers' internal design notes (not published).
 The `nova policy budget set|list|show` authoring commands and the budget-gate
 verdict record are **future design** (ADR-0136 P2/P3) — not yet implemented.
@@ -11933,7 +12008,8 @@ if any required control has no evidence (with or without `--json`; releases up t
 always exited 0). The `seal_signature` evidence type means
 a capsule's NovaSeal seal **verifies** — signature, content binding and capsule id, the signer
 self-asserted; a file merely named `seal-bundle.json` no longer counts, and a genuine `.seal/`
-now does.
+now does. The types read from a `.jsonl` stream need at least one JSON object record in it: a
+file of garbage or torn lines is not evidence.
 The summary's `Seals` line counts capsules: `Seals : N of M capsules carry a seal that verifies
 and covers their evidence`. It used to print `Seals: verified` when **any one** capsule's seal
 verified, which read as "the capsules are sealed" though an unsealed capsule is not a finding.

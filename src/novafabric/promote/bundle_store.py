@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import uuid
+from collections.abc import Sequence
 from pathlib import Path
 
 from novafabric._safe_path import fsync_dir, fsync_file, is_safe_path_segment
@@ -169,10 +170,20 @@ class PromoteBundleStore:
     not one safe path segment is refused by the writers
     (:class:`~novafabric.promote.exceptions.UnsafeBundleIdError`) and finds nothing
     in the readers, so no id reaches a file outside ``{base_dir}/promote``.
+
+    *fallback_dirs* are read and never written: each read takes the first directory,
+    ``base_dir`` first, that holds the file, and the listings are their union.
     """
 
-    def __init__(self, base_dir: Path, notifier: BypassNotifier | None = None) -> None:
+    def __init__(
+        self,
+        base_dir: Path,
+        notifier: BypassNotifier | None = None,
+        *,
+        fallback_dirs: Sequence[Path] = (),
+    ) -> None:
         self._base = base_dir
+        self._read_bases = (base_dir, *fallback_dirs)
         # Default: the channels NOVA_BYPASS_NOTIFY_FILE / _WEBHOOK configure (audit
         # H3 — the default was a no-op, so no bypass ever notified anyone).
         self._notifier: BypassNotifier = (
@@ -197,6 +208,27 @@ class PromoteBundleStore:
         """Where :meth:`put_bypass` stores the bypass *bypass_uuid* (L21)."""
         return self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
 
+    def _find(self, capsule_id: str, kind: str, name: str) -> Path | None:
+        """The stored file ``<kind>/<name>.json`` of *capsule_id*, or ``None``."""
+        if not _names_a_stored_bundle(capsule_id, name):
+            return None
+        for base in self._read_bases:
+            path = base / "promote" / capsule_id / kind / f"{name}.json"
+            if path.exists():
+                return path
+        return None
+
+    def _list(self, capsule_id: str, kind: str) -> list[str]:
+        """Sorted names of the *kind* files stored for *capsule_id*."""
+        if not _names_a_stored_bundle(capsule_id):
+            return []
+        names: set[str] = set()
+        for base in self._read_bases:
+            folder = base / "promote" / capsule_id / kind
+            if folder.exists():
+                names.update(path.stem for path in folder.glob("*.json"))
+        return sorted(names)
+
     # ------------------------------------------------------------------
     # Proposal
     # ------------------------------------------------------------------
@@ -220,8 +252,8 @@ class PromoteBundleStore:
 
     def get_proposal(self, capsule_id: str, proposal_uuid: str) -> bytes:
         """Read a proposal envelope; raises BundleNotFoundError or DamagedBundleError."""
-        path = self._proposal_path(capsule_id, proposal_uuid)
-        if not _names_a_stored_bundle(capsule_id, proposal_uuid) or not path.exists():
+        path = self._find(capsule_id, "proposal", proposal_uuid)
+        if path is None:
             raise BundleNotFoundError(
                 f"Proposal bundle not found: capsule={capsule_id!r} uuid={proposal_uuid!r}"
             )
@@ -231,14 +263,7 @@ class PromoteBundleStore:
 
     def list_proposals(self, capsule_id: str) -> list[str]:
         """Return sorted list of proposal UUIDs for *capsule_id*."""
-        if not _names_a_stored_bundle(capsule_id):
-            return []
-        proposal_dir = self._base / "promote" / capsule_id / "proposal"
-        if not proposal_dir.exists():
-            return []
-        return sorted(
-            p.stem for p in proposal_dir.glob("*.json")
-        )
+        return self._list(capsule_id, "proposal")
 
     # ------------------------------------------------------------------
     # Approval
@@ -276,8 +301,8 @@ class PromoteBundleStore:
             BundleNotFoundError: there is none.
             DamagedBundleError: there is one and it cannot be read.
         """
-        path = self._approval_path(capsule_id, proposal_uuid)
-        if not _names_a_stored_bundle(capsule_id, proposal_uuid) or not path.exists():
+        path = self._find(capsule_id, "approval", proposal_uuid)
+        if path is None:
             raise BundleNotFoundError(
                 f"Approval bundle not found: capsule={capsule_id!r} proposal={proposal_uuid!r}"
             )
@@ -414,8 +439,8 @@ class PromoteBundleStore:
 
     def get_bypass(self, capsule_id: str, bypass_uuid: str) -> bytes:
         """Read bypass envelope; raises BundleNotFoundError or DamagedBundleError."""
-        path = self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
-        if not _names_a_stored_bundle(capsule_id, bypass_uuid) or not path.exists():
+        path = self._find(capsule_id, "bypass", bypass_uuid)
+        if path is None:
             raise BundleNotFoundError(
                 f"Bypass not found: capsule={capsule_id!r} uuid={bypass_uuid!r}"
             )
@@ -425,17 +450,12 @@ class PromoteBundleStore:
 
     def list_bypasses(self, capsule_id: str) -> list[str]:
         """Return sorted list of bypass UUIDs for *capsule_id*."""
-        if not _names_a_stored_bundle(capsule_id):
-            return []
-        d = self._bypass_dir(capsule_id)
-        if not d.exists():
-            return []
-        return sorted(p.stem for p in d.glob("*.json"))
+        return self._list(capsule_id, "bypass")
 
     def get_bypass_valid_until(self, capsule_id: str, bypass_uuid: str) -> str:
         """Return valid_until ISO string; raises BundleNotFoundError or DamagedBundleError."""
-        path = self._bypass_dir(capsule_id) / f"{bypass_uuid}.json"
-        if not _names_a_stored_bundle(capsule_id, bypass_uuid) or not path.exists():
+        path = self._find(capsule_id, "bypass", bypass_uuid)
+        if path is None:
             raise BundleNotFoundError(
                 f"Bypass not found: capsule={capsule_id!r} uuid={bypass_uuid!r}"
             )

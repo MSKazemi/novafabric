@@ -410,10 +410,20 @@ class TestSealAndVerify:
         assert "nova seal init" in " ".join(text.split())
 
     def test_json_is_refused_for_non_capsule_targets(self, tmp_path: Path) -> None:
+        """``--json`` is for a capsule directory or an Evidence Bundle ZIP; any other file is a usage error."""
+        other = tmp_path / "notes.txt"
+        other.write_bytes(b"PK")
+        result = runner.invoke(app, ["verify", str(other), "--json"])
+        assert result.exit_code == 2
+
+    def test_json_on_an_unreadable_bundle_is_a_reported_failure_not_a_usage_error(
+        self, tmp_path: Path
+    ) -> None:
         bundle = tmp_path / "b.zip"
         bundle.write_bytes(b"PK")
         result = runner.invoke(app, ["verify", str(bundle), "--json"])
-        assert result.exit_code == 2
+        assert result.exit_code == 1
+        assert json.loads(result.stdout)["valid"] is False
 
 
 class TestIdentityTrustUnits:

@@ -83,8 +83,8 @@ ARTIFACT_TABLE: dict[str, Expect] = {
     "json": Expect(
         CAPSULE_DIR,
         frozenset({0}),
-        frozenset({2}),
-        "--json is for capsule directories; nova verify refuses it on a .zip",
+        frozenset({0}),
+        "--json on a .zip reports the bundle (kind evidence_bundle), not a capsule",
     ),
     "caBundle": Expect(
         CAPSULE_DIR,
@@ -95,8 +95,9 @@ ARTIFACT_TABLE: dict[str, Expect] = {
     "tsaBundle": Expect(
         CAPSULE_DIR,
         frozenset({0, 1}),
-        frozenset({2}),
-        "--json is refused on a .zip; the fixture carries no RFC 3161 token",
+        frozenset({0, 1}),
+        "--tsa-ca-bundle also applies to a bundle's own timestamp; the fixture carries no "
+        "RFC 3161 token",
     ),
     "sealConfig": Expect(
         CAPSULE_DIR,

@@ -1273,6 +1273,10 @@
     "tab": "seal",
     "api": "/api/seal/log/verify"
   },
+  "nova seal migrate-bundles": {
+    "status": "cli-only",
+    "reason": "Copies files between two state directories on this host; a preview unless --apply."
+  },
   "nova seal propose": {
     "status": "builder-only"
   },

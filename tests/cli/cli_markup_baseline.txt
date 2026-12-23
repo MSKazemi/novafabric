@@ -115,7 +115,7 @@ src/novafabric/cli/experiment.py:experiment_run_cmd:1
 src/novafabric/cli/experiment.py:experiment_show_cmd:3
 src/novafabric/cli/export_accessibility.py:export_accessibility_claim_cmd:7
 src/novafabric/cli/export_adverse_action.py:export_adverse_action_cmd:7
-src/novafabric/cli/export_blob.py:export_blob_cmd:16
+src/novafabric/cli/export_blob.py:export_blob_cmd:14
 src/novafabric/cli/export_cat.py:export_cat_cmd:8
 src/novafabric/cli/export_citizen.py:export_citizen_explanation_cmd:9
 src/novafabric/cli/export_compliance.py:_emit:2

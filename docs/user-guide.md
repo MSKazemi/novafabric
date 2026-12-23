@@ -97,8 +97,8 @@ contents to jump to what you need.
 
 Capture is the entry point to everything else. It turns a command — a script, an
 agent, an HPC training run, a notebook cell — into a **Run Capsule**: a
-directory identified by a time-sortable ULID that holds every observable fact of
-one execution. A capsule is the unit you later replay, diff, trace, and export.
+directory identified by a time-sortable ULID that holds what NovaFabric recorded
+about one execution. A capsule is the unit you later replay, diff, trace, and export.
 
 ### nova capture
 
@@ -544,7 +544,7 @@ capsule: the call and event streams, `env.lock`, `assets.jsonl`,
 final pass rescans the finished capsule before it is digested and sealed. The
 rule pack matches known key formats (LLM providers, vector stores, AWS, GitHub,
 NovaFabric's own keys); a secret in a format it does not know is not detected —
-for example PEM private keys, JWTs and passwords outside a `user:password@` URL.
+for example `password=…` assignments and Azure keys.
 The full list is in [what the scanner does not detect](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not),
 so read a clean proof as "scanned", not "secret-free". A capsule that lacks this
 proof is invalid to `nova validate` and cannot be exported as an Evidence
@@ -1174,8 +1174,7 @@ JSON-native (no tuples or objects) and at most 1 MiB. See
 The result lists the outbound connections the replay made
 (`replay_contract.network_connections_live`); they are reported, not blocked. Only
 IPv4/IPv6 `connect` calls on Python sockets are listed. Connections that native code opens
-itself (`grpcio`; `httpx.AsyncClient` on a `uvloop` loop), Unix sockets, UDP sent without
-`connect`, direct `_socket` use and DNS lookups are not, and a command that is not Python
+itself (`grpcio`; `httpx.AsyncClient` on a `uvloop` loop), Unix sockets (named as a gap) and DNS lookups are not, and a command that is not Python
 is not observed itself, so an empty list never shows that nothing reached the network.
 In a strict replay (the default) a listed connection past loopback fails the replay with the
 divergence `unserved_network`, since nothing served opens a socket
@@ -1548,9 +1547,9 @@ nova lineage consume --nats-url nats://nats:4222 --kuzu-path .nova/kg/lineage.ku
 
 Options include `--subject` (default `novafabric.lineage.>`), `--batch-size`,
 `--fetch-timeout`, `--flush-batch-size`, and `--flush-interval-s` (max seconds
-between flushes even below the batch-size threshold). **Not exactly-once:** a
-NATS message is acked once its edges are extracted, before the flush actually
-persists them — see the
+between flushes even below the batch-size threshold). **At-least-once:** a
+NATS message is acked only after the flush that writes its edges, and a failed
+flush leaves it for redelivery — see the
 [CLI reference](cli-reference.md#nova-lineage-consume-experimental-cluster-scale)
 for the full flag list and delivery-semantics detail. An event whose `event_id` is
 present but not a string, or whose edge endpoint (`run_id`, `parent_run_id` or
@@ -1650,8 +1649,16 @@ nova export-evidence <capsule> \
   command exits 1 and prints the path `nova init` would use.
 - `--output PATH` / `-o` (required) — output ZIP path
 - `--allow-unsafe-skips` — export even if `redaction-proof.json` contains acknowledged false positives
-- `--require-seal` — refuse a capsule with no `.seal` (exit 2). Without it an unsealed capsule, or one
-  whose `.seal` was deleted, still exports; a seal that fails verification is always refused
+- `--require-seal` — refuse a capsule with no `.seal` (exit 2). Without it an unsealed capsule still
+  exports, and so does one whose `.seal` was deleted unless the NovaSeal log records its run
+  ([a removed seal](architecture/sealing-and-verification.md#a-removed-seal)); that one, and a seal
+  that fails verification, is always refused
+- `--include-derived` — carry `c2pa-manifest.json`, `aibom.json` and `system-card.intoto.json`
+  (if present, added after sealing) under `derived/` in the bundle. They are listed as not
+  covered by the seal. Off by default; any other added file is still left out. With the flag,
+  each of the three that ships is secret-scanned, also one that stays in `run-capsule/`
+  (an unsealed capsule, a seal made before per-file digests, or a file the seal covers). A
+  finding, or a file that is not UTF-8 JSON, refuses the export (exit 1).
 - `--timestamp` / `--timestamp-url URL` / `--timestamp-optional` — opt-in RFC 3161
   timestamp of the bundle (off by default; see `nova export-evidence --help`)
 - `--sigstore` — publish the run attestation's DSSE envelope to a Rekor transparency
@@ -1784,6 +1791,11 @@ invocation handles one upstream server.
 Records use the same `tool-calls.jsonl` schema as the SDK hook, plus an
 extension field `extensions["io.novafabric.capture_method"] = "proxy"`.
 
+Unless the proxy records into the capsule of an enclosing `nova capture` (which scans
+it when it finishes), each record is secret-scanned and redacted before it is
+appended. There is no `redaction-proof.json` for such a capsule, and the scan has the
+[limits of the rule pack](architecture/run-capsule.md#what-the-scanner-detects-and-what-it-does-not).
+
 **Status: experimental.** The API may change.
 
 ---
@@ -1794,7 +1806,10 @@ A transparent HTTP proxy for non-Python LLM clients. The client points its
 `*_BASE_URL` environment variable at the proxy; the proxy forwards to the
 upstream LLM API and records every call into `model-calls.jsonl`. Token-count
 requests (`/v1/messages/count_tokens`, `/v1/responses/input_tokens`) are
-forwarded but not recorded, because they are not model calls.
+forwarded but not recorded, because they are not model calls. Outside `nova capture`,
+each record is secret-scanned and redacted before it is appended, as for
+`nova mcp-proxy` above. Credentials in `--upstream-url` (`user:password@`) are sent
+upstream as Basic auth and are not printed or recorded.
 
 ```bash
 # Terminal 1: start the proxy

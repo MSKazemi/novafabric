@@ -213,7 +213,7 @@ export const NOT_SERVED_COUNTERS: ReadonlyArray<{ key: string; label: string }> 
   { key: 'tool_calls_unmatched', label: 'tool calls with no recorded match' },
   { key: 'model_calls_not_servable', label: 'recorded model calls on surfaces replay cannot serve' },
   { key: 'tool_calls_not_interceptable', label: 'recorded tool calls on surfaces replay does not intercept (not listed per call)' },
-  { key: 'network_connections_live', label: 'connect() attempts on Python sockets, observed not blocked (not native code, Unix sockets, unconnected UDP, direct _socket use or DNS)' },
+  { key: 'network_connections_live', label: 'connect() attempts on Python sockets, observed not blocked (not native code, Unix sockets or DNS)' },
   { key: 'network_connections_unserved', label: 'of them past loopback' },
   { key: 'child_processes_unobserved', label: 'child processes whose network was not observed' },
 ];

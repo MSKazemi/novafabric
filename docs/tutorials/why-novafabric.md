@@ -58,7 +58,7 @@ schema-valid, secret-scanned record of what capture observed, written on both su
 | Primitive | What it is | Since |
 |---|---|---|
 | **Asset Registry** | Local SQLite registry of versioned assets (`name@version`), pinned to a git SHA, with a six-state lifecycle | v0.1 |
-| **Run Capsule** | The unit of capture: a ULID-named directory holding every observable fact of one execution | v0.2 |
+| **Run Capsule** | The unit of capture: a ULID-named directory holding what NovaFabric recorded about one execution | v0.2 |
 | **Replay** | Re-execute a capsule under control (`mocked`; `intervention` experimental), or check it without executing (`forensic`, `exact`, `semantic`) | v0.3 |
 | **Lineage** | A directed provenance graph (SQLite) derived from capsules: `provenance`, `blast-radius`, `replay-chain`, `time-travel` | v0.4 |
 | **Evidence Bundle** | A signed, self-contained ZIP an auditor can verify offline with only `sha256sum` + an ed25519 verifier | v0.5 |

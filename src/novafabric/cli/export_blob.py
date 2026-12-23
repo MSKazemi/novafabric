@@ -236,7 +236,7 @@ def export_blob_cmd(
     try:
         destination = resolve_destination(dest, worm_retention_days=worm_retention_days)
     except DestinationError as exc:
-        err_console.print(f"[red]Error:[/red] {exc}")
+        err_console.print(f"[red]Error:[/red] {escape(str(exc))}", soft_wrap=True)
         raise typer.Exit(code=1)
 
     signer: LocalSigner | KeyringSigner
@@ -287,7 +287,10 @@ def export_blob_cmd(
     except (CapsulePackError, DestinationError, OSError, WormLockUnverifiedError) as exc:
         # Never blocks a user workload: report, exit non-zero, leave the
         # partial (manifest-less, resumable) state in place.
-        err_console.print(f"[red]Export failed (resumable — re-run to finish):[/red] {exc}")
+        err_console.print(
+            f"[red]Export failed (resumable — re-run to finish):[/red] {escape(str(exc))}",
+            soft_wrap=True,
+        )
         raise typer.Exit(code=1)
 
     manifest = result.manifest

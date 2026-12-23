@@ -3,7 +3,7 @@
  * box, status chips, sort, date range, and the E2 saved-views preset bar.
  * Extracted from the former RunsTab monolith.
  */
-import type { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { clsx } from 'clsx';
 import RunsSavedViewsBar from './RunsSavedViewsBar';
 import FreshnessIndicator from '../../../ui/FreshnessIndicator';
@@ -11,6 +11,9 @@ import type { LiveTracker } from '../../../../lib/freshness';
 import type { Tab } from '../../Sidebar';
 import type { StatusFilter, RunSort } from './types';
 import { FIELD_EDGE } from '../../../../lib/fieldClass';
+
+/** Typing is applied to the query after this long without a keystroke (ms). */
+const SEARCH_DEBOUNCE_MS = 250;
 
 export interface RunFiltersProps {
   visibleCount: number;
@@ -75,6 +78,18 @@ export default function RunFilters({
   // With no stream on this server "reconnecting…" would mislead: the notice says
   // why instead. A refusal is still said.
   const noticeOnly = Boolean(liveNotice) && !liveTracker?.refused;
+  // The box holds what is typed; `search` is what is applied.
+  const [draft, setDraft] = useState(search);
+  const [applied, setApplied] = useState(search);
+  if (search !== applied) { // set elsewhere (saved view, Back): show it
+    setApplied(search);
+    setDraft(search);
+  }
+  useEffect(() => {
+    if (draft === search) return;
+    const timer = setTimeout(() => setSearch(draft), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [draft, search, setSearch]);
   return (
     <header className="px-3 py-2 border-b border-[var(--color-border)] space-y-2 shrink-0">
       <div className="flex items-center justify-between">
@@ -123,9 +138,14 @@ export default function RunFilters({
         aria-label="Search run_id or command"
         disabled={filterActive}
         title={filterActive ? 'The filter bar is applied — clear it to use free-text search' : undefined}
-        value={search}
-        onChange={e => setSearch(e.target.value)}
-        onKeyDown={e => e.key === 'Enter' && refresh()}
+        value={draft}
+        onChange={e => setDraft(e.target.value)}
+        onKeyDown={e => {
+          if (e.key !== 'Enter') return;
+          // Applying new text loads by itself; unchanged text is asked for again.
+          if (draft === search) refresh();
+          else setSearch(draft);
+        }}
         placeholder="Search run_id or command… (Enter to search)"
         className={`${FIELD_EDGE} w-full text-xs rounded bg-[var(--color-bg-sunken)] px-2 py-1.5 font-mono focus:outline-none disabled:opacity-50`}
       />
@@ -190,8 +210,9 @@ export default function RunFilters({
       </div>
       {/* E2 — saved views: persist the current filter set as a named preset */}
       <RunsSavedViewsBar
-        current={{ search, statusFilter, sort, since, until, filter: filterText, scope: filterScope }}
+        current={{ search: draft, statusFilter, sort, since, until, filter: filterText, scope: filterScope }}
         onApply={(v) => {
+          setDraft(v.search);
           setSearch(v.search);
           setStatusFilter(v.statusFilter);
           setSort(v.sort);

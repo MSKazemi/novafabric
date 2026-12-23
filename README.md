@@ -148,7 +148,7 @@ from novafabric.sdk.agent import agent
 
 @agent(name="research-agent", version="0.1.0", capsule_dir="capsules/")
 def run():
-    # OpenAI, Anthropic and httpx calls are captured automatically
+    # OpenAI and Anthropic SDK calls, and httpx calls to known model hosts, are captured
     return client.chat.completions.create(...)
 
 run()   # each call writes its own capsules/<run_id>/
@@ -177,7 +177,7 @@ hooks plug in through the `novafabric.hooks` entry-point group.
 
 **Redaction is a precondition.** Before a capsule is finalized, NovaFabric
 secret-scans the event streams, the manifest, `env.lock` and every file under `inputs/`
-and `outputs/` (19 API-key and token rules, one of them for the password in a
+and `outputs/` (27 API-key and token rules, one of them for the password in a
 `user:password@` URL; PII masking is a separate opt-in). Detected
 values are redacted in place, and a hash-chained `redaction-proof.json` records what was
 checked. The scanner matches **known key formats**: a capsule is *secret-scanned*, not

@@ -112,9 +112,8 @@ class OtlpExportResult:
 
 def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"]]:
     """``(run id, seal status)``; refuses a broken or unreadable capsule."""
-    from novafabric.trust.novaseal.capsule_verify import (  # noqa: PLC0415
-        capsule_seal_status,
-    )
+    from novafabric.compliance.export._seal_guard import seal_verdict  # noqa: PLC0415
+    from novafabric.trust.novaseal.capsule_verify import seal_status_of  # noqa: PLC0415
 
     try:
         manifest = read_capsule_manifest(capsule_dir, operation="otlp-export")
@@ -127,7 +126,7 @@ def _capsule_identity(capsule_dir: Path) -> tuple[str, Literal["absent", "valid"
             for name in _RECORD_STREAMS
             if (capsule_dir / name).exists() or (capsule_dir / name).is_symlink()
         ]
-        seal = capsule_seal_status(capsule_dir, must_cover=present)
+        seal = seal_status_of(seal_verdict(capsule_dir, present))
     except (OSError, CapsuleEntryError, CapsuleManifestError) as exc:
         raise OtlpExportError(f"cannot read capsule {capsule_dir}: {exc}") from exc
     if seal == "invalid":

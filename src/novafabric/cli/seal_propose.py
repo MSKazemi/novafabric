@@ -62,7 +62,8 @@ _DB_BYPASS_HELP = (
 _DATA_DIR_HELP = (
     "Promote-bundle data directory; bundles live under <data-dir>/promote/<capsule-id>/. "
     "Default: $NOVAFABRIC_HOME, else $XDG_DATA_HOME/novafabric, else "
-    "~/.local/share/novafabric."
+    "~/.local/share/novafabric. With NOVAFABRIC_HOME unset the default also reads, "
+    "and leaves unchanged, the older locations; see nova seal migrate-bundles."
 )
 
 _CA_BUNDLE_HELP = (
@@ -74,6 +75,14 @@ _INSECURE_HELP = (
     "Accept any self-signed signer certificate (no identity check). Local development "
     "only; same as NOVAFABRIC_PROMOTE_INSECURE_SELF_SIGNED=1."
 )
+
+
+def _bundle_store(data_dir: Path | None) -> PromoteBundleStore:
+    """The store in *data_dir*; without one, the default store, which also reads older places."""
+    if data_dir is not None:
+        return PromoteBundleStore(data_dir)
+    base = _nf_paths.seal_data_dir()
+    return PromoteBundleStore(base, fallback_dirs=_nf_paths.seal_fallback_data_dirs(base))
 
 
 def _policy_db(db: Path | None) -> Path:
@@ -248,7 +257,7 @@ def seal_sign_cmd(
 
         # Check sigstore is installed before signing
         try:
-            import sigstore  # noqa: F401  # type: ignore[import-not-found]
+            import sigstore  # noqa: F401  # type: ignore[import-not-found,unused-ignore]
         except ImportError:
             err_console.print(
                 "[red]Error:[/red] Sigstore backend requires: "
@@ -396,7 +405,7 @@ def seal_propose_cmd(
         raise typer.Exit(code=1)
 
     # Store
-    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
+    bundle_store = _bundle_store(data_dir)
     proposal_uuid = bundle_store.put_proposal(capsule_id, envelope)
 
     console.print(f"[green]Proposal created:[/green] {proposal_uuid}")
@@ -438,7 +447,7 @@ def seal_approve_cmd(
         --key ~/.novafabric/keys/bob.key --cert ~/.novafabric/keys/bob.crt
     """
     capsule_id = _run_id_or_exit(capsule_id)
-    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
+    bundle_store = _bundle_store(data_dir)
 
     # Fetch proposal
     try:
@@ -664,7 +673,7 @@ def seal_verify_cmd(
     capsule_dir = _capsule_dir_or_absent(capsule_id)
     capsule_id = _run_id_or_exit(capsule_id, code=10)
     policy_store = PolicyStore(_policy_db(db_path), read_only=True)
-    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
+    bundle_store = _bundle_store(data_dir)
 
     trust = _promote_trust(ca_bundle, insecure_self_signed)
     result = verify_sod(
@@ -789,7 +798,7 @@ def seal_bypass_cmd(
 
     # The store's channels are what put_bypass delivers to: sign that configuration
     # (pending / not_configured), never a claimed "sent" (review r6).
-    bundle_store = PromoteBundleStore(data_dir or _nf_paths.seal_data_dir())
+    bundle_store = _bundle_store(data_dir)
     notification = bypass_notification_fields(
         bundle_store.notification_channels(), list(notify)
     )
@@ -869,6 +878,69 @@ def seal_bypass_cmd(
         "\n[yellow]Warning:[/yellow] Bypasses are permanently audited. "
         f"Run [bold]nova seal verify {capsule_id}[/bold] to confirm bypass is active."
     )
+
+
+@seal_app.command("migrate-bundles")
+def seal_migrate_bundles_cmd(
+    apply: bool = typer.Option(False, "--apply", help="Copy them; else only list them."),
+) -> None:
+    """Copy seal bundles from older locations into the directory nova seal writes.
+
+    With NOVAFABRIC_HOME unset, earlier releases kept proposals, approvals and bypasses
+    under ~/.novafabric (server, dashboard) and ~/.local/share/novafabric (command line).
+    They are still read from there; this copies them into the default data directory.
+
+    A preview unless --apply is given. Files are copied: none is moved, deleted or
+    overwritten, and symbolic links are not followed.
+
+    \b
+    Examples:
+      nova seal migrate-bundles
+      nova seal migrate-bundles --apply
+
+    Exit codes: 0 nothing is left for you to do; 1 a file could not be copied (a different
+    file is already there, a symbolic link, or a read or write error).
+    """
+    from novafabric.capsule._manifest_write import SealedCapsuleError  # noqa: PLC0415
+    from novafabric.promote.state_migration import migrate  # noqa: PLC0415
+
+    target = _nf_paths.seal_data_dir()
+    try:
+        items = migrate(target, _nf_paths.seal_fallback_data_dirs(target), apply=apply)
+    except SealedCapsuleError as exc:
+        err_console.print(f"Error: {exc}", markup=False, soft_wrap=True)
+        raise typer.Exit(code=1) from exc
+
+    words = {
+        "copy": "copied" if apply else "would copy",
+        "conflict": "conflict, a different file is already there",
+        "link": "not copied, a symbolic link",
+        "error": "not copied",
+    }
+    for item in items:
+        reason = f" ({item.reason})" if item.reason else ""
+        console.print(
+            f"{words[item.status]}{reason}: {item.source} -> {item.target}",
+            markup=False,
+            soft_wrap=True,
+        )
+    copied = sum(item.status == "copy" for item in items)
+    if not copied:
+        console.print(f"Nothing to copy into {target}.", markup=False, soft_wrap=True)
+    elif apply:
+        console.print(
+            f"Copied {copied} file(s) into {target}. The originals were not changed.",
+            markup=False,
+            soft_wrap=True,
+        )
+    else:
+        console.print(
+            f"{copied} file(s) to copy into {target}. Nothing was written; add --apply.",
+            markup=False,
+            soft_wrap=True,
+        )
+    if any(item.status != "copy" for item in items):
+        raise typer.Exit(code=1)
 
 
 # ---------------------------------------------------------------------------

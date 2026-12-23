@@ -101,6 +101,9 @@ class BundleSignatureReport:
     members_predicate: dict[str, Any] | None = None
     #: Whether a verified run statement names a members statement (``members_statement``).
     members_statement_promised: bool = False
+    #: Carried post-seal files (#677): ``bundle_path`` -> ``sha256:`` digest, as the trusted
+    #: run statements sign them.
+    carried: dict[str, str] = field(default_factory=dict)
     #: What verified run statements record their capsule's seal not to cover. A note
     #: does not fail the bundle; a reader must not take the run as fully sealed.
     seal_notes: list[str] = field(default_factory=list)
@@ -291,6 +294,8 @@ def verify_bundle_signatures(
                 if "members_statement" in predicate:
                     report.members_statement_promised = True
                 report.seal_notes.extend(seal_notes_of(predicate))
+                if trusted:
+                    report.carried.update(_carried_claims(predicate))
         elif predicate_type == PREDICATE_LINEAGE and trusted:
             report.signed_members.update(_lineage_candidates(statement, names))
         elif predicate_type == PREDICATE_BUNDLE_MEMBERS and trusted:
@@ -317,6 +322,45 @@ def verify_bundle_signatures(
             n for n in names if any(n.startswith(prefix) for prefix in covered_copies)
         )
     return report
+
+
+def _carried_claims(predicate: dict[str, Any]) -> dict[str, str]:
+    """``bundle_path`` -> digest for each file a run statement says it carries."""
+    claims: dict[str, str] = {}
+    for item in _as_list(predicate.get("not_covered_by_seal")):
+        if isinstance(item, dict) and isinstance(item.get("bundle_path"), str):
+            claims[item["bundle_path"]] = str(item.get("sha256", ""))
+    return claims
+
+
+_DERIVED = "derived/"
+
+
+def carried_claim_problems(
+    carried: dict[str, str],
+    *,
+    names: set[str],
+    digest_of: Callable[[str], str | None],
+) -> list[str]:
+    """Why the carried files do not match what the verified run statements sign; [] if they do.
+
+    Every ``derived/`` member must be claimed, with the same digest, by a verified run
+    statement, and every claim must be a ``derived/`` member that is in the bundle. Nothing
+    else is carried. A claim under another name is refused whatever its digest.
+    """
+    problems: list[str] = []
+    for path in sorted(carried):
+        claimed = carried[path]
+        if not path.startswith(_DERIVED) or ".." in path.split("/") or path.endswith("/"):
+            problems.append(f"carried file claim {path!r} is outside derived/")
+        elif path not in names:
+            problems.append(f"{path} is named as carried by a run statement, but is absent")
+        elif digest_of(path) != claimed:
+            problems.append(f"{path} differs from the digest its run statement signs")
+    for name in sorted(names):
+        if name.startswith(_DERIVED) and not name.endswith("/") and name not in carried:
+            problems.append(f"{name} is not named by a verified run statement as carried")
+    return problems
 
 
 def _lineage_candidates(statement: dict[str, Any], names: set[str]) -> set[str]:
@@ -961,6 +1005,9 @@ def verify_bundle_archive(
     has_token = "manifest.dsse.tsr" in names and zf.getinfo("manifest.dsse.tsr").file_size > 0
     member_problems, members_signed, unsigned_members = _members_check(
         manifest, signatures, digest_of, names
+    )
+    member_problems = member_problems + carried_claim_problems(
+        signatures.carried, names=names, digest_of=digest_of
     )
     return BundleVerification(
         manifest=manifest,

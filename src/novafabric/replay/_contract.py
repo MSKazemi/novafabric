@@ -54,6 +54,8 @@ from novafabric.capture.record_roles import (
 from novafabric.replay._child_observer import (
     NATIVE_TRANSPORT_EVENT,
     NATIVE_TRANSPORTS,
+    UNOBSERVED_PATH_EVENT,
+    UNOBSERVED_PATHS,
 )
 from novafabric.replay._child_observer import EventLog as _ChildEventLog
 from novafabric.replay._event_log_integrity import (
@@ -1615,6 +1617,10 @@ def summarize(
             transport = ev.get("transport")
             if isinstance(transport, str) and transport in NATIVE_TRANSPORTS:
                 report.network_observation_gaps.add(transport)
+        elif kind == UNOBSERVED_PATH_EVENT:
+            path = ev.get("path")
+            if isinstance(path, str) and path in UNOBSERVED_PATHS:
+                report.network_observation_gaps.add(path)
         elif kind == "side_request_unserved":
             side = (
                 str(ev.get("method") or ""), str(ev.get("host") or ""),

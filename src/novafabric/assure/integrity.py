@@ -13,7 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from novafabric._oneline import PATH_LIMIT, one_line
+from novafabric._oneline import PATH_LIMIT, one_line, visible
 from novafabric.assure.models import FAILING_INTEGRITY, IntegrityState
 
 #: Most differences named one by one; the rest are counted.
@@ -71,7 +71,18 @@ def _check(capsule_dir: Path) -> IntegrityResult:
         # Absent, or something that is not a seal directory (never followed).
         unread = capsule_digest_binding(capsule_dir)
         if unread is None:
-            return IntegrityResult("unsealed")
+            from novafabric.trust.novaseal.removed_seal import (  # noqa: PLC0415
+                removed_seal_finding_here,
+                unexplained_seal_finding,
+            )
+
+            removed = unexplained_seal_finding(capsule_dir) or removed_seal_finding_here(
+                capsule_dir
+            )
+            if removed is None:
+                return IntegrityResult("unsealed")
+            # Not through _failed: it clips a line, and the finding ends in its verdict.
+            return IntegrityResult("seal_invalid", [visible(removed)])
         return _failed("unverifiable", unread.failure_reasons())
 
     report = verify_capsule(capsule_dir, load_signing_profile())

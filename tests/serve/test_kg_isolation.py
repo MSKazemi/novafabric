@@ -34,7 +34,8 @@ from novafabric.serve.app import create_app  # noqa: E402
 TOKEN = "test-token-kg-isolation"
 HOST = {"host": "127.0.0.1:4321"}
 AUTH = {**HOST, "Authorization": f"Bearer {TOKEN}"}
-DISABLED = "Knowledge graph disabled"
+PAUSED = "Knowledge graph paused"  # the first failures: tried again after a growing pause
+DISABLED = "Knowledge graph disabled"  # five in a row: off until the server restarts
 
 
 def _capsule(base: Path, run_id: str) -> Path:
@@ -166,7 +167,7 @@ def test_auto_ingest_over_several_ticks_with_requests_in_between(
     assert client.get("/livez", headers=HOST).status_code == 200
 
 
-def test_ingest_worker_killed_by_a_signal_disables_kg_once_and_keeps_serving(
+def test_ingest_worker_killed_by_a_signal_pauses_kg_once_and_keeps_serving(
     paths: tuple[Path, Path],
     serve: Callable[[], TestClient],
     tmp_path: Path,
@@ -181,13 +182,14 @@ def test_ingest_worker_killed_by_a_signal_disables_kg_once_and_keeps_serving(
     client = serve()
 
     def _messages() -> list[str]:
-        return [r.getMessage() for r in caplog.records if DISABLED in r.getMessage()]
+        return [r.getMessage() for r in caplog.records if PAUSED in r.getMessage()]
 
     _wait_until(lambda: bool(_messages()))
     time.sleep(0.3)  # several more ticks
     assert spawned() == 1, "a dead worker must not be restarted on every tick"
     (message,) = _messages()
     assert "SIGSEGV" in message
+    assert "tried again" in message  # a pause, not a latch: the next try comes by itself
     assert "move" in message.lower() and str(kg) in message
 
     assert client.get("/livez", headers=HOST).status_code == 200
@@ -281,7 +283,7 @@ def test_server_shutdown_leaves_no_worker_behind(
         os.kill(int(pid_file.read_text()), 0)
 
 
-def test_a_store_that_cannot_be_opened_is_reported_and_disabled(
+def test_a_store_that_cannot_be_opened_is_reported_and_paused(
     paths: tuple[Path, Path],
     serve: Callable[[], TestClient],
     caplog: pytest.LogCaptureFixture,
@@ -292,12 +294,12 @@ def test_a_store_that_cannot_be_opened_is_reported_and_disabled(
     _capsule(runs, "01RUNGARBAGE000000000001")
     client = serve()
 
-    _wait_until(lambda: any(DISABLED in r.getMessage() for r in caplog.records))
+    _wait_until(lambda: any(PAUSED in r.getMessage() for r in caplog.records))
     status = client.get("/api/kg/status", headers=AUTH)
     assert status.status_code == 503
     assert "could not be opened" in status.json()["detail"]
     assert client.get("/livez", headers=HOST).status_code == 200
-    assert len([r for r in caplog.records if DISABLED in r.getMessage()]) == 1
+    assert len([r for r in caplog.records if PAUSED in r.getMessage()]) == 1
     assert kg.read_bytes().startswith(b"this is not a kuzu database")
 
 
@@ -318,7 +320,9 @@ def test_a_store_locked_by_another_process_is_not_disabled(
     assert "another process" in busy.json()["detail"]
     holder.close()
     assert client.get("/api/kg/status", headers=AUTH).json()["store_health"] == "ok"
-    assert not [r for r in caplog.records if DISABLED in r.getMessage()]
+    assert not [
+        r for r in caplog.records if PAUSED in r.getMessage() or DISABLED in r.getMessage()
+    ]
 
 
 def test_worker_log_records_reach_the_server_log(

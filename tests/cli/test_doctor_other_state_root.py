@@ -1,9 +1,9 @@
-"""``nova doctor`` names seal proposals kept in the other state location.
+"""``nova doctor`` names seal bundles kept only in an older state location.
 
-With ``NOVAFABRIC_HOME`` unset the seal commands keep proposals under the XDG data
-directory and the server under ``~/.novafabric``. The doctor lists a capsule whose
-proposal sits only in the other location, and says what would move it. It reads no
-proposal, moves no file and creates no directory.
+With ``NOVAFABRIC_HOME`` unset the seal commands, the server and the dashboard write under the
+XDG data directory and still read what earlier releases left under ``~/.novafabric``. The doctor
+lists a capsule with a bundle that is only there, and names the command that copies it. It
+reads no bundle, moves no file and creates no directory.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def _doctor() -> str:
     return result.output
 
 
-def test_a_proposal_only_in_the_other_location_is_named_with_the_move(tmp_path: Path) -> None:
+def test_a_proposal_only_in_the_other_location_is_named_with_the_command(tmp_path: Path) -> None:
     other = tmp_path / ".novafabric"  # nova_home() with NOVAFABRIC_HOME unset
     proposal = _proposal(other, "cap-aaa")
 
@@ -49,7 +49,7 @@ def test_a_proposal_only_in_the_other_location_is_named_with_the_move(tmp_path: 
 
     assert "another state location" in output
     assert "cap-aaa" in output
-    assert "mv" in output
+    assert "nova seal migrate-bundles" in output
     assert proposal.read_text() == json.dumps(PROPOSAL)  # read-only: nothing moved
 
 
@@ -81,5 +81,22 @@ def test_with_nova_home_set_there_is_no_second_location(
 def test_a_store_with_no_proposal_file_is_not_reported(tmp_path: Path) -> None:
     (tmp_path / ".novafabric" / "promote" / "cap-ccc" / "proposal").mkdir(parents=True)
     (tmp_path / ".novafabric" / "promote" / "cap-ccc" / "proposal" / "notes.txt").write_text("x")
+
+    assert "another state location" not in _doctor()
+
+
+@pytest.mark.parametrize("kind", ["approval", "bypass"])
+def test_an_approval_or_a_bypass_is_reported_too(tmp_path: Path, kind: str) -> None:
+    # The dashboard wrote bypasses, never proposals.
+    path = tmp_path / ".novafabric" / "promote" / "cap-ddd" / kind / "x.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{}")
+
+    assert "cap-ddd" in _doctor()
+
+
+def test_a_bundle_already_copied_is_not_reported(tmp_path: Path) -> None:
+    _proposal(tmp_path / ".novafabric", "cap-aaa")
+    _proposal(tmp_path / ".local" / "share" / "novafabric", "cap-aaa")
 
     assert "another state location" not in _doctor()

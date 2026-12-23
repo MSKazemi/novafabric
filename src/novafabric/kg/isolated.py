@@ -41,6 +41,8 @@ STOP_GRACE_S = 10.0
 CLOSE_CRASH_RETRY_S = 60.0
 #: The longest that pause grows to.
 CLOSE_CRASH_RETRY_MAX_S = 3600.0
+#: Failures in a row before the graph stays off until the server restarts.
+CRASH_LOOP_LIMIT = 5
 
 
 class KGWorkerError(RuntimeError):
@@ -80,8 +82,12 @@ class IsolatedKG:
         stop_grace: float | None = None,
         close_crash_retry_s: float | None = None,
         close_crash_retry_max_s: float | None = None,
+        crash_loop_limit: int | None = None,
     ) -> None:
         self._command = command or WORKER_COMMAND
+        self._crash_loop_limit = (
+            CRASH_LOOP_LIMIT if crash_loop_limit is None else crash_loop_limit
+        )
         self._idle_timeout = idle_timeout
         self._wait_timeout = wait_timeout
         self._stop_grace = STOP_GRACE_S if stop_grace is None else stop_grace
@@ -98,7 +104,7 @@ class IsolatedKG:
         )
         self._reason: str | None = None
         self._retry_at: float | None = None  # monotonic; set only for a pause, never a latch
-        self._close_crashes = 0
+        self._failures = 0  # failures in a row; a success resets it
 
     @property
     def disabled_reason(self) -> str | None:
@@ -172,7 +178,7 @@ class IsolatedKG:
                 start_new_session=True,
             )
         except OSError as exc:
-            self._disable(db_path, "the worker process could not be started", str(exc))
+            self._pause(db_path, "the worker process could not be started", str(exc))
         assert proc.stdin is not None and proc.stdout is not None
         self._proc = proc
         last_output = time.monotonic()
@@ -225,7 +231,7 @@ class IsolatedKG:
                     pass
 
         if reply is not None and reply["type"] == "result":
-            self._reason, self._retry_at, self._close_crashes = None, None, 0
+            self._reason, self._retry_at, self._failures = None, None, 0
             return reply["value"]
         if reply is not None:
             error, detail = reply["kind"], reply["message"]
@@ -234,50 +240,52 @@ class IsolatedKG:
             if error == "import":
                 raise ImportError(detail)
             if error == "open":
-                self._disable(db_path, "the store could not be opened", detail)
+                self._pause(db_path, "the store could not be opened", detail)
             raise KGOpError(detail)
         if timed_out.is_set():
-            self._disable(
+            self._pause(
                 db_path,
                 f"the worker did not respond for {self._idle_timeout:g}s{during} "
                 "and was stopped",
             )
-        if during == " while closing the store":
-            self._pause(db_path, f"the worker {_describe_exit(code)}{during}")
-        self._disable(db_path, f"the worker {_describe_exit(code)}{during}")
+        self._pause(db_path, f"the worker {_describe_exit(code)}{during}")
 
-    def _pause(self, db_path: Path, why: str) -> NoReturn:
-        """Pause the knowledge graph for a growing time, say so, and raise."""
-        delay = min(self._close_retry * 2**self._close_crashes, self._close_retry_max)
-        self._close_crashes += 1
+    def _pause(self, db_path: Path, why: str, detail: str = "") -> NoReturn:
+        """A failed worker: pause the graph for a growing time, or latch it off.
+
+        Each failure in a row doubles the pause, up to the cap. At the crash-loop
+        limit the graph stays off until the server restarts, so a store that
+        never opens cannot cost a worker process per request forever.
+        """
+        delay = min(self._close_retry * 2**self._failures, self._close_retry_max)
+        self._failures += 1
+        recovery = (
+            "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
+            "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "
+            "`nova kg init --path %s` and start the server again to rebuild the graph from "
+            "your capsules."
+        )
+        if self._failures >= self._crash_loop_limit:
+            self._retry_at = None
+            self._reason = (
+                f"Knowledge graph disabled until the server restarts: {why}, "
+                f"{self._failures} failures in a row."
+            )
+            logger.error(
+                "%s%s The server keeps running. " + recovery,
+                self._reason, f" Detail: {detail}." if detail else "",
+                db_path, db_path, db_path, db_path,
+            )
+            raise KGUnavailableError(self._reason)
         self._retry_at = time.monotonic() + delay
         self._reason = (
             f"Knowledge graph paused: {why}. It is tried again in {delay:g}s "
             "without restarting the server."
         )
         logger.error(
-            "%s Crash %d in a row; the pause grows with each one. The server keeps running. "
-            "If this keeps happening, stop the server, move (do not delete) %s, %s.wal, "
-            "%s.shadow and ingest_tracker.db* from the same folder somewhere safe, then run "
-            "`nova kg init --path %s` and start the server again to rebuild the graph from "
-            "your capsules.",
-            self._reason, self._close_crashes, db_path, db_path, db_path, db_path,
-        )
-        raise KGUnavailableError(self._reason)
-
-    def _disable(self, db_path: Path, why: str, detail: str = "") -> NoReturn:
-        """Latch the knowledge graph off, say so once, and raise."""
-        self._retry_at = None
-        self._reason = (
-            f"Knowledge graph disabled until the server restarts: {why}."
-        )
-        logger.error(
-            "%s%s The server keeps running. If this repeats, stop the server, move "
-            "(do not delete) %s, %s.wal, %s.shadow and ingest_tracker.db* from the "
-            "same folder somewhere safe, then run `nova kg init --path %s` and start "
-            "the server again to rebuild the graph from your capsules.",
-            self._reason,
-            f" Detail: {detail}." if detail else "",
+            "%s%s Failure %d in a row; the pause grows with each one. The server keeps "
+            "running. " + recovery,
+            self._reason, f" Detail: {detail}." if detail else "", self._failures,
             db_path, db_path, db_path, db_path,
         )
         raise KGUnavailableError(self._reason)

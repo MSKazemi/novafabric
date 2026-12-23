@@ -352,6 +352,10 @@ def import_cmd(
     multiple capsule subdirectories. Each capsule's lineage.jsonl is
     indexed into the lineage graph store.
 
+    Exits 1 when a capsule's lineage.jsonl cannot be imported (the others are
+    still indexed). A capsule with no lineage.jsonl is skipped and is not a
+    failure.
+
     Scope: one or more capsules.
 
     \b
@@ -370,6 +374,8 @@ def import_cmd(
     if (path / "capsule.yaml").exists():
         result = index_capsule_lineage(path)
         _print_import_result(result)
+        if result.invalid:
+            raise typer.Exit(code=1)
         return
 
     # Parent runs dir: iterate children
@@ -379,6 +385,8 @@ def import_cmd(
         return
     for r in results:
         _print_import_result(r)
+    if any(r.invalid for r in results):
+        raise typer.Exit(code=1)
 
 
 def _print_import_result(r: ImportResult) -> None:

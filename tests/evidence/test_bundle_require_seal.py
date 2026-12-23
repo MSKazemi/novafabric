@@ -1,10 +1,10 @@
 """``--require-seal``: an export that refuses a capsule that carries no ``.seal`` at all.
 
-By default an unsealed capsule exports, and so does one whose ``.seal`` was deleted: the seal
-states are ``absent`` for both, and ``nova verify`` on a bundle checks the bundle's own signatures,
-not the seal inside each copy. An operator who treats a capsule without a seal as unacceptable
-asks for ``require_seal`` and gets a refusal (CLI exit 2, HTTP 409) before anything is written.
-The default is unchanged. Requiring a seal does not make ``nova verify`` check the seal in a bundle.
+By default an unsealed capsule exports. An operator who treats a capsule without a seal as
+unacceptable asks for ``require_seal`` and gets a refusal (CLI exit 2, HTTP 409) before anything
+is written. A seal that was deleted from a run the NovaSeal log records is refused with or
+without the flag, as ``nova verify`` calls it tampering. Requiring a seal does not make
+``nova verify`` check the seal in a bundle.
 """
 
 from __future__ import annotations
@@ -77,8 +77,16 @@ def _remove_seal(capsule: Path) -> None:
 
 
 def _unsealed(runs: Path) -> Path:
-    """A capsule with no seal. A signing profile created earlier in the test seals every capture."""
-    capsule = _capture(runs)
+    """A capsule that was never sealed, also after the test has created a signing profile."""
+    config = Path.home() / ".novafabric" / "novaseal.yaml"
+    aside = config.with_suffix(".aside")
+    if config.exists():
+        config.rename(aside)
+    try:
+        capsule = _capture(runs)
+    finally:
+        if aside.exists():
+            aside.rename(config)
     _remove_seal(capsule)
     assert capsule_seal_status(capsule) == "absent"
     return capsule
@@ -113,10 +121,14 @@ def test_a_required_seal_refuses_a_capsule_with_none_and_writes_nothing(
 ) -> None:
     capsule = _unsealed(runs) if how == "never-sealed" else _seal_removed(home, runs)
     out = tmp_path / "bundle.zip"
-    with pytest.raises(CapsuleSealRequiredError) as caught:
+    with pytest.raises(CapsuleSealInvalidError) as caught:
         EvidenceBundleBuilder(capsule, _signer(tmp_path), out, require_seal=True).build()
     assert caught.value.capsule_dir == capsule
-    assert "no .seal" in str(caught.value)
+    if how == "never-sealed":
+        assert isinstance(caught.value, CapsuleSealRequiredError)
+        assert "no .seal" in str(caught.value)
+    else:  # tampering is the stronger reason, and it does not depend on the flag
+        assert caught.value.reason == "seal_removed"
     assert not out.exists()
 
 
@@ -142,10 +154,25 @@ def test_a_required_seal_does_not_excuse_a_broken_seal(home: Path, runs: Path, t
 def test_the_default_is_unchanged_an_unsealed_capsule_still_exports(
     home: Path, runs: Path, tmp_path: Path
 ) -> None:
-    for name, capsule in (("never", _unsealed(runs)), ("deleted", _seal_removed(home, runs))):
-        out = tmp_path / f"{name}.zip"
+    out = tmp_path / "never.zip"
+    EvidenceBundleBuilder(_unsealed(runs), _signer(tmp_path), out).build()
+    assert out.is_file()
+
+
+def test_a_removed_seal_is_refused_without_the_flag_where_the_log_records_the_run(
+    home: Path, runs: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    capsule = _seal_removed(home, runs)
+    out = tmp_path / "deleted.zip"
+    with pytest.raises(CapsuleSealInvalidError) as caught:
         EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
-        assert out.is_file()
+    assert caught.value.reason == "seal_removed"
+    assert not out.exists()
+
+    # A host without that log cannot tell, and exports it as unsealed.
+    monkeypatch.setenv("NOVAFABRIC_SEAL_DB_PATH", str(tmp_path / "no-such-log.db"))
+    EvidenceBundleBuilder(capsule, _signer(tmp_path), out).build()
+    assert out.is_file()
 
 
 def test_a_set_with_one_unsealed_capsule_is_refused_whole(home: Path, runs: Path, tmp_path: Path) -> None:
@@ -173,8 +200,9 @@ def test_a_seal_removed_between_the_check_and_the_copy_is_refused(
         _remove_seal(capsule)
 
     monkeypatch.setattr(builder, "_validate_capsule", validate_then_remove)
-    with pytest.raises(CapsuleSealRequiredError):
+    with pytest.raises(CapsuleSealInvalidError) as caught:
         builder.build()
+    assert caught.value.reason == "seal_removed"
     assert not (tmp_path / "race.zip").exists()
 
 
@@ -192,8 +220,9 @@ def test_a_seal_removed_between_the_check_and_the_copy_is_refused_in_a_set(
         _remove_seal(capsule_dir)
 
     monkeypatch.setattr(builder, "_validate_capsule", validate_then_remove)
-    with pytest.raises(CapsuleSealRequiredError) as caught:
+    with pytest.raises(CapsuleSealInvalidError) as caught:
         builder.build()
+    assert caught.value.reason == "seal_removed"
     assert caught.value.capsule_dir in (first, second)
     assert not out.exists()
 

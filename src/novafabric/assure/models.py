@@ -21,7 +21,8 @@ IntegrityState = Literal[
     "digests_match",  # the seal verifies and every file it names has its sealed digest
     "no_digests",  # no longer reported (now unbound_evidence); older reports carry it
     "digest_mismatch",  # the capsule differs from what was sealed
-    "seal_invalid",  # the files match the envelope and the seal does not verify
+    # the files match the envelope and the seal does not verify, or the seal was removed
+    "seal_invalid",
     "unbound_evidence",  # the seal records no evidence digests: it covers none of the files
     "unverifiable",  # a seal is present and cannot be read or checked
 ]

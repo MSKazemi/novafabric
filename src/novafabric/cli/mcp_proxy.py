@@ -38,6 +38,8 @@ from typing import Annotated
 import typer
 
 from novafabric.capture.capsule import CapsuleWriter
+from novafabric.cli._proxy_capsule import proxy_writer, resolve_proxy_capsule
+from novafabric.proxy._url import upstream_url_error
 from novafabric.proxy.mcp_proxy import MCPHttpProxy, MCPProxy
 
 
@@ -95,7 +97,7 @@ def _parse_span_id(span_id: str | None) -> str:
 def _open_writer(cap_dir: Path) -> CapsuleWriter:
     """Open the capsule at *cap_dir*; a path that cannot be one is a usage error."""
     try:
-        writer = CapsuleWriter(run_id=cap_dir.name, base_dir=cap_dir.parent)
+        writer = proxy_writer(cap_dir)
     except ValueError as exc:
         raise typer.BadParameter(
             f"{str(cap_dir)!r} does not name a capsule directory "
@@ -183,8 +185,6 @@ def mcp_proxy_cmd(
     # Capsule resolution (cli/_proxy_capsule.py): --capsule-dir, else the active
     # capsule of an enclosing capture, else a fresh capsule under the store root
     # NOVAFABRIC_CAPSULE_DIR names, else under $PWD/.novafabric/runs/.
-    from novafabric.cli._proxy_capsule import resolve_proxy_capsule
-
     # Every argument is checked before the capsule is created: a refused invocation
     # used to leave an empty capsule behind (in the store root, when
     # NOVAFABRIC_CAPSULE_DIR names one).
@@ -197,10 +197,9 @@ def mcp_proxy_cmd(
                 "--upstream-url is required when --listen is set.",
                 param_hint="'--upstream-url'",
             )
-        if not upstream_url.startswith(("http://", "https://")):
+        if (problem := upstream_url_error(upstream_url)) is not None:
             raise typer.BadParameter(
-                f"--upstream-url must start with http:// or https://, got {upstream_url!r}",
-                param_hint="'--upstream-url'",
+                f"--upstream-url {problem}", param_hint="'--upstream-url'"
             )
         if command or ctx.args:
             raise typer.BadParameter(

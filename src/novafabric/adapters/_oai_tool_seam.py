@@ -153,7 +153,8 @@ def _wrapped_callable(tool: Any) -> Any:
 #: ``Agent.as_tool`` options whose effect a served call would drop: a callback
 #: fed the sub-run's events or lifecycle, a session the sub-run writes, a
 #: server-side conversation it continues (``agents/agent.py`` ``as_tool``,
-#: openai-agents 0.24.0; read from the closure of the SDK's ``_run_agent_impl``).
+#: openai-agents 0.24.0; read from the closure of the SDK's ``_run_agent_impl``, or of the
+#: original behind its wrapper on 0.28).
 _AGENT_TOOL_EFFECT_OPTIONS: tuple[str, ...] = (
     "on_stream", "hooks", "session", "previous_response_id", "conversation_id",
 )
@@ -187,13 +188,33 @@ def _agent_tool_impl(tool: Any) -> Any:
     return None
 
 
+def _with_options(impl: Any) -> Any:
+    """The callable whose closure holds the ``as_tool`` options.
+
+    openai-agents 0.28 wraps ``_run_agent_impl`` in a context-manager decorator, so the
+    callable the tool holds keeps only ``func`` and ``self``; the original, with the options
+    in its closure, is its ``__wrapped__``. Follow ``__wrapped__`` (a few links at most)
+    until the closure names every option; return the last callable if none does, so the
+    caller fails closed as before.
+    """
+    for _ in range(4):
+        code = getattr(impl, "__code__", None)
+        if code is not None and all(n in code.co_freevars for n in _AGENT_TOOL_EFFECT_OPTIONS):
+            return impl
+        nxt = getattr(impl, "__wrapped__", None)
+        if nxt is None:
+            break
+        impl = nxt
+    return impl
+
+
 def agent_tool_option_obstacles(tool: Any) -> tuple[str, ...]:
     """Why serving this agent tool's call would drop a sub-run effect (static
     options only); ``()`` when nothing does or *tool* is no agent tool. Fails
     closed: options that cannot be read are an obstacle."""
     if not is_agent_tool(tool):
         return ()
-    impl = _agent_tool_impl(tool)
+    impl = _with_options(_agent_tool_impl(tool))
     code = getattr(impl, "__code__", None)
     closure = getattr(impl, "__closure__", None)
     if code is None or closure is None:

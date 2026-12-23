@@ -494,6 +494,12 @@ answer that cannot be read all block the release. A run of the same workflow on 
 never counts as evidence, but a failed one blocks. A run that is still going is waited for, up to
 100 minutes.
 
+A passed gate expires. It records a deadline: when its oldest evidence turns 24 hours old, or 3
+hours after the gate decided, whichever is later (the 3 hours let the jobs that follow finish).
+Each job that publishes (the GitHub Release, the PyPI upload, the chart push and the image
+promotion) refuses after that deadline, or when the gate recorded none. So "Re-run failed jobs",
+which keeps the passed gate job, cannot publish on stale checks days later.
+
 A manual run (`workflow_dispatch`) of `publish-pypi.yml` or `publish-chart.yml` on a ref that is
 not a `v*` tag publishes nothing: the gate fails it, and the jobs that hold a publishing
 permission also require a `v*` tag themselves. `release.yml` starts on a tag push only. A manual
@@ -518,8 +524,9 @@ Also outside the gate:
 
 - Workflows that are not in the table of required checks, such as CodeQL and Scorecard, are not
   consulted.
-- A check that passed is not fetched again while the gate waits for another one, and nothing is
-  checked again after the gate job has passed.
+- A check that passed is not fetched again while the gate waits for another one, and no check is
+  fetched again after the gate job has passed. Publishing jobs compare the clock with the gate's
+  deadline only.
 - The gate script is checked out from the tag itself, so it guards against mistakes, not against a
   commit that edits it.
 
@@ -564,7 +571,9 @@ jobs pass.
   tags are immutable, so fix the cause and cut the next patch version. A release may then be partly
   published; see "When a channel is missing or wrong" below.
 - **A later job of a tag workflow failed, after the gate passed:** use "Re-run failed jobs", which
-  keeps the passed gate job. "Re-run all jobs" runs the gate again, and after 24 hours it refuses.
+  keeps the passed gate job, before the gate's deadline (above). After it, the publishing job
+  refuses, and "Re-run all jobs" runs the gate again, which refuses evidence older than 24 hours.
+  The channel then stays unpublished for that version: cut the next patch version.
 
 The image job also fails closed on the vulnerability scan: when `release-image.yml` fails in its
 scan step, **no image tag for that version exists** in GHCR or Docker Hub (see §1c, "The image
@@ -626,9 +635,9 @@ The check detects; nothing is repaired or rolled back automatically. What each c
 
 | Channel | What can be done | Limitation |
 |---|---|---|
-| PyPI | A project owner can **yank** the version on pypi.org (PEP 592): pip then skips it unless the exact version is pinned. Re-run a failed `publish-pypi.yml` tag run when nothing was uploaded. | A file name can never be uploaded again, even after deletion. A wrong file is fixed only by a new version. |
+| PyPI | A project owner can **yank** the version on pypi.org (PEP 592): pip then skips it unless the exact version is pinned. Re-run a failed `publish-pypi.yml` tag run when nothing was uploaded, before the gate's deadline ("If the gate refuses"). | A file name can never be uploaded again, even after deletion. A wrong file is fixed only by a new version. |
 | GHCR image | A failed publish: §1c, "If the job fails after the first tag moved". The release script never moves `X.Y.Z`; `X.Y` and `latest` move with the next release. | GHCR has no immutable-tag setting, so the script is the only guard on `X.Y.Z`. Users pin the digest (Operator playbook §2b). |
-| Helm OCI chart | Re-run the failed `publish-chart.yml` tag run. Before pushing, it pulls the version: a version that is not published yet is pushed; one already published with the same files is left as it is and the run succeeds; one published with other files is refused, as is any registry answer other than "not found". | A re-run packages the chart again, which gives a new digest, so the guard compares files, not digests. GHCR has no immutable-tag setting, so a push outside this workflow can still overwrite a version; once a manifest is attached, the release check fails on that change. |
+| Helm OCI chart | Re-run the failed `publish-chart.yml` tag run before the gate's deadline. Before pushing, it pulls the version: a version that is not published yet is pushed; one already published with the same files is left as it is and the run succeeds; one published with other files is refused, as is any registry answer other than "not found". | A re-run packages the chart again, which gives a new digest, so the guard compares files, not digests. GHCR has no immutable-tag setting, so a push outside this workflow can still overwrite a version; once a manifest is attached, the release check fails on that change. |
 | GitHub Release | Edit the notes to mark the release as broken and point to the fix. If the run reports that only one of `release-manifest.json` and its `.sigstore.json` bundle is attached (an interrupted upload), delete that one asset; the next run attaches both. The same applies to `novafabric-compose-<version>.tar.gz` and its `.sigstore.json`. | A manifest or bundle asset is never replaced by the workflow. Tag rules keep `refs/tags/v*` from being moved or deleted. |
 
 In every case the supported fix is a new patch release: only the latest release gets fixes

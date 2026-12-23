@@ -302,20 +302,18 @@ def test_a_flipped_byte_in_the_exported_bundle_fails_both_routes_clearly(
     assert any(SEALED_MEMBER in str(e) for e in payload["binding_errors"]), payload
 
 
-def test_the_displayed_json_command_is_for_directories_not_the_bundle_file(
+def test_the_displayed_json_command_on_the_bundle_file_reports_the_bundle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The CLI's limit, pinned: ``--json`` is for capsule directories, not the ZIP.
+    """``--json`` also takes the bundle ZIP: one object, ``kind: evidence_bundle``.
 
-    The Trust Center's ``nova verify --json <capsule_dir>`` is a usage error on the ZIP
-    itself, which is why it also shows ``nova verify <bundle>.zip`` for a bundle (checked
-    for every displayed command in test_trust_center_commands_match_artifact_type.py).
-    If the CLI starts accepting ``--json`` on a ZIP, this fails and the Trust Center text
-    and docs need a look.
+    The Trust Center still shows ``nova verify --json <capsule_dir>`` for a capsule and
+    ``nova verify <bundle>.zip`` for a bundle; the first now also works on the ZIP, with
+    the bundle's own keys (not a capsule's ``identity_trust``).
     """
     handed = _export_and_hand_over(tmp_path, monkeypatch)
     result = runner.invoke(cli_app, _displayed_json_command(handed.bundle))
-    assert isinstance(result.exception, SystemExit), repr(result.exception)
-    assert result.exit_code == 2, result.output
-    # Rich may wrap the message at the runner's terminal width; compare word by word.
-    assert "--json is supported for capsule directories" in " ".join(result.output.split())
+    assert isinstance(result.exception, (SystemExit, type(None))), repr(result.exception)
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["kind"] == "evidence_bundle" and payload["valid"] is True, payload

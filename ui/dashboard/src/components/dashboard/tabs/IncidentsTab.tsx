@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api, type IncidentView } from '../../../lib/api';
 import { useMutation } from '../../../lib/useMutation';
+import { useUrlState } from '../../../lib/useUrlState';
 import TabShell from './TabShell';
 import DataTable, { type Column } from '../../ui/DataTable';
 import ActionButton from '../../ui/ActionButton';
@@ -49,6 +50,15 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
   const [triage, setTriage] = useState<IncidentView | null>(null);
   // Stable, so the 30 s clock's re-render does not re-run the drawer's focus trap.
   const closeTriage = useCallback(() => setTriage(null), []);
+
+  // `?incident=<id>` (the command palette) opens that incident's triage panel once it is listed.
+  const [incidentParam, setIncidentParam] = useUrlState('incident', '');
+  useEffect(() => {
+    const asked = incidents.find((i) => i.id === incidentParam);
+    if (!asked) return;
+    setTriage(asked);
+    setIncidentParam('');
+  }, [incidents, incidentParam, setIncidentParam]);
 
   const load = useCallback(() => {
     setLoading(true);
@@ -170,6 +180,12 @@ export default function IncidentsTab({ onCountChange }: { onCountChange?: (n: nu
       {!error && !loading && total !== null && (
         <p className="text-xs text-[var(--color-text-faint)]">
           Showing the newest {incidents.length} of {total} incidents; the open count covers only these.
+        </p>
+      )}
+
+      {!error && !loading && incidentParam && !incidents.some((i) => i.id === incidentParam) && (
+        <p role="status" className="text-xs text-[var(--color-status-failure)]">
+          Incident <code className="font-mono break-all">{incidentParam}</code> is not in this list. Refresh to read it again.
         </p>
       )}
 

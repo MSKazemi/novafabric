@@ -21,12 +21,18 @@ _DEFAULT_DENY_PATTERNS = [
     r"(?i).*password.*",
     r"(?i).*auth.*",
     r"(?i).*credential.*",
+    r"(?i).*passw(or)?d.*",
+    r"(?i).*passphrase.*",
+    r"(?i).*(private|access)[_-]?key.*",
+    r"(?i).*cookie.*",
 ]
 
-_ALLOW_PREFIXES = (
-    "LANG", "LC_", "TZ", "PATH", "VIRTUAL_ENV",
-    "PYTHONPATH", "HOME", "USER", "SHELL",
+#: Recorded by exact name: a prefix rule carries every variable that merely starts
+#: with ``HOME`` or ``USER``. ``LC_`` is the one family (the POSIX locale categories).
+_ALLOW_NAMES = (
+    "LANG", "LANGUAGE", "TZ", "PATH", "VIRTUAL_ENV", "PYTHONPATH", "HOME", "USER", "SHELL",
 )
+_ALLOW_PREFIXES = ("LC_",)
 
 
 def _digest(value: str) -> str:
@@ -78,12 +84,12 @@ def _runtime_env() -> dict[str, Any]:
         if any(p.match(key) for p in deny_patterns):
             dropped_count += 1
             dropped_hashed.append(_stable_hash(key))
-        elif any(key.startswith(pfx) for pfx in _ALLOW_PREFIXES):
+        elif key in _ALLOW_NAMES or key.startswith(_ALLOW_PREFIXES):
             recorded[key] = val
 
     return {
         "policy": "default",
-        "allow_list": list(_ALLOW_PREFIXES),
+        "allow_list": [*_ALLOW_NAMES, *(f"{p}*" for p in _ALLOW_PREFIXES)],
         "deny_list": _DEFAULT_DENY_PATTERNS,
         "recorded": recorded,
         "dropped_count": dropped_count,

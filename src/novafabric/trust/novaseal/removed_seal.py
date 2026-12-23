@@ -18,6 +18,7 @@ from typing import Any, Protocol
 
 from novafabric._bounded_yaml import safe_load
 from novafabric._capsule_fs import CapsuleEntryError, read_capsule_file
+from novafabric._oneline import visible
 
 _OPERATION = "removed seal check"
 
@@ -66,6 +67,29 @@ def removed_seal_finding(capsule_dir: Path, log: RunLog) -> str | None:
         f"run {run_id} was sealed (the NovaSeal log holds its seal), but .seal/ is gone and "
         f"no unseal record explains it: this is tampering, not an unseal. {evidence}"
     )
+
+
+def unexplained_seal_finding(capsule_dir: Path) -> str | None:
+    """Why the kept seals of a capsule with no ``.seal/`` are unexplained, or None.
+
+    A seal renamed away with no record naming it is not "never sealed": ``nova verify``
+    reports it, so the exports and ``nova assure`` must too. No log is needed. A record
+    that cannot be used explains nothing.
+    """
+    from novafabric.capsule._unseal import (  # noqa: PLC0415
+        UnsealError,
+        kept_seal_names,
+        unseal_state,
+    )
+
+    try:
+        state = unseal_state(capsule_dir)
+    except UnsealError as exc:
+        kept = visible(", ".join(kept_seal_names(capsule_dir)))
+        return f"capsule is not sealed, {kept}/ is a kept seal, and {exc}" if kept else None
+    if state is None or not state.unexplained:
+        return None
+    return state.unexplained_message
 
 
 def removed_seal_finding_here(capsule_dir: Path) -> str | None:

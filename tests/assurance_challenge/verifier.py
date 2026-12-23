@@ -19,6 +19,7 @@ import base64
 import binascii
 import hashlib
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -89,13 +90,54 @@ def trust_of(fingerprint: str, pin: str | None) -> str:
 # ------------------------------------------------------------------ capsule
 
 
+def token_binds(token: Path, envelope: bytes) -> bool:
+    """A non-empty ``manifest.dsse.tsr`` must be a timestamp of these envelope bytes.
+
+    Binding only: the TSA's signature and certificate are not checked, so the time
+    the token claims is never trusted. An absent or empty file is no token.
+    """
+    if not token.exists() and not token.is_symlink():
+        return True
+    if token.is_symlink() or not token.is_file():
+        return False
+    if token.stat().st_size == 0:
+        return True
+    code, out = openssl("ts", "-reply", "-in", str(token), "-text")
+    text = out.decode(errors="replace")
+    algorithm = re.search(r"^Hash Algorithm: (sha256|sha384|sha512)$", text, re.M)
+    dump = re.search(r"^Message data:\n((?: +[0-9a-f]{4} - .*\n)+)", text, re.M)
+    if code != 0 or algorithm is None or dump is None:
+        return False
+    # Each dump line is "offset - " and then 16 bytes in a column 48 characters wide.
+    columns = [line.split(" - ", 1)[1][:48] for line in dump.group(1).splitlines()]
+    imprint = bytes.fromhex("".join(columns).replace("-", " "))
+    return imprint == hashlib.new(algorithm.group(1), envelope).digest()
+
+
+def log_entry_binds(entry: Path, payload: bytes) -> bool:
+    """A log entry that is present must name the signed payload.
+
+    The inclusion proof is not checked, and a deleted entry is not noticed.
+    """
+    if not entry.exists() and not entry.is_symlink():
+        return True
+    if entry.is_symlink() or not entry.is_file():
+        return False
+    try:
+        named = json.loads(entry.read_bytes())["entry"]["capsule_id"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return bool(named == sha(payload))
+
+
 def capsule_seal(capsule: Path, pin: str | None) -> tuple[str, str]:
     """``(integrity, signer_trust)`` of a capsule directory."""
     seal = capsule / ".seal"
     if not seal.exists() and not seal.is_symlink():
         return "UNSIGNED", "UNANCHORED"
     try:
-        envelope = json.loads((seal / "manifest.dsse").read_bytes())
+        envelope_bytes = (seal / "manifest.dsse").read_bytes()
+        envelope = json.loads(envelope_bytes)
         payload = base64.b64decode(envelope["payload"], validate=True)
         entry = envelope["signatures"][0]
         signature = base64.b64decode(entry["sig"], validate=True)
@@ -108,6 +150,8 @@ def capsule_seal(capsule: Path, pin: str | None) -> tuple[str, str]:
         return "INVALID", "UNKNOWN"
 
     ok = signature_ok(public_pem, pae(envelope["payloadType"], payload), signature, raw=False)
+    ok = ok and token_binds(seal / "manifest.dsse.tsr", envelope_bytes)
+    ok = ok and log_entry_binds(seal / "log-entry.json", payload)
     table = signed.get("evidence_digests")
     ok = ok and isinstance(table, dict) and bool(table)
     for rel, entry_ in (table or {}).items():
@@ -165,10 +209,23 @@ def _ids(path: Path, key: str) -> tuple[set[str], bool]:
     return found, clean
 
 
+def _run_id(capsule: Path) -> str | None:
+    try:
+        run_id = yaml.safe_load((capsule / "capsule.yaml").read_text())["run_id"]
+    except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError):
+        return None
+    return run_id if isinstance(run_id, str) else None
+
+
 def completeness(capsule: Path, ledger: dict[str, Any] | None) -> str:
-    """Persisted event ids against the reviewer's expected-event ledger."""
-    if ledger is None or not ledger.get("events"):
+    """Persisted event ids against the reviewer's ledger of one named run."""
+    if ledger is None or not ledger.get("events") or not ledger.get("run_id"):
         return "UNKNOWN"
+    run_id = _run_id(capsule)
+    if run_id is None:
+        return "UNKNOWN"
+    if run_id != ledger["run_id"]:
+        return "INCOMPLETE"  # another run's events are not this run's events
     events = ledger["events"]
     all_clean = True
     for surface, (name, key) in RECORDED_SURFACES.items():

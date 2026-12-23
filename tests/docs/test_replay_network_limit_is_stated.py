@@ -54,7 +54,8 @@ def replay_help() -> str:
     [
         "IPv4/IPv6 connect() calls on Python sockets",
         "Not counted: connections native code opens itself (grpcio, uvloop TCP), Unix "
-        "sockets, UDP sent without connect, direct _socket use and DNS lookups",
+        "sockets (named as a gap, coverage partial) and DNS lookups",
+        "datagrams sent with sendto/sendmsg (also on a direct _socket",
         "A command that is not Python is not observed itself",
         "A zero count never shows that nothing reached the network",
     ],
@@ -81,11 +82,9 @@ def test_a_zero_count_names_what_is_not_counted(capsys: pytest.CaptureFixture[st
     line = _network_lines(capsys, {"network_observed": True, "network_connections_live": 0})
     assert "network: 0 connect attempts from the replayed Python process" in line
     for phrase in (
-        "counted: IPv4/IPv6 connect() on Python sockets only",
+        "counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg",
         "not native code (grpcio, uvloop)",
         "Unix sockets",
-        "unconnected UDP",
-        "direct _socket use",
         "DNS lookups",
     ):
         assert phrase in line
@@ -166,7 +165,7 @@ def test_the_divergence_message_does_not_claim_grpc_is_caught() -> None:
 
 def test_the_module_does_not_claim_unix_sockets_are_counted() -> None:
     doc = _flat(_unserved_network.__doc__ or "")
-    assert "AF_UNIX sockets are not counted at all" in doc
+    assert "AF_UNIX sockets are not counted as connections" in doc
     assert "and AF_UNIX sockets stay allowed: counted" not in doc
     assert "a gRPC transport, a new provider" not in doc
 
@@ -231,7 +230,7 @@ def test_the_chunks_the_page_loads_carry_the_same_text() -> None:
 _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "docs/architecture/replay-modes.md": (
         (
-            "Unix sockets (AF_UNIX), UDP sent without connect, direct _socket use and DNS",
+            "Unix sockets (AF_UNIX) and DNS lookups. Also counted",
             "A zero count never shows that nothing reached the network",
             "process coverage, not connection coverage",
             "child_processes_unobserved whenever the replay contract carries them",
@@ -247,8 +246,8 @@ _PAGES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         (
             "no live call that replay can observe",
             "network: not observed",
-            "counted: IPv4/IPv6 connect() on Python sockets only",
-            "Unix sockets, UDP sent without connect, direct _socket use and DNS lookups",
+            "counted: IPv4/IPv6 connect() on Python sockets and datagrams sent with sendto/sendmsg",
+            "Unix sockets (named in network_observation_gaps",
         ),
         (
             "mocked semantics (zero-token)",

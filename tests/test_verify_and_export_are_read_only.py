@@ -168,6 +168,7 @@ NO_CAPSULE = (
     "passport verify",
     "replay-equivalence check",
     "safety-case export",
+    "seal migrate-bundles",  # --apply copies between seal bundle stores, never into a capsule
     "server usage export",
     "session export",
     "session verify-bundle",

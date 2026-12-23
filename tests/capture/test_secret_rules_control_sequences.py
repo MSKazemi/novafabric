@@ -371,6 +371,14 @@ _SAMPLES = {
     "pinecone-api-key": ("", "pcsk_" + ALNUM40),
     "mistral-api-key": ("", ALNUM32),
     "url-password": ("redis://u:", ALNUM40[:30]),
+    "private-key": ("-----BEGIN " + "PRIVATE KEY-----\n", "MIIEv" + ALNUM40),
+    "jwt": ("", "eyJ" + ALNUM40[:12] + ".eyJ" + ALNUM40[12:24] + "." + ALNUM40[:28]),
+    "slack-token": ("", "xox" + "b-000000000000-" + ALNUM40[:24]),
+    "google-api-key": ("", "AIza" + ALNUM40[:35]),
+    "gitlab-token": ("", "glpat" + "-" + ALNUM40[:28]),
+    "stripe-live-key": ("", "sk_" + "live_" + ALNUM40[:28]),
+    "bearer-token": ("Authorization: Bearer ", "Zx9" + ALNUM40[:28]),
+    "url-access-token": ("https://h/cb?access_token=", ALNUM40[:28]),
 }
 
 # SGR, erase, cursor, two-byte, charset, strings (OSC/DCS), shift-in, 8-bit CSI.

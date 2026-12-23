@@ -17,14 +17,14 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from ulid import ULID
 
-from novafabric._capsule_fs import is_capsule_regular_file, read_capsule_member_or_none
+from novafabric._capsule_fs import read_capsule_member_or_none
 from novafabric.compliance.capture_coverage import evidence_is_uncaptured, not_captured_note
 from novafabric.trust.novaseal.capsule_verify import PRE_DIGEST_SEAL_NOTE
 
@@ -51,14 +51,31 @@ log = logging.getLogger(__name__)
 _EvidenceChecker = Callable[[Path], bool]
 
 
+def _records(capsule_dir: Path, name: str) -> Iterator[dict[str, Any]]:
+    """The non-empty JSON objects of a capsule stream. A link is never followed.
+
+    A file's size says nothing: torn or garbage lines are not evidence.
+    """
+    text = read_capsule_member_or_none(capsule_dir / name, operation="compliance export")
+    for line in (text or "").splitlines():
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(record, dict) and record:
+            yield record
+
+
+def _has_record(capsule_dir: Path, name: str) -> bool:
+    return next(_records(capsule_dir, name), None) is not None
+
+
 def _check_model_calls(capsule_dir: Path) -> bool:
-    p = capsule_dir / "model-calls.jsonl"
-    return p.exists() and p.stat().st_size > 0
+    return _has_record(capsule_dir, "model-calls.jsonl")
 
 
 def _check_tool_permissions(capsule_dir: Path) -> bool:
-    p = capsule_dir / "tool-permission-events.jsonl"
-    return p.exists() and p.stat().st_size > 0
+    return _has_record(capsule_dir, "tool-permission-events.jsonl")
 
 
 def _check_pii_scan(capsule_dir: Path) -> bool:
@@ -83,28 +100,12 @@ def _check_pii_scan(capsule_dir: Path) -> bool:
 
 
 def _check_policy_events(capsule_dir: Path) -> bool:
-    """Policy events: tool-permission-events.jsonl with at least one deny decision."""
-    p = capsule_dir / "tool-permission-events.jsonl"
-    if not p.exists() or p.stat().st_size == 0:
-        return False
-    # Check whether any line contains a deny decision (loose check)
-    try:
-        text = (read_capsule_member_or_none(p, operation="compliance export") or "")
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-                if record.get("decision") in ("deny", "denied", "block", "blocked"):
-                    return True
-                if record.get("event_type") in ("policy_decision", "policy_event"):
-                    return True
-            except json.JSONDecodeError:
-                continue
-    except OSError:
-        return False
-    # Fall back: file exists and is non-empty → no policy evidence found
-    return False
+    """Policy events: a deny decision or a policy record in tool-permission-events.jsonl."""
+    return any(
+        record.get("decision") in ("deny", "denied", "block", "blocked")
+        or record.get("event_type") in ("policy_decision", "policy_event")
+        for record in _records(capsule_dir, "tool-permission-events.jsonl")
+    )
 
 
 def _check_seal_signature(capsule_dir: Path) -> bool:
@@ -216,22 +217,12 @@ def sealing_configured() -> bool:
 
 
 def _check_tool_calls(capsule_dir: Path) -> bool:
-    """At least one recorded tool call.
-
-    ``nova capture`` creates an empty ``tool-calls.jsonl`` for every run, so only a
-    non-empty regular file counts; a link or FIFO is never followed or opened.
-    """
-    if not is_capsule_regular_file(capsule_dir, "tool-calls.jsonl"):
-        return False
-    try:
-        return (capsule_dir / "tool-calls.jsonl").lstat().st_size > 0
-    except OSError:
-        return False
+    """At least one recorded tool call (capture creates the file empty for every run)."""
+    return _has_record(capsule_dir, "tool-calls.jsonl")
 
 
 def _check_lineage(capsule_dir: Path) -> bool:
-    p = capsule_dir / "lineage.jsonl"
-    return p.exists() and p.stat().st_size > 0
+    return _has_record(capsule_dir, "lineage.jsonl")
 
 
 _EVIDENCE_CHECKERS: dict[str, _EvidenceChecker] = {

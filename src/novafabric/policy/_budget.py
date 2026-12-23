@@ -15,7 +15,10 @@ Record-only honesty (ADR-0136 D3): a dimension with no recorded evidence is
 recorded ``0.00`` cost (e.g. a local Ollama run) is measured evidence and is
 kept as such. Mixed recorded currencies are never silently summed
 (cross-currency normalization is out of scope for v0): the cost dimension is
-then reported unmeasured.
+then reported unmeasured. Any dimension is also unmeasured when it is only
+partly recorded, because the sum is then a lower bound: a logical call with no
+recorded amount or currency (cost) or without both token counts (tokens), or an
+energy receipt with no figure.
 
 Evidence that is present but unusable is not skipped either. A ceiling gate
 compares the sum against a maximum, so a dropped record makes the sum smaller
@@ -106,20 +109,20 @@ def _number(value: Any) -> float | None:
 
 
 def _rollup_cost(model_calls: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, bool]:
-    """Sum recorded ``nova.cost`` amounts; ``(None, False)`` without usable evidence."""
+    """Sum recorded ``nova.cost`` amounts; ``(None, False)`` unless every call is priced."""
     amounts: list[float] = []
     currencies: set[str] = set()
     for record in model_calls:
         cost = record.get("nova.cost")
         if not isinstance(cost, dict):
-            continue
+            return None, False  # an unpriced call: the rest is a lower bound, not the cost
         try:
             amount = _number(cost.get("amount"))
         except _UnusableQuantityError:
             return None, False
         currency = cost.get("currency")
         if amount is None or not isinstance(currency, str) or not currency:
-            continue  # amount=null ⇒ provider exposed no rates ⇒ not evidence
+            return None, False  # amount=null ⇒ provider exposed no rates ⇒ unpriced
         amounts.append(amount)
         currencies.add(currency)
     if not amounts:
@@ -135,13 +138,16 @@ def _rollup_cost(model_calls: list[dict[str, Any]]) -> tuple[dict[str, Any] | No
 
 
 def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
-    """Sum non-null ``measured_joules`` to kWh; ``(None, False)`` without usable evidence."""
-    try:
-        joules = [
-            value for r in receipts if (value := _number(r.get("measured_joules"))) is not None
-        ]
-    except _UnusableQuantityError:
-        return None, False
+    """Sum ``measured_joules`` to kWh; ``(None, False)`` unless every receipt has a figure."""
+    joules: list[float] = []
+    for receipt in receipts:
+        try:
+            value = _number(receipt.get("measured_joules"))
+        except _UnusableQuantityError:
+            return None, False
+        if value is None:
+            return None, False  # no figure for this action: the rest is a lower bound
+        joules.append(value)
     if not joules:
         return None, False
     total = sum(joules)
@@ -151,25 +157,22 @@ def _rollup_energy(receipts: list[dict[str, Any]]) -> tuple[float | None, bool]:
 
 
 def _rollup_tokens(model_calls: list[dict[str, Any]]) -> tuple[dict[str, int] | None, bool]:
-    """Sum recorded ``gen_ai.usage.*`` token counts; ``(None, False)`` without evidence."""
+    """Sum ``gen_ai.usage.*``; ``(None, False)`` unless every call records both counts."""
     input_tokens = 0
     output_tokens = 0
-    measured = False
     for record in model_calls:
-        for key, bucket in (
-            ("gen_ai.usage.input_tokens", "input"),
-            ("gen_ai.usage.output_tokens", "output"),
-        ):
-            value = record.get(key)
-            if isinstance(value, int) and not isinstance(value, bool):
-                if value < 0:
-                    return None, False  # not a count; dropping it would understate
-                measured = True
-                if bucket == "input":
-                    input_tokens += value
-                else:
-                    output_tokens += value
-    if not measured:
+        counts = [
+            value
+            for key in ("gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens")
+            if isinstance(value := record.get(key), int)
+            and not isinstance(value, bool)
+            and value >= 0
+        ]
+        if len(counts) != 2:
+            return None, False  # not recorded, or not a count: the sum would understate
+        input_tokens += counts[0]
+        output_tokens += counts[1]
+    if not model_calls:
         return None, False
     return {
         "input_tokens": input_tokens,

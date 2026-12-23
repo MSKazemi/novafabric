@@ -4116,13 +4116,19 @@ def create_app(
             )
             imported = sum(r.edges_indexed for r in results)
             skipped = sum(1 for r in results if r.skipped)
+            # Named, without the parser's text: it can quote the capsule.
+            bad = sorted(r.capsule_run_id for r in results if r.invalid)
+            note = f"Imported {imported} lineage event(s) from {len(results)} capsule(s)"
+            if bad:
+                note += f"; {len(bad)} capsule(s) have lineage that could not be imported"
             return {
-                "ok": True,
+                "ok": not bad,
                 "capsule_path": capsule_path_str,
                 "imported": imported,
                 "skipped": skipped,
                 "file_count": len(results),
-                "note": f"Imported {imported} lineage event(s) from {len(results)} capsule(s)",
+                "note": note,
+                **({"invalid_runs": bad} if bad else {}),
                 **(
                     {"seal_invalid_runs": sorted(Path(d).name for d in invalid)}
                     if invalid
@@ -6987,7 +6993,10 @@ def create_app(
         )
         from novafabric.promote.service_data_dir import service_seal_data_dir
 
-        bundle_store = PromoteBundleStore(service_seal_data_dir())
+        data_dir = service_seal_data_dir()
+        bundle_store = PromoteBundleStore(
+            data_dir, fallback_dirs=_nf_paths.seal_fallback_data_dirs(data_dir)
+        )
         summaries: list[dict[str, Any]] = []
 
         for proposal_uuid in bundle_store.list_proposals(capsule_id):
@@ -7357,7 +7366,10 @@ def create_app(
         from novafabric.promote.service_data_dir import service_seal_data_dir
         from novafabric.promote.verifier import verify_sod
 
-        bundle_store = PromoteBundleStore(service_seal_data_dir())
+        data_dir = service_seal_data_dir()
+        bundle_store = PromoteBundleStore(
+            data_dir, fallback_dirs=_nf_paths.seal_fallback_data_dirs(data_dir)
+        )
         policy_store = PolicyStore(_seal_db_path(), read_only=True)
         try:
             result = verify_sod(
@@ -7511,7 +7523,10 @@ def create_app(
 
         # Sign the channels put_bypass will deliver to (pending / not_configured);
         # the delivery outcome is audited afterwards (review r6).
-        bundle_store = PromoteBundleStore(service_seal_data_dir())
+        data_dir = service_seal_data_dir()
+        bundle_store = PromoteBundleStore(
+            data_dir, fallback_dirs=_nf_paths.seal_fallback_data_dirs(data_dir)
+        )
         notification = bypass_notification_fields(bundle_store.notification_channels())
 
         predicate = build_bypass_predicate(
@@ -7799,10 +7814,10 @@ def create_app(
                         # silently: the seal exists and fails, which is evidence the
                         # capsule was edited.
                         logger.warning(
-                            "KG ingest: %s carries a .seal that failed seal verification "
-                            "or does not cover its event streams (a stream edited or added "
-                            "after sealing, a seal made before evidence digests, or a "
-                            "damaged seal; reason: %s); ingested as unverified",
+                            "KG ingest: the .seal of %s failed seal verification, does "
+                            "not cover its event streams (a stream edited or added after "
+                            "sealing, a seal made before evidence digests, or a damaged "
+                            "seal) or was removed (reason: %s); ingested as unverified",
                             cdir.name,
                             item["result"]["seal_reason"],
                         )
@@ -8744,14 +8759,15 @@ def create_app(
         # NovaSeal verification comes from the capsule's own seal, never from the
         # caller: `verified: true` let any token holder mark an unsealed capsule's
         # edges verified (review serve-09).
+        from novafabric.compliance.export._seal_guard import seal_verdict
         from novafabric.kg.capsule_ingest import capsule_event_files as _event_files
-        from novafabric.trust.novaseal.capsule_verify import capsule_seal_verdict, seal_status_of
+        from novafabric.trust.novaseal.capsule_verify import seal_status_of
 
         # must_cover: a seal that does not name the streams about to be read cannot
         # vouch for them, so it is not "valid" here (a stream added after sealing, or a
         # seal made before evidence digests).
-        seal_verdict = capsule_seal_verdict(target, must_cover=_event_files(target))
-        seal_status = seal_status_of(seal_verdict)
+        verdict = seal_verdict(target, _event_files(target))
+        seal_status = seal_status_of(verdict)
         novaseal_verified = seal_status == "valid"
         flag_note = (
             "the request's verified flag was ignored: verification is read from the "
@@ -8786,10 +8802,11 @@ def create_app(
             notes = [flag_note] if flag_note else []
             if result["tampered"]:
                 notes.append(
-                    "the capsule carries a .seal that failed seal verification or does "
-                    "not cover its event streams (a stream edited or added after sealing, "
-                    "a seal made before evidence digests, or a damaged seal): ingested as "
-                    "unverified, which is not the same as a capsule that was never sealed"
+                    "the capsule's .seal failed seal verification, does not cover its "
+                    "event streams (a stream edited or added after sealing, a seal made "
+                    "before evidence digests, or a damaged seal) or was removed with no "
+                    "record explaining it: ingested as unverified, which is not the same "
+                    "as a capsule that was never sealed"
                 )
             if unreadable:
                 notes.append(f"not read: {', '.join(unreadable)}")
@@ -8799,7 +8816,7 @@ def create_app(
                 "written": result["written"],
                 "novaseal_verified": novaseal_verified,
                 "seal_status": seal_status, "tampered": result["tampered"],
-                "seal_reason": seal_verdict.reason,
+                "seal_reason": verdict.reason,
                 "capsule_path": capsule_path_str,
                 "kg_path": shown_path(kg_path, full=full_paths(request)),
                 "note": "; ".join(notes),

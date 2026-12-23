@@ -86,9 +86,14 @@ Job — uses this same mechanism. The runner's only job is to ensure:
 - All capsule artifacts from the workload are present on the local filesystem
   before `nova capture` returns.
 
-The capsule directory holds the complete record of a run: `capsule.yaml` (metadata),
-`model-calls.jsonl` (wire-level AI traffic), and `outputs/` (stdout, stderr). No
-data leaves the node unless you explicitly push a capsule somewhere.
+The capsule directory holds what NovaFabric recorded about a run, including
+`capsule.yaml` (manifest), `env.lock` (environment), `model-calls.jsonl` and
+`tool-calls.jsonl` (calls seen by the hooks), `outputs/` (stdout, stderr) and
+`redaction-proof.json` (secret scan); see the
+[full file list](architecture/run-capsule.md#the-files-in-write-order). It is not proof
+that nothing else happened: a model or tool call that no hook sees is not recorded.
+Capturing a run does not by itself send the capsule to another service; a push, an
+export or an event sink is something you run or configure.
 
 ---
 
@@ -1445,7 +1450,9 @@ covers the registry, capsules, evidence, the keystore (`keys/`, which the health
 `keystore_ok` checks), tokens, the object-store WAL, the dashboard audit log and the
 NovaSeal config and nonce store. Unset `NOVAFABRIC_HOME` and the defaults are exactly the
 old `~/.novafabric` locations. Deliberately **not** under the home: the per-user keyring
-(`~/.config/novafabric`; move it with `NOVAFABRIC_KEYRING_DIR`), the legacy seal stores (`~/.local/share/novafabric`), and
+(`~/.config/novafabric`; move it with `NOVAFABRIC_KEYRING_DIR`), the seal bundle store (with `NOVAFABRIC_HOME` unset
+it is `$XDG_DATA_HOME/novafabric` or `~/.local/share/novafabric`; older copies under `~/.novafabric` are still read,
+and [`nova seal migrate-bundles`](cli-reference.md#nova-seal-migrate-bundles) copies them), and
 project-local `./.novafabric/` directories — and the hash-chained audit log, which stays at
 `$XDG_DATA_HOME/novafabric/audit.jsonl`, or `~/.local/share/novafabric/audit.jsonl` when
 `XDG_DATA_HOME` is unset, whatever `NOVAFABRIC_HOME` says: pointing a shell at another data

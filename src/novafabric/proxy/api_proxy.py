@@ -75,6 +75,7 @@ from novafabric.cost.usage_types import usage_from_anthropic, usage_from_openai
 from novafabric.proxy._relay import HandlerSink as _HandlerSink
 from novafabric.proxy._relay import ResponseSink as _ResponseSink
 from novafabric.proxy._relay import read_request_body
+from novafabric.proxy._url import split_userinfo, upstream_url_error
 
 if TYPE_CHECKING:
     import httpx
@@ -549,18 +550,23 @@ class ApiProxy:
         parent_span_id: str,
         upstream_timeout_s: float = 60.0,
     ) -> None:
-        if not upstream_url.startswith(("http://", "https://")):
-            raise ValueError(
-                f"upstream_url must start with http:// or https://, got {upstream_url!r}"
-            )
+        if (problem := upstream_url_error(upstream_url)) is not None:
+            raise ValueError(f"upstream_url {problem}")
         self._listen_host = listen_host
         self._listen_port = listen_port
-        self._upstream_url = upstream_url.rstrip("/")
+        # Credentials in the URL are sent as the client's Basic auth, which is what
+        # httpx does with them, so no request URL, log or record carries them.
+        bare_url, credentials = split_userinfo(upstream_url)
+        self._upstream_url = bare_url.rstrip("/")
         self._writer = writer
         self._parent_span_id = parent_span_id
         self._upstream_timeout_s = upstream_timeout_s
         self._registry = load_url_registry()
         self._client = _upstream_client(upstream_timeout_s)
+        if credentials is not None:
+            import httpx
+
+            self._client.auth = httpx.BasicAuth(*credentials)
         self._server: Any = None  # set in run()
 
     # ── Test seam: process one request without binding a socket ──────────────

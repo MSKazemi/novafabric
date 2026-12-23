@@ -1051,6 +1051,7 @@ SEAL_REASONS: frozenset[str] = frozenset(
         "seal_is_a_link",  # .seal is a symlink (never followed)
         "seal_not_a_directory",  # .seal is a regular or special file
         "seal_unreadable",  # .seal or a seal file could not be read
+        "seal_removed",  # no .seal, the log holds the run's seal and no record explains it
         "signature_invalid",  # the DSSE signature does not verify
         "certificate_not_bound",  # an entry's certificate is not its signing key's
         "evidence_modified",  # a file the seal binds was edited, removed or substituted

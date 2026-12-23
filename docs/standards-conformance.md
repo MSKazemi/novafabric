@@ -86,7 +86,9 @@ these instruments.
 
 A capsule whose `.seal` exists but fails verification (edited after sealing, or a damaged or
 substituted seal) is treated in one of two ways (works today). A capsule with no `.seal`
-still exports, visibly unsigned.
+still exports, visibly unsigned, unless its seal was
+[removed](architecture/sealing-and-verification.md#a-removed-seal) and the NovaSeal log records its
+run: that is treated as a failed seal (experimental).
 
 **Refused, with nothing written.** No flag waives it, and `nova verify <capsule>` lists the problem;
 the capsule's files stay readable in its directory.

@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Annotated, NoReturn, Optional
 
 import typer
 from rich.console import Console
+from rich.markup import escape
 from rich.table import Table
 
 from novafabric.eval.experiment import TargetKind
@@ -209,9 +210,14 @@ def experiment_run_cmd(
       nova experiment run --dataset items.jsonl --target my-agent@1.3.0 \\
           --score-config exact_match@1 -- python agent.py "{input}"
     """
+    from novafabric.capsule._manifest_write import (
+        SealedCapsuleError,
+        check_export_directory,
+    )
     from novafabric.eval.experiment import (
         ExperimentError,
         ExperimentTarget,
+        default_experiments_dir,
         load_experiment,
         save_experiment,
     )
@@ -233,6 +239,15 @@ def experiment_run_cmd(
         except ExperimentError as exc:
             _fail(str(exc))
 
+    # Before the first item: save_experiment refuses a store inside a sealed capsule too,
+    # but only after the target command has run once per dataset item.
+    try:
+        check_export_directory(
+            experiments_dir if experiments_dir is not None else default_experiments_dir()
+        )
+    except SealedCapsuleError as exc:
+        _fail(escape(str(exc)))
+
     refused: list[tuple[str, str]] = []
     try:
         experiment = run_experiment(
@@ -250,6 +265,8 @@ def experiment_run_cmd(
         _fail(str(exc))
     try:
         path = save_experiment(experiment, experiments_dir)
+    except SealedCapsuleError as exc:  # the store became a sealed capsule while the items ran
+        _fail(escape(str(exc)))
     except ExperimentError as exc:
         _fail(str(exc))
     if out is not None:

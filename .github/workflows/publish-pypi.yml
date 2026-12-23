@@ -56,7 +56,7 @@ jobs:
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.15"  # keep equal to the uv stage in deploy/docker/Dockerfile
+          version: "0.14.0"  # keep equal to the uv stage in deploy/docker/Dockerfile
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -127,7 +127,7 @@ jobs:
 
   publish:
     name: Publish to PyPI
-    needs: build
+    needs: [ci-green, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # Publish only from the public repo. PyPI's Trusted Publisher trusts
@@ -143,6 +143,21 @@ jobs:
       # for a short-lived upload credential. No long-lived secret is stored.
       id-token: write
     steps:
+      - name: Refuse to publish on an expired gate pass
+        # "Re-run failed jobs" keeps the passed gate job and asks nothing again, so the
+        # publishing job checks the deadline the gate recorded (docs/release-process.md).
+        env:
+          PUBLISH_BEFORE: ${{ needs.ci-green.outputs.publish-before }}
+        run: |
+          if ! [[ "$PUBLISH_BEFORE" =~ ^[0-9]{1,12}$ ]]; then
+            echo "::error::the release gate recorded no publish deadline" >&2
+            exit 1
+          fi
+          if (( $(date +%s) > PUBLISH_BEFORE )); then
+            echo "::error::the release gate's pass has expired: its checks are stale. See 'If the gate refuses' in docs/release-process.md" >&2
+            exit 1
+          fi
+
       - name: Download distribution artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
