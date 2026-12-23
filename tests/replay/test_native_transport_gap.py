@@ -111,8 +111,12 @@ with open(os.environ["AGENT_OUT"], "w") as f:
 '''
 
 
-#: Native HTTP client bindings (libcurl, Rust, AWS CRT): they open sockets outside Python.
-HTTP_CLIENTS = ("curl_cffi", "primp", "pycurl", "pyreqwest", "rnet", "smithy_http.aio.crt")
+#: Native HTTP and model client bindings (libcurl, Rust, Go, AWS CRT): they open sockets
+#: outside Python.
+HTTP_CLIENTS = (
+    "curl_cffi", "primp", "pycurl", "pyreqwest", "rnet", "smithy_http.aio.crt",
+    "wreq", "impit", "httpr", "tls_client", "baml_py", "tensorzero",
+)
 
 #: A stand-in for such a client: it connects through libc, so no Python observer sees it.
 NATIVE_CLIENT = r'''

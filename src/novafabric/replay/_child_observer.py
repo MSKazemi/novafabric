@@ -655,9 +655,10 @@ class SocketObserver:
 
 
 #: Transports that open their connections in native code, which the socket observer
-#: cannot see: ``grpcio``, ``uvloop``, the libcurl and Rust HTTP client bindings and the
+#: cannot see: ``grpcio``, ``uvloop``, the libcurl, Rust and Go HTTP client bindings, the
 #: AWS CRT HTTP client (its module in ``smithy_http``; ``awscrt`` itself is also loaded
-#: just to sign requests). A closed set: a process that loads one is reported.
+#: just to sign requests), and the BAML and TensorZero runtimes, which call model providers
+#: from their own Rust code. A closed set: a process that loads one is reported.
 NATIVE_TRANSPORTS: tuple[str, ...] = (
     "grpc",
     "uvloop",
@@ -667,6 +668,12 @@ NATIVE_TRANSPORTS: tuple[str, ...] = (
     "pyreqwest",
     "rnet",
     "smithy_http.aio.crt",
+    "wreq",
+    "impit",
+    "httpr",
+    "tls_client",
+    "baml_py",
+    "tensorzero",
 )
 #: The event naming one native transport a process loaded, once per process and transport.
 NATIVE_TRANSPORT_EVENT = "native_transport_loaded"

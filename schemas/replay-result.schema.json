@@ -175,11 +175,17 @@
               "pyreqwest",
               "rnet",
               "smithy_http.aio.crt",
+              "wreq",
+              "impit",
+              "httpr",
+              "tls_client",
+              "baml_py",
+              "tensorzero",
               "unix_socket"
             ]
           },
           "uniqueItems": true,
-          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
+          "description": "Experimental, additive: native transports an observed process loaded (grpc = grpcio, uvloop, curl_cffi, primp, pycurl, pyreqwest, rnet, smithy_http.aio.crt, wreq, impit, httpr, tls_client, baml_py, tensorzero) and socket paths it used that are not counted (unix_socket = an AF_UNIX connection). They are not seen by the connect observer, so network_connections_live is a lower bound and network_observation_coverage is partial. A transport is loaded, not necessarily used; unix_socket is a connection that was made. Absent when there is none. Reported only: it does not change the fidelity verdict or model_calls_live."
         },
         "network_connections_live_children": {"type": "integer", "minimum": 0, "description": "ADR-0319: the part of network_connections_live made by observed child processes."},
         "network_connections_unserved": {"type": "integer", "minimum": 0, "description": "W0 (ADR-0319 amendment): the IPv4/IPv6 connect attempts in network_connections_live to a destination other than loopback (127.0.0.0/8, ::1, localhost), plus at most one per process past the event cap. Served surfaces answer in-process and never open a socket, so none of these was served. Under divergence_policy fail any of them is the divergence unserved_network. A lower bound when network_observation_coverage is partial."},
