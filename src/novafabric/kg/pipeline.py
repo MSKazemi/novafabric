@@ -390,6 +390,14 @@ class KGIngestionPipeline:
                 self._accumulator.accumulate(
                     tool_id, server_id, "SERVED_BY", capsule_id, novaseal_valid=False
                 )
+                self._accumulator.accumulate(
+                    agent_id, server_id, "USES_SERVER", capsule_id,
+                    novaseal_valid=novaseal_valid,
+                )
+            # Every tool call, named server or not: see KGStore.query_agent_mcp_servers.
+            self._accumulator.accumulate(
+                agent_id, tool_id, "ATTRIBUTED_TOOL", capsule_id, novaseal_valid=novaseal_valid
+            )
             _incr_events(event_type)
 
         elif event_type in _ENDPOINT_EVENT_TYPES:
@@ -474,7 +482,11 @@ class KGIngestionPipeline:
     def _write_delta(
         self, delta: dict[str, Any], *, contribution_key: str | None
     ) -> bool | None:
-        """Write one delta: True written, False skipped (unknown type), None refused."""
+        """Write one delta: True written, False not counted, None refused.
+
+        Not counted: an unknown type (skipped), or an attribution edge (written,
+        but bookkeeping rather than one of the graph's edges).
+        """
         try:
             edge_type = str(delta["edge_type"])
             src = str(delta["src"])
@@ -524,6 +536,26 @@ class KGIngestionPipeline:
                     capsule_id=cid,
                     contribution_key=contribution_key,
                 )
+            elif edge_type == "USES_SERVER":
+                self._store.upsert_uses_server_edge(
+                    agent_id=src,
+                    server_id=dst,
+                    call_count=cc,
+                    verified_count=vc,
+                    capsule_id=cid,
+                    contribution_key=contribution_key,
+                )
+                return False
+            elif edge_type == "ATTRIBUTED_TOOL":
+                self._store.upsert_attributed_tool_edge(
+                    agent_id=src,
+                    tool_id=dst,
+                    call_count=cc,
+                    verified_count=vc,
+                    capsule_id=cid,
+                    contribution_key=contribution_key,
+                )
+                return False
             else:
                 logger.warning("Unknown edge_type %r — skipping delta", edge_type)
                 return False

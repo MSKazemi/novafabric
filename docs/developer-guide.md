@@ -2222,8 +2222,10 @@ nova kg alias register "filesystem" "nova-mcp-filesystem" --type mcp_server
 ### `nova kg query` MCP server output
 
 `nova kg query <agent-id>` includes a `mcp_servers` key in the JSON result and
-prints a "MCP servers reachable" section in text mode.  The 2-hop path is
-`Agent → Tool → MCPServer` via `USES_TOOL` + `SERVED_BY`.
+prints a "MCP servers reachable" section in text mode.  It reads `Agent → MCPServer`
+(`USES_SERVER`).  A `Tool` node is keyed by its bare name, so the `USES_TOOL` + `SERVED_BY`
+path also reaches other agents' servers; it is used only for calls that `ATTRIBUTED_TOOL`
+does not cover (ingested by an earlier version), reported as `inferred_call_count`.
 
 ### KG auto-ingest configuration
 

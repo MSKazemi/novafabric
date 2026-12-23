@@ -14,7 +14,7 @@ import logging
 import os
 import zipfile
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable
+from typing import IO, Any, AsyncIterator, Callable, Iterator
 
 from novafabric._capsule_fs import (
     CapsuleEntryError,
@@ -22,7 +22,11 @@ from novafabric._capsule_fs import (
     open_capsule_file,
     read_capsule_text_or_none,
 )
-from novafabric.capture.record_roles import non_counting_model_call_ids
+from novafabric.capture.record_roles import (
+    classify_model_calls,
+    non_counting_model_call_ids,
+    role_projection,
+)
 from novafabric.kg.capsule_ingest import (
     FALLBACK_EVENT_FILE,
     PREFERRED_EVENT_FILES,
@@ -62,6 +66,23 @@ def _walk_no_follow(base: Path) -> list[Path]:
             if name.endswith(".zip"):
                 out.append(here / name)
     return sorted(out)
+
+
+def _member_lines(fh: IO[bytes]) -> Iterator[str]:
+    """The non-blank lines of a zip member."""
+    for line in fh:
+        text = line.decode("utf-8", errors="replace").strip()
+        if text:
+            yield text
+
+
+def _role_input(line: str) -> Any:
+    """What the ADR-0305 classifier reads of *line*, at a fixed size per record."""
+    try:
+        record = json.loads(line)
+    except (ValueError, RecursionError):
+        return ""
+    return role_projection(record) if isinstance(record, dict) else ""
 
 
 class CapsuleEventConsumer:
@@ -155,10 +176,15 @@ class CapsuleEventConsumer:
                 for fname in wanted:
                     matches = _match(fname)
                     if matches:
+                        # ADR-0305, as for a directory: transport records are not calls.
+                        counts: list[bool] | None = None
+                        if fname == "model-calls.jsonl":
+                            with zf.open(matches[0]) as fh:
+                                slim = [_role_input(text) for text in _member_lines(fh)]
+                            counts = [r.counts for r in classify_model_calls(slim)]
                         with zf.open(matches[0]) as fh:
-                            for line in fh:
-                                line_str = line.decode("utf-8", errors="replace").strip()
-                                if not line_str:
+                            for index, line_str in enumerate(_member_lines(fh)):
+                                if counts is not None and not counts[index]:
                                     continue
                                 try:
                                     event = json.loads(line_str)
