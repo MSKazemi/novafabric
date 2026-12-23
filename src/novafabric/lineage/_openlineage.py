@@ -182,20 +182,23 @@ _STATUS_EVENT_TYPE = {
 def _terminal_event_type(manifest: dict[str, Any]) -> str:
     """The terminal ``eventType`` a capsule's manifest actually supports.
 
-    An integer ``exit_code`` decides, as before. Without one (it is required only
-    for ``cli-wrapper`` capsules) the run's ``status`` decides. With neither the
+    A non-zero ``exit_code`` is ``FAIL``. An exit code of 0 is ``COMPLETE`` unless
+    ``status`` records another outcome: an adapter run that is ``partial`` keeps
+    exit code 0. Without an exit code (it is required only for ``cli-wrapper``
+    capsules) the run's ``status`` decides. With neither the
     outcome is unknown: ``OTHER``, never ``COMPLETE`` — a missing or unreadable
     exit code used to be read as 0 and exported as a successful run.
     """
     exit_code = manifest.get("exit_code")
     if isinstance(exit_code, str) and exit_code.strip().lstrip("-").isdigit():
         exit_code = int(exit_code)
-    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
-        return "COMPLETE" if exit_code == 0 else "FAIL"
     status = manifest.get("status")
-    if isinstance(status, str) and status in _STATUS_EVENT_TYPE:
-        return _STATUS_EVENT_TYPE[status]
-    return "OTHER"
+    from_status = _STATUS_EVENT_TYPE.get(status) if isinstance(status, str) else None
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        if exit_code != 0:
+            return "FAIL"
+        return from_status or "COMPLETE"
+    return from_status or "OTHER"
 
 
 def build_events_from_capsule(
@@ -228,8 +231,12 @@ def build_events_from_capsule(
     finished_at: str = manifest.get("finished_at", "")
     event_type = _terminal_event_type(manifest)
     exit_code = 0 if event_type == "COMPLETE" else 1
-    if not run_id or not command:
+    if not run_id:
         return []
+    if not command:
+        # Imported capsules record ``command: []``; the job is named after how the
+        # run was captured, rather than the run being left out of the export.
+        command = [str(manifest.get("capture_mode") or "run")]
     return [
         build_start_event(run_id=run_id, command=command, started_at=started_at),
         build_complete_event(

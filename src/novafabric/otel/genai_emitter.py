@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +66,7 @@ SEVERITY_TEXT_ATTR = "novafabric.severity_text"
 
 _MATURITY_STABLE = "stable"
 _MATURITY_DEV = "development"
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 def _hex(seed: str, n: int) -> str:
@@ -78,9 +79,14 @@ def _unix_nano(ts: Any) -> int:
         return 0
     try:
         dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    except ValueError:
+        if dt.tzinfo is None:
+            dt = dt.astimezone()  # a naive time is local, as timestamp() reads it
+    except (ValueError, OverflowError):
         return 0
-    return int(dt.timestamp() * 1_000_000_000)
+    # Integer arithmetic: seconds since 1970 as a float, times 1e9, landed just
+    # under half of all microsecond times, so a re-import truncated them by 1 us.
+    since = dt - _EPOCH
+    return (since.days * 86_400 + since.seconds) * 1_000_000_000 + since.microseconds * 1000
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
