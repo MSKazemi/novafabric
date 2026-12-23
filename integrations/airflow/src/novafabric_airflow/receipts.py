@@ -84,6 +84,8 @@ class Loaded:
     """Files that are not a well-formed receipt of the attempt they are filed under."""
     conflicting_tries: tuple[int, ...]
     """Tries with more than one capsule. None of them is preferred."""
+    shared_capsules: tuple[str, ...] = ()
+    """Capsule run ids that a receipt of another task instance also claims."""
 
 
 def capsule_digest(capsule_dir: str | Path) -> str:
@@ -256,6 +258,7 @@ def load(
     wanted = (dag_id, dag_run_id, task_id, map_index)
     found: list[Receipt] = []
     rejected = 0
+    claimed_elsewhere: set[str] = set()
     for directory in Path(receipt_root).iterdir():
         for path in directory.glob("*.json"):
             receipt = _read(path)
@@ -265,10 +268,15 @@ def load(
                 receipt.dag_id, receipt.dag_run_id, receipt.task_id, receipt.map_index
             ) == wanted:
                 found.append(receipt)
+            else:
+                claimed_elsewhere.add(receipt.capsule_run_id)
     found.sort(key=lambda r: (r.try_number, r.receipt_id))
     per_try = Counter(r.try_number for r in found)
     return Loaded(
-        tuple(found), rejected, tuple(sorted(t for t, n in per_try.items() if n > 1))
+        tuple(found),
+        rejected,
+        tuple(sorted(t for t, n in per_try.items() if n > 1)),
+        tuple(sorted(claimed_elsewhere & {r.capsule_run_id for r in found})),
     )
 
 
