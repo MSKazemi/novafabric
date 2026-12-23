@@ -48,6 +48,19 @@ _CHECK_QUEUE_SCRIPT = (
 _ALWAYS_FAIL_SCRIPT = "import sys\nsys.exit(1)\n"
 
 
+@pytest.fixture
+def delivered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """These capsules' scripts read the replay queue file in place of a model call, and
+    replay queues none of their records. State the delivery they stand in for; what
+    replay really delivers is tested in ``diagnose/test_intervene_failed_call.py``."""
+    monkeypatch.setattr(
+        "novafabric.replay._engine.undelivered_note", lambda *args: None
+    )
+
+
+pytestmark = pytest.mark.usefixtures("delivered")
+
+
 def _script(tmp_path: Path, body: str) -> list[str]:
     path = tmp_path / "agent.py"
     path.write_text(body)
