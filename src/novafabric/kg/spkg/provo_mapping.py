@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from novafabric._capsule_fs import CapsuleRequiredFileError, read_required_capsule_member
-from novafabric.lineage._types import node_from_edge_dict, node_id_for
+from novafabric.lineage._types import endpoint_node_id, node_id_for
 
 from . import ontology
 
@@ -29,14 +29,7 @@ if TYPE_CHECKING:
 
 def _node_uri(NFNS: Namespace, node: dict[str, Any]) -> URIRef:
     """Stable SPKG URI for a lineage node (kind:ref -> deterministic id)."""
-    # A captured endpoint has no "ref": its identity is its run_id, asset_ref or
-    # artifact_ref, and without them every node of one kind was the same node.
-    node_id = node.get("node_id") or (
-        node_id_for(str(node.get("kind", "")), str(node["ref"]))
-        if node.get("ref")
-        else node_from_edge_dict(node).node_id
-    )
-    return NFNS[f"node/{node_id}"]
+    return NFNS[f"node/{endpoint_node_id(node)}"]
 
 
 def _about_node_id(about: Any) -> str:
@@ -197,6 +190,9 @@ def read_lineage_edges(capsule_dir: str | Path) -> list[dict[str, Any]]:
         for end in ("source", "target"):
             if edge.get(end) is not None and not isinstance(edge[end], dict):
                 raise _bad_lineage_line(lineno, f"its {end!r} is not an object")
+            artifact_ref = (edge.get(end) or {}).get("artifact_ref")
+            if artifact_ref is not None and not isinstance(artifact_ref, dict):
+                raise _bad_lineage_line(lineno, f"its {end!r} artifact_ref is not an object")
         edge.setdefault("capsule_run_id", capsule_dir.name)
         edges.append(edge)
     return edges

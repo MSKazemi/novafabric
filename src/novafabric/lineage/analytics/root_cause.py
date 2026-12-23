@@ -146,6 +146,11 @@ def rank_root_causes(
 
     candidates = store.provenance(run_id, kind="run", depth=depth)
     notes = [_RANKING_NOTE]
+    if store.cut_by_depth(run_id, kind="run", depth=depth):
+        notes.append(
+            f"There are more nodes beyond depth {depth}; they were not ranked "
+            "(raise the depth)."
+        )
     if not candidates:
         return RootCauseReport(
             run_ref=run_id,

@@ -16,6 +16,7 @@ Both functions share the same validate-queries divergence check and
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import logging
@@ -172,8 +173,15 @@ def _parse_lineage_jsonl(
                 for side in ("source", "target"):
                     if not isinstance(record.get(side, {}), dict):
                         raise TypeError(f"{side} is not an object")
+                facets = record.get("facets")
+                emitter = record.get("emitter")
+                evidence_refs = record.get("evidence_refs")
                 edge = LineageEdge(
-                    edge_id=str(record.get("edge_id", "")),
+                    # Every backend deduplicates on edge_id: a line without one
+                    # gets its own, or all but the first of them would be lost.
+                    edge_id=str(
+                        record.get("edge_id") or hashlib.sha256(raw_line.strip()).hexdigest()[:26]
+                    ),
                     edge_type=str(record.get("edge_type", "")),
                     source=record.get("source", {}),
                     target=record.get("target", {}),
@@ -181,7 +189,13 @@ def _parse_lineage_jsonl(
                     capsule_run_id=str(record.get("capsule_run_id", capsule_run_id)),
                     schema_version=str(record.get("schema_version", "0.1.0")),
                     created_at=str(record.get("created_at", "")),
+                    direction=str(record.get("direction", "source_to_target")),
+                    # status_at_consumption is part of what makes a consumption one fact.
+                    facets=facets if isinstance(facets, dict) else None,
+                    evidence_refs=evidence_refs if isinstance(evidence_refs, list) else None,
                 )
+                if isinstance(emitter, dict):
+                    edge.emitter = emitter
                 # A consumed edge's endpoints are resolved again below, outside this
                 # handler: one that cannot be resolved costs this line only.
                 unique_consumed([edge])

@@ -136,10 +136,16 @@ def test_a_crashed_graph_job_is_a_stated_error_and_blocks_nothing_else(
 
 @pytest.mark.parametrize(("route", "body"), ROUTES)
 def test_a_graph_job_that_raises_is_a_stated_error(
-    route: str, body: dict[str, str], client: TestClient, capsule: Path
+    route: str,
+    body: dict[str, str],
+    app: FastAPI,
+    client: TestClient,
+    capsule: Path,
+    tmp_path: Path,
 ) -> None:
-    # Kùzu refuses a traversal bound this large.
-    r = _post(client, capsule, route, {**body, "max_depth": 100_000})
+    reply = {"type": "error", "kind": "op", "message": "Binder exception"}
+    _fake_worker(app, tmp_path, f"print({json.dumps(reply)!r}, flush=True)\n")
+    r = _post(client, capsule, route, body)
     assert r.status_code == 500, r.text
     assert "graph query failed" in r.json()["detail"]
     assert not RESULT_KEYS & r.json().keys()

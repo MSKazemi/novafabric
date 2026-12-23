@@ -4130,11 +4130,14 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
+        stored = store.resolve_ref(ref, kind)
         return {
             "ref": ref,
             "depth": depth,
-            "ancestors": store.provenance(ref, kind, depth),
-            "truncated": store.cut_by_depth(ref, kind, depth),
+            # An empty list means "no ancestors" only when the graph knows the ref.
+            "known": store.has_node(stored, kind),
+            "ancestors": store.provenance(stored, kind, depth),
+            "truncated": store.cut_by_depth(stored, kind, depth),
         }
 
     @app.get("/api/lineage/blast-radius/{ref:path}", dependencies=[Depends(verify_token)])
@@ -4144,11 +4147,14 @@ def create_app(
         from novafabric.lineage._store import LineageStore
 
         store = LineageStore(db_path=db_path)
+        stored = store.resolve_ref(ref, kind)
         return {
             "ref": ref,
             "depth": depth,
-            "descendants": store.blast_radius(ref, kind, depth),
-            "truncated": store.cut_by_depth(ref, kind, depth, downstream=True),
+            # An empty list means "nothing depends on it" only when the graph knows it.
+            "known": store.has_node(stored, kind),
+            "descendants": store.blast_radius(stored, kind, depth),
+            "truncated": store.cut_by_depth(stored, kind, depth, downstream=True),
         }
 
     @app.get("/api/lineage/replay-chain/{run_id}", dependencies=[Depends(verify_token)])
@@ -4158,6 +4164,7 @@ def create_app(
         store = LineageStore(db_path=db_path)
         return {
             "run_id": run_id,
+            "known": store.has_node(run_id, "run"),
             "chain": store.replay_chain(run_id),
             "truncated": store.replay_chain_cut(run_id),
         }
@@ -9213,6 +9220,16 @@ def create_app(
         kind, ref = spec.split(":", 1)
         return kind, ref
 
+    def _spkg_max_depth(body: dict[str, Any]) -> int:
+        from novafabric.kg.spkg.graph_store import MAX_DEPTH  # noqa: PLC0415
+
+        depth: int = _number_field(body, "max_depth", 6, int)
+        if not 1 <= depth <= MAX_DEPTH:
+            raise HTTPException(
+                status_code=422, detail=f"max_depth must be between 1 and {MAX_DEPTH}"
+            )
+        return depth
+
     # Temporary SPKG graphs are built and queried in a worker process, one at a time:
     # each open Kùzu database reserves terabytes of address space. One thread waits
     # for it, so queued requests do not occupy the default executor. Each graph has
@@ -9222,13 +9239,15 @@ def create_app(
 
     async def _spkg_query(
         request: Request, op: str, target: Path, args: dict[str, Any], where: str
-    ) -> Any:
+    ) -> tuple[Any, list[dict[str, Any]]]:
+        """The answer of one temporary-graph query, and the edges it ran over."""
         from novafabric.kg.spkg.provo_mapping import read_lineage_edges  # noqa: PLC0415
 
-        def _run() -> Any:
+        def _run() -> tuple[Any, list[dict[str, Any]]]:
             edges = list(read_lineage_edges(target))
             with tempfile.TemporaryDirectory(prefix="nova-spkg-") as tmp:
-                return _spkg.call(Path(tmp) / "spkg.kuzu", op, {**args, "edges": edges})
+                value = _spkg.call(Path(tmp) / "spkg.kuzu", op, {**args, "edges": edges})
+            return value, edges
 
         await _hold_lineage_to_limits(target, request)
         try:
@@ -9252,18 +9271,19 @@ def create_app(
         capsule_path_str: str = body.get("capsule_path", "")
         from_entity: str = body.get("from_entity", "")
         to_entity: str = body.get("to_entity", "")
-        max_depth: int = _number_field(body, "max_depth", 6, int)
+        max_depth: int = _spkg_max_depth(body)
         if not capsule_path_str or not from_entity or not to_entity:
             raise HTTPException(
                 status_code=422,
                 detail="capsule_path, from_entity, and to_entity are required",
             )
         target = _capsule_target(str(capsule_path_str))
+        from novafabric.kg.spkg.graph_store import entity_ids  # noqa: PLC0415
         from novafabric.lineage._types import node_id_for  # noqa: PLC0415
         s_kind, s_ref = _spkg_parse_entity(from_entity)
         t_kind, t_ref = _spkg_parse_entity(to_entity)
         try:
-            hops = await _spkg_query(
+            hops, edges = await _spkg_query(
                 request,
                 "attack_path",
                 target,
@@ -9279,6 +9299,7 @@ def create_app(
                 "ok": False, "error": client_error_text(exc, where="KG attack-path"),
                 "note": "Install novafabric[spkg].",
             }
+        known = entity_ids(edges)
         return {
             "ok": True,
             "from_entity": from_entity,
@@ -9286,6 +9307,14 @@ def create_app(
             "max_depth": max_depth,
             "path_found": hops is not None,
             "hops": hops,
+            # A spec the lineage does not name has no path for that reason alone.
+            "unknown_entities": [
+                spec
+                for spec, kind, ref in (
+                    (from_entity, s_kind, s_ref), (to_entity, t_kind, t_ref)
+                )
+                if node_id_for(kind, ref) not in known
+            ],
         }
 
     @app.post("/api/kg/blast-radius", dependencies=[Depends(verify_token)])
@@ -9301,16 +9330,17 @@ def create_app(
         capsule_path_str: str = body.get("capsule_path", "")
         entity: str = body.get("entity", "")
         upstream: bool = bool(body.get("upstream", False))
-        max_depth: int = _number_field(body, "max_depth", 6, int)
+        max_depth: int = _spkg_max_depth(body)
         if not capsule_path_str or not entity:
             raise HTTPException(
                 status_code=422, detail="capsule_path and entity are required"
             )
         target = _capsule_target(str(capsule_path_str))
+        from novafabric.kg.spkg.graph_store import cut_by_depth, entity_ids  # noqa: PLC0415
         from novafabric.lineage._types import node_id_for  # noqa: PLC0415
         kind, ref = _spkg_parse_entity(entity)
         try:
-            affected = await _spkg_query(
+            affected, edges = await _spkg_query(
                 request,
                 "blast_radius",
                 target,
@@ -9332,6 +9362,12 @@ def create_app(
             "entity": entity,
             "direction": "upstream" if upstream else "downstream",
             "max_depth": max_depth,
+            "entity_known": node_id_for(kind, ref) in entity_ids(edges),
+            "truncated": cut_by_depth(
+                edges,
+                {node_id_for(kind, ref), *(row[0] for row in affected)},
+                upstream=upstream,
+            ),
             "count": len(affected),
             "entities": [
                 {"kind": k, "ref": r}

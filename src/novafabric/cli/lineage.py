@@ -278,6 +278,9 @@ def replay_chain_cmd(
     """
     store = _get_store()
     results = store.replay_chain(run_id=run_id)
+    if not results and not store.has_node(run_id, "run"):
+        # "No chain" about a run the graph never saw is not an answer about it.
+        typer.echo(f"Warning: {run_id} is not a run in the lineage graph.", err=True)
     if store.replay_chain_cut(run_id):
         typer.echo("Warning: partial result, the chain goes on beyond 100 steps.", err=True)
     if output == "json":

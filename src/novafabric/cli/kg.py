@@ -1190,6 +1190,8 @@ def kg_detect_cmd(
     if not fit_edges:
         fit_edges = target_edges  # self-baseline
 
+    from novafabric.lineage._types import endpoint_ref
+
     detector = StructuralAnomalyDetector().fit(fit_edges)
     scored = detector.top_k(target_edges, k=top)
 
@@ -1217,13 +1219,13 @@ def kg_detect_cmd(
     for i, se in enumerate(scored, 1):
         src = se.edge.get("source", {}) or {}
         tgt = se.edge.get("target", {}) or {}
-        edge_flow = f"{src.get('ref', '?')} → {tgt.get('ref', '?')}"
+        edge_flow = f"{endpoint_ref(src)} → {endpoint_ref(tgt)}"
         technique = to_findings([se])[0]["explanation"]["attack_technique_id"]
         table.add_row(
             str(i),
             f"{se.score:.3f}",
-            str(se.edge.get("edge_type", "")),
-            edge_flow,
+            escape(str(se.edge.get("edge_type", ""))),
+            escape(edge_flow),
             technique,
         )
     console.print(table)
@@ -1247,18 +1249,47 @@ def _parse_entity(spec: str) -> tuple[str, str]:
     return kind, ref
 
 
-def _spkg_store_from_capsule(capsule_dir: Path) -> SpkgGraphStore:
-    """Build a throwaway in-process SPKG LPG from a capsule's lineage edges."""
+def _spkg_query_edges(capsule_dir: Path, command: str) -> list[dict[str, Any]]:
+    """The lineage edges an ``attack-path`` or ``blast-radius`` query runs over."""
+    # A mistyped path must not read as "no path" or "no blast radius".
+    _require_lineage_capsule(capsule_dir, command, manifest_optional=True)
+    from novafabric.kg.spkg.provo_mapping import read_lineage_edges
+
+    return read_lineage_edges(capsule_dir)
+
+
+def _spkg_unknown_entities(
+    edges: list[dict[str, Any]], entities: list[tuple[str, str]], capsule_dir: Path
+) -> bool:
+    """Say which *entities* (spec, node id) the lineage does not name; True if any."""
+    from novafabric.kg.spkg.graph_store import entity_ids
+
+    if not edges:
+        console.print(
+            f"[yellow]No lineage edges in {escape(capsule_dir.name)}.[/yellow]",
+            highlight=False,
+        )
+        return True
+    known = entity_ids(edges)
+    unknown = [spec for spec, node_id in entities if node_id not in known]
+    for spec in unknown:
+        console.print(
+            f"[yellow]![/yellow] {escape(spec)} is not in this capsule's lineage.",
+            highlight=False,
+        )
+    return bool(unknown)
+
+
+def _spkg_store(edges: list[dict[str, Any]]) -> SpkgGraphStore:
+    """Build a throwaway in-process SPKG LPG from lineage edges."""
     try:
         from novafabric.kg.spkg.graph_store import SpkgGraphStore
-        from novafabric.kg.spkg.provo_mapping import read_lineage_edges
     except ImportError as exc:
         console.print(
             f"[red]Error:[/red] {exc} — install the SPKG extra: {rich_install_command('spkg')}",
             highlight=False,
         )
         raise typer.Exit(1)
-    edges = read_lineage_edges(capsule_dir)
     store = SpkgGraphStore()
     store.ingest_edges(edges)
     return store
@@ -1276,7 +1307,8 @@ def kg_attack_path_cmd(
         str, typer.Option("--to", help="Target entity as 'kind:ref', e.g. dataset:secrets.")
     ],
     max_depth: Annotated[
-        int, typer.Option("--max-depth", help="Maximum path length to search.")
+        int,
+        typer.Option("--max-depth", min=1, max=30, help="Maximum path length to search."),
     ] = 6,
 ) -> None:
     """Shortest attack path between two entities in the SPKG (UC2 lateral-movement).
@@ -1293,23 +1325,27 @@ def kg_attack_path_cmd(
 
     s_kind, s_ref = _parse_entity(from_entity)
     t_kind, t_ref = _parse_entity(to_entity)
-    store = _spkg_store_from_capsule(capsule_dir)
+    source_id, target_id = node_id_for(s_kind, s_ref), node_id_for(t_kind, t_ref)
+    edges = _spkg_query_edges(capsule_dir, "nova kg attack-path")
+    if _spkg_unknown_entities(
+        edges, [(from_entity, source_id), (to_entity, target_id)], capsule_dir
+    ):
+        return
+    store = _spkg_store(edges)
     try:
-        hops = store.attack_path(
-            node_id_for(s_kind, s_ref), node_id_for(t_kind, t_ref), max_depth=max_depth
-        )
+        hops = store.attack_path(source_id, target_id, max_depth=max_depth)
     finally:
         store.close()
 
     if hops is None:
         console.print(
-            f"[green]✓[/green] No attack path {from_entity} → {to_entity} "
+            f"[green]✓[/green] No attack path {escape(from_entity)} → {escape(to_entity)} "
             f"within {max_depth} hops.",
             highlight=False,
         )
     else:
         console.print(
-            f"[yellow]⚠ Attack path found:[/yellow] {from_entity} → {to_entity} "
+            f"[yellow]⚠ Attack path found:[/yellow] {escape(from_entity)} → {escape(to_entity)} "
             f"in [bold]{hops}[/bold] hop(s).",
             highlight=False,
         )
@@ -1332,7 +1368,7 @@ def kg_blast_radius_cmd(
         ),
     ] = False,
     max_depth: Annotated[
-        int, typer.Option("--max-depth", help="Maximum traversal depth.")
+        int, typer.Option("--max-depth", min=1, max=30, help="Maximum traversal depth.")
     ] = 6,
 ) -> None:
     """Impact/blast-radius of an entity across the SPKG (UC3 supply-chain propagation).
@@ -1348,9 +1384,12 @@ def kg_blast_radius_cmd(
     from novafabric.lineage._types import node_id_for
 
     kind, ref = _parse_entity(entity)
-    store = _spkg_store_from_capsule(capsule_dir)
+    node_id = node_id_for(kind, ref)
+    edges = _spkg_query_edges(capsule_dir, "nova kg blast-radius")
+    if _spkg_unknown_entities(edges, [(entity, node_id)], capsule_dir):
+        return
+    store = _spkg_store(edges)
     try:
-        node_id = node_id_for(kind, ref)
         affected = (
             store.ancestors(node_id, max_depth)
             if upstream
@@ -1359,18 +1398,29 @@ def kg_blast_radius_cmd(
     finally:
         store.close()
 
+    from novafabric.kg.spkg.graph_store import cut_by_depth
+
+    if cut_by_depth(edges, {node_id, *(row[0] for row in affected)}, upstream=upstream):
+        typer.echo(
+            f"Warning: partial result, there are more nodes beyond depth {max_depth} "
+            "(raise --max-depth).",
+            err=True,
+        )
     direction = "provenance (upstream)" if upstream else "blast radius (downstream)"
     if not affected:
         console.print(
-            f"[green]✓[/green] No {direction} for {entity} within {max_depth} hops.",
+            f"[green]✓[/green] No {direction} for {escape(entity)} within {max_depth} hops.",
             highlight=False,
         )
         return
     table = Table(
-        title=f"SPKG {direction} — {entity} (≤{max_depth} hops, {len(affected)} entities)"
+        title=(
+            f"SPKG {direction} — {escape(entity)} "
+            f"(≤{max_depth} hops, {len(affected)} entities)"
+        )
     )
     table.add_column("kind")
     table.add_column("ref")
     for _nid, k, r in sorted(affected, key=lambda x: (x[1], x[2])):
-        table.add_row(k, r)
+        table.add_row(escape(k), escape(r))
     console.print(table)

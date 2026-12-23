@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable
 
 from novafabric.capture._ulid import new_ulid
-from novafabric.lineage._types import node_id_for
+from novafabric.lineage._types import endpoint_node_id, endpoint_ref
 
 
 def _kind(node: dict[str, Any]) -> str:
@@ -29,7 +29,19 @@ def _kind(node: dict[str, Any]) -> str:
 
 
 def _ref(node: dict[str, Any]) -> str:
-    return str(node.get("ref", ""))
+    """What names an entity the same way from one capsule to the next.
+
+    A captured run id never recurs, so runs without a ``ref`` are counted by kind;
+    a captured artifact is counted by its path, without the run id.
+    """
+    if node.get("ref"):
+        return str(node["ref"])
+    kind = _kind(node)
+    if kind == "asset":
+        return endpoint_ref(node)
+    if kind == "artifact":
+        return str((node.get("artifact_ref") or {}).get("path", ""))
+    return ""
 
 
 @dataclass
@@ -122,8 +134,7 @@ def to_findings(
     findings: list[dict[str, Any]] = []
     for se in scored:
         src, tgt = se.edge.get("source", {}) or {}, se.edge.get("target", {}) or {}
-        s_id = node_id_for(_kind(src), _ref(src))
-        t_id = node_id_for(_kind(tgt), _ref(tgt))
+        s_id, t_id = endpoint_node_id(src), endpoint_node_id(tgt)
         findings.append(
             {
                 "schema_version": "0.1.0",
