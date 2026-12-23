@@ -1180,7 +1180,7 @@ All six statuses in plain language:
 | `development` | Work in progress. Default when registered. No constraints. |
 | `validated` | A label you set with `nova promote direct` once your own checks pass. NovaFabric does not run `nova validate` or any other check to grant it. |
 | `pending_approval` | Waiting for a human sign-off. `nova approve` records an approval only for an asset in this state; promoting out of it does not itself require one, so enforce the sign-off with a policy or with `nova promote propose` + `nova promote approve`. |
-| `staging` | Cleared for pre-production use. **Agents require a passing eval to reach here:** the agent's most recent eval must have passed (an earlier pass does not clear a later failure). |
+| `staging` | Cleared for pre-production use. **Agents require a passing eval to reach here:** the most recent result of every eval suite it ran must be a pass (an earlier pass does not clear a later failure, and one passing suite does not clear a failing one). |
 | `production` | Live. **Agents require a passing eval to reach here** (same rule). |
 | `archived` | Retired. No further promotion possible. Capsules and lineage are still readable. |
 

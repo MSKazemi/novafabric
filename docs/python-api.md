@@ -1071,7 +1071,7 @@ Raises:
   lifecycle state machine (`force` does not override this).
 - `PromotionBlockedError` — a gate refused and `force=False`: the `promote`
   policy denied the promotion (any asset type), an `agent` promoted to `staging`
-  or `production` has no passing evaluation (its most recent eval must pass; with
+  or `production` has no passing evaluation (the most recent result of every eval suite must pass; with
   `significance_gate` the whole recent sequence is judged instead), or the opt-in
   significance gate found a significant regression (agents only). With
   `force=True` these gates are overridden; a policy denial is still audited and

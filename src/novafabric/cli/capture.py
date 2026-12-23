@@ -516,6 +516,16 @@ def capture_cmd(
         options_dict[key] = value
 
     require_statuses = _parse_status_list(require_asset_status)
+    # A requirement that cannot be checked must not read as met.
+    if (require_asset_status is not None or require_registered) and not asset_ref:
+        raise typer.BadParameter(
+            "--require-asset-status and --require-registered need --asset",
+            param_hint="'--asset'",
+        )
+    if require_asset_status is not None and not require_statuses:
+        raise typer.BadParameter(
+            "must name at least one status", param_hint="'--require-asset-status'"
+        )
     warn_statuses = _parse_status_list(warn_if_asset_status)
 
     # Resolve registry DB path from env (same path used by the registry CLI).

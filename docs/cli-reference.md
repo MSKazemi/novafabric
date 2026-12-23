@@ -7625,7 +7625,9 @@ Promote an asset in a single step (no SoD enforcement). Valid transitions:
 | `production` | `archived` |
 | `archived` | `staging` |
 
-Agent assets require a passing eval result to promote to `staging` or `production`.
+Agent assets require a passing eval result to promote to `staging` or `production`: the most
+recent result of **every** eval suite must be a pass, and the `promote` policy's
+`input.resource.eval_score` is the lowest of those results.
 Use `--force` to override the eval gate (interactive confirmation required; audit-logged).
 **`production` is a protected stage:** direct promotion into it needs an explicit
 `promote_direct` policy allow and is refused by default. See *Protected stages* below.
@@ -9506,6 +9508,9 @@ Options:
 - `--require-asset-status <statuses>` — comma-separated statuses; exits non-zero before spawning the subprocess if the asset's status is not in the allowed set. Nothing is written to disk.
 - `--warn-if-asset-status <statuses>` — emits a structured warning but does not block.
 - `--require-registered` — blocks if the named asset is absent from the registry (default: warn only).
+
+`--require-asset-status` and `--require-registered` need `--asset`. Without it, or with an empty
+status list, the command exits `2` and runs nothing.
 
 ---
 

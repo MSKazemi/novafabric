@@ -586,22 +586,35 @@ def eval_verdict_sha256(asset_id: str, db_path: Path | None = None) -> str | Non
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
+def _latest_result_per_suite(conn: sqlite3.Connection, asset_id: str) -> list[sqlite3.Row]:
+    """The newest ``eval_results`` row of each suite the asset has been evaluated by.
+
+    An eval run writes one row per declared suite, so the newest row alone is only
+    the last suite: a later passing suite would hide an earlier failing one.
+    """
+    latest: dict[str, sqlite3.Row] = {}
+    for row in conn.execute(
+        "SELECT suite_name, passed, score_json FROM eval_results WHERE asset_id = ? "
+        "ORDER BY run_at DESC, rowid DESC",
+        (asset_id,),
+    ):
+        latest.setdefault(row["suite_name"], row)
+    return list(latest.values())
+
+
 def _has_passing_eval(
     conn: sqlite3.Connection, asset_id: str, *, latest_only: bool = False
 ) -> bool:
     """Whether the agent has a passing eval for the promote gate.
 
-    ``latest_only`` requires the MOST RECENT eval to be a pass. Without it any
-    historical pass counts, so an agent that passed once and then failed its last
-    ten evals still cleared the gate (review replay-lineage-registry-13).
+    ``latest_only`` requires the MOST RECENT result of EVERY suite to be a pass.
+    Without it any historical pass counts, so an agent that passed once and then
+    failed its last ten evals still cleared the gate (review
+    replay-lineage-registry-13).
     """
     if latest_only:
-        row = conn.execute(
-            "SELECT passed FROM eval_results WHERE asset_id = ? "
-            "ORDER BY run_at DESC, rowid DESC LIMIT 1",
-            (asset_id,),
-        ).fetchone()
-        return row is not None and bool(row[0])
+        rows = _latest_result_per_suite(conn, asset_id)
+        return bool(rows) and all(row["passed"] for row in rows)
     row = conn.execute(
         "SELECT id FROM eval_results WHERE asset_id = ? AND passed = 1 LIMIT 1",
         (asset_id,),
@@ -609,19 +622,8 @@ def _has_passing_eval(
     return row is not None
 
 
-def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
-    """Numeric score of the most recent eval run, for the OPA promote gate.
-
-    Falls back to 1.0/0.0 from the pass flag when score_json carries no
-    numeric score. None when the asset has never been evaluated.
-    """
-    row = conn.execute(
-        "SELECT passed, score_json FROM eval_results "
-        "WHERE asset_id = ? ORDER BY run_at DESC LIMIT 1",
-        (asset_id,),
-    ).fetchone()
-    if row is None:
-        return None
+def _result_score(row: sqlite3.Row) -> float:
+    """The numeric score of one result, else 1.0/0.0 from its pass flag."""
     if row["score_json"]:
         try:
             parsed = json.loads(row["score_json"])
@@ -634,6 +636,16 @@ def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
             if isinstance(score, (int, float)) and not isinstance(score, bool):
                 return float(score)
     return 1.0 if row["passed"] else 0.0
+
+
+def _latest_eval_score(conn: sqlite3.Connection, asset_id: str) -> float | None:
+    """The lowest score among each suite's most recent result, for the OPA promote gate.
+
+    A suite that failed without a numeric score counts as 0.0. None when the asset
+    has never been evaluated.
+    """
+    rows = _latest_result_per_suite(conn, asset_id)
+    return min((_result_score(row) for row in rows), default=None)
 
 
 # Default SPRT hypotheses / error budgets for the opt-in significance gate
@@ -933,13 +945,17 @@ def _check_promote_gates(
         and to_status in _AGENT_GATE_STATUSES
         and not force
         # The opt-in significance gate (below) judges the whole recent sequence, so
-        # a single noisy failure must not block there (ADR-0080); without it, the
-        # latest eval is the evidence and it must pass.
+        # a single noisy failure must not block there (ADR-0080); without it, each
+        # suite's latest result is the evidence and every one must pass.
         and not _has_passing_eval(conn, row["id"], latest_only=not significance_gate)
     ):
         raise PromotionBlockedError(
             f"Agent '{name}@{version}' has no passing evaluation"
-            + ("" if significance_gate else " (its most recent evaluation must pass)")
+            + (
+                ""
+                if significance_gate
+                else " (its most recent evaluation must pass, in every suite)"
+            )
             + f". Run `nova eval agent {name}@{version}` first, or use --force to override."
         )
 
