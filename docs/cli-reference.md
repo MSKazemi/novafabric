@@ -11237,7 +11237,7 @@ computer only; nothing is uploaded. It contains ONLY allowlisted members:
 | `logs/*.log` | Redacted tails of `*.log` files modified within `--log-window-hours`, only if you keep logs in `NOVAFABRIC_LOG_DIR` or `$NOVAFABRIC_HOME/logs` (`logs/README.txt` says when none were found, and names any recent log left out because it could not be read or the 5 MiB log limit was used up) |
 | `manifest.json` | SHA-256 and size of every other member, the redaction ruleset version and the local scrub version |
 
-Two passes run on every member. **Redaction** (ruleset `v10`) replaces values
+Two passes run on every member. **Redaction** (ruleset `v11`) replaces values
 under secret-like keys (from `v8` a quoted value up to its closing quote), known credential shapes (from `v7` also Google API keys, GitLab
 tokens and Stripe live keys) and the password of a URL's
 userinfo (`postgresql://nova:[REDACTED]@db/nova`) whatever key holds them, plus
@@ -11248,6 +11248,7 @@ only. From `v9` it also covers `pwd` and `pepper` keys, the value after a secret
 command-line flag (`--token <x>`) and the secret part of a Slack or Discord webhook URL.
 From `v10` a token alone in an `http(s)` URL (`https://<token>@host`: 20 or more letters,
 digits, `_` or `-`, with at least one letter and one digit) is replaced too.
+From `v11` Groq (`gsk_`) and Perplexity (`pplx-`) keys are replaced too.
 Only regular `*.log` files are read; a symbolic link is skipped. Every
 archive entry carries the bundle's creation time and the gzip header no file name. The **local identity scrub** (`v1`) replaces your home directory with `~`;
 the name after any home prefix (`/home/`, `/Users/`, `C:\Users\`, also JSON-escaped
@@ -15196,7 +15197,7 @@ claims are a schema error. Each backing state is decided from the artifact's **c
 
 | Evidence | SUPPORTED when | otherwise |
 |---|---|---|
-| Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number, or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
+| Eval (`eval-results/*.json`) | the whole Wilson interval is at or above the pass threshold (0.7) and κ, when reported, is ≥ 0.6 | κ < 0.6, a κ that is not a finite number, or an interval straddling the threshold → CONTESTED; an interval wholly below it, or a failing consensus verdict (`fail`, `rejected`, `unsafe`, …) → UNSUPPORTED; no interval, or a verdict that is not passing as a whole (`pass`, `passed`, `passing`, `accept`, `accepted`, `safe`; case and trailing punctuation aside) → UNKNOWN (a stored interval counts only when both ends are finite and 0 ≤ lo ≤ hi ≤ 1). Every file counts and the weakest decides; a file that is not a JSON object makes the others at most CONTESTED |
 | Completeness (`completeness.json`) | it is for this run, counts at least one event and reports no dropped events | dropped events, or another run's assertion → CONTESTED (the reason says which); no event counted, or not a completeness assertion → UNKNOWN |
 | Seal | the capsule's `.seal/` verifies (signature, content binding, capsule id) | a `.seal/` that does not verify → CONTESTED; a file named `seal-bundle.json` or `seal.json` is not a seal |
 | Replay (`attestations/reperformance.json`) | the DSSE signature verifies under a `--replay-pubkey` key, the subject is this capsule's current `capsule.yaml`, and what the claim asks for is shown. A claim of **measured equivalence** (for example Annex IV item 13) needs `match` of `semantic-match` with a recorded `mocked` fidelity comparison: every required check present and agreeing, bound to the original and the replay capsule (run ids, `capsule.yaml` SHA-256, scope) (inductive). A claim of **eligibility** only (clymer `C-record-integrity`, `replay_scope: eligibility` in the template) is also met by an attestation whose `replay_mode` is `exact` (`match` `exact` or `not-compared`), which records that the run met the exact-replay preconditions and re-executed nothing (deductive); an `exact` record from another mode, or one naming no mode, is unknown | unsigned or no trusted key, a `match` of `exact` or `not-compared` for an equivalence claim, or a `semantic-match` without a complete bound comparison (including records signed earlier) → UNKNOWN; another capsule state, an empty-input capsule digest, `mismatch`, a `diverged` comparison, a check that differs, or a binding to another run or capsule → CONTESTED |

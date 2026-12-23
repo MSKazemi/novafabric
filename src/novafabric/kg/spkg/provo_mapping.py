@@ -14,7 +14,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -361,6 +361,14 @@ def capsule_lineage_to_provo(capsule_dir: str | Path) -> Graph:
     return g
 
 
+def _instant(literal: Any) -> tuple[datetime, str]:
+    """A dateTime literal as a point in time; one with no offset is read as UTC."""
+    value: datetime = literal.value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value, str(literal)
+
+
 def _keep_one_generation_time(g: Graph) -> None:
     """Leave each entity one ``prov:generatedAtTime``, the earliest (SHACL allows one).
 
@@ -373,7 +381,7 @@ def _keep_one_generation_time(g: Graph) -> None:
     for subject in set(g.subjects(predicate)):
         times = list(g.objects(subject, predicate))
         if len(times) > 1 and all(isinstance(getattr(t, "value", None), datetime) for t in times):
-            for extra in sorted(times, key=str)[1:]:
+            for extra in sorted(times, key=_instant)[1:]:
                 g.remove((subject, predicate, extra))
 
 

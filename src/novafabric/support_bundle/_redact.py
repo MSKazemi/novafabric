@@ -36,7 +36,8 @@ from typing import Any
 #: ``NOVA_PII_PEPPER``), the value after a secret command-line flag
 #: (``--token <x>``) and the secret path of a Slack or Discord webhook URL.
 #: v10 adds a token alone in an http(s) URL (``https://<token>@host``).
-REDACTION_RULESET_VERSION = "v10"
+#: v11 adds Groq and Perplexity keys as value patterns.
+REDACTION_RULESET_VERSION = "v11"
 
 #: Placeholder written in place of any redacted value.
 REDACTED = "[REDACTED]"
@@ -233,6 +234,8 @@ _VALUE_SECRET_PATTERNS: tuple[tuple[str, str], ...] = (
     ("openai-api-key", r"sk-(?!ant-)[A-Za-z0-9]{20,60}"),
     ("huggingface-token", r"hf_[A-Za-z0-9]{34,50}"),
     ("replicate-api-key", r"r8_[A-Za-z0-9]{37}"),
+    ("groq-api-key", r"gsk_[A-Za-z0-9]{40,}"),
+    ("perplexity-api-key", r"pplx-[A-Za-z0-9]{40,}"),
     ("langfuse-key", r"pk-lf-[A-Za-z0-9\-]{30,50}"),
     ("langsmith-key", r"ls__[A-Za-z0-9]{40,60}"),
     ("weaviate-api-key", r"wcs_[A-Za-z0-9]{30,50}"),

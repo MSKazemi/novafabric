@@ -372,6 +372,8 @@ _SAMPLES = {
     "mistral-api-key": ("", ALNUM32),
     "url-password": ("redis://u:", ALNUM40[:30]),
     "url-token-userinfo": ("https://", ALNUM40[:30]),
+    "groq-api-key": ("", "gs" + "k_" + ALNUM40),
+    "perplexity-api-key": ("", "pp" + "lx-" + ALNUM40),
     "private-key": ("-----BEGIN " + "PRIVATE KEY-----\n", "MIIEv" + ALNUM40),
     "jwt": ("", "eyJ" + ALNUM40[:12] + ".eyJ" + ALNUM40[12:24] + "." + ALNUM40[:28]),
     "slack-token": ("", "xox" + "b-000000000000-" + ALNUM40[:24]),

@@ -247,8 +247,20 @@ def test_an_unrecognised_verdict_is_unknown(tmp_path: Path, verdict: str) -> Non
     assert _resolve(cap, "judge_aggregate").state is BackingState.UNKNOWN
 
 
-@pytest.mark.parametrize("verdict", ["pass", "PASS.", "pass (low agreement)"])
+@pytest.mark.parametrize("verdict", ["pass", "PASS.", "  Passed! "])
 def test_a_passing_verdict_with_punctuation_is_supported(tmp_path: Path, verdict: str) -> None:
     cap = _capsule(tmp_path)
     _eval(cap, 100, 100, verdict=verdict)
     assert _resolve(cap, "judge_aggregate").state is BackingState.SUPPORTED
+
+
+@pytest.mark.parametrize(
+    "verdict",
+    ["Pass: false", "safe? no", "PASS (3 of 9 failed)", "pass (low agreement)", {"pass": False}],
+)
+def test_a_verdict_that_only_starts_with_a_passing_word_decides_nothing(
+    tmp_path: Path, verdict: object
+) -> None:
+    cap = _capsule(tmp_path)
+    _eval(cap, 100, 100, verdict=verdict)  # type: ignore[arg-type]
+    assert _resolve(cap, "judge_aggregate").state is BackingState.UNKNOWN

@@ -153,6 +153,8 @@ _POSITIVES = {
     "pinecone-api-key": ("pcsk" + "_Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh"),
     "mistral-api-key": ("Zq7R" + "t9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0O"),
     "url-password": ("redi" + "s://u:Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui@h/0"),
+    "groq-api-key": ("gs" + "k_" + "Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh"),
+    "perplexity-api-key": ("pp" + "lx-Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh"),
     "url-token-userinfo": ("http" + "s://Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3@h/0"),
     "private-key": ("----" + "-BEGIN PRIVATE KEY-----\nMIIEvZq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5Ui0OpAs2Df4Gh\n"),
     "jwt": ("eyJZ" + "q7Rt9Lm2Nb4.eyJVc6Xz8Qw1Er3.Zq7Rt9Lm2Nb4Vc6Xz8Qw1Er3Ty5U"),
