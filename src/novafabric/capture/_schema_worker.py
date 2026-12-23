@@ -21,7 +21,8 @@ from typing import IO, Any
 
 #: Seconds one payload may take against one schema.
 CHECK_TIMEOUT_SECONDS = 5.0
-#: Seconds all checks of one pass over a capsule may take together.
+#: Seconds all checks of one pass over a capsule may take together, counting
+#: every start and restart of the child.
 PASS_BUDGET_SECONDS = 60.0
 #: Seconds the child may take to start.
 STARTUP_TIMEOUT_SECONDS = 30.0
@@ -87,7 +88,7 @@ class SchemaSandbox:
             raise SchemaCheckNotRun("the validation process stopped unexpectedly")
         return line
 
-    def _start(self) -> subprocess.Popen[str]:
+    def _start(self, timeout: float) -> subprocess.Popen[str]:
         if self._proc is None:
             self._lines = queue.Queue()
             self._proc = subprocess.Popen(
@@ -102,7 +103,7 @@ class SchemaSandbox:
             threading.Thread(
                 target=_pump, args=(self._proc.stdout, self._lines), daemon=True
             ).start()
-            self._receive(STARTUP_TIMEOUT_SECONDS)  # the ready line
+            self._receive(timeout)  # the ready line
         return self._proc
 
     def evaluate(self, request: dict[str, Any]) -> dict[str, Any]:
@@ -111,42 +112,61 @@ class SchemaSandbox:
         Raises:
             SchemaCheckNotRun: out of time, or the child could not do the work.
         """
-        remaining = PASS_BUDGET_SECONDS - self._spent
-        if remaining <= 0:
+        if self._spent >= PASS_BUDGET_SECONDS:
             raise SchemaCheckNotRun("the time budget for this capsule is used up")
-        timeout = min(CHECK_TIMEOUT_SECONDS, remaining)
+        started = time.monotonic()
         try:
-            line = json.dumps({**request, "limit_seconds": timeout}) + "\n"
-            proc = self._start()
-            started = time.monotonic()
-            try:
-                assert proc.stdin is not None
-                proc.stdin.write(line)
-                proc.stdin.flush()
-                reply = json.loads(self._receive(timeout))
-            finally:
-                self._spent += time.monotonic() - started
-        except (OSError, ValueError, RecursionError) as exc:
+            # Before the child is touched: a schema too deep to send must not
+            # cost a healthy child, and with it another start.
+            body = json.dumps(request)
+            proc = self._start(
+                min(STARTUP_TIMEOUT_SECONDS, PASS_BUDGET_SECONDS - self._spent)
+            )
+            remaining = PASS_BUDGET_SECONDS - self._spent - (time.monotonic() - started)
+            if remaining <= 0:
+                raise SchemaCheckNotRun("the time budget for this capsule is used up")
+            timeout = min(CHECK_TIMEOUT_SECONDS, remaining)
+            assert proc.stdin is not None
+            proc.stdin.write(f'{{"limit_seconds": {timeout}, "request": {body}}}\n')
+            proc.stdin.flush()
+            reply = json.loads(self._receive(timeout))
+        except RecursionError as exc:
+            # From the serialisation (the child is untouched) or from a reply.
+            raise SchemaCheckNotRun(f"{type(exc).__name__}: {exc}") from exc
+        except (OSError, ValueError) as exc:
             self.close()
             raise SchemaCheckNotRun(f"{type(exc).__name__}: {exc}") from exc
+        finally:
+            self._spent += time.monotonic() - started
         if not isinstance(reply, dict):
             raise SchemaCheckNotRun("the validation process sent no verdict")
         return reply
 
 
+def _answer(line: str | bytes) -> dict[str, Any]:
+    """The reply to one request line; a line too deep to parse is not fatal."""
+    from novafabric.capture.schema_validation import _evaluate
+
+    try:
+        message = json.loads(line)
+    except (ValueError, RecursionError) as exc:
+        return {"aborted": f"({type(exc).__name__}): the request cannot be read"}
+    if hasattr(signal, "alarm"):
+        # If the parent dies it cannot kill us: the default SIGALRM action does.
+        signal.alarm(int(message["limit_seconds"]) + 5)
+    try:
+        return _evaluate(**message["request"])
+    finally:
+        if hasattr(signal, "alarm"):
+            signal.alarm(0)
+
+
 def main() -> None:
     """Child process: answer one JSON request per input line."""
-    from novafabric.capture.schema_validation import _evaluate
+    import novafabric.capture.schema_validation  # noqa: F401 — part of start-up
 
     replies = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(2, 1)  # nothing else may write into the reply stream
     print("ready", file=replies, flush=True)
     for line in sys.stdin.buffer:
-        request = json.loads(line)
-        limit = request.pop("limit_seconds")
-        if hasattr(signal, "alarm"):
-            # If the parent dies it cannot kill us: the default SIGALRM action does.
-            signal.alarm(int(limit) + 5)
-        print(json.dumps(_evaluate(**request)), file=replies, flush=True)
-        if hasattr(signal, "alarm"):
-            signal.alarm(0)
+        print(json.dumps(_answer(line)), file=replies, flush=True)
