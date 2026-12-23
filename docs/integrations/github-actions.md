@@ -136,7 +136,8 @@ This is the case the action was built around, and it is worth understanding
 because the obvious implementation gets it wrong.
 
 **A failed run is evidence, not lost state.** NovaFabric writes a complete
-capsule with `status: failure` for a command that crashed. So the action:
+capsule with `status: failure` for a command that exited with an error (`aborted` for one killed by a
+signal). So the action:
 
 1. runs your command and records its exit code without aborting;
 2. locates the capsule **regardless** of that exit code;
