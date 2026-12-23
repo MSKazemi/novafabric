@@ -1887,8 +1887,9 @@ stderr per problem in every format, and a `::warning` annotation in `github-anno
 report then adds `trust` (`a` and `b`, each with `seal_check` (`verified`, `absent` or `invalid`),
 `seal_reason`, `capture_incomplete` and `capture_tampered`) and `trust_warnings`; with
 `--group-by` they sit beside `diff`. Both keys are absent when there is nothing to report, so
-their absence does not mean a capsule is sealed. Exit codes do not change: use
-[`nova verify`](#nova-verify-capsule) to gate on a seal.
+their absence does not mean a capsule is sealed. A seal or tamper warning does not change the exit
+code: use [`nova verify`](#nova-verify-capsule) to gate on a seal. An unfinished capture does, under
+`--assert-no-regressions` (see "unfinished captures" below).
 
 ```bash
 nova diff 01HXAY7M5JZ8R7K4P9DPBYK2WX 01HYBZ8N6KA9S8L5Q0EQCZL3XY
@@ -2122,6 +2123,20 @@ different digests are a change (aspect `content`). Digests from two installation
 with the reason, the JSON report counts them in `content_not_comparable`, the text verdict says
 "No differences found in what could be compared; the content of N call(s) is not comparable.",
 and `--assert-no-regressions` exits **`2`** when nothing else differs.
+
+**How the run ended, the answering model, and unfinished captures (works today).**
+
+- The two manifests' `status` and `exit_code` are compared, each when both record it. A
+  difference is listed with the environment changes as `run.status` / `run.exit_code`, so a run
+  that failed is not "no differences" even when every recorded call matches.
+- A model-call pair whose `gen_ai.response.model` differs (recorded on both sides) has
+  `response_changed`: an alias in the request can be answered by another snapshot.
+- A boolean is never equal to a number (`false` is not `0`) in arguments, results, messages,
+  parameters and asset spec fields. `1` and `1.0` stay equal.
+- When a capture did not finish (`metadata.capture_incomplete`, or record streams with no
+  `capsule.yaml`), records may be missing. With nothing else different, `complete` is `false`,
+  `--assert-no-regressions` exits **`2`**, and the `json` report adds `incomplete_captures`
+  (`["a"]`, `["b"]` or both).
 
 A missing or empty file is still read as absent (older capsules lack fields). Unlike a
 malformed record line, which leaves the rest of the comparison meaningful, these files say

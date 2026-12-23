@@ -15,6 +15,7 @@ import yaml
 
 from novafabric import _bounded_yaml
 from novafabric._capsule_fs import CapsuleEntryError, open_capsule_file, read_capsule_file
+from novafabric._capsule_incomplete import capsule_streams_present, capture_incomplete_note
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.diff._align import align_model_calls, align_tool_calls
 from novafabric.diff._first_divergence import StreamComparison, first_divergence
@@ -480,6 +481,32 @@ _REQUEST_PREFIX = "gen_ai.request."
 _REQUEST_CORE = frozenset({"gen_ai.request.model", "gen_ai.request.messages"})
 
 
+def values_differ(a: object, b: object) -> bool:
+    """``a != b`` for parsed JSON/YAML values, except that a boolean is never a number.
+
+    Python holds ``False == 0`` and ``True == 1``, so a tool argument that went
+    from ``false`` to ``0`` was reported as unchanged. ``1`` and ``1.0`` stay
+    equal (both are JSON numbers), and ``NaN`` equals ``NaN``: the same recorded
+    value on both sides is not a change. Iterative, so nesting cannot overflow.
+    """
+    pending = [(a, b)]
+    while pending:
+        x, y = pending.pop()
+        if isinstance(x, dict) and isinstance(y, dict):
+            if x.keys() != y.keys():
+                return True
+            pending.extend((x[k], y[k]) for k in x)
+        elif isinstance(x, list) and isinstance(y, list):
+            if len(x) != len(y):
+                return True
+            pending.extend(zip(x, y, strict=True))
+        elif isinstance(x, bool) != isinstance(y, bool):
+            return True
+        elif x != y and not (x != x and y != y):  # noqa: PLR0124 - NaN
+            return True
+    return False
+
+
 def _changed_params(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
     """Recorded request parameters that differ between two paired calls, sorted.
 
@@ -494,7 +521,7 @@ def _changed_params(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
         for k in a.keys() | b.keys()
         if k.startswith(_REQUEST_PREFIX) and k not in _REQUEST_CORE
     }
-    return sorted(k for k in keys if (k in a) != (k in b) or a.get(k) != b.get(k))
+    return sorted(k for k in keys if (k in a) != (k in b) or values_differ(a.get(k), b.get(k)))
 
 
 _RESULT_DIGEST = "io.novafabric.result_digest"
@@ -689,6 +716,16 @@ class DiffEngine:
 
         report = DiffReport(run_a_id=run_a_id, run_b_id=run_b_id)
 
+        for side, capsule, manifest in (
+            ("a", capsule_a, manifest_a),
+            ("b", capsule_b, manifest_b),
+        ):
+            if capture_incomplete_note(manifest) is not None or (
+                not manifest and capsule_streams_present(capsule)
+            ):
+                report.incomplete_captures.append(side)
+
+        self._diff_run_outcome(manifest_a, manifest_b, report)
         self._diff_env(capsule_a, capsule_b, report, budget)
         model_calls = self._diff_model_calls(capsule_a, capsule_b, report, budget)
         tool_calls = self._diff_tool_calls(capsule_a, capsule_b, report, budget)
@@ -699,6 +736,25 @@ class DiffEngine:
             report.first_divergence["approximate_alignment"] = True
 
         return report
+
+    def _diff_run_outcome(
+        self, manifest_a: dict[str, Any], manifest_b: dict[str, Any], report: DiffReport
+    ) -> None:
+        """How each run ended. Without it a run that crashed after its last recorded
+        call, or before any, compared as identical to one that succeeded.
+
+        Listed with the environment changes, which every surface already renders.
+        A field one manifest does not record is not compared.
+        """
+        for key in ("status", "exit_code"):
+            before, after = manifest_a.get(key), manifest_b.get(key)
+            if before is not None and after is not None and values_differ(before, after):
+                report.env_changes.append({
+                    "field": f"run.{key}",
+                    "before": before,
+                    "after": after,
+                    "severity": "major",
+                })
 
     def _diff_env(
         self, capsule_a: Path, capsule_b: Path, report: DiffReport, budget: _ReadBudget | None
@@ -713,7 +769,7 @@ class DiffEngine:
         fields_b = _env_fields(env_b, capsule_b / "env.lock")
         for field, val_a in fields_a.items():
             val_b = fields_b.get(field)
-            if val_a != val_b:
+            if values_differ(val_a, val_b):
                 report.env_changes.append({
                     "field": field,
                     "before": val_a,
@@ -789,8 +845,16 @@ class DiffEngine:
                     req_a["wire"], req_b["wire"] = wire_request_view(a), wire_request_view(b)
                     resp_a = [resp_a, wire_response_view(a)]
                     resp_b = [resp_b, wire_response_view(b)]
-                req_changed = req_a != req_b or provider_changed or bool(changed_params)
-                resp_changed = resp_a != resp_b
+                req_changed = (
+                    values_differ(req_a, req_b) or provider_changed or bool(changed_params)
+                )
+                # The model that answered: an alias in the request can be served
+                # by another snapshot. Compared when both sides recorded it.
+                served_a = a.get("gen_ai.response.model")
+                served_b = b.get("gen_ai.response.model")
+                resp_changed = values_differ(resp_a, resp_b) or bool(
+                    served_a and served_b and served_a != served_b
+                )
                 # A call that started failing can keep the same request and choices
                 # (an embeddings call has none; a broken stream keeps its partial
                 # reply), so the recorded failure is compared too, as for tools.
@@ -861,12 +925,12 @@ class DiffEngine:
                 # record holds only digests of its arguments and result, and a call
                 # that started failing differs in status/error — compare all three,
                 # or the --assert-no-regressions gate passes a tool that broke.
-                result_changed = a.get("result") != b.get("result") or (
+                result_changed = values_differ(a.get("result"), b.get("result")) or (
                     _extension(a, _RESULT_DIGEST) != _extension(b, _RESULT_DIGEST)
                 )
                 # Positional pairing (diff-report-v1) can pair a call whose
                 # arguments changed; that is a change too, not only the result.
-                arguments_changed = a.get("arguments") != b.get("arguments") or (
+                arguments_changed = values_differ(a.get("arguments"), b.get("arguments")) or (
                     _extension(a, _ARGUMENTS_DIGEST) != _extension(b, _ARGUMENTS_DIGEST)
                 )
                 status_changed = a.get("status") != b.get("status") or (
