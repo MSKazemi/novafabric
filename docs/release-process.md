@@ -469,6 +469,19 @@ The pages and metadata files that state the current release move with it too: `R
 `releaseDate`). `tests/docs/test_release_metadata_is_consistent.py` and
 `tests/docs/test_publiccode_yml.py` fail until the versions match.
 
+*Works today, run by hand.* That test is offline and does not replace the official validator. After
+editing `publiccode.yml`, also run
+[publiccode-parser](https://github.com/italia/publiccode-parser-go/releases) (a release binary).
+It reads the URLs in the file, so it needs network access, and prints nothing when the file is
+valid:
+
+```bash
+publiccode-parser publiccode.yml   # exit 0 = valid
+```
+
+A valid file does not list NovaFabric in any catalogue. Submitting it is a separate maintainer
+decision.
+
 If the dashboard API changed since the last release, check its contract version too:
 `uv run python scripts/check_api_contract.py` must pass. It sees additions and removals only.
 A changed success shape or a removed field is a MAJOR bump of `API_CONTRACT_VERSION`; an addition,

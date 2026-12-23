@@ -7,6 +7,7 @@ not a replacement for the official parser, which fetches URLs.
 
 from __future__ import annotations
 
+import copy
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -24,21 +25,49 @@ def publiccode() -> dict[str, Any]:
     return data
 
 
-def test_required_keys_are_present(publiccode: dict[str, Any]) -> None:
-    required = {
+def _missing_keys(data: dict[str, Any]) -> list[str]:
+    """Mandatory keys that are absent or empty, as dotted paths."""
+    required = [
         "publiccodeYmlVersion",
         "name",
         "url",
         "platforms",
         "developmentStatus",
         "softwareType",
-        "description",
-        "legal",
-        "maintenance",
-        "localisation",
-    }
-    assert required <= publiccode.keys()
+        "description.en.shortDescription",
+        "description.en.longDescription",
+        "description.en.features",
+        "legal.license",
+        "maintenance.type",
+        "maintenance.contacts",
+        "localisation.availableLanguages",
+    ]
+    missing = []
+    for path in required:
+        node: Any = data
+        for part in path.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if not node:
+            missing.append(path)
+    # A boolean: false is a valid answer, so test presence rather than truth.
+    if "localisationReady" not in data.get("localisation", {}):
+        missing.append("localisation.localisationReady")
+    return missing
+
+
+def test_required_keys_are_present(publiccode: dict[str, Any]) -> None:
+    assert _missing_keys(publiccode) == []
     assert publiccode["publiccodeYmlVersion"] == "0"
+
+
+def test_a_missing_mandatory_key_is_reported(publiccode: dict[str, Any]) -> None:
+    broken = copy.deepcopy(publiccode)
+    del broken["description"]["en"]["features"]
+    del broken["localisation"]["localisationReady"]
+    assert _missing_keys(broken) == [
+        "description.en.features",
+        "localisation.localisationReady",
+    ]
 
 
 def test_description_lengths_are_within_the_specification(publiccode: dict[str, Any]) -> None:
