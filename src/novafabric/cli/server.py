@@ -150,6 +150,9 @@ def start_cmd(
     token — printed at startup and stored at $NOVAFABRIC_HOME/.server-token
     (mode 0600); pin it via NOVAFABRIC_SERVER_TOKEN.
 
+    The postgres backend needs NOVAFABRIC_POSTGRES_DSN; without it the command
+    exits 2 and creates no database.
+
     Scope: run-time (long-running server process).
 
     \b

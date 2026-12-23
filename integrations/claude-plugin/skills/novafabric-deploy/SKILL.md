@@ -54,7 +54,7 @@ To reach the API, run the port-forward in the background, then stop it:
 kubectl port-forward svc/nova-novafabric 4321:4321 >/dev/null 2>&1 &   # Service 4321 -> container 7433
 PF_PID=$!
 sleep 2
-TOKEN=$(kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
+TOKEN=$(kubectl exec svc/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
 curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http://localhost:4321/v0/version
 kill "$PF_PID"
 ```
@@ -100,7 +100,7 @@ That serves the dashboard over plain HTTP, and its shared token holds `admin` sc
 this behind TLS and an authenticating proxy, and explain the trade-off to the user before
 setting the flag. The token is not in `kubectl logs`: a pod's stdout is not a terminal, so
 `nova serve` logs only the token's fingerprint and the file. Ask the user to read it in their
-own terminal (`kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'`)
+own terminal (`kubectl exec svc/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.serve-token"'`)
 and to paste it into the dashboard's sign-in field (a `?token=` link no longer signs in, and a
 token in a URL lands in history and logs); never print it here.
 

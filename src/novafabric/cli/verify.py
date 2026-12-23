@@ -219,7 +219,9 @@ def verify_cmd(
 
     With ``--backend sigstore``, verifies the Sigstore bundle stored under
     ``<home>/sigstore/<capsule_id>.bundle.json``. If no Sigstore trust root can be
-    fetched or read from the cache, it prints NOT CHECKED and exits 3.
+    fetched or read from the cache, it prints NOT CHECKED and exits 3. A failed
+    capsule seal, or capture_incomplete or capture_tampered, exits 1 even when the
+    Sigstore signature holds.
 
     Also reports the signer's trust level (ADR-0301): SELF-ASSERTED (the holder of
     the key signed; no anchor you trust vouches for it), LOCAL CA PINNED (chains to a
@@ -255,7 +257,9 @@ def verify_cmd(
     --strict exits 1 unless every passing claim is anchored (see unanchored_claims
     in --json): signer CA-validated, timestamp absent or anchored, entry found in
     the sealer's log. It also exits 1 on files-not-covered: a file the seal does
-    not cover, or a seal that names no files (made before evidence_digests).
+    not cover, or a seal that names no files (made before evidence_digests). On an
+    export-manifest.json it also exits 1 when a member carries capture_incomplete
+    or capture_tampered.
 
     \b
     .ledger/ (nova ledger anchor) is written after sealing, so --strict fails on it.

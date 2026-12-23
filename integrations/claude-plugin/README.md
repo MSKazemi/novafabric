@@ -162,7 +162,7 @@ interactive session, a plugin enabled from your settings, and the CLI fallback.
   kubectl rollout status deploy/nova-novafabric
   kubectl port-forward svc/nova-novafabric 4321:4321 >/dev/null 2>&1 &
   PF_PID=$!
-  TOKEN=$(kubectl exec deploy/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
+  TOKEN=$(kubectl exec svc/nova-novafabric -- sh -c 'cat "$NOVAFABRIC_HOME/.server-token"')
   curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" http://localhost:4321/v0/version
   kill "$PF_PID"
   ```
