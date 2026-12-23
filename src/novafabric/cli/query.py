@@ -65,6 +65,19 @@ def _incomplete_tree_note(result: dict[str, Any]) -> str | None:
     return "tree scope is incomplete: " + ("; ".join(reasons) or "no reason recorded")
 
 
+def _mixed_currency_note(result: dict[str, Any]) -> str | None:
+    """Why a cost figure is empty, or ``None`` when no currencies were mixed."""
+    mixed = result.get("mixed_currency_aggregates")
+    if not mixed:
+        return None
+    codes = sorted({code for entry in mixed for code in entry["currencies"]})
+    names = ", ".join(sorted({entry["alias"] for entry in mixed}))
+    return (
+        f"{names} left empty where the calls mix currencies ({', '.join(codes)}); "
+        "nothing is converted"
+    )
+
+
 def _unusable_note(result: dict[str, Any]) -> str | None:
     """Which capsules the answer left out, or ``None`` when it read them all."""
     block = result.get("unusable_capsules")
@@ -236,6 +249,10 @@ def query_cmd(
     )
     typer.echo(summary)
     # On stderr, so the table on stdout is unchanged.
-    for note in (_incomplete_tree_note(result), _unusable_note(result)):
+    for note in (
+        _incomplete_tree_note(result),
+        _mixed_currency_note(result),
+        _unusable_note(result),
+    ):
         if note is not None:
             typer.echo(f"Warning: {note}", err=True)

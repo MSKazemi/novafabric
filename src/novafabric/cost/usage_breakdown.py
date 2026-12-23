@@ -30,6 +30,7 @@ from collections.abc import Mapping
 
 from pydantic import BaseModel
 
+from novafabric.cost.pricing_catalog import usage_incomplete
 from novafabric.cost.usage_types import NAMED_USAGE_FIELDS
 
 #: Named fields that are provider aggregates, excluded from composition (avoids double-counting).
@@ -136,7 +137,7 @@ def distinct_token_count(record: Mapping[str, object]) -> tuple[int | None, str 
         return None, "token counts not captured"
     input_tokens = _as_int(usage.get("input_tokens", legacy[0]))
     output_tokens = _as_int(usage.get("output_tokens", legacy[1]))
-    if input_tokens is None or output_tokens is None:
+    if input_tokens is None or output_tokens is None or usage_incomplete(record):
         return None, "token counts not captured"
 
     def part(field: str) -> int:

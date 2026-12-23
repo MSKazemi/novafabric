@@ -439,6 +439,33 @@ def usage_counts_from_block(block: Mapping[str, Any]) -> dict[str, int]:
     return counts
 
 
+def usage_incomplete(record: Mapping[str, Any]) -> bool:
+    """Whether a record's token counts are not the whole of what the call used.
+
+    True for a stream capture marked cut, whose counts stop where it did; for
+    ``input_tokens`` with no output count at all (a cut wire stream; an embeddings
+    reply is complete, its ``total_tokens`` equals the input); and for the
+    ``0``/``0`` scalars the capture hooks write when the provider sent no usage.
+    """
+    extensions = record.get("extensions")
+    if isinstance(extensions, Mapping) and (
+        extensions.get("io.novafabric.stream_complete") is False
+    ):
+        return True
+    block = record.get("nova.usage")
+    if isinstance(block, Mapping) and usage_counts_from_block(block):
+        input_tokens = _as_count(block.get("input_tokens"))
+        return (
+            input_tokens is not None
+            and _as_count(block.get("output_tokens")) is None
+            and _as_count(block.get("total_tokens")) != input_tokens
+        )
+    return all(
+        _as_count(record.get(f"gen_ai.usage.{name}")) == 0
+        for name in ("input_tokens", "output_tokens")
+    )
+
+
 def recorded_cost(record: Mapping[str, Any]) -> tuple[int | float, str] | None:
     """``(amount, currency)`` of a record's ``nova.cost`` block, if it has one.
 
@@ -527,8 +554,8 @@ def cost_for_model_call_record(
       the legacy ``gen_ai.usage.*`` scalars) is priced from the merged
       catalog and labeled ``basis="estimated"`` (ADR honesty rules), carrying
       the source layer and catalog digest for auditability.
-    - No usage evidence or no catalog entry -> ``None`` (unpriced), exactly
-      today's behavior for unmatched models.
+    - No or incomplete usage evidence (:func:`usage_incomplete`) or no catalog
+      entry -> ``None`` (unpriced), exactly today's behavior for unmatched models.
 
     Pure function: the record is never mutated.
     """
@@ -546,6 +573,8 @@ def cost_for_model_call_record(
     if not models:
         return None
 
+    if usage_incomplete(record):
+        return None  # a price of part of the call is not its price
     block = record.get("nova.usage")
     counts = usage_counts_from_block(block) if isinstance(block, Mapping) else {}
     if not counts:
