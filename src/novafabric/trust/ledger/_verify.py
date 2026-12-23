@@ -77,8 +77,10 @@ from novafabric.evidence.intoto import (
 )
 from novafabric.evidence.signing import verify_with_pem
 from novafabric.trust.ledger._anchor import (
+    ATTESTATION_STREAM,
     KeyHistory,
     UnsignedAttestationLineError,
+    attestation_stream_bytes,
     require_public_key,
     same_key,
     verify_attestation_lines,
@@ -447,6 +449,18 @@ def _key_history_or_failure(
     return history
 
 
+def _lines_without_a_head(capsule_dir: Path, checkpoint: dict[str, Any]) -> bool:
+    """Whether ``attestations.jsonl`` holds lines the checkpoint says nothing about.
+
+    The rotations are read from that file, so lines nothing signed could be written by
+    any earlier key, together with a rotation to the key that signed the checkpoint.
+    """
+    if not attestation_stream_bytes(capsule_dir).strip():
+        return False
+    stream = Path(ATTESTATION_STREAM).stem
+    return all(str(head["stream"]) != stream for head in checkpoint["streams"])
+
+
 def verify_ledger(
     capsule_dir: Path,
     checkpoint_envelope: dict[str, Any] | None = None,
@@ -513,6 +527,17 @@ def verify_ledger(
             ok=False,
             exit=LedgerExit.BAD_SIGNATURE,
             reasons=[failed_signature],
+        )
+
+    # After the signature: a rotation that was appended but never anchored reads as
+    # the old key's signature, and running the rotation again completes it.
+    if history is not None and _lines_without_a_head(capsule_dir, checkpoint):
+        return LedgerVerdict(
+            ok=False,
+            exit=LedgerExit.TAMPER,
+            reasons=[
+                f"{ATTESTATION_STREAM} has lines, but the checkpoint signs no head for it"
+            ],
         )
 
     from novafabric.trust.ledger._seal_binding import binding_failure  # noqa: PLC0415

@@ -145,9 +145,10 @@ def ledger_anchor_cmd(
     ``.ledger/`` is not covered by the seal; one warning on stderr says so.
 
     Key rotation is per capsule and is not revocation: whoever holds the old key
-    can remove the rotation and everything after it. ``verify --root-pubkey``
-    alone does not catch that; adding ``--pubkey <new public key>`` does. The
-    keys are static PEM files, so there is no forward security.
+    can remove the rotation and everything after it, and a copy of the capsule
+    from before the rotation can be put back. ``verify --root-pubkey`` alone
+    catches neither; adding ``--pubkey <new public key>`` does. The keys are
+    static PEM files, so there is no forward security.
 
     Scores written after the capsule was sealed are in the score store
     ($NOVAFABRIC_HOME/scores), not in the capsule, and are not anchored.
@@ -214,7 +215,7 @@ def ledger_anchor_cmd(
             principal=principal,
             root_public_pem=root_pem,
         )
-    except ValueError as exc:  # sealed files, a refused line or a key that may not sign
+    except (OSError, ValueError) as exc:  # sealed or unwritable files, a line, a key
         console.print(f"[red]✗[/red] {safe(exc)}", soft_wrap=True)
         if rotated:
             console.print("The rotation line is recorded; run the same command again.")
@@ -266,7 +267,8 @@ def ledger_verify_cmd(
             help=(
                 "Operator-held root public key (PEM) of a ledger whose key may have been "
                 "rotated: checks the attestation lines and verifies the checkpoint with "
-                "the current key. Alone it does not detect a rotation the old key removed."
+                "the current key. Alone it does not detect a rotation the old key removed, "
+                "or a copy of the capsule from before a rotation."
             ),
         ),
     ] = None,
@@ -295,10 +297,10 @@ def ledger_verify_cmd(
 
     With ``--root-pubkey`` the ``attestations.jsonl`` lines are checked (exit 3)
     and the checkpoint must be signed by the key the rotations lead to (exit 6).
-    Whoever holds an earlier key can remove a rotation and all that followed, and
-    the root alone then passes: add ``--pubkey`` with the newest public key to
-    require it. There is no revocation, and static PEM keys give no forward
-    security.
+    Whoever holds an earlier key can remove a rotation and all that followed, or
+    put back a copy from before it, and the root alone then passes: add
+    ``--pubkey`` with the newest public key to require it. There is no
+    revocation, and static PEM keys give no forward security.
 
     Exit 8 applies only to a
     checkpoint carrying a merkle block (appended to a NovaSeal log through the
@@ -385,8 +387,8 @@ def ledger_verify_cmd(
         console.print(
             "  --pubkey is the current key"
             if pinned_pem is not None
-            else "  no --pubkey: a rotation removed by the old key is not detected; pass the "
-            "newest public key as --pubkey to require it",
+            else "  no --pubkey: a rotation removed by the old key, or a copy from before "
+            "it, is not detected; pass the newest public key as --pubkey to require it",
             soft_wrap=True,
         )
         console.print(f"  {safe(_MERKLE_INCLUSION_LINES[verdict.merkle_inclusion])}")

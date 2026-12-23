@@ -14317,9 +14317,16 @@ as before, and nothing already signed is re-signed. New capsules start with the 
 
 **What a rotation does not do.**
 
-- **`--root-pubkey` alone does not catch stripping.** Whoever holds the old key can remove the
-  rotation line and everything after it, sign again with the old key, and pass under the root.
-  Only `--pubkey` with the new public key, which you keep outside the capsule, refuses that.
+- **`--root-pubkey` alone does not catch stripping or a rollback.** Whoever holds the old key can
+  remove the rotation line and everything after it, sign again with the old key, and pass under the
+  root. A copy of the capsule from before the rotation, put back as it was, passes under the root
+  too, without any key. Only `--pubkey` with the new public key, which you keep outside the capsule,
+  refuses either.
+- **Without a seal, a rotation line is not tied to one capsule.** It names the `run_id`, so it can
+  be copied into another copy of the same run and anchored there by a key it hands over to. On a
+  sealed capsule the line also signs the seal id (`seal_capsule_id`), and a line signed for
+  another seal is refused. Removing `.seal/` removes that check; `nova verify` then reports the
+  capsule as unsealed.
 - **There is no revocation.** A stolen old key still signs capsules that nobody knows were
   rotated, and capsules that never were.
 - **A static PEM signing key gives no forward security.** `nova ledger` signs with the PEM file
@@ -14329,10 +14336,12 @@ as before, and nothing already signed is re-signed. New capsules start with the 
 
 **Refusals and failures.** A rotation is refused, with exit `1` and nothing written, when
 `--root-pubkey` is missing, when `--rotate-from` is not the current key, when `--key` was already used in the capsule, when a line
-of the stream is not acceptable, or when the seal covers `attestations.jsonl` or the ledger. A
-rotation line without `prior_sha256` is refused too: earlier releases could write one through the
-library. If a run stops after the line was written and before the checkpoint, run the same command
-again; it adds no second line. If the old private key is lost, the capsule cannot be rotated and
+of the stream is not acceptable, or when the seal covers `attestations.jsonl` or the ledger, or
+when `.ledger/` is not a writable directory (`attest-replay --anchor` checks that too). A rotation
+line without `prior_sha256` is refused too: earlier releases could write one through the
+library. In a sealed capsule a rotation line must be signed for that seal or be covered by it (it was
+written before sealing). If a run stops after the line was written and before the checkpoint, run the
+same command again; it adds no second line. If the old private key is lost, the capsule cannot be rotated and
 keeps its last checkpoint. On a sealed capsule a rotation can create `attestations.jsonl`, which
 `nova verify --strict` then reports, with or without `--ledger-pubkey`.
 
@@ -14361,10 +14370,12 @@ sidecar chain, exit `3` (`nova ledger status` shows that stream as `tamper`).
 
 **Rotated keys (experimental).** `--root-pubkey PEM` names the first public key, held outside the
 capsule. The `attestations.jsonl` lines are then checked (a refused line exits `3`), and the
-checkpoint must be signed by the key the [rotations](#ledger-key-rotation) lead to (exit `6`).
+checkpoint must be signed by the key the [rotations](#ledger-key-rotation) lead to (exit `6`). If
+`attestations.jsonl` has lines and the checkpoint signs no head for that stream, verification exits
+`3`: nothing the current key signed vouches for them.
 `--pubkey` given with it must be that current key (exit `6`). **The root alone does not catch a
-rotation that the old key removed, together with everything after it**; only the `--pubkey` pin
-does. There is no revocation. A root or pin that cannot be read or is not an Ed25519 public key
+rotation that the old key removed, together with everything after it, or a copy of the capsule
+put back from before a rotation**; only the `--pubkey` pin does. There is no revocation. A root or pin that cannot be read or is not an Ed25519 public key
 exits `1`.
 
 **Without `--pubkey` or `--root-pubkey` the signature is not checked.** The chains, epoch and anchor are checked

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 
 import pytest
 
 pytest.importorskip("fastapi")
 
+from novafabric.capsule._unseal import unseal_capsule
 from novafabric.cli import ledger as ledger_cli
 from novafabric.cli.main import app
 from novafabric.evidence.signing import LocalSigner, generate_keypair
@@ -193,7 +195,9 @@ def test_a_rotation_stopped_before_its_anchor_is_completed_by_running_it_again(
 
     with monkeypatch.context() as patched:
         patched.setattr(ledger_cli, "anchor_capsule", _stops)
-        assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] != 0
+        code, output = _rotate(capsule, old, new, "--root-pubkey", old_pub)
+    assert code == 1, output
+    assert "run the same command again" in output  # an OSError, reported, no traceback
     assert _rotation_lines(capsule) == 1
     assert _verify(capsule, "--root-pubkey", old_pub)[0] == 6  # not anchored yet
 
@@ -292,3 +296,133 @@ def test_a_seal_over_the_attestations_stops_a_rotation(tmp_path: Path) -> None:
     assert code == 1, output
     assert "cannot be rotated" in output
     assert _state(capsule) == before
+
+
+# ── a .ledger that cannot be written ─────────────────────────────────────────
+
+
+@pytest.mark.parametrize("what", ["a-file", "a-dangling-link", "a-taken-checkpoint"])
+def test_an_unwritable_ledger_stops_every_anchor_before_a_line_is_written(
+    what: str, tmp_path: Path
+) -> None:
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _captured(tmp_path)
+    ledger = capsule / ".ledger"
+    if what == "a-file":
+        ledger.write_text("not a directory")
+    elif what == "a-dangling-link":
+        ledger.symlink_to(tmp_path / "nowhere")
+    else:
+        (ledger / "checkpoint.json").mkdir(parents=True)
+    before = _state(capsule)
+
+    for code, output in (
+        _rotate(capsule, old, new, "--root-pubkey", old_pub),
+        _ledger("anchor", str(capsule), "--key", old),
+        _attest_anchor(capsule, old, tmp_path),
+    ):
+        assert code == 1, output
+        assert "Nothing was written" in output
+    assert _state(capsule) == before
+    assert not (capsule / STREAM).exists()
+
+
+# ── rollback ─────────────────────────────────────────────────────────────────
+
+
+def test_a_copy_from_before_the_rotation_passes_the_root_and_fails_the_pin(
+    tmp_path: Path,
+) -> None:
+    (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _anchored(tmp_path, old)
+    kept = tmp_path / "kept"
+    shutil.copytree(capsule, kept)
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
+    shutil.rmtree(capsule)
+    shutil.copytree(kept, capsule)
+
+    code, output = _verify(capsule, "--root-pubkey", old_pub)
+
+    assert code == 0, output  # the documented limit
+    assert "a copy from before it, is not detected" in output
+    assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 6
+
+
+# ── a rotation line belongs to one seal ──────────────────────────────────────
+
+
+def _same_name_copies(tmp_path: Path) -> tuple[Path, Path]:
+    """Two sealed capsules with one name and one run_id, and different seals."""
+    source = _captured(tmp_path)
+    copies = []
+    for where in ("x", "y"):
+        copy = tmp_path / where / source.name
+        shutil.copytree(source, copy)
+        (copy / "note.txt").write_text(where)
+        _seal(copy, tmp_path)
+        copies.append(copy)
+    return copies[0], copies[1]
+
+
+def test_a_rotation_line_is_not_accepted_under_another_seal(tmp_path: Path) -> None:
+    (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
+    x, y = _same_name_copies(tmp_path)
+    for capsule in (x, y):
+        code, output = _ledger("anchor", str(capsule), "--key", old, "--root-pubkey", old_pub)
+        assert code == 0, output
+    assert _rotate(x, old, new, "--root-pubkey", old_pub)[0] == 0
+    assert "seal_capsule_id" in json.loads((x / STREAM).read_text())
+    shutil.copy(x / STREAM, y / STREAM)  # its first line: the hash of no lines fits y too
+    before = _state(y)
+
+    code, output = _ledger("anchor", str(y), "--key", new, "--root-pubkey", old_pub)
+
+    assert code == 1, output
+    assert "not signed for this capsule's seal" in output
+    assert _state(y) == before
+    _forge_checkpoint(y, LocalSigner(Path(new)))
+    code, output = _verify(y, "--root-pubkey", old_pub, "--pubkey", new_pub)
+    assert code == 3, output
+    assert "not signed for this capsule's seal" in output
+
+
+def test_a_rotation_line_that_names_no_seal_is_not_accepted_in_a_sealed_capsule(
+    tmp_path: Path,
+) -> None:
+    (old, old_pub), (new, _new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _captured(tmp_path)
+    twin = tmp_path / "twin" / capsule.name
+    shutil.copytree(capsule, twin)
+    assert _rotate(twin, old, new, "--root-pubkey", old_pub)[0] == 0  # unsealed: no seal id
+    _seal(capsule, tmp_path)
+    shutil.copy(twin / STREAM, capsule / STREAM)
+
+    code, output = _ledger("anchor", str(capsule), "--key", new, "--root-pubkey", old_pub)
+
+    assert code == 1, output
+    assert "not signed for this capsule's seal" in output
+
+
+def test_a_rotation_made_before_sealing_is_covered_by_the_seal(tmp_path: Path) -> None:
+    (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _captured(tmp_path)
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
+    shutil.rmtree(capsule / ".ledger")
+    _seal(capsule, tmp_path)
+
+    code, output = _ledger("anchor", str(capsule), "--key", new, "--root-pubkey", old_pub)
+
+    assert code == 0, output
+    assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 0
+
+
+def test_a_rotation_stays_valid_after_an_unseal(tmp_path: Path) -> None:
+    (old, old_pub), (new, new_pub) = _keys(tmp_path, "old", "new")
+    capsule = _captured(tmp_path)
+    _seal(capsule, tmp_path)
+    assert _rotate(capsule, old, new, "--root-pubkey", old_pub)[0] == 0
+    unseal_capsule(capsule, reason="test", command="test")
+    assert not (capsule / ".seal" / "manifest.dsse").exists()
+
+    assert _verify(capsule, "--root-pubkey", old_pub, "--pubkey", new_pub)[0] == 0
+
