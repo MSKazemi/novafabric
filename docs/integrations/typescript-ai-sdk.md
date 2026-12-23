@@ -71,7 +71,7 @@ offline.
 | Stream that broke off (`streamText`) | Model call `error`, run `partial`, no token counts | **The partial text the caller received is not exported**, so it is not in the capsule |
 | Prompt, system text, answer, tool arguments and results | By default: shape and keyed digest, no values | Stored only at [`NOVA_CAPTURE_LEVEL=forensic` or `air_gapped`](../architecture/otlp-ingest.md) |
 | `recordInputs: false`, `recordOutputs: false` | Names, ids, counts and times; the content never leaves the agent | Supported |
-| `LegacyOpenTelemetry` (`ai.*` spans) | Model calls only | **Not supported: the tool call is missing and the run still says `success`**. Only the skipped-span count shows it |
+| `LegacyOpenTelemetry` (`ai.*` spans) | Model calls only | **Not supported: the tool call is missing**. The run is `partial` (`tool_call_not_recorded`) |
 | `step N` and `invoke_agent` spans | No record of their own; `invoke_agent` gives the agent name | Expected |
 | Process, command line, environment, files | Nothing: `env.lock` describes the importing machine | Not captured |
 | Replay | — | Not supported and not tested for these capsules |

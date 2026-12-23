@@ -193,7 +193,7 @@ def test_limit_the_partial_answer_of_a_cut_stream_is_not_exported() -> None:
     assert "gen_ai.response.finish_reasons" not in call
 
 
-def test_limit_the_legacy_telemetry_records_no_tool_call_and_still_says_success(
+def test_limit_the_legacy_telemetry_records_no_tool_call_and_marks_the_run_partial(
     tmp_path: Path, seal_config: Path  # noqa: F811
 ) -> None:
     """``LegacyOpenTelemetry`` names tools ``ai.toolCall.*``, which ingest does not map."""
@@ -204,7 +204,8 @@ def test_limit_the_legacy_telemetry_records_no_tool_call_and_still_says_success(
     assert (len(result.model_calls), len(result.tool_calls)) == (2, 0)
     assert result.skipped_spans == 2
     manifest = yaml.safe_load((capsule / "capsule.yaml").read_text())
-    assert manifest["status"] == "success"
+    assert manifest["status"] == "partial"
+    assert "tool_call_not_recorded" in str(manifest["metadata"]["otlp.status_reasons"])
     assert int(manifest["metadata"]["otlp.spans_skipped"]) == 2
 
 
