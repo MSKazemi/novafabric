@@ -496,6 +496,11 @@ def show_cmd(
     )
     if stats.cost_by_currency and stats.cost_unpriced_calls:
         cost += f" (partial: {stats.cost_unpriced_calls} model call(s) with no recorded cost)"
+    if stats.cost_unreadable_members:
+        cost += (
+            f" (incomplete: model calls of {stats.cost_unreadable_members} "
+            "turn(s) could not be read)"
+        )
     console.print(
         f"turns={stats.turns}  resolved={stats.resolved}  "
         f"missing={stats.missing}  tampered={stats.tampered}  "

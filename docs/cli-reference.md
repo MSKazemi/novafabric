@@ -846,6 +846,9 @@ Subcommands:
   session-wide cost ceiling.*
   `cost_unpriced_calls` counts the members' model calls with no recorded cost; when it
   is not zero the cost total is marked `partial` (works today).
+  `cost_unreadable_members` counts the turns whose `model-calls.jsonl` is present but is a
+  link, is not a regular file or cannot be read; when it is not zero the cost total is marked
+  `incomplete`. A turn with no `model-calls.jsonl` is not counted (works today).
 
 All commands are local-first (no server, no network for
 `forensic`/`mocked` replay) and read-only over member capsules.
@@ -13058,6 +13061,12 @@ warning on stderr when either is non-zero. An unpriced call adds `0.0` to `total
 so do not read `0.0` as free. The table and CSV columns are unchanged. Both counts come
 from `nova.cost_events`; restart `nova serve` once so it adds `tokens_reported`. Rows
 stored earlier read as reported.
+
+**Unreadable `model-calls.jsonl` (works today).** A run whose file is present but is a link,
+is not a regular file or cannot be read is not ingested: `nova serve` logs a warning with the
+run id and tries again at the next ingest. `nova cost report` reads only `nova.cost_events`,
+so its sums do not include that run and do not say so. A run with no `model-calls.jsonl` made
+no model call.
 
 **Token usage-type accounting (ADR-0132 — works today).** `nova capture`
 automatically records the full provider-reported token usage breakdown on each

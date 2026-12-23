@@ -16,6 +16,7 @@ import logging
 import os
 import re
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -54,6 +55,7 @@ from novafabric._capsule_fs import (
     CapsuleFileTooLargeError,
     CapsuleLinkError,
     CapsuleRequiredFileError,
+    capsule_dirs_with_entry,
     is_capsule_regular_file,
     iter_capsule_dirs,
     open_capsule_file,
@@ -1021,7 +1023,9 @@ async def _cost_auto_ingest_loop(capsule_dir: Path, interval_seconds: float = 12
             logger.warning("cost auto-ingest tick error: %s", exc)
 
 
-def _calls_within(cdir: Path, bounds: tuple[int, int, int, int, int]) -> list[dict[str, Any]]:
+def _calls_within(
+    cdir: Path, bounds: tuple[int, int, int, int, int], *, required: bool = False
+) -> list[dict[str, Any]]:
     """The logical model calls of one run, read within a request's *bounds* (ADR-0339).
 
     Raises:
@@ -1031,7 +1035,34 @@ def _calls_within(cdir: Path, bounds: tuple[int, int, int, int, int]) -> list[di
     from novafabric.diff._engine import ReadLimits  # noqa: PLC0415
     from novafabric.serve.run_detail_read import bounded_model_calls  # noqa: PLC0415
 
-    return logical_model_calls(bounded_model_calls(cdir, ReadLimits(*bounds)))
+    return logical_model_calls(
+        bounded_model_calls(cdir, ReadLimits(*bounds), required=required)
+    )
+
+
+def _calls_for_total(
+    cdir: Path, bounds: tuple[int, int, int, int, int] | None
+) -> list[dict[str, Any]]:
+    """The logical model calls of one run, for a total that must not skip it silently.
+
+    A run with no ``model-calls.jsonl`` has none.
+
+    Raises:
+        CapsuleEntryError: the file is present but refused or unreadable.
+        OSError: the same, met while the size-bounded read opens or reads it.
+        ComparisonTooLargeError: the file is over one of *bounds*.
+    """
+    from novafabric.capture.record_roles import read_logical_model_calls  # noqa: PLC0415
+
+    if bounds is None:
+        return read_logical_model_calls(cdir / "model-calls.jsonl", required=True)
+    try:
+        # The bounded reader reads a refused file as empty, so open it first.
+        with open_capsule_file(cdir, "model-calls.jsonl", operation="cost report"):
+            pass
+    except FileNotFoundError:
+        return []
+    return _calls_within(cdir, bounds, required=True)
 
 
 def _cost_report_from_capsules(
@@ -1039,6 +1070,7 @@ def _cost_report_from_capsules(
     days: int,
     run_id: "str | None" = None,
     bounds: "tuple[int, int, int, int, int] | None" = None,
+    unreadable: "list[str] | None" = None,
 ) -> "dict[str, Any]":
     """Aggregate per-model token usage straight from capsule ``model-calls.jsonl``.
 
@@ -1050,9 +1082,12 @@ def _cost_report_from_capsules(
     the capsules keeps the endpoint's promise that cost data is available with no
     external infrastructure, and uses the same source ``/api/runs`` reads.
 
-    Returns the ``{model: {...}}`` shape of ``query_cost_report``.
+    Returns the ``{model: {...}}`` shape of ``query_cost_report``. A run whose
+    ``model-calls.jsonl`` is present but cannot be read is not in it; its id is
+    added to *unreadable*, so the caller can say the total is incomplete.
 
     Raises:
+        OSError: *capsule_dir* cannot be listed.
         TooManyCapsulesError: the window needs more capsules than one request reads.
         ComparisonTooLargeError: one run's ``model-calls.jsonl`` is over one of *bounds*.
     """
@@ -1071,19 +1106,30 @@ def _cost_report_from_capsules(
     # The same catalog and per-call pricing as `nova cost estimate`.
     catalog = load_merged_catalog()
     # No link is followed: a linked capsule entry is never listed, and a linked
-    # or special model-calls.jsonl reads as no records (record_roles).
-    dirs = iter_capsule_dirs(capsule_dir, markers=("model-calls.jsonl",))
+    # or special model-calls.jsonl is listed so that its refusal is counted.
+    dirs = capsule_dirs_with_entry(capsule_dir, "model-calls.jsonl")
     if run_id:
         dirs = [d for d in dirs if d.name == run_id]
     for cdir in fallback_capsules_since(dirs, "model-calls.jsonl", cutoff.timestamp()):
-        calls_file = cdir / "model-calls.jsonl"
-        from novafabric.capture.record_roles import read_logical_model_calls
-
         # ADR-0305: one entry per logical call, never one per wire attempt.
-        records = (
-            read_logical_model_calls(calls_file) if bounds is None
-            else _calls_within(cdir, bounds)
-        )
+        try:
+            records = _calls_for_total(cdir, bounds)
+        except (CapsuleEntryError, OSError) as exc:
+            # A regular file last written before the window holds no call of it.
+            try:
+                found = (cdir / "model-calls.jsonl").lstat()
+            except OSError:
+                found = None
+            if (
+                found is not None
+                and stat.S_ISREG(found.st_mode)
+                and found.st_mtime < cutoff.timestamp()
+            ):
+                continue
+            logger.warning("cost report: model calls of run %s not read: %s", cdir.name, exc)
+            if unreadable is not None:
+                unreadable.append(cdir.name)
+            continue
         for rec in records:
             started = rec.get("started_at") or ""
             try:
@@ -8654,6 +8700,7 @@ def create_app(
         # ``gen_ai.usage.*`` counts.  Reading the capsules keeps the documented
         # promise that cost data needs no external infrastructure.
         _by_model_raw: dict[str, Any] = {}
+        _unreadable: list[str] = []  # runs the capsule scan could not read
         _backend = "duckdb"
         try:
             from novafabric.evidence_fabric.duckdb_accumulator import (
@@ -8693,7 +8740,9 @@ def create_app(
                 # Bounded reads one at a time, so that their memory does not add up.
                 _by_model_raw = await asyncio.get_event_loop().run_in_executor(
                     None if bounds is None else run_reads,
-                    lambda: _cost_report_from_capsules(capsule_dir, days, run_id, bounds),
+                    lambda: _cost_report_from_capsules(
+                        capsule_dir, days, run_id, bounds, _unreadable
+                    ),
                 )
                 _backend = "capsules"
             except ComparisonTooLargeError as exc:
@@ -8779,8 +8828,30 @@ def create_app(
         # known. If *every* call is unpriced the total is not a cost at all, so
         # it is refused (and null), never shown as $0.00. A partial total is
         # computable with the unpriced share stated.
-        if unpriced_calls and not priced_calls:
+        # ADR-0234 D2: a total that leaves runs out says so; with no priced
+        # call besides them there is no total to state.
+        left_out: dict[str, Any] = {}
+        unread = ""
+        if _unreadable:
+            left_out = {"unreadable_runs": len(_unreadable)}
+            unread = (
+                f"the model-calls.jsonl of {len(_unreadable)} run(s) could not be read"
+            )
+        if _unreadable and not priced_calls:
             cost_total: float | None = None
+            verdict = refuse(
+                AggregateCondition.ABSENT_CONTRIBUTOR,
+                reason=f"{unread}, and no other call has a cost, so no total can be stated",
+                remedy=(
+                    "make the file a regular file this server may read; "
+                    "the server log names the runs"
+                ),
+                unpriced_models=unpriced,
+                backend=_backend,
+                **left_out,
+            )
+        elif unpriced_calls and not priced_calls:
+            cost_total = None
             verdict = refuse(
                 AggregateCondition.ABSENT_CONTRIBUTOR,
                 reason=(
@@ -8801,6 +8872,8 @@ def create_app(
                 notes["unpriced_models"] = unpriced
                 notes["unpriced_calls"] = unpriced_calls
                 notes["cost_is_lower_bound"] = True
+            if _unreadable:
+                notes.update(left_out, cost_is_lower_bound=True)
             verdict = computable(cost_total, **notes)
         return {
             "ok": True,
@@ -8813,7 +8886,8 @@ def create_app(
                 "cost_usd": cost_total,
                 # Additive: non-zero makes the token totals lower bounds.
                 "calls_without_tokens": no_tokens,
-                "tokens_are_lower_bound": bool(no_tokens),
+                "tokens_are_lower_bound": bool(no_tokens) or bool(_unreadable),
+                **left_out,
             },
             "by_model": sorted(by_model, key=lambda r: r["cost_usd"], reverse=True),
             "unpriced_models": unpriced,

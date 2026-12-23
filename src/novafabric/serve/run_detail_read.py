@@ -363,10 +363,13 @@ def read_bounded_file(capsule_dir: Path, name: str, limits: ReadLimits) -> bytes
     return data
 
 
-def bounded_model_calls(capsule_dir: Path, limits: ReadLimits) -> list[dict[str, Any]]:
+def bounded_model_calls(
+    capsule_dir: Path, limits: ReadLimits, *, required: bool = False
+) -> list[dict[str, Any]]:
     """Every record of the run's ``model-calls.jsonl``, held to *limits* as it is read.
 
-    A file that is absent, linked or unreadable has none.
+    A file that is absent, linked or unreadable has none. With *required*, a
+    failed read raises instead (the caller has checked that the file opens).
 
     Raises:
         ComparisonTooLargeError: the file exceeds one of *limits*.
@@ -378,6 +381,8 @@ def bounded_model_calls(capsule_dir: Path, limits: ReadLimits) -> list[dict[str,
             _refuse_oversize(handle, _MODEL_CALLS, limits)
         return RunRead(limits, 0, None).records(capsule_dir, _MODEL_CALLS)[0]
     except OSError as exc:
+        if required:
+            raise
         _log.warning(
             "capsule_file_not_read",
             extra={"capsule": str(capsule_dir), "file": _MODEL_CALLS, "reason": str(exc)},

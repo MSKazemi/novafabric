@@ -29,6 +29,8 @@ interface CostReport {
     input_tokens: number | null;
     completion_tokens: number | null;
     cost_usd: number | null;
+    /** Runs left out because their model calls could not be read; absent when none. */
+    unreadable_runs?: number;
   } | null;
   by_model: Array<Record<string, unknown>>;
   unpriced_models?: string[];
@@ -122,6 +124,13 @@ function ReportPanel({ report }: { report: CostReport }) {
           {report.aggregate.reason}. {report.aggregate.remedy}.
         </p>
       )}
+
+      {report.totals?.unreadable_runs ? (
+        <p role="status" data-testid="cost-incomplete" className="text-xs text-[var(--color-status-warning)]">
+          Incomplete total: the model calls of {report.totals.unreadable_runs} run(s) could not
+          be read and are not counted.
+        </p>
+      ) : null}
 
       {/* An unpriced call contributes $0.00 to the total. That is not a
           measurement that it was free, so the figure must not be shown bare —

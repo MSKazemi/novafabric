@@ -172,10 +172,21 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
 
     Returns the number of rows inserted.  Skips runs already present in
     ClickHouse (idempotent via deduplication on run_id + model_call_id).
+
+    Raises:
+        CapsuleRequiredFileError: ``model-calls.jsonl`` is present but is a link,
+            a special file or unreadable. A run without one inserts nothing.
     """
+    from novafabric.capture.record_roles import read_logical_model_calls
+
     mcalls_path = capsule_dir / "model-calls.jsonl"
-    if not mcalls_path.exists():
+    try:
+        mcalls_path.lstat()
+    except FileNotFoundError:
         return 0
+    # ADR-0305: one cost event per logical call; transport records are skipped.
+    # Required: an unreadable file is a failed run, never a run with no calls.
+    events = read_logical_model_calls(mcalls_path, required=True)
 
     client = _get_client()
 
@@ -192,11 +203,8 @@ def ingest_capsule(run_id: str, capsule_dir: Path, tenant_id: str = "default") -
     existing = {row[0] for row in result.result_rows}
 
     rows: list[tuple[Any, ...]] = []
-    from novafabric.capture.record_roles import read_logical_model_calls
-
     catalog = load_merged_catalog()
-    # ADR-0305: one cost event per logical call; transport records are skipped.
-    for ev in read_logical_model_calls(mcalls_path):
+    for ev in events:
         call_id: str = ev.get("model_call_id", "")
         if call_id in existing:
             continue

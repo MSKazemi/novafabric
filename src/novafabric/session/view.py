@@ -18,7 +18,7 @@ import yaml
 from pydantic import BaseModel
 
 from novafabric import _bounded_yaml
-from novafabric._capsule_fs import read_capsule_member_or_none
+from novafabric._capsule_fs import CapsuleEntryError, read_capsule_member_or_none
 from novafabric.session.manifest import (
     MemberRun,
     NotACapsuleError,
@@ -52,6 +52,8 @@ class ResolvedMember(BaseModel):
     cost_by_currency: dict[str, float] | None = None
     #: Model calls with no recorded cost; non-zero makes the cost a lower bound.
     unpriced_calls: int = 0
+    #: The member's model calls are present but cannot be read: its cost is unknown.
+    cost_unreadable: bool = False
 
 
 class SessionStats(BaseModel):
@@ -72,6 +74,8 @@ class SessionStats(BaseModel):
     cost_reported_members: int = 0
     #: Model calls of resolved members that no cost total includes.
     cost_unpriced_calls: int = 0
+    #: Resolved members whose model calls could not be read, so no cost total has them.
+    cost_unreadable_members: int = 0
 
 
 def _candidate_dirs(
@@ -96,16 +100,18 @@ def _member_cost(capsule_dir: Path) -> tuple[dict[str, float], int]:
     Read-only over model-calls.jsonl; amounts were written at capture time
     (ADR-0066) and are never recomputed here. Unreadable lines are skipped.
     The second value counts the calls with no recorded amount.
+
+    Raises:
+        CapsuleRequiredFileError: ``model-calls.jsonl`` is present but cannot be
+            read, so this member's cost is unknown rather than nothing.
     """
     totals: dict[str, float] = {}
     calls_file = capsule_dir / "model-calls.jsonl"
     unpriced = 0
-    if not calls_file.is_file():
-        return totals, unpriced
     from novafabric.capture.record_roles import read_logical_model_calls
 
     # ADR-0305: logical calls only (transport records are wire copies).
-    for record in read_logical_model_calls(calls_file):
+    for record in read_logical_model_calls(calls_file, required=True):
         cost_block = record.get("nova.cost")
         if not isinstance(cost_block, dict):
             unpriced += 1
@@ -166,7 +172,12 @@ def _resolve_one(member: MemberRun, session_dir: Path, capsule_base: Path | None
             tokens = usage.get("total_tokens")
             if isinstance(tokens, int) and not isinstance(tokens, bool):
                 resolved.total_tokens = tokens
-    cost, resolved.unpriced_calls = _member_cost(found)
+    try:
+        cost, resolved.unpriced_calls = _member_cost(found)
+    except CapsuleEntryError as exc:
+        logger.warning("session member %s: model calls not read: %s", member.run_id, exc)
+        resolved.cost_unreadable = True
+        return resolved
     if cost:
         resolved.cost_by_currency = cost
     return resolved
@@ -223,4 +234,5 @@ def session_stats(resolved: list[ResolvedMember]) -> SessionStats:
         tokens_reported_members=len(tokens),
         cost_reported_members=sum(1 for r in ok if r.cost_by_currency),
         cost_unpriced_calls=sum(r.unpriced_calls for r in ok),
+        cost_unreadable_members=sum(1 for r in ok if r.cost_unreadable),
     )
