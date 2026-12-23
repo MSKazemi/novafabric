@@ -10469,6 +10469,15 @@ def create_app(
             "package": "ray",
             "dists": ("ray",),
         },
+        {
+            "id": "ray_train",
+            "module": "novafabric.adapters.ray_train",
+            "function": "capture_train_worker",
+            "framework": "Ray Train",
+            "extra": None,
+            "package": "ray",
+            "dists": ("ray",),
+        },
     ]
 
     def _any_dist_installed(dists: tuple[str, ...]) -> bool:
