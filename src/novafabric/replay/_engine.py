@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -125,6 +126,8 @@ from novafabric.replay._workspace import (
     relocate_events,
 )
 
+_log = logging.getLogger(__name__)
+
 #: Written as ``sitecustomize.py`` into the replayed process (ADR-0300). If the
 #: replayed interpreter cannot even import novafabric (e.g. a different venv),
 #: the failure is logged with the stdlib only, and a strict replay stops the
@@ -235,15 +238,24 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     records = []
     text = read_required_capsule_member(path, operation="nova replay")
     if text is not None:
-        lines = text.splitlines()
+        # Only a newline ends a record: a JSON string may carry U+2028 or U+0085
+        # unescaped, and ``str.splitlines`` cut the record there.
+        lines = text.split("\n")
         check_record_count(lines, path)
-        for line in lines:
+        skipped: list[int] = []
+        for number, line in enumerate(lines, start=1):
             line = line.strip()
             if line:
                 try:
                     records.append(json.loads(line))
-                except json.JSONDecodeError:
-                    pass
+                except (ValueError, RecursionError):
+                    skipped.append(number)
+        if skipped:
+            _log.warning(
+                "%s: skipped %d line(s) that are not a JSON record (first: line %d); "
+                "they are not part of this replay",
+                path, len(skipped), skipped[0],
+            )
     return records
 
 
