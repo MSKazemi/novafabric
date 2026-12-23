@@ -31,6 +31,7 @@ from novafabric.server.auth import (
     registry_unavailable_handler,
     unauthenticated_handler,
 )
+from novafabric.server.browser_guard import BrowserGuardMiddleware, listed_hosts
 from novafabric.server.capsule_store import (
     CapsuleStoreIntegrityError,
     CapsuleStoreUnavailableError,
@@ -438,6 +439,12 @@ def create_app(config: ServerConfig) -> FastAPI:
     # middleware: the id is set before any inner middleware/handler and echoed on
     # the response. Every log record then carries it via RequestIdFilter.
     from novafabric.server.request_id import install_request_id_middleware
+
+    # Anonymous admin: a web page in the user's browser must not reach it.
+    if config.insecure_no_auth and not config.oidc.enabled:
+        app.add_middleware(
+            BrowserGuardMiddleware, bind_host=config.host, listed=listed_hosts()
+        )
 
     # Outside the rate limiter and the metrics middleware, so that their answers carry
     # the headers too. No route of this server serves a page that runs a script.
