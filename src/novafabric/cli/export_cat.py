@@ -117,11 +117,12 @@ def export_cat_cmd(
         req = "" if row.required else " (optional)"
         console.print(
             f"  {_MARK[row.status]} {escape(row.key):<14} {escape(row.status)} "
-            f"events={row.event_count}{req}{why}"
+            f"events={escape(row.event_count)}{escape(req)}{why}"
         )
     for ev in trail.events:
         console.print(
-            f"    #{ev.sequence} {escape(ev.timestamp or '(no timestamp)')}  {escape(ev.stage)}  "
+            f"    #{escape(ev.sequence)} {escape(ev.timestamp or '(no timestamp)')}  "
+            f"{escape(ev.stage)}  "
             f"{escape(ev.event_type)}  actor={escape(ev.actor_ref or '-')}  "
             f"outcome={escape(ev.outcome or '-')}  ref={escape(ev.source_ref)}"
         )

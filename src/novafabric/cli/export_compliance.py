@@ -83,7 +83,7 @@ def _emit(model: BaseModel, out: Optional[Path], *, label: str) -> None:
     payload = model.model_dump_json(indent=2)
     if out is not None:
         out.write_text(payload + "\n", encoding="utf-8")
-        console.print(f"[green]✓[/green] {label} written to {out}")
+        console.print(f"[green]✓[/green] {escape(label)} written to {escape(out)}")
     else:
         emit_json(payload)
 

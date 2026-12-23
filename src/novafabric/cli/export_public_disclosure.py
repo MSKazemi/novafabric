@@ -18,6 +18,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -47,15 +49,15 @@ def export_public_disclosure_cmd(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict):
         err_console.print("[red]Document must be a JSON object.[/red]")
@@ -71,7 +73,7 @@ def export_public_disclosure_cmd(
             system_card_ref=doc.get("system_card_ref"),
         )
     except (ValueError, TypeError) as exc:
-        err_console.print(f"[red]Invalid document:[/red] {exc}")
+        err_console.print(f"[red]Invalid document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -79,15 +81,15 @@ def export_public_disclosure_cmd(
         raise typer.Exit(0)
 
     # status in parens, not "[...]", which rich would parse as markup and strip.
-    console.print(f"Public-sector disclosure ({record.status})")
-    console.print(f"  authority_ref (declared):  {record.authority_ref}")
-    console.print(f"  agent_ref:                 {record.agent_ref}")
-    console.print(f"  decision_scope:            {record.decision_scope}")
-    console.print(f"  human_oversight_ref:       {record.human_oversight_ref}")
-    console.print(f"  system_card_ref (by digest): {record.system_card_ref}")
+    console.print(f"Public-sector disclosure ({safe(record.status)})")
+    console.print(f"  authority_ref (declared):  {safe(record.authority_ref)}")
+    console.print(f"  agent_ref:                 {safe(record.agent_ref)}")
+    console.print(f"  decision_scope:            {safe(record.decision_scope)}")
+    console.print(f"  human_oversight_ref:       {safe(record.human_oversight_ref)}")
+    console.print(f"  system_card_ref (by digest): {safe(record.system_card_ref)}")
     console.print(f"  capsule_refs ({len(record.capsule_refs)}):")
     for ref in record.capsule_refs:
-        console.print(f"    {ref}")
+        console.print(f"    {safe(ref)}")
     if record.manual_completion_required:
         console.print(
             "  manual completion required (not fabricated): "

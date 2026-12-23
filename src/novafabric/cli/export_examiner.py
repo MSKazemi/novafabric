@@ -120,7 +120,7 @@ def export_bagit(
 
     console.print(
         f"[green]✓[/green] BagIt package written: {safe(bag_path)} "
-        f"({bag_path.stat().st_size} bytes)"
+        f"({safe(bag_path.stat().st_size)} bytes)"
     )
 
 
@@ -196,7 +196,7 @@ def export_pccp(
 
     console.print(
         f"[green]✓[/green] PCCP document written: {safe(out_path)} "
-        f"({out_path.stat().st_size} bytes)"
+        f"({safe(out_path.stat().st_size)} bytes)"
     )
 
 
@@ -288,5 +288,5 @@ def export_iso42001(
 
     console.print(
         f"[green]✓[/green] ISO 42001 evidence package written: {safe(out_path)} "
-        f"({out_path.stat().st_size} bytes)"
+        f"({safe(out_path.stat().st_size)} bytes)"
     )

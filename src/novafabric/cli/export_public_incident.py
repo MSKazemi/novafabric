@@ -20,6 +20,8 @@ from typing import Annotated
 import typer
 from rich.console import Console
 
+from novafabric.cli._markup import safe
+
 console = Console()
 err_console = Console(stderr=True)
 
@@ -48,15 +50,15 @@ def export_public_incident_cmd(
     )
 
     if not document.exists():
-        err_console.print(f"[red]Document not found:[/red] {document}")
+        err_console.print(f"[red]Document not found:[/red] {safe(document)}")
         raise typer.Exit(2)
     try:
         doc = json.loads(document.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
-        err_console.print(f"[red]Could not read document:[/red] {document} is not UTF-8 text")
+        err_console.print(f"[red]Could not read document:[/red] {safe(document)} is not UTF-8 text")
         raise typer.Exit(2) from exc
     except (json.JSONDecodeError, OSError) as exc:
-        err_console.print(f"[red]Could not read document:[/red] {exc}")
+        err_console.print(f"[red]Could not read document:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
     if not isinstance(doc, dict) or not doc.get("incident_ref"):
         err_console.print("[red]Document must be a JSON object with 'incident_ref'.[/red]")
@@ -71,7 +73,7 @@ def export_public_incident_cmd(
         )
     except (ValueError, TypeError) as exc:
         # Includes the per-subject-identifier refusal (exit 2).
-        err_console.print(f"[red]Refused:[/red] {exc}")
+        err_console.print(f"[red]Refused:[/red] {safe(exc)}")
         raise typer.Exit(2) from exc
 
     if json_out:
@@ -79,10 +81,10 @@ def export_public_incident_cmd(
         raise typer.Exit(0)
 
     draft = "DRAFT — never transmitted" if disclosure.draft else "?"
-    console.print(f"Public-interest incident disclosure ({draft})")
-    console.print(f"  incident_ref:    {disclosure.incident_ref}")
-    console.print(f"  public_summary:  {disclosure.public_summary}")
-    console.print(f"  affected_scope:  {disclosure.affected_scope}")
-    console.print(f"  remediation_ref: {disclosure.remediation_ref}")
+    console.print(f"Public-interest incident disclosure ({safe(draft)})")
+    console.print(f"  incident_ref:    {safe(disclosure.incident_ref)}")
+    console.print(f"  public_summary:  {safe(disclosure.public_summary)}")
+    console.print(f"  affected_scope:  {safe(disclosure.affected_scope)}")
+    console.print(f"  remediation_ref: {safe(disclosure.remediation_ref)}")
 
     raise typer.Exit(0)

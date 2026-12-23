@@ -155,4 +155,4 @@ def export_retention_cmd(
 def _line(element: str, status: str, reason: str | None, *, indent: str) -> str:
     """One rich-markup row: mark, element, status and (escaped) reason."""
     why = f"  ({escape(reason)})" if reason else ""
-    return f"{indent}{_MARK.get(status, '?')} {element:<20} {status}{why}"
+    return f"{indent}{_MARK.get(status, '?')} {escape(element):<20} {escape(status)}{why}"
