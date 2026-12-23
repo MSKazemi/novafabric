@@ -163,9 +163,17 @@ def synthesize_intervention_payload(
 
 def _unfit_for_a_verdict(meta: dict[str, Any]) -> str | None:
     """Why the re-run of an intervention replay proves nothing either way, or ``None``."""
-    # First: what follows (a refused call) is its effect. Only a re-executed model-call
-    # intervention gets here, so this is a cleared error with no reply to serve.
+    # First: what follows (a refused call, the same failure again) is its effect. Only a
+    # re-executed model-call intervention gets here; the engine's note says which way the
+    # substitution missed the workload.
     if meta.get("substitution_delivered_to_workload") is False:
+        from novafabric.replay._engine import UNSERVED_SUBSTITUTION_NOTE
+
+        if meta.get("substitution_note") != UNSERVED_SUBSTITUTION_NOTE:
+            return (
+                "the substitution never reached the workload, so the re-execution says "
+                f"nothing about the hypothesis: {meta.get('substitution_note')}"
+            )
         return (
             "the substitution never reached the workload: the implicated call was recorded "
             "as failed, and clearing its error leaves no reply for replay to serve, so the "

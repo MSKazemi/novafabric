@@ -26,6 +26,9 @@ from novafabric.audit import AuditEventType, AuditLog, resolve_audit_log_path
 from novafabric.capsule._manifest_write import sealed_capsule_containing
 from novafabric.capture._tool_codec import MUTATION_CLASSES, is_withheld_tool_record
 from novafabric.capture._ulid import new_ulid
+from novafabric.capture.hooks._bedrock import BEDROCK_HEADERS_EXT, BEDROCK_HTTP_ERROR_EXT
+from novafabric.capture.hooks._sdk_errors import SDK_ERROR_EXT
+from novafabric.capture.hooks._wire_body import WIRE_RESPONSE_EXT
 from novafabric.capture.process_invocation import ADAPTER_RUNS_ENV
 from novafabric.capture.record_roles import logical_model_calls
 from novafabric.policy import (
@@ -91,6 +94,11 @@ from novafabric.replay._hermetic import (
     server_env,
 )
 from novafabric.replay._launched_program import LaunchedProgram, launched_program_problem
+from novafabric.replay._model_errors import (
+    is_recorded_model_error,
+    is_returned_failed_response,
+    raised_mid_stream,
+)
 from novafabric.replay._policy import (
     INSTALL_REQUIRED_ENV,
     LIVE_MODEL_CALLS_ENV,
@@ -132,6 +140,7 @@ from novafabric.replay._servability import (
     system_of,
 )
 from novafabric.replay._unrecorded_model_call import UNRECORDED_MODEL_CALL
+from novafabric.replay._wire_serve import GENERIC_WIRE_QUEUE
 from novafabric.replay._workspace import (
     Workspace,
     WorkspaceError,
@@ -244,11 +253,60 @@ def _account_live_calls(
     return {"type": "ReplayDivergence", "message": str(refused[0].get("message", ""))}
 
 
-_UNSERVED_SUBSTITUTION_NOTE = (
+UNSERVED_SUBSTITUTION_NOTE = (
     "the substituted model-call record holds neither a reply nor an error replay can serve "
     "(clearing a failed call's error adds no reply), so the re-executed workload never saw "
     "the substitution; it is applied to the output capsule's streams and the checks only"
 )
+
+
+def _recorded_answer(record: dict[str, Any]) -> tuple[str, Any] | None:
+    """What replay answers a queued call with and everything it builds that from,
+    when a substituted reply is not part of it; ``None`` when replay builds the
+    answer from the reply itself."""
+    ext = record.get("extensions")
+    ext = ext if isinstance(ext, dict) else {}
+    if model_queue_key(record) == GENERIC_WIRE_QUEUE:  # ADR-0324: the bytes, only
+        response = ext.get(WIRE_RESPONSE_EXT)
+        status = response.get("status") if isinstance(response, dict) else None
+        shown = f" (HTTP {status})" if type(status) is int else ""
+        return f"its recorded response{shown}", response
+    failed = record.get("status", "success") != "success"
+    if failed and isinstance(ext.get(BEDROCK_HTTP_ERROR_EXT), dict):
+        return "its recorded HTTP error", (
+            ext[BEDROCK_HTTP_ERROR_EXT], ext.get(BEDROCK_HEADERS_EXT))
+    if not is_recorded_model_error(record) or is_returned_failed_response(record):
+        return None
+    detail = ext.get(SDK_ERROR_EXT)
+    streaming = record.get("nova.streaming")
+    delivered = None
+    # A stream that broke part-way hands over chunks built from the reply first.
+    if raised_mid_stream(record) and isinstance(streaming, dict) and streaming.get("chunk_count"):
+        delivered = (record.get("gen_ai.response.choices"), ext)
+    # ``error`` too: a failure replay cannot rebuild is raised as a stand-in built from it.
+    return "its recorded failure", (
+        record.get("gen_ai.system"), record.get("endpoint"), detail, record.get("error"),
+        delivered)
+
+
+def _answered_as_recorded(
+    before: list[dict[str, Any]], after: list[dict[str, Any]], index: int
+) -> str | None:
+    """The substitution note when the record at *index* keeps its queue position and
+    replay still answers it as recorded, else ``None``."""
+    queued = all(
+        any(r is calls[index] for r in served_model_records(calls)) for calls in (before, after)
+    )
+    if not queued or model_queue_key(before[index]) != model_queue_key(after[index]):
+        return None
+    answer = _recorded_answer(after[index])
+    if answer is None or _recorded_answer(before[index]) != answer:
+        return None
+    return (
+        f"replay answers this call from {answer[0]}, which the substitution does not "
+        "change, so the re-executed workload never saw the substitution; it is applied "
+        "to the output capsule's streams and the checks only"
+    )
 
 
 def _left_unserved(
@@ -918,6 +976,11 @@ class ReplayEngine:
         unserved = spec.target.stream == "model-calls" and _left_unserved(
             model_calls, mutated_model_calls, matched_index
         )
+        as_recorded = (
+            _answered_as_recorded(model_calls, mutated_model_calls, matched_index)
+            if spec.target.stream == "model-calls"
+            else None
+        )
         not_reexecuted = not_reexecutable_reason(manifest)
         if not_reexecuted is None:
             plan = require_reexecution_plan(manifest, "intervention")
@@ -947,15 +1010,20 @@ class ReplayEngine:
         # tool-calls substitution changes the output capsule and the checks, never
         # what the workload saw — say so rather than imply the effect was measured.
         reexecuted = not_reexecuted is None
-        delivered = reexecuted and spec.target.stream == "model-calls" and not unserved
+        delivered = (
+            reexecuted and spec.target.stream == "model-calls"
+            and not unserved and as_recorded is None
+        )
         intervention_meta["substitution_delivered_to_workload"] = delivered
         if not delivered:
             intervention_meta["substitution_note"] = (
                 f"no command was re-executed ({not_reexecuted}); the substitution "
                 "is applied to the output capsule's streams and the checks only"
                 if not reexecuted
-                else _UNSERVED_SUBSTITUTION_NOTE
+                else UNSERVED_SUBSTITUTION_NOTE
                 if unserved
+                else as_recorded
+                if as_recorded is not None
                 else "the re-executed workload's tools ran live and never saw the "
                 "substituted tool-call record; it is applied to the output "
                 "capsule's streams and the checks only (ADR-0300, ADR-0306)"

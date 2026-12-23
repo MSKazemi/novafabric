@@ -895,8 +895,10 @@ unobserved child process was seen; either makes `nova diagnose` inconclusive.
 Only a substituted
 **model** response reaches the re-executed workload: intervention installs no
 tool dispatcher, so tools run live and a substituted **tool** result changes the
-output capsule and the checks only. Since v0.105.0 the result says which
-with `intervention.substitution_delivered_to_workload`. A capsule with no command to
+output capsule and the checks only. A substituted model reply does not reach
+it either when replay still answers that call as recorded (a generic-wire
+call's recorded bytes, a failed call's recorded error). Since v0.105.0 the
+result says which with `intervention.substitution_delivered_to_workload`. A capsule with no command to
 re-run is not re-executed at all (`downstream_reexecuted: false`). This is the
 building block behind the no-LLM causal-graph diagnostic suite below — see
 [Diagnose: causal-graph attribution and counterfactual root-cause

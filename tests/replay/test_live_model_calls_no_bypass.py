@@ -309,7 +309,9 @@ def test_an_intervention_refuses_a_call_the_capsule_has_no_answer_left_for(
 
     assert server.posts == []
     assert verdict.verdict.name == "INCONCLUSIVE", verdict.reason
-    assert "refused" in verdict.reason
+    # The cleared call has no reply to serve: that is the reason given, and the refusal
+    # it causes is counted below.
+    assert "never reached the workload" in verdict.reason
     (result,) = (tmp_path / "replays").glob("*/replay_result.yaml")
     doc = yaml.safe_load(result.read_text(encoding="utf-8"))
     assert doc["status"] == "failure"

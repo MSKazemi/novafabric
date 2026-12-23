@@ -1260,7 +1260,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
    ],
    "caption": "intervention substitutes one event and writes a counterfactual capsule; it records whether the substitute reached the workload.",
    "color": "rep",
-   "detail": "<p>A substituted model response reaches the re-run; a substituted tool result does not, because tools run live, and <code>substitution_delivered_to_workload: false</code> says so. A capsule with no command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
+   "detail": "<p>A substituted model response reaches the re-run unless replay still answers that call as recorded (wire bytes, a recorded error); a substituted tool result does not, because tools run live. <code>substitution_delivered_to_workload: false</code> says so. A capsule with no command to re-run (adapter, OTLP import) is refused by <code>mocked</code> before anything is spawned (exit 1, <code>CapsuleNotReplayable</code>).</p>",
    "edges": [
     "replay_diff"
    ],
@@ -2465,7 +2465,7 @@ details.all summary{cursor:pointer;color:var(--muted);font-size:.9rem}
     ],
     "caption": "replay_result.yaml records status, exit code and the replay_contract counters (served, unmatched, unconsumed, live network).",
     "color": "ver",
-    "detail": "<p><code>intervention</code> (experimental) runs the same machinery with one event substituted and records <code>substitution_delivered_to_workload</code>: a substituted model response reaches the re-run; a substituted tool result does not, because tools run live.</p>",
+    "detail": "<p><code>intervention</code> (experimental) runs the same machinery with one event substituted and records <code>substitution_delivered_to_workload</code>: a substituted model response reaches the re-run unless replay still answers that call as recorded; a substituted tool result does not, because tools run live.</p>",
     "edges": [
      "nres",
      "m4"
