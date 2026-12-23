@@ -11476,7 +11476,9 @@ JSON object, or a negative, NaN or infinite quantity, makes the dimensions read 
 file unmeasured, because a sum without it could pass a ceiling it should fail. For the same
 reason cost is unmeasured unless every logical model call records an amount and a currency,
 tokens unless every logical model call records both an input and an output count, and energy
-unless every receipt carries a figure. The capture hooks record `0`/`0` tokens when a provider
+unless every receipt carries a figure read from a counter: a `declared` estimate is not a
+measurement. A job or run total recorded from a counter (the SLURM runner's `sacct` receipt)
+already contains the per-action shares, so only that total is summed (works today). The capture hooks record `0`/`0` tokens when a provider
 reports no usage: without a `nova.usage` count, such a call leaves tokens unmeasured, as does a cut stream or
 `input_tokens` with no output count.
 `total_tokens` also counts Anthropic cache reads and writes and a larger provider total in
@@ -14771,6 +14773,11 @@ When `energy-samples.jsonl` gives a node total, each action gets an `apportioned
 wall-clock time (`duration_ms`, `duration_s`, or `started_at`/`finished_at`). An action with no
 recorded timing gets an even `1/n` share, never 0 J, and `attribution_basis` says so; the timed
 actions share the rest (works today).
+
+A counter domain missing from one sample is bridged from its last reading. A domain missing from
+the first or last sample gives no node total, so the receipts are `unavailable`. Where measured
+per-action receipts and a job total are both in the file, the conservation sum counts the
+per-action ones only (works today).
 
 ```bash
 nova energy attest ./my-capsule

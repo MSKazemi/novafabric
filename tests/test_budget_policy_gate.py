@@ -210,6 +210,46 @@ def test_rollup_partly_measured_energy_is_unmeasured(tmp_path: Path) -> None:
     assert block["measured"]["energy"] is False
 
 
+def _typed_receipt(joules: float | None, kind: str, confidence: str) -> dict[str, Any]:
+    return {
+        **_energy_receipt(joules),
+        "action_ref": {"kind": kind, "id": "x"},
+        "confidence": confidence,
+    }
+
+
+def test_rollup_job_total_is_not_added_to_its_actions(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "energy-receipts.jsonl",
+        [
+            _typed_receipt(3.6e6, "job_step", "measured"),
+            _typed_receipt(3.6e6, "model_call", "apportioned"),
+        ],
+    )
+    assert budget_block_from_capsule(tmp_path)["energy_kwh"] == pytest.approx(1.0)
+
+
+def test_rollup_unavailable_job_total_leaves_the_actions(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "energy-receipts.jsonl",
+        [
+            _typed_receipt(None, "job_step", "unknown"),
+            _typed_receipt(3.6e6, "model_call", "apportioned"),
+        ],
+    )
+    assert budget_block_from_capsule(tmp_path)["energy_kwh"] == pytest.approx(1.0)
+
+
+def test_rollup_declared_estimate_is_not_measured_energy(tmp_path: Path) -> None:
+    _write_jsonl(
+        tmp_path / "energy-receipts.jsonl",
+        [_typed_receipt(3.6e6, "model_call", "declared")],
+    )
+    block = budget_block_from_capsule(tmp_path)
+    assert block["energy_kwh"] is None
+    assert block["measured"]["energy"] is False
+
+
 @pytest.mark.parametrize(
     "second",
     [{}, {"input_tokens": 7}, {"output_tokens": 7}],

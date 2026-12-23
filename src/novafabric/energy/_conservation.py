@@ -16,7 +16,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from novafabric.energy._receipt import Confidence, EnergyReceipt
+from novafabric.energy._receipt import (
+    Confidence,
+    EnergyReceipt,
+    without_enclosing_totals,
+)
 from novafabric.evidence.intoto import dsse_sign, make_intoto_statement
 
 CONSERVATION_PREDICATE_TYPE = "https://novafabric.io/energy-conservation/v0"
@@ -91,7 +95,12 @@ def compute_conservation(
     receipts = list(receipts)
     measured = [r for r in receipts if r.confidence in _MEASURED_CONFIDENCES]
     figures = [r.measured_joules for r in measured if r.measured_joules is not None]
-    attributed = sum(j for j in figures if _is_joules(j))
+    # A job total beside its own actions is not a further share of the energy.
+    attributed = sum(
+        r.measured_joules
+        for r in without_enclosing_totals(measured)
+        if r.measured_joules is not None and _is_joules(r.measured_joules)
+    )
     any_invalid_figure = any(not _is_joules(j) for j in figures)
     n_measured = len(measured)
     n_declared = sum(1 for r in receipts if r.confidence is Confidence.DECLARED)

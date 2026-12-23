@@ -14,9 +14,15 @@ import json
 import math
 from pathlib import Path
 
+import pytest
+
 from novafabric.capsule.ulid_util import new_ulid
 from novafabric.energy import AttributionMethod, Confidence, MeasurementSource
-from novafabric.energy._attribution import attest_capsule, attest_capsule_with_samples
+from novafabric.energy._attribution import (
+    _integrate_node_joules,
+    attest_capsule,
+    attest_capsule_with_samples,
+)
 
 
 def _write_jsonl(path: Path, records: list[dict[str, object]]) -> None:
@@ -385,3 +391,25 @@ def test_mixed_naive_and_aware_timestamps_count_as_untimed(tmp_path):
     assert receipt.wall_clock_s is None
     assert math.isclose(receipt.measured_joules, 4.0)
 
+
+
+@pytest.mark.parametrize(
+    ("middle", "last", "joules"),
+    [
+        ({"a": 1_000_000}, {"a": 2_000_000, "b": 2_000_000}, 4.0),  # bridged
+        ({"a": 1_000_000, "b": 1_000_000}, {"a": 2_000_000}, None),  # b lost: no total
+    ],
+)
+def test_a_missing_domain_reading_is_not_counted_as_zero(
+    tmp_path, middle, last, joules
+) -> None:
+    samples = [{"a": 0, "b": 0}, middle, last]
+    (tmp_path / "energy-samples.jsonl").write_text(
+        "".join(
+            json.dumps({"ts": i, "domains_uj": d, "gap": False}) + "\n"
+            for i, d in enumerate(samples)
+        ),
+        encoding="utf-8",
+    )
+    total = _integrate_node_joules(tmp_path)
+    assert (None if total is None else total[0]) == joules
