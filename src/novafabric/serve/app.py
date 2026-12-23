@@ -4062,7 +4062,7 @@ def create_app(
         }
 
     @app.get("/api/lineage/time-travel/{ref:path}", dependencies=[Depends(verify_token)])
-    async def lineage_time_travel(
+    def lineage_time_travel(  # not async: two deep queries would stall the event loop
         ref: str,
         at: str = Query(..., description="ISO-8601 timestamp"),
         depth: int = Query(default=5, ge=1, le=20),

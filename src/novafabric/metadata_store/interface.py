@@ -10,7 +10,8 @@ open transaction — session-scoped SET is forbidden (FR-07, FR-13, ADR-001).
 from __future__ import annotations
 
 import abc
-from contextlib import AbstractContextManager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from typing import Any
 from uuid import UUID
 
@@ -109,6 +110,16 @@ class MetadataStore(abc.ABC):
         inside ``begin_tenant_context()``.
         """
         raise NotImplementedError(f"{type(self).__name__} does not implement delete_run")
+
+    @contextmanager
+    def delete_run_undoable(self, run_id: UUID, tenant_id: UUID) -> Iterator[int]:
+        """:meth:`delete_run`, undone if the block raises; yield runs rows removed.
+
+        This default relies on ``begin_tenant_context()`` being a transaction that
+        the exception rolls back. A store without one must override it. Caller
+        must be inside ``begin_tenant_context()``.
+        """
+        yield self.delete_run(run_id, tenant_id)
 
     @abc.abstractmethod
     def bootstrap(self) -> None:

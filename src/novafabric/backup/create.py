@@ -955,7 +955,8 @@ def _write_archive(
     manifest, written first, still read as a complete set, and truncated any
     earlier set already at that path. Now the temporary file is removed, the
     target is never touched, and the inventory glob never matches the temporary
-    name. Mode is ``0666`` less the umask, as before.
+    name. Mode is ``0600`` whatever the umask: a set carries erasure receipts
+    that name data subjects, and by default the PII key store.
     """
     from novafabric.capsule._manifest_write import check_export_target  # noqa: PLC0415
 
@@ -966,7 +967,7 @@ def _write_archive(
     )
     created = False
     try:
-        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         created = True
         with os.fdopen(fd, "wb") as raw:
             with tarfile.open(fileobj=raw, mode="w:gz") as tar:
