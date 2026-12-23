@@ -94,4 +94,6 @@ print(report.completeness)
   capsule may be incomplete or mixed.
 - An exception message is stored only at the `forensic` and `air_gapped` capture levels, after the
   secret scan. Below them the capsule records the error type.
+- If capture cannot start, the task runs without a capsule. Strict concurrent-capture refusal and
+  replay divergence are deliberate refusals and are still raised.
 - These capsules cannot re-run the task: replay has no command to start.
