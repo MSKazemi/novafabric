@@ -262,7 +262,7 @@ self-contained on disk.
 nova capture --runner local python my_agent.py
 ```
 
-**Timeout** (default 600 s):
+**Timeout** (default 600 s for `local`, `docker` and `kubernetes`; batch runners differ, see [`--timeout`](cli-reference.md)):
 
 ```bash
 nova capture --runner local --timeout 120 python my_agent.py

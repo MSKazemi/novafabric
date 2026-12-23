@@ -157,11 +157,11 @@ class TestLSFRunnerSubmit:
         assert result.runner_status == "failed_setup"
         assert "job ID" in (result.runner_error or "")
 
-    def test_bsub_timeout_returns_failed_setup(self, tmp_path: Path) -> None:
+    def test_bsub_timeout_is_not_recorded_as_never_started(self, tmp_path: Path) -> None:
         with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("bsub", 30)):
             result = LSFRunner().run(_spec(tmp_path, ["echo"]))
-        assert result.runner_status == "failed_setup"
-        assert result.exit_code == 127
+        assert result.runner_status == "timeout"
+        assert result.exit_code == 124
 
 
 # ---------------------------------------------------------------------------

@@ -1649,7 +1649,7 @@ export const GENERATED_COMMANDS: readonly CommandDef[] = [
         "key": "timeout",
         "label": "--timeout",
         "type": "number",
-        "hint": "Wall-clock deadline in seconds for the captured command (default: 600).",
+        "hint": "Wall-clock deadline in seconds for the captured command. Default: 600 for local, docker and kubernetes; slurm, lsf and pbs wait 3600 plus the time limit requested from the scheduler.",
         "flag": "--timeout"
       },
       {
