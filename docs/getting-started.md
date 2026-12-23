@@ -352,7 +352,8 @@ anything — if the library is installed, the hook fires:
 URL classification uses a **vendored registry** of known LLM provider hostnames
 (OpenAI, Anthropic, Cohere, Together, Mistral, Replicate, the Hugging Face
 Inference Providers router and Inference Endpoints, Google Gemini and Vertex AI,
-AWS Bedrock, and Ollama on `localhost:11434`). To cover private endpoints, supply
+AWS Bedrock, and Ollama on `localhost:11434`). Being listed is not a live validation: no
+vendor API has been live-validated ([replay support matrix](architecture/replay-modes.md#support-matrix)). To cover private endpoints, supply
 `~/.novafabric/url_registry.yaml`: it **replaces** the vendored registry rather than
 extending it, so copy in the provider entries you still need. Third-party plugins can also register hooks via the
 `novafabric.hooks` entry-point group.

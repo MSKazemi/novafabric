@@ -1419,6 +1419,13 @@ longer exists. Edit the rows, not this table.
 instead of letting the call reach the network; with `--permissive` it runs live
 and is counted in `replay_contract.model_calls_live`.
 
+**No vendor API has been live-validated.** "Served" and "works today" describe tests run
+offline, against stand-ins, loopback providers and local servers. In particular, the
+OpenAI-compatible and Gemini REST conformance tests
+(`tests/replay/test_provider_conformance.py`) use synthetic payloads written to the public
+API shapes: nothing was recorded from, or checked against, Mistral, DeepSeek, Qwen or
+Google. Check capture and replay against your own provider before relying on them.
+
 <!-- BEGIN GENERATED: replay-support-matrix (scripts/gen_replay_support_matrix.py) -->
 
 | Provider / API surface | Capture | Mocked replay | Streaming | Async | Status | Evidence |
