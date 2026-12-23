@@ -3257,13 +3257,20 @@ nova drift fingerprint run.json --json
 ```
 
 Options:
-- `<document>` (positional, required) — JSON: `{run: {run_id, calls: [{name, arguments}], scores?}, baseline?: {…same shape…}, threshold?, commutable?: [], idempotent?: []}`. Scores are higher-is-better in `[0, 1]`; an out-of-range score is refused rather than clamped. `threshold` is required whenever `baseline` is present.
+- `<document>` (positional, required) — JSON: `{run: {run_id, calls: [{name, arguments}], scores?, calls_captured?}, baseline?: {…same shape…}, threshold?, commutable?: [], idempotent?: []}`. Scores are higher-is-better in `[0, 1]`; an out-of-range score is refused rather than clamped. `threshold` is required whenever `baseline` is present.
 - `--json` — emit the fingerprint (or the comparison) as JSON
 
 A comparison whose two fingerprints share no basis component reports `distance: null`
 and `shifted: null` with a stated reason — *unknown* is not *unchanged*. Comparing
 fingerprints built under different canonicalization rule versions is refused rather
 than scored.
+
+Set `calls_captured: true` on a run whose tool calls were all recorded: an empty `calls`
+then means none happened, and after a baseline that called tools the run is reported as
+shifted whatever the threshold. Without it an empty `calls` is unknown. So is a comparison
+where the baseline has scores and the run has none. In both cases `distance` and `shifted`
+are `null`, unless what was compared already shifted. `nova drift collect` never sets the
+flag, because a capsule cannot show that no tool was called.
 
 `shifted` is `distance >= threshold`, the rule `nova drift detect` uses for `drifted` (ADR-0147): a distance exactly at the
 threshold is the alarm in both. Releases up to v0.107.0 used `>` here.

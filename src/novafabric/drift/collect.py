@@ -485,7 +485,8 @@ def fingerprint_document(
             )
             raise CollectError(
                 f"{what} run {rid!r} has no tool calls{lacking}; there is nothing to "
-                "fingerprint, and a signature over nothing compares equal to every other nothing"
+                "fingerprint, and a signature over nothing compares equal to every other nothing. "
+                "An empty record does not show that no tool was called"
             )
         return out
 

@@ -256,7 +256,7 @@ The other detectors compare *numbers* about runs. This one compares what the
 agent **did**: a deterministic signature over its canonicalized trajectory, its
 tool mix, and its score profile.
 
-Input: `{"run": {run_id, calls: [{name, arguments}], scores?}, "baseline"?: {…}, "threshold"?, "commutable"?, "idempotent"?}`.
+Input: `{"run": {run_id, calls: [{name, arguments}], scores?, calls_captured?}, "baseline"?: {…}, "threshold"?, "commutable"?, "idempotent"?}`.
 
 ```bash
 $ nova drift fingerprint run.json
@@ -289,7 +289,13 @@ Behavioral fingerprint — run-2026-07-12-a
 - **A component missing on one side does not count as zero.** If no component is
   present on both sides, `distance` and `shifted` are `null` with a stated
   reason: *unknown* is not *unchanged*.
-- **A run with no tool calls and no scores is refused.** A signature over nothing
+- **An empty trajectory does not prove that no tool was called.** Set
+  `calls_captured: true` when every tool call was recorded: after a baseline that
+  called tools, a run with none is then `SHIFTED`. Without it the result is
+  unknown, never stable, unless the compared scores already shifted. `collect`
+  never sets it, because a capsule cannot show that no tool was called.
+- **A run with no tool calls and no scores is refused** unless `calls_captured`
+  is set. A signature over nothing
   compares equal to every other nothing, which would read as "behaviour
   unchanged" when nothing was measured.
 - A shift is an **observation, not a regression** — there is no
