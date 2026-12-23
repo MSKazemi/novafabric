@@ -49,14 +49,17 @@ class _Run:
                                     ("work", 0, 1), ("work", 1, 1)):
             self.add(task, index, number)
 
-    def capsule(self, task: str, index: int, number: int) -> Path:
-        return self.capsules / f"{task}_{index}_{number}".replace("-", "m")
+    def capsule(self, task: str, index: int, number: int, body: str = "") -> Path:
+        """``<root>/<attempt>/<unique>/<capsule>``, the layout ``capture`` writes."""
+        name = f"{task}_{index}_{number}".replace("-", "m")
+        if body:
+            name = f"{name}_{body}"
+        attempt = evidence.Attempt("d", "r", task, index, number)
+        return self.capsules / attempt.directory_name() / name / name
 
     def add(self, task: str, index: int, number: int, body: str = "") -> Path:
-        capsule = self.capsule(task, index, number)
-        if body:
-            capsule = capsule.with_name(f"{capsule.name}_{body}")
-        capsule.mkdir()
+        capsule = self.capsule(task, index, number, body)
+        capsule.mkdir(parents=True)
         (capsule / "capsule.yaml").write_text(capsule.name, encoding="utf-8")
         attempt = evidence.Attempt("d", "r", task, index, number)
         assert receipts.record(attempt, str(capsule), str(self.capsules), str(self.store))
@@ -141,6 +144,18 @@ def test_a_rejected_capsule_or_signature_fails(tmp_path: Path, marker: str) -> N
     assert _reasons(run.evaluate()) == {("work", 0, "capsule_invalid")}
     if marker == "badsig":
         assert run.evaluate(require_seal=False).verdict == completeness.PASS
+
+
+def test_a_capsule_made_for_another_run_does_not_count(tmp_path: Path) -> None:
+    run = _Run(tmp_path)
+    attempt = evidence.Attempt("d", "r", "work", 0, 1)
+    shutil.rmtree(run.store / attempt.directory_name())
+    other = evidence.Attempt("d", "earlier", "work", 0, 1)
+    borrowed = run.capsules / other.directory_name() / "u" / "borrowed"
+    borrowed.mkdir(parents=True)
+    (borrowed / "capsule.yaml").write_text("borrowed", encoding="utf-8")
+    assert receipts.record(attempt, str(borrowed), str(run.capsules), str(run.store))
+    assert _reasons(run.evaluate()) == {("work", 0, "capsule_invalid")}
 
 
 def test_unexpected_children_and_tries_fail(tmp_path: Path) -> None:

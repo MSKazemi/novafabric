@@ -9,7 +9,8 @@ with its capsule is complete evidence.
 
 What it rests on: the expected set is the caller's; the task states are the
 scheduler's; receipts are unsigned. A signer is trusted only with *ca_bundle*.
-Nothing binds a capsule to the DAG run except its receipt.
+Only its receipt and its directory under the capsule root tie a capsule to a
+try; neither is signed.
 """
 
 from __future__ import annotations

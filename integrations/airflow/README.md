@@ -144,7 +144,7 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 
 | Verdict | Reasons in `report.findings` |
 |---|---|
-| `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
+| `FAIL` | `missing_capsule`, `capsule_unavailable` (gone or unreadable), `capsule_changed`, `capsule_invalid` (rejected by `nova`, including a bad signature, or not in that try's directory under the capsule root), `conflicting_capsules`, `shared_capsule`, `unexpected_instance`, `unexpected_try`, `not_reported`, `reported_twice`, `removed`, `never_ran`, `no_attempt` (finished without a try, for example marked by hand), `skipped_not_allowed` |
 | `UNKNOWN` | `scheduler_unavailable`, `receipt_store_unavailable`, `unreadable_receipt`, `check_unavailable` (no `nova`, or it timed out), `not_finished`, `try_number_out_of_range` (over 1000) |
 
 - **`PASS` is about evidence, not success.** A failed task with its capsule is
@@ -154,8 +154,9 @@ validate` always runs; `nova verify` runs too unless `require_seal=False`.
 - `report.to_dict()` holds identifiers, digests and reasons, no capsule content.
 - **Source trust.** The expected set and task states are only as good as where you
   got them. Receipts are unsigned, and a seal does not name the task: without
-  `ca_bundle` a self-made key passes, and a signed capsule of another run could be
-  claimed by a forged receipt. A removed receipt of an unexpected child that the
+  `ca_bundle` a self-made key passes. A forged receipt cannot claim a capsule where
+  another run or try left it, but whoever can write the capsule root can copy a
+  signed capsule into this try's directory. A removed receipt of an unexpected child that the
   scheduler does not report is not detected.
 - **Not covered:** no operator that reads the task states from Airflow, no
   Evidence Bundle for the DAG run, no comparison of a capsule's own status with
