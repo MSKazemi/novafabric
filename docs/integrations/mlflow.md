@@ -88,6 +88,18 @@ whose seal does not verify is refused.
 | `run_deleted` | The run is deleted. A finished run can still be tagged. |
 | `write_failed` | A tag write was refused or failed; `tags_written` lists any that succeeded. |
 | `readback_failed`, `readback_mismatch` | Written, but not confirmed. |
+| `link_in_progress` | Another link to this MLflow run holds the lock. Nothing was read or written. Link again later. *Unreleased.* |
+| `lock_unavailable` | The lock could not be taken, so nothing was read or written. *Unreleased.* |
+
+### Two links at once
+
+*Unreleased.* MLflow cannot set a tag only if it is absent, so `link_run` with `dry_run=False` holds
+an exclusive `flock` on `.<MLflow run id>.mlflow-link.lock`, in the directory that contains the
+capsule, while it reads the run and writes it. The empty lock file stays. Do not delete it while
+anything may be linking. It covers links of capsules in that one directory only; links made from
+other directories, or with other tools, can still race. The filesystem limits are those of
+[two publishers at once](#two-publishers-at-once). Where the lock cannot be taken, for example in a
+read-only capsule store or on Windows, no tag is written.
 
 ### Checking a link later
 

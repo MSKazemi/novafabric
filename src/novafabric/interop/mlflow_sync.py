@@ -34,7 +34,6 @@ consulted and ``mlflow`` is an optional import.
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -51,12 +50,8 @@ from novafabric.interop.mlflow_link import (
     _capsule_identity,
     _default_client,
     _describe_source,
+    _exclusive_lock,
 )
-
-try:
-    import fcntl
-except ImportError:  # Windows: no flock, so a write is refused
-    fcntl = None  # type: ignore[assignment]
 
 _log = logging.getLogger(__name__)
 
@@ -175,33 +170,15 @@ def _end_record(client: SyncClient, run_id: str) -> bool:
 def _publish_lock(capsule_dir: Path, capsule_run_id: str) -> Iterator[PublishStatus | None]:
     """Yield ``None`` while this caller may write, else the status that says why not.
 
-    Never waits. The file is beside the capsule, so the capsule is not changed, and it is
-    never removed: unlinking it would let a later publisher lock a different file. It is
-    opened for writing because an exclusive ``flock`` over NFS needs that.
+    The file is beside the capsule, so the capsule is not changed.
     """
-    if fcntl is None:
-        yield "lock_unavailable"
-        return
     # capsule_run_id matched _ID_RE, so it is a plain file name part.
     path = capsule_dir.resolve().parent / f".{capsule_run_id}.mlflow-publish.lock"
-    try:
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o666)
-    except OSError as exc:
-        _log_failure("mlflow_publish_lock_failed", exc)
-        yield "lock_unavailable"
-        return
-    try:
-        refused: PublishStatus | None = None
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            refused = "publish_in_progress"
-        except OSError as exc:  # e.g. a mount with locking switched off
-            _log_failure("mlflow_publish_lock_failed", exc)
-            refused = "lock_unavailable"
-        yield refused
-    finally:
-        os.close(fd)
+    with _exclusive_lock(path) as refused:
+        if refused is None:
+            yield None
+        else:
+            yield "publish_in_progress" if refused == "busy" else "lock_unavailable"
 
 
 def publish_run(
