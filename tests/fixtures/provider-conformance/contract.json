@@ -1,0 +1,199 @@
+{
+  "about": "Offline provider conformance matrix. Synthetic payloads on a loopback server; no vendor API has been live-validated.",
+  "verified_with": {
+    "openai": "3.74.1",
+    "google-genai": "2.34.0"
+  },
+  "reproduce": "uv sync --all-extras && uv run pytest tests/replay/test_provider_conformance.py",
+  "results": [
+    "served",
+    "refused",
+    "capture-only",
+    "not-tested",
+    "known-gap"
+  ],
+  "rows": [
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "sync chat",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_openai_compatible_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "streamed chat",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_openai_compatible_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "tool call reply",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_openai_compatible_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "429 then retry",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_openai_compatible_replay_serves_every_call_without_reaching_the_provider",
+      "note": "one logical record holds the delivered reply; the 429 attempt is inside the SDK"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "requested and returned model, observed endpoint",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_openai_compatible_records_keep_model_identity_and_the_observed_endpoint",
+      "note": "gen_ai.system is the client family (openai), not the vendor; endpoint names the host"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "async chat",
+      "result": "served",
+      "test": "tests/replay/test_model_surface_coverage_e2e.py::test_s14_async_chat_completions_round_trip",
+      "note": "tested with an in-process transport, not a custom base_url"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "recorded 500",
+      "result": "served",
+      "test": "tests/replay/test_recorded_model_errors_replay.py::test_recorded_errors_replay_on_every_openai_surface"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "recorded 429 after SDK retries",
+      "result": "served",
+      "test": "tests/replay/test_recorded_model_errors_replay.py::test_rate_limit_is_replayed_as_rate_limit_error_with_status_429"
+    },
+    {
+      "surface": "openai SDK, OpenAI-compatible custom base_url",
+      "case": "stream that never finished",
+      "result": "served",
+      "test": "tests/replay/test_undelivered_stream_endings.py::test_a_chat_stream_that_never_finished_is_recorded_and_replayed_without_one"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "generate_content",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "generate_content_stream",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "function call reply",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "429 then retry, and 500",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_replay_serves_every_call_without_reaching_the_provider"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "async at capture level forensic",
+      "result": "served",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_async_is_served_only_when_captured_at_forensic"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "async at the default capture level",
+      "result": "refused",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_async_is_served_only_when_captured_at_forensic",
+      "note": "google-genai uses aiohttp when installed; aiohttp bodies are stored only at forensic"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "changed request",
+      "result": "refused",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_a_changed_request_is_refused_not_sent"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "one call more than recorded",
+      "result": "refused",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_a_duplicate_call_is_refused_not_sent"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "stream cut part-way",
+      "result": "refused",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_a_cut_stream_is_not_served"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "stream cut part-way: record status",
+      "result": "known-gap",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_a_cut_stream_is_recorded_as_an_error",
+      "note": "recorded status is success although the workload's read raised"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "model and token usage in gen_ai.* fields",
+      "result": "known-gap",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_records_name_the_model_and_usage",
+      "note": "request and response models read unknown and input tokens 0; the recorded path and body hold them"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "custom base_url without a registry entry",
+      "result": "capture-only",
+      "test": "tests/replay/test_provider_conformance.py::test_gemini_on_an_unregistered_base_url_is_never_reported_faithful",
+      "note": "no model call is recorded; replay sends it live and the verdict is diverged"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "replay with wire responses off",
+      "result": "refused",
+      "test": "tests/replay/test_gemini_vertex_not_servable_e2e.py::test_without_wire_responses_strict_replay_refuses_it_up_front"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "look-alike hosts",
+      "result": "refused",
+      "test": "tests/replay/test_gemini_vertex_not_servable_e2e.py::test_look_alikes_and_other_google_apis_are_not_gemini_or_vertex"
+    },
+    {
+      "surface": "OpenAI-style registry hosts",
+      "case": "look-alike suffix, query, userinfo",
+      "result": "refused",
+      "test": "tests/capture/test_provider_host_lookalikes.py::test_an_anchored_openai_style_provider_does_not_classify_a_lookalike"
+    },
+    {
+      "surface": "AWS Bedrock Converse",
+      "case": "round trip",
+      "result": "served",
+      "test": "tests/replay/test_bedrock_replay_e2e.py::test_converse_and_converse_stream_round_trip"
+    },
+    {
+      "surface": "Ollama",
+      "case": "chat and generate",
+      "result": "served",
+      "test": "tests/replay/test_ollama_replay_e2e.py::test_ollama_chat_and_generate_round_trip_streamed_and_not"
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "vertexai=True",
+      "result": "not-tested",
+      "test": null
+    },
+    {
+      "surface": "google-genai SDK, Gemini REST",
+      "case": "streamed or tool calls over async",
+      "result": "not-tested",
+      "test": null
+    },
+    {
+      "surface": "Mistral, DeepSeek, Qwen and Google production APIs",
+      "case": "live validation",
+      "result": "not-tested",
+      "test": null,
+      "note": "no vendor was called; every payload is synthetic"
+    }
+  ]
+}
