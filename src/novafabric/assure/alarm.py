@@ -148,7 +148,9 @@ def evaluate(
         window = [1 - o for o in window]
 
     try:
-        diff = significance_diff(base, window[::-1], metric=metric, **sprt_kwargs)
+        diff = significance_diff(
+            base, window[::-1], metric=metric, time_ordered=True, **sprt_kwargs
+        )
     except (TypeError, ValueError) as exc:
         raise AlarmError(f"cannot evaluate the alarm: {exc}") from exc
 

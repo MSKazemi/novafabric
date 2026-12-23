@@ -1433,7 +1433,8 @@ nova diff --group-by variant runs/arm-a/ runs/arm-b/
 Wald SPRT test over stored boolean-outcome scores instead of a structural diff —
 a distinct mode with no positional capsule refs. It reports Wilson confidence
 intervals for both sides and exits non-zero on a statistically significant
-regression:
+regression. All candidate outcomes are weighed, so their order in the file does not
+change the verdict:
 
 ```bash
 nova diff --significance --baseline base/ --candidate cand/ --metric task_pass

@@ -180,12 +180,16 @@ def significance_diff(
     numeric_baseline: Sequence[float] | None = None,
     numeric_candidate: Sequence[float] | None = None,
     fingerprint: FingerprintFn | None = None,
+    time_ordered: bool = False,
 ) -> SignificanceDiff:
     """Compare baseline vs candidate pass/fail outcomes by statistical significance.
 
     ``*_outcomes`` are sequences of ``1`` (pass) / ``0`` (fail) read from stored capsules.
-    The SPRT runs over ``candidate_outcomes`` unchanged; the verdict is the only thing a
-    gate should block on (``ACCEPT_H1``). Optional numeric sequences add a drift signal
+    By default the candidate outcomes are a set with no order: the SPRT's ratio and
+    boundaries are read over all of them, so listing or file order cannot change the
+    verdict. Pass ``time_ordered=True`` only when the order carries meaning (the alarm's
+    newest-first window) to stop at the first boundary instead. The verdict is the only
+    thing a gate should block on (``ACCEPT_H1``). Optional numeric sequences add a drift signal
     reported separately. ``fingerprint`` is an optional NF-008 extension point.
     """
     base = ProportionSide(
@@ -200,7 +204,14 @@ def significance_diff(
         run_ids=list(candidate_run_ids or []),
         wilson=wilson_interval(sum(candidate_outcomes), len(candidate_outcomes), confidence),
     )
-    verdict, llr = sprt_bernoulli(list(candidate_outcomes), p0=p0, p1=p1, alpha=alpha, beta=beta)
+    verdict, llr = sprt_bernoulli(
+        list(candidate_outcomes),
+        p0=p0,
+        p1=p1,
+        alpha=alpha,
+        beta=beta,
+        early_stop=time_ordered,
+    )
     sprt = SprtBlock(verdict=verdict, llr=llr, p0=p0, p1=p1, alpha=alpha, beta=beta)
 
     numeric: NumericSummary | None = None

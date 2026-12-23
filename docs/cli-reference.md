@@ -8841,6 +8841,13 @@ nova diff --significance \
 
 `--json` and `--output-format json` are the same switch here as everywhere in `nova diff`.
 
+**Record order does not matter** (also for `nova experiment compare` and the evidence gate): the SPRT's
+likelihood ratio and Wald boundaries are read once over **all** candidate outcomes, with no early stop,
+because a score file or a dataset has no order a verdict may depend on. The error bounds are unchanged
+(false `accept_h1` ≤ α/(1−β), false `accept_h0` ≤ β/(1−α)). `llr` is the total over all outcomes.
+`nova assure-alarm check` and `--significance-gate` read time-ordered results and still stop at the
+first boundary, newest first.
+
 Exit codes: `0` = `accept_h0`/`continue` (no block), **`3` = `accept_h1`** (significant regression — gate
 CI on this), `2` = usage error (unknown metric, non-boolean metric, or invalid SPRT parameters).
 `--baseline`/`--candidate` accept either a `scores.jsonl` path or a capsule directory (reads

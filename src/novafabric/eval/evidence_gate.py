@@ -232,6 +232,6 @@ def _judge(
         add("regression", "significant regression (SPRT accept_h1)", fail=True)
     elif significance["sprt"]["verdict"] != "accept_h0":
         add("inconclusive", f"{side['n']} paired item(s) are too few to decide")
-    # The SPRT stops at the first boundary it crosses and never reads what follows.
+    # accept_h0 only says the rate is nearer p0 than p1; a pass needs p0 itself.
     elif side["successes"] / side["n"] < p0:
         add("below_threshold", f"observed pass rate {side['successes']}/{side['n']} is below p0")

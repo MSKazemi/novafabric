@@ -667,7 +667,7 @@ def _recent_eval_sequence(
     """
     rows = conn.execute(
         "SELECT passed FROM eval_results WHERE asset_id = ? "
-        "ORDER BY run_at DESC LIMIT ?",
+        "ORDER BY run_at DESC, rowid DESC LIMIT ?",
         (asset_id, limit),
     ).fetchall()
     # rows are newest-first; reverse to chronological for the sequential test.

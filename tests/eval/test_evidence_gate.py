@@ -158,9 +158,15 @@ def test_missing_or_unchecked_evidence_is_unknown(tmp_path: Path) -> None:
     assert _gate(base, cand, direction="lower-better") == ("UNKNOWN", {"direction_unsupported"})
 
 
-def test_a_late_failure_after_the_early_stop_is_not_a_pass(tmp_path: Path) -> None:
+def test_late_failures_are_weighed(tmp_path: Path) -> None:
     base = _experiment(tmp_path, "base", [True] * 40)
     cand = _experiment(tmp_path, "cand", [True] * 30 + [False] * 10)
+    assert _gate(base, cand) == ("FAIL", {"regression"})
+
+
+def test_accept_h0_below_p0_is_not_a_pass(tmp_path: Path) -> None:
+    base = _experiment(tmp_path, "base", [True] * 100)
+    cand = _experiment(tmp_path, "cand", [True] * 86 + [False] * 14)
     assert _gate(base, cand) == ("UNKNOWN", {"below_threshold"})
 
 

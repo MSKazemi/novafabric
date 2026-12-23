@@ -75,6 +75,8 @@ def sprt_bernoulli(
     p1: float,
     alpha: float = 0.05,
     beta: float = 0.05,
+    *,
+    early_stop: bool = True,
 ) -> tuple[SprtVerdict, float]:
     """Wald SPRT over a Bernoulli (pass/fail) sequence.
 
@@ -85,7 +87,15 @@ def sprt_bernoulli(
 
     Returns ``(verdict, llr)`` where ``llr`` is the cumulative log-likelihood ratio
     at the point of decision (or after the last observation if inconclusive). The
-    test early-stops at the first boundary crossing.
+    test early-stops at the first boundary crossing, so the verdict depends on the
+    order of *observations*.
+
+    ``early_stop=False`` is for a finished set with no meaningful order (dataset
+    items, a directory of runs): the same ratio and boundaries, read once over all
+    observations, so any permutation gives the same result. The error bounds still
+    hold: by Markov's inequality on the likelihood ratio, a false ``ACCEPT_H1`` has
+    probability at most ``alpha / (1 - beta)`` and a false ``ACCEPT_H0`` at most
+    ``beta / (1 - alpha)``, the bounds Wald's test itself guarantees.
     """
     if not 0.0 < p1 < p0 < 1.0:
         raise ValueError("hypotheses must satisfy 0 < p1 < p0 < 1")
@@ -97,14 +107,22 @@ def sprt_bernoulli(
     step_pass = math.log(p1 / p0)
     step_fail = math.log((1.0 - p1) / (1.0 - p0))
 
+    if any(x not in (0, 1) for x in observations):
+        raise ValueError("observations must be 0 or 1")
+    if not early_stop:
+        # Counted, not accumulated: float addition would differ in the last bit
+        # between permutations.
+        passes = sum(1 for x in observations if x == 1)
+        llr = passes * step_pass + (len(observations) - passes) * step_fail
+        if llr >= upper:
+            return (SprtVerdict.ACCEPT_H1, llr)
+        if llr <= lower:
+            return (SprtVerdict.ACCEPT_H0, llr)
+        return (SprtVerdict.CONTINUE, llr)
+
     llr = 0.0
     for x in observations:
-        if x == 1:
-            llr += step_pass
-        elif x == 0:
-            llr += step_fail
-        else:
-            raise ValueError("observations must be 0 or 1")
+        llr += step_pass if x == 1 else step_fail
         if llr >= upper:
             return (SprtVerdict.ACCEPT_H1, llr)
         if llr <= lower:

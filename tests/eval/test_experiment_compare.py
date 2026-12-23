@@ -385,3 +385,17 @@ def test_cli_compare_exits_2_on_missing_score_evidence(
     assert isinstance(result.exception, SystemExit), result.exception
     assert result.exit_code == 2
     assert "does not hold them" in " ".join(strip_ansi(result.output).split())
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_item_order_does_not_change_the_verdict(tmp_path: Path, reverse: bool) -> None:
+    # Stopping early would read accept_h1 failures first and continue passes first.
+    outcomes = [False] * 4 + [True] * 6
+    if reverse:
+        outcomes.reverse()
+    items = {f"i{k}": value for k, value in enumerate(outcomes)}
+    baseline = _make_experiment(tmp_path, "base", dict.fromkeys(items, True))
+    candidate = _make_experiment(tmp_path, "cand", items)
+    comparison = compare_experiments(baseline, candidate, metric="exact_match")
+    assert comparison.significance["sprt"]["verdict"] == "continue"
+    assert comparison.exit_code == 0

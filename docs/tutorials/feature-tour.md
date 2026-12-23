@@ -1101,7 +1101,7 @@ nova diff --significance \
 metric: task_pass
 baseline:  47/50  wilson=[0.838, 0.979]
 candidate: 38/50  wilson=[0.626, 0.857]
-SPRT verdict: accept_h1  llr=3.10
+SPRT verdict: accept_h1  llr=3.63
 ```
 
 Exit code **`3`** — a statistically significant regression; gate CI on it. With only
@@ -1117,8 +1117,9 @@ nova diff --significance --baseline /tmp/nova-tour/scores/baseline/scores.jsonl 
 ```
 
 Three verdicts, three behaviors: `accept_h0` (no regression), `accept_h1` (block),
-`continue` (defer — do not fire on noise). The SPRT is **sequential**: it walks the
-outcome sequence in order, so ordering matters, and it assumes i.i.d. pass/fail
+`continue` (defer — do not fire on noise). The SPRT's likelihood ratio and boundaries
+are read over **all** candidate outcomes, so the order of records does not change the
+verdict. It assumes i.i.d. pass/fail
 outcomes (see ADR-0080 for the known limitation with correlated cascades).
 
 ### Benchmark-contamination gate (`nova eval contamination-check`, NF-028)
@@ -2327,7 +2328,7 @@ TABLE = {
 query = sys.argv[1]
 answer = TABLE.get(query, "unknown")
 # The planted regression: v2 answers in uppercase, breaking exact-match.
-if os.environ.get("AGENT_VERSION") == "2.0.0" and query >= "capital:k":
+if os.environ.get("AGENT_VERSION") == "2.0.0" and query >= "capital:j":
     answer = answer.upper()
 print(answer)
 EOF
@@ -2341,7 +2342,7 @@ AGENT_VERSION=1.0.0 nova experiment run --dataset capitals.jsonl \
 
 AGENT_VERSION=2.0.0 nova experiment run --dataset capitals.jsonl \
     --target capital-bot@2.0.0 --runs-dir exp-runs -- python3 qa_agent.py "{input}"
-#   exact_match: pass_rate=0.600  n=10  wilson=[0.313, 0.832]
+#   exact_match: pass_rate=0.500  n=10  wilson=[0.237, 0.763]
 
 nova experiment list
 nova experiment show 01KXMZ97E78D…      # per-item runs (one capsule each) + aggregate
@@ -2353,8 +2354,8 @@ ADR-0080 significance gate from
 
 ```bash
 nova experiment compare 01KXMZ8XCVKP… 01KXMZ97E78D… --metric exact_match
-# metric: exact_match  items: 10 (changed=4, unmatched=0)
-# SPRT verdict: accept_h1  llr=3.64  (exit 3)
+# metric: exact_match  items: 10 (changed=5, unmatched=0)
+# SPRT verdict: accept_h1  llr=4.24  (exit 3)
 ```
 
 Exit `3` — a statistically significant regression, CI-gateable. Or fold the gate

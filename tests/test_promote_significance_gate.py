@@ -268,6 +268,25 @@ class TestPromoteSignificanceGate:
         # Legacy single-score gate passes (one passing eval exists), gate ignored.
         assert result["status"] == "staging"
 
+    def test_equal_run_at_keeps_insertion_order(
+        self, tmp_db: Path, fixtures_dir: Path
+    ) -> None:
+        from novafabric.registry.service import _recent_eval_sequence
+
+        asset_id = _register_agent(tmp_db, fixtures_dir)
+        conn = get_connection(tmp_db)
+        try:
+            for passed in (0, 0, 1, 1):
+                conn.execute(
+                    "INSERT INTO eval_results (id, asset_id, suite_name, passed, run_at) "
+                    "VALUES (?, ?, 'suite', ?, '2026-01-01T00:00:00Z')",
+                    (str(uuid.uuid4()), asset_id, passed),
+                )
+            assert _recent_eval_sequence(conn, asset_id) == [0, 0, 1, 1]
+            assert _recent_eval_sequence(conn, asset_id, limit=2) == [1, 1]
+        finally:
+            conn.close()
+
     def test_force_bypasses_significance_gate(
         self, tmp_db: Path, fixtures_dir: Path
     ) -> None:
