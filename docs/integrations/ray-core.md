@@ -55,6 +55,34 @@ The capsule's own `run_id` identifies this one execution attempt.
 | | The outcome when the worker process dies: a directory without `capsule.yaml` is left |
 | | Arguments and return values (not recorded by this adapter) |
 
+## Grouping attempts (experimental)
+
+`aggregate_ray_attempts` reads capsule directories you collected and groups them by `logical_id`.
+It writes nothing and does not need Ray.
+
+```python
+from pathlib import Path
+
+from novafabric.evidence.ray_attempts import aggregate_ray_attempts
+
+context = new_invocation()  # keep the ids you send: they are the expected set
+ray.get(score.remote("a", nova_context=context))
+
+report = aggregate_ray_attempts(
+    Path("capsules").iterdir(), expected_logical_ids=[context.logical_id]
+)
+print(report.completeness)
+```
+
+- The same capsule `run_id` and digest twice counts once. One `run_id` with two digests is a
+  conflict and none of its copies is used.
+- `unknown`: no expected set was given. `complete`: every expected operation has at least one
+  usable capsule, and nothing was rejected or in conflict. `partial`: anything else.
+- `complete` does **not** mean that every attempt was observed or that any attempt succeeded.
+- The digest tells two different copies of one capsule apart. It does not by itself show that a
+  single copy is unaltered. A sealed capsule with an invalid seal is rejected.
+- There is no CLI command and no store search: you pass the directories.
+
 ## Limits
 
 - The top-level `parent_run_id` manifest field is not set yet, so tools that build a run tree from
