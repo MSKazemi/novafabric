@@ -639,7 +639,7 @@ and counts the records as rejected (`partialSuccess`).
 | `GET` | `/api/runs/search` | Cursor-based run listing. True keyset paging: the cursor seeks the index directly — O(page), no cursor-to-offset conversion (ADR-0199 B2). |
 | `GET` | `/api/runs/stream` | Server-Sent Events stream of new run summaries. A client more than 64 runs behind gets `event: resync` and the stream ends: reconnect and reload the run list. While no run arrives it sends `event: heartbeat` (`data: {}`) every 15 seconds; the dashboard treats a stream that has sent one and then stays silent for 45 seconds as dropped, reconnects and reloads the list. |
 | `GET` | `/api/runs/suggest-register` | Return asset registration suggestions derived from recent capsules. |
-| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals and `deletion_mode: prohibited` in any registry's retention policy (409; the retention window is not applied here). |
+| `DELETE` | `/api/runs/{run_id}` | Delete a capsule directory, subject to legal holds, WORM locks, seals, and `deletion_mode: prohibited` and the retention window of any registry's retention policy (409; `force=true` skips the window only). Finishes a delete that was killed midway. |
 | `GET` | `/api/runs/{run_id}` | get run |
 | `GET` | `/api/runs/{run_id}/children` | Return parent capsule metadata + list of child capsule summaries. A sealed capsule's `status` and `exit_code` come from its signed payload (`.seal/manifest.dsse`), never from an unsealed `capsule.yaml`/`capsule.json` beside it. |
 | `GET` | `/api/runs/{run_id}/diagnose` | Attribute a failed run to its most likely responsible step. |

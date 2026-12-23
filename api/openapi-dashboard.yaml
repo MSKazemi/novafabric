@@ -1734,7 +1734,7 @@ info:
   license:
     name: Apache-2.0
   title: NovaFabric Dashboard API (serve)
-  version: 0.122.0
+  version: 0.112.0
   x-nova-api-contract: '1.9'
   x-nova-capabilities:
     admin_tokens: POST /api/admin/tokens
@@ -10028,7 +10028,10 @@ paths:
       x-nova-contract: pending
   /api/runs/{run_id}:
     delete:
-      description: Delete a capsule directory, subject to legal holds and retention policy.
+      description: 'Delete a capsule directory, subject to legal holds and retention policy.
+
+
+        ``force`` skips the retention-window check only, as ``nova capsule delete --force``.'
       parameters:
       - in: path
         name: run_id

@@ -11732,6 +11732,10 @@ runs `VACUUM` on those SQLite databases so deleted text does not stay on free pa
 The server and dashboard delete routes remove the same local rows. They do not run `VACUUM`,
 so deleted text can remain on free pages of those databases.
 
+Those routes and this command apply the **longest** retention window of **any** registry's
+policy (`retention_window_active`, experimental); the refusal names that registry. The routes
+measure the age from the manifest; this command uses the smaller of that and `--age-days`.
+
 ```bash
 nova capsule delete cap-01JXXXXX --registry my-registry
 nova capsule delete cap-01JXXXXX --registry my-registry --age-days 1826
@@ -11739,12 +11743,13 @@ nova capsule delete cap-01JXXXXX --registry my-registry --force
 ```
 
 Options:
-- `--registry TEXT` — required; the registry whose retention policy applies
-- `--age-days N` — age of the capsule in days (used for retention window check; default: 0).
-  The value is asserted by the caller, not measured: the `capsule.delete` audit entry records
-  it as `age_days` with `age_source: "user"` (`"default"` when omitted), next to
-  `computed_age_days`, the whole days since the manifest's `created_at` (`null` when the
-  manifest is absent, unreadable, undated or dated in the future)
+- `--registry TEXT` — required; recorded in the audit entry. It does not choose or shorten
+  the retention window: every registry's policy applies
+- `--age-days N` — age of the capsule in days (default: 0). The retention window check uses
+  the smaller of this and the whole days since the manifest's `created_at`, so a typed number
+  cannot get past a window; an absent, unreadable or future `created_at` counts as 0. The
+  `capsule.delete` audit entry records the typed value as `age_days` with `age_source: "user"`
+  (`"default"` when omitted), next to `computed_age_days` (`null` when not measurable)
 - `--force` — skip the retention-window check **only** (holds, WORM, seals,
   `deletion_mode: prohibited` and unreadable WORM or policy files still refuse)
 - `--capsule-dir PATH` — capsule store (default: `NOVAFABRIC_CAPSULE_DIR`, else
@@ -11758,12 +11763,13 @@ Deletion is refused (exit 1, nothing reported or audited as deleted) when:
 - a configured `worm.db` cannot be read (`worm_state_unavailable`; see below)
 - a retention policy sets `deletion_mode: prohibited`, or a policy file cannot be read
   (`retention_policy_unavailable`)
-- the capsule is within a policy's retention window (unless `--force`)
+- the capsule is within the longest retention window of any registry (unless `--force`)
 - the capsule does not exist
 
-Retention policies are read from `$NOVAFABRIC_HOME/registries/<registry>/retention-policy.yaml`,
-the legacy `./.novafabric/registries/<registry>/retention-policy.yaml` and the capsule store's
-`../registries/<registry>/retention-policy.yaml`; every file found applies. A policy entry
+Retention policies are read for every registry from
+`$NOVAFABRIC_HOME/registries/<name>/retention-policy.yaml`, the legacy
+`./.novafabric/registries/<name>/retention-policy.yaml` and the capsule store's
+`../registries/<name>/retention-policy.yaml`; every file found applies. A policy entry
 that cannot be read — malformed YAML, permission denied, a dangling symbolic link, a
 directory, a FIFO or device, or a file over 1 MiB — refuses with
 `retention_policy_unavailable` (fail closed) without waiting on it. A refusal by a hold,

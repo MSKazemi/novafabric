@@ -434,11 +434,11 @@ registry schema change with no ROADMAP target).
   **A delete whose server process was killed** (works today) leaves the capsule in
   `<data>/.deleting/`, hidden from every reader; the reaper never removes it.
   Call `DELETE /v0/capsules/{run_id}` again to finish it: the capsule is put back,
-  the hold, WORM, retention-prohibition and seal checks run again, and a refusal
+  the hold, WORM, retention-policy and seal checks run again, and a refusal
   moves it aside again. A delete that is still running is left alone. The bulk
-  route and `nova serve`'s delete route do not do this (`not_found` / 404); use
-  the single route or `nova capsule delete`. On Windows, or a filesystem without
-  `flock`, neither picks it up.
+  route and `nova serve`'s `DELETE /api/runs/{id}` finish it the same way (a
+  bulk `dry_run` leaves it where it is), as does `nova capsule delete`. On
+  Windows, or a filesystem without `flock`, none of them picks it up.
 - `POST /v0/capsules/bulk-delete` — body
   `{"run_ids": [...], "dry_run": false}`; per-item outcomes
   (`deleted | held | not_found | invalid_id | duplicate | error`) plus
@@ -460,8 +460,12 @@ registry schema change with no ROADMAP target).
   that cannot be read or validated refuses with 409 `retention_policy_unavailable`; no flag
   overrides either. Registry-global, like holds, because these routes have no registry for a
   capsule. `nova capsule delete` applies the same registry-global check (naming another
-  `--registry` does not sidestep it). The retention *window* (`retention_days`) is not applied
-  here: `nova capsule delete --registry` and `nova retention` apply it; `nova retention apply
+  `--registry` does not sidestep it). The retention *window* (`retention_days`,
+  experimental) is applied by these routes too, from **every** registry's policy: a capsule
+  whose age (from the manifest's `created_at`; unreadable counts as 0) is inside one refuses
+  with 409 `retention_window_active` (bulk: per-item `held`). `nova serve`'s `force=true`
+  and `nova capsule delete --force` skip only this check; the `/v0` routes have no override.
+  `nova capsule delete` applies the same longest window to the smaller of that age and `--age-days`; `nova retention apply
   -r <r>` reads only its own registry's policies. **NovaSeal-sealed
   capsules (`.seal/` present) refuse with 409 `sealed_capsule`** — fail closed: any
   `.seal` entry counts, including a regular file, a dangling symlink or one that cannot be
@@ -483,7 +487,7 @@ registry schema change with no ROADMAP target).
   `legal_hold_active` and `nova hold list` shows an active
   `__corrupt__:<registry>` hold — repair or remove the damaged line before retrying.
 - **Order of checks and a runnable probe** (experimental, ADR-0206 P2): hold, then WORM, then
-  retention policy (`deletion_mode`), then seal. The same function backs `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s
+  retention policy (`deletion_mode`), then seal, then the retention window. The same function backs `DELETE /v0/capsules/{id}`, bulk delete and `nova serve`'s
   `DELETE /api/runs/{id}`. Against a throwaway directory (no server needed):
 
   ```python

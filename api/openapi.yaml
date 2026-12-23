@@ -815,7 +815,7 @@ info:
     name: Apache-2.0
     url: https://www.apache.org/licenses/LICENSE-2.0
   title: NovaFabric Multi-User REST API
-  version: 0.122.0
+  version: 0.112.0
 openapi: 3.1.0
 paths:
   /.well-known/mcp.json:
@@ -1869,7 +1869,11 @@ paths:
 
         409 ``legal_hold_active`` (holds are registry-global today — documented
 
-        limit), and there is no force override. An unexpired WORM lock refuses
+        limit), and there is no force override. A capsule inside any registry''s
+
+        retention window refuses with 409 ``retention_window_active`` (``nova
+
+        capsule delete --force`` skips that check). An unexpired WORM lock refuses
 
         with 409 ``worm_hold``; a NovaSeal-sealed capsule with 409
 
@@ -1879,9 +1883,13 @@ paths:
 
         ``capsule_delete.execute_delete``); a failure midway restores the capsule
 
-        (500). Deleting an already-deleted id is a 404 (delete is evidenced,
+        (500). A delete whose process was killed is finished by calling this again,
 
-        not idempotent-silent).'
+        after the same checks and under the same lock as ``nova capsule delete``.
+
+        Deleting an already-deleted id is a 404 (delete is evidenced, not
+
+        idempotent-silent).'
       operationId: delete_capsule_v0_capsules__run_id__delete
       parameters:
       - in: path
