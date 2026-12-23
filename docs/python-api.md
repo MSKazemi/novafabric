@@ -331,6 +331,34 @@ record.vector_retrieval(vector_store, *, phase="completed", operation="query",
 wire-level hooks and `nova seal propose` own those streams, and a second
 producer would invite double-recording.
 
+### `record.asset(ref)`
+
+Records which registry version a run resolved, at the moment it resolves it.
+`ref` is `<asset_type>:<asset_name>@<label-or-version>`. Call it where your code
+loads the asset:
+
+```python
+used = record.asset("prompt:triage@production")
+```
+
+Under `nova capture` it appends one line to `assets.jsonl` and returns the
+[`resolved-asset-ref`](../schemas/resolved-asset-ref.schema.json) record:
+version, content hash, and the label it went through. Moving the label later
+does not change the capsule, and `lineage.jsonl` gets a `consumed` edge to the
+version (`triage@1`), never to the label. Only identifiers and the hash are
+written, at every capture level; the asset's content is not.
+
+- A reference that does not resolve (no such asset or label, or no registry) is
+  recorded with `resolved_version: "unknown"`, gets no lineage edge, and the
+  call returns `None`. A string that is not a reference is not recorded.
+- Outside capture it does nothing. It never raises and never creates a registry.
+- It reads the registry the workload sees (`NOVAFABRIC_DB_PATH`, else
+  `$NOVAFABRIC_HOME/registry.db`). It does not know which text your code then
+  sent to the model: it records what the registry resolved when you called it.
+- MCP servers and skills are not registry asset types, so this does not cover
+  them. An MCP tool call records the `serverInfo` version when the server sends
+  one, and `"unknown"` otherwise.
+
 ### `record.wrap_retriever(fn, *, vector_store, collection=None, operation="query")`
 
 Wraps any sync callable retriever; emits `VectorRetrievalStarted` before the

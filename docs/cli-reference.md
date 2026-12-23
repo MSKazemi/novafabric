@@ -9044,8 +9044,9 @@ offline, no new dependency.
 `prompt:triage@production`) resolves at capture time to the concrete version + content hash,
 recorded as a `resolved-asset-ref` record (`schemas/resolved-asset-ref.schema.json`), so a
 capsule stays deterministically replayable even after the label later moves. The library API is
-`novafabric.registry.labels.resolve_asset_ref()`; wiring into `nova capture` is planned
-(ADR-0113 P2).
+`novafabric.registry.labels.resolve_asset_ref()`. A captured program records the version it
+resolved with [`record.asset(ref)`](python-api.md#recordassetref); a `nova capture` flag that
+does so is planned (ADR-0113 P2).
 
 Assets are named `[<asset_type>:]<asset_name>` — the type prefix is optional but recommended
 (e.g. `prompt:triage`). An asset name is not unique across types, so with a prefix `get`,

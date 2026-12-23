@@ -532,3 +532,77 @@ class TestExtendedStreamRedaction:
              ).read_text()
         )
         jsonschema.validate(proof, schema)
+
+
+# ---------------------------------------------------------------------------
+# record.asset — the registry version a run actually resolved (ADR-0113 D3)
+# ---------------------------------------------------------------------------
+
+
+def test_asset_records_the_version_the_label_pointed_at(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from novafabric.registry.labels import set_label
+    from novafabric.registry.prompts import register_prompt_version
+
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(tmp_path / "registry.db"))
+    first, _ = register_prompt_version(prompt_id="triage", template="SECRET BODY v1")
+    set_label("triage", "production", "1")
+
+    used = record.asset("prompt:triage@production")
+    register_prompt_version(prompt_id="triage", template="v2")
+    set_label("triage", "production", "2")
+
+    assert used is not None
+    (line,) = _read_stream(capsule_dir, "assets.jsonl")
+    assert line["asset_ref"] == "triage@1"  # the version, never the alias
+    assert line["resolution"] == used
+    assert used["resolved_label"] == "production"
+    assert used["resolved_content_hash"] == first["content_hash"]
+    assert "SECRET BODY" not in (capsule_dir / "assets.jsonl").read_text()
+
+
+@pytest.mark.parametrize("registry_exists", [True, False])
+def test_asset_that_cannot_be_resolved_stays_unknown(
+    live_recorder: EventRecorder,
+    capsule_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    registry_exists: bool,
+) -> None:
+    db = tmp_path / "registry.db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    if registry_exists:
+        from novafabric.registry.prompts import register_prompt_version
+
+        register_prompt_version(prompt_id="other", template="x")
+
+    assert record.asset("prompt:ghost@production") is None
+
+    assert _read_stream(capsule_dir, "assets.jsonl") == [
+        {
+            "requested_ref": "prompt:ghost@production",
+            "registry": "local",
+            "resolved_version": "unknown",
+        }
+    ]
+    assert db.exists() is registry_exists  # a run never creates a registry
+
+
+def test_asset_keeps_nothing_of_a_string_that_is_not_a_reference(
+    live_recorder: EventRecorder, capsule_dir: Path
+) -> None:
+    assert record.asset("You are a helpful assistant") is None
+    assert not (capsule_dir / "assets.jsonl").exists()
+
+
+def test_asset_outside_capture_is_a_no_op(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "registry.db"
+    monkeypatch.setenv("NOVAFABRIC_DB_PATH", str(db))
+    assert record.asset("prompt:triage@production") is None
+    assert not db.exists()
