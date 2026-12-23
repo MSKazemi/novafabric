@@ -151,15 +151,43 @@ def test_the_graph_builder_keeps_the_tree_when_the_records_carry_it(tmp_path: Pa
     assert any("not found" in n.detail for n in graph.reconstruction_notes)
 
 
-def test_limit_export_puts_every_call_under_one_root_and_marks_failures(tmp_path: Path) -> None:
+def test_export_keeps_the_parent_links_that_name_a_recorded_span(tmp_path: Path) -> None:
     capsule = _nested_capsule(tmp_path / "native")
     before = _digests(capsule)
     root, *children = emit_spans(capsule)
-    assert len(children) == EVENTS  # the four agent spans are not exported
-    assert {c["parentSpanId"] for c in children} == {root["spanId"]}
+    calls, structure = children[:EVENTS], children[EVENTS:]
+    assert len(structure) == 3  # agent spans 2, 3 and 8; span 1 is the run's root span
+    assert [s["parentSpanId"] for s in structure].count(root["spanId"]) == 2  # 2 and 3
+    by_id = {s["spanId"]: s for s in [root, *children]}
+    assert {s["parentSpanId"] for s in children} <= set(by_id)
+    # Calls 4, 7 and 9 sit under their agent span; 5 and 6 name a model call and
+    # 10 a span that was never recorded, so those hang under the root.
+    under_root = [c["parentSpanId"] == root["spanId"] for c in calls]
+    assert under_root == [False, False, True, False, True, True]
+    assert calls[0]["parentSpanId"] != calls[1]["parentSpanId"]  # the two parallel workers
+    nested = by_id[calls[2]["parentSpanId"]]
+    assert by_id[nested["parentSpanId"]]["name"] == "worker"
     # The failed tool call is exported as an error span; the retry that succeeded is not.
     assert sum(c.get("status", {}).get("code") == "STATUS_CODE_ERROR" for c in children) == 1
     assert _digests(capsule) == before  # exporting does not touch the capsule
+
+
+def test_export_of_a_cyclic_or_malformed_trace_still_ends_at_the_root(tmp_path: Path) -> None:
+    capsule = _nested_capsule(tmp_path / "native")
+    rows = [
+        {"span_id": _sid(2), "parent_span_id": _sid(3), "name": "a"},
+        {"span_id": _sid(3), "parent_span_id": _sid(2), "name": "b"},
+        {"span_id": _sid(8), "parent_span_id": ["not", "an", "id"], "name": "c"},
+    ]
+    (capsule / "trace.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    root, *children = emit_spans(capsule)
+    parents = {s["spanId"]: s.get("parentSpanId") for s in children}
+    for span_id in parents:
+        seen: set[str] = set()
+        while span_id != root["spanId"]:
+            assert span_id not in seen
+            seen.add(span_id)
+            span_id = parents[span_id]
 
 
 def test_limit_a_re_import_needs_a_wrapper_and_keeps_the_failure(

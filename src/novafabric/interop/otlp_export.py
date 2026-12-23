@@ -55,7 +55,7 @@ MAX_REQUEST_BYTES = 4 * 1024 * 1024
 _MAX_REPLY_BYTES: Final = 64 * 1024
 _MAX_FINISH_REASONS: Final = 64
 #: The record files the spans are built from, besides the manifest.
-_RECORD_STREAMS: Final = ("model-calls.jsonl", "tool-calls.jsonl")
+_RECORD_STREAMS: Final = ("model-calls.jsonl", "tool-calls.jsonl", "trace.jsonl")
 
 #: Attributes sent when their value is a string.
 _STRING_KEYS: Final = (
