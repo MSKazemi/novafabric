@@ -403,19 +403,19 @@ def _merkle_log_failure(
 def _verify_anchor(checkpoint: dict[str, Any]) -> bool:
     """Check the external anchor's ``anchored_value`` against the checkpoint.
 
-    The anchored value is the Merkle root (when present) or the checkpoint
-    signature digest (local finalize). A mismatch is anchor tampering.
+    The anchored value is the checkpoint signature digest for a local finalize
+    (``method: none``), otherwise the Merkle root (when present) or that digest.
+    A mismatch is anchor tampering. The block is unsigned: this finds a value
+    that disagrees with the checkpoint, not a removed block.
     """
     anchor = checkpoint.get("anchor")
     if not anchor:
         return True  # no anchor present (offline / deferred) — not a mismatch
     if not isinstance(anchor, dict):
         return False
-    if anchor.get("method") == "none":
-        return True
     anchored = str(anchor.get("anchored_value", ""))
     merkle = checkpoint.get("merkle")
-    if isinstance(merkle, dict) and merkle.get("root"):
+    if anchor.get("method") != "none" and isinstance(merkle, dict) and merkle.get("root"):
         return anchored == str(merkle["root"])
     # local finalize: anchored_value == sha256 of the signature value
     signature = checkpoint.get("signature") or {}

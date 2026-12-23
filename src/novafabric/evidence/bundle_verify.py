@@ -679,8 +679,10 @@ def _once(hashed: dict[str, Any], key: str, compute: Callable[[], Any]) -> Any:
 
 
 def _chain_hash(proof: bytes) -> str | None:
+    """The proof's ``chain_hash``, or None when it records none: never "" to match."""
     recorded = json.loads(proof)
-    return _bare(recorded.get("chain_hash")) if isinstance(recorded, dict) else None
+    value = recorded.get("chain_hash") if isinstance(recorded, dict) else None
+    return (_bare(value) or None) if isinstance(value, str) else None
 
 
 def _chunks_digest(chunks: Iterable[bytes]) -> str:
