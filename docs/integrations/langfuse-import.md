@@ -19,6 +19,7 @@ from novafabric.otel.genai_ingest import write_ingest_capsule_finalized
 
 read = read_observations(
     "https://cloud.langfuse.com",
+    allowed_hosts=["cloud.langfuse.com"],
     public_key=os.environ["LANGFUSE_PUBLIC_KEY"],
     secret_key=os.environ["LANGFUSE_SECRET_KEY"],
     trace_id=os.environ["LANGFUSE_TRACE_ID"],
@@ -80,12 +81,17 @@ read. Nothing is retried. Its `code` is one of `unsafe_url`, `unsafe_host`, `aut
 
 ## Where it connects
 
+You name the hosts that may receive the keys. `allowed_hosts` is required, holds host names without
+a port (an internationalised name in its `xn--` form), and must list `localhost` too if that is
+where you read from. A host that is not listed is refused with `unsafe_host` before it is looked up.
+
 The URL must be `https`, or `http` to this machine, without credentials or a query. The host name
-is resolved once, every address must be public, and the connection goes to a checked address under
-the original name. For a self-hosted server on a private network, pass `allow_private_host=True`;
-link-local and cloud metadata addresses stay refused. Redirects are not followed, and proxy
-variables, `.netrc` and `SSL_CERT_FILE` are not read, so a server that needs a proxy or a private
-certificate authority is not supported yet.
+is resolved once, every address must be public (a loopback name must give loopback addresses), and
+the connection goes to a checked address under the original name, against which the certificate is
+checked. For a self-hosted server on a private network, pass `allow_private_host=True`; link-local
+and cloud metadata addresses stay refused. Redirects are not followed, and proxy variables,
+`.netrc` and `SSL_CERT_FILE` are not read, so a server that needs a proxy or a private certificate
+authority is not supported yet.
 
 ## Not covered
 

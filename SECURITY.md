@@ -397,6 +397,7 @@ STRIDE analysis in the project's internal threat model:
   timestamping (NovaSeal `tsa_url`; `nova export-evidence --timestamp`, which
   uses the public `freetsa.org` TSA when you name none), OIDC discovery and
   JWKS fetches, cloud KMS signing, S3, Rekor, OpenLineage, ClickHouse, NATS,
+  the Langfuse observations reader (experimental, only when your code calls it),
   an LLM judge endpoint, and self-tracing (loopback targets only unless
   `NOVAFABRIC_SELF_TRACE_ALLOW_REMOTE` is set).
 - **SCIM 2.0 provisioning** (`/scim/v2`) — inbound, active only when both the

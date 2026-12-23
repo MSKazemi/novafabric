@@ -31,17 +31,23 @@ trace is whole.
 from __future__ import annotations
 
 import base64
-import ipaddress
 import json
 import math
-import socket
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final, NoReturn
 
 import httpx
 
+from novafabric._checked_hosts import (
+    RefusedHost,
+    checked_addresses,
+    get_from_checked_address,
+    is_listed,
+    is_loopback_name,
+)
 from novafabric.otel.content_gate import bound_name
 from novafabric.otel.genai_ingest import GenAIIngestResult, ingest_otlp_json
 
@@ -52,17 +58,6 @@ _FIELDS: Final = "core,basic,model,usage"
 MAX_PAGE_SIZE: Final = 1000
 _MAX_CURSOR_CHARS: Final = 4096
 _MAX_ID_CHARS: Final = 512
-
-#: Addresses a self-hosted server may have when the caller allows private ones.
-_PRIVATE_NETWORKS: Final = tuple(
-    ipaddress.ip_network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
-)
-#: Cloud metadata and platform services inside otherwise usable ranges.
-_METADATA_ADDRESSES: Final = frozenset(
-    ipaddress.ip_address(a) for a in ("100.100.100.200", "168.63.129.16", "fd00:ec2::254")
-)
-_NAT64: Final = ipaddress.ip_network("64:ff9b::/96")
 
 #: Observation type → ``gen_ai.operation.name``. Other types say nothing the
 #: importer records, so their spans are only counted.
@@ -157,15 +152,6 @@ def _unsafe_url(message: str) -> LangfuseImportError:
     return LangfuseImportError("unsafe_url", message)
 
 
-def _is_loopback_name(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def _check_base_url(base_url: str) -> httpx.URL:
     # One parser for the checks and the request, so they cannot disagree on the host.
     try:
@@ -176,46 +162,9 @@ def _check_base_url(base_url: str) -> httpx.URL:
         raise _unsafe_url("the base URL must be an http or https URL with a host")
     if url.userinfo or url.query or url.fragment:
         raise _unsafe_url("the base URL must not hold credentials, a query or a fragment")
-    if url.scheme == "http" and not _is_loopback_name(url.host):
+    if url.scheme == "http" and not is_loopback_name(url.host):
         raise _unsafe_url("the base URL must use https unless it is on this machine")
     return url
-
-
-def _address_allowed(address: str, *, loopback: bool, allow_private: bool) -> bool:
-    ip = ipaddress.ip_address(address)
-    # An IPv6 form that carries an IPv4 address is judged as that address.
-    if isinstance(ip, ipaddress.IPv6Address):
-        carried = ip.ipv4_mapped or ip.sixtofour
-        if carried is None and ip in _NAT64:
-            carried = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        ip = carried or ip
-    if loopback:
-        return ip.is_loopback
-    if ip in _METADATA_ADDRESSES:
-        return False
-    if ip.is_global and not (ip.is_multicast or ip.is_reserved):
-        return True
-    return allow_private and any(ip in network for network in _PRIVATE_NETWORKS)
-
-
-def _checked_addresses(url: httpx.URL, *, allow_private: bool) -> tuple[str, ...]:
-    """The addresses of *url*'s host, resolved once; refused if any is not allowed."""
-    host = url.raw_host.decode("ascii")  # the name Host and SNI will carry
-    try:
-        ipaddress.ip_address(host)
-        addresses = [host]
-    except ValueError:
-        try:
-            infos = socket.getaddrinfo(host, url.port, type=socket.SOCK_STREAM)
-        except (OSError, UnicodeError) as exc:
-            raise LangfuseImportError("unsafe_host", "the host does not resolve") from exc
-        addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
-    loopback = _is_loopback_name(host)
-    if not addresses or not all(
-        _address_allowed(a, loopback=loopback, allow_private=allow_private) for a in addresses
-    ):
-        raise LangfuseImportError("unsafe_host", "the host resolves to a refused address")
-    return tuple(addresses)
 
 
 # ── reading ──────────────────────────────────────────────────────────────────
@@ -246,32 +195,19 @@ def _fetch(
         "Authorization": authorization,
         "Accept": "application/json",
         "Accept-Encoding": "identity",
-        "Host": url.netloc.decode("ascii"),
     }
-    extensions = (
-        {"sni_hostname": url.raw_host.decode("ascii")} if url.scheme == "https" else {}
+    response = get_from_checked_address(
+        client,
+        url,
+        addresses,
+        headers=headers,
+        params=params,
+        timeout=min(timeout_s, remaining),
     )
-    last_error: httpx.HTTPError | None = None
-    for address in addresses:
-        request = client.build_request(
-            "GET",
-            url.copy_with(host=address),
-            params=params,
-            headers=headers,
-            extensions=extensions,
-            timeout=min(timeout_s, remaining),
-        )
-        try:
-            response = client.send(request, stream=True)
-        except httpx.ConnectError as exc:
-            last_error = exc
-            continue
-        try:
-            return _read_body(response, max_bytes=max_bytes, deadline=deadline)
-        finally:
-            response.close()
-    assert last_error is not None  # addresses is never empty
-    raise last_error
+    try:
+        return _read_body(response, max_bytes=max_bytes, deadline=deadline)
+    finally:
+        response.close()
 
 
 def _read_body(response: httpx.Response, *, max_bytes: int, deadline: float) -> bytes:
@@ -371,6 +307,7 @@ def read_observations(
     public_key: str,
     secret_key: str,
     trace_id: str,
+    allowed_hosts: Collection[str],
     project_id: str | None = None,
     limits: ReadLimits | None = None,
     allow_private_host: bool = False,
@@ -378,11 +315,13 @@ def read_observations(
 ) -> ObservationRead:
     """Read the observations of one trace. Sends ``GET`` requests only.
 
-    *base_url* is the Langfuse server, with any base path. It must be ``https``
-    unless it is this machine, and its host must resolve to public addresses;
-    *allow_private_host* also accepts private network addresses, for a
-    self-hosted server. The keys are sent as HTTP Basic authentication to that
-    host only: redirects, proxy variables and ``.netrc`` are not used.
+    *base_url* is the Langfuse server, with any base path. Its host must be in
+    *allowed_hosts* (names without a port), it must be ``https`` unless it is
+    this machine, and it must resolve to public addresses; *allow_private_host*
+    also accepts private network addresses, for a self-hosted server. Link-local
+    and cloud metadata addresses stay refused. The keys are sent as HTTP Basic
+    authentication to that host only: redirects, proxy variables and ``.netrc``
+    are not used.
 
     *project_id*, when given, is the only project an observation may belong to;
     without it they must all name the same one. *transport* is for tests.
@@ -401,7 +340,12 @@ def read_observations(
         raise ValueError("trace_id must be 1 to 512 characters")
     limits = limits or ReadLimits()
     base = _check_base_url(base_url)
-    addresses = _checked_addresses(base, allow_private=allow_private_host)
+    if not is_listed(base.raw_host.decode("ascii"), allowed_hosts):
+        raise LangfuseImportError("unsafe_host", "the host is not in allowed_hosts")
+    try:
+        addresses = checked_addresses(base, allow_private=allow_private_host)
+    except RefusedHost as exc:
+        raise LangfuseImportError("unsafe_host", str(exc)) from exc
     url = base.copy_with(path=base.path.rstrip("/") + _PATH)
     token = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode("ascii")
 
