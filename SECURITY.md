@@ -91,6 +91,15 @@ and the channel/LTS structure that takes effect at the v1.0 freeze — lives in
 
 ## Security fixes by release
 
+### 0.122.0
+
+- **Redaction** masks PEM private keys, JWTs, bearer tokens, more vendor tokens and secret-flag values in recorded
+  commands, and `nova api-proxy` / `nova mcp-proxy` redact before writing and no longer echo an upstream URL that does
+  not parse.
+- **Removed seals** are no longer read as "never sealed" by `nova assure` and the exports when the seal log records
+  the run (experimental).
+- Details: the CHANGELOG `[0.122.0]` section and the [release note](docs/releases/v0.122.0.md).
+
 ### 0.121.0
 
 - **`nova server`** runs no recorded command unless the operator allows it, and enforces SCIM de-provisioning and
