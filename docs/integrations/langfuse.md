@@ -3,6 +3,9 @@
 **Status: experimental.** Python API only; there is no `nova` command for it. It has been tested
 against a local fake receiver only, **not against a running Langfuse**.
 
+For a walkthrough with no API key, see
+[Use NovaFabric next to Langfuse](../tutorials/use-novafabric-with-langfuse.md).
+
 Send the call metadata of one Run Capsule to an OTLP/HTTP JSON traces endpoint, so a run captured
 by NovaFabric can also be seen in Langfuse. Nothing is sent unless you call it: there is no
 setting or environment variable that turns it on.

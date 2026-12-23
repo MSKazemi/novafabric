@@ -37,7 +37,7 @@ both work. The differences matter when you need more than that.
 decorators on the functions you want traced:
 
 ```python
-from langfuse.decorators import observe
+from langfuse import observe
 
 @observe()   # you must add this to every function you want traced
 def run_agent():
@@ -242,7 +242,8 @@ documentation before relying on any "—".
 
 ## Can you use both?
 
-Yes. They complement each other:
+Yes. [Use NovaFabric next to Langfuse](use-novafabric-with-langfuse.md) is a short walkthrough of the
+experimental OTLP export. They complement each other:
 
 - **Langfuse** for live production monitoring — dashboards, cost, latency, alerts.
 - **NovaFabric** for reproducibility, diff, lineage, and compliance — the questions

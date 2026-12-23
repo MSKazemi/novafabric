@@ -1,0 +1,11 @@
+# Export a run over OTLP, next to Langfuse
+
+**Status: experimental.** Run against a local stand-in receiver, **not against a Langfuse server**.
+
+| File | What it does |
+|---|---|
+| `local_receiver.py` | Loopback stand-in for a traces endpoint; writes the request body to a file |
+| `export_run.py` | Sends one capsule's call metadata to the URL you give |
+
+Follow [Use NovaFabric next to Langfuse](../../docs/tutorials/use-novafabric-with-langfuse.md).
+The demo needs no API key: it reuses the mock model in [`blackbox_demo/`](../blackbox_demo/).
